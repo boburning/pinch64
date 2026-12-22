@@ -135,6 +135,11 @@ same Slint syntax used by `slint-build` to generate the development
 translations in Cargo's output directory. No translation utility or locale
 file is required at installation. Keep the testing backend in tests.
 
+The Home illustration uses [image](https://github.com/image-rs/image)
+0.25.10 (MIT OR Apache-2.0) for filtering at the window's physical pixel
+size. The player enables no default features on this direct dependency.
+Slint already selects it with JPEG and PNG support on both desktops.
+
 For MSVC builds the player build script uses the already locked
 `find-msvc-tools` to locate the Windows SDK resource compiler for the
 [executable icon](FRONTEND.md#brand-permissions). It falls back to `rc.exe`

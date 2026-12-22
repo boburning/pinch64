@@ -89,9 +89,37 @@ fn contrast_controls_keep_text_and_focus_visible() {
         home: true,
         ..Default::default()
     });
-    theme.set_high_contrast(true);
     ui.window().set_size(LogicalSize::new(720., 520.));
     ui.show().unwrap();
+    // A portal can report a scheme after Home already has focus.
+    for known in [false, true] {
+        theme.set_scheme_known(known);
+        for (dark, fill, ink) in [
+            (true, [255, 145, 121], [36, 24, 45]),
+            (false, [158, 39, 41], [255, 255, 255]),
+        ] {
+            theme.set_dark(dark);
+            assert_eq!(action_outline(&ui), [fill, fill, ink, ink, fill, fill]);
+            let origin = find(&ui, "Open game").absolute_position();
+            let position = slint::LogicalPosition::new(origin.x + 20., origin.y + 12.);
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            let hover = action_outline(&ui);
+            assert!(hover[0][1] > fill[1], "the primary hover should brighten");
+            assert_eq!(hover[2], ink);
+            let button = slint::platform::PointerEventButton::Left;
+            ui.window()
+                .dispatch_event(WindowEvent::PointerPressed { position, button });
+            assert_eq!(action_outline(&ui), [fill, fill, ink, ink, fill, fill]);
+            ui.window()
+                .dispatch_event(WindowEvent::PointerReleased { position, button });
+            ui.window().dispatch_event(WindowEvent::PointerExited);
+            tap(&ui, Key::Tab);
+            assert_eq!(action_outline(&ui), [fill; 6]);
+            tap(&ui, Key::Backtab);
+        }
+    }
+    theme.set_high_contrast(true);
     // The primary fill must extend beyond the focus ring on both sides.
     for (dark, fill, ink) in [
         (true, [255, 255, 0], [0, 0, 0]),

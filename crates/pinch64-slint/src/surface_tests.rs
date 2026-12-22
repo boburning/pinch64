@@ -1946,6 +1946,31 @@ fn home_button_releases() {
     assert!(seen.take().is_empty());
     release(Key::Space);
     assert_eq!(seen.take(), [Intent::Setup]);
+    // The hover observer must leave activation to the underlying control.
+    for (label, intent) in [
+        ("Open game", Intent::OpenGame),
+        ("Game setup…", Intent::Setup),
+    ] {
+        let item = button(&ui, label);
+        let origin = item.absolute_position();
+        let position = slint::LogicalPosition::new(
+            origin.x + item.size().width / 2.,
+            origin.y + item.size().height / 2.,
+        );
+        let left = slint::platform::PointerEventButton::Left;
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: left,
+        });
+        assert!(seen.take().is_empty());
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: left,
+        });
+        assert_eq!(seen.take(), [intent]);
+    }
     ui.hide().unwrap();
 }
 
@@ -3163,8 +3188,8 @@ fn theme_roles() {
                 get_text on get_raised, get_text on get_hover, get_secondary on get_background,
                 get_secondary on get_header, get_secondary on get_surface, get_error on get_header,
                 get_error on get_background, get_error on get_surface, get_action_text on get_action,
-                get_selection_text on get_selection, get_control_text on get_raised,
-                get_control_text on get_hover,
+                get_action_text on get_action_hover, get_selection_text on get_selection,
+                get_control_text on get_raised, get_control_text on get_hover,
             );
             pairs!(if high { 4.5 } else { 3. }; get_disabled_text on get_surface);
             pairs!(3.;
