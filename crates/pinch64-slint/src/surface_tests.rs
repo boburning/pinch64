@@ -735,34 +735,51 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     // A Transfer Pak is a Home choice for this window. Without a native
     // chooser, asking for a Game Boy cartridge fails and stays on the page.
     action(Act::Accessory, 2, Choice::Auto);
-    inside(ui, "Transfer Pak, no cartridge");
     let cartridge = "Transfer Pak with a Game Boy cartridge…";
-    // The compact window shows it only after scrolling.
+    let empty = "Transfer Pak, no cartridge";
     let compact = ui.window().size();
-    ui.window().set_size(LogicalSize::new(1100., 1030.));
-    settle();
+    // Both choices can start below the compact viewport. Move from Back
+    // to each row and open the chooser from the keyboard.
+    tap(Key::Backtab);
+    within_scroll(ui, "SetupPanel", cartridge);
+    tap(Key::Backtab);
+    inside(ui, empty);
+    within_scroll(ui, "SetupPanel", empty);
+    tap(Key::Tab);
+    inside(ui, cartridge);
+    within_scroll(ui, "SetupPanel", cartridge);
     assert!(
         button(ui, cartridge)
             .accessible_description()
             .unwrap()
             .contains("Game Boy Color ROM")
     );
-    button(ui, cartridge).invoke_accessible_default_action();
-    settle();
-    ui.window().set_size(compact);
-    settle();
-    assert_eq!(ui.get_setup().status, SetupStatus::PickerFailed);
-    assert_eq!(ui.get_setup().page, Page::Accessory);
+    let check_picker_failure = || {
+        let setup = ui.get_setup();
+        assert_eq!(setup.status, SetupStatus::PickerFailed);
+        assert_eq!(setup.page, Page::Accessory);
+        assert_eq!(setup.focus, Act::GameBoy);
+    };
+    tap(Key::Return);
+    check_picker_failure();
     let shown = |label: &str| {
         ElementHandle::find_by_accessible_label(ui, label)
             .next()
             .is_some()
     };
     assert!(shown("File picker unavailable"));
+    // Up Arrow scrolls half a viewport and moves focus to Back.
+    tap(Key::UpArrow);
+    tap(Key::UpArrow);
     assert!(shown("Couldn’t open the file chooser. Try again."));
-    // Back returns to the Pak row, not to the cartridge button.
-    action(Act::Back, 0, Choice::Auto);
+    // Back returns to the Pak row for this port.
+    tap(Key::Return);
+    assert_eq!(ui.get_setup().page, Page::Overview);
+    assert_eq!(ui.get_setup().status, SetupStatus::Ready);
     assert_eq!(ui.get_setup().focus, Act::Accessory);
+    assert_eq!(ui.get_setup().port, 2);
+    within_scroll(ui, "SetupPanel", "Pak 3 · Auto");
+    // Retry through the accessible action in the larger window.
     action(Act::Accessory, 2, Choice::Auto);
     ui.window().set_size(LogicalSize::new(1100., 1030.));
     settle();
@@ -770,6 +787,7 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     settle();
     ui.window().set_size(compact);
     settle();
+    check_picker_failure();
     action(Act::Choose, 2, Choice::Transfer);
     assert_eq!(ui.get_setup().status, SetupStatus::Changed);
     assert_eq!(ui.get_setup().focus, Act::Accessory);
