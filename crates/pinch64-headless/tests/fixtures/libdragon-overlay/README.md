@@ -27,6 +27,8 @@ IS-Viewer. `overlay.elf` is the same build's ELF without DWARF, for
   `7868ff025d736c0bcb321669238b3396ac19a75c68090d2bae7c56d1909c348b`.
 - Source: [`src/overlay.c`](src/overlay.c) and the [`Makefile`](Makefile)
   are original Pinch64 work under GPL-3.0-or-later.
+  Both patches hold only original Pinch64 bytes, under the same license. No
+  Flips code is in them.
 
 ## Use
 
