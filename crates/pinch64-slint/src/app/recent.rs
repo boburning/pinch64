@@ -13,6 +13,13 @@ use slint::{Model, ModelRc, VecModel};
 
 use crate::RecentGame;
 
+pub(super) fn file_label(game: &Path) -> String {
+    game.file_name()
+        .unwrap_or(game.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
 type Probe = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 
 /// Looks for files without waiting for them. A dead network drive can hold
@@ -251,12 +258,7 @@ impl Recents {
     }
 
     fn rows(&self) -> Vec<RecentGame> {
-        let name = |game: &Path| {
-            game.file_name()
-                .unwrap_or(game.as_os_str())
-                .to_string_lossy()
-                .into_owned()
-        };
+        let name = |game: &Path| file_label(game);
         let folder = |game: &Path| {
             game.parent()
                 .map(|folder| folder.to_string_lossy().into_owned())

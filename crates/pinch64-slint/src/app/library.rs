@@ -1,0 +1,636 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The games folder panel. All reading of the folder happens on a thread
+//! that nothing joins, because a dead network drive can hold it for
+//! minutes. It checks files only while the panel is open.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, Instant};
+
+use pinch64_player::library::{Game, Index, Kind, ScanError};
+use slint::winit_030::WinitWindowAccessor;
+use slint::{ComponentHandle, ModelRc, SharedString, StandardListViewItem, VecModel};
+
+use super::Desktop;
+use super::launch::GameOpen;
+use crate::{AppWindow, LibraryAction, LibraryStatus, LibraryView, PlayerMessages};
+
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// How often a running check shows its progress, and stores it. New rows
+/// cancel a key press that is under way, so they must not be too frequent.
+const SHOW: Duration = Duration::from_secs(1);
+const STORE: Duration = Duration::from_secs(10);
+/// Checks that may be under way at once. A cancelled one can hang on its
+/// drive, and only one runs for each folder.
+const WORKERS: usize = 4;
+
+/// What a check has to show. Games are absent when they did not change.
+#[derive(Default)]
+struct News {
+    games: Option<Vec<Game>>,
+    status: LibraryStatus,
+    done: usize,
+    total: usize,
+}
+
+struct Check {
+    /// Gone once the thread has ended.
+    alive: Weak<()>,
+    cancel: Arc<AtomicBool>,
+    news: Arc<Mutex<Option<News>>>,
+}
+
+impl Drop for Check {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Check {
+    fn start(profile: PathBuf, folder: PathBuf, wake: Wake) -> Option<Self> {
+        let alive = Arc::new(());
+        let check = Self {
+            alive: Arc::downgrade(&alive),
+            cancel: Arc::default(),
+            news: Arc::default(),
+        };
+        let (cancel, news) = (check.cancel.clone(), check.news.clone());
+        std::thread::Builder::new()
+            .name("games folder".into())
+            .spawn(move || {
+                run(&profile, &folder, &cancel, &news, &*wake);
+                // Another check may wait for this one to end.
+                drop(alive);
+                wake();
+            })
+            .ok()?;
+        Some(check)
+    }
+}
+
+fn run(
+    profile: &Path,
+    folder: &Path,
+    cancel: &AtomicBool,
+    news: &Mutex<Option<News>>,
+    wake: &(dyn Fn() + Send + Sync),
+) {
+    let mut shown = None;
+    let mut show = |index: &Index, status, done, total| {
+        let games = Some(index.games());
+        // The first news always has rows. The panel may still hold old ones.
+        let changed = games != shown;
+        let mut slot = news.lock().unwrap_or_else(PoisonError::into_inner);
+        let waiting = slot.take().and_then(|news| news.games);
+        *slot = Some(News {
+            games: if changed { games.clone() } else { waiting },
+            status,
+            done,
+            total,
+        });
+        drop(slot);
+        shown = games;
+        wake();
+    };
+    // A cancelled check stores nothing, so it can't replace the index of
+    // the one that followed it.
+    let store = |index: &Index| {
+        if !cancel.load(Ordering::Relaxed) {
+            // Only a cache. Without it the next check reads the files again.
+            let _ = index.save(profile);
+        }
+    };
+    let mut index = Index::load(profile, folder);
+    show(&index, LibraryStatus::Checking, 0, 0);
+    let (mut last_shown, mut last_stored) = (None, Instant::now());
+    let result = index.scan(cancel, |index, done, total| {
+        if last_shown.is_none_or(|at: Instant| at.elapsed() >= SHOW) {
+            show(index, LibraryStatus::Checking, done, total);
+            last_shown = Some(Instant::now());
+        }
+        if last_stored.elapsed() >= STORE {
+            store(index);
+            last_stored = Instant::now();
+        }
+    });
+    let status = match result {
+        Ok(summary) => {
+            store(&index);
+            if summary.absent {
+                LibraryStatus::EmptyDrive
+            } else if summary.partial {
+                LibraryStatus::Partial
+            } else {
+                LibraryStatus::Ready
+            }
+        }
+        Err(ScanError::Folder(_)) => {
+            index.set_missing();
+            LibraryStatus::Unreachable
+        }
+        Err(ScanError::Cancelled) => return,
+    };
+    show(&index, status, 0, 0);
+}
+
+/// The row that shows the same game, or else the same file.
+fn find(games: &[Game], wanted: &Game) -> Option<usize> {
+    games
+        .iter()
+        .position(|game| match (game.kind, wanted.kind) {
+            (Kind::Game { digest, .. }, Kind::Game { digest: known, .. }) => digest == known,
+            _ => false,
+        })
+        .or_else(|| games.iter().position(|game| game.path == wanted.path))
+}
+
+pub(super) struct Library {
+    folder: Option<PathBuf>,
+    readable: bool,
+    wake: Wake,
+    check: Option<Check>,
+    /// The checks that have not ended, cancelled ones too.
+    workers: Vec<(PathBuf, Weak<()>)>,
+    /// The profile of a check that waits for an earlier one to end.
+    waiting: Option<PathBuf>,
+    games: Vec<Game>,
+    selected: Option<Game>,
+    revision: u64,
+    status: LibraryStatus,
+    /// Why the last choice failed. It hides the status until the next try.
+    trouble: Option<LibraryStatus>,
+    view: LibraryView,
+}
+
+impl Library {
+    pub(super) fn load(profile: &Path, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let folder = pinch64_player::load_folder(profile);
+        Self {
+            readable: folder.is_ok(),
+            folder: folder.unwrap_or_default(),
+            wake: Arc::new(wake),
+            check: None,
+            workers: Vec::new(),
+            waiting: None,
+            games: Vec::new(),
+            selected: None,
+            revision: 0,
+            status: LibraryStatus::default(),
+            trouble: None,
+            view: LibraryView::default(),
+        }
+    }
+
+    pub(super) fn readable(&self) -> bool {
+        self.readable
+    }
+
+    pub(super) fn showing(&self) -> bool {
+        self.view.showing
+    }
+
+    pub(super) fn clear_focus(&mut self) {
+        self.view.return_focus = false;
+    }
+
+    fn show(&mut self, profile: &Path) {
+        self.view = LibraryView {
+            showing: true,
+            ..LibraryView::default()
+        };
+        self.begin(profile);
+    }
+
+    fn begin(&mut self, profile: &Path) {
+        // Cancel the last one before a new one can store its index.
+        self.check = None;
+        self.waiting = None;
+        self.view.folder = SharedString::default();
+        self.trouble = None;
+        self.status = LibraryStatus::Ready;
+        self.new_key();
+        let Some(folder) = &self.folder else { return };
+        self.view.folder = folder.to_string_lossy().as_ref().into();
+        self.status = LibraryStatus::Checking;
+        (self.view.done, self.view.total) = (0, 0);
+        self.waiting = Some(profile.to_owned());
+        self.start();
+    }
+
+    /// Start the check that is wanted, unless one for its folder has not
+    /// ended. The end of any check comes back here.
+    fn start(&mut self) {
+        self.workers.retain(|(_, alive)| alive.strong_count() > 0);
+        let Some(folder) = self.folder.clone().filter(|_| self.waiting.is_some()) else {
+            return;
+        };
+        if self.workers.len() >= WORKERS || self.workers.iter().any(|(busy, _)| *busy == folder) {
+            return;
+        }
+        let Some(profile) = self.waiting.take() else {
+            return;
+        };
+        self.check = Check::start(profile, folder.clone(), self.wake.clone());
+        match &self.check {
+            Some(check) => self.workers.push((folder, check.alive.clone())),
+            None => self.status = LibraryStatus::Partial,
+        }
+    }
+
+    /// Closing the panel stops its check. The next one goes on from the last
+    /// index that was stored.
+    pub(super) fn close(&mut self, focus: bool) {
+        self.check = None;
+        self.waiting = None;
+        self.view = LibraryView {
+            return_focus: focus,
+            ..LibraryView::default()
+        };
+        self.new_key();
+    }
+
+    fn choose(&mut self, profile: &Path, folder: PathBuf) {
+        match pinch64_player::save_folder(profile, &folder, self.folder.as_deref()) {
+            // Replaced, though storage did not confirm it. A lost choice only
+            // means to choose again.
+            Ok(()) | Err(pinch64_player::WriteStateError::DirectorySync(_)) => {}
+            Err(_) => {
+                self.trouble = Some(LibraryStatus::NotSaved);
+                return;
+            }
+        }
+        self.folder = Some(folder);
+        self.games.clear();
+        self.selected = None;
+        self.begin(profile);
+    }
+
+    fn new_key(&mut self) {
+        self.revision += 1;
+        self.view.key = self.revision.to_string().into();
+    }
+
+    /// Take what the check has to show. True when the rows changed.
+    fn observe(&mut self) -> bool {
+        self.start();
+        let news = self.check.as_ref().and_then(|check| {
+            check
+                .news
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+        });
+        let Some(news) = news else { return false };
+        self.status = news.status;
+        self.view.done = news.done as i32;
+        self.view.total = news.total as i32;
+        let Some(games) = news.games else {
+            return false;
+        };
+        self.games = games;
+        self.new_key();
+        true
+    }
+
+    fn select(&mut self, row: usize) {
+        self.selected = self.games.get(row).cloned();
+    }
+
+    fn shown_status(&self) -> LibraryStatus {
+        self.trouble.unwrap_or(self.status)
+    }
+
+    pub(super) fn project(&mut self, ui: &AppWindow) -> bool {
+        let mut rows = self.observe();
+        self.view.status = self.shown_status();
+        self.view.selected = self
+            .selected
+            .as_ref()
+            .and_then(|game| find(&self.games, game))
+            .map_or(-1, |row| row as i32);
+        let previous = ui.get_library();
+        if previous == self.view {
+            return false;
+        }
+        rows |= previous.key != self.view.key;
+        if rows {
+            let text = ui.global::<PlayerMessages>();
+            let rows = labels(&self.games)
+                .into_iter()
+                .zip(&self.games)
+                .map(|(label, game)| {
+                    let label = if game.kind == Kind::Several {
+                        text.invoke_several_games(label.into())
+                    } else {
+                        label.into()
+                    };
+                    StandardListViewItem::from(if game.missing {
+                        text.invoke_missing_game(label)
+                    } else {
+                        label
+                    })
+                })
+                .collect::<Vec<_>>();
+            ui.set_library_games(ModelRc::new(VecModel::from(rows)));
+        }
+        ui.set_library(self.view.clone());
+        rows || previous.showing != self.view.showing
+    }
+}
+
+/// File names, with their folder where a name comes up again.
+fn labels(games: &[Game]) -> Vec<String> {
+    let name = |game: &Game| super::recent::file_label(&game.path);
+    let mut count = std::collections::HashMap::new();
+    for game in games {
+        *count.entry(name(game)).or_insert(0) += 1;
+    }
+    games
+        .iter()
+        .map(|game| {
+            let shown = name(game);
+            let folder = game.path.parent().and_then(Path::file_name);
+            match folder {
+                Some(folder) if count[&shown] > 1 => {
+                    format!("{shown} ({})", folder.to_string_lossy())
+                }
+                _ => shown,
+            }
+        })
+        .collect()
+}
+
+impl Desktop {
+    pub(super) fn library_selected(&mut self, row: i32, key: &str) {
+        if self.library.view.key == key
+            && let Ok(row) = usize::try_from(row)
+        {
+            self.library.select(row);
+        }
+    }
+
+    pub(super) fn library_action(
+        state: &Rc<RefCell<Self>>,
+        ui: &AppWindow,
+        action: LibraryAction,
+        row: i32,
+        key: &str,
+    ) {
+        let mut desktop = state.borrow_mut();
+        let desktop = &mut *desktop;
+        if desktop.closing || desktop.picking {
+            return;
+        }
+        if action == LibraryAction::Show {
+            if !desktop.idle() {
+                return;
+            }
+            desktop.diagnostics.clear_focus();
+            desktop.keyboard.clear_focus();
+            desktop.setup.clear_focus();
+            desktop.gamepads.clear_focus();
+            desktop.message = SharedString::default();
+            desktop.library.show(&desktop.profile);
+            desktop.observe(ui, false);
+            return;
+        }
+        if !desktop.library.showing() {
+            return;
+        }
+        match action {
+            LibraryAction::Show => {}
+            LibraryAction::Back => desktop.library.close(true),
+            LibraryAction::Check => desktop.library.begin(&desktop.profile),
+            LibraryAction::Open => {
+                // Rows can change between a key press and its action.
+                let game = usize::try_from(row)
+                    .ok()
+                    .filter(|_| desktop.library.view.key == key)
+                    .and_then(|row| desktop.library.games.get(row).cloned());
+                if let Some(game) = game {
+                    desktop.library.selected = Some(game.clone());
+                    // Home shows a failure, on Open game.
+                    desktop.library.close(false);
+                    desktop.listed_open = true;
+                    desktop.open(ui, game.path, GameOpen::Listed);
+                }
+            }
+            LibraryAction::ChooseFolder => {
+                Self::choose_folder(state, desktop, ui);
+                desktop.publish_keys();
+            }
+        }
+        desktop.observe(ui, false);
+    }
+
+    fn choose_folder(state: &Rc<RefCell<Self>>, desktop: &mut Self, ui: &AppWindow) {
+        if !ui.window().has_winit_window() {
+            desktop.library.trouble = Some(LibraryStatus::NoPicker);
+            return;
+        }
+        desktop.picking = true;
+        let parent = ui.clone_strong();
+        let weak = Rc::downgrade(state);
+        let title = ui.global::<PlayerMessages>().get_library_title();
+        let task = slint::spawn_local(async move {
+            let folder = rfd::AsyncFileDialog::new()
+                .set_parent(&parent.window().window_handle())
+                .set_title(title.as_str())
+                .pick_folder()
+                .await;
+            let Some(state) = weak.upgrade() else { return };
+            let mut desktop = state.borrow_mut();
+            let desktop = &mut *desktop;
+            desktop.picking = false;
+            if let Some(folder) = folder
+                && !desktop.closing
+                && desktop.library.showing()
+            {
+                desktop
+                    .library
+                    .choose(&desktop.profile, folder.path().to_owned());
+            }
+            desktop.publish_keys();
+            desktop.observe(&parent, false);
+        });
+        if task.is_err() {
+            desktop.picking = false;
+            desktop.library.trouble = Some(LibraryStatus::NoPicker);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    const ROM: &[u8] =
+        include_bytes!("../../../pinch64-headless/tests/fixtures/libdragon-overlay/overlay.z64");
+
+    struct Fixture {
+        _directory: tempfile::TempDir,
+        profile: PathBuf,
+        folder: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let profile = directory.path().join("profile");
+            let folder = directory.path().join("games");
+            std::fs::create_dir_all(&profile).unwrap();
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("One.z64"), ROM).unwrap();
+            pinch64_player::save_folder(&profile, &folder, None).unwrap();
+            Self {
+                _directory: directory,
+                profile,
+                folder,
+            }
+        }
+
+        fn stored(&self) -> bool {
+            self.profile.join("library.bin").exists()
+        }
+    }
+
+    /// Every check stops at each of its news until it gets a turn, as it
+    /// would on a drive that does not answer.
+    fn held(profile: &Path) -> (Library, Receiver<()>, Sender<()>) {
+        let (stopped, stops) = channel();
+        let (turn, turns) = channel();
+        let turns = Mutex::new(turns);
+        let library = Library::load(profile, move || {
+            let _ = stopped.send(());
+            let _ = turns.lock().unwrap().recv();
+        });
+        (library, stops, turn)
+    }
+
+    fn finish(library: &mut Library) {
+        for _ in 0..2000 {
+            library.observe();
+            if library.status != LibraryStatus::Checking {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the check never ended");
+    }
+
+    #[test]
+    fn leaving_does_not_wait_for_a_stuck_check_and_it_stores_nothing() {
+        let fixture = Fixture::new();
+        let (mut library, stops, turn) = held(&fixture.profile);
+        library.show(&fixture.profile);
+        stops.recv().unwrap();
+        let news = Arc::downgrade(&library.check.as_ref().unwrap().news);
+        // This would hang if it waited for the thread.
+        library.close(true);
+        assert!(!library.showing());
+        assert!(news.upgrade().is_some(), "the check is still stuck");
+        // It ends by itself once the drive answers.
+        drop(turn);
+        for _ in 0..2000 {
+            if news.upgrade().is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(news.upgrade().is_none());
+        assert!(!fixture.stored());
+
+        // One that may finish does store its index.
+        library.show(&fixture.profile);
+        finish(&mut library);
+        assert_eq!(library.games.len(), 1);
+        assert!(fixture.stored());
+    }
+
+    #[test]
+    fn a_stuck_check_leaves_the_next_one_alone() {
+        let fixture = Fixture::new();
+        let (mut library, stops, turn) = held(&fixture.profile);
+        library.show(&fixture.profile);
+        stops.recv().unwrap();
+        library.close(true);
+        library.show(&fixture.profile);
+        assert_eq!(library.status, LibraryStatus::Checking);
+        drop(turn);
+        finish(&mut library);
+        assert_eq!(library.status, LibraryStatus::Ready);
+        assert_eq!(library.games.len(), 1);
+    }
+
+    #[test]
+    fn reopening_on_a_dead_drive_starts_no_further_check() {
+        let fixture = Fixture::new();
+        let (mut library, stops, turn) = held(&fixture.profile);
+        for _ in 0..10 {
+            library.show(&fixture.profile);
+            library.observe();
+            assert_eq!(library.status, LibraryStatus::Checking);
+            assert_eq!(library.workers.len(), 1);
+            library.close(true);
+        }
+        stops.recv().unwrap();
+        assert!(stops.try_recv().is_err(), "a second check started");
+
+        // Another folder does not wait for that drive, up to a limit.
+        library.show(&fixture.profile);
+        for count in 2..=WORKERS + 2 {
+            let folder = fixture.profile.join(count.to_string());
+            std::fs::create_dir(&folder).unwrap();
+            library.choose(&fixture.profile, folder);
+            library.observe();
+            assert_eq!(library.workers.len(), count.min(WORKERS));
+        }
+        assert!(library.check.is_none());
+        // The last choice gets its check once an earlier one ends.
+        drop(turn);
+        finish(&mut library);
+        assert_eq!(library.status, LibraryStatus::Ready);
+        assert!(library.check.is_some());
+    }
+
+    #[test]
+    fn a_running_check_does_not_hide_why_a_choice_failed() {
+        let fixture = Fixture::new();
+        let (mut library, stops, turn) = held(&fixture.profile);
+        library.show(&fixture.profile);
+        stops.recv().unwrap();
+        let choice = fixture.profile.join("library-folder.bin");
+        std::fs::write(&choice, b"damaged").unwrap();
+        library.choose(&fixture.profile, fixture.profile.clone());
+        drop(turn);
+        finish(&mut library);
+        assert_eq!(library.shown_status(), LibraryStatus::NotSaved);
+        assert_eq!(library.folder.as_ref(), Some(&fixture.folder));
+        library.begin(&fixture.profile);
+        finish(&mut library);
+        assert_eq!(library.shown_status(), LibraryStatus::Ready);
+    }
+
+    #[test]
+    fn rows_from_before_do_not_outlive_their_files() {
+        let fixture = Fixture::new();
+        let mut library = Library::load(&fixture.profile, || {});
+        library.show(&fixture.profile);
+        finish(&mut library);
+        assert_eq!(library.games.len(), 1);
+        library.close(true);
+        // As after a check that was left before it stored anything.
+        std::fs::remove_file(fixture.profile.join("library.bin")).unwrap();
+        std::fs::remove_file(fixture.folder.join("One.z64")).unwrap();
+        library.show(&fixture.profile);
+        finish(&mut library);
+        assert_eq!(library.status, LibraryStatus::Ready);
+        assert_eq!(library.games, []);
+    }
+}

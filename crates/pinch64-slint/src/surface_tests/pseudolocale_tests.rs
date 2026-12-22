@@ -141,6 +141,30 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
     }
     ui.set_report(ReportView::default());
 
+    ui.set_library_games(ModelRc::new(VecModel::from(vec![
+        StandardListViewItem::from("Test 123"),
+    ])));
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.set_library(crate::LibraryView {
+        showing: true,
+        folder: "Test 123".into(),
+        key: "1".into(),
+        ..Default::default()
+    });
+    draw(ui);
+    let find = |id| ElementHandle::find_by_element_id(ui, id).next();
+    // A small window scrolls to the later buttons.
+    if let (Some(done), Some(open)) = (find("LibraryPanel::done"), find("LibraryPanel::open")) {
+        let (first, last) = (done.absolute_position(), open.absolute_position());
+        if first.y == last.y {
+            assert_eq!(last.x < first.x, rtl);
+        }
+    }
+    ui.set_library(crate::LibraryView::default());
+
     // ZIP entries are data. They must survive the translation unchanged.
     ui.set_members(ModelRc::new(VecModel::from(vec![
         StandardListViewItem::from("Test 123"),
