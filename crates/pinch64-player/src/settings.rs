@@ -75,6 +75,11 @@ pub(crate) enum Change {
         old: display::Settings,
         next: display::Settings,
     },
+    GameDisplay {
+        old: Option<display::Settings>,
+        next: Option<display::Settings>,
+        digest: [u8; 32],
+    },
 }
 
 impl SettingsWrite {
@@ -100,6 +105,9 @@ impl SettingsWrite {
             Change::Toggles { old, next } => next.save(&self.profile, *old),
             Change::Speed { old, next } => next.save(&self.profile, *old),
             Change::Display { old, next } => next.save(&self.profile, *old),
+            Change::GameDisplay { old, next, digest } => {
+                display::Settings::save_game(*next, &self.profile, *digest, *old)
+            }
         };
         (EditResult::from_write(result), self.change)
     }
@@ -254,17 +262,46 @@ impl Player {
         self.queue_settings(profile, Change::Speed { old, next })
     }
 
-    /// How the window should draw the picture. It is for the frontend: the
-    /// service, its frames and screenshots don't use it.
+    /// How the window should draw the picture: the game's own settings, or
+    /// else the shared ones. It is for the frontend: the service, its frames
+    /// and screenshots don't use it.
     pub fn display(&self) -> display::Settings {
-        self.display
+        self.game_display().0.own.unwrap_or(self.display)
     }
 
-    /// Save how the window draws the picture. On acceptance, wait for
+    /// Whether the open game has display settings of its own. None without a
+    /// game, or if its file can't be read, so it uses the shared ones.
+    pub fn own_display(&self) -> Option<bool> {
+        let (game, _) = self.game_display();
+        game.readable.then_some(game.own.is_some())
+    }
+
+    /// Give the paused game its own display settings, starting from those in
+    /// use, or return it to the shared ones. On acceptance, wait for
+    /// Observation::edit_result before another edit.
+    pub fn set_own_display(&mut self, profile: &Path, own: bool) -> bool {
+        let next = own.then(|| self.display());
+        self.change_game_display(profile, next)
+    }
+
+    fn change_game_display(&mut self, profile: &Path, next: Option<display::Settings>) -> bool {
+        if !self.can_edit_bindings() {
+            return false;
+        }
+        let (game, digest) = self.game_display();
+        let old = game.own;
+        game.readable && self.queue_settings(profile, Change::GameDisplay { old, next, digest })
+    }
+
+    /// Save how the window draws the picture, for the open game alone if it
+    /// has its own settings. On acceptance, wait for
     /// Observation::edit_result before another edit.
     pub fn change_display(&mut self, profile: &Path, next: display::Settings) -> bool {
         if !self.can_edit_bindings() {
             return false;
+        }
+        if self.own_display() == Some(true) {
+            return self.change_game_display(profile, Some(next));
         }
         let old = self.display;
         self.queue_settings(profile, Change::Display { old, next })

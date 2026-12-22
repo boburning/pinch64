@@ -846,6 +846,75 @@ fn display_settings_save_only_while_paused() {
     );
 }
 
+#[test]
+fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
+    let scratch = Scratch::new("game-display");
+    let profile = &scratch.0;
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
+    let digest = [7; 32];
+    let play = |player: &mut Player| {
+        let mut output = player.exchange.output.lock().unwrap();
+        output.phase = Phase::Paused;
+        output.save_digest = digest;
+        output.game_display = GameDisplay::load(profile, digest);
+    };
+    let settle = |player: &mut Player, accepted: bool| {
+        assert!(accepted);
+        wake.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
+    };
+    let shared = crate::DisplaySettings::default().next_crop();
+    assert_eq!(player.own_display(), None);
+    assert!(!player.set_own_display(profile, true), "no game");
+    play(&mut player);
+    assert_eq!(player.own_display(), Some(false));
+    let accepted = player.change_display(profile, shared);
+    settle(&mut player, accepted);
+
+    // The game starts from what is in use, and then changes alone.
+    let accepted = player.set_own_display(profile, true);
+    settle(&mut player, accepted);
+    assert_eq!(
+        (player.own_display(), player.display()),
+        (Some(true), shared)
+    );
+    let own = shared.next_size();
+    let accepted = player.change_display(profile, own);
+    settle(&mut player, accepted);
+    assert_eq!(player.display(), own);
+    assert_eq!(crate::DisplaySettings::load(profile).unwrap(), shared);
+
+    // The next start of the game has them, and no other game does.
+    *player.exchange.output.lock().unwrap() = Output::default();
+    assert_eq!(player.display(), shared);
+    play(&mut player);
+    assert_eq!(player.display(), own);
+    assert_eq!(GameDisplay::load(profile, [8; 32]).own, None);
+
+    let accepted = player.set_own_display(profile, false);
+    settle(&mut player, accepted);
+    assert_eq!(
+        (player.own_display(), player.display()),
+        (Some(false), shared)
+    );
+
+    // An unreadable file is kept, and the game uses the shared settings.
+    let path = profile.join(format!("display-{}.bin", "07".repeat(32)));
+    fs::write(&path, b"damaged").unwrap();
+    play(&mut player);
+    assert_eq!((player.own_display(), player.display()), (None, shared));
+    assert!(!player.set_own_display(profile, true));
+    let accepted = player.change_display(profile, own);
+    settle(&mut player, accepted);
+    assert_eq!(crate::DisplaySettings::load(profile).unwrap(), own);
+    assert_eq!(fs::read(&path).unwrap(), b"damaged");
+    player.finish().unwrap();
+}
+
 /// A worker playing an idle guest that waits for interrupts. With `video`
 /// the guest starts the VI, so every request reaches a field. Without it
 /// every request ends at its budget.

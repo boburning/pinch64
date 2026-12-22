@@ -362,7 +362,7 @@ a hotkey would get Tab, \` or punctuation, and **Reset all keys** restores
 Tab, F8 and the hotkeys as well. A
 trigger that changes speed stays out of the game until you release it.
 
-Three more choices in the pause menu change how the window draws the picture.
+More choices in the pause menu change how the window draws the picture.
 You can see the effect behind the menu.
 
 - **Picture size.** **Fit** (the default) is the largest 4:3 picture that
@@ -386,8 +386,13 @@ You can see the effect behind the menu.
   Without a usable graphics card, or with `SLINT_BACKEND=winit-software`,
   the window always draws hard edges and some lines can be a pixel taller.
 
-They are saved in the profile at once and apply to every game. They do not
-change the game, its internal resolution, its own filtering or screenshots.
+They are saved in the profile at once and apply to every game. To keep other
+choices for one game, set **Picture settings** to **This game** first. It starts
+from what you see, and the rows below it then change only that game. A changed
+or patched copy counts as another game. **Every game** discards the game's own
+choices and returns to the shared ones.
+
+None of these change the game, its internal resolution, its own filtering or screenshots.
 
 Open **Keyboard…** while paused to see all current bindings. Game controls,
 Tab and punctuation use physical US keyboard positions. For F1 to F12,

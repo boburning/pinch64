@@ -1616,6 +1616,7 @@ fn repeated_speed_changes_stay_on_their_row() {
         Intent::FastLimit,
         Intent::SlowSpeed,
         Intent::FastAudio,
+        Intent::PictureScope,
         Intent::PictureSize,
         Intent::PictureCrop,
         Intent::PictureScaling,
@@ -1641,25 +1642,46 @@ fn repeated_speed_changes_stay_on_their_row() {
         }
     }
     // The last rows in view say each choice.
-    for (sharp, crop, labels) in [
-        (true, 4, ["Picture scaling · Sharp", "Crop edges · 4%"]),
-        (false, 0, ["Picture scaling · Smooth", "Crop edges · Off"]),
-    ] {
+    use crate::{PictureScope as Scope, PictureSize as Size};
+    let choices = [
+        (
+            (true, 4, Size::Whole, Scope::ThisGame),
+            ["Sharp", "4%", "Whole multiple", "This game"],
+        ),
+        (
+            (false, 0, Size::Fit, Scope::EveryGame),
+            ["Smooth", "Off", "Fit", "Every game"],
+        ),
+        (
+            (false, 0, Size::Stretch, Scope::Unreadable),
+            ["Smooth", "Off", "Stretch", "Couldn’t read this game’s"],
+        ),
+    ];
+    for ((sharp, crop, picture_size, picture_scope), values) in choices {
         ui.set_screen(Screen {
             sharp,
             crop,
+            picture_size,
+            picture_scope,
             ..paused.clone()
         });
         draw(&ui);
-        for label in labels {
-            assert!(
-                ElementHandle::find_by_accessible_label(&ui, label)
-                    .next()
-                    .is_some(),
-                "{label}"
-            );
+        let rows = [
+            "Picture scaling",
+            "Crop edges",
+            "Picture size",
+            "Picture settings",
+        ];
+        for (row, value) in rows.into_iter().zip(values) {
+            let label = format!("{row} · {value}");
+            let row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+            let row = row.unwrap_or_else(|| panic!("no {label}"));
+            let usable = !label.contains("Couldn’t");
+            assert_eq!(row.accessible_enabled(), Some(usable), "{label}");
         }
     }
+    ui.set_screen(paused.clone());
+    draw(&ui);
     // A failed save explains itself at the top of the list, in view.
     keystroke(&ui, Key::Space);
     assert_eq!(requests.take(), [Intent::PictureScaling]);

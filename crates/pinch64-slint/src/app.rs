@@ -20,7 +20,7 @@ use slint::{
 
 use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
-use crate::{AppWindow, Intent, PictureSize, Question, Screen, video};
+use crate::{AppWindow, Intent, PictureScope, PictureSize, Question, Screen, video};
 
 mod artwork;
 pub(crate) mod brand;
@@ -768,6 +768,11 @@ impl Desktop {
                 let accepted = self.player.change_speed(&self.profile, next);
                 self.save_row(intent, accepted)
             }
+            Intent::PictureScope if self.display_readable && self.row_saving.is_none() => {
+                let own = self.player.own_display() == Some(false);
+                let accepted = self.player.set_own_display(&self.profile, own);
+                self.save_row(intent, accepted)
+            }
             Intent::PictureSize | Intent::PictureCrop | Intent::PictureScaling
                 if self.display_readable && self.row_saving.is_none() =>
             {
@@ -1005,7 +1010,10 @@ impl Desktop {
             let messages = ui.global::<crate::PlayerMessages>();
             let picture = matches!(
                 row,
-                Intent::PictureSize | Intent::PictureCrop | Intent::PictureScaling
+                Intent::PictureScope
+                    | Intent::PictureSize
+                    | Intent::PictureCrop
+                    | Intent::PictureScaling
             );
             match next.edit_result {
                 Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
@@ -1196,6 +1204,11 @@ impl Desktop {
                 .as_ref()
                 .is_some_and(|cheats| !cheats.list.cheats().is_empty()),
             speed_editable: self.speed_readable && self.row_saving.is_none(),
+            picture_scope: match self.player.own_display() {
+                Some(true) => PictureScope::ThisGame,
+                Some(false) => PictureScope::EveryGame,
+                None => PictureScope::Unreadable,
+            },
             picture_size: match display.size {
                 pinch64_player::PictureSize::Fit => PictureSize::Fit,
                 pinch64_player::PictureSize::Whole => PictureSize::Whole,

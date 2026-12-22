@@ -876,6 +876,7 @@ struct Output {
     active_presence: [Presence; gamepad::PORTS],
     game_ports: Option<GamePorts>,
     game_ports_uncertain: bool,
+    pub(crate) game_display: GameDisplay,
     game_card_available: bool,
     card_risk: CardRisk,
     cards: [u8; gamepad::PORTS],
@@ -1438,6 +1439,12 @@ impl Player {
 
     pub(crate) fn set_toggles(&mut self, toggles: Toggles) {
         self.exchange.input.lock().unwrap().set_toggles(toggles);
+    }
+
+    /// How the open game overrides the display settings, and its digest.
+    pub(crate) fn game_display(&self) -> (GameDisplay, [u8; 32]) {
+        let output = self.exchange.observation();
+        (output.game_display, output.save_digest)
     }
 
     pub(crate) fn can_edit_bindings(&self) -> bool {
@@ -2144,6 +2151,7 @@ impl Player {
                         }
                         Change::Speed { next, .. } => *self.exchange.speed.lock().unwrap() = next,
                         Change::Display { next, .. } => self.display = next,
+                        Change::GameDisplay { next, .. } => output.game_display.own = next,
                     }
                 }
                 result
@@ -3102,7 +3110,31 @@ struct TemporaryState {
 struct Opened {
     active: Active,
     game_ports: Option<GamePorts>,
+    game_display: GameDisplay,
     cheats: Option<Arc<GameCheats>>,
+}
+
+/// How the open game overrides the shared display settings.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct GameDisplay {
+    /// False without a game, or if its file can't be read.
+    pub(crate) readable: bool,
+    pub(crate) own: Option<DisplaySettings>,
+}
+
+impl GameDisplay {
+    fn load(profile: &Path, digest: [u8; 32]) -> Self {
+        match DisplaySettings::load_game(profile, digest) {
+            Ok(own) => Self {
+                readable: true,
+                own,
+            },
+            Err(error) => {
+                report_error!("read the game's display settings: {error}");
+                Self::default()
+            }
+        }
+    }
 }
 
 struct Active {
@@ -3222,6 +3254,7 @@ impl Active {
             return Err(Problem::BufferedEepromUnavailable);
         }
         let game_ports = GamePorts::load(&request.profile, image.sha256()).ok();
+        let game_display = GameDisplay::load(&request.profile, image.sha256());
         let LaunchPorts {
             presence,
             paks,
@@ -3282,6 +3315,7 @@ impl Active {
                 mixer: Mixer::default(),
             },
             game_ports,
+            game_display,
             cheats,
         })
     }
@@ -4051,6 +4085,7 @@ fn run(
                         let Opened {
                             active: mut session,
                             game_ports,
+                            game_display,
                             cheats,
                         } = opened;
                         if std::env::var_os("PINCH64_INPUT_DIGEST").is_some_and(|v| v == "1") {
@@ -4060,6 +4095,7 @@ fn run(
                         output.native_rsp = Some(session.session.native_rsp());
                         output.active_presence = session.presence;
                         output.game_ports = game_ports;
+                        output.game_display = game_display;
                         output.game_ports_uncertain = false;
                         output.expansion_active = session.session.hardware().expansion_pak;
                         output.buffered_eeprom =
