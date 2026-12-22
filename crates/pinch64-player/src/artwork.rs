@@ -23,8 +23,9 @@ const SIDE: u32 = 512;
 /// A larger file is not a picture of a game box.
 const FILE_LIMIT: u64 = 32 << 20;
 const SOURCE_SIDE: u32 = 8192;
-/// For decoding one picture, and nearly all that takes. It is enough for
-/// 8192x8192 with 8 bits a channel, unless a JPEG is progressive.
+/// For decoding one picture, apart from its file and any metadata in it.
+/// It is enough for 8192x8192 with 8 bits a channel, unless a JPEG is
+/// progressive or has a scan for each channel.
 const MEMORY: u64 = 256 << 20;
 
 /// Opaque or not, as rows of RGBA with plain alpha.

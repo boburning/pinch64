@@ -462,7 +462,13 @@ impl Library {
     /// Why a press just now changed no picture. It replaces older troubles.
     fn refuse_picture(&mut self, game: [u8; 32], trouble: LibraryStatus) {
         self.trouble = None;
+        self.add_picture_trouble(game, trouble);
+    }
+
+    /// A new one was not seen yet, even if the last one of this game was.
+    fn add_picture_trouble(&mut self, game: [u8; 32], trouble: LibraryStatus) {
         self.picture_troubles.insert(game, trouble);
+        self.picture_trouble_shown.take_if(|shown| *shown == game);
     }
 
     fn drop_shown_trouble(&mut self) {
@@ -481,7 +487,7 @@ impl Library {
                 ArtworkError::Source => LibraryStatus::PictureNotRead,
                 ArtworkError::Profile => LibraryStatus::PictureNotSaved,
             };
-            self.picture_troubles.insert(game, trouble);
+            self.add_picture_trouble(game, trouble);
         }
         self.pictures.want(id);
         self.view.picture = self.pictures.state();
@@ -1020,5 +1026,21 @@ mod tests {
         assert_eq!(seen, LibraryStatus::PictureNotRead);
         library.search("one");
         assert_eq!(status(Some(games[2]), &mut library), LibraryStatus::Ready);
+
+        // A press shows its failure over an older trouble of the panel.
+        library.trouble = Some(LibraryStatus::FavoriteNotSaved);
+        library.refuse_picture(games[0], LibraryStatus::PictureBusy);
+        let seen = status(Some(games[0]), &mut library);
+        assert_eq!(seen, LibraryStatus::PictureBusy);
+        // The next failure waits for its game while a trouble hides it.
+        library.trouble = Some(LibraryStatus::FavoriteNotSaved);
+        library.add_picture_trouble(games[0], LibraryStatus::PictureNotRead);
+        for id in [Some(games[0]), Some(games[1])] {
+            let seen = status(id, &mut library);
+            assert_ne!(seen, LibraryStatus::PictureNotRead);
+        }
+        library.trouble = None;
+        let seen = status(Some(games[0]), &mut library);
+        assert_eq!(seen, LibraryStatus::PictureNotRead);
     }
 }
