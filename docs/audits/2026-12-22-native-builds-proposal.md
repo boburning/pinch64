@@ -100,7 +100,24 @@ Four rules hold the design together:
 
 It comes first because everything in [section 6](#6-if-the-test-passes) depends on its result. It needs no player change and no product code. It runs on the research branch's runtime.
 
-**One measurement before the test.** Under the coarse timing contract with compiled RSP code, measure what share of emulation-thread CPU the CPU interpreter takes on the five speed-test games. It needs no new code. It is reported, not gated, and it orders later work: if the share is small, the CPU switch cannot be visible on any host that allows an interpreter, and the graphics switch goes ahead of the code generator comparison in phase C. Native builds are still tested, because they are the goal and because some hosts forbid runtime code generation.
+**One measurement was taken before the test,** on December 22: where emulation-thread time goes under the coarse timing contract with compiled RSP code. It used the #1838 branch with timers added in a scratch copy, on seven authorized games (the five speed-test games and two more), over 2,700 fields of each attract sequence with no input, on one cloud host with software Vulkan. Per-game figures stay in private session evidence.
+
+| Part of emulation-thread time | Share |
+|---|---|
+| CPU interpreter | 16–33%, median 25% |
+| Burst overhead and instructions that take the reference step | 4–11% |
+| Compiled RSP code | 15–29% |
+| RSP instructions that take the core's own step, with RDP command intake (split on three games) | 12–29% |
+| Device upkeep (same three games) | 1–2% |
+| Outside the run loop: renderer front end and per-field host work | 15–28% |
+
+It decides three things:
+
+- **The CPU switch is worth testing and is not the main speed lever.** If compiled CPU code cost nothing, the gain on this host would be at most 1.19 to 1.49 times.
+- **The graphics path is the largest share.** RSP work, RDP intake and the work outside the run loop together take more than half of the thread in the three games that were split, audio tasks included. So the graphics switch goes ahead of the code generator comparison, and the stepped RSP instructions and RDP intake are the first thing to split further.
+- **Slowdown removal is real but narrow in attract sequences.** Against the exact machine, the coarse contract drew up to 1.1% more frames in six games, and half the CPU cost brought that to 0.2–2.7%. In the one game of the seven whose logic is known to follow frame time, the coarse contract drew 14% more frames and half the CPU cost 15% more; one stretch went from about 300 frames per 600 fields to about 590. Heavy scenes in play were not measured.
+
+Native builds are still tested, because they are the goal and because some hosts forbid runtime code generation.
 
 **Games.** Three with a public decompilation to score against, and two without one. Choose the three keyed games from the [owner-supplied candidates](../EXECUTION_STRATEGY.md#validation-corpus), for different engines. Choose the two unkeyed games from the authorized library, and record privately which they are and that no public decompilation or symbol map was found for them. Draw the order of the five at random and record it before the first run. Use each answer key for scoring only: keep it out of discovery, out of Git and out of the kit, as the [existing scoring rule](../EXECUTION_STRATEGY.md#learning-from-misses) requires. Check each key's terms before use.
 
@@ -155,7 +172,7 @@ Starts when phase A passes, and then continues for as long as the catalogue grow
 
 Starts when phase A passes, [section 7](#7-the-base-runtime)'s gate passes and the owner has decided the D23 and D30 row. It can run alongside phase B, because it needs only the kit format and one working game.
 
-- Choose the code generator that runs on the player's machine. Compare in paired agent runs: a C emitter with a bundled compiler, as N64Recomp-X ships; a Cranelift translator that reads the same map; and N64Recomp's in-memory generator, if it can host the game's own kernel. Measure build time, replay equality and emulation-thread CPU.
+- After the graphics switch has its first result, choose the code generator that runs on the player's machine. Compare in paired agent runs: a C emitter with a bundled compiler, as N64Recomp-X ships; a Cranelift translator that reads the same map; and N64Recomp's in-memory generator, if it can host the game's own kernel. Measure build time, replay equality and emulation-thread CPU.
 - Build pipeline: identify the ROM by hash, fetch or read its kit, generate code, warm renderer caches, write the built-game folder. Resumable, with a progress report and a shareable log.
 - Player: library, Build and Rebuild, a queue, a per-game page that says which switches are on and what checked them, and plain play for everything else.
 
@@ -163,7 +180,7 @@ Starts when phase A passes, [section 7](#7-the-base-runtime)'s gate passes and t
 
 ### Phase D — gains and later switches
 
-Starts when phase B's gate passes, and then continues. The order of the last two items follows the measurement taken before phase A.
+Starts when phase B's gate passes, and then continues. The graphics switch may start earlier, alongside phase A, because the measurement before phase A puts the largest share of time on the graphics path and it needs no code map.
 
 Keep one catalogue of methods, ordered by how little per-game knowledge each needs. Each kit names the method it uses and carries its measurement.
 
@@ -252,10 +269,10 @@ The [reuse audit](2026-12-22-reuse-audit.md) sorts the whole repository into reu
 
 | Risk | Sign | Response |
 |---|---|---|
-| Compiled CPU code is not visible to a player | The measurement before phase A shows a small interpreter share | Native builds stay for hosts without runtime code generation; the graphics switch moves ahead |
+| Compiled CPU code is not visible to a player | Measured: the interpreter takes 16–33% of thread time, so the most it can give is 1.19 to 1.49 times | Native builds stay for hosts without runtime code generation and as the base for later switches; the graphics switch moves ahead |
 | Whole functions cannot run with the game's own kernel | A2 fails on interrupts or resumed threads | The A2 fallback row: the kernel switch, once |
 | A game does not tolerate coarse timing | Its route fails on the base runtime | Per-kit timing settings; the timing record; Exact for that game |
-| Slowdown removal changes little | No span on the five games meets the A3 measure | A3's second way; then kits claim no gain |
+| Slowdown removal changes little | Measured in attract sequences: large in one game whose logic follows frame time, 3% or less in six others. No span on the five games meets the A3 measure | A3's second way; then kits claim no gain |
 | Cost per game does not fall | Phase B stop rule | Better guide and tools, machine play, then a smaller catalogue |
 | Agent-only gates pass and nobody wants the result | No interest after a preview | The early release and community notes; the owner confirmations |
 | Agents cannot judge how a gain feels | A fault that picture checks miss reaches players | Every switch is opt-in and says what checked it |
@@ -264,8 +281,8 @@ The [reuse audit](2026-12-22-reuse-audit.md) sorts the whole repository into reu
 ## 12. First issues to open
 
 1. Record the two decisions that phase A needs.
-2. Measure the CPU interpreter's share of thread time under the coarse contract.
-3. Make CPU cost a setting and sweep it on five games; count distinct frames in frozen spans.
+2. Split the graphics path's time under the coarse contract: stepped RSP instructions, RDP command intake and the renderer front end. The first measurement put more than half of the thread there.
+3. Make CPU cost a setting and sweep it in heavy scenes in play; the attract-sequence sweep is done.
 4. Choose and freeze the five games, their scoring routes and the measures.
 5. Bus log and checkpointed replay under the coarse contract, with a running instruction counter and a bus-read hook.
 6. Code map in N64Recomp's symbol format: move the #1771 builder and recogniser onto the bus log and main's code record.
@@ -278,11 +295,11 @@ The [reuse audit](2026-12-22-reuse-audit.md) sorts the whole repository into reu
 
 ## 13. Not verified
 
-- Nothing in this proposal was built or run.
+- Apart from the measurement in section 5, nothing in this proposal was built or run.
 - **Whole functions compiled ahead of time with the game's own kernel are untested.** The research branch compiles short regions at run time from live RAM, on x86-64 only, ending at every call. A2 tests the new design.
-- **Slowdown removal is unmeasured here.** The contract's CPU cost is a constant today. Under it one game's race started 36 fields sooner, and the tracker attributes that to faster loading. The core charges no time per triangle, so only CPU-bound slowdown remains to remove.
+- **Slowdown removal was measured in attract sequences only,** by counting flips to another frame buffer, in one run per game at two ticks and at one. Windows were not aligned in guest time, and pictures were not compared. Heavy scenes in play are unmeasured. The contract's CPU cost is a constant today; the sweep changed it in a scratch copy. The core charges no time per triangle, so only CPU-bound slowdown remains to remove.
 - **The rate rises above the original target only where game logic follows frame time.** That was confirmed for two games from outside sources: GoldenEye 007, for which Project64 ships an overclock as a default enhancement, and Perfect Dark, whose decompilation scales its update by frame time. Most games have a fixed step.
-- The CPU interpreter's share of thread time under the coarse contract is unknown. The speed-test record does not give it.
+- The time shares in section 5 come from one cloud host with software Vulkan, one run per game with two games repeated (time within 5%, counts identical), attract sequences only, and timers that were not reviewed. A real GPU changes the renderer's share. The split of the RSP path covers three games.
 - The replay design was reviewed against the core and not built. Its log must also carry Count, Random and Cause reads, and floating-point Inexact must be masked.
 - 2× rendering has limits above native scale that are separate from D32: host Block and Tile uploads are off, interlaced fields keep native height, and scaled samples are lost on restore.
 - The thresholds in section 5 are proposals. No project result yet shows what share of play a map covers on a route it never saw.
