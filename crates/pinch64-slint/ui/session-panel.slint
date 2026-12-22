@@ -351,7 +351,7 @@ export component SessionPanel inherits FocusScope {
                     caption: root.screen.picture-scope == PictureScope.this-game ? @tr("Picture settings · This game")
                         : root.screen.picture-scope == PictureScope.every-game ? @tr("Picture settings · Every game")
                         : @tr("Picture settings · Couldn’t read this game’s");
-                    enabled: root.idle && root.screen.display-editable && root.screen.picture-scope != PictureScope.unreadable;
+                    enabled: root.idle && root.screen.picture-scope != PictureScope.unreadable;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.picture-scope); }

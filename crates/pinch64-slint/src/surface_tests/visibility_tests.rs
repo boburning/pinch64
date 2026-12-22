@@ -387,9 +387,9 @@ fn rapid_menu_navigation_keeps_diagnostics_in_view_after_a_full_lap() {
     use MenuCommand::{Next, Previous};
 
     testing_backend();
-    // The tenth step wraps to Resume. Give the two groups the same time
+    // The eleventh step wraps to Resume. Give the two groups the same time
     // regardless of how many strokes arrive between updates.
-    for (command, first, second) in [(Next, 9, 10), (Next, 10, 9), (Previous, 1, 10)] {
+    for (command, first, second) in [(Next, 10, 11), (Next, 11, 10), (Previous, 1, 11)] {
         let ui = AppWindow::new().unwrap();
         ui.window().set_size(LogicalSize::new(1060., 690.));
         ui.set_screen(Screen {
@@ -1679,6 +1679,19 @@ fn repeated_speed_changes_stay_on_their_row() {
             let usable = !label.contains("Couldn’t");
             assert_eq!(row.accessible_enabled(), Some(usable), "{label}");
         }
+    }
+    // Without a readable shared file a game can still get its own settings.
+    ui.set_screen(Screen {
+        display_editable: false,
+        ..paused.clone()
+    });
+    draw(&ui);
+    for (label, usable) in [
+        ("Picture settings · Every game", true),
+        ("Picture size · Fit", false),
+    ] {
+        let row = ElementHandle::find_by_accessible_label(&ui, label).next();
+        assert_eq!(row.unwrap().accessible_enabled(), Some(usable), "{label}");
     }
     ui.set_screen(paused.clone());
     draw(&ui);

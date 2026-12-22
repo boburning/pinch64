@@ -768,7 +768,9 @@ impl Desktop {
                 let accepted = self.player.change_speed(&self.profile, next);
                 self.save_row(intent, accepted)
             }
-            Intent::PictureScope if self.display_editable() => {
+            Intent::PictureScope
+                if self.view.own_display.is_some() && self.row_saving.is_none() =>
+            {
                 let accepted = self.player.toggle_own_display(&self.profile);
                 self.save_row(intent, accepted)
             }
@@ -1124,7 +1126,8 @@ impl Desktop {
         }
     }
 
-    /// The file that the picture rows change can be read: the game's own if
+    /// Whether the picture size, crop and scaling can change: no row is
+    /// being saved, and their file could be read. That is the game's own if
     /// it has one, or else the shared one.
     fn display_editable(&self) -> bool {
         (self.display_readable || self.view.own_display == Some(true)) && self.row_saving.is_none()
@@ -1297,6 +1300,7 @@ fn picture_rows_follow_the_file_in_use() {
         // The shared file can't be read, which a game's own doesn't need.
         (Some(true), false, PictureScope::ThisGame, true),
         (Some(false), false, PictureScope::EveryGame, false),
+        (None, false, PictureScope::Unreadable, false),
     ] {
         let desktop = &mut *app.borrow_mut();
         desktop.display_readable = readable;
