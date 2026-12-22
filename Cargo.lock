@@ -3758,6 +3758,7 @@ dependencies = [
  "crc32fast",
  "pinch64-core",
  "pinch64-host",
+ "pinch64-hybrid",
  "serde",
  "serde_json",
  "sha2",
@@ -3776,6 +3777,16 @@ dependencies = [
  "same-file",
  "sha2",
  "zip",
+]
+
+[[package]]
+name = "pinch64-hybrid"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "libc",
+ "pinch64-core",
+ "sha2",
 ]
 
 [[package]]

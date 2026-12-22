@@ -237,6 +237,9 @@ pub struct Machine {
     pub(crate) rsp_lead: crate::reference::RspLead,
     /// Host policy and code, not guest state: see [`Self::set_native_rsp`].
     pub(crate) rsp_blocks: crate::rsp::Blocks,
+    /// Research engine and its host-side maps, not guest state.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) flat: Option<Box<crate::reference::flat::Flat>>,
 }
 
 /// A summary: the CPU boundary and which profile parts are present, without
@@ -318,6 +321,8 @@ impl Machine {
             rdp_defer_active: false,
             rsp_lead: Default::default(),
             rsp_blocks: Default::default(),
+            #[cfg(feature = "flat-runtime")]
+            flat: None,
         }
     }
 

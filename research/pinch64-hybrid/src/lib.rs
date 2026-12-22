@@ -1,0 +1,543 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Research prototype: a hybrid CPU runtime in which the guest keeps its own
+//! kernel and device code, prepared native code is optional, and an
+//! interpreter over live RDRAM is the general fallback.
+//!
+//! Nothing here recognizes a library, a service or a title. Frequently
+//! visited code is prepared automatically from live words, in this run or an
+//! earlier one, and runs only while RDRAM still holds those words. See
+//! `pinch64_core::flat` for the execution contract.
+
+mod prepare;
+pub mod region;
+
+use pinch64_core::flat::{self, FlatBurst, FlatEngine, FlatExit};
+use prepare::{Installed, Preparer};
+use region::Region;
+use std::ffi::c_void;
+use std::path::PathBuf;
+
+const LINE: usize = 32;
+const PAGE: usize = 4096;
+/// Visits to an entry before its code is prepared.
+const LEARN_AFTER: u32 = 32;
+/// Bursts between checks for finished preparation.
+const POLL_BURSTS: u32 = 256;
+
+type RegionFn = unsafe extern "C" fn(*mut Ctx) -> i32;
+
+/// `Ctx` in `csrc/sem.h`, field for field.
+#[repr(C)]
+struct Ctx {
+    r: *mut u64,
+    f: *mut u64,
+    hi: *mut u64,
+    lo: *mut u64,
+    fcsr: *mut u32,
+    ram: *mut u8,
+    hidden: *mut u8,
+    written: *mut u64,
+    map: *mut u32,
+    code_pages: *const u8,
+    code_lines: *const u8,
+    pc: u64,
+    branch_pc: u64,
+    resume_pc: u64,
+    left: i64,
+    slot: u32,
+    cop1: u32,
+    fast_fp: u32,
+    full: u32,
+    fill: unsafe extern "C" fn(*mut c_void, u32) -> u32,
+    fill_with: *mut c_void,
+    code_store: unsafe extern "C" fn(*mut c_void, u32, u32),
+    hot: unsafe extern "C" fn(*mut c_void, u32),
+    engine: *mut c_void,
+    entries: *mut u32,
+    heat: *mut u8,
+    ram_bytes: u32,
+    learn: u32,
+    stale: u32,
+    reserved: u32,
+    interpreted: u64,
+    native: u64,
+    native_calls: u64,
+}
+
+unsafe extern "C" {
+    fn hybrid_burst(
+        context: *mut Ctx,
+        find: unsafe extern "C" fn(*mut c_void, u32) -> Option<RegionFn>,
+    ) -> i32;
+}
+
+/// What the runtime may do beyond interpreting.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// Prepare frequently visited code in the background.
+    pub prepare: bool,
+    /// Keep prepared code here and use it again on the next launch.
+    pub cache: Option<PathBuf>,
+    /// Refuse to install one region in this many, chosen by digest, so that
+    /// it must run through the fallback. 1 withholds everything.
+    pub withhold: Option<u64>,
+}
+
+impl Options {
+    /// `PINCH64_HYBRID=interpret|prepare`, `PINCH64_HYBRID_CACHE=DIR` and
+    /// `PINCH64_HYBRID_WITHHOLD=N`. `None` when the runtime is not requested.
+    pub fn from_environment() -> Option<Self> {
+        let mode = std::env::var("PINCH64_HYBRID").ok()?;
+        assert!(
+            matches!(mode.as_str(), "interpret" | "prepare"),
+            "PINCH64_HYBRID must be interpret or prepare"
+        );
+        let prepare = mode == "prepare";
+        Some(Self {
+            prepare,
+            cache: std::env::var_os("PINCH64_HYBRID_CACHE")
+                .map(PathBuf::from)
+                .filter(|_| prepare),
+            withhold: std::env::var("PINCH64_HYBRID_WITHHOLD")
+                .ok()
+                .map(|count| count.parse().expect("a count")),
+        })
+    }
+}
+
+/// Host counters, not guest state.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Counters {
+    pub interpreted: u64,
+    pub native: u64,
+    pub native_calls: u64,
+    /// Code writes that hit lines holding prepared code.
+    pub code_stores: u64,
+    pub regions_installed: u64,
+    pub regions_from_cache: u64,
+    pub regions_withheld: u64,
+    pub regions_matched: u64,
+    pub regions_mismatched: u64,
+    pub regions_discovered: u64,
+    pub compile_batches: u64,
+    pub compile_failures: u64,
+    /// CPU time of the compiler processes.
+    pub compile_cpu_ns: u64,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum State {
+    /// Its words must be compared with RDRAM before the next entry.
+    Stale,
+    Matched,
+    Mismatched,
+}
+
+struct Prepared {
+    region: Region,
+    run: RegionFn,
+    state: State,
+}
+
+struct Node {
+    region: u32,
+    next: u32,
+}
+
+/// Everything the C callbacks reach. Boxed, so its address is stable.
+struct Code {
+    regions: Vec<Prepared>,
+    nodes: Vec<Node>,
+    /// Node index plus one per RDRAM word.
+    entries: Vec<u32>,
+    pages: Vec<u8>,
+    lines: Vec<u8>,
+    heat: Vec<u8>,
+    by_page: Vec<Vec<u32>>,
+    hot: Vec<u32>,
+    ram: *const u8,
+    map: *const u32,
+    ram_bytes: usize,
+    stale: *mut u32,
+    counters: Counters,
+}
+
+// SAFETY: the raw pointers are set at each burst and used only within it.
+unsafe impl Send for Code {}
+
+pub struct Hybrid {
+    code: Option<Box<Code>>,
+    preparer: Option<Preparer>,
+    options: Options,
+    countdown: u32,
+}
+
+/// Print the CPU time of each live thread name, and of finished children.
+pub fn report_thread_cpu() {
+    let mut threads = std::collections::BTreeMap::<String, u64>::new();
+    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
+        return;
+    };
+    for task in tasks.flatten() {
+        let read = |name| std::fs::read_to_string(task.path().join(name)).unwrap_or_default();
+        let ns = read("schedstat")
+            .split(' ')
+            .next()
+            .and_then(|ns| ns.parse::<u64>().ok())
+            .unwrap_or(0);
+        *threads.entry(read("comm").trim().to_owned()).or_default() += ns;
+    }
+    eprintln!("thread cpu ns: {threads:?}");
+}
+
+fn offset(address: u32) -> usize {
+    (address & 0x1fff_ffff) as usize
+}
+
+impl Code {
+    fn new(ram_bytes: usize) -> Self {
+        Self {
+            regions: Vec::new(),
+            nodes: Vec::new(),
+            entries: vec![0; ram_bytes / 4],
+            pages: vec![0; ram_bytes / PAGE],
+            lines: vec![0; ram_bytes / LINE],
+            heat: vec![0; ram_bytes / 4],
+            by_page: vec![Vec::new(); ram_bytes / PAGE],
+            hot: Vec::new(),
+            ram: std::ptr::null(),
+            map: std::ptr::null(),
+            ram_bytes,
+            stale: std::ptr::null_mut(),
+            counters: Counters::default(),
+        }
+    }
+
+    fn install(&mut self, installed: Installed) {
+        let Installed { region, run } = installed;
+        if region
+            .spans
+            .iter()
+            .any(|(start, words)| offset(*start) + 4 * words.len() > self.ram_bytes)
+        {
+            return;
+        }
+        let index = self.regions.len() as u32;
+        for &leader in &region.leaders {
+            let entry = &mut self.entries[offset(leader) / 4];
+            self.nodes.push(Node {
+                region: index,
+                next: *entry,
+            });
+            *entry = self.nodes.len() as u32;
+        }
+        for (start, words) in &region.spans {
+            let first = offset(*start) / PAGE;
+            let last = (offset(*start) + 4 * words.len() - 1) / PAGE;
+            for page in first..=last {
+                self.pages[page] = 1;
+                if self.by_page[page].last() != Some(&index) {
+                    self.by_page[page].push(index);
+                }
+            }
+        }
+        self.regions.push(Prepared {
+            region,
+            run,
+            state: State::Stale,
+        });
+        self.counters.regions_installed += 1;
+    }
+
+    fn matches(&self, region: &Region) -> bool {
+        region.spans.iter().all(|(start, words)| {
+            // SAFETY: `install` checked the span against `ram_bytes`, and
+            // `ram` points at that many bytes during a burst.
+            let live = unsafe {
+                std::slice::from_raw_parts(self.ram.add(offset(*start)), 4 * words.len())
+            };
+            live.as_chunks::<4>()
+                .0
+                .iter()
+                .zip(words)
+                .all(|(bytes, word)| *bytes == word.to_be_bytes())
+        })
+    }
+
+    /// Whether the CPU can fetch every page of a region now. Deferred RDP
+    /// output closes pages, and the interpreter stops exactly there.
+    fn readable(&self, index: usize) -> bool {
+        self.regions[index]
+            .region
+            .spans
+            .iter()
+            .all(|(start, words)| {
+                let first = *start >> 12;
+                let last = (*start + 4 * words.len() as u32 - 1) >> 12;
+                // SAFETY: `map` has an entry for each page during a burst.
+                (first..=last)
+                    .all(|page| unsafe { *self.map.add(page as usize) } & flat::NO_READ == 0)
+            })
+    }
+
+    fn find(&mut self, pc: u32) -> Option<RegionFn> {
+        let mut node = self.entries[offset(pc) / 4];
+        while node != 0 {
+            let Node { region, next } = self.nodes[node as usize - 1];
+            let index = region as usize;
+            if self.regions[index].state == State::Stale {
+                let matched = self.matches(&self.regions[index].region);
+                if matched {
+                    self.counters.regions_matched += 1;
+                } else {
+                    self.counters.regions_mismatched += 1;
+                }
+                self.regions[index].state = if matched {
+                    State::Matched
+                } else {
+                    State::Mismatched
+                };
+                for (start, words) in &self.regions[index].region.spans {
+                    let first = offset(*start) / LINE;
+                    let last = (offset(*start) + 4 * words.len() - 1) / LINE;
+                    self.lines[first..=last].fill(1);
+                }
+            }
+            if self.regions[index].state == State::Matched && self.readable(index) {
+                return Some(self.regions[index].run);
+            }
+            node = next;
+        }
+        None
+    }
+
+    fn code_store(&mut self, physical: usize) {
+        self.counters.code_stores += 1;
+        let line = physical / LINE;
+        for &index in &self.by_page[physical / PAGE] {
+            let prepared = &mut self.regions[index as usize];
+            let covers = prepared.region.spans.iter().any(|(start, words)| {
+                let start = offset(*start);
+                (start / LINE..=(start + 4 * words.len() - 1) / LINE).contains(&line)
+            });
+            if covers {
+                prepared.state = State::Stale;
+            }
+        }
+        // Every region here is now compared before use, which marks it again.
+        self.lines[line] = 0;
+        self.heat[line * LINE / 4..(line + 1) * LINE / 4].fill(0);
+        // SAFETY: set for the burst that makes this call.
+        unsafe { *self.stale = 1 };
+    }
+
+    fn pages_written(&mut self, pages: &[u64]) {
+        for (word_index, &word) in pages.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let page = word_index * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if page >= self.by_page.len() {
+                    return;
+                }
+                for &index in &self.by_page[page] {
+                    self.regions[index as usize].state = State::Stale;
+                }
+                self.heat[page * PAGE / 4..(page + 1) * PAGE / 4].fill(0);
+            }
+        }
+    }
+}
+
+unsafe extern "C" fn find(code: *mut c_void, pc: u32) -> Option<RegionFn> {
+    // SAFETY: `burst` passes its boxed `Code`, which nothing else borrows
+    // while the C code runs. The same holds for the callbacks below.
+    unsafe { &mut *code.cast::<Code>() }.find(pc)
+}
+
+unsafe extern "C" fn code_store(code: *mut c_void, physical: u32, _bytes: u32) {
+    // SAFETY: as for `find`.
+    unsafe { &mut *code.cast::<Code>() }.code_store(physical as usize);
+}
+
+unsafe extern "C" fn hot(code: *mut c_void, pc: u32) {
+    // SAFETY: as for `find`.
+    unsafe { &mut *code.cast::<Code>() }.hot.push(pc);
+}
+
+unsafe extern "C" fn fill(with: *mut c_void, address: u32) -> u32 {
+    // SAFETY: `burst` passes a pointer to the burst's own closure reference.
+    let fill = unsafe { &mut *with.cast::<&mut dyn FnMut(u32) -> u32>() };
+    fill(address)
+}
+
+impl Hybrid {
+    pub fn new(options: Options) -> Self {
+        let preparer = options.prepare.then(|| Preparer::new(&options));
+        Self {
+            code: None,
+            preparer,
+            options,
+            countdown: 0,
+        }
+    }
+
+    pub fn options(&self) -> &Options {
+        &self.options
+    }
+
+    pub fn counters(&self) -> Counters {
+        let mut counters = self
+            .code
+            .as_ref()
+            .map_or_else(Counters::default, |code| code.counters);
+        if let Some(preparer) = &self.preparer {
+            preparer.count(&mut counters);
+        }
+        counters
+    }
+
+    /// Wait until requested preparation is finished and stored.
+    pub fn finish(&mut self) {
+        if let Some(preparer) = &mut self.preparer {
+            preparer.finish();
+        }
+    }
+
+    fn service(&mut self) {
+        let (Some(preparer), Some(code)) = (&mut self.preparer, &mut self.code) else {
+            return;
+        };
+        for installed in preparer.finished() {
+            code.install(installed);
+        }
+        let hot = std::mem::take(&mut code.hot);
+        for pc in hot {
+            if code.find(pc).is_some() {
+                continue;
+            }
+            let (ram, ram_bytes) = (code.ram, code.ram_bytes);
+            let read = |address: u32| {
+                let at = offset(address);
+                (address >> 29 == 4 && address.is_multiple_of(4) && at + 4 <= ram_bytes).then(
+                    || {
+                        // SAFETY: in range, and `ram` is live during a burst.
+                        let bytes = unsafe { std::slice::from_raw_parts(ram.add(at), 4) };
+                        u32::from_be_bytes(bytes.try_into().expect("four bytes"))
+                    },
+                )
+            };
+            if let Some(region) = Region::discover(pc, read) {
+                preparer.request(region);
+            }
+        }
+        preparer.submit();
+    }
+}
+
+impl Drop for Hybrid {
+    fn drop(&mut self) {
+        // A restore replaces the machine and with it the engine.
+        self.finish();
+        eprintln!("hybrid engine: {:?}", self.counters());
+    }
+}
+
+impl FlatEngine for Hybrid {
+    fn burst(&mut self, burst: &mut FlatBurst<'_>) -> FlatExit {
+        let ram_bytes = burst.ram.len();
+        {
+            let code = self
+                .code
+                .get_or_insert_with(|| Box::new(Code::new(ram_bytes)));
+            assert_eq!(code.ram_bytes, ram_bytes);
+            code.ram = burst.ram.as_ptr();
+            code.map = burst.map.as_ptr();
+        }
+        if self.countdown == 0 {
+            self.countdown = POLL_BURSTS;
+            self.service();
+        }
+        self.countdown -= 1;
+        let code: *mut Code = self.code.as_deref_mut().expect("created above");
+        let mut fill_with: &mut dyn FnMut(u32) -> u32 = &mut *burst.fill;
+        // SAFETY: `code` is the live box above.
+        let (entries, heat, pages, lines) = unsafe {
+            (
+                (*code).entries.as_mut_ptr(),
+                (*code).heat.as_mut_ptr(),
+                (*code).pages.as_ptr(),
+                (*code).lines.as_ptr(),
+            )
+        };
+        let mut context = Ctx {
+            r: burst.gpr.as_mut_ptr(),
+            f: burst.fpr.as_mut_ptr(),
+            hi: burst.hi,
+            lo: burst.lo,
+            fcsr: burst.fcsr,
+            ram: burst.ram.as_mut_ptr(),
+            hidden: burst.hidden.as_mut_ptr(),
+            written: burst.written.as_mut_ptr(),
+            map: burst.map.as_mut_ptr(),
+            code_pages: pages,
+            code_lines: lines,
+            pc: burst.pc,
+            branch_pc: 0,
+            resume_pc: 0,
+            left: burst.left,
+            slot: 0,
+            cop1: burst.cop1.into(),
+            fast_fp: burst.fast_fp.into(),
+            full: burst.full_fpr.into(),
+            fill,
+            fill_with: (&raw mut fill_with).cast(),
+            code_store,
+            hot,
+            engine: code.cast(),
+            entries,
+            heat,
+            ram_bytes: ram_bytes as u32,
+            learn: if self.preparer.is_some() {
+                LEARN_AFTER
+            } else {
+                0
+            },
+            stale: 0,
+            reserved: 0,
+            interpreted: 0,
+            native: 0,
+            native_calls: 0,
+        };
+        // The flag that generated code tests lives in the context.
+        // SAFETY: `code` is live and `context` outlives the call below.
+        unsafe { (*code).stale = &raw mut context.stale };
+        // SAFETY: every pointer above covers the ranges `sem.h` indexes: RDRAM
+        // addresses come from map entries, which name only installed pages.
+        let exit = unsafe { hybrid_burst(&raw mut context, find) };
+        burst.pc = context.pc;
+        burst.left = context.left;
+        burst.slot = (context.slot != 0).then_some((context.branch_pc, context.resume_pc));
+        let counters = &mut self.code.as_mut().expect("created above").counters;
+        counters.interpreted += context.interpreted;
+        counters.native += context.native;
+        counters.native_calls += context.native_calls;
+        match exit {
+            1 => FlatExit::Quantum,
+            2 => FlatExit::Step,
+            3 => FlatExit::Idle,
+            other => unreachable!("burst exit {other}"),
+        }
+    }
+
+    fn pages_written(&mut self, pages: &[u64]) {
+        if let Some(code) = &mut self.code {
+            code.pages_written(pages);
+        }
+    }
+
+    fn as_any(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}

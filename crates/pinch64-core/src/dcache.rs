@@ -167,6 +167,17 @@ impl DataCache {
         }
     }
 
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn dirty_lines(
+        &self,
+    ) -> impl Iterator<Item = (PhysicalAddress, [u8; LINE_BYTES])> + '_ {
+        self.lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.valid && line.dirty)
+            .map(|(index, line)| (backing_address(index, line.tag), line.data))
+    }
+
     /// The valid lines that hold `physical`. The cache is indexed by
     /// virtual address bits 4 to 12 and a mapped page keeps only bits 0 to
     /// 11, so a physical address can sit at two indices, through different

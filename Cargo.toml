@@ -1,5 +1,7 @@
 [workspace]
 members = ["crates/pinch64-android", "crates/pinch64-core", "crates/pinch64-desktop", "crates/pinch64-headless", "crates/pinch64-host", "crates/pinch64-libretro", "crates/pinch64-native", "crates/pinch64-player", "crates/pinch64-slint", "crates/pinch64-rdp", "crates/pinch64-sdl"]
+# A research crate that needs clang at run time and a Unix loader.
+exclude = ["research/pinch64-hybrid"]
 # Plain `cargo build` and `cargo test` need neither the renderer submodule
 # nor Slint. Build the graphical player separately from the headless pinch64.
 default-members = ["crates/pinch64-android", "crates/pinch64-core", "crates/pinch64-desktop", "crates/pinch64-headless", "crates/pinch64-host", "crates/pinch64-libretro", "crates/pinch64-sdl"]
