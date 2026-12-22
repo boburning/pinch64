@@ -20,7 +20,6 @@ instructions and RSP words:
    symbols, signatures or per-title settings.
 3. Device access, COP0, exceptions, TLB changes, and floating-point cases that
    are not plain return to the core's reference step, one instruction at a time.
-
 4. `csrc/rsp_interp.c` interprets live IMEM words. Often entered ones are found
    and compiled in the same way (`src/rsp_code.rs`), as one function for all
    the words that direct control flow reaches from them. It runs only while
@@ -44,7 +43,7 @@ From then on:
 
 | Topic | Contract |
 | --- | --- |
-| CPU time | Two CPU ticks per instruction that this crate runs, for every title, with no cache, interlock or multiply cost. An instruction that takes the reference step pays the core's own cost, without cache fills. That covers devices, COP0, LL, SC and refused floating-point cases. |
+| CPU time | Two CPU ticks per instruction that this crate runs, for every title, with no cache, interlock or multiply cost. An instruction that takes the reference step pays the core's own cost, without cache fills. That covers devices, COP0, LL, SC and refused floating-point cases. A CPU that only waits for an interrupt goes on to the next edge, which can be past the slice's end. |
 | Interleaving | The CPU runs a slice of up to 3,072 ticks (`PINCH64_HYBRID_SLICE`), ending early at a timer, video line, interrupt, transfer completion or audio buffer end. Then the RSP runs to the same time, then the devices due by then act. An instruction that needs the reference step first brings the RSP and the devices to the CPU's time, and ends the slice. |
 | RSP | 1.5 ticks for each word (`PINCH64_HYBRID_RSP`, in half ticks), with no pipeline or stalls. SP DMA copies at once and is never busy. |
 | Memory | Coherent. Neither cache is modeled and CACHE only checks its address. |
@@ -70,8 +69,18 @@ PINCH64_HYBRID=prepare PINCH64_HYBRID_CACHE=DIR pinch64 cartridge run --render R
 
 `PINCH64_HYBRID_WITHHOLD=N` refuses one prepared region in `N`, chosen by
 digest, so that it must run through the fallback. `1` refuses all of them.
-`PINCH64_HYBRID=rsp` prepares RSP code only. Counters go to standard error at the end of a run. Prepared C and libraries
-are derived from game code. Keep them private.
+`PINCH64_HYBRID=rsp` prepares RSP code only. `PINCH64_HYBRID_FIXED=1` uses the
+cache as it is and compiles nothing, for timing. Counters go to standard error
+at the end of a run. Prepared C and libraries are derived from game code. Keep
+them private.
+
+Prepared CPU code needs an x86-64-v2 host and prepared RSP code x86-64-v3 (AVX2).
+Neither is checked. A cached library is used only if its manifest and its own
+bytes have the digests recorded with them. That finds damage, not tampering.
+
+`PINCH64_HYBRID_REQUEST=N` runs at most `N` instructions per request and
+`PINCH64_HYBRID_RELOAD=N` saves and reloads the machine every `N` fields. Neither
+may change anything a run reports.
 
 ## Tests
 
@@ -88,7 +97,8 @@ prepared, a withheld region, and code beside and under deferred RDP output.
 `tests/rsp.rs` compares single RSP words and programs, interpreted and
 prepared, with the core's own RSP words for random word budgets.
 `tests/host.rs` checks that when the host draws, how much it asks for at once,
-snapshots and prepared code leave guest state alone.
+snapshots and prepared code leave guest state alone, with events placed on
+the ticks where a drawing pause could reorder them.
 `tests/machine.rs` boots a small guest in a whole machine. It continues
 snapshots in new machines, including from an exception vector,
 and restores to before a code change.
