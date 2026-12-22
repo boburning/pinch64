@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import ANY, Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_player as check
@@ -93,6 +94,43 @@ class PlayerArchive(unittest.TestCase):
         for name in ("../outside", "License", "A:bad", "nested\\bad"):
             with self.subTest(name=name), self.assertRaisesRegex(check.Failure, "Unexpected"):
                 self.archive(windows=True, extra={name: b"unexpected"})
+
+
+class PlayerDisplay(unittest.TestCase):
+    def test_one_connection_until_the_last_check_even_on_failure(self):
+        binary = Path(__file__).resolve()
+        for failure in (None, "boot", "launch"):
+            events = Mock()
+            session = events.display.Display.return_value
+            events.boot.return_value = 0.5
+            if failure:
+                getattr(events, failure).side_effect = check.Failure("player check failed")
+            with (
+                self.subTest(failure=failure),
+                patch.dict(sys.modules, Xlib=events),
+                patch.object(sys, "platform", "linux"),
+                patch.object(sys, "argv", ["check_player.py", "--executable", str(binary)]),
+                patch.object(sys, "stdout", io.StringIO()),
+                patch.object(sys, "stderr", io.StringIO()),
+                patch.object(check, "boot", events.boot),
+                patch.object(check, "launch", events.launch),
+            ):
+                self.assertEqual(check.main(), 1 if failure else 0)
+                expected = [call.display.Display(), call.boot(binary, ANY, session)]
+                if failure != "boot":
+                    expected.append(call.launch(binary, ANY, session))
+                expected.append(call.display.Display().close())
+                self.assertEqual(events.mock_calls, expected)
+
+    def test_archive_only_does_not_need_xlib(self):
+        with (
+            patch.dict(sys.modules, Xlib=None),
+            patch.object(sys, "argv", ["check_player.py", "player.zip"]),
+            patch.object(sys, "stdout", io.StringIO()),
+            patch.object(check, "check_package") as archive,
+        ):
+            self.assertEqual(check.main(), 0)
+            archive.assert_called_once_with(Path("player.zip"), ANY)
 
 
 class WindowPixels(unittest.TestCase):
