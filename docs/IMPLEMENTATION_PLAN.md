@@ -59,6 +59,9 @@ The December 20 owner-approved priority is E20
 [prepared-native gameplay and transfer](#prepared-native-gameplay-and-transfer)
 under M6-01/02. Evaluate reusable translator/runtime components, useful gameplay
 and preparation, then a frozen different-workload test before product adoption.
+On December 22 a second candidate [passed the transfer test declared for
+it](#december-22-status), with little gain from native code. That is not a pass
+of the E20 checkpoints. Its speed test comes next.
 Ordinary-player delivery continues alongside this bounded research.
 
 ## 2. Product scope
@@ -898,13 +901,37 @@ execution and standalone native exports are not release prerequisites.
 
 ### Prepared-native gameplay and transfer
 
-E20 is the next decisive native research result, using existing M6-01 [#3](https://github.com/boburning/pinch64/issues/3)
+E20 is the current native research work, using existing M6-01 [#3](https://github.com/boburning/pinch64/issues/3)
 for knowledge, preparation and generalization, M6-02 [#4](https://github.com/boburning/pinch64/issues/4)
 for runtime integration and gameplay, and M3-07 [#10](https://github.com/boburning/pinch64/issues/10)
 for measurements. Preserve the completed compiler/lifetime/diagnostic foundations
 and earlier negative results. The parked CPU campaign's reopening figures do not
 gate this changed execution premise. E17/E18 findings are inputs, not required
 positive results or a reason to repeat completed fixtures.
+
+#### December 22 status
+
+Two candidates have been measured. Neither is adopted, and neither changes the
+player, its defaults or its timing.
+
+| Candidate | Outcome |
+| --- | --- |
+| Prepared code with native services (N1, [#1771](https://github.com/boburning/pinch64/pull/1771)) | [Deferred](https://github.com/boburning/pinch64/issues/4#issuecomment-7917014279). It played one game and failed its frozen transfer on a boot-entry error. An unscored follow-up then stopped where unrecognized library code reached a device. |
+| Hybrid with the game's own kernel ([#1832](https://github.com/boburning/pinch64/pull/1832)) | [Passed its own declared transfer test](https://github.com/boburning/pinch64/issues/4#issuecomment-7939309313) on one untouched game with nothing recognized or configured. Its simpler CPU contract cut emulation cost; prepared code added little. The [strategy record](EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel) has the scope and limits. |
+
+The next step is a speed test of the second candidate, owned by #4 with #10
+measurement. It uses a looser declared timing contract, cheaper compiled RSP
+code and larger native regions, isolated from the player. The owner's pass mark
+is 1.5 times the ordinary player on several games, including one it was not
+tuned on. The games, contract, measurement and budget will be declared on #4 and
+independently reviewed before tuning. A pass leads to shared preparation
+knowledge and then the adoption checkpoint below. A clear miss ends this native
+speed goal and keeps the finding. [D29's](DECISIONS.md#d29-delivery-boundaries)
+long-term objective changes only by a separate recorded decision. Using looser
+timing in anything the owner plays needs a separate product decision.
+
+The table below describes the whole progression. Its first-game, continuation
+and transfer checks apply to each candidate that asks for adoption.
 
 | Checkpoint | Entry and owners | Acceptance and next decision |
 | --- | --- | --- |
@@ -1211,7 +1238,7 @@ below retain their narrower scope and do not impose E20 entry gates.
 
 | When | Work and owners | Decision |
 | --- | --- | --- |
-| Next native research result | M6-01/02 [#3](https://github.com/boburning/pinch64/issues/3)/[#4](https://github.com/boburning/pinch64/issues/4), with #10 measurement | Execute the four E20 checkpoints: component/contract selection, useful prepared-native gameplay, frozen transfer and adoption decision. Keep normal player work parallel and advanced feature implementation conditional on adoption. |
+| Next native research result | M6-01/02 [#3](https://github.com/boburning/pinch64/issues/3)/[#4](https://github.com/boburning/pinch64/issues/4), with #10 measurement | Declare and run the [speed test](#december-22-status) of the hybrid with the game's own kernel, then decide whether to continue to the E20 adoption checkpoint. Keep normal player work parallel and advanced feature implementation conditional on adoption. |
 | Next measured transition | M3-07 [#10](https://github.com/boburning/pinch64/issues/10), M3-02 [#2](https://github.com/boburning/pinch64/issues/2) and M3-03 [#5](https://github.com/boburning/pinch64/issues/5) | Distinguish work in generated code from setup, helpers and exits. Revisit [E19](EXECUTION_STRATEGY.md#compiler-scheduling-and-promotion) if compilation repeatedly delays play or hot work can repay promotion. Test cheaper synchronous options first. Stop when fallback, contention or wasted work consumes the gain. |
 | Alongside native work | M3-01 [#32](https://github.com/boburning/pinch64/issues/32), #5 and M5-01 [#38](https://github.com/boburning/pinch64/issues/38) | Exercise [partial RSP replacement and CPU invalidation](TESTING.md#compiled-code-replacement-cases) with authored guests. Test existing boundaries now and linked or pending code as those paths land. |
 | Next recurring failure | M2-07 [#454](https://github.com/boburning/pinch64/issues/454), #38 and M5-02 [#39](https://github.com/boburning/pinch64/issues/39) | [Regroup and replay](AGENT_TESTING.md#reclassifying-a-failure) existing evidence. Retain only fields needed to reproduce or distinguish causes. |

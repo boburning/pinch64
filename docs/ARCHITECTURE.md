@@ -6464,6 +6464,13 @@ The existing E17/E18 findings and authored receive-window evidence are inputs;
 completing or repeating those experiments is not a prerequisite for this distinct
 contract. Add only the missing semantic and ownership checks the candidate needs.
 
+The candidate that [passed its own declared transfer
+test](EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel) answers most of
+the ownership questions below by not replacing services. On its research branch
+`Machine` stays the only owner of memory, devices, RSP and snapshots, and the
+guest kernel stays the scheduler. A candidate that replaces services must still
+answer each of them.
+
 Before implementation, identify the owners of authoritative execution data,
 memory, scheduling, service state, callbacks, pending work and external effects.
 The current [player's `Active` state](../crates/pinch64-player/src/player.rs)
