@@ -1837,3 +1837,50 @@ fn picture_size_follows_the_choice_and_the_source_lines() {
         );
     }
 }
+
+#[test]
+fn a_crop_leaves_out_exactly_the_edges() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.show().unwrap();
+    ui.window().set_size(LogicalSize::new(900., 700.));
+    let [cut, edge, inside] = [[255, 0, 0], [0, 255, 0], [0, 0, 255]]
+        .map(|[r, g, b]| slint::Rgba8Pixel::new(r, g, b, 255));
+    // 8% of 640 columns is 51, and of 240 lines 19.
+    for fields in [1, 2] {
+        let (width, height) = (640, 240 * fields);
+        let mut picture = slint::SharedPixelBuffer::new(width, height);
+        for (at, pixel) in (0..).zip(picture.make_mut_slice()) {
+            let (x, y) = (at % width, at / width);
+            let column = x.min(width - 1 - x);
+            let line = y.min(height - 1 - y) / fields;
+            *pixel = if column < 51 || line < 19 {
+                cut
+            } else if column == 51 || line == 19 {
+                edge
+            } else {
+                inside
+            };
+        }
+        ui.set_game_image(slint::Image::from_rgba8(picture));
+        for (crop, exact) in [(8, true), (6, false)] {
+            ui.set_screen(Screen {
+                playing: true,
+                full: true,
+                picture_size: crate::PictureSize::Stretch,
+                crop,
+                ..Default::default()
+            });
+            draw(&ui);
+            let shown = ui.window().take_snapshot().unwrap();
+            let pixels = shown.as_slice();
+            assert_eq!(pixels.contains(&cut), !exact, "{crop}% {fields}");
+            let row = shown.width() as usize;
+            let end = pixels.len();
+            for corner in [0, row - 1, end - row, end - 1] {
+                let expected = if exact { edge } else { cut };
+                assert_eq!(pixels[corner], expected, "{crop}% {fields} {corner}");
+            }
+        }
+    }
+}

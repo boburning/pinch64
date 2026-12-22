@@ -375,7 +375,10 @@ You can see the effect behind the menu.
   which a television hid. **2%** to **8%** leaves out that much of the
   picture at every edge and enlarges the rest to the chosen size, in the same
   proportions. It cuts anything a game draws there, such as a score, so it is
-  **Off** by default.
+  **Off** by default. With Whole multiple the lines that are left decide the
+  multiple, so the picture can also get smaller: 880 instead of 960 for a
+  240-line game at 4% on a 1080-line screen. With Smooth, a trace of the
+  nearest cut pixels can blend into the outermost line.
 - **Picture scaling.** **Smooth** (the default) blends neighboring pixels.
   **Sharp** keeps hard pixel edges. Together with Whole multiple every line
   is equally tall, except in an interlaced picture at an odd multiple.
