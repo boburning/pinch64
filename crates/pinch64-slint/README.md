@@ -476,12 +476,12 @@ cheats, those that are on before the others, and **Search cheats** finds the
 rest. A cheat that Pinch64 can't use stays off and names its line. Codes
 without a name are always on.
 
-If you pick the same file twice in a row, the list starts as you left it.
-Otherwise it starts as you last played with that file. A new file starts as it
-says itself: named cheats in a text file are on, and a `.cht` file says for
-each. Pinch64 remembers what you played with for as long as the game is in
-**Recent games**, which holds eight. It goes by name, so renaming a
-cheat in the file loses its choice.
+If you pick the same file twice in a row in this window, the list starts as you
+left it. Otherwise it starts as you last played with that file. A file you have
+not played with starts as it says itself: named cheats in a text file are on,
+and a `.cht` file says for each. Pinch64 remembers what you played with for as
+long as the game is in **Recent games**, which holds eight. It goes by name, so
+renaming a cheat in the file loses its choice.
 
 With `--cheats` there is no list. The game starts with the cheats you last
 played it with, or else as the file has it. If that turns on a cheat that can't
