@@ -508,7 +508,8 @@ impl crate::Machine {
             );
             retired += report.retired;
             let vi = self.vi.as_mut()?;
-            if let Some(start) = vi.field_start.as_mut().filter(|start| start.tick == at) {
+            // A coarse runtime can report the line a few ticks late.
+            if let Some(start) = vi.field_start.as_mut().filter(|start| start.tick >= at) {
                 start.interrupted = matches!(report.exit, crate::ExecutionExit::RdpOutputPending);
             } else if matches!(report.exit, crate::ExecutionExit::EventDue { .. }) {
                 continue;

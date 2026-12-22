@@ -27,13 +27,16 @@ typedef s16 S __attribute__((vector_size(16)));
 typedef u8 B __attribute__((vector_size(16)));
 typedef V Vu __attribute__((aligned(2)));
 
-enum { RSP_WORDS = 0, RSP_STEP = 1, RSP_NEXT = 2 };
+enum { RSP_WORDS = 0, RSP_STEP = 1, RSP_NEXT = 2, RSP_INTERPRET = 3 };
+enum { RSP_NONE = 1 };
+
+struct RspCtx;
+// The context, DMEM and IMEM, scalar registers, vector registers and
+// accumulator slices (high, middle, low) never overlap.
+typedef int (*RspRegion)(struct RspCtx *__restrict, u8 *__restrict, u32 *__restrict,
+                         Vu *__restrict, Vu *__restrict);
 
 typedef struct RspCtx {
-  u32 *r;
-  Vu *v;
-  Vu *acc;  // High, middle, low.
-  u8 *mem;  // DMEM, then IMEM.
   const u16 *rcp, *rsq;
   // Flags as lane masks: carry and not-equal halves of VCO, compare and
   // clip halves of VCC, and VCE.
@@ -47,11 +50,26 @@ typedef struct RspCtx {
   // SP COP0 registers that cannot change while the RSP runs on its own.
   u32 cop0_known;
   u32 cop0[8];
-  void *entries;
+  // One entry per IMEM word: prepared code, RSP_NONE, or 0 to ask the engine.
+  size_t *table;
+  void *engine;
   u64 native;
 } RspCtx;
 
+#define RSP RspCtx *const c, u8 *const m, u32 *const r, Vu *const v, Vu *const acc
+#define RSP_ARGS c, m, r, v, acc
+
 #define PC_MASK 0xffcu
+
+// Generated code is C++ so that the front end folds each constant word. The
+// interpreter is C.
+#ifdef __cplusplus
+#define RSP_OP(name) template <u32 w> AI int name(RSP)
+#define RSP_CALL(name) name<w>(RSP_ARGS)
+#else
+#define RSP_OP(name) AI int name(RSP, const u32 w)
+#define RSP_CALL(name) name(RSP_ARGS, w)
+#endif
 
 AI u32 rbe32(const u8 *p) { u32 v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
 AI u16 rbe16(const u8 *p) { u16 v; memcpy(&v, p, 2); return __builtin_bswap16(v); }
@@ -93,36 +111,36 @@ AI V routed(V s, u32 e) {
   }
 }
 
-AI void accumulate(RspCtx *c, V high, V middle, V low) {
-  const V l = c->acc[2] + low;
+AI void accumulate(RSP, V high, V middle, V low) {
+  const V l = acc[2] + low;
   const V carry = below(l, low);
-  const V partial = c->acc[1] + middle;
-  const V m = partial - carry;
-  const V carry2 = below(partial, middle) | below(m, partial);
-  c->acc[0] = c->acc[0] + high - carry2;
-  c->acc[1] = m;
-  c->acc[2] = l;
+  const V partial = acc[1] + middle;
+  const V mid = partial - carry;
+  const V carry2 = below(partial, middle) | below(mid, partial);
+  acc[0] = acc[0] + high - carry2;
+  acc[1] = mid;
+  acc[2] = l;
 }
-AI void set_acc(RspCtx *c, V high, V middle, V low) {
-  c->acc[0] = high;
-  c->acc[1] = middle;
-  c->acc[2] = low;
+AI void set_acc(RSP, V high, V middle, V low) {
+  acc[0] = high;
+  acc[1] = middle;
+  acc[2] = low;
 }
 
-AI s64 acc_lane(const RspCtx *c, int i) {
-  return (s64)(s16)c->acc[0][i] << 32 | (u64)c->acc[1][i] << 16 | c->acc[2][i];
+AI s64 acc_lane(RSP, int i) {
+  return (s64)(s16)acc[0][i] << 32 | (u64)acc[1][i] << 16 | acc[2][i];
 }
-AI void set_acc_lane(RspCtx *c, int i, s64 x) {
-  c->acc[0][i] = (u16)(x >> 32);
-  c->acc[1][i] = (u16)(x >> 16);
-  c->acc[2][i] = (u16)x;
+AI void set_acc_lane(RSP, int i, s64 x) {
+  acc[0][i] = (u16)(x >> 32);
+  acc[1][i] = (u16)(x >> 16);
+  acc[2][i] = (u16)x;
 }
 AI u16 clamp16(s64 x) { return (u16)(x < -32768 ? -32768 : x > 32767 ? 32767 : x); }
 
 // VMULQ, VMACQ, VRNDP and VRNDN, which only video microcode uses.
-static __attribute__((noinline, unused)) void rare_multiply(RspCtx *c, u32 w) {
+static __attribute__((noinline, unused)) void rare_multiply(RSP, u32 w) {
   const u32 fn = w & 63, vd = w >> 6 & 31, vs = w >> 11 & 31;
-  const V a = c->v[vs], b = routed(c->v[w >> 16 & 31], w >> 21 & 15);
+  const V a = v[vs], b = routed(v[w >> 16 & 31], w >> 21 & 15);
   V d = {0};
   for (int i = 0; i < 8; i++) {
     s64 x;
@@ -131,18 +149,18 @@ static __attribute__((noinline, unused)) void rare_multiply(RspCtx *c, u32 w) {
       x = (p + (p < 0 ? 31 : 0)) * 65536;
       d[i] = clamp16(x >> 17) & 0xfff0;
     } else if (fn == 0x0b) {
-      x = acc_lane(c, i);
+      x = acc_lane(RSP_ARGS, i);
       if (!(x & 1 << 21)) x += x < 0 ? 1 << 21 : x >= 1 << 22 ? -(1 << 21) : 0;
       d[i] = clamp16(x >> 17) & 0xfff0;
     } else {
-      x = acc_lane(c, i);
+      x = acc_lane(RSP_ARGS, i);
       if ((x < 0) == (fn == 0x0a))
         x = (s64)((u64)(x + (s64)(s16)b[i] * (vs & 1 ? 65536 : 1)) << 16) >> 16;
       d[i] = clamp16(x >> 16);
     }
-    set_acc_lane(c, i, x);
+    set_acc_lane(RSP_ARGS, i, x);
   }
-  c->v[vd] = d;
+  v[vd] = d;
 }
 
 AI u16 divide(RspCtx *c, u32 fn, u16 operand) {
@@ -172,81 +190,81 @@ AI u16 divide(RspCtx *c, u32 fn, u16 operand) {
   return (u16)result;
 }
 
-AI int vector_op(RspCtx *c, const u32 w) {
+RSP_OP(vector_op) {
   const u32 fn = w & 63, vd = w >> 6 & 31, vs = w >> 11 & 31, vt = w >> 16 & 31;
   const u32 e = w >> 21 & 15;
   const V zero = {0}, ones = ~zero;
   if (fn == 0x37 || fn == 0x3f) return 1;
-  const V a = c->v[vs], b = routed(c->v[vt], e);
+  const V a = v[vs], b = routed(v[vt], e);
   V d;
   switch (fn) {
     case 0x00: case 0x01: case 0x08: case 0x09: {
       const V upper = mul_hi(a, b), lower = a * b;
       const V high = negative(upper), middle = upper << 1 | lower >> 15, low = lower << 1;
       if (fn & 8) {
-        accumulate(c, high, middle, low);
+        accumulate(RSP_ARGS, high, middle, low);
       } else {
         const V l = low + all_lanes(0x8000), carry = below(l, low);
-        const V m = middle - carry;
-        set_acc(c, high - below(m, middle), m, l);
+        const V mid = middle - carry;
+        set_acc(RSP_ARGS, high - below(mid, middle), mid, l);
       }
-      const V h = c->acc[0], m = c->acc[1];
+      const V h = acc[0], mid = acc[1];
       if (!(fn & 1)) {
-        d = clamp_signed(h, m);
+        d = clamp_signed(h, mid);
       } else {
-        const V small = same(h, zero) & ~negative(m);
-        d = (small & m) | (~small & ~negative(h));
+        const V small = same(h, zero) & ~negative(mid);
+        d = (small & mid) | (~small & ~negative(h));
       }
       break;
     }
-    case 0x02: case 0x03: case 0x0a: case 0x0b: rare_multiply(c, w); return 1;
+    case 0x02: case 0x03: case 0x0a: case 0x0b: rare_multiply(RSP_ARGS, w); return 1;
     case 0x07: {
       const V upper = mul_hi(a, b), lower = a * b;
-      set_acc(c, upper, lower, zero);
+      set_acc(RSP_ARGS, upper, lower, zero);
       d = clamp_signed(upper, lower);
       break;
     }
     case 0x0f: {
       const V upper = mul_hi(a, b), lower = a * b;
-      const V m = c->acc[1] + lower;
-      const V h = c->acc[0] + upper - below(m, lower);
-      c->acc[0] = h;
-      c->acc[1] = m;
-      d = clamp_signed(h, m);
+      const V mid = acc[1] + lower;
+      const V h = acc[0] + upper - below(mid, lower);
+      acc[0] = h;
+      acc[1] = mid;
+      d = clamp_signed(h, mid);
       break;
     }
     case 0x04:
       d = mul_hi_u(a, b);
-      set_acc(c, zero, zero, d);
+      set_acc(RSP_ARGS, zero, zero, d);
       break;
     case 0x05:
       d = mul_hi_su(a, b);
-      set_acc(c, negative(d), d, a * b);
+      set_acc(RSP_ARGS, negative(d), d, a * b);
       break;
     case 0x06: {
       const V middle = mul_hi_su(b, a);
       d = a * b;
-      set_acc(c, negative(middle), middle, d);
+      set_acc(RSP_ARGS, negative(middle), middle, d);
       break;
     }
     case 0x0c: case 0x0d: case 0x0e: {
       if (fn == 0x0c) {
-        accumulate(c, zero, zero, mul_hi_u(a, b));
+        accumulate(RSP_ARGS, zero, zero, mul_hi_u(a, b));
       } else {
         const V middle = fn == 0x0d ? mul_hi_su(a, b) : mul_hi_su(b, a);
-        accumulate(c, negative(middle), middle, a * b);
+        accumulate(RSP_ARGS, negative(middle), middle, a * b);
       }
-      const V h = c->acc[0], m = c->acc[1];
+      const V h = acc[0], mid = acc[1];
       if (fn == 0x0d) {
-        d = clamp_signed(h, m);
+        d = clamp_signed(h, mid);
       } else {
-        d = choose(same(h, negative(m)), c->acc[2], ~negative(h));
+        d = choose(same(h, negative(mid)), acc[2], ~negative(h));
       }
       break;
     }
     case 0x10: {  // VADD: the carry joins the smaller operand, then saturates.
       const V carry = c->co;
-      c->acc[2] = a + b - carry;
+      acc[2] = a + b - carry;
       const __m128i lo = _mm_min_epi16((__m128i)a, (__m128i)b);
       const __m128i hi = _mm_max_epi16((__m128i)a, (__m128i)b);
       d = (V)_mm_adds_epi16(_mm_subs_epi16(lo, (__m128i)carry), hi);
@@ -257,7 +275,7 @@ AI int vector_op(RspCtx *c, const u32 w) {
       const V carry = c->co;
       const V diff = b - carry;
       const V sat = (V)_mm_subs_epi16((__m128i)b, (__m128i)carry);
-      c->acc[2] = a - diff;
+      acc[2] = a - diff;
       // When B plus the borrow wraps, one more is due after saturating.
       const V over = (V)((S)sat > (S)diff);
       d = (V)_mm_adds_epi16(_mm_subs_epi16((__m128i)a, (__m128i)sat), (__m128i)over);
@@ -267,29 +285,29 @@ AI int vector_op(RspCtx *c, const u32 w) {
     case 0x13: {
       const V minus = negative(a);
       const V raw = (V)_mm_sign_epi16((__m128i)b, (__m128i)a);
-      c->acc[2] = raw;
+      acc[2] = raw;
       d = raw - (same(raw, all_lanes(0x8000)) & minus & all_lanes(1));
       break;
     }
     case 0x14:
       d = a + b;
-      c->acc[2] = d;
+      acc[2] = d;
       c->co = below(d, a);
       c->ne = zero;
       break;
     case 0x15:
       d = a - b;
-      c->acc[2] = d;
+      acc[2] = d;
       c->co = below(a, b);
       c->ne = ~same(d, zero);
       break;
     case 0x1d:
-      d = e >= 8 && e <= 10 ? (V)c->acc[e - 8] : zero;
+      d = e >= 8 && e <= 10 ? (V)acc[e - 8] : zero;
       break;
     case 0x12: case 0x16: case 0x17: case 0x18: case 0x19: case 0x1a: case 0x1b: case 0x1c:
     case 0x1e: case 0x1f: case 0x2e: case 0x2f: case 0x38: case 0x39: case 0x3a: case 0x3b:
     case 0x3c: case 0x3d: case 0x3e:
-      c->acc[2] = a + b;
+      acc[2] = a + b;
       d = zero;
       break;
     case 0x20: case 0x21: case 0x22: case 0x23: case 0x27: {
@@ -308,7 +326,7 @@ AI int vector_op(RspCtx *c, const u32 w) {
         c->clip = zero;
       }
       c->co = c->ne = zero;
-      c->acc[2] = d;
+      acc[2] = d;
       break;
     }
     case 0x24: {
@@ -326,7 +344,7 @@ AI int vector_op(RspCtx *c, const u32 w) {
       c->co = c->ne = c->ce = zero;
       const V limit = (b ^ opposite) - opposite;
       d = choose(choose(opposite, low, high), limit, a);
-      c->acc[2] = d;
+      acc[2] = d;
       break;
     }
     case 0x25: case 0x26: {
@@ -347,25 +365,25 @@ AI int vector_op(RspCtx *c, const u32 w) {
         c->ce = c->co = c->ne = zero;
       }
       d = choose(choose(opposite, low, high), limit, a);
-      c->acc[2] = d;
+      acc[2] = d;
       break;
     }
-    case 0x28: c->acc[2] = d = a & b; break;
-    case 0x29: c->acc[2] = d = ~(a & b); break;
-    case 0x2a: c->acc[2] = d = a | b; break;
-    case 0x2b: c->acc[2] = d = ~(a | b); break;
-    case 0x2c: c->acc[2] = d = a ^ b; break;
-    case 0x2d: c->acc[2] = d = ~(a ^ b); break;
+    case 0x28: acc[2] = d = a & b; break;
+    case 0x29: acc[2] = d = ~(a & b); break;
+    case 0x2a: acc[2] = d = a | b; break;
+    case 0x2b: acc[2] = d = ~(a | b); break;
+    case 0x2c: acc[2] = d = a ^ b; break;
+    case 0x2d: acc[2] = d = ~(a ^ b); break;
     case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: {
       const u32 lane = vs & 7;
-      d = c->v[vd];
-      d[lane] = fn == 0x33 ? b[lane] : divide(c, fn, c->v[vt][e & 7]);
-      c->acc[2] = b;
+      d = v[vd];
+      d[lane] = fn == 0x33 ? b[lane] : divide(c, fn, v[vt][e & 7]);
+      acc[2] = b;
       break;
     }
     default: return 0;
   }
-  c->v[vd] = d;
+  v[vd] = d;
   return 1;
 }
 
@@ -379,61 +397,61 @@ AI B shuffle(B bytes, B control) {
 AI B byte_splat(u32 x) { return (B)_mm_set1_epi8((char)x); }
 
 // 16 bytes of DMEM from any address, wrapping at its end.
-AI B dmem16(const RspCtx *c, u32 at) {
+AI B dmem16(RSP, u32 at) {
   B bytes;
   at &= 0xfff;
   if (UNLIKELY(at > 0xff0)) {
     u8 copy[16];
-    for (u32 i = 0; i < 16; i++) copy[i] = c->mem[(at + i) & 0xfff];
+    for (u32 i = 0; i < 16; i++) copy[i] = m[(at + i) & 0xfff];
     memcpy(&bytes, copy, 16);
   } else {
-    memcpy(&bytes, c->mem + at, 16);
+    memcpy(&bytes, m + at, 16);
   }
   return bytes;
 }
-AI void dmem_put(RspCtx *c, u32 at, B bytes, u32 count) {
+AI void dmem_put(RSP, u32 at, B bytes, u32 count) {
   at &= 0xfff;
   if (UNLIKELY(at + 16 > 0x1000)) {
-    for (u32 i = 0; i < count; i++) c->mem[(at + i) & 0xfff] = bytes[i];
+    for (u32 i = 0; i < count; i++) m[(at + i) & 0xfff] = bytes[i];
   } else if (count == 16) {
-    memcpy(c->mem + at, &bytes, 16);
+    memcpy(m + at, &bytes, 16);
   } else {
     B old;
-    memcpy(&old, c->mem + at, 16);
+    memcpy(&old, m + at, 16);
     const B index = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
     const B mask = (B)(index < byte_splat(count));
     old = (bytes & mask) | (old & ~mask);
-    memcpy(c->mem + at, &old, 16);
+    memcpy(m + at, &old, 16);
   }
 }
 
 // Load COUNT bytes from AT into register bytes from FIRST, up to its end.
-AI void load_span(RspCtx *c, u32 vt, u32 first, u32 at, u32 count) {
+AI void load_span(RSP, u32 vt, u32 first, u32 at, u32 count) {
   const B control = GUEST_ORDER - byte_splat(first);
   const B mask = (B)(control < byte_splat(count));
-  const B old = (B)(V)c->v[vt];
-  const B bytes = shuffle(dmem16(c, at), control);
-  c->v[vt] = (V)((bytes & mask) | (old & ~mask));
+  const B old = (B)(V)v[vt];
+  const B bytes = shuffle(dmem16(RSP_ARGS, at), control);
+  v[vt] = (V)((bytes & mask) | (old & ~mask));
 }
 // Store COUNT bytes to AT from register bytes from FIRST, wrapping there.
-AI void store_span(RspCtx *c, u32 vt, u32 first, u32 at, u32 count) {
+AI void store_span(RSP, u32 vt, u32 first, u32 at, u32 count) {
   const B control = ((GUEST_ORDER ^ byte_splat(1)) + byte_splat(first)) & byte_splat(15);
-  dmem_put(c, at, shuffle((B)(V)c->v[vt], control ^ byte_splat(1)), count);
+  dmem_put(RSP_ARGS, at, shuffle((B)(V)v[vt], control ^ byte_splat(1)), count);
 }
 
-static __attribute__((noinline, unused)) int rare_transfer(RspCtx *c, u32 w, u32 at) {
+static __attribute__((noinline, unused)) int rare_transfer(RSP, u32 w, u32 at) {
   const u32 vt = w >> 16 & 31, kind = w >> 11 & 31, e = w >> 7 & 15;
   const u32 start = at & ~7u, offset = at & 7;
   u8 g[16], x[16];
-  for (u32 i = 0; i < 16; i++) x[i] = c->mem[(start + i) & 0xfff];
-  for (u32 i = 0; i < 16; i++) g[i] = (u8)(c->v[vt][i / 2] >> (i & 1 ? 0 : 8));
-#define MEM(i) c->mem[(start + (i)) & 0xfff]
+  for (u32 i = 0; i < 16; i++) x[i] = m[(start + i) & 0xfff];
+  for (u32 i = 0; i < 16; i++) g[i] = (u8)(v[vt][i / 2] >> (i & 1 ? 0 : 8));
+#define MEM(i) m[(start + (i)) & 0xfff]
   if (w >> 26 == 0x32) {
     if (kind == 6 || kind == 7 || kind == 8) {
       V d;
       for (u32 i = 0; i < 8; i++)
         d[i] = (u16)(x[(offset - e + i * (kind == 8 ? 2 : 1)) & 15] << (kind == 6 ? 8 : 7));
-      c->v[vt] = d;
+      v[vt] = d;
     } else if (kind == 9) {
       static const u8 step[8] = {0, 4, 8, 12, 8, 12, 0, 4};
       u8 t[16];
@@ -445,11 +463,11 @@ static __attribute__((noinline, unused)) int rare_transfer(RspCtx *c, u32 w, u32
       for (u32 i = e; i < (e + 8 < 16 ? e + 8 : 16); i++) g[i] = t[i];
       V d;
       for (u32 i = 0; i < 8; i++) d[i] = (u16)(g[2 * i] << 8 | g[2 * i + 1]);
-      c->v[vt] = d;
+      v[vt] = d;
     } else if (kind == 11) {
       const u32 from = e + (at & 8);
       for (u32 i = 0; i < 8; i++)
-        c->v[(vt & ~7u) + ((e / 2 + i) & 7)][i] =
+        v[(vt & ~7u) + ((e / 2 + i) & 7)][i] =
             (u16)(x[(from + 2 * i) & 15] << 8 | x[(from + 2 * i + 1) & 15]);
     } else if (kind != 10) {
       return 0;
@@ -460,7 +478,7 @@ static __attribute__((noinline, unused)) int rare_transfer(RspCtx *c, u32 w, u32
     case 6: case 7:
       for (u32 i = 0; i < 8; i++) {
         const u32 s = (e + i) & 15;
-        c->mem[(at + i) & 0xfff] = (u8)(c->v[vt][s & 7] >> (8 - ((kind == 7) ^ (s >= 8))));
+        m[(at + i) & 0xfff] = (u8)(v[vt][s & 7] >> (8 - ((kind == 7) ^ (s >= 8))));
       }
       return 1;
     case 8:
@@ -474,7 +492,7 @@ static __attribute__((noinline, unused)) int rare_transfer(RspCtx *c, u32 w, u32
       const s32 first = lanes[e];
       for (u32 i = 0; i < 4; i++)
         MEM((offset + 4 * i) & 15) =
-            first < 0 ? 0 : (u8)(c->v[vt][(first & 4) | ((first + i) & 3)] >> 7);
+            first < 0 ? 0 : (u8)(v[vt][(first & 4) | ((first + i) & 3)] >> 7);
       return 1;
     }
     case 10: {
@@ -485,7 +503,7 @@ static __attribute__((noinline, unused)) int rare_transfer(RspCtx *c, u32 w, u32
     case 11: {
       const u32 back = 16 - (e & ~1u), to = back + offset;
       for (u32 i = 0; i < 8; i++) {
-        const u16 lane = c->v[(vt & ~7u) + i][(back / 2 + i) & 7];
+        const u16 lane = v[(vt & ~7u) + i][(back / 2 + i) & 7];
         MEM((to + 2 * i) & 15) = (u8)(lane >> 8);
         MEM((to + 2 * i + 1) & 15) = (u8)lane;
       }
@@ -496,76 +514,76 @@ static __attribute__((noinline, unused)) int rare_transfer(RspCtx *c, u32 w, u32
 #undef MEM
 }
 
-AI int transfer_op(RspCtx *c, const u32 w) {
+RSP_OP(transfer_op) {
   const u32 vt = w >> 16 & 31, kind = w >> 11 & 31, e = w >> 7 & 15;
   const u32 log = kind < 4 ? kind : kind == 6 || kind == 7 ? 3 : 4;
   if (kind > 11) return 0;
-  const u32 at = c->r[w >> 21 & 31] + (((s32)(w << 25) >> 25) * (1 << log));
-  if (kind > 5) return rare_transfer(c, w, at);
+  const u32 at = r[w >> 21 & 31] + (((s32)(w << 25) >> 25) * (1 << log));
+  if (kind > 5) return rare_transfer(RSP_ARGS, w, at);
   if (w >> 26 == 0x32) {
     if (kind == 5) {
       const u32 offset = at & 15, count = offset > e ? offset - e : 0;
-      load_span(c, vt, 16 - count, at & ~15u, count);
+      load_span(RSP_ARGS, vt, 16 - count, at & ~15u, count);
     } else if (kind == 1 && !(e & 1) && (at & 0xfff) != 0xfff) {
-      c->v[vt][e / 2] = rbe16(c->mem + (at & 0xfff));
+      v[vt][e / 2] = rbe16(m + (at & 0xfff));
     } else {
       const u32 width = kind == 4 ? 16 - (at & 15) : 1u << kind;
-      load_span(c, vt, e, at, width < 16 - e ? width : 16 - e);
+      load_span(RSP_ARGS, vt, e, at, width < 16 - e ? width : 16 - e);
     }
     return 1;
   }
   if (kind == 5) {
     const u32 offset = at & 15;
-    store_span(c, vt, e + 16 - offset, at & ~15u, offset);
+    store_span(RSP_ARGS, vt, e + 16 - offset, at & ~15u, offset);
   } else if (kind == 1 && !(e & 1) && (at & 0xfff) != 0xfff) {
-    const u16 b = __builtin_bswap16(c->v[vt][e / 2]);
-    memcpy(c->mem + (at & 0xfff), &b, 2);
+    const u16 b = __builtin_bswap16(v[vt][e / 2]);
+    memcpy(m + (at & 0xfff), &b, 2);
   } else {
-    store_span(c, vt, e, at, kind == 4 ? 16 - (at & 15) : 1u << kind);
+    store_span(RSP_ARGS, vt, e, at, kind == 4 ? 16 - (at & 15) : 1u << kind);
   }
   return 1;
 }
 
-AI void wr(RspCtx *c, u32 i, u32 v) {
-  if (i) c->r[i] = v;
+AI void wr(RSP, u32 i, u32 x) {
+  if (i) r[i] = x;
 }
 
-AI int move_op(RspCtx *c, const u32 w) {
+RSP_OP(move_op) {
   const u32 rt = w >> 16 & 31, vs = w >> 11 & 31, e = w >> 7 & 15;
   if (w & 0x7f) return 0;
   switch (w >> 21 & 31) {
     case 0: {
       u16 x;
       if (!(e & 1)) {
-        x = c->v[vs][e / 2];
+        x = v[vs][e / 2];
       } else {
-        x = (u16)(c->v[vs][e / 2] << 8 | c->v[vs][(e / 2 + 1) & 7] >> 8);
+        x = (u16)(v[vs][e / 2] << 8 | v[vs][(e / 2 + 1) & 7] >> 8);
       }
-      wr(c, rt, (u32)(s32)(s16)x);
+      wr(RSP_ARGS, rt, (u32)(s32)(s16)x);
       return 1;
     }
     case 2: {
       const u32 k = vs & 3;
       const u32 x = k == 0 ? get_vco(c) : k == 1 ? get_vcc(c) : mask_bits(c->ce);
-      wr(c, rt, (u32)(s32)(s16)x);
+      wr(RSP_ARGS, rt, (u32)(s32)(s16)x);
       return 1;
     }
     case 4: {
-      const u32 x = c->r[rt];
+      const u32 x = r[rt];
       if (!(e & 1)) {
-        c->v[vs][e / 2] = (u16)x;
+        v[vs][e / 2] = (u16)x;
       } else {
-        const u16 lane = c->v[vs][e / 2];
-        c->v[vs][e / 2] = (u16)((lane & 0xff00) | (x >> 8 & 0xff));
+        const u16 lane = v[vs][e / 2];
+        v[vs][e / 2] = (u16)((lane & 0xff00) | (x >> 8 & 0xff));
         if (e < 15) {
-          const u16 next = c->v[vs][e / 2 + 1];
-          c->v[vs][e / 2 + 1] = (u16)((next & 0xff) | (x & 0xff) << 8);
+          const u16 next = v[vs][e / 2 + 1];
+          v[vs][e / 2 + 1] = (u16)((next & 0xff) | (x & 0xff) << 8);
         }
       }
       return 1;
     }
     case 6: {
-      const u32 x = c->r[rt], k = vs & 3;
+      const u32 x = r[rt], k = vs & 3;
       if (k == 0) {
         c->co = bits_mask(x);
         c->ne = bits_mask(x >> 8);
@@ -581,22 +599,22 @@ AI int move_op(RspCtx *c, const u32 w) {
   }
 }
 
-AI u32 dmem_word(const RspCtx *c, u32 at) {
+AI u32 dmem_word(RSP, u32 at) {
   at &= 0xfff;
   if (UNLIKELY(at > 0xffc))
-    return (u32)c->mem[at] << 24 | (u32)c->mem[(at + 1) & 0xfff] << 16 |
-           (u32)c->mem[(at + 2) & 0xfff] << 8 | c->mem[(at + 3) & 0xfff];
-  return rbe32(c->mem + at);
+    return (u32)m[at] << 24 | (u32)m[(at + 1) & 0xfff] << 16 |
+           (u32)m[(at + 2) & 0xfff] << 8 | m[(at + 3) & 0xfff];
+  return rbe32(m + at);
 }
-AI u16 dmem_half(const RspCtx *c, u32 at) {
+AI u16 dmem_half(RSP, u32 at) {
   at &= 0xfff;
-  return (u16)(c->mem[at] << 8 | c->mem[(at + 1) & 0xfff]);
+  return (u16)(m[at] << 8 | m[(at + 1) & 0xfff]);
 }
 
 // Every word without control flow.
-AI int rsp_op(RspCtx *c, const u32 w) {
+RSP_OP(rsp_op) {
   const u32 rs = w >> 21 & 31, rt = w >> 16 & 31, rd = w >> 11 & 31, sa = w >> 6 & 31;
-  const u32 a = c->r[rs], b = c->r[rt];
+  const u32 a = r[rs], b = r[rt];
   const u32 imm = (u32)(s32)(s16)w, zimm = w & 0xffff;
   switch (w >> 26) {
     case 0: {
@@ -624,44 +642,44 @@ AI int rsp_op(RspCtx *c, const u32 w) {
         case 0x2b: x = a < b; break;
         default: return 0;
       }
-      wr(c, rd, x);
+      wr(RSP_ARGS, rd, x);
       return 1;
     }
-    case 0x08: case 0x09: wr(c, rt, a + imm); return 1;
-    case 0x0a: wr(c, rt, (s32)a < (s32)imm); return 1;
-    case 0x0b: wr(c, rt, a < imm); return 1;
-    case 0x0c: wr(c, rt, a & zimm); return 1;
-    case 0x0d: wr(c, rt, a | zimm); return 1;
-    case 0x0e: wr(c, rt, a ^ zimm); return 1;
-    case 0x0f: if (rs) return 0; wr(c, rt, zimm << 16); return 1;
+    case 0x08: case 0x09: wr(RSP_ARGS, rt, a + imm); return 1;
+    case 0x0a: wr(RSP_ARGS, rt, (s32)a < (s32)imm); return 1;
+    case 0x0b: wr(RSP_ARGS, rt, a < imm); return 1;
+    case 0x0c: wr(RSP_ARGS, rt, a & zimm); return 1;
+    case 0x0d: wr(RSP_ARGS, rt, a | zimm); return 1;
+    case 0x0e: wr(RSP_ARGS, rt, a ^ zimm); return 1;
+    case 0x0f: if (rs) return 0; wr(RSP_ARGS, rt, zimm << 16); return 1;
     case 0x10:
       if ((w & 0x7ff) || rs || rd > 7 || !(c->cop0_known >> rd & 1)) return 0;
-      wr(c, rt, c->cop0[rd]);
+      wr(RSP_ARGS, rt, c->cop0[rd]);
       return 1;
-    case 0x12: return rs & 16 ? vector_op(c, w) : move_op(c, w);
-    case 0x20: wr(c, rt, (u32)(s32)(int8_t)c->mem[(a + imm) & 0xfff]); return 1;
-    case 0x21: wr(c, rt, (u32)(s32)(s16)dmem_half(c, a + imm)); return 1;
-    case 0x23: case 0x27: wr(c, rt, dmem_word(c, a + imm)); return 1;
-    case 0x24: wr(c, rt, c->mem[(a + imm) & 0xfff]); return 1;
-    case 0x25: wr(c, rt, dmem_half(c, a + imm)); return 1;
-    case 0x28: c->mem[(a + imm) & 0xfff] = (u8)b; return 1;
+    case 0x12: return rs & 16 ? RSP_CALL(vector_op) : RSP_CALL(move_op);
+    case 0x20: wr(RSP_ARGS, rt, (u32)(s32)(int8_t)m[(a + imm) & 0xfff]); return 1;
+    case 0x21: wr(RSP_ARGS, rt, (u32)(s32)(s16)dmem_half(RSP_ARGS, a + imm)); return 1;
+    case 0x23: case 0x27: wr(RSP_ARGS, rt, dmem_word(RSP_ARGS, a + imm)); return 1;
+    case 0x24: wr(RSP_ARGS, rt, m[(a + imm) & 0xfff]); return 1;
+    case 0x25: wr(RSP_ARGS, rt, dmem_half(RSP_ARGS, a + imm)); return 1;
+    case 0x28: m[(a + imm) & 0xfff] = (u8)b; return 1;
     case 0x29: {
       const u32 at = a + imm;
-      c->mem[at & 0xfff] = (u8)(b >> 8);
-      c->mem[(at + 1) & 0xfff] = (u8)b;
+      m[at & 0xfff] = (u8)(b >> 8);
+      m[(at + 1) & 0xfff] = (u8)b;
       return 1;
     }
     case 0x2b: {
       const u32 at = (a + imm) & 0xfff;
       if (UNLIKELY(at > 0xffc)) {
-        for (u32 i = 0; i < 4; i++) c->mem[(at + i) & 0xfff] = (u8)(b >> (24 - 8 * i));
+        for (u32 i = 0; i < 4; i++) m[(at + i) & 0xfff] = (u8)(b >> (24 - 8 * i));
       } else {
         const u32 x = __builtin_bswap32(b);
-        memcpy(c->mem + at, &x, 4);
+        memcpy(m + at, &x, 4);
       }
       return 1;
     }
-    case 0x32: case 0x3a: return transfer_op(c, w);
+    case 0x32: case 0x3a: return RSP_CALL(transfer_op);
     default: return 0;
   }
 }
@@ -680,15 +698,15 @@ AI int rsp_kind(u32 w) {
   return RSP_PLAIN;
 }
 // The condition, with the REGIMM link applied after its operand is read.
-AI int rsp_taken(RspCtx *c, u32 w, u32 pc) {
+AI int rsp_taken(RSP, u32 w, u32 pc) {
   const u32 o = w >> 26, rt = w >> 16 & 31;
-  const u32 a = c->r[w >> 21 & 31];
+  const u32 a = r[w >> 21 & 31];
   switch (o) {
     case 1:
-      if (rt & 16) c->r[31] = (pc + 8) & PC_MASK;
+      if (rt & 16) r[31] = (pc + 8) & PC_MASK;
       return rt & 1 ? (s32)a >= 0 : (s32)a < 0;
-    case 4: return a == c->r[rt];
-    case 5: return a != c->r[rt];
+    case 4: return a == r[rt];
+    case 5: return a != r[rt];
     case 6: return (s32)a <= 0;
     default: return (s32)a > 0;
   }

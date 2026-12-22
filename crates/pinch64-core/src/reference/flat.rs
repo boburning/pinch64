@@ -452,12 +452,12 @@ impl Machine {
         self.cpu.time = crate::GuestTime::from_ticks(to);
     }
 
-    /// Bring the RSP and then the devices to the CPU's time. The caller
-    /// checks for RDP output that the host must draw before this can go on.
-    fn sync_flat(&mut self) -> Result<(), ExecutionExit> {
+    /// Bring the RSP and then the devices to the CPU's time. Returns false
+    /// when the host must first draw what the RSP submitted.
+    fn sync_flat(&mut self) -> Result<bool, ExecutionExit> {
         self.run_flat_rsp()?;
         if self.rdp_output_pending() {
-            return Ok(());
+            return Ok(false);
         }
         let time = self.cpu.time;
         while self.device_deadlines.next <= time.ticks() {
@@ -474,7 +474,7 @@ impl Machine {
             }
             self.device_deadlines = self.next_device_deadlines();
         }
-        Ok(())
+        Ok(true)
     }
 
     fn run_flat_rsp(&mut self) -> Result<(), ExecutionExit> {
@@ -563,8 +563,17 @@ impl Machine {
             }
             let ended = self.cpu.time.ticks() >= self.flat_mode.slice_end;
             if ended {
-                if let Err(exit) = self.sync_flat() {
-                    break exit;
+                match self.sync_flat() {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(exit) => break exit,
+                }
+                // The devices are now past the event, so report it before
+                // anything else can end the request.
+                if let Some(at) = request.event_at
+                    && at <= self.cpu.time
+                {
+                    break ExecutionExit::EventDue { at };
                 }
                 if self.rdp_output_pending() {
                     continue;
@@ -597,8 +606,15 @@ impl Machine {
                 retired += count;
                 continue;
             }
-            if self.sync_flat().is_ok() && self.rdp_output_pending() {
+            if self.device_deadlines.next <= self.cpu.time.ticks() {
+                // Devices act only between slices.
+                self.flat_mode.slice_end = 0;
                 continue;
+            }
+            match self.sync_flat() {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(exit) => break exit,
             }
             self.count_flat_step(self.cpu.pc.0);
             self.flat_mode.slice_end = 0;

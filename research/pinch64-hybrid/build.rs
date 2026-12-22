@@ -10,5 +10,6 @@ fn main() {
         .flag("-march=x86-64-v2")
         .flag("-ffp-contract=off")
         .flag("-fno-strict-aliasing")
+        .flag("-Wno-unused-parameter")
         .compile("hybrid_interp");
 }

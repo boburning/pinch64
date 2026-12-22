@@ -87,7 +87,8 @@ fn cartridge() -> CartridgeImage {
 
 fn machine(options: Options) -> Machine {
     let mut machine = Machine::start_cartridge_ipl3(cartridge()).unwrap();
-    machine.set_flat_engine(Box::new(Hybrid::new(options)));
+    let contract = options.contract;
+    machine.set_flat_engine(Box::new(Hybrid::new(options)), contract);
     machine
 }
 
@@ -165,7 +166,7 @@ fn restoring_in_place_does_not_run_code_from_after_the_checkpoint() {
     let mut prepared = machine(Options {
         prepare: true,
         cache: Some(directory.clone()),
-        withhold: None,
+        ..Options::default()
     });
     run_to_pass(&mut prepared, 1000);
     let checkpoint = prepared.snapshot();

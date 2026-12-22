@@ -39,6 +39,7 @@ fn word(random: &mut Random) -> u32 {
         7 | 8 => 0xc800_0000 | (fields & 0x03ff_ffff & !0x4000) | (random.word() & 0x1800),
         9 | 10 => 0xe800_0000 | (fields & 0x03ff_ffff & !0x4000) | (random.word() & 0x1800),
         11 => 0x4800_0000 | (fields & 0x00df_ff80),
+        12 if matches!(fields & 0x3f, 8 | 9 | 13) => fields & 0x03ff_f800 | 0x21,
         12 => fields & 0x03ff_f83f,
         13 => (0x20 + (fields >> 29)) << 26 | (fields & 0x03ff_ffff),
         14 => (0x28 + (fields >> 30)) << 26 | (fields & 0x03ff_ffff),
@@ -128,10 +129,23 @@ fn single_words_match_the_core() {
     }
 }
 
-/// Straight words mixed with short branches, jumps and links over all IMEM.
-fn program(random: &mut Random, memory: &mut [u8; 0x2000]) {
+/// A word that the core runs too, so that a program goes on past it.
+fn accepted_word(random: &mut Random) -> u32 {
+    loop {
+        let word = word(random);
+        let mut memory = [0; 0x2000];
+        memory[0x1000..0x1004].copy_from_slice(&word.to_be_bytes());
+        if word & 0xfc00_003f != 0x0d && RspProbe::new(&memory).step() {
+            return word;
+        }
+    }
+}
+
+/// Straight words mixed with short branches, jumps and links over the first
+/// `words` words of IMEM.
+fn program(random: &mut Random, memory: &mut [u8; 0x2000], words: u32) {
     let mut control = false;
-    for index in 0..1024u32 {
+    for index in 0..words {
         let roll = random.word() % 8;
         let instruction = if roll == 0 && !control {
             control = true;
@@ -147,7 +161,7 @@ fn program(random: &mut Random, memory: &mut [u8; 0x2000]) {
             }
         } else {
             control = false;
-            word(random)
+            accepted_word(random)
         };
         let at = 0x1000 + 4 * index as usize;
         memory[at..at + 4].copy_from_slice(&instruction.to_be_bytes());
@@ -163,9 +177,77 @@ fn programs_match_the_core_for_every_word_budget() {
         for bytes in memory[..0x1000].as_chunks_mut::<8>().0 {
             *bytes = random.next().to_be_bytes();
         }
-        program(&mut random, &mut memory);
+        program(&mut random, &mut memory, 1024);
         let probe = seeded(&mut random, &memory);
         let words = u64::from(random.word() % 3000 + 1);
         compare(&mut engine, &probe, words, &format!("program {case}"));
     }
+}
+
+#[test]
+fn prepared_programs_match_the_core_for_every_word_budget() {
+    let mut random = Random(0x0123_4567_89ab_cdef);
+    let mut engine = Hybrid::new(Options {
+        prepare: true,
+        ..Options::default()
+    });
+    const WORDS: u32 = 160;
+    let mut native = 0;
+    for case in 0..8 {
+        let mut memory = [0; 0x2000];
+        program(&mut random, &mut memory, WORDS);
+        // Every program loops, with a random word in the slot.
+        let end = 0x1000 + 4 * WORDS as usize;
+        memory[end..end + 4].copy_from_slice(&0x0800_0000u32.to_be_bytes());
+        memory[end + 4..end + 8].copy_from_slice(&accepted_word(&mut random).to_be_bytes());
+        for round in 0..60 {
+            if round % 20 == 19 {
+                engine.finish();
+            }
+            for bytes in memory[..0x1000].as_chunks_mut::<8>().0 {
+                *bytes = random.next().to_be_bytes();
+            }
+            let probe = seeded(&mut random, &memory);
+            let words = u64::from(random.word() % 3000 + 1);
+            let context = format!("program {case} round {round}");
+            compare(&mut engine, &probe, words, &context);
+        }
+        let ran = engine.counters().rsp_native;
+        assert!(ran > native, "program {case} never ran prepared code");
+        native = ran;
+    }
+    let counters = engine.counters();
+    assert_eq!(counters.compile_failures, 0);
+    assert!(native > 200_000, "{counters:?}");
+}
+
+#[test]
+fn prepared_code_stops_once_its_words_change() {
+    let mut random = Random(0x5555_aaaa_1234_4321);
+    let mut engine = Hybrid::new(Options {
+        prepare: true,
+        ..Options::default()
+    });
+    let mut memory = [0; 0x2000];
+    // ADDIU r1, r1, n; J 0; ADDIU r2, r2, 1.
+    let mut load = |memory: &mut [u8; 0x2000], step: u32| {
+        for (index, word) in [0x2421_0000 | step, 0x0800_0000, 0x2442_0001]
+            .into_iter()
+            .enumerate()
+        {
+            memory[0x1000 + 4 * index..][..4].copy_from_slice(&word.to_be_bytes());
+        }
+        seeded(&mut random, memory)
+    };
+    let first = load(&mut memory, 1);
+    for _ in 0..40 {
+        compare(&mut engine, &first, 3000, "first");
+    }
+    engine.finish();
+    compare(&mut engine, &first, 3000, "first, prepared");
+    let native = engine.counters().rsp_native;
+    assert!(native > 0);
+    let second = load(&mut memory, 2);
+    compare(&mut engine, &second, 3000, "second");
+    assert_eq!(engine.counters().rsp_native, native);
 }

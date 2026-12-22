@@ -11,11 +11,13 @@
 
 mod prepare;
 mod rsp;
+mod rsp_code;
 pub mod region;
 
 use pinch64_core::flat::{self, Contract, FlatBurst, FlatEngine, FlatExit, FlatRsp};
 use prepare::{Installed, Preparer};
 use region::Region;
+use rsp_code::RspCode;
 use std::ffi::c_void;
 use std::path::PathBuf;
 
@@ -134,6 +136,9 @@ pub struct Counters {
     pub native: u64,
     pub native_calls: u64,
     pub rsp_native: u64,
+    pub rsp_modules: u64,
+    pub rsp_from_cache: u64,
+    pub rsp_images: u64,
     /// Code writes that hit lines holding prepared code.
     pub code_stores: u64,
     pub regions_installed: u64,
@@ -193,6 +198,8 @@ unsafe impl Send for Code {}
 pub struct Hybrid {
     code: Option<Box<Code>>,
     preparer: Option<Preparer>,
+    rsp_code: Option<Box<RspCode>>,
+    rsp_native: u64,
     options: Options,
     countdown: u32,
 }
@@ -477,9 +484,14 @@ unsafe extern "C" fn fill(with: *mut c_void, address: u32) -> u32 {
 impl Hybrid {
     pub fn new(options: Options) -> Self {
         let preparer = options.prepare.then(|| Preparer::new(&options));
+        let rsp_code = preparer
+            .as_ref()
+            .map(|preparer| Box::new(RspCode::new(preparer.root(), &options)));
         Self {
             code: None,
             preparer,
+            rsp_code,
+            rsp_native: 0,
             options,
             countdown: 0,
         }
@@ -497,6 +509,10 @@ impl Hybrid {
         if let Some(preparer) = &self.preparer {
             preparer.count(&mut counters);
         }
+        if let Some(code) = &self.rsp_code {
+            code.count(&mut counters);
+        }
+        counters.rsp_native = self.rsp_native;
         counters
     }
 
@@ -504,6 +520,9 @@ impl Hybrid {
     pub fn finish(&mut self) {
         if let Some(preparer) = &mut self.preparer {
             preparer.finish();
+        }
+        if let Some(code) = &mut self.rsp_code {
+            code.finish();
         }
     }
 
@@ -642,7 +661,7 @@ impl FlatEngine for Hybrid {
     }
 
     fn rsp(&mut self, rsp: &mut FlatRsp<'_>) {
-        rsp::run(rsp);
+        self.rsp_native += rsp::run(rsp, self.rsp_code.as_deref_mut());
     }
 
     fn pages_written(&mut self, pages: &[u64]) {

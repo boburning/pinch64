@@ -2,6 +2,7 @@
 
 //! Run RSP words with the C semantics in `csrc/rsp.h`.
 
+use crate::rsp_code::{self, RspCode};
 use pinch64_core::flat::FlatRsp;
 use std::ffi::c_void;
 
@@ -12,11 +13,7 @@ struct Lanes([u16; 8]);
 
 /// `RspCtx` in `csrc/rsp.h`, field for field.
 #[repr(C)]
-struct Ctx {
-    r: *mut u32,
-    v: *mut [u16; 8],
-    acc: *mut [u16; 8],
-    memory: *mut u8,
+pub(crate) struct Ctx {
     rcp: *const u16,
     rsq: *const u16,
     flags: [Lanes; 5],
@@ -30,31 +27,38 @@ struct Ctx {
     div_out: u32,
     cop0_known: u32,
     cop0: [u32; 8],
-    entries: *mut c_void,
+    table: *mut usize,
+    engine: *mut c_void,
     native: u64,
 }
 
-type RegionFn = unsafe extern "C" fn(*mut Ctx) -> i32;
+/// `RspRegion` in `csrc/rsp.h`.
+pub(crate) type RegionFn =
+    unsafe extern "C" fn(*mut Ctx, *mut u8, *mut u32, *mut [u16; 8], *mut [u16; 8]) -> i32;
 
 unsafe extern "C" {
     fn hybrid_rsp_run(
         context: *mut Ctx,
-        find: Option<unsafe extern "C" fn(*mut c_void, u32) -> Option<RegionFn>>,
+        memory: *mut u8,
+        registers: *mut u32,
+        vectors: *mut [u16; 8],
+        accumulator: *mut [u16; 8],
+        find: Option<unsafe extern "C" fn(*mut c_void, u32) -> usize>,
     ) -> i32;
     fn hybrid_rsp_flags_in(context: *mut Ctx, vco: u32, vcc: u32, vce: u32);
     fn hybrid_rsp_flags_out(context: *const Ctx, vce: *mut u32) -> u32;
 }
 
-/// Run words until none are left or one needs the core.
-pub fn run(rsp: &mut FlatRsp<'_>) {
+/// Run words until none are left or one needs the core. Returns the number
+/// that prepared code ran.
+pub(crate) fn run(rsp: &mut FlatRsp<'_>, code: Option<&mut RspCode>) -> u64 {
+    let (table, engine) = code.map_or((std::ptr::null_mut(), std::ptr::null_mut()), |code| {
+        (code.select(rsp.imem, rsp.memory), (&raw mut *code).cast())
+    });
     let (pending, output) = rsp.divider.halves();
     let mut cop0 = [0; 8];
     cop0[..7].copy_from_slice(&rsp.cop0);
     let mut context = Ctx {
-        r: rsp.registers.as_mut_ptr(),
-        v: rsp.vectors.as_mut_ptr(),
-        acc: rsp.accumulator.as_mut_ptr(),
-        memory: rsp.memory.as_mut_ptr(),
         rcp: pinch64_core::RECIPROCAL.as_ptr(),
         rsq: pinch64_core::RECIPROCAL_SQUARE_ROOT.as_ptr(),
         flags: [Lanes::default(); 5],
@@ -68,7 +72,8 @@ pub fn run(rsp: &mut FlatRsp<'_>) {
         div_out: output.into(),
         cop0_known: 0x7f,
         cop0,
-        entries: std::ptr::null_mut(),
+        table,
+        engine,
         native: 0,
     };
     let mut vce = 0;
@@ -81,7 +86,14 @@ pub fn run(rsp: &mut FlatRsp<'_>) {
             (*rsp.vcc).into(),
             (*rsp.vce).into(),
         );
-        hybrid_rsp_run(&raw mut context, None);
+        hybrid_rsp_run(
+            &raw mut context,
+            rsp.memory.as_mut_ptr(),
+            rsp.registers.as_mut_ptr(),
+            rsp.vectors.as_mut_ptr(),
+            rsp.accumulator.as_mut_ptr(),
+            (!engine.is_null()).then_some(rsp_code::find),
+        );
         hybrid_rsp_flags_out(&raw const context, &raw mut vce)
     };
     *rsp.vco = flags as u16;
@@ -95,4 +107,5 @@ pub fn run(rsp: &mut FlatRsp<'_>) {
     rsp.resume = (context.slot != 0).then_some(context.resume as u16);
     rsp.taken = context.taken != 0;
     rsp.left = context.left.cast_unsigned();
+    context.native
 }

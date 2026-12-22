@@ -52,6 +52,7 @@ pub(crate) struct Preparer {
     in_flight: usize,
     /// Removed at the end when no cache directory was given.
     temporary: Option<PathBuf>,
+    root: PathBuf,
     withhold: Option<u64>,
     withheld: u64,
     from_cache: u64,
@@ -184,6 +185,7 @@ impl Preparer {
             compiling: Vec::new(),
             in_flight: 0,
             temporary,
+            root,
             withhold: options.withhold,
             withheld: 0,
             from_cache: 0,
@@ -199,6 +201,11 @@ impl Preparer {
             }
         }
         preparer
+    }
+
+    /// Where prepared code of either processor is kept.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
     }
 
     fn admit(&mut self, region: &Region) -> bool {

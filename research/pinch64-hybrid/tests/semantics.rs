@@ -271,6 +271,7 @@ impl Bench {
                 prepare,
                 cache: Some(directory.clone()),
                 withhold,
+                ..Options::default()
             }),
             directory,
             status: CU1 | FR,
