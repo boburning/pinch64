@@ -692,7 +692,10 @@ AI int op_2e(FIELDS) {
 }
 AI int op_2f(FIELDS) {
   DECODE
-  return 1;  // CACHE: memory is coherent under this contract.
+  // CACHE: memory is coherent under this contract, so only a bad address acts.
+  const u64 va = a + imm;
+  const int direct = sx((u32)va) == va && ((u32)va >> 30) == 2;
+  return !(va & 3) && (direct || load_at(c, va, &pa));
 }
 AI int op_31(FIELDS) {
   DECODE
