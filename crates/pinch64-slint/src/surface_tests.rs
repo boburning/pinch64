@@ -150,6 +150,8 @@ fn home_controls(ui: &AppWindow) {
     release(Key::Space);
     assert!(!ui.get_keyboard().showing);
     assert_eq!(ui.get_screen().status, status);
+    // The newly focused Controls button can still be scrolling into view.
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));
     press(Key::Return);
     assert!(!ui.get_keyboard().showing);
     release(Key::Return);
