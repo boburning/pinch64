@@ -30,12 +30,13 @@ instructions and RSP words:
 RSP code has two compilers. `PINCH64_HYBRID_COMPILER=cranelift` uses the one
 that the emulator already ships for RSP blocks, with control flow added
 (`crates/pinch64-native/src/rsp/region.rs`). It needs no tool on the host, and
-its cache keeps only guest words, which the next run compiles again. `clang`,
+its cache keeps only guest words, which the next run compiles again. At most 512
+regions are, so give each game its own directory. `clang`,
 the default, is what earlier measurements used.
 
 Interpreted code and what clang prepares expand the same per-instruction C in
 `csrc/sem.h` and `csrc/rsp.h`. Cranelift code has its own lowering, except for
-rare words, which call that C. All stop at the same instructions, so
+rare words, which call that C. None changes what a word does or costs, so
 preparation, and how quickly it finishes, is meant never to change guest state.
 Runs with prepared code used, partly withheld and fully withheld check that.
 

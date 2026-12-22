@@ -1606,6 +1606,22 @@ mod tests {
         for op in [
             product,
             fractional,
+            VectorOp::Product {
+                kind: ProductKind::L,
+                accumulate: false,
+            },
+            VectorOp::Product {
+                kind: ProductKind::L,
+                accumulate: true,
+            },
+            VectorOp::Product {
+                kind: ProductKind::N,
+                accumulate: true,
+            },
+            VectorOp::Product {
+                kind: ProductKind::H,
+                accumulate: true,
+            },
             VectorOp::Add,
             VectorOp::Subtract,
             VectorOp::AddCarry,
@@ -1642,6 +1658,24 @@ mod tests {
             module.define_function(id, &mut context).unwrap();
             let relocs = context.compiled_code().unwrap().buffer.relocs();
             assert!(relocs.is_empty(), "{op:?} {relocs:?}");
+        }
+        let kinds = [2, 4, 8].map(|bytes| [TransferKind::Load(bytes), TransferKind::Store(bytes)]);
+        for kind in kinds.into_iter().flatten() {
+            let mut context = module.make_context();
+            let mut frontend = FunctionBuilderContext::new();
+            let operations = std::array::from_fn::<_, 16, _>(|i| {
+                Operation::Transfer(Transfer {
+                    base: 1,
+                    offset: 3,
+                    vector: 2,
+                    element: i as u8,
+                    kind,
+                })
+            });
+            let (id, _) = lower(module, &mut context, &mut frontend, &operations).unwrap();
+            module.define_function(id, &mut context).unwrap();
+            let relocs = context.compiled_code().unwrap().buffer.relocs();
+            assert!(relocs.is_empty(), "{kind:?} {relocs:?}");
         }
     }
 

@@ -13,6 +13,7 @@ use pinch64_native::rsp::region::{Block, CompiledRegion, End, Word};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::c_void;
 use std::fmt::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -34,7 +35,8 @@ const WORDS: usize = 0x400;
 const MAX_BLOCK: usize = 48;
 /// Unprepared visits to an entry before it is prepared.
 const LEARN_AFTER: u16 = 16;
-/// Prepared or refused modules after which no more are made.
+/// Modules asked for in one run, and modules recalled from earlier ones,
+/// after which there are no more.
 const MAX_MODULES: usize = 512;
 /// IMEM contents whose entry tables are kept, most recent first. Programs
 /// differ in what earlier ones left behind, so there is no natural end.
@@ -348,14 +350,15 @@ impl Module {
 
     fn from_text(text: &str) -> Option<Self> {
         let hex = |text| u32::from_str_radix(text, 16).ok();
+        let pc = |text| hex(text).filter(|pc| pc & !0xffc == 0).map(|pc| pc as u16);
         let mut module = Self::default();
         for line in text.lines() {
             match line.split_once(' ') {
-                Some((pc, word)) => {
-                    module.words.insert(hex(pc)? as u16, hex(word)?);
+                Some((at, word)) => {
+                    module.words.insert(pc(at)?, hex(word)?);
                 }
                 None => {
-                    module.entries.insert(hex(line)? as u16);
+                    module.entries.insert(pc(line)?);
                 }
             }
         }
@@ -425,13 +428,13 @@ fn compile_with_clang(
     )?)
 }
 
-fn compile_here(module: Module, leaders: &BTreeSet<u16>) -> Option<Prepared> {
+fn compile_here(module: &Module, leaders: &BTreeSet<u16>) -> Option<Prepared> {
     let entries: Vec<u16> = module.entries.iter().copied().collect();
     let code =
         CompiledRegion::compile(&entries, &module.blocks(leaders), rsp::LAYOUT, rsp::word).ok()?;
     // SAFETY: a compiled region has this signature.
     let run = unsafe { std::mem::transmute::<*const u8, RegionFn>(code.address()) };
-    Some(Prepared::new(module, run, Some(code)))
+    Some(Prepared::new(module.clone(), run, Some(code)))
 }
 
 /// Keep the words of a module, from which a later run compiles it again.
@@ -476,15 +479,18 @@ fn answer(compiler: Compiler, directory: &Path, request: Request) -> Response {
         leaders,
         recalled,
     } = request;
-    let prepared = match compiler {
+    let compile = || match compiler {
         Compiler::Clang => compile_with_clang(directory, &module, &leaders),
         Compiler::Cranelift => {
+            let prepared = compile_here(&module, &leaders)?;
             if !recalled {
                 remember(directory, &module);
             }
-            compile_here(module, &leaders)
+            Some(prepared)
         }
     };
+    // Without this code the interpreter goes on.
+    let prepared = catch_unwind(AssertUnwindSafe(compile)).ok().flatten();
     Response {
         prepared,
         recalled,
@@ -615,7 +621,7 @@ impl RspCode {
                 let mut recalled: Vec<_> = recalled.collect();
                 // Later ones are preferred, so end with those that hold most.
                 recalled.sort_by_key(|(module, _)| module.words.len());
-                for (module, leaders) in recalled {
+                for (module, leaders) in recalled.into_iter().rev().take(MAX_MODULES).rev() {
                     if code.admit(&module) {
                         code.send(module, leaders, true);
                     }
@@ -630,8 +636,7 @@ impl RspCode {
 
     fn admit(&mut self, module: &Module) -> bool {
         let digest = digest(module.to_text().as_bytes());
-        self.known.len() < MAX_MODULES
-            && self.known.insert(digest)
+        self.known.insert(digest)
             && !self
                 .withhold
                 .is_some_and(|one_in| digest.is_multiple_of(one_in))
@@ -652,12 +657,13 @@ impl RspCode {
 
     /// The entry table for the IMEM contents that `generation` names.
     pub(crate) fn select(&mut self, generation: u64, memory: &[u8; 0x2000]) -> *mut usize {
+        // A program may stay in IMEM for good, so don't wait for a change.
+        if self.in_flight != 0
+            && let Ok(response) = self.results.try_recv()
+        {
+            preparing(|| self.receive(response));
+        }
         if self.generation != Some(generation) {
-            if self.in_flight != 0
-                && let Ok(response) = self.results.try_recv()
-            {
-                preparing(|| self.receive(response));
-            }
             looking(|| self.show(&memory[0x1000..]));
             self.generation = Some(generation);
         }
@@ -744,10 +750,21 @@ impl RspCode {
     }
 
     fn request(&mut self) {
-        let (module, leaders) = self.all_hot();
-        if self.admit(&module) {
-            self.counters.rsp_modules += 1;
-            self.send(module, leaders, false);
+        let made = self.counters.rsp_modules as usize;
+        if made < MAX_MODULES {
+            let (module, leaders) = self.all_hot();
+            if self.admit(&module) {
+                self.counters.rsp_modules += 1;
+                self.send(module, leaders, false);
+                return;
+            }
+        }
+        // Nothing comes of it, so don't ask again for any of these.
+        let image = &mut self.images[0];
+        for (code, heat) in image.table.iter_mut().zip(image.heat.iter()) {
+            if *code == COUNTED && *heat >= LEARN_AFTER / 2 {
+                *code = NONE;
+            }
         }
     }
 

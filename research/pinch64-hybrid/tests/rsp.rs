@@ -389,3 +389,111 @@ fn remembered_words_are_compiled_again_only_if_whole() {
     drop(damaged);
     std::fs::remove_dir_all(&cache).unwrap();
 }
+
+#[test]
+fn a_program_that_stays_gets_its_code_without_waiting() {
+    let mut engine = Hybrid::new(Options {
+        prepare: true,
+        compiler: Compiler::Cranelift,
+        ..Options::default()
+    });
+    let mut memory = [0; 0x2000];
+    // ADDIU r1, r1, 1; J 0; NOP.
+    for (index, word) in [0x2421_0001u32, 0x0800_0000, 0].iter().enumerate() {
+        memory[0x1000 + 4 * index..][..4].copy_from_slice(&word.to_be_bytes());
+    }
+    let mut probe = RspProbe::new(&memory);
+    let begin = std::time::Instant::now();
+    while engine.counters().rsp_native == 0 {
+        assert!(begin.elapsed().as_secs() < 60, "no code arrives");
+        engine.rsp(&mut probe.view(3000));
+    }
+}
+
+#[test]
+fn remembered_words_at_impossible_addresses_are_ignored() {
+    use sha2::{Digest, Sha256};
+    let cache = std::env::temp_dir().join(format!("hybrid-addresses-{}", std::process::id()));
+    std::fs::create_dir_all(cache.join("rsp-words")).unwrap();
+    for text in ["1ffc\n", "ffe\n", "2\n2 0000000d\n", "0\n10000 0000000d\n"] {
+        let hash = Sha256::digest(text.as_bytes());
+        let name = u64::from_be_bytes(hash[..8].try_into().unwrap());
+        std::fs::write(cache.join(format!("rsp-words/{name:016x}.rsp")), text).unwrap();
+    }
+    let engine = Hybrid::new(Options {
+        prepare: true,
+        compiler: Compiler::Cranelift,
+        fixed: true,
+        cache: Some(cache.clone()),
+        ..Options::default()
+    });
+    assert_eq!(engine.counters().rsp_from_cache, 0);
+    drop(engine);
+    std::fs::remove_dir_all(&cache).unwrap();
+}
+
+/// Any transfer of control, refused ones included.
+fn transfer(random: &mut Random) -> u32 {
+    let fields = random.word();
+    let registers = fields & 0x03ff_0000;
+    let distance = (random.word() % 40).wrapping_sub(20) & 0xffff;
+    match random.word() % 11 {
+        0 => 0x1000_0000 | registers | distance,
+        1 => 0x1400_0000 | registers | distance,
+        2 => 0x1800_0000 | registers & 0x03e0_0000 | distance,
+        3 => 0x1c00_0000 | registers & 0x03e0_0000 | distance,
+        4 | 5 => 0x0400_0000 | registers & 0x03f1_0000 | distance,
+        6 => 0x1800_0000 | registers | distance,
+        7 => 0x0800_0000 | fields & 0x07ff_ffff,
+        8 => 0x0000_0008 | fields & 0x03e0_0000,
+        9 => 0x0000_0009 | fields & 0x03e0_f800,
+        _ => 0x03e0_0008,
+    }
+}
+
+/// Dense and backward transfers, transfers in delay slots, refused words,
+/// starts anywhere, and code that arrives whenever it does.
+#[test]
+fn tangled_programs_match_the_core_while_code_arrives() {
+    let mut random = Random(0x0bad_cafe_1357_2468);
+    let mut engine = Hybrid::new(Options {
+        prepare: true,
+        compiler: Compiler::Cranelift,
+        ..Options::default()
+    });
+    for case in 0..60 {
+        let mut memory = [0; 0x2000];
+        let every = random.word() % 20 + 3;
+        for word_bytes in memory[0x1000..].as_chunks_mut::<4>().0 {
+            let next = match random.word() % (every * 8) {
+                0..8 => transfer(&mut random),
+                8 => word(&mut random),
+                _ => accepted_word(&mut random),
+            };
+            *word_bytes = next.to_be_bytes();
+        }
+        for round in 0..60 {
+            if random.word().is_multiple_of(16) {
+                engine.finish();
+            }
+            for bytes in memory[..0x1000].as_chunks_mut::<8>().0 {
+                *bytes = random.next().to_be_bytes();
+            }
+            let mut probe = seeded(&mut random, &memory);
+            let mut pc = || (random.word() % 64 * 4) as u16;
+            match round % 5 {
+                0 => {}
+                1 => {
+                    let (at, resume) = (pc(), pc());
+                    probe.set_position(at, Some(resume), round % 2 != 0);
+                }
+                _ => probe.set_position(pc(), None, false),
+            }
+            let words = u64::from(random.word() % 2000 + 1);
+            compare(&mut engine, &probe, words, &format!("{case} {round}"));
+        }
+    }
+    let counters = engine.counters();
+    assert_eq!(counters.compile_failures, 0);
+    assert!(counters.rsp_native > 500_000, "{counters:?}");
+}
