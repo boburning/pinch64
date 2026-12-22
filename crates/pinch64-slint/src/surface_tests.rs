@@ -3044,6 +3044,40 @@ fn mounted_card_controls() {
     });
     let send = |commands| app::menu::navigate(&ui, Phase::Paused, Pending::None, commands);
     ui.show().unwrap();
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));
+    // Back from the list of cheats, its row has the focus.
+    let mut screen = ui.get_screen();
+    screen.cheats = true;
+    ui.set_screen(screen.clone());
+    let mut list = SetupView {
+        key: "76".into(),
+        live: true,
+        page: SetupPage::Cheats,
+        ..Default::default()
+    };
+    ui.set_setup(list.clone());
+    let cheats = || ElementHandle::find_by_accessible_label(&ui, "Cheats…").count();
+    assert_eq!(cheats(), 0, "the list hides the pause menu");
+    list.page = SetupPage::Closed;
+    list.focus = Act::OpenCheats;
+    list.return_focus = true;
+    ui.set_setup(list);
+    // Finding the menu makes its rows, which then take the focus.
+    ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap()
+        .size();
+    settle();
+    let row = button(&ui, "Cheats…").accessible_description().unwrap();
+    assert!(row.contains("doesn’t undo"), "{row}");
+    send(vec![Activate]);
+    assert_eq!(requested.get(), Intent::Cheats);
+    screen.cheats = false;
+    ui.set_screen(screen);
+    assert_eq!(cheats(), 0);
+    ui.set_setup(SetupView::default());
+    settle();
     button(&ui, "Paks…").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::Paks);
     let ports = vec![
@@ -3129,8 +3163,6 @@ fn mounted_card_controls() {
     panel.status = SetupStatus::Ready;
     ui.set_setup(panel.clone());
     assert!(!feedback().contains("Another game"));
-    let settle =
-        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(320));
     panel.key = "78-busy".into();
     panel.pak.feedback = PakFeedback::Busy;
     panel.pak.can_wait = true;

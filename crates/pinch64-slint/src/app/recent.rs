@@ -104,6 +104,8 @@ pub(super) struct Recents {
     /// and whether it was picked from several in a ZIP. Its digest comes
     /// with its session.
     starting: Option<(Played, bool)>,
+    /// The game in play, if it is one to come back to.
+    playing: Option<Played>,
     /// Remembering a game waits for storage, so it runs off the event
     /// thread. One write at a time keeps the order of sessions.
     writing: Option<JoinHandle<()>>,
@@ -128,6 +130,7 @@ impl Recents {
             readable,
             search: false,
             starting: None,
+            playing: None,
             writing: None,
             rows: Rc::default(),
         };
@@ -271,6 +274,7 @@ impl Recents {
     /// names its game, which is remembered once its session starts.
     pub(super) fn opening(&mut self, game: Option<Played>) {
         self.starting = game.map(|game| (game, false));
+        self.playing = None;
     }
 
     #[cfg(test)]
@@ -301,11 +305,15 @@ impl Recents {
         if let Some((_, several)) = &mut self.starting {
             *several |= pending == Pending::Choosing;
         }
+        if phase == Phase::Home {
+            self.playing = None;
+        }
         match phase {
             _ if self.starting.is_none() || !self.readable => answered,
             Phase::Playing | Phase::Paused => {
                 let (mut game, several) = self.starting.take().expect("checked above");
                 game.digest = (!several).then_some(view.source_digest);
+                self.playing = Some(game.clone());
                 self.recent = self.recent.with(&game);
                 // It has just been read, whatever an older look still finds.
                 for file in files(&game) {
@@ -333,6 +341,22 @@ impl Recents {
                 answered
             }
         }
+    }
+
+    /// Come back to the game in play with these cheats.
+    pub(super) fn cheats_changed(&mut self, profile: &Path, now: Vec<String>) {
+        let Some(mut game) = self.playing.take() else {
+            return;
+        };
+        if let Some(AddOn::Cheats { on, .. }) = &mut game.add_on {
+            *on = Some(now);
+            self.recent = self.recent.with(&game);
+            let game = game.clone();
+            self.write(profile, move |profile| {
+                let _ = Recent::add(profile, &game);
+            });
+        }
+        self.playing = Some(game);
     }
 
     /// Finish remembering the last game before the player exits.
@@ -529,6 +553,48 @@ mod tests {
         recents.opening(Some(at(&game)));
         assert!(recents.observe(profile, &seen(Phase::Playing, Pending::None)));
         assert_eq!(recents.games()[0].digest, Some(ID));
+        recents.finish();
+    }
+
+    #[test]
+    fn cheats_changed_in_play_come_back_with_the_game() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = &directory.path().join("profile");
+        let game = directory.path().join("game.z64");
+        let with = |on: &[&str]| Played {
+            digest: Some(ID),
+            add_on: Some(AddOn::Cheats {
+                file: directory.path().join("cheats.txt"),
+                on: Some(on.iter().map(|&name| name.to_owned()).collect()),
+            }),
+            ..at(&game)
+        };
+        let start = |recents: &mut Recents, game| {
+            recents.opening(game);
+            recents.observe(profile, &seen(Phase::Home, Pending::Opening));
+            recents.observe(profile, &seen(Phase::Playing, Pending::None));
+        };
+        let mut recents = load(profile);
+        start(&mut recents, Some(with(&["Lives"])));
+        recents.observe(profile, &seen(Phase::Paused, Pending::None));
+        for on in [&["Lives", "Health"][..], &["Health"], &[]] {
+            recents.cheats_changed(profile, on.iter().map(|&name| name.to_owned()).collect());
+            assert_eq!(recents.games(), [with(on)]);
+        }
+        recents.finish();
+        assert_eq!(load(profile).games(), [with(&[])]);
+
+        // Neither a game that has ended, nor one that is not remembered,
+        // nor one without cheats changes the list.
+        recents.observe(profile, &seen(Phase::Home, Pending::None));
+        recents.cheats_changed(profile, vec!["Lives".into()]);
+        start(&mut recents, None);
+        recents.cheats_changed(profile, vec!["Lives".into()]);
+        assert_eq!(recents.games(), [with(&[])]);
+        start(&mut recents, Some(at(&game)));
+        let before = recents.games().to_vec();
+        recents.cheats_changed(profile, vec!["Lives".into()]);
+        assert_eq!(recents.games(), before);
         recents.finish();
     }
 

@@ -32,7 +32,8 @@ export component SessionPanel inherits FocusScope {
     in property <bool> return-to-controls;
     in property <bool> return-to-setup;
     in property <bool> return-to-paks;
-    private property <bool> returning: root.return-to-paks || root.return-to-setup || root.return-to-gamepads
+    in property <bool> return-to-cheats;
+    private property <bool> returning: root.return-to-paks || root.return-to-cheats || root.return-to-setup || root.return-to-gamepads
         || root.return-to-keyboard || root.return-to-controls || root.return-to-report;
     callback diagnostics();
     callback request(Intent);
@@ -296,6 +297,16 @@ export component SessionPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.paks); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused && root.screen.cheats : MenuButton {
+                    caption: @tr("Cheats…");
+                    enabled: root.idle;
+                    // The list starts on a cheat, past its own explanation.
+                    description: @tr("Turning a cheat off doesn’t undo what it already changed.");
+                    preferred: root.return-to-cheats;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.cheats); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     caption: @tr("Controls…");

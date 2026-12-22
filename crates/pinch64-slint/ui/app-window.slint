@@ -637,7 +637,8 @@ export component AppWindow inherits Window {
                         return-to-keyboard: root.keyboard.return-focus && !root.keyboard.controls;
                         return-to-controls: root.keyboard.return-focus && root.keyboard.controls;
                         return-to-setup: root.setup.return-focus && !root.setup.live;
-                        return-to-paks: root.setup.return-focus && root.setup.live;
+                        return-to-paks: root.setup.return-focus && root.setup.live && root.setup.focus != SetupAction.open-cheats;
+                        return-to-cheats: root.setup.return-focus && root.setup.live && root.setup.focus == SetupAction.open-cheats;
                         reconnect-hint: root.reconnect-hint;
                         hardware-hint: root.hardware-hint;
                         diagnostics => { root.report-action(ReportAction.show, ""); }

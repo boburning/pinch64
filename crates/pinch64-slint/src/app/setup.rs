@@ -359,7 +359,7 @@ impl Editor {
             panel.expanded = next.expansion_active;
             panel.memory_conflict = next.expansion_conflict;
             panel.missing = next.missing_save_card.unwrap_or_default() as i32;
-            if panel.live {
+            if panel.live && panel.page != Page::Cheats {
                 panel.pak = paks::describe(next, panel.port as usize, panel.pak.index);
             }
             panel.storage = next
@@ -508,7 +508,11 @@ impl super::Desktop {
         let home = !panel.game;
         let overview = panel.page == Page::Overview;
         match action {
-            Action::Back if overview => {
+            Action::Back if overview || panel.live && panel.page == Page::Cheats => {
+                if panel.live {
+                    // Which row of the pause menu to return to.
+                    panel.focus = Action::OpenCheats;
+                }
                 panel.page = Page::Closed;
                 panel.return_focus = true;
                 self.setup.scope = None;
@@ -542,6 +546,15 @@ impl super::Desktop {
             _ if panel.page == Page::Cheats => {
                 if !self.setup.cheat_action(action, port) {
                     return;
+                }
+                if self.setup.view.live && action == Action::Cheat {
+                    let on = self.setup.cheats_on();
+                    if self.player.change_cheats(on.clone()) {
+                        self.recents.cheats_changed(&self.profile, on);
+                    } else {
+                        self.setup.cheat_action(action, port);
+                        self.setup.view.status = Status::Unavailable;
+                    }
                 }
             }
             Action::Cards if overview => {

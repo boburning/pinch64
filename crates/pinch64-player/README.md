@@ -80,7 +80,7 @@ a progress file. A game opened with a BPS patch (`Player::open_with`)
 uses the digest of the patched image for everything below, and reports the
 original's as `Observation::source_digest`. A game opened with cheats
 (`Player::open_with`) keeps the files that hold progress in a folder of
-its own. See [content loading](../pinch64-host/src/content.rs),
+its own, also after `Player::change_cheats` turns them all off. See [content loading](../pinch64-host/src/content.rs),
 [profile handling](src/settings.rs) and [save ownership](src/progress.rs).
 
 | Relative path | Meaning |

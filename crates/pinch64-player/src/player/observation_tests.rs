@@ -347,7 +347,7 @@ fn cheats_that_can_not_be_used_start_nothing() {
         wakes.recv_timeout(Duration::from_secs(5)).unwrap();
         let view = player.observe(false);
         assert_eq!((view.phase, view.pending), (Phase::Home, Pending::None));
-        assert_eq!(view.cheat_codes, 0);
+        assert!(view.cheats.is_none());
         view
     };
     let long = vec![b'#'; CHEATS_LIMIT + 1];
