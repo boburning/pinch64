@@ -96,6 +96,7 @@ its own, also after `Player::change_cheats` turns them all off. See [content loa
 | `toggles.bin` | Buttons that toggle on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys and the gamepad Back shortcuts. |
 | `display.bin` | How the window draws the picture: fit, whole multiple or stretch, how much to crop at the edges, and smooth or sharp scaling. |
+| `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
 | `window.bin` | Normal desktop window size and maximized preference. |
 | `recent.bin` | Paths, patch or cheat file paths, the names of the chosen cheats and SHA-256 before any patch of up to eight games that recently started, newest first (Slint Home). Deleting it also forgets which cheats were on, so `--cheats` starts from the file's own state; it holds no progress. |
 | `library-folder.bin` | The games folder (Slint Home). |

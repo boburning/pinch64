@@ -387,9 +387,9 @@ fn rapid_menu_navigation_keeps_diagnostics_in_view_after_a_full_lap() {
     use MenuCommand::{Next, Previous};
 
     testing_backend();
-    // The tenth step wraps to Resume. Give the two groups the same time
+    // The eleventh step wraps to Resume. Give the two groups the same time
     // regardless of how many strokes arrive between updates.
-    for (command, first, second) in [(Next, 9, 10), (Next, 10, 9), (Previous, 1, 10)] {
+    for (command, first, second) in [(Next, 10, 11), (Next, 11, 10), (Previous, 1, 11)] {
         let ui = AppWindow::new().unwrap();
         ui.window().set_size(LogicalSize::new(1060., 690.));
         ui.set_screen(Screen {
@@ -1616,6 +1616,7 @@ fn repeated_speed_changes_stay_on_their_row() {
         Intent::FastLimit,
         Intent::SlowSpeed,
         Intent::FastAudio,
+        Intent::PictureScope,
         Intent::PictureSize,
         Intent::PictureCrop,
         Intent::PictureScaling,
@@ -1641,25 +1642,59 @@ fn repeated_speed_changes_stay_on_their_row() {
         }
     }
     // The last rows in view say each choice.
-    for (sharp, crop, labels) in [
-        (true, 4, ["Picture scaling · Sharp", "Crop edges · 4%"]),
-        (false, 0, ["Picture scaling · Smooth", "Crop edges · Off"]),
-    ] {
+    use crate::{PictureScope as Scope, PictureSize as Size};
+    let choices = [
+        (
+            (true, 4, Size::Whole, Scope::ThisGame),
+            ["Sharp", "4%", "Whole multiple", "This game"],
+        ),
+        (
+            (false, 0, Size::Fit, Scope::EveryGame),
+            ["Smooth", "Off", "Fit", "Every game"],
+        ),
+        (
+            (false, 0, Size::Stretch, Scope::Unreadable),
+            ["Smooth", "Off", "Stretch", "Couldn’t read this game’s"],
+        ),
+    ];
+    for ((sharp, crop, picture_size, picture_scope), values) in choices {
         ui.set_screen(Screen {
             sharp,
             crop,
+            picture_size,
+            picture_scope,
             ..paused.clone()
         });
         draw(&ui);
-        for label in labels {
-            assert!(
-                ElementHandle::find_by_accessible_label(&ui, label)
-                    .next()
-                    .is_some(),
-                "{label}"
-            );
+        let rows = [
+            "Picture scaling",
+            "Crop edges",
+            "Picture size",
+            "Picture settings",
+        ];
+        for (row, value) in rows.into_iter().zip(values) {
+            let label = format!("{row} · {value}");
+            let row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+            let row = row.unwrap_or_else(|| panic!("no {label}"));
+            let usable = !label.contains("Couldn’t");
+            assert_eq!(row.accessible_enabled(), Some(usable), "{label}");
         }
     }
+    // Without a readable shared file a game can still get its own settings.
+    ui.set_screen(Screen {
+        display_editable: false,
+        ..paused.clone()
+    });
+    draw(&ui);
+    for (label, usable) in [
+        ("Picture settings · Every game", true),
+        ("Picture size · Fit", false),
+    ] {
+        let row = ElementHandle::find_by_accessible_label(&ui, label).next();
+        assert_eq!(row.unwrap().accessible_enabled(), Some(usable), "{label}");
+    }
+    ui.set_screen(paused.clone());
+    draw(&ui);
     // A failed save explains itself at the top of the list, in view.
     keystroke(&ui, Key::Space);
     assert_eq!(requests.take(), [Intent::PictureScaling]);

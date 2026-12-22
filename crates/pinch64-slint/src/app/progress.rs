@@ -268,6 +268,7 @@ impl Progress {
             | Intent::FastLimit
             | Intent::SlowSpeed
             | Intent::FastAudio
+            | Intent::PictureScope
             | Intent::PictureSize
             | Intent::PictureCrop
             | Intent::PictureScaling
@@ -281,6 +282,7 @@ impl Progress {
             | Intent::FastLimit
             | Intent::SlowSpeed
             | Intent::FastAudio
+            | Intent::PictureScope
             | Intent::PictureSize
             | Intent::PictureCrop
             | Intent::PictureScaling
@@ -457,6 +459,7 @@ mod tests {
             Intent::FastLimit,
             Intent::SlowSpeed,
             Intent::FastAudio,
+            Intent::PictureScope,
             Intent::PictureSize,
             Intent::PictureCrop,
             Intent::PictureScaling,

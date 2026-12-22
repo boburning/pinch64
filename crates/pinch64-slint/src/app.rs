@@ -20,7 +20,7 @@ use slint::{
 
 use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
-use crate::{AppWindow, Intent, PictureSize, Question, Screen, video};
+use crate::{AppWindow, Intent, PictureScope, PictureSize, Question, Screen, video};
 
 mod artwork;
 pub(crate) mod brand;
@@ -768,8 +768,14 @@ impl Desktop {
                 let accepted = self.player.change_speed(&self.profile, next);
                 self.save_row(intent, accepted)
             }
+            Intent::PictureScope
+                if self.view.own_display.is_some() && self.row_saving.is_none() =>
+            {
+                let accepted = self.player.toggle_own_display(&self.profile);
+                self.save_row(intent, accepted)
+            }
             Intent::PictureSize | Intent::PictureCrop | Intent::PictureScaling
-                if self.display_readable && self.row_saving.is_none() =>
+                if self.display_editable() =>
             {
                 let display = self.player.display();
                 let next = match intent {
@@ -1005,7 +1011,10 @@ impl Desktop {
             let messages = ui.global::<crate::PlayerMessages>();
             let picture = matches!(
                 row,
-                Intent::PictureSize | Intent::PictureCrop | Intent::PictureScaling
+                Intent::PictureScope
+                    | Intent::PictureSize
+                    | Intent::PictureCrop
+                    | Intent::PictureScaling
             );
             match next.edit_result {
                 Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
@@ -1117,6 +1126,13 @@ impl Desktop {
         }
     }
 
+    /// Whether the picture size, crop and scaling can change: no row is
+    /// being saved, and their file could be read. That is the game's own if
+    /// it has one, or else the shared one.
+    fn display_editable(&self) -> bool {
+        (self.display_readable || self.view.own_display == Some(true)) && self.row_saving.is_none()
+    }
+
     fn project(&mut self, ui: &AppWindow) {
         // A canceled picker or menu can return us to the same Home screen.
         // It cannot make an earlier drag current again.
@@ -1145,7 +1161,7 @@ impl Desktop {
         } else {
             problem_message(ui, view.problem)
         };
-        let (speed, display) = (self.player.speed(), self.player.display());
+        let (speed, display) = (self.player.speed(), view.display);
         let screen = Screen {
             home: view.phase == Phase::Home,
             copied_folder: if view.phase == Phase::Home && view.problem == Problem::None {
@@ -1196,6 +1212,11 @@ impl Desktop {
                 .as_ref()
                 .is_some_and(|cheats| !cheats.list.cheats().is_empty()),
             speed_editable: self.speed_readable && self.row_saving.is_none(),
+            picture_scope: match view.own_display {
+                Some(true) => PictureScope::ThisGame,
+                Some(false) => PictureScope::EveryGame,
+                None => PictureScope::Unreadable,
+            },
             picture_size: match display.size {
                 pinch64_player::PictureSize::Fit => PictureSize::Fit,
                 pinch64_player::PictureSize::Whole => PictureSize::Whole,
@@ -1203,7 +1224,7 @@ impl Desktop {
             },
             crop: display.crop.into(),
             sharp: display.sharp,
-            display_editable: self.display_readable && self.row_saving.is_none(),
+            display_editable: self.display_editable(),
             speed: view
                 .fast_forward
                 .and_then(|fast| fast.speed)
@@ -1254,4 +1275,41 @@ impl Desktop {
         // After the check above has shown what it found.
         self.find_moved();
     }
+}
+
+#[cfg(slint_inspection)]
+#[test]
+fn picture_rows_follow_the_file_in_use() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().to_owned();
+    let ui = AppWindow::new().unwrap();
+    let startup = crate::startup::Startup {
+        profile,
+        brand: None,
+        game: None,
+        exit_after_game: false,
+        fullscreen: false,
+        add_on: None,
+    };
+    let app = Desktop::connect(&ui, startup).unwrap();
+    for (own, readable, scope, editable) in [
+        (Some(true), true, PictureScope::ThisGame, true),
+        (Some(false), true, PictureScope::EveryGame, true),
+        (None, true, PictureScope::Unreadable, true),
+        // The shared file can't be read, which a game's own doesn't need.
+        (Some(true), false, PictureScope::ThisGame, true),
+        (Some(false), false, PictureScope::EveryGame, false),
+        (None, false, PictureScope::Unreadable, false),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.display_readable = readable;
+        desktop.view.own_display = own;
+        desktop.view.display = pinch64_player::DisplaySettings::default().next_crop();
+        desktop.project(&ui);
+        let screen = ui.get_screen();
+        assert_eq!((screen.picture_scope, screen.crop), (scope, 2), "{own:?}");
+        assert_eq!(screen.display_editable, editable, "{own:?} {readable}");
+    }
+    Desktop::finish(app).unwrap();
 }

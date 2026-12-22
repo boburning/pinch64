@@ -349,8 +349,6 @@ fn speed_controls(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
         display_editable: true,
         ..original.clone()
     });
-    button(ui, "Picture size · Fit").invoke_accessible_default_action();
-    assert_eq!(requested.get(), Intent::PictureSize);
     button(ui, "Fast-forward limit · Unlimited").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::FastLimit);
     button(ui, "Slow-motion speed · 50%").invoke_accessible_default_action();
@@ -362,11 +360,9 @@ fn speed_controls(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
         slow_speed: 25,
         fast_audio: true,
         speed_editable: false,
-        picture_size: crate::PictureSize::Whole,
         ..original.clone()
     });
     for label in [
-        "Picture size · Whole multiple",
         "Fast-forward limit · 300%",
         "Slow-motion speed · 25%",
         "Fast-forward sound · On",
