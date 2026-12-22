@@ -502,7 +502,8 @@ impl crate::Machine {
                 self,
                 crate::RunRequest {
                     stop_at: None,
-                    instruction_budget: instruction_budget - retired,
+                    // A coarse runtime can pass the budget by a delay slot.
+                    instruction_budget: instruction_budget.saturating_sub(retired),
                     event_at: Some(crate::GuestTime::from_ticks(at)),
                 },
             );

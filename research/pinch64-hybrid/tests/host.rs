@@ -685,3 +685,25 @@ fn the_takeover_point_does_not_depend_on_requests() {
         assert_eq!(engaged(Some(request)), expected, "{request} at a time");
     }
 }
+
+/// The machine's own field loop asks for the rest of a budget after each video
+/// line. A burst can pass the budget by a delay slot just as a line is due.
+#[test]
+fn a_field_request_keeps_to_its_budget() {
+    let mut run = Run::new(Host {
+        guest: list_guest,
+        ..Host::default()
+    });
+    run.run_until(GuestTime::from_ticks(4_000_000));
+    for budget in 300..700 {
+        for _ in 0..40 {
+            let report = run.machine.run_to_field(budget).unwrap();
+            match report.exit {
+                ExecutionExit::RdpOutputPending => run.draw(),
+                ExecutionExit::BudgetExhausted | ExecutionExit::EventDue { .. } => {}
+                exit => panic!("{exit:?}"),
+            }
+            assert!(report.retired <= budget + 1, "{} of {budget}", report.retired);
+        }
+    }
+}
