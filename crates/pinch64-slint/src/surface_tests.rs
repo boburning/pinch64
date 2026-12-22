@@ -616,7 +616,11 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     for (label, intent, hint) in [
         ("Open buffered…", Act::OpenBuffered, "homebrew"),
         ("Open paused…", Act::OpenPaused, "copy saves"),
-        ("Open with a patch…", Act::OpenPatched, "its own saves"),
+        (
+            "Open with a patch…",
+            Act::OpenPatched,
+            "its own cartridge save",
+        ),
         ("Restore previous card…", Act::RestoreCard, "whole card"),
         ("Import cartridge save…", Act::ImportSave, "immediately"),
     ] {
@@ -3632,6 +3636,20 @@ fn recent_games_on_home() {
         patch: Some(ready.clone()),
         ..played(&ready)
     };
+    let archive = directory.path().join("Two.zip");
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+    for name in ["One.z64", "Other.z64"] {
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut writer, &std::fs::read(&ready).unwrap()).unwrap();
+    }
+    writer.finish().unwrap();
+    let zipped = pinch64_player::Played {
+        patch: Some(ready),
+        ..played(&archive)
+    };
+    pinch64_player::Recent::add(&profile, &zipped).unwrap();
     pinch64_player::Recent::add(&profile, &entry).unwrap();
     let ui = AppWindow::new().unwrap();
     let app = app::Desktop::connect(
@@ -3657,6 +3675,18 @@ fn recent_games_on_home() {
     }
     let status = ui.get_screen().status;
     assert!(status.contains("Couldn’t read this patch"), "{status}");
+    // The game chosen from a ZIP is still named with its patch.
+    ui.invoke_open_recent(1);
+    assert_eq!(ui.get_game_name(), "Two.zip with overlay.z64");
+    for _ in 0..1000 {
+        ui.invoke_observe(false);
+        if ui.get_screen().choosing {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    ui.invoke_choose(ui.get_archive_key(), 0);
+    assert_eq!(ui.get_game_name(), "One.z64 with overlay.z64");
     app::Desktop::finish(app).unwrap();
 
     // A damaged list warns like other settings, and stays as it was.

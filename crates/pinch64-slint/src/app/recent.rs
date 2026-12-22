@@ -273,6 +273,11 @@ impl Recents {
         self.starting = game.map(|game| (game, false));
     }
 
+    /// The patch of the ordinary open under way, if it has one.
+    pub(super) fn opening_patch(&self) -> Option<&Path> {
+        self.starting.as_ref()?.0.patch.as_deref()
+    }
+
     /// Follow one observation. True when the list changed.
     pub(super) fn observe(&mut self, profile: &Path, view: &Observation) -> bool {
         let (phase, pending) = (view.phase, view.pending);

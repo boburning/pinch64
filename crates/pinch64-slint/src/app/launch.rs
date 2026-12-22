@@ -195,6 +195,19 @@ async fn choose(
     })
 }
 
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// What the window calls a game, which also names its patch.
+pub(super) fn game_name(ui: &AppWindow, game: &str, patch: Option<&Path>) -> SharedString {
+    ui.global::<PlayerMessages>()
+        .invoke_game_name(game.into(), patch.map(file_name).unwrap_or_default().into())
+}
+
 impl Desktop {
     /// Open a game, with a BPS patch applied if there is one.
     pub(super) fn open(
@@ -207,16 +220,7 @@ impl Desktop {
         if !self.idle() {
             return false;
         }
-        let name = |path: &Path| {
-            path.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-        };
-        let name = ui.global::<PlayerMessages>().invoke_game_name(
-            name(&path).into(),
-            patch.as_deref().map(name).unwrap_or_default().into(),
-        );
+        let name = game_name(ui, &file_name(&path), patch.as_deref());
         self.message = SharedString::default();
         let command_line = matches!(source, GameOpen::CommandLine);
         let (launch, wait) = source.plan(self.awaiting_window);

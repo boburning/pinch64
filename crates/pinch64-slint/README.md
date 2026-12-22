@@ -93,8 +93,8 @@ nor the other games. A game counts as there until its check says
 otherwise. Opening a game from a drive that does not answer still waits
 for the system to give up, like any other open. The list is `recent.bin`
 in the profile. It holds file paths, also of patches, and the SHA-256 of
-each game before any patch. Deleting it removes only the list, never saves or settings. A list written on another operating
-system is ignored and replaced by the next game.
+each game before any patch. Deleting it removes only the list, never saves
+or settings. A list written on another operating system is ignored and replaced by the next game.
 
 When a recent game is missing, Home looks for it in your games folder by
 content, in the background. If you renamed the file or moved it within

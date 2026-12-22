@@ -396,7 +396,8 @@ impl Desktop {
                     && let Some(name) = desktop.view.archive_labels.get(index).cloned()
                     && desktop.player.request(Action::Select { request, index })
                 {
-                    ui.set_game_name(name.into());
+                    let patch = desktop.recents.opening_patch();
+                    ui.set_game_name(launch::game_name(&ui, &name, patch));
                     desktop.observe(&ui, false);
                 }
             }

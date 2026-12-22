@@ -28,7 +28,7 @@ pub struct Options {
     fullscreen: bool,
 
     /// Apply this BPS patch to GAME before it starts. The files stay as
-    /// they are, and the patched game has its own saves.
+    /// they are, and the patched game has its own cartridge save.
     #[arg(long, value_name = "FILE", requires = "game")]
     patch: Option<PathBuf>,
 

@@ -3871,6 +3871,7 @@ fn run(
                 if exchange.cancel_open.load(Ordering::Relaxed) {
                     continue;
                 }
+                output.source_digest = source;
                 match result {
                     Ok(((mut session, game_ports), usage, start)) => {
                         if std::env::var_os("PINCH64_INPUT_DIGEST").is_some_and(|v| v == "1") {
@@ -3886,7 +3887,6 @@ fn run(
                             session.session.hardware().eeprom_mode == EepromMode::Buffered;
                         output.expansion_conflict = usage.required() && !output.expansion_active;
                         output.save_digest = session.session.cartridge_sha256();
-                        output.source_digest = source;
                         output.save_board = board;
                         output.installed_paks = PakChoice::installed(&session.session);
                         output.game_card_available = session.progress.game_card_available();

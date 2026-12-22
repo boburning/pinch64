@@ -304,5 +304,19 @@ fn a_patch_that_can_not_be_used_starts_nothing() {
         assert_eq!(view.problem, problem);
     }
     assert!(!profile.exists());
+
+    // The patched game asks for its own save. The original stays known by
+    // its own digest, so a list can find its file again.
+    let hex = |digest: [u8; 32]| digest.map(|byte| format!("{byte:02x}")).concat();
+    const ORIGINAL: &str = "bdb794689cbcd3bd1b7767745ddd1195167eab708e82260595f18dde954d87a7";
+    const PATCHED: &str = "a527865b0c2ef69f5c83890067ff77821ac9266354f570730bd915a753efd8fe";
+    std::fs::create_dir_all(profile.join("saves")).unwrap();
+    std::fs::write(profile.join(format!("saves/{PATCHED}.sav")), b"short").unwrap();
+    assert!(player.open_patched(game.clone(), patch, profile));
+    wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+    let view = player.observe(false);
+    assert_eq!(view.problem, Problem::SaveSize);
+    assert_eq!(hex(view.source_digest), ORIGINAL);
+    assert_eq!(hex(view.save_digest), PATCHED);
     player.finish().unwrap();
 }
