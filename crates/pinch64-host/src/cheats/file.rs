@@ -32,6 +32,11 @@ impl Cheat {
     pub fn error(&self) -> Option<&LineError> {
         self.codes.as_ref().err()
     }
+
+    /// Whether some of its codes store only as a game boots.
+    pub fn has_boot_codes(&self) -> bool {
+        self.codes.as_ref().is_ok_and(Cheats::has_boot_codes)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

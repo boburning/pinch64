@@ -64,7 +64,6 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                         | SetupPage::Connection
                         | SetupPage::Accessory
                         | SetupPage::Cards
-                        | SetupPage::Cheats
                 )
         };
         let key = match (pending, phase, command) {

@@ -45,10 +45,10 @@ pub use pinch64_sdl::recent::{self, AddOn, Played, Recent};
 pub use pinch64_sdl::speed::{self, Settings as SpeedSettings};
 pub use pinch64_sdl::window::Settings as WindowSettings;
 pub use player::{
-    Action, CardRisk, FastForward, Frame, FrameUpdate, GameChoice, GameSettings, InputSampling,
-    MenuCommand, NativeActivity, Observation, PacingHealth, PakChoice, PakPreference, PakResult,
-    Pending, Phase, Picture, Player, PortPlan, Presence, Problem, Recovery, Revision, StateResult,
-    VulkanDevice, WorkerRun, cheat_file,
+    Action, CardRisk, FastForward, Frame, FrameUpdate, GameCheats, GameChoice, GameSettings,
+    InputSampling, MenuCommand, NativeActivity, Observation, PacingHealth, PakChoice,
+    PakPreference, PakResult, Pending, Phase, Picture, Player, PortPlan, Presence, Problem,
+    Recovery, Revision, StateResult, VulkanDevice, WorkerRun, cheat_file,
 };
 pub use progress::{
     CopiedCards, ImportError, RecoveryPaths, SaveFault, SaveMedium, WriteStatus, foreign_profile,

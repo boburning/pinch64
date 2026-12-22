@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 export enum Intent { open-game, cancel-open, pause, resume, review-card, end-game, fullscreen, retry, quit,
-    progress, save-details, back, capture, load, restart, gamepads, keyboard, controls, setup, paks,
+    progress, save-details, back, capture, load, restart, gamepads, keyboard, controls, setup, paks, cheats,
     copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed, fast-audio,
     picture-size, picture-scaling,
     quick-save, quick-load, screenshot }
@@ -109,6 +109,8 @@ export struct Screen {
     // playing or paused. Each new result flips told-odd.
     told: string,
     told-odd: bool,
+    /// The game was opened with a file of cheats to turn on and off.
+    cheats: bool,
     speed-editable: bool,
     // How the window draws the picture: its size, and whether enlarging
     // keeps hard pixel edges.

@@ -298,7 +298,7 @@ impl crate::Observation {
     /// Display the affected path locally. Never include it in diagnostics.
     pub fn save_path(&self, profile: &Path, medium: SaveMedium) -> PathBuf {
         let cheats;
-        let profile = if self.cheat_codes == 0 {
+        let profile = if self.cheats.is_none() {
             profile
         } else {
             cheats = cheats::folder(profile, self.save_digest);

@@ -347,6 +347,17 @@ impl From<GamePorts> for GameSettings {
     }
 }
 
+/// The cheat file of an open game, as it was read at the start.
+#[derive(Clone, Debug)]
+pub struct GameCheats {
+    pub file: PathBuf,
+    pub list: Arc<CheatFile>,
+    /// The names of the cheats that are on.
+    pub on: Vec<String>,
+    /// How many codes are active, those without a name included.
+    pub codes: usize,
+}
+
 pub struct Observation {
     pub revision: Revision,
     pub phase: Phase,
@@ -372,8 +383,9 @@ pub struct Observation {
     pub save_digest: [u8; 32],
     /// The game's file, which `save_digest` differs from under a patch.
     pub source_digest: [u8; 32],
-    /// Active cheat codes. A game with any keeps its progress apart.
-    pub cheat_codes: usize,
+    /// The cheats of a game opened with a cheat file. It keeps its progress
+    /// apart, even with all of them off.
+    pub cheats: Option<Arc<GameCheats>>,
     pub audio_unavailable: bool,
     pub audio_health: AudioHealth,
     pub pacing_health: PacingHealth,
@@ -568,6 +580,9 @@ pub enum Action {
         export: Option<Profile>,
     },
     ChangePak(usize, PakChoice, usize),
+    /// From [`Player::change_cheats`]. Applies in order with the requests
+    /// after it, such as Resume.
+    SetCheats(Cheats),
     CaptureState,
     LoadState,
     /// While playing, hold timed play, or run one guest request if already
@@ -854,7 +869,7 @@ struct Output {
     writes: WriteStatus,
     save_digest: [u8; 32],
     source_digest: [u8; 32],
-    cheat_codes: usize,
+    cheats: Option<Arc<GameCheats>>,
     expansion_active: bool,
     expansion_conflict: bool,
     save_board: Option<SaveBoard>,
@@ -2038,6 +2053,35 @@ impl Player {
         self.publish_holds();
     }
 
+    /// Turn the named cheats on and the file's others off, in a paused game
+    /// that was opened with a cheat file. What a cheat has already written
+    /// stays, and boot-time codes wait for a restart. Nothing changes if
+    /// the game can't take them, such as one that can't be used.
+    pub fn change_cheats(&mut self, on: Vec<String>) -> bool {
+        let mut output = self.exchange.observation();
+        if output.phase != Phase::Paused || output.pending != Pending::None {
+            return false;
+        }
+        let Some(cheats) = &output.cheats else {
+            return false;
+        };
+        let Ok(codes) = cheats.list.chosen(Some(&on)) else {
+            return false;
+        };
+        let cheats = GameCheats {
+            file: cheats.file.clone(),
+            list: cheats.list.clone(),
+            on,
+            codes: codes.len(),
+        };
+        let requests = self.requests.as_ref();
+        if requests.is_none_or(|requests| requests.send(Action::SetCheats(codes)).is_err()) {
+            return false;
+        }
+        output.cheats = Some(Arc::new(cheats));
+        true
+    }
+
     fn publish_holds(&self) {
         let pad = if self.input_active {
             self.pad_holds
@@ -2166,7 +2210,7 @@ impl Player {
                     writes: output.writes,
                     save_digest: output.save_digest,
                     source_digest: output.source_digest,
-                    cheat_codes: output.cheat_codes,
+                    cheats: output.cheats.clone(),
                     audio_unavailable: false,
                     audio_health: output.audio_health,
                     pacing_health: output.pacing_health,
@@ -3046,17 +3090,28 @@ fn mask_menu_buttons(held: &mut u16, reserve_buttons: bool, pad: &mut Option<Con
     pad.buttons &= !*held;
 }
 
+struct TemporaryState {
+    snapshot: CartridgeSnapshot,
+    paks: [PakChoice; gamepad::PORTS],
+    cards: [u8; gamepad::PORTS],
+    /// The cheats it was saved with.
+    cheats: Option<Cheats>,
+}
+
+/// A game ready to play, with what its open publishes.
+struct Opened {
+    active: Active,
+    game_ports: Option<GamePorts>,
+    cheats: Option<Arc<GameCheats>>,
+}
+
 struct Active {
     presence: [Presence; gamepad::PORTS],
     session: CartridgeSession,
     #[cfg(feature = "native-cpu")]
     native: pinch64_core::NativeCpu,
     progress: Progress,
-    state: Option<(
-        CartridgeSnapshot,
-        [PakChoice; gamepad::PORTS],
-        [u8; gamepad::PORTS],
-    )>,
+    state: Option<TemporaryState>,
     pacer: Pacer,
     fast: Option<FastRun>,
     slow: bool,
@@ -3162,7 +3217,7 @@ impl Active {
         image: CartridgeImage,
         request: &OpenGame,
         plan: LaunchPlan,
-    ) -> Result<(Self, Option<GamePorts>), Problem> {
+    ) -> Result<Opened, Problem> {
         let hardware = plan.hardware;
         // An explicit per-game request must not silently fall back to Timed.
         if hardware.eeprom_mode != request.eeprom_mode {
@@ -3191,7 +3246,7 @@ impl Active {
         {
             return Err(Problem::UnreadableCardBinding);
         }
-        let (mut session, progress) = Self::boot(image, request, hardware, paks, assigned)?;
+        let (mut session, progress, cheats) = Self::boot(image, request, hardware, paks, assigned)?;
         let renderer = start_renderer(session.hardware().expansion_pak);
         let failure = if hardware.expansion_pak && !plan.expansion_use.required() {
             Problem::OptionalExpansionRenderer
@@ -3220,8 +3275,8 @@ impl Active {
                 requested.contract,
             );
         }
-        Ok((
-            Self {
+        Ok(Opened {
+            active: Self {
                 presence,
                 session,
                 #[cfg(feature = "native-cpu")]
@@ -3241,7 +3296,8 @@ impl Active {
                 measure: crate::measure::Measure::from_environment(),
             },
             game_ports,
-        ))
+            cheats,
+        })
     }
 
     /// The game with its progress and cheats, ready for a renderer.
@@ -3251,15 +3307,15 @@ impl Active {
         hardware: LaunchHardware,
         paks: [PakChoice; gamepad::PORTS],
         assigned: [Option<usize>; gamepad::PORTS],
-    ) -> Result<(CartridgeSession, Progress), Problem> {
-        let codes = match &request.add_on {
+    ) -> Result<(CartridgeSession, Progress, Option<Arc<GameCheats>>), Problem> {
+        let cheats = match &request.add_on {
             Some(AddOn::Cheats { file, on }) => {
                 Some(read_cheats(file, on.as_deref(), &image, hardware)?)
             }
             _ => None,
         };
         let folder = cheats::folder(&request.profile, image.sha256());
-        let home = if codes.is_some() {
+        let home = if cheats.is_some() {
             SaveHome::with_cheats(&folder, &request.profile)
         } else {
             SaveHome::from(&request.profile)
@@ -3284,14 +3340,17 @@ impl Active {
             | Problem::ReadControllerPak
             | Problem::MissingCardWithHistory
             | Problem::GameCardUnavailable
-                if codes.is_some() =>
+                if cheats.is_some() =>
             {
                 Problem::CheatSaves
             }
             other => other,
         })?;
-        session.set_cheats(codes);
-        Ok((session, progress))
+        let cheats = cheats.map(|(cheats, codes)| {
+            session.set_cheats(Some(codes));
+            Arc::new(cheats)
+        });
+        Ok((session, progress, cheats))
     }
 
     /// Enter or leave fast-forward before a step. Leaving re-anchors the
@@ -3360,11 +3419,12 @@ impl Active {
         let Some(state) = self.session.snapshot() else {
             return StateResult::CaptureUnavailable;
         };
-        self.state = Some((
-            state,
-            PakChoice::installed(&self.session),
-            self.progress.cards(),
-        ));
+        self.state = Some(TemporaryState {
+            snapshot: state,
+            paks: PakChoice::installed(&self.session),
+            cards: self.progress.cards(),
+            cheats: self.session.cheats().cloned(),
+        });
         StateResult::Captured
     }
 
@@ -3379,7 +3439,13 @@ impl Active {
                 }
             };
         }
-        let Some((state, paks, cards)) = &self.state else {
+        let Some(TemporaryState {
+            snapshot: state,
+            paks,
+            cards,
+            cheats,
+        }) = &self.state
+        else {
             return StateResult::LoadFailed;
         };
         if self.save_blocked {
@@ -3407,7 +3473,14 @@ impl Active {
         if !state.matches_controller_paks(&self.session) {
             return StateResult::ProtectControllerPak;
         }
-        match self.session.restore(state) {
+        // A state goes back into a session with the cheats it was saved
+        // with. Play then goes on with those chosen since, as if they had
+        // changed right after the load.
+        let chosen = self.session.cheats().cloned();
+        self.session.set_cheats(cheats.clone());
+        let restored = self.session.restore(state);
+        self.session.set_cheats(chosen);
+        match restored {
             Ok(()) => {
                 #[cfg(feature = "native-cpu")]
                 self.native.restart();
@@ -4012,7 +4085,12 @@ fn run(
                 }
                 output.source_digest = source;
                 match result {
-                    Ok(((mut session, game_ports), usage, start)) => {
+                    Ok((opened, usage, start)) => {
+                        let Opened {
+                            active: mut session,
+                            game_ports,
+                            cheats,
+                        } = opened;
                         if std::env::var_os("PINCH64_INPUT_DIGEST").is_some_and(|v| v == "1") {
                             output.input_digest = Some(pinch64_host::InputDigest::default());
                         }
@@ -4026,7 +4104,7 @@ fn run(
                             session.session.hardware().eeprom_mode == EepromMode::Buffered;
                         output.expansion_conflict = usage.required() && !output.expansion_active;
                         output.save_digest = session.session.cartridge_sha256();
-                        output.cheat_codes = session.session.cheats().map_or(0, Cheats::len);
+                        output.cheats = cheats;
                         output.save_board = board;
                         output.installed_paks = PakChoice::installed(&session.session);
                         output.game_card_available = session.progress.game_card_available();
@@ -4216,6 +4294,11 @@ fn run(
                 output.pak_result = result;
                 output.pending = Pending::None;
             }
+            Action::SetCheats(codes) => {
+                if let Some(active) = &mut active {
+                    active.session.set_cheats(Some(codes));
+                }
+            }
             Action::Restart => {
                 // Keep the mounted image, progress locks and protected temporary
                 // slot. The worker is paused and no guest input runs until Resume.
@@ -4366,18 +4449,28 @@ fn read_cheats(
     on: Option<&[String]>,
     image: &CartridgeImage,
     hardware: LaunchHardware,
-) -> Result<Cheats, Problem> {
-    let cheats = cheat_file(file, hardware.expansion_pak)?
-        .chosen(on)
-        .map_err(cheat_line)?;
-    if cheats.is_empty() {
+) -> Result<(GameCheats, Cheats), Problem> {
+    let list = cheat_file(file, hardware.expansion_pak)?;
+    let codes = list.chosen(on).map_err(cheat_line)?;
+    // A player can turn every cheat off during a game and come back to it.
+    if codes.is_empty() && on != Some(&[]) {
         return Err(Problem::NoCheats);
     }
-    cheats.check_cartridge(Some(image)).map_err(|error| {
+    codes.check_cartridge(Some(image)).map_err(|error| {
         report_error!("read cheats: {error}");
         Problem::OtherCheats
     })?;
-    Ok(cheats)
+    let as_the_file_has_them = || {
+        let on = list.cheats().iter().filter(|cheat| cheat.on);
+        on.map(|cheat| cheat.name.clone()).collect()
+    };
+    let cheats = GameCheats {
+        file: file.to_owned(),
+        on: on.map_or_else(as_the_file_has_them, <[String]>::to_vec),
+        codes: codes.len(),
+        list: Arc::new(list),
+    };
+    Ok((cheats, codes))
 }
 
 fn content_problem(error: content::Error) -> Problem {

@@ -496,18 +496,23 @@ Back and the right face button on the first gamepad. It works in frame advance
 too, and does nothing for other cheats. [Controls](#controls) says how to
 change both.
 
-The chosen cheats stay on for the whole game. To change them, end the game
-and choose **Open with cheats…** again; to play without, open the game
-without the file. Each game's name shows its cheat file, and **Recent games**
-lists it apart from the ordinary game.
+To change cheats during a game, pause it and choose **Cheats…**. The change
+starts when you resume, and **Recent games** remembers it. Turning a cheat off
+stops its codes, but what they already changed stays changed. Codes that start
+with F0 or F1 act only as a game starts, so they wait for **Restart game…**, as
+their cheat says in the list. You can load a temporary state whichever cheats
+were on when you saved it; the game goes on with those you have on now. The
+menu has no **Cheats…** if the file names none. To play without the file or
+with another one, end the game and open it again. Each game's name shows its
+cheat file, and **Recent games** lists it apart from the ordinary game.
 
-A cheat can change what the game saves, and turning it off does not undo
-that. So a game with cheats has its own cartridge save, Controller Paks and
-Game Boy saves. They start as copies of your ordinary ones the first time
-each is needed, and cheats never write the ordinary files. Later ordinary
-progress does not reach the copies, even if the game could not start when
-they were made. To start again from your ordinary saves,
-delete that game's folder in `cheats` in the profile. Its name is the
+A cheat can change what the game saves, and turning it off does not undo that.
+So a game opened with a cheat file, even with every cheat off, has its own
+cartridge save, Controller Paks and Game Boy saves. They start as copies of
+your ordinary ones the first time each is needed, and cheats never write the
+ordinary files. Later ordinary progress does not reach the copies, even if the
+game could not start when they were made. To start again from your ordinary
+saves, delete that game's folder in `cheats` in the profile. Its name is the
 SHA-256 of the game.
 
 Importing, restoring and creating saves on Home work on ordinary progress
@@ -533,7 +538,8 @@ Save those choices to make them permanent.
 
 In Game setup, use Tab and Shift+Tab to move between actions. Up and Down
 scroll the instructions and move focus to Done or Back. While paused, use
-Left and Right on the D-pad to move between actions and Up and Down to read.
+Left and Right on the D-pad to move between actions and Up and Down to read, or
+to move between cheats.
 
 - **Console memory** on Auto usually supplies the 8 MiB Expansion Pak. A
   homebrew header can declare it unused. Try 4 MiB for a game that needs

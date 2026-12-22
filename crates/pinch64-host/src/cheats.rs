@@ -496,6 +496,11 @@ impl Cheats {
         self.run(machine, false, button)
     }
 
+    /// Whether [`Self::apply_boot`] has anything to do.
+    pub fn has_boot_codes(&self) -> bool {
+        self.codes.iter().any(|code| matches!(code, Code::Boot(_)))
+    }
+
     /// Make the boot-time `F0`/`F1` stores once, in order, as a boot
     /// starts; [`Self::apply`] skips them. Unmapped RDRAM skips a store as
     /// it does there.

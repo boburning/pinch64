@@ -59,6 +59,8 @@ export struct SetupCheat {
     on: bool,
     /// The line of the file that keeps it from being turned on, or 0.
     broken: int,
+    /// It has codes that act only as a game starts.
+    boot: bool,
 }
 export struct SetupView {
     live: bool,
@@ -265,6 +267,9 @@ export component SetupPanel inherits FocusScope {
             : root.setup.searching && root.setup.cheats-found > root.setup.cheats.length
                 ? @tr("{} cheats found. These are the first {}.", root.setup.cheats-found, root.setup.cheats.length)
             : root.setup.searching ? @tr("{n} cheat found" | "{n} cheats found" % root.setup.cheats-found)
+            : root.setup.live && root.setup.cheats-total > root.setup.cheats.length
+                ? @tr("Changes start when you resume. Turning a cheat off doesn’t undo what it already changed. These are the first {} of {}. Search to find the others.", root.setup.cheats.length, root.setup.cheats-total)
+            : root.setup.live ? @tr("Changes start when you resume. Turning a cheat off doesn’t undo what it already changed.")
             : root.setup.cheats-total > root.setup.cheats.length
                 ? @tr("Turn on the cheats you want from {}, then choose the game. These are the first {} of {}. Search to find the others.", root.setup.cheat-file, root.setup.cheats.length, root.setup.cheats-total)
             : @tr("Turn on the cheats you want from {}, then choose the game.", root.setup.cheat-file);
@@ -335,7 +340,7 @@ export component SetupPanel inherits FocusScope {
                 : root.overview && root.setup.uncertain ? @tr("Earlier game settings")
                 : root.overview ? (root.setup.game ? @tr("Next launch of this game") : @tr("Game setup"))
                 : root.cards ? @tr("Controller Pak files")
-                : root.cheats ? @tr("Choose cheats")
+                : root.cheats ? (root.setup.live ? @tr("Cheats") : @tr("Choose cheats"))
                 : root.memory ? @tr("Console memory")
                 : root.connection ? @tr("Controller {} connection", root.seat + 1)
                 : @tr("Controller {} accessory", root.seat + 1);
@@ -385,7 +390,7 @@ export component SetupPanel inherits FocusScope {
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.import-cards, 0, SetupChoice.auto, token); }
                 }
-                if !root.overview && !root.cards && root.setup.game : Setting {
+                if !root.overview && !root.cards && !root.cheats && root.setup.game : Setting {
                     enabled: !root.busy;
                     text: @tr("Use profile");
                     viewport: root.viewport;
@@ -403,7 +408,7 @@ export component SetupPanel inherits FocusScope {
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.choose, root.seat, value, token); }
                 }
-                if root.cheats : Setting {
+                if root.cheats && !root.setup.live : Setting {
                     enabled: !root.busy && root.can-start;
                     text: @tr("Choose the game…");
                     note: @tr("{n} cheat on" | "{n} cheats on" % root.setup.cheats-on);
@@ -450,7 +455,8 @@ export component SetupPanel inherits FocusScope {
                     enabled: !root.busy && cheat.broken == 0;
                     text: cheat.broken > 0 ? cheat.name
                         : cheat.on ? @tr("{} · On", cheat.name) : @tr("{} · Off", cheat.name);
-                    note: cheat.broken > 0 ? @tr("Can’t be used because of line {}.", cheat.broken) : "";
+                    note: cheat.broken > 0 ? @tr("Can’t be used because of line {}.", cheat.broken)
+                        : root.setup.live && cheat.boot ? @tr("Has codes that act only when the game starts or restarts.") : "";
                     preferred: root.focus-target == SetupAction.cheat && root.seat == index;
                     viewport: root.viewport;
                     accessible-description: self.note;
