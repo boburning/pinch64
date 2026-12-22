@@ -1666,3 +1666,58 @@ fn repeated_speed_changes_stay_on_their_row() {
     assert_eq!(requests.take(), [Intent::Resume]);
     ui.hide().unwrap();
 }
+
+#[test]
+fn a_clicked_gamepad_row_keeps_keyboard_focus_after_it_changes() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let ui = compact();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    let page = |on: bool, key: &str| GamepadView {
+        showing: true,
+        page: GamepadPage::Home,
+        key: key.into(),
+        pause_on_disconnect: on,
+        focus_row: if on { 0 } else { -1 },
+        commands: ModelRc::new(VecModel::from(vec![GamepadCommand {
+            key: key.into(),
+            action: GamepadAction::TogglePause,
+            index: 0,
+        }])),
+        ..Default::default()
+    };
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let actions = seen.clone();
+    let weak = ui.as_weak();
+    // The player answers this row at once, inside the click.
+    ui.on_gamepad_command(move |cmd| {
+        actions.borrow_mut().push(cmd.action);
+        if cmd.action == GamepadAction::TogglePause {
+            weak.unwrap().set_gamepads(page(true, "2"));
+        }
+    });
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    ui.set_gamepads(page(false, "1"));
+    draw(&ui);
+    let row = button(&ui, "Pause on disconnect · Off");
+    let position = slint::LogicalPosition::new(
+        row.absolute_position().x + 40.,
+        row.absolute_position().y + row.size().height / 2.,
+    );
+    let button = PointerEventButton::Left;
+    ui.window()
+        .dispatch_event(WindowEvent::PointerPressed { position, button });
+    ui.window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
+    draw(&ui);
+    keystroke(&ui, Key::Escape);
+    assert_eq!(
+        seen.take(),
+        [GamepadAction::TogglePause, GamepadAction::Back]
+    );
+    ui.hide().unwrap();
+}
