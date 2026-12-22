@@ -47,6 +47,15 @@ pub struct MemoryRange {
     pub length: u32,
 }
 
+/// Digest work that a player does not do. A research build leaves it out of
+/// the CPU time it reports for a field.
+fn outside_measurement<T>(work: impl FnOnce() -> T) -> T {
+    #[cfg(feature = "hybrid")]
+    return pinch64_hybrid::unmeasured(work);
+    #[cfg(not(feature = "hybrid"))]
+    work()
+}
+
 fn number(text: &str) -> Option<u32> {
     if text.starts_with("0x") {
         // At most eight digits, so the value fits.
@@ -819,11 +828,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         session.set_native_rsp(false);
     }
     #[cfg(feature = "hybrid")]
-    if pinch64_hybrid::Options::from_environment().is_some() {
-        session.set_flat_engine(|| {
-            let options = pinch64_hybrid::Options::from_environment().expect("still set");
-            Box::new(pinch64_hybrid::Hybrid::new(options))
-        });
+    if let Some(requested) = pinch64_hybrid::Options::from_environment() {
+        session.set_flat_engine(
+            || {
+                let options = pinch64_hybrid::Options::from_environment().expect("still set");
+                Box::new(pinch64_hybrid::Hybrid::new(options))
+            },
+            requested.contract,
+        );
     }
     // A movie's presses replace the options, which clap refuses with it.
     let mut presses = if movie_presses.is_empty() {
@@ -1225,7 +1237,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             for batch in &batches {
                 bytes.extend(pcm_be(&batch.samples));
             }
-            pcm.update(&bytes);
+            let (_, pcm_sha256) = outside_measurement(|| (pcm.update(&bytes), sha256_hex(&bytes)));
             let frames = bytes.len() / 4;
             let incomplete = batches.iter().any(|batch| batch.incomplete);
             audio_frames += frames;
@@ -1238,7 +1250,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     .iter()
                     .map(|batch| (batch.samples.len(), batch.clock_hz, batch.clocks_per_sample))
                     .collect(),
-                pcm_sha256: sha256_hex(&bytes),
+                pcm_sha256,
                 incomplete,
             }
         });
@@ -1249,14 +1261,26 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             (Some(length), CartridgeField::Field) => Some(ViMemory::observe(&session, length)),
             _ => None,
         };
+        #[cfg(feature = "hybrid")]
+        pinch64_hybrid::report_field_cpu();
         let (outcome, digest) = match outcome {
             CartridgeField::Field => {
                 let image = scanout(&session);
                 let digest = image.as_ref().map(|image| ScanoutDigest {
                     width: image.width,
                     height: image.height,
-                    rgb_sha256: sha256_hex(&image.rgb),
+                    rgb_sha256: outside_measurement(|| sha256_hex(&image.rgb)),
                 });
+                #[cfg(feature = "hybrid")]
+                if let Some(image) = &image
+                    && let Some(path) = pinch64_hybrid::shot_path(index as u64)
+                {
+                    let mut bytes = format!("P6 {} {} 255\n", image.width, image.height).into_bytes();
+                    bytes.extend_from_slice(&image.rgb);
+                    if let Err(error) = std::fs::write(&path, bytes) {
+                        eprintln!("{}: {error}", path.display());
+                    }
+                }
                 if image.is_some() {
                     last = image;
                 }

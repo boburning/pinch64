@@ -954,7 +954,10 @@ pub struct CartridgeSession {
     /// Host policy: whether local RSP windows run compiled blocks.
     native_rsp: bool,
     #[cfg(feature = "flat-runtime")]
-    flat_engine: Option<fn() -> Box<dyn pinch64_core::flat::FlatEngine>>,
+    flat_engine: Option<(
+        fn() -> Box<dyn pinch64_core::flat::FlatEngine>,
+        pinch64_core::flat::Contract,
+    )>,
     /// Host policy: whether field starts produce pictures.
     #[cfg(feature = "rdp")]
     pictures: bool,
@@ -1104,8 +1107,12 @@ impl CartridgeSession {
     /// Research only: run the guest CPU on engines this makes, one for each
     /// machine the session starts or restores.
     #[cfg(feature = "flat-runtime")]
-    pub fn set_flat_engine(&mut self, engine: fn() -> Box<dyn pinch64_core::flat::FlatEngine>) {
-        self.flat_engine = Some(engine);
+    pub fn set_flat_engine(
+        &mut self,
+        engine: fn() -> Box<dyn pinch64_core::flat::FlatEngine>,
+        contract: pinch64_core::flat::Contract,
+    ) {
+        self.flat_engine = Some((engine, contract));
     }
 
     #[cfg(feature = "flat-runtime")]
@@ -1723,11 +1730,11 @@ impl CartridgeSession {
         #[cfg(feature = "native-rsp")]
         self.machine.set_native_rsp(self.native_rsp);
         #[cfg(feature = "flat-runtime")]
-        if let Some(engine) = self.flat_engine
+        if let Some((engine, contract)) = self.flat_engine
             && !self.machine.has_flat_engine()
         {
             // Also after a reset, which starts a new machine.
-            self.machine.set_flat_engine(engine());
+            self.machine.set_flat_engine(engine(), contract);
         }
         loop {
             let report = run(&mut self.machine, remaining - carried)

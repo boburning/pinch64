@@ -81,6 +81,8 @@ pub use rdp_footprint::rdp_texture_load_span;
 pub use reference::RdpDrawProgress;
 #[cfg(feature = "flat-runtime")]
 pub use reference::flat;
+#[cfg(feature = "flat-runtime")]
+pub use rsp_divider::{Divider, RECIPROCAL, RECIPROCAL_SQUARE_ROOT};
 pub use snapshot::schema as snapshot_schema;
 
 pub use disk_drive::{DiskDriveIpl, DiskDriveIplError, IPL_BYTES as DISK_DRIVE_IPL_BYTES};

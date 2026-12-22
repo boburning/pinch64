@@ -85,7 +85,7 @@ pub(crate) trait DpcPort {
 }
 
 /// A local issue prefix checks the live opcode before using this port.
-struct NoLocalDpc;
+pub(crate) struct NoLocalDpc;
 
 /// MFC0 of DPC_CURRENT with only the destination unspecified.
 fn current_read(word: u32) -> bool {
@@ -388,7 +388,18 @@ impl Rsp {
     fn write_status(&mut self, commands: u32) {
         // Only bits 24:0 drive commands. RSPQ packs a command tag above them.
         match commands & 3 {
-            1 => self.halted = false,
+            1 => {
+                // OSTask's type and flags start its DMEM copy. A flag marks
+                // a task that continues after it yielded.
+                #[cfg(feature = "flat-runtime")]
+                if self.halted
+                    && self.memory.read_dmem(0xfc0) == 1u32.to_be_bytes()
+                    && self.memory.read_dmem::<1>(0xfc7)[0] & 1 == 0
+                {
+                    crate::flat::GRAPHICS_TASKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                self.halted = false;
+            }
             2 => {
                 self.halted = true;
                 self.pipeline.halt();
@@ -534,6 +545,74 @@ impl Rsp {
         {
             observer.sp_write(offset, dram);
         }
+    }
+
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn finish_dma(
+        &mut self,
+        dram: &mut [u8],
+        hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
+        layout: crate::ri::RdramMap,
+    ) {
+        self.dma.finish(&mut self.memory, dram, hidden, layout);
+    }
+
+    /// The running RSP for an external engine, or `None` in single-step.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn flat_view(&mut self, left: u64) -> Option<crate::flat::FlatRsp<'_>> {
+        if self.single_step {
+            return None;
+        }
+        let imem = self.memory.imem_generation().value();
+        let cop0 = std::array::from_fn(|index| {
+            self.read_reg(PhysicalAddress(Self::SP_REGISTER_BASE + 4 * index as u32))
+                .expect("an SP register without side effects")
+        });
+        let vector = self.vector.flat_view();
+        Some(crate::flat::FlatRsp {
+            registers: &mut self.registers,
+            vectors: vector.0,
+            accumulator: vector.1,
+            vco: vector.2,
+            vcc: vector.3,
+            vce: vector.4,
+            divider: vector.5,
+            memory: self.memory.flat_banks(),
+            imem,
+            pc: self.pc,
+            resume: self.resume_pc,
+            taken: self.taken_slot,
+            cop0,
+            left,
+        })
+    }
+
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn set_flat_position(&mut self, pc: u16, resume: Option<u16>, taken: bool) {
+        self.pc = pc;
+        self.resume_pc = resume;
+        self.taken_slot = taken;
+    }
+
+    /// Whether the word at the PC is a COP0 move to or from the DPC.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn next_moves_dpc(&self) -> bool {
+        let word = self.memory.instruction(self.pc);
+        word >> 26 == 0x10 && word >> 11 & 0x18 == 8
+    }
+
+    /// Run the word at the PC with no pipeline model. An error leaves it to
+    /// be tried again.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn flat_step(&mut self, dpc: &mut dyn DpcPort) -> Result<(), ExecutionExit> {
+        let word = self.memory.instruction(self.pc);
+        let result = self.step(word, dpc);
+        self.pipeline = Pipeline::default();
+        result
+            .map(|_| ())
+            .map_err(|UnsupportedInstruction { pc, word }| {
+                ExecutionExit::RspUnsupportedInstruction { pc, word }
+            })
     }
 
     /// Advance DMA over ticks already covered by a whole busy poll.

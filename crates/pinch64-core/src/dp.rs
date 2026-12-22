@@ -1097,6 +1097,10 @@ impl Dpc {
             std::mem::take(&mut self.partial).into_boxed_slice()
         };
         self.state.record(&command);
+        #[cfg(feature = "flat-runtime")]
+        if opcode == SYNC_FULL {
+            crate::flat::FULL_SYNCS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         if opcode == SYNC_FULL {
             self.pipe_open = false;
         }
@@ -1585,6 +1589,15 @@ impl crate::Machine {
 
     /// The RSP and the DPC it reaches through COP0 $c8–$c15, if the profile has an RSP.
     pub(crate) fn rsp_with_dpc(&mut self) -> Option<(&mut crate::rsp::Rsp, DpcBus<'_>)> {
+        self.rsp_with_dpc_at(self.cpu.time)
+    }
+
+    /// As [`Self::rsp_with_dpc`] for an RSP whose own time differs from the
+    /// CPU's.
+    pub(crate) fn rsp_with_dpc_at(
+        &mut self,
+        time: GuestTime,
+    ) -> Option<(&mut crate::rsp::Rsp, DpcBus<'_>)> {
         let rsp = self.rsp.as_mut()?;
         Some((
             rsp,
@@ -1593,7 +1606,7 @@ impl crate::Machine {
                 device_deadlines: &mut self.device_deadlines,
                 ram: &self.ram,
                 ri: self.ri.as_ref(),
-                time: self.cpu.time,
+                time,
                 source: Source {
                     submitter: Submitter::Rsp,
                     scanout: self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line),

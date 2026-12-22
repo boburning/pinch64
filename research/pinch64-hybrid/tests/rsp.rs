@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The C RSP semantics against the core's own RSP words.
+
+use pinch64_core::flat::{FlatEngine, RspProbe};
+use pinch64_hybrid::{Hybrid, Options};
+
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn word(&mut self) -> u32 {
+        (self.next() >> 32) as u32
+    }
+
+    /// Values near the edges where saturation and carries change.
+    fn lane(&mut self) -> u16 {
+        const EDGES: [u16; 8] = [0, 1, 0x7fff, 0x8000, 0x8001, 0xffff, 0xfffe, 2];
+        let word = self.word();
+        if word & 3 == 0 {
+            EDGES[(word >> 8) as usize & 7]
+        } else {
+            (word >> 16) as u16
+        }
+    }
+}
+
+/// A word of one of the kinds that the engine claims, with random fields.
+fn word(random: &mut Random) -> u32 {
+    let fields = random.word();
+    match random.word() % 16 {
+        0..=6 => 0x4a00_0000 | (fields & 0x01ff_ffff),
+        7 | 8 => 0xc800_0000 | (fields & 0x03ff_ffff & !0x4000) | (random.word() & 0x1800),
+        9 | 10 => 0xe800_0000 | (fields & 0x03ff_ffff & !0x4000) | (random.word() & 0x1800),
+        11 => 0x4800_0000 | (fields & 0x00df_ff80),
+        12 => fields & 0x03ff_f83f,
+        13 => (0x20 + (fields >> 29)) << 26 | (fields & 0x03ff_ffff),
+        14 => (0x28 + (fields >> 30)) << 26 | (fields & 0x03ff_ffff),
+        _ => (8 + (fields >> 29)) << 26 | (fields & 0x03ff_ffff),
+    }
+}
+
+fn seeded(random: &mut Random, memory: &[u8; 0x2000]) -> RspProbe {
+    let mut probe = RspProbe::new(memory);
+    let view = probe.view(0);
+    for register in &mut view.registers[1..] {
+        *register = random.word();
+    }
+    for lane in view
+        .vectors
+        .iter_mut()
+        .chain(view.accumulator.iter_mut())
+        .flatten()
+    {
+        *lane = random.lane();
+    }
+    *view.vco = random.word() as u16;
+    *view.vcc = random.word() as u16;
+    *view.vce = random.word() as u8;
+    let pending = random.word();
+    view.divider.set_halves(
+        (pending & 1 != 0).then_some((pending >> 16) as u16),
+        random.lane(),
+    );
+    probe
+}
+
+/// Run both to the end of `words`, the core taking each word that the engine
+/// refuses. Compare after every engine run. Returns how many refused words
+/// the core accepted.
+fn compare(engine: &mut Hybrid, start: &RspProbe, words: u64, context: &str) -> u64 {
+    let (mut left, mut right) = (start.clone(), start.clone());
+    let mut done = 0;
+    let mut refused = 0;
+    while done < words {
+        let mut view = left.view(words - done);
+        engine.rsp(&mut view);
+        let (pc, resume, taken) = (view.pc, view.resume, view.taken);
+        let ran = words - done - view.left;
+        left.set_position(pc, resume, taken);
+        for _ in 0..ran {
+            assert!(right.step(), "{context}: the core refuses a word");
+        }
+        done += ran;
+        assert!(left.digest() == right.digest(), "{context}: after {done}");
+        if done < words {
+            let (a, b) = (left.step(), right.step());
+            assert_eq!(a, b);
+            if !a {
+                break;
+            }
+            refused += 1;
+            done += 1;
+        }
+    }
+    refused
+}
+
+fn interpreter() -> Hybrid {
+    Hybrid::new(Options::default())
+}
+
+#[test]
+fn single_words_match_the_core() {
+    let mut random = Random(0x1234_5678_9abc_def1);
+    let mut engine = interpreter();
+    const CASES: u64 = 200_000;
+    for case in 0..CASES {
+        let mut memory = [0; 0x2000];
+        for bytes in memory[..0x1000].as_chunks_mut::<8>().0 {
+            *bytes = random.next().to_be_bytes();
+        }
+        let tested = word(&mut random);
+        memory[0x1000..0x1004].copy_from_slice(&tested.to_be_bytes());
+        let probe = seeded(&mut random, &memory);
+        let accepted = compare(&mut engine, &probe, 1, &format!("case {case} {tested:08x}"));
+        // Only BREAK is left to the core.
+        assert!(
+            accepted == 0 || tested & 0xfc00_003f == 0x0d,
+            "{tested:08x} is refused"
+        );
+    }
+}
+
+/// Straight words mixed with short branches, jumps and links over all IMEM.
+fn program(random: &mut Random, memory: &mut [u8; 0x2000]) {
+    let mut control = false;
+    for index in 0..1024u32 {
+        let roll = random.word() % 8;
+        let instruction = if roll == 0 && !control {
+            control = true;
+            let registers = random.word() & 0x03ff_0000;
+            let distance = random.word() % 24 + 1;
+            match random.word() % 6 {
+                0 => 0x1000_0000 | registers | distance,
+                1 => 0x1400_0000 | registers | distance,
+                2 => 0x1800_0000 | (registers & 0x03e0_0000) | distance,
+                3 => 0x0400_0000 | (registers & 0x03f1_0000 & !0x000e_0000) | distance,
+                4 => 0x0c00_0000 | ((index + distance) & 0x3ff),
+                _ => 0x03e0_0009 | (random.word() & 0xf800),
+            }
+        } else {
+            control = false;
+            word(random)
+        };
+        let at = 0x1000 + 4 * index as usize;
+        memory[at..at + 4].copy_from_slice(&instruction.to_be_bytes());
+    }
+}
+
+#[test]
+fn programs_match_the_core_for_every_word_budget() {
+    let mut random = Random(0xfeed_beef_0bad_f00d);
+    let mut engine = interpreter();
+    for case in 0..400 {
+        let mut memory = [0; 0x2000];
+        for bytes in memory[..0x1000].as_chunks_mut::<8>().0 {
+            *bytes = random.next().to_be_bytes();
+        }
+        program(&mut random, &mut memory);
+        let probe = seeded(&mut random, &memory);
+        let words = u64::from(random.word() % 3000 + 1);
+        compare(&mut engine, &probe, words, &format!("program {case}"));
+    }
+}

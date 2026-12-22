@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Run RSP words with the C semantics in `csrc/rsp.h`.
+
+use pinch64_core::flat::FlatRsp;
+use std::ffi::c_void;
+
+/// Eight lane masks, as `V` in `csrc/rsp.h`.
+#[derive(Clone, Copy, Default)]
+#[repr(C, align(16))]
+struct Lanes([u16; 8]);
+
+/// `RspCtx` in `csrc/rsp.h`, field for field.
+#[repr(C)]
+struct Ctx {
+    r: *mut u32,
+    v: *mut [u16; 8],
+    acc: *mut [u16; 8],
+    memory: *mut u8,
+    rcp: *const u16,
+    rsq: *const u16,
+    flags: [Lanes; 5],
+    left: i64,
+    pc: u32,
+    slot: u32,
+    resume: u32,
+    taken: u32,
+    div_pending: u32,
+    div_in: u32,
+    div_out: u32,
+    cop0_known: u32,
+    cop0: [u32; 8],
+    entries: *mut c_void,
+    native: u64,
+}
+
+type RegionFn = unsafe extern "C" fn(*mut Ctx) -> i32;
+
+unsafe extern "C" {
+    fn hybrid_rsp_run(
+        context: *mut Ctx,
+        find: Option<unsafe extern "C" fn(*mut c_void, u32) -> Option<RegionFn>>,
+    ) -> i32;
+    fn hybrid_rsp_flags_in(context: *mut Ctx, vco: u32, vcc: u32, vce: u32);
+    fn hybrid_rsp_flags_out(context: *const Ctx, vce: *mut u32) -> u32;
+}
+
+/// Run words until none are left or one needs the core.
+pub fn run(rsp: &mut FlatRsp<'_>) {
+    let (pending, output) = rsp.divider.halves();
+    let mut cop0 = [0; 8];
+    cop0[..7].copy_from_slice(&rsp.cop0);
+    let mut context = Ctx {
+        r: rsp.registers.as_mut_ptr(),
+        v: rsp.vectors.as_mut_ptr(),
+        acc: rsp.accumulator.as_mut_ptr(),
+        memory: rsp.memory.as_mut_ptr(),
+        rcp: pinch64_core::RECIPROCAL.as_ptr(),
+        rsq: pinch64_core::RECIPROCAL_SQUARE_ROOT.as_ptr(),
+        flags: [Lanes::default(); 5],
+        left: rsp.left.cast_signed(),
+        pc: rsp.pc.into(),
+        slot: rsp.resume.is_some().into(),
+        resume: rsp.resume.unwrap_or(0).into(),
+        taken: rsp.taken.into(),
+        div_pending: pending.is_some().into(),
+        div_in: pending.unwrap_or(0).into(),
+        div_out: output.into(),
+        cop0_known: 0x7f,
+        cop0,
+        entries: std::ptr::null_mut(),
+        native: 0,
+    };
+    let mut vce = 0;
+    // SAFETY: every pointer covers the whole array that `rsp.h` indexes, with
+    // register numbers below 32 and memory offsets masked to a bank.
+    let flags = unsafe {
+        hybrid_rsp_flags_in(
+            &raw mut context,
+            (*rsp.vco).into(),
+            (*rsp.vcc).into(),
+            (*rsp.vce).into(),
+        );
+        hybrid_rsp_run(&raw mut context, None);
+        hybrid_rsp_flags_out(&raw const context, &raw mut vce)
+    };
+    *rsp.vco = flags as u16;
+    *rsp.vcc = (flags >> 16) as u16;
+    *rsp.vce = vce as u8;
+    rsp.divider.set_halves(
+        (context.div_pending != 0).then_some(context.div_in as u16),
+        context.div_out as u16,
+    );
+    rsp.pc = context.pc as u16;
+    rsp.resume = (context.slot != 0).then_some(context.resume as u16);
+    rsp.taken = context.taken != 0;
+    rsp.left = context.left.cast_unsigned();
+}

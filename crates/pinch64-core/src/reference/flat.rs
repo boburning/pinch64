@@ -8,11 +8,18 @@
 //! exception and unusual arithmetic case, returns to [`Machine::step`].
 //! No recognition of guest code is involved.
 //!
-//! The declared contract differs from the reference one:
+//! The declared contract (C2) differs from the reference one:
 //! * no guest cache is modeled, so memory is coherent and CACHE does nothing;
-//! * each burst instruction owes [`TICKS`] CPU ticks, paid after the burst
-//!   through the ordinary stall path that clocks RSP, DMA and devices;
-//! * the FPU Inexact flag is not maintained by the engine.
+//! * each engine instruction takes [`TICKS`] CPU ticks;
+//! * the FPU Inexact flag is not maintained by the engine;
+//! * the CPU runs a slice of up to [`Contract::slice`] ticks, then the RSP
+//!   runs to the same time, then the devices due by then act. A slice ends
+//!   early at a timer, video line, interrupt or transfer completion;
+//! * every reference step (a device access, COP0 operation or exception)
+//!   first brings the RSP and then the devices to the CPU's time, and ends
+//!   the slice;
+//! * an RSP word costs [`Contract::rsp_half_ticks`] with no pipeline, and SP
+//!   DMA copies at once.
 //!
 //! All guest state stays in [`Machine`], so a snapshot needs no engine state.
 
@@ -20,12 +27,28 @@ use super::*;
 
 /// CPU ticks per burst instruction, fixed for every title.
 pub const TICKS: u32 = 2;
-/// Most instructions the CPU runs before devices catch up.
-pub const QUANTUM: i64 = 1024;
-/// Ticks an idle CPU passes at once while the RSP is running.
-const ACTIVE_IDLE: u64 = 256;
-/// Ticks an idle CPU passes at once while only timed devices can wake it.
-const QUIET_IDLE: u64 = 1 << 20;
+
+/// The timing parameters under test, one pair of values for every title.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Contract {
+    /// Longest time in CPU ticks that the CPU runs ahead of the RSP.
+    pub slice: u32,
+    /// Cost of an RSP word in half CPU ticks.
+    pub rsp_half_ticks: u32,
+}
+
+impl Default for Contract {
+    fn default() -> Self {
+        Self {
+            slice: 3072,
+            rsp_half_ticks: 3,
+        }
+    }
+}
+
+/// Work done by any machine in this process, for comparing runs.
+pub static GRAPHICS_TASKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static FULL_SYNCS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 const PAGES: usize = 1 << 20;
 /// Page map flags beside the physical page base.
@@ -83,9 +106,39 @@ pub enum FlatExit {
     },
 }
 
+/// The running RSP. It has the halt and single-step bits clear.
+pub struct FlatRsp<'a> {
+    pub registers: &'a mut [u32; 32],
+    /// Lanes as host integers, lane 0 first.
+    pub vectors: &'a mut [[u16; 8]; 32],
+    /// High, middle and low accumulator slices.
+    pub accumulator: &'a mut [[u16; 8]; 3],
+    pub vco: &'a mut u16,
+    pub vcc: &'a mut u16,
+    pub vce: &'a mut u8,
+    pub divider: &'a mut crate::rsp_divider::Divider,
+    /// DMEM, then IMEM, in guest byte order.
+    pub memory: &'a mut [u8; 0x2000],
+    /// Equal values mean equal IMEM contents.
+    pub imem: u64,
+    pub pc: u16,
+    /// Where execution continues after a delay slot at the PC.
+    pub resume: Option<u16>,
+    /// Whether that slot belongs to a taken branch.
+    pub taken: bool,
+    /// SP COP0 registers 0 to 6, which only a word that the engine refuses or
+    /// the CPU can change.
+    pub cop0: [u32; 7],
+    /// Words left.
+    pub left: u64,
+}
+
 /// A CPU engine for [`Machine::set_flat_engine`].
 pub trait FlatEngine: Send {
     fn burst(&mut self, burst: &mut FlatBurst<'_>) -> FlatExit;
+    /// Run RSP words until none are left or the word at the PC needs
+    /// [`crate::rsp::Rsp`]'s own step, which COP0 moves and BREAK do.
+    fn rsp(&mut self, rsp: &mut FlatRsp<'_>);
     /// RDRAM pages (a bitmap) written since the last burst other than by it.
     fn pages_written(&mut self, pages: &[u64]);
     fn as_any(&mut self) -> &mut dyn std::any::Any;
@@ -100,6 +153,11 @@ pub struct FlatStats {
     /// Reference steps by primary opcode.
     pub step_opcodes: [u64; 64],
     pub idle_ticks: u64,
+    pub slices: u64,
+    pub rsp_words: u64,
+    /// RSP words that took the core's own step.
+    pub rsp_steps: u64,
+    pub rsp_runs: u64,
     /// Guest time at which the caches were dropped.
     pub engaged_at: Option<u64>,
 }
@@ -112,19 +170,39 @@ impl Default for FlatStats {
             steps: 0,
             step_opcodes: [0; 64],
             idle_ticks: 0,
+            slices: 0,
+            rsp_words: 0,
+            rsp_steps: 0,
+            rsp_runs: 0,
             engaged_at: None,
         }
     }
 }
 
-/// The runtime's own guest-visible state, which snapshots carry.
+/// The runtime's own guest-visible state, which snapshots and digests carry.
+/// A request, drawing pause or stop address can leave a slice unfinished. It
+/// continues from here, so guest timing does not depend on the host.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FlatMode {
+    contract: Contract,
     engaged: bool,
-    /// Instructions left and already run in a burst that waits for RDP
-    /// output. It resumes as if it had not stopped, so guest timing does not
-    /// depend on when the host draws.
-    held: Option<(i64, u64)>,
+    /// The slice is over once guest time reaches this tick.
+    slice_end: u64,
+    /// Time the running RSP has reached, in half ticks.
+    rsp_time: u64,
+}
+
+impl FlatMode {
+    pub(crate) fn hash_state(&self, hash: &mut sha2::Sha256) {
+        use sha2::Digest;
+        if self.engaged {
+            hash.update(b"FLAT\0");
+            hash.update(self.contract.slice.to_be_bytes());
+            hash.update(self.contract.rsp_half_ticks.to_be_bytes());
+            hash.update(self.slice_end.to_be_bytes());
+            hash.update(self.rsp_time.to_be_bytes());
+        }
+    }
 }
 
 pub(crate) struct Flat {
@@ -259,8 +337,11 @@ fn fill(cop0: &Cop0, guarded: &[(u64, u64)], address: u32) -> u32 {
 impl Machine {
     /// Attach a research CPU engine. It takes over at the first instruction
     /// the guest runs from KSEG0 RDRAM above the exception vectors.
-    pub fn set_flat_engine(&mut self, engine: Box<dyn FlatEngine>) {
+    pub fn set_flat_engine(&mut self, engine: Box<dyn FlatEngine>, contract: Contract) {
         self.flat = Some(Box::new(Flat::new(engine, self.ram.len())));
+        if !self.flat_mode.engaged {
+            self.flat_mode.contract = contract;
+        }
     }
 
     pub fn has_flat_engine(&self) -> bool {
@@ -295,11 +376,15 @@ impl Machine {
     fn engage_flat(&mut self) -> bool {
         if self.mi_repeat_active()
             || self.mi_upper_active()
-            || self.cpu_stall.is_none_or(|stall| stall.invalidated_fetch)
+            || self
+                .cpu_stall
+                .is_none_or(|stall| stall.invalidated_fetch || stall.pending != 0)
             || !self.rdram_map().is_identity(self.ram.len())
         {
             return false;
         }
+        self.catch_up_rsp_lead(false);
+        self.rsp_lead.close();
         if let Some(cache) = self.dcache.take() {
             for (physical, bytes) in cache.dirty_lines() {
                 let start = physical.0 as usize;
@@ -312,63 +397,304 @@ impl Machine {
             }
         }
         self.icache = None;
-        self.flat_mode.engaged = true;
+        self.finish_sp_dma();
         let now = self.cpu.time.ticks();
-        let flat = self.flat.as_mut().expect("checked by the caller");
-        flat.stats.engaged_at = Some(now);
+        self.flat_mode = FlatMode {
+            contract: self.flat_mode.contract,
+            engaged: true,
+            slice_end: 0,
+            rsp_time: 2 * now,
+        };
+        if let Some(flat) = self.flat.as_mut() {
+            flat.stats.engaged_at = Some(now);
+        }
         true
     }
 
-    /// Run one burst if every condition of the contract holds here. Returns
-    /// the retired instructions, or `None` to use the reference step.
-    pub(super) fn run_flat(&mut self, request: &RunRequest, retired: u64) -> Option<u64> {
+    /// Take over if the PC and machine state allow it here. The reference
+    /// loop calls this between instructions until it succeeds.
+    pub(super) fn try_engage_flat(&mut self) -> bool {
         let pc = self.cpu.pc.0;
-        self.flat.as_ref()?;
-        if !self.flat_mode.engaged {
-            if !(0xffff_ffff_8000_0400..0xffff_ffff_8000_0000 + self.ram.len() as u64).contains(&pc)
-                || self.cpu.delay_slot.is_some()
-            {
-                return None;
+        if self.flat.is_none()
+            || !(0xffff_ffff_8000_0400..0xffff_ffff_8000_0000 + self.ram.len() as u64).contains(&pc)
+            || self.cpu.delay_slot.is_some()
+        {
+            return false;
+        }
+        // Dropping the caches writes RDRAM. The loop comes back here once
+        // the host has drawn.
+        if self
+            .dp
+            .as_mut()
+            .is_some_and(crate::dp::Dpc::publish_deferred)
+        {
+            return false;
+        }
+        self.engage_flat()
+    }
+
+    /// Complete every SP DMA transfer now.
+    fn finish_sp_dma(&mut self) {
+        if !self.rsp.as_ref().is_some_and(crate::rsp::Rsp::dma_active) {
+            return;
+        }
+        let layout = self.rdram_map();
+        let rsp = self.rsp.as_mut().expect("checked");
+        rsp.finish_dma(&mut self.ram, self.hidden_rdram.as_mut(), layout);
+    }
+
+    /// Move guest time to `to` and note a timer match on the way.
+    fn pass_flat_time(&mut self, to: u64) {
+        let now = self.cpu.time;
+        if let Some(cop0) = self.cop0.as_mut() {
+            cop0.pass(now, to);
+        }
+        self.cpu.time = crate::GuestTime::from_ticks(to);
+    }
+
+    /// Bring the RSP and then the devices to the CPU's time. The caller
+    /// checks for RDP output that the host must draw before this can go on.
+    fn sync_flat(&mut self) -> Result<(), ExecutionExit> {
+        self.run_flat_rsp()?;
+        if self.rdp_output_pending() {
+            return Ok(());
+        }
+        let time = self.cpu.time;
+        while self.device_deadlines.next <= time.ticks() {
+            self.advance_devices(time);
+            if let Some(vi) = self.vi.as_mut() {
+                let bytes = self.ram.len();
+                while let Some(address) = vi.take_read(time.ticks()) {
+                    if (address.0 as usize) < bytes
+                        && let Some(ri) = &mut self.ri
+                    {
+                        ri.video_read(address.0 as usize);
+                    }
+                }
             }
-            // Dropping the caches writes RDRAM. The loop comes back here
-            // once the host has drawn.
-            if self
-                .dp
-                .as_mut()
-                .is_some_and(crate::dp::Dpc::publish_deferred)
-            {
-                return Some(0);
+            self.device_deadlines = self.next_device_deadlines();
+        }
+        Ok(())
+    }
+
+    fn run_flat_rsp(&mut self) -> Result<(), ExecutionExit> {
+        let target = 2 * self.cpu.time.ticks();
+        let cost = u64::from(self.flat_mode.contract.rsp_half_ticks);
+        loop {
+            let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.cpu_clock_active()) else {
+                self.flat_mode.rsp_time = target;
+                return Ok(());
+            };
+            let words = target.saturating_sub(self.flat_mode.rsp_time) / cost;
+            if words == 0 {
+                return Ok(());
             }
-            if !self.engage_flat() {
-                return None;
+            if let Some(mut view) = rsp.flat_view(words)
+                && let Some(flat) = self.flat.as_mut()
+                && let Some(engine) = flat.engine.as_mut()
+            {
+                engine.rsp(&mut view);
+                let (pc, resume, taken) = (view.pc, view.resume, view.taken);
+                let ran = words - view.left;
+                rsp.set_flat_position(pc, resume, taken);
+                self.flat_mode.rsp_time += ran * cost;
+                flat.stats.rsp_runs += 1;
+                flat.stats.rsp_words += ran;
+                if ran == words {
+                    return Ok(());
+                }
+            }
+            let now = crate::GuestTime::from_ticks(self.flat_mode.rsp_time / 2);
+            if self.rsp.as_ref().is_some_and(crate::rsp::Rsp::next_moves_dpc)
+                && let Some(dp) = self.dp.as_mut()
+            {
+                dp.advance(now);
+            }
+            let (rsp, mut dpc) = self.rsp_with_dpc_at(now).expect("checked");
+            if let Err(exit) = rsp.flat_step(&mut dpc) {
+                return match self.rsp_exit(exit) {
+                    ExecutionExit::RdpOutputPending => Ok(()),
+                    exit => Err(exit),
+                };
+            }
+            self.flat_mode.rsp_time += cost;
+            if let Some(flat) = self.flat.as_mut() {
+                flat.stats.rsp_steps += 1;
+            }
+            self.finish_sp_dma();
+            if self.rdp_output_pending() {
+                return Ok(());
             }
         }
-        let held = self.flat_mode.held.take();
+    }
+
+    /// The next device edge that the CPU could observe through an interrupt
+    /// or memory: every one but video reads and audio samples.
+    fn next_flat_edge(&mut self) -> u64 {
+        [
+            self.dp.as_ref().and_then(crate::dp::Dpc::next_due),
+            self.cartridge_si.as_ref().and_then(Si::next_due),
+            self.cartridge_ai.as_mut().and_then(Ai::buffer_end),
+            self.pi
+                .as_ref()
+                .and_then(|pi| pi.next_due(self.cartridge_save.as_ref())),
+            self.disk_drive
+                .as_ref()
+                .and_then(crate::disk_drive::DiskDrive::next_due),
+            self.vi.as_ref().map(crate::vi::Vi::next_line_tick),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(u64::MAX)
+    }
+
+    /// Execute a request under the coarse contract. Returns the exit and the
+    /// retired instructions.
+    pub(super) fn run_flat(
+        &mut self,
+        request: &RunRequest,
+        mut retired: u64,
+        use_engine: bool,
+    ) -> (ExecutionExit, u64) {
+        let exit = loop {
+            if self.rdp_output_pending() {
+                break ExecutionExit::RdpOutputPending;
+            }
+            let ended = self.cpu.time.ticks() >= self.flat_mode.slice_end;
+            if ended {
+                if let Err(exit) = self.sync_flat() {
+                    break exit;
+                }
+                if self.rdp_output_pending() {
+                    continue;
+                }
+            }
+            if let Some(exit) = request.boundary(&self.cpu, retired) {
+                break exit;
+            }
+            if ended {
+                if let Some(exit) = self.sample_flat_events() {
+                    break exit;
+                }
+                let now = self.cpu.time;
+                let timer = self
+                    .cop0
+                    .as_ref()
+                    .map_or(u64::MAX, |cop0| cop0.next_timer_tick(now));
+                self.flat_mode.slice_end = self
+                    .next_flat_edge()
+                    .min(timer)
+                    .min(now.ticks() + u64::from(self.flat_mode.contract.slice))
+                    .max(now.ticks() + 1);
+                if let Some(flat) = self.flat.as_mut() {
+                    flat.stats.slices += 1;
+                }
+            }
+            if use_engine
+                && let Some(count) = self.burst_flat(request, retired)
+            {
+                retired += count;
+                continue;
+            }
+            if self.sync_flat().is_ok() && self.rdp_output_pending() {
+                continue;
+            }
+            self.count_flat_step(self.cpu.pc.0);
+            self.flat_mode.slice_end = 0;
+            match self.step::<false, false>(None) {
+                Ok(Step::Waiting) => {}
+                Ok(Step::Retired { .. }) => retired += 1,
+                Err(exit) => {
+                    let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
+                        (exit, self.cop0.as_mut())
+                    else {
+                        break exit;
+                    };
+                    cop0.enter_address_error(&self.cpu, address, access);
+                    self.cpu.pc = cop0.general_vector();
+                    self.flush_cpu_pipeline();
+                    break ExecutionExit::AddressErrorDelivered { address, access };
+                }
+            }
+            self.finish_sp_dma();
+            let owed = self
+                .cpu_stall
+                .as_mut()
+                .map_or(0, |stall| std::mem::take(&mut stall.pending));
+            if owed != 0 {
+                self.pass_flat_time(self.cpu.time.ticks() + u64::from(owed));
+            }
+        };
+        (exit, retired)
+    }
+
+    /// Deliver a postponed watch or an interrupt between slices.
+    fn sample_flat_events(&mut self) -> Option<ExecutionExit> {
+        let displaced = self.displaced_slot();
+        let deferred = self.cpu_stall.is_some_and(|stall| stall.interrupt_delay);
+        let requested = self.rcp_interrupt_requested();
+        let cop0 = self.cop0.as_mut()?;
+        if cop0.tlb_shut_down() {
+            return Some(ExecutionExit::TlbShutdown);
+        }
+        if !cop0.exception_level()
+            && !displaced
+            && let Some(watch) = cop0.watch_pending.take()
+        {
+            cop0.enter_general_exception(&self.cpu, 23);
+            self.cpu.pc = cop0.general_vector();
+            self.flush_cpu_pipeline();
+            return Some(ExecutionExit::WatchpointDelivered {
+                address: watch.address,
+                access: if watch.store {
+                    Access::Store
+                } else {
+                    Access::Load
+                },
+            });
+        }
+        if !deferred && !displaced && cop0.interrupt_ready(requested) {
+            cop0.set_coprocessor_error(0);
+            cop0.enter_general_exception(&self.cpu, 0);
+            self.cpu.pc = cop0.general_vector();
+            self.flush_cpu_pipeline();
+            return Some(ExecutionExit::InterruptDelivered);
+        }
+        None
+    }
+
+    /// Run the engine toward the slice's end. Returns the retired
+    /// instructions, or `None` when the word at the PC needs a reference step.
+    fn burst_flat(&mut self, request: &RunRequest, retired: u64) -> Option<u64> {
+        let pc = self.cpu.pc.0;
+        self.flat.as_ref()?;
+        let displaced = self.displaced_slot();
         let cop0 = self.cop0.as_ref()?;
         let stall = self.cpu_stall.as_mut()?;
-        let ready = request.stop_at.is_none()
-            && stall.count_writeback.is_none()
-            && !stall.invalidated_fetch
-            && !stall.interrupt_delay
-            && cop0.address_mode().0 == OperatingMode::Kernel
-            && !cop0.error_level()
-            && cop0.watch_lo & 3 == 0;
-        if !ready
+        if stall.count_writeback.is_some()
+            || stall.invalidated_fetch
+            || stall.interrupt_delay
+            || displaced
+            || cop0.address_mode().0 != OperatingMode::Kernel
+            || cop0.error_level()
+            || cop0.watch_lo & 3 != 0
+            || cop0.watch_pending.is_some()
             || self.mi_repeat_active()
             || self.mi_upper_active()
             || !self.rdram_map().is_identity(self.ram.len())
         {
-            self.count_flat_step(pc);
             return None;
         }
+        let now = self.cpu.time.ticks();
+        let slice = (self.flat_mode.slice_end - now).div_ceil(u64::from(TICKS));
         // A burst can end one instruction late, after a delay slot.
-        let budget = i64::try_from(request.instruction_budget - retired).unwrap_or(i64::MAX);
-        if budget < 2 && held.is_none() {
-            self.count_flat_step(pc);
-            return None;
-        }
-        let (left, before) = held.unwrap_or((QUANTUM, 0));
-        let left = left.min(budget - 1);
+        let budget = request.instruction_budget - retired;
+        let left = if request.stop_at.is_some() {
+            1
+        } else {
+            slice.min(budget).cast_signed()
+        };
         let mut flat = self.flat.take().expect("checked");
         if std::mem::take(&mut flat.tlb_dirty) {
             flat.forget_mapped();
@@ -424,59 +750,57 @@ impl Machine {
             fcsr,
         };
         let exit = engine.burst(&mut burst);
-        let count = (left - burst.left) as u64;
+        let count = (left - burst.left).cast_unsigned();
         self.cpu.pc = VirtualAddress(burst.pc);
         self.cpu.delay_slot = burst.slot.map(|(branch, resume)| DelaySlot {
             branch_pc: VirtualAddress(branch),
             resume_pc: VirtualAddress(resume),
         });
-        let mut owed = (before + count) as u32 * TICKS;
         flat.stats.bursts += 1;
         flat.stats.burst_instructions += count;
-        if let FlatExit::Publish { physical, store } = exit {
-            flat.engine = Some(engine);
-            self.flat = Some(flat);
-            self.flat_mode.held = Some((left - count as i64, before + count));
-            let start = physical as usize & !7;
-            let access = if store { Access::Store } else { Access::Load };
-            // Deferred output becomes pending. The loop then asks the host
-            // to draw it and comes back here.
-            let waits = self.publish_before_access(&(start..start + 8), access);
-            debug_assert!(waits.is_err() && self.rdp_output_pending());
-            return Some(count);
-        }
-        if exit == FlatExit::Idle && before + count == 0 {
-            // Nothing the CPU does can change what it waits for. Pass time
-            // to the next device or timer edge, then test interrupts.
-            let now = self.cpu.time;
-            let ticks = if self.rsp_or_dma_active() {
-                ACTIVE_IDLE
-            } else {
-                let timer = self.cop0.as_ref().expect("checked").next_timer_tick(now);
-                self.device_deadlines
-                    .next
-                    .min(timer)
-                    .saturating_sub(now.ticks())
-                    .clamp(1, QUIET_IDLE)
-            };
-            owed = ticks as u32;
-            flat.stats.idle_ticks += ticks;
-        }
         flat.engine = Some(engine);
         self.flat = Some(flat);
-        if owed == 0 {
-            self.count_flat_step(pc);
-            return None;
+        if count != 0 {
+            self.cop0
+                .as_mut()
+                .expect("checked")
+                .tlb
+                .advance_by(count);
+            self.cpu_stall.as_mut().expect("checked").cop1_result = None;
+            self.pass_flat_time(now + count * u64::from(TICKS));
         }
-        self.cop0
-            .as_mut()
-            .expect("checked")
-            .tlb
-            .advance_by(before + count);
-        let stall = self.cpu_stall.as_mut().expect("checked");
-        stall.cop1_result = None;
-        stall.pending += owed;
-        Some(count)
+        match exit {
+            FlatExit::Publish { physical, store } => {
+                let start = physical as usize & !7;
+                let access = if store { Access::Store } else { Access::Load };
+                // Deferred output becomes pending. The loop then asks the
+                // host to draw it and comes back here.
+                let waits = self.publish_before_access(&(start..start + 8), access);
+                debug_assert!(waits.is_err() && self.rdp_output_pending());
+                Some(count)
+            }
+            FlatExit::Idle if count == 0 => {
+                // Nothing the CPU does can change what it waits for.
+                let end = if self.rsp.as_ref().is_some_and(crate::rsp::Rsp::cpu_clock_active) {
+                    self.flat_mode.slice_end
+                } else {
+                    let time = self.cpu.time;
+                    let timer = self.cop0.as_ref().expect("checked").next_timer_tick(time);
+                    let end = self.next_flat_edge().min(timer);
+                    if end == u64::MAX {
+                        self.flat_mode.slice_end
+                    } else {
+                        end.max(self.flat_mode.slice_end)
+                    }
+                };
+                let end = request.event_at.map_or(end, |at| end.min(at.ticks())).max(now + 1);
+                self.flat.as_mut().expect("restored").stats.idle_ticks += end - now;
+                self.pass_flat_time(end);
+                Some(0)
+            }
+            FlatExit::Step if count == 0 => None,
+            _ => Some(count),
+        }
     }
 
     fn count_flat_step(&mut self, pc: u64) {
@@ -489,6 +813,42 @@ impl Machine {
         };
         flat.stats.steps += 1;
         flat.stats.step_opcodes[(word >> 26) as usize] += 1;
+    }
+}
+
+/// A bare running RSP, for comparing an engine with the core's own words.
+#[derive(Clone)]
+pub struct RspProbe(crate::rsp::Rsp);
+
+impl RspProbe {
+    pub fn new(memory: &[u8; 0x2000]) -> Self {
+        let mut rsp = crate::rsp::Rsp::default();
+        for (index, word) in memory.as_chunks::<4>().0.iter().enumerate() {
+            let address = crate::PhysicalAddress(0x0400_0000 + 4 * index as u32);
+            rsp.write_local_word(address, u32::from_be_bytes(*word));
+        }
+        rsp.write_reg(crate::rsp::Rsp::SP_STATUS, 1);
+        Self(rsp)
+    }
+
+    pub fn view(&mut self, words: u64) -> FlatRsp<'_> {
+        self.0.flat_view(words).expect("not in single-step")
+    }
+
+    pub fn set_position(&mut self, pc: u16, resume: Option<u16>, taken: bool) {
+        self.0.set_flat_position(pc, resume, taken);
+    }
+
+    /// Run one word as the core does. Returns false when it is refused.
+    pub fn step(&mut self) -> bool {
+        self.0.flat_step(&mut crate::rsp::NoLocalDpc).is_ok()
+    }
+
+    pub fn digest(&self) -> [u8; 32] {
+        use sha2::Digest;
+        let mut hash = sha2::Sha256::new();
+        self.0.hash_state(&mut hash);
+        hash.finalize().into()
     }
 }
 

@@ -319,6 +319,33 @@ impl SpDma {
         written
     }
 
+    /// Copy everything the active and queued transfers still owe. Memory and
+    /// registers end as after the last beat.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn finish(
+        &mut self,
+        memory: &mut SpLocalMemory,
+        dram: &mut [u8],
+        mut hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
+        layout: crate::ri::RdramMap,
+    ) {
+        while self.active.is_some() {
+            // The run stops before the row's last beat, which moves on to
+            // the next row. It crosses no bank or RDRAM end.
+            let before_last = self.current.length & LENGTH_MASK;
+            let bank = (BANK_BYTES - usize::from(self.current.sp & 0x0ff8)) as u32;
+            let room = dram.len().saturating_sub(self.current.dram as usize) as u32;
+            let run = before_last.min(bank).min(room) & !(BEAT_BYTES - 1);
+            let bytes = if run > BEAT_BYTES && layout.is_identity(dram.len()) {
+                run
+            } else {
+                BEAT_BYTES
+            };
+            self.transfer(memory, dram, hidden.as_deref_mut(), layout, bytes);
+        }
+        self.dmem_beat = None;
+    }
+
     fn transfer_beat(
         &mut self,
         memory: &mut SpLocalMemory,

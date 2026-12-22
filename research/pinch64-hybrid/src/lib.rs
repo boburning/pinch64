@@ -10,9 +10,10 @@
 //! `pinch64_core::flat` for the execution contract.
 
 mod prepare;
+mod rsp;
 pub mod region;
 
-use pinch64_core::flat::{self, FlatBurst, FlatEngine, FlatExit};
+use pinch64_core::flat::{self, Contract, FlatBurst, FlatEngine, FlatExit, FlatRsp};
 use prepare::{Installed, Preparer};
 use region::Region;
 use std::ffi::c_void;
@@ -85,11 +86,15 @@ pub struct Options {
     /// Refuse to install one region in this many, chosen by digest, so that
     /// it must run through the fallback. 1 withholds everything.
     pub withhold: Option<u64>,
+    /// Timing parameters, for choosing the frozen ones.
+    pub contract: Contract,
 }
 
 impl Options {
-    /// `PINCH64_HYBRID=interpret|prepare`, `PINCH64_HYBRID_CACHE=DIR` and
-    /// `PINCH64_HYBRID_WITHHOLD=N`. `None` when the runtime is not requested.
+    /// `PINCH64_HYBRID=interpret|prepare`, `PINCH64_HYBRID_CACHE=DIR`,
+    /// `PINCH64_HYBRID_WITHHOLD=N`, `PINCH64_HYBRID_SLICE=TICKS` and
+    /// `PINCH64_HYBRID_RSP=HALF_TICKS`. `None` when the runtime is not
+    /// requested.
     pub fn from_environment() -> Option<Self> {
         let mode = std::env::var("PINCH64_HYBRID").ok()?;
         assert!(
@@ -97,6 +102,18 @@ impl Options {
             "PINCH64_HYBRID must be interpret or prepare"
         );
         let prepare = mode == "prepare";
+        let number = |name| {
+            std::env::var(name)
+                .ok()
+                .map(|value| value.parse::<u32>().expect("a number"))
+        };
+        let mut contract = Contract::default();
+        if let Some(slice) = number("PINCH64_HYBRID_SLICE") {
+            contract.slice = slice;
+        }
+        if let Some(cost) = number("PINCH64_HYBRID_RSP") {
+            contract.rsp_half_ticks = cost;
+        }
         Some(Self {
             prepare,
             cache: std::env::var_os("PINCH64_HYBRID_CACHE")
@@ -105,6 +122,7 @@ impl Options {
             withhold: std::env::var("PINCH64_HYBRID_WITHHOLD")
                 .ok()
                 .map(|count| count.parse().expect("a count")),
+            contract,
         })
     }
 }
@@ -115,6 +133,7 @@ pub struct Counters {
     pub interpreted: u64,
     pub native: u64,
     pub native_calls: u64,
+    pub rsp_native: u64,
     /// Code writes that hit lines holding prepared code.
     pub code_stores: u64,
     pub regions_installed: u64,
@@ -194,6 +213,64 @@ pub fn report_thread_cpu() {
         *threads.entry(read("comm").trim().to_owned()).or_default() += ns;
     }
     eprintln!("thread cpu ns: {threads:?}");
+}
+
+/// Where to write the picture of a field, for `PINCH64_SHOTS=STEP:PREFIX`.
+pub fn shot_path(field: u64) -> Option<PathBuf> {
+    static WANTED: std::sync::LazyLock<Option<(u64, String)>> = std::sync::LazyLock::new(|| {
+        let wanted = std::env::var("PINCH64_SHOTS").ok()?;
+        let (step, prefix) = wanted.split_once(':').expect("STEP:PREFIX");
+        Some((step.parse().expect("a field step"), prefix.to_owned()))
+    });
+    let (step, prefix) = WANTED.as_ref()?;
+    field
+        .is_multiple_of(*step)
+        .then(|| PathBuf::from(format!("{prefix}{field:05}.ppm")))
+}
+
+static WANTED: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("PINCH64_FIELD_CPU").is_some());
+static UNMEASURED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+fn clock_ns(clock: libc::clockid_t) -> i64 {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the call fills the struct it is given.
+    unsafe { libc::clock_gettime(clock, &raw mut time) };
+    time.tv_sec * 1_000_000_000 + time.tv_nsec
+}
+
+/// Leave the CPU time of `work` out of [`report_field_cpu`].
+pub fn unmeasured<T>(work: impl FnOnce() -> T) -> T {
+    if !*WANTED {
+        return work();
+    }
+    let before = clock_ns(libc::CLOCK_THREAD_CPUTIME_ID);
+    let done = work();
+    let spent = clock_ns(libc::CLOCK_THREAD_CPUTIME_ID) - before;
+    UNMEASURED.fetch_add(spent, std::sync::atomic::Ordering::Relaxed);
+    done
+}
+
+/// With `PINCH64_FIELD_CPU` set, print this thread's CPU time and the time of
+/// day in ns, then the graphics tasks and full RDP syncs so far.
+pub fn report_field_cpu() {
+    if !*WANTED {
+        return;
+    }
+    let count = |counter: &std::sync::atomic::AtomicU64| {
+        counter.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    eprintln!(
+        "fieldcpu {} {} {} {}",
+        clock_ns(libc::CLOCK_THREAD_CPUTIME_ID)
+            - UNMEASURED.load(std::sync::atomic::Ordering::Relaxed),
+        clock_ns(libc::CLOCK_MONOTONIC),
+        count(&flat::GRAPHICS_TASKS),
+        count(&flat::FULL_SYNCS),
+    );
 }
 
 fn offset(address: u32) -> usize {
@@ -562,6 +639,10 @@ impl FlatEngine for Hybrid {
             },
             other => unreachable!("burst exit {other}"),
         }
+    }
+
+    fn rsp(&mut self, rsp: &mut FlatRsp<'_>) {
+        rsp::run(rsp);
     }
 
     fn pages_written(&mut self, pages: &[u64]) {

@@ -158,6 +158,20 @@ impl Machine {
             // A request with deferral disabled publishes prior output first.
             self.publish_rdp_output();
         }
+        #[cfg(feature = "flat-runtime")]
+        if self.flat_engaged() {
+            if !self.rdp_output_pending()
+                && self
+                    .dp
+                    .as_mut()
+                    .is_some_and(crate::dp::Dpc::finish_applied_output)
+            {
+                // The rest of the tick of the step that submitted it.
+                self.advance_tick(self.cpu.time, true);
+            }
+            let (exit, retired) = self.run_flat(&request, 0, !tracking_stores);
+            return self.finish_cpu_request(exit, retired, 0);
+        }
         if let Err(exit) = self.resume_cpu_tick(&request) {
             return self.finish_cpu_request(exit, 0, 0);
         }
@@ -273,37 +287,12 @@ impl Machine {
                 break ExecutionExit::InterruptDelivered;
             }
             #[cfg(feature = "flat-runtime")]
-            if self.flat.is_some() || self.flat_engaged() {
-                if !INTEGER_IR
-                    && !NATIVE
-                    && !tracking_stores
-                    && let Some(count) = self.run_flat(&request, retired)
-                {
-                    retired += count;
-                    continue;
+            if self.flat.is_some() && !INTEGER_IR && !NATIVE && !tracking_stores {
+                if self.try_engage_flat() {
+                    let (exit, retired) = self.run_flat(&request, retired, true);
+                    return self.finish_cpu_request(exit, retired, ir_retired);
                 }
-                if self.flat_engaged() {
-                    match self.step::<INTEGER_IR, false>(None) {
-                        Ok(Step::Waiting) => continue,
-                        Ok(Step::Retired { .. }) => retired += 1,
-                        Err(exit) => {
-                            let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
-                                (exit, self.cop0.as_mut())
-                            else {
-                                break exit;
-                            };
-                            cop0.enter_address_error(&self.cpu, address, access);
-                            self.cpu.pc = cop0.general_vector();
-                            self.flush_cpu_pipeline();
-                            break ExecutionExit::AddressErrorDelivered { address, access };
-                        }
-                    }
-                    if self.rdp_output_pending() {
-                        continue;
-                    }
-                    if let Err(exit) = self.advance_rsp_clock() {
-                        break exit;
-                    }
+                if self.rdp_output_pending() {
                     continue;
                 }
             }
