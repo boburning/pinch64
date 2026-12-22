@@ -609,10 +609,14 @@ impl RspCode {
                 }
             }
             Compiler::Cranelift => {
-                for stem in &stems {
-                    if let Some((module, leaders)) = recall(&stem.with_extension("rsp"))
-                        && code.admit(&module)
-                    {
+                let recalled = stems
+                    .iter()
+                    .filter_map(|stem| recall(&stem.with_extension("rsp")));
+                let mut recalled: Vec<_> = recalled.collect();
+                // Later ones are preferred, so end with those that hold most.
+                recalled.sort_by_key(|(module, _)| module.words.len());
+                for (module, leaders) in recalled {
+                    if code.admit(&module) {
                         code.send(module, leaders, true);
                     }
                 }
