@@ -632,6 +632,26 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
                 .unwrap()
                 .contains(hint)
         );
+        // The message is shorter while a chooser is open. Its return after
+        // Cancel must not push the focused row out of view, where the next
+        // press would only scroll. The window is still inactive then.
+        let shown = ui.get_setup();
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(false));
+        for status in [SetupStatus::Choosing, SetupStatus::Ready] {
+            ui.set_setup(SetupView {
+                status,
+                focus: intent,
+                ..shown.clone()
+            });
+            settle();
+        }
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        settle();
+        within_scroll(ui, "SetupPanel", label);
+        ui.set_setup(shown);
+        settle();
         // A held Enter must never repeat into the native chooser.
         // Moving focus away and back disarms the original press.
         let before = ui.get_setup();
@@ -690,6 +710,37 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
         assert_eq!(ui.get_setup().key, after.key);
     }
     for _ in 0..5 {
+        tap(Key::Tab);
+    }
+    // A mouse click leaves focus on Done. Slint then scrolls to the chosen
+    // row itself, even if the list was scrolled behind the chooser.
+    let shown = ui.get_setup();
+    let choose = |status| {
+        ui.set_setup(SetupView {
+            status,
+            focus: Act::RestoreCard,
+            ..shown.clone()
+        });
+        settle();
+    };
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(false));
+    choose(SetupStatus::Choosing);
+    let size = ui.window().size();
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(size.width as f32 / 2., size.height as f32 / 2.),
+        delta_x: 0.,
+        delta_y: 4000.,
+    });
+    settle();
+    choose(SetupStatus::Ready);
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    settle();
+    within_scroll(ui, "SetupPanel", "Restore previous card…");
+    ui.set_setup(shown);
+    settle();
+    for _ in 0..4 {
         tap(Key::Tab);
     }
     assert!(!profile.exists());

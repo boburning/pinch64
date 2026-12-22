@@ -144,7 +144,13 @@ export component Setting inherits ReleaseScope {
     init => { if (self.enabled && self.preferred) { self.focus(); } }
     changed enabled => {
         if (!self.enabled) { root.cancel(); }
-        else if (self.preferred) { self.focus(); }
+        else if (self.preferred) {
+            self.focus();
+            // Slint scrolls a newly focused row into view. A closing file
+            // chooser can enable the focused row before this window is
+            // active again. Nothing else reveals it then.
+            if (!self.has-focus) { self.reveal(self.y, self.height); }
+        }
     }
     changed viewport => { if (self.has-focus) { self.reveal(self.y, self.height); } }
     changed y => { if (self.has-focus) { self.reveal(self.y, self.height); } }
