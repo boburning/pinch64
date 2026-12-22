@@ -232,6 +232,7 @@ In the [standalone player](../crates/pinch64-slint/README.md#manage-progress),
 open **Game setup…** on Home. **Import cartridge save…** accepts the same
 cartridge files (`.eep`, `.sra`, `.fla`, `.srm`, including short Project64
 files). Choosing the matching game creates a missing save immediately.
+Choosing a `.bps` patch, then its game, imports for the patched game.
 Review any replacement before confirming. **Controller Pak files…** →
 **Import cards…** copies cards with saves from a four-card `.mpk` or
 `.srm` to free slots. In the pause menu open **Game progress…**.
