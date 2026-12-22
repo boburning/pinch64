@@ -713,6 +713,67 @@ fn a_controller_can_read_current_bindings_and_return_to_controls() {
 }
 
 #[test]
+fn home_artwork_yields_to_controls_and_messages() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    let home = Screen {
+        home: true,
+        ..Default::default()
+    };
+    ui.set_screen(home);
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.show().unwrap();
+    assert_eq!(ui.get_app_icon().size().width, 256);
+
+    // Sample the rendered header and the space left of the action panel.
+    // Neither region contains buttons or game data at this window size.
+    let painted = |color: [u8; 3], mascot: bool| {
+        draw(&ui);
+        inside(&ui, "Open game");
+        let image = ui.window().take_snapshot().unwrap();
+        let mut mark = 0;
+        let mut shell = 0;
+        for (y, row) in image.as_slice().chunks(image.width() as usize).enumerate() {
+            for pixel in &row[..360] {
+                if y < 72 && [pixel.r, pixel.g, pixel.b] == color {
+                    mark += 1;
+                }
+                if y > 120 && pixel.r > 190 && pixel.g < 100 && pixel.b < 100 {
+                    shell += 1;
+                }
+            }
+        }
+        assert!(mark > 100, "missing header color {color:?}");
+        assert_eq!(shell > 500, mascot);
+    };
+    let theme = ui.global::<Theme>();
+    theme.set_dark(false);
+    painted([0xe7, 0x35, 0x25], true);
+    theme.set_dark(true);
+    let dark = [0xff, 0x58, 0x42];
+    painted(dark, true);
+    ui.set_settings_warning("Check settings".into());
+    painted(dark, false);
+    ui.set_settings_warning("".into());
+    ui.set_recent_games(ModelRc::new(VecModel::from(vec![RecentGame {
+        label: "Recent".into(),
+        found: true,
+        ..Default::default()
+    }])));
+    painted(dark, false);
+    ui.set_recent_games(ModelRc::default());
+    theme.set_high_contrast(true);
+    painted([255, 255, 255], false);
+    theme.set_high_contrast(false);
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    draw(&ui);
+    inside(&ui, "Open game");
+    inside(&ui, "Game setup…");
+    let action = button(&ui, "Open game");
+    assert!(action.size().width > 300. && action.absolute_position().x < 60.);
+}
+
+#[test]
 fn compact_home_reveals_each_action_including_the_return_from_reports() {
     let ui = compact();
     ui.set_text_size(56.);
@@ -1130,65 +1191,4 @@ fn a_hotkey_result_is_announced_once_and_the_menu_keeps_focus() {
         })
         .find_all();
     assert_eq!(live.len(), 1);
-}
-
-#[test]
-fn home_artwork_yields_to_controls_and_messages() {
-    testing_backend();
-    let ui = AppWindow::new().unwrap();
-    let home = Screen {
-        home: true,
-        ..Default::default()
-    };
-    ui.set_screen(home);
-    ui.window().set_size(LogicalSize::new(1060., 690.));
-    ui.show().unwrap();
-    assert_eq!(ui.get_app_icon().size().width, 256);
-
-    // Sample the rendered header and the space left of the action panel.
-    // Neither region contains buttons or game data at this window size.
-    let painted = |color: [u8; 3], mascot: bool| {
-        draw(&ui);
-        inside(&ui, "Open game");
-        let image = ui.window().take_snapshot().unwrap();
-        let mut mark = 0;
-        let mut shell = 0;
-        for (y, row) in image.as_slice().chunks(image.width() as usize).enumerate() {
-            for pixel in &row[..360] {
-                if y < 72 && [pixel.r, pixel.g, pixel.b] == color {
-                    mark += 1;
-                }
-                if y > 120 && pixel.r > 190 && pixel.g < 100 && pixel.b < 100 {
-                    shell += 1;
-                }
-            }
-        }
-        assert!(mark > 100, "missing header color {color:?}");
-        assert_eq!(shell > 500, mascot);
-    };
-    let theme = ui.global::<Theme>();
-    theme.set_dark(false);
-    painted([0xe7, 0x35, 0x25], true);
-    theme.set_dark(true);
-    let dark = [0xff, 0x58, 0x42];
-    painted(dark, true);
-    ui.set_settings_warning("Check settings".into());
-    painted(dark, false);
-    ui.set_settings_warning("".into());
-    ui.set_recent_games(ModelRc::new(VecModel::from(vec![RecentGame {
-        label: "Recent".into(),
-        found: true,
-        ..Default::default()
-    }])));
-    painted(dark, false);
-    ui.set_recent_games(ModelRc::default());
-    theme.set_high_contrast(true);
-    painted([255, 255, 255], false);
-    theme.set_high_contrast(false);
-    ui.window().set_size(LogicalSize::new(420., 400.));
-    draw(&ui);
-    inside(&ui, "Open game");
-    inside(&ui, "Game setup…");
-    let action = button(&ui, "Open game");
-    assert!(action.size().width > 300. && action.absolute_position().x < 60.);
 }
