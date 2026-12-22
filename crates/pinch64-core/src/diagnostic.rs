@@ -220,6 +220,11 @@ impl SnapshotState<Box<[u8]>> {
     /// `machine`, which the rest of the core assumes of restored state. The
     /// caches, created at their first use, may differ.
     fn shaped_like(&self, machine: &Machine) -> bool {
+        // Within a slice, devices can be behind the CPU.
+        #[cfg(feature = "flat-runtime")]
+        let in_step = !self.flat_mode.engaged();
+        #[cfg(not(feature = "flat-runtime"))]
+        let in_step = true;
         if !crate::cpu_stall::StoreBuffer::valid(self.store_buffer, self.cpu_stall)
             || !crate::cpu_stall::DirtyRefill::valid(self.dirty_refill, self.cpu_stall)
             || !crate::cpu_stall::IndexWriteback::valid(self.index_writeback, self.cpu_stall)
@@ -228,14 +233,16 @@ impl SnapshotState<Box<[u8]>> {
                 self.cpu.time.ticks(),
                 self.cpu_stall.is_some() && self.rsp.is_some(),
             )
-            || self
-                .dp
-                .as_ref()
-                .is_some_and(|dp| !dp.valid_completion(self.cpu.time.ticks()))
-            || self
-                .vi
-                .as_ref()
-                .is_some_and(|vi| !vi.valid_reads(self.cpu.time.ticks(), self.cpu_stall.is_some()))
+            || in_step
+                && self
+                    .dp
+                    .as_ref()
+                    .is_some_and(|dp| !dp.valid_completion(self.cpu.time.ticks()))
+            || in_step
+                && self
+                    .vi
+                    .as_ref()
+                    .is_some_and(|vi| !vi.valid_reads(self.cpu.time.ticks(), self.cpu_stall.is_some()))
         {
             return false;
         }

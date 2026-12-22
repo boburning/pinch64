@@ -193,6 +193,10 @@ pub(crate) struct FlatMode {
 }
 
 impl FlatMode {
+    pub(crate) fn engaged(&self) -> bool {
+        self.engaged
+    }
+
     pub(crate) fn hash_state(&self, hash: &mut sha2::Sha256) {
         use sha2::Digest;
         if self.engaged {
@@ -557,6 +561,10 @@ impl Machine {
         mut retired: u64,
         use_engine: bool,
     ) -> (ExecutionExit, u64) {
+        let within_slice = RunRequest {
+            event_at: None,
+            ..*request
+        };
         let exit = loop {
             if self.rdp_output_pending() {
                 break ExecutionExit::RdpOutputPending;
@@ -579,7 +587,9 @@ impl Machine {
                     continue;
                 }
             }
-            if let Some(exit) = request.boundary(&self.cpu, retired) {
+            // An event inside a slice waits for its end, which alone is the
+            // same for every host.
+            if let Some(exit) = within_slice.boundary(&self.cpu, retired) {
                 break exit;
             }
             if ended {
@@ -604,11 +614,6 @@ impl Machine {
                 && let Some(count) = self.burst_flat(request, retired)
             {
                 retired += count;
-                continue;
-            }
-            if self.device_deadlines.next <= self.cpu.time.ticks() {
-                // Devices act only between slices.
-                self.flat_mode.slice_end = 0;
                 continue;
             }
             match self.sync_flat() {
@@ -809,7 +814,11 @@ impl Machine {
                         end.max(self.flat_mode.slice_end)
                     }
                 };
-                let end = request.event_at.map_or(end, |at| end.min(at.ticks())).max(now + 1);
+                let end = request
+                    .event_at
+                    .map_or(end, |at| end.min(at.ticks()))
+                    .max(self.flat_mode.slice_end)
+                    .max(now + 1);
                 self.flat.as_mut().expect("restored").stats.idle_ticks += end - now;
                 self.pass_flat_time(end);
                 Some(0)
