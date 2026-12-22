@@ -63,8 +63,9 @@ pub(super) struct Pictures {
     load: Option<Job<Option<Artwork>>>,
     adds: Vec<Job<Result<Artwork, ArtworkError>>>,
     wanted: Option<Game>,
-    /// What is known of one game's picture. None once it has none.
-    known: Option<(Game, Option<Image>)>,
+    /// The answer for the current selection. Some(None) means we know
+    /// the game has no picture. None means we haven't heard back yet.
+    known: Option<Option<Image>>,
 }
 
 fn image(artwork: &Artwork) -> Image {
@@ -89,11 +90,16 @@ impl Pictures {
 
     /// Show the picture of this game, once it is read.
     pub(super) fn want(&mut self, game: Option<Game>) {
-        self.wanted = game;
-        let Some(game) = game.filter(|_| self.load.is_none()) else {
-            return;
-        };
-        if self.known.as_ref().is_none_or(|(known, _)| *known != game) {
+        // Forget the previous answer on selection. A quick return needs
+        // a fresh read even if the other game's read hasn't ended yet.
+        if self.wanted != game {
+            self.wanted = game;
+            self.known = None;
+        }
+        if let Some(game) = game
+            && self.load.is_none()
+            && self.known.is_none()
+        {
             let profile = self.profile.clone();
             // A damaged copy counts as none, and can be replaced.
             self.load = Some(Job::start(game, self.wake.clone(), move || {
@@ -104,19 +110,16 @@ impl Pictures {
 
     /// The picture of the wanted game, if it has one and that is known.
     pub(super) fn image(&self) -> Option<&Image> {
-        let (game, image) = self.known.as_ref()?;
-        image.as_ref().filter(|_| self.wanted == Some(*game))
+        self.known.as_ref()?.as_ref()
     }
 
     pub(super) fn state(&self) -> PictureState {
         match (self.wanted, &self.known) {
             (None, _) => PictureState::None,
             (Some(game), _) if self.adds.iter().any(|add| add.game == game) => PictureState::Adding,
-            (Some(game), Some((known, image))) if game == *known => match image {
-                Some(_) => PictureState::Shown,
-                None => PictureState::None,
-            },
-            _ => PictureState::Loading,
+            (_, Some(Some(_))) => PictureState::Shown,
+            (_, Some(None)) => PictureState::None,
+            (_, None) => PictureState::Loading,
         }
     }
 
@@ -146,11 +149,10 @@ impl Pictures {
     /// A read ends with its answer or a newer write for the same game.
     /// A late answer for another game must not displace the picture we
     /// returned to, or the fact that we just removed it.
-    fn learn(&mut self, game: Game, image: Option<Image>) {
+    fn learn(&mut self, game: Game, artwork: Option<&Artwork>) {
         self.load.take_if(|load| load.game == game);
-        if self.wanted == Some(game) || self.known.as_ref().is_some_and(|(known, _)| *known == game)
-        {
-            self.known = Some((game, image));
+        if self.wanted == Some(game) {
+            self.known = Some(artwork.map(image));
         }
     }
 
@@ -159,7 +161,7 @@ impl Pictures {
         if let Some(load) = &self.load
             && let Some(answer) = load.ended()
         {
-            self.learn(load.game, answer.flatten().as_ref().map(image));
+            self.learn(load.game, answer.flatten().as_ref());
         }
         let mut failed = Vec::new();
         let mut index = 0;
@@ -171,7 +173,7 @@ impl Pictures {
             };
             self.adds.remove(index);
             match answer.unwrap_or(Err(ArtworkError::Source)) {
-                Ok(artwork) => self.learn(game, Some(image(&artwork))),
+                Ok(artwork) => self.learn(game, Some(&artwork)),
                 Err(error) => failed.push((game, error)),
             }
         }
@@ -234,20 +236,41 @@ mod tests {
     }
 
     #[test]
-    fn a_late_read_keeps_the_selected_games_picture_state() {
+    fn a_quick_return_reads_the_selected_picture_again() {
         let (_directory, source, mut pictures) = start();
-        artwork::add(&pictures.profile, &A, &source).unwrap();
         pictures.want(Some(A));
         assert!(settle(&mut pictures).is_empty());
+        assert_eq!(pictures.state(), PictureState::None);
 
+        // A copy appeared since we last read A. B has not answered yet.
+        artwork::add(&pictures.profile, &A, &source).unwrap();
+        pictures.want(Some(B));
+        pictures.want(Some(A));
+        assert_eq!(pictures.state(), PictureState::Loading);
+        assert!(settle(&mut pictures).is_empty());
+        assert_eq!(pictures.state(), PictureState::Shown);
+
+        pictures.want(Some(B));
+        pictures.want(Some(A));
+        assert_eq!(pictures.state(), PictureState::Loading);
+        assert!(pictures.image().is_none());
+        assert!(settle(&mut pictures).is_empty());
+        assert_eq!(pictures.state(), PictureState::Shown);
+    }
+
+    #[test]
+    fn a_late_read_keeps_the_selected_games_picture_state() {
+        let (_directory, source, mut pictures) = start();
+        let saved = artwork::add(&pictures.profile, &A, &source).unwrap();
         let (wake, ready) = mpsc::channel();
         pictures.wake = Arc::new(move || {
             let _ = wake.send(());
         });
         for expected in [PictureState::Shown, PictureState::None] {
-            // Go back to A before observing the answer for B.
+            // A's write finishes while B's read is still outstanding.
             pictures.want(Some(B));
             pictures.want(Some(A));
+            pictures.learn(A, Some(&saved));
             assert_eq!(pictures.state(), PictureState::Shown);
             if expected == PictureState::None {
                 assert!(pictures.remove(A));
