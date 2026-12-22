@@ -528,8 +528,9 @@ enum CartridgeAction {
         #[cfg(feature = "native-rsp")]
         #[arg(long)]
         require_rsp_segment: bool,
-        /// Report each request's RSP plan compilations and compile time
-        /// under `fields[].rsp_blocks` in JSON output. Times vary between runs.
+        /// Report each request's RSP plan compilations, compile time and,
+        /// after successful --rsp-prepare, prepared plans used under
+        /// `fields[].rsp_blocks` in JSON output. Times vary between runs.
         #[cfg(feature = "native-rsp")]
         #[arg(long)]
         rsp_requests: bool,
