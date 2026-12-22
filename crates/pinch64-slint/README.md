@@ -290,8 +290,8 @@ These are the defaults.
 | Slow motion on or off | Shift+F8 |
 | Move between menu controls | Tab or Shift+Tab |
 
-On the first gamepad, hold Back and then press the right trigger to
-fast-forward, or the left trigger for slow motion. Hold Back and press the
+On the first gamepad, hold Back during play and then press the right trigger
+to fast-forward, or the left trigger for slow motion. Hold Back and press the
 right bumper to quick save, the left bumper to quick load, the left face
 button (X on Xbox-style pads) for the next state slot, or the top face button
 (Y) for a screenshot. Hold Back, then hold the right face button (B) as the

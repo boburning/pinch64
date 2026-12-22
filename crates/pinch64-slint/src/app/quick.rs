@@ -270,7 +270,13 @@ impl super::Desktop {
         if self.quick.is_some() || !self.player.next_state_slot() {
             return false;
         }
+        // This look can bring news, such as a state that was not written,
+        // which goes first.
+        let told = self.told.1;
         self.observe(ui, false);
+        if self.told.1 != told {
+            return true;
+        }
         let label = ui.global::<StateSlotText>().invoke_label(
             self.state_slot(),
             STATE_SLOTS as i32,
