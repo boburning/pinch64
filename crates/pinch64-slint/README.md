@@ -103,6 +103,16 @@ entry, whatever their byte order or ZIP. Highlight a game with Up or Down
 and press Enter to open it, as if you had picked its file. A ZIP with
 several games is one entry and asks which one to play.
 
+Type in **Search games** to filter the list by file and folder name. Every
+word must match, in any order and case. Enter or Down moves to the list
+without opening a game. Escape clears the search, and pressed again leaves
+the panel. Ctrl+F returns to the search.
+
+**Add favorite** puts the selected game at the top of the list. Pinch64
+remembers favorites by content, so one stays a favorite when you rename or
+move its file, choose another folder or delete the list. A ZIP with several
+games can't be a favorite. Favorites are `favorites.bin` in the profile.
+
 Pinch64 checks the folder in the background each time you open this
 panel, and stops when you leave it. Files with the same size and time are
 not read again, so a later check is quick. A drive that does not answer

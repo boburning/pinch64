@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use pinch64_player::Favorites;
 use pinch64_player::library::{Game, Index, Kind, ScanError};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, ModelRc, SharedString, StandardListViewItem, VecModel};
@@ -138,15 +139,18 @@ fn run(
     show(&index, status, 0, 0);
 }
 
-/// The row that shows the same game, or else the same file.
-fn find(games: &[Game], wanted: &Game) -> Option<usize> {
-    games
-        .iter()
-        .position(|game| match (game.kind, wanted.kind) {
-            (Kind::Game { digest, .. }, Kind::Game { digest: known, .. }) => digest == known,
-            _ => false,
-        })
-        .or_else(|| games.iter().position(|game| game.path == wanted.path))
+fn digest(game: &Game) -> Option<[u8; 32]> {
+    match game.kind {
+        Kind::Game { digest, .. } => Some(digest),
+        _ => None,
+    }
+}
+
+/// Whether each word is somewhere in the path below the folder.
+fn matches(game: &Game, folder: &Path, words: &[String]) -> bool {
+    let path = game.path.strip_prefix(folder).unwrap_or(&game.path);
+    let path = path.to_string_lossy().to_lowercase();
+    words.iter().all(|word| path.contains(word))
 }
 
 pub(super) struct Library {
@@ -159,6 +163,12 @@ pub(super) struct Library {
     /// The profile of a check that waits for an earlier one to end.
     waiting: Option<PathBuf>,
     games: Vec<Game>,
+    /// The games that have a row, in order: favorites first, less what the
+    /// search leaves out.
+    rows: Vec<usize>,
+    /// The search, as lowercase words.
+    words: Vec<String>,
+    favorites: Favorites,
     selected: Option<Game>,
     revision: u64,
     status: LibraryStatus,
@@ -170,14 +180,18 @@ pub(super) struct Library {
 impl Library {
     pub(super) fn load(profile: &Path, wake: impl Fn() + Send + Sync + 'static) -> Self {
         let folder = pinch64_player::load_folder(profile);
+        let favorites = Favorites::load(profile);
         Self {
-            readable: folder.is_ok(),
+            readable: folder.is_ok() && favorites.is_ok(),
             folder: folder.unwrap_or_default(),
             wake: Arc::new(wake),
             check: None,
             workers: Vec::new(),
             waiting: None,
             games: Vec::new(),
+            rows: Vec::new(),
+            words: Vec::new(),
+            favorites: favorites.unwrap_or_default(),
             selected: None,
             revision: 0,
             status: LibraryStatus::default(),
@@ -213,7 +227,7 @@ impl Library {
         self.view.folder = SharedString::default();
         self.trouble = None;
         self.status = LibraryStatus::Ready;
-        self.new_key();
+        self.arrange();
         let Some(folder) = &self.folder else { return };
         self.view.folder = folder.to_string_lossy().as_ref().into();
         self.status = LibraryStatus::Checking;
@@ -247,11 +261,12 @@ impl Library {
     pub(super) fn close(&mut self, focus: bool) {
         self.check = None;
         self.waiting = None;
+        self.words.clear();
         self.view = LibraryView {
             return_focus: focus,
             ..LibraryView::default()
         };
-        self.new_key();
+        self.arrange();
     }
 
     fn choose(&mut self, profile: &Path, folder: PathBuf) {
@@ -270,9 +285,70 @@ impl Library {
         self.begin(profile);
     }
 
-    fn new_key(&mut self) {
+    /// Work out the rows again, under a new key.
+    fn arrange(&mut self) {
+        let folder = self.folder.as_deref().unwrap_or(Path::new(""));
+        let mut rows: Vec<_> = (0..self.games.len())
+            .filter(|&row| self.words.is_empty() || matches(&self.games[row], folder, &self.words))
+            .collect();
+        // Stable, so each part stays in the order of the index.
+        rows.sort_by_key(|&row| !self.is_favorite(&self.games[row]));
+        self.rows = rows;
+        self.view.searching = !self.words.is_empty();
         self.revision += 1;
         self.view.key = self.revision.to_string().into();
+    }
+
+    fn game(&self, row: usize) -> Option<&Game> {
+        self.rows.get(row).map(|&game| &self.games[game])
+    }
+
+    /// The row that shows the same game, or else the same file.
+    fn find(&self, wanted: &Game) -> Option<usize> {
+        let row = |same: &dyn Fn(&Game) -> bool| {
+            self.rows.iter().position(|&game| same(&self.games[game]))
+        };
+        let known = digest(wanted);
+        row(&|game| known.is_some() && digest(game) == known)
+            .or_else(|| row(&|game| game.path == wanted.path))
+    }
+
+    fn is_favorite(&self, game: &Game) -> bool {
+        digest(game).is_some_and(|game| self.favorites.contains(&game))
+    }
+
+    fn search(&mut self, text: &str) {
+        let words: Vec<_> = text
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        if words != self.words {
+            self.words = words;
+            self.arrange();
+        }
+    }
+
+    fn toggle_favorite(&mut self, profile: &Path, row: usize) {
+        let Some((id, favorite)) = self
+            .game(row)
+            .and_then(|game| Some((digest(game)?, self.is_favorite(game))))
+        else {
+            return;
+        };
+        // Never do the opposite of what the button said.
+        if favorite != self.view.favorite {
+            return;
+        }
+        match Favorites::set(profile, id, !favorite) {
+            Ok(favorites) => {
+                self.favorites = favorites;
+                self.trouble = None;
+                self.select(row);
+                self.arrange();
+            }
+            Err(_) => self.trouble = Some(LibraryStatus::FavoriteNotSaved),
+        }
     }
 
     /// Take what the check has to show. True when the rows changed.
@@ -293,12 +369,12 @@ impl Library {
             return false;
         };
         self.games = games;
-        self.new_key();
+        self.arrange();
         true
     }
 
     fn select(&mut self, row: usize) {
-        self.selected = self.games.get(row).cloned();
+        self.selected = self.game(row).cloned();
     }
 
     fn shown_status(&self) -> LibraryStatus {
@@ -308,11 +384,12 @@ impl Library {
     pub(super) fn project(&mut self, ui: &AppWindow) -> bool {
         let mut rows = self.observe();
         self.view.status = self.shown_status();
-        self.view.selected = self
-            .selected
-            .as_ref()
-            .and_then(|game| find(&self.games, game))
-            .map_or(-1, |row| row as i32);
+        let selected = self.selected.as_ref().and_then(|game| self.find(game));
+        self.view.selected = selected.map_or(-1, |row| row as i32);
+        let game = selected.and_then(|row| self.game(row));
+        let several = game.is_some_and(|game| game.kind == Kind::Several);
+        let favorite = game.is_some_and(|game| self.is_favorite(game));
+        (self.view.several, self.view.favorite) = (several, favorite);
         let previous = ui.get_library();
         if previous == self.view {
             return false;
@@ -320,14 +397,21 @@ impl Library {
         rows |= previous.key != self.view.key;
         if rows {
             let text = ui.global::<PlayerMessages>();
-            let rows = labels(&self.games)
-                .into_iter()
-                .zip(&self.games)
-                .map(|(label, game)| {
+            let labels = labels(&self.games);
+            let rows = self
+                .rows
+                .iter()
+                .map(|&row| {
+                    let (label, game) = (labels[row].as_str(), &self.games[row]);
                     let label = if game.kind == Kind::Several {
                         text.invoke_several_games(label.into())
                     } else {
                         label.into()
+                    };
+                    let label = if self.is_favorite(game) {
+                        text.invoke_favorite_game(label)
+                    } else {
+                        label
                     };
                     StandardListViewItem::from(if game.missing {
                         text.invoke_missing_game(label)
@@ -366,11 +450,22 @@ fn labels(games: &[Game]) -> Vec<String> {
 }
 
 impl Desktop {
-    pub(super) fn library_selected(&mut self, row: i32, key: &str) {
+    pub(super) fn library_selected(&mut self, ui: &AppWindow, row: i32, key: &str) {
         if self.library.view.key == key
             && let Ok(row) = usize::try_from(row)
         {
             self.library.select(row);
+            // The favorite button is about this game now.
+            if self.library.project(ui) {
+                self.menu.invalidate();
+            }
+        }
+    }
+
+    pub(super) fn library_search(&mut self, ui: &AppWindow, text: &str) {
+        if self.library.showing() && !self.closing {
+            self.library.search(text);
+            self.observe(ui, false);
         }
     }
 
@@ -406,12 +501,19 @@ impl Desktop {
             LibraryAction::Show => {}
             LibraryAction::Back => desktop.library.close(true),
             LibraryAction::Check => desktop.library.begin(&desktop.profile),
+            LibraryAction::Favorite => {
+                if let Ok(row) = usize::try_from(row)
+                    && desktop.library.view.key == key
+                {
+                    desktop.library.toggle_favorite(&desktop.profile, row);
+                }
+            }
             LibraryAction::Open => {
                 // Rows can change between a key press and its action.
                 let game = usize::try_from(row)
                     .ok()
                     .filter(|_| desktop.library.view.key == key)
-                    .and_then(|row| desktop.library.games.get(row).cloned());
+                    .and_then(|row| desktop.library.game(row).cloned());
                 if let Some(game) = game {
                     desktop.library.selected = Some(game.clone());
                     // Home shows a failure, on Open game.
