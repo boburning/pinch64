@@ -1153,6 +1153,7 @@ fn compact_games_folder_reveals_each_action() {
             folder: "/media/drive/Games".into(),
             key: "1".into(),
             status: crate::LibraryStatus::Unreachable,
+            selected: -1,
             ..Default::default()
         });
         ui.show().unwrap();
@@ -1299,6 +1300,18 @@ fn new_games_do_not_scroll_the_list_away_from_the_reader() {
     });
     draw(&ui);
     show("6", 60);
+
+    // Also when the first rows arrive before the panel does.
+    let view = ui.get_library();
+    ui.set_library(crate::LibraryView::default());
+    draw(&ui);
+    ui.set_library(view);
+    draw(&ui);
+    draw(&ui);
+    assert_eq!(
+        button(&ui, "Open selected game").accessible_enabled(),
+        Some(true)
+    );
 
     // Enter on a row that was scrolled away shows it. The next one opens it.
     let opened = std::rc::Rc::new(std::cell::Cell::new(0));

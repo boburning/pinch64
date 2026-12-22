@@ -68,6 +68,8 @@ component GameRows inherits ListView {
         root.selection-key = root.request-key;
         root.selection = index;
         root.ensure-row-visible(index, ScrollBehavior.instant);
+        // Measure the row again even if nothing had to scroll.
+        root.layout-revision += 1;
     }
 
     // The ListView initially aligns an oversized item at its top. Entering

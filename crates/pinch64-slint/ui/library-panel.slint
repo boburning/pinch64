@@ -49,6 +49,8 @@ export component LibraryPanel inherits Rectangle {
     border-width: 1px;
     border-radius: 12px;
     init => {
+        // The first rows can arrive before this panel does.
+        list.keep-row(root.library.selected);
         if (root.chosen) { list.focus(); } else { choose.focus(); }
     }
 
