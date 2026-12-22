@@ -143,7 +143,9 @@ impl Pictures {
         removed
     }
 
-    /// What a read under way finds for this game is older than this.
+    /// A read ends with its answer or a newer write for the same game.
+    /// A late answer for another game must not displace the picture we
+    /// returned to, or the fact that we just removed it.
     fn learn(&mut self, game: Game, image: Option<Image>) {
         self.load.take_if(|load| load.game == game);
         if self.wanted == Some(game) || self.known.as_ref().is_some_and(|(known, _)| *known == game)
@@ -157,8 +159,7 @@ impl Pictures {
         if let Some(load) = &self.load
             && let Some(answer) = load.ended()
         {
-            self.known = Some((load.game, answer.flatten().as_ref().map(image)));
-            self.load = None;
+            self.learn(load.game, answer.flatten().as_ref().map(image));
         }
         let mut failed = Vec::new();
         let mut index = 0;
@@ -230,6 +231,33 @@ mod tests {
         assert_eq!(pictures.image().unwrap().size().width, 256);
         pictures.want(None);
         assert!(pictures.image().is_none());
+    }
+
+    #[test]
+    fn a_late_read_keeps_the_selected_games_picture_state() {
+        let (_directory, source, mut pictures) = start();
+        artwork::add(&pictures.profile, &A, &source).unwrap();
+        pictures.want(Some(A));
+        assert!(settle(&mut pictures).is_empty());
+
+        let (wake, ready) = mpsc::channel();
+        pictures.wake = Arc::new(move || {
+            let _ = wake.send(());
+        });
+        for expected in [PictureState::Shown, PictureState::None] {
+            // Go back to A before observing the answer for B.
+            pictures.want(Some(B));
+            pictures.want(Some(A));
+            assert_eq!(pictures.state(), PictureState::Shown);
+            if expected == PictureState::None {
+                assert!(pictures.remove(A));
+            }
+            ready.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(pictures.observe().is_empty());
+            pictures.want(Some(A));
+            assert_eq!(pictures.state(), expected);
+            assert!(pictures.load.is_none());
+        }
     }
 
     #[test]
