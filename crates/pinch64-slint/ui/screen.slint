@@ -40,6 +40,8 @@ export struct ProgressView {
     slot: int,
     slots: int,
     saved: string,
+    // Whether that state could not be written, so it ends with the game.
+    unkept: bool,
     has-state: bool,
     programming: bool,
     copies: bool,

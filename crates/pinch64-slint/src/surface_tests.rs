@@ -2905,6 +2905,27 @@ fn desktop_controls_on_the_semantic_backend() {
         button(&ui, "Restart game…").accessible_enabled(),
         Some(false)
     );
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Screen::default()
+    });
+    button(&ui, "Restart game…").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::Restart);
+    let progress = ui.get_progress();
+    ui.set_progress(ProgressView {
+        slot: 1,
+        slots: 5,
+        saved: "2026-12-22 17:05".into(),
+        has_state: true,
+        unkept: true,
+        ..progress.clone()
+    });
+    button(
+        &ui,
+        "State slot 1 of 5 · Saved 2026-12-22 17:05, only until you end the game",
+    );
+    ui.set_progress(progress);
     ui.window().set_size(size);
     ui.set_screen(Screen {
         interrupted: true,

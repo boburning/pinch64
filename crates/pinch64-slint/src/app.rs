@@ -1367,3 +1367,35 @@ fn picture_rows_follow_the_file_in_use() {
     }
     Desktop::finish(app).unwrap();
 }
+
+#[test]
+fn game_progress_accepts_the_slot_row() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let ui = AppWindow::new().unwrap();
+    let startup = crate::startup::Startup {
+        profile: root.path().to_owned(),
+        brand: None,
+        game: None,
+        exit_after_game: false,
+        fullscreen: false,
+        add_on: None,
+    };
+    let app = Desktop::connect(&ui, startup).unwrap();
+    for (page, reaches) in [
+        (progress::Page::Progress, true),
+        (progress::Page::SaveDetails, false),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.view.phase = Phase::Paused;
+        desktop.progress.page = page;
+        desktop.progress.focus = Intent::Back;
+        desktop.request(&ui, Intent::StateSlot);
+        // Only a request that is taken looks at the player again, which
+        // has no game and returns to the first page.
+        let taken = desktop.progress.page == progress::Page::Menu;
+        assert_eq!(taken, reaches, "{page:?}");
+    }
+    app.borrow_mut().view.phase = Phase::Home;
+    Desktop::finish(app).unwrap();
+}

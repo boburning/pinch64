@@ -309,6 +309,7 @@ impl Progress {
             warning: card_warning(view).unwrap_or_default(),
             focus,
             has_state: view.has_state,
+            unkept: view.slot_unkept,
             slot: view.state_slot as i32 + 1,
             slots: pinch64_player::STATE_SLOTS as i32,
             saved: view.state_saved.as_ref().into(),
@@ -497,6 +498,23 @@ mod tests {
             view.conflicts = 0;
             assert_eq!(progress.project(&view).focus, Intent::Progress);
         }
+    }
+
+    #[test]
+    fn the_slot_row_keeps_focus_until_the_game_stops() {
+        let mut view = paused();
+        view.slot_unkept = true;
+        let progress = Progress {
+            focus: Intent::StateSlot,
+            page: Page::Progress,
+            ..Progress::default()
+        };
+        let shown = progress.project(&view);
+        assert_eq!(shown.focus, Intent::StateSlot);
+        assert!(shown.unkept);
+        assert_eq!((shown.slot, shown.slots), (1, 5));
+        view.phase = Phase::Interrupted;
+        assert_eq!(progress.project(&view).focus, Intent::Back);
     }
 
     #[test]

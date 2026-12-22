@@ -11,6 +11,7 @@
 //! never ordinary progress, so a failed write blocks nothing.
 
 use std::{
+    collections::VecDeque,
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -175,14 +176,16 @@ fn failure() -> u32 {
 
 #[derive(Default)]
 struct Queue {
-    next: [Option<Arc<State>>; STATE_SLOTS],
+    /// At most one state for each slot.
+    next: VecDeque<(usize, Arc<State>)>,
     writing: bool,
 }
 
 impl Queue {
-    fn take(&mut self) -> Option<(usize, Arc<State>)> {
-        let slot = self.next.iter().position(Option::is_some)?;
-        Some((slot, self.next[slot].take()?))
+    /// In the order saved, so that the newest file is the last save.
+    fn push(&mut self, slot: usize, state: Arc<State>) {
+        self.next.retain(|(waiting, _)| *waiting != slot);
+        self.next.push_back((slot, state));
     }
 }
 
@@ -238,7 +241,7 @@ impl StateFiles {
 
     pub(crate) fn write(&mut self, slot: usize, state: Arc<State>) {
         let mut queue = self.queue.lock().unwrap();
-        queue.next[slot] = Some(state);
+        queue.push(slot, state);
         if queue.writing {
             return;
         }
@@ -251,7 +254,7 @@ impl StateFiles {
                 loop {
                     let (slot, state) = {
                         let mut queue = shared.lock().unwrap();
-                        let Some(next) = queue.take() else {
+                        let Some(next) = queue.next.pop_front() else {
                             queue.writing = false;
                             return;
                         };
@@ -271,7 +274,7 @@ impl StateFiles {
                 self.writer = Some(writer);
             }
             Err(error) => {
-                queue.next[slot] = None;
+                queue.next.clear();
                 report_error!("write save state: {error}");
                 self.failed[slot].store(failure(), Ordering::Relaxed);
             }

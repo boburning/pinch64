@@ -408,7 +408,9 @@ export component SessionPanel inherits FocusScope {
                     clicked => { root.diagnostics(); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
-                    caption: root.progress.has-state
+                    caption: root.progress.has-state && root.progress.unkept
+                        ? @tr("State slot {} of {} · Saved {}, only until you end the game", root.progress.slot, root.progress.slots, root.progress.saved)
+                        : root.progress.has-state
                         ? @tr("State slot {} of {} · Saved {}", root.progress.slot, root.progress.slots, root.progress.saved)
                         : @tr("State slot {} of {} · Empty", root.progress.slot, root.progress.slots);
                     enabled: root.paused;

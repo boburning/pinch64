@@ -1806,6 +1806,27 @@ fn the_newest_of_several_quick_saves_is_kept() {
 }
 
 #[test]
+fn waiting_slots_are_written_in_the_order_saved() {
+    let scratch = Scratch::new("kept-order");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let mut save = |slot| {
+        step(&mut active);
+        assert!(active.capture_state(slot) == StateResult::Captured);
+        active.states[slot].clone().unwrap()
+    };
+    let states = [(3, save(3)), (4, save(4)), (0, save(0))];
+    active.state_files.finish();
+    fs::remove_dir_all(scratch.0.join("states")).unwrap();
+    // Slots 5 and 1 wait for slot 4.
+    for (slot, state) in states {
+        active.state_files.write(slot, state);
+    }
+    drop(active);
+    let active = boot(&scratch.0, "count.z64", counting_game());
+    assert_eq!(active.state_files.newest, 0);
+}
+
+#[test]
 fn each_slot_keeps_its_own_state() {
     let scratch = Scratch::new("kept-slots");
     let file = |slot: usize| {
