@@ -4,7 +4,7 @@ export enum Intent { open-game, cancel-open, pause, resume, review-card, end-gam
     progress, save-details, back, state-slot, capture, load, restart, gamepads, keyboard, controls, setup, paks, cheats,
     copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed, fast-audio,
     picture-scope, picture-size, picture-crop, picture-scaling,
-    quick-save, quick-load, screenshot }
+    quick-save, quick-load, next-slot, screenshot }
 // Which games the picture settings in the menu are for.
 export enum PictureScope { every-game, this-game, unreadable }
 // The largest 4:3 picture, the largest one that is a whole multiple of the
@@ -30,6 +30,14 @@ export struct CardWarning {
     card: int,
     game-card: bool,
     note: bool,
+}
+// How a state slot reads in Game progress and in notices.
+export global StateSlotText {
+    pure public function label(slot: int, slots: int, saved: string, unkept: bool) -> string {
+        return saved == "" ? @tr("State slot {} of {} · Empty", slot, slots)
+            : unkept ? @tr("State slot {} of {} · Saved {}, only until you end the game", slot, slots, saved)
+            : @tr("State slot {} of {} · Saved {}", slot, slots, saved);
+    }
 }
 export struct ProgressView {
     warning: CardWarning,

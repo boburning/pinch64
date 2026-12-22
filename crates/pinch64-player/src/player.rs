@@ -239,6 +239,9 @@ pub enum MenuCommand {
     /// Back with the screenshot shortcut, by default the top face button
     /// (Y on Xbox-style pads).
     Screenshot,
+    /// Back with the state slot shortcut, by default the left face button
+    /// (X on Xbox-style pads).
+    NextSlot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2120,11 +2123,14 @@ impl Player {
         true
     }
 
-    /// Use the next state slot of a paused game, and the first after the
-    /// last. The states themselves stay.
+    /// Use the game's next state slot, and the first after the last. The
+    /// states themselves stay. Refused while a request is pending, so that
+    /// a capture or load keeps its slot.
     pub fn next_state_slot(&mut self) -> bool {
         let mut output = self.exchange.observation();
-        if output.phase != Phase::Paused || output.pending != Pending::None {
+        if !matches!(output.phase, Phase::Playing | Phase::Paused)
+            || output.pending != Pending::None
+        {
             return false;
         }
         output.state_slot = (output.state_slot + 1) % STATE_SLOTS;
@@ -2563,6 +2569,7 @@ impl Chords {
             Shortcut::QuickSave => Some(MenuCommand::QuickSave),
             Shortcut::QuickLoad => Some(MenuCommand::QuickLoad),
             Shortcut::Screenshot => Some(MenuCommand::Screenshot),
+            Shortcut::NextSlot => Some(MenuCommand::NextSlot),
         })
     }
 
@@ -5557,7 +5564,7 @@ mod tests {
         // Rebound shortcuts follow their sources: the top face button saves,
         // the right bumper takes a screenshot and the left bumper holds
         // fast-forward until released.
-        io.set_shortcuts([8, 2, 15, 16, 9, 14]);
+        io.set_shortcuts([8, 2, 15, 16, 9, 14, 1]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         pad.set_virtual_button(Y, true).unwrap();
@@ -5582,7 +5589,7 @@ mod tests {
 
         // The GameShark button is held like a speed, here on the top face
         // button, and lets go with its own button or with Back.
-        io.set_shortcuts([16, 2, 9, 8, 14, 15]);
+        io.set_shortcuts([16, 2, 9, 8, 14, 15, 1]);
         let gameshark = PadHolds {
             gameshark: true,
             ..PadHolds::default()
@@ -5602,6 +5609,19 @@ mod tests {
             pad.set_virtual_button(BACK, false).unwrap();
             assert_eq!(play(io), (0, vec![]));
         }
+        // The state slot shortcut gives its command once for each press.
+        io.set_shortcuts([16, 2, 9, 8, 14, 1, 15]);
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        for _ in 0..2 {
+            pad.set_virtual_button(Y, true).unwrap();
+            assert_eq!(play_y(io), (0, vec![MenuCommand::NextSlot]));
+            assert_eq!(play_y(io), (0, vec![]));
+            pad.set_virtual_button(Y, false).unwrap();
+            assert_eq!(play_y(io), (0, vec![]));
+        }
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![]));
         io.set_shortcuts(Shortcut::DEFAULTS);
 
         // A shortcut's button stays out of the game when its gamepad moves
@@ -5788,7 +5808,7 @@ mod tests {
         // Rebound to commands and to the other trigger, triggers act once
         // per press: a held trigger that moves does not repeat, and one
         // held before Back, even if it moves, stays a game control.
-        io.set_shortcuts([2, 9, 16, 8, 15, 14]);
+        io.set_shortcuts([2, 9, 16, 8, 15, 14, 1]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();

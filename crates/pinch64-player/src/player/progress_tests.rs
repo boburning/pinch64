@@ -748,7 +748,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     assert_eq!(player.speed(), limited);
     assert_eq!(
         fs::read(&path).unwrap(),
-        b"P64SPD\x05\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\xF7\x10\x02\x09\x08\x0F\x0E"
+        b"P64SPD\x06\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\xF7\xF3\x10\x02\x09\x08\x0F\x0E\x01"
             .to_vec()
     );
 
@@ -792,7 +792,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     // gamepad shortcuts.
     fs::write(
         &path,
-        b"P64SPD\x05\x00\x00\x4B\x01\xF3\x60\xF1\xF2\xF9\xFA\xFB\xF4\x0F\x02\x00\x08\x10\x01",
+        b"P64SPD\x06\x00\x00\x4B\x01\xF3\x60\xF1\xF2\xF9\xFA\xFB\xF4\xF5\x0F\x02\x00\x08\x10\x01\x0E",
     )
     .unwrap();
     let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
@@ -805,8 +805,8 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
             fast_audio: true,
             fast_key: 0xF3,
             slow_key: crate::speed::key::BACKQUOTE,
-            hotkeys: [0xF1, 0xF2, 0xF9, 0xFA, 0xFB, 0xF4],
-            shortcuts: [15, 2, 0, 8, 16, 1],
+            hotkeys: [0xF1, 0xF2, 0xF9, 0xFA, 0xFB, 0xF4, 0xF5],
+            shortcuts: [15, 2, 0, 8, 16, 1, 14],
         }
     );
     drop(reopened);
@@ -1891,11 +1891,16 @@ fn kept_digest() -> String {
 }
 
 #[test]
-fn a_paused_game_changes_its_state_slot() {
+fn a_game_changes_its_state_slot() {
     let (scratch, mut player) = advancing_player("state-slot", true);
     wait_for(&mut player, &|view| view.revision.field >= 2);
     let idle = |view: &Observation| view.pending == Pending::None;
-    assert!(!player.next_state_slot(), "still playing");
+    // During play, and round to the first slot.
+    for slot in (1..STATE_SLOTS).chain([0]) {
+        assert!(player.next_state_slot());
+        let view = player.observe(false);
+        assert_eq!((view.phase, view.state_slot), (Phase::Playing, slot));
+    }
     // A file where the folder belongs, so slot 1 can't be written.
     let states = scratch.0.join("states");
     fs::write(&states, b"").unwrap();
@@ -1929,6 +1934,12 @@ fn a_paused_game_changes_its_state_slot() {
     assert!(player.request(Action::LoadState));
     let view = wait_for(&mut player, &idle);
     assert_eq!(view.state_result, StateResult::Loaded);
+    // Home has no slot to change.
+    assert!(player.request(Action::Return {
+        discard_programming: false
+    }));
+    wait_for(&mut player, &|view| view.phase == Phase::Home);
+    assert!(!player.next_state_slot());
     player.finish().unwrap();
 }
 

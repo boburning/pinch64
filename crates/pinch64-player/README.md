@@ -217,11 +217,12 @@ with a cheat file. `<SHA-256>` is that of the image as played. Each capture is
 written on a thread of its own, the newest one of a slot last, and ending the
 session waits for it. A failed write sets `state_unkept` and blocks nothing.
 The files take no lock: with the same game in two windows, the last capture of
-a slot stays. `Player::next_state_slot` changes the slot of a paused game, and
-a session starts at the slot whose file is newest. A file is read at the first
-load from its slot in a session that has not captured one there. Only a core
-built from the same sources can restore it (D31), and every check for newer
-progress applies as for a state of this session.
+a slot stays. `Player::next_state_slot` changes the slot during play or in a
+paused game, but not while a request is pending, and a session starts at the
+slot whose file is newest. A file is read at the first load from its slot in a
+session that has not captured one there. Only a core built from the same
+sources can restore it (D31), and every check for newer progress applies as
+for a state of this session.
 
 [Host storage](../pinch64-host/src/storage.rs) coordinates participating
 local writers. Linux locks the existing destination or uses a directory
@@ -404,34 +405,34 @@ The top speed depends on the host and the game. It is bounded by the cost
 of emulation and of the RDP commands the guest submits, which are never
 skipped.
 
-`Player::change_speed` saves the profile's `speed.bin`: a fast-forward
-limit (unlimited, or 150 to 500 percent), a slow-motion speed (25, 50 or
-75 percent), whether fast-forward plays sound (off by default) and the
-fast-forward and slow-motion keys (Tab and F8 by default), then the
-hotkeys in `speed::Hotkey` order: quick save, quick load, frame advance,
-screenshot, fullscreen and the GameShark button (F2, F1, F9, F10, F11 and F7
-by default), then the first gamepad's Back shortcuts in `speed::Shortcut`
-order: fast-forward, slow motion, quick save, quick load, screenshot and the
-GameShark button (the right trigger, left trigger, right bumper, left bumper,
-top face button and right face button by default), as
-`pad_bindings` sources. A shortcut is a button or trigger, not a
-right-stick direction, the six differ, and `Settings::bind_shortcut`
-swaps them. A speed key
-is Tab, Backquote, F1 to F12 or a punctuation key, a hotkey is F1 to F12,
-none of them can be a game control, and all eight keys differ.
-`Settings::bind` swaps keys between controls only when the other control
-can use the key it receives. Version 1 files, without sound or keys, and
-version 2 and 3 files, without hotkeys or shortcuts, still load with the
-defaults they lack. So do version 4 files, without the GameShark button. If
-one of its defaults is taken, it gets the first free function key or gamepad
-source instead, so no older control moves.
-A version 2 speed key saved as F1, F2 or F10, which became default
-hotkeys, loads as that control's default, or the other default if that
-one is taken, until the next speed save writes it. A version 5 file is
-unreadable to older builds, which then use their defaults and leave it in
-place. With a limit, each fast-forward step waits its guest period
-divided by the limit on a schedule that restarts on entry; those waits,
-like slow motion's, stay out of `requested_wait_ns` and `elapsed_wait_ns`.
+`Player::change_speed` saves the profile's `speed.bin`: a fast-forward limit
+(unlimited, or 150 to 500 percent), a slow-motion speed (25, 50 or 75
+percent), whether fast-forward plays sound (off by default) and the
+fast-forward and slow-motion keys (Tab and F8 by default), then the hotkeys in
+`speed::Hotkey` order: quick save, quick load, frame advance, screenshot,
+fullscreen, the GameShark button and the next state slot (F2, F1, F9, F10,
+F11, F7 and F3 by default), then the first gamepad's Back shortcuts in
+`speed::Shortcut` order: fast-forward, slow motion, quick save, quick load,
+screenshot, the GameShark button and the next state slot (the right trigger,
+left trigger, right bumper, left bumper and the top, right and left face
+buttons by default), as `pad_bindings` sources. A shortcut is a button or
+trigger, not a right-stick direction, the seven differ, and
+`Settings::bind_shortcut` swaps them. A speed key is Tab, Backquote, F1 to F12
+or a punctuation key, a hotkey is F1 to F12, none of them can be a game
+control, and all nine keys differ. `Settings::bind` swaps keys between
+controls only when the other control can use the key it receives. Version 1
+files, without sound or keys, and version 2 and 3 files, without hotkeys or
+shortcuts, still load with the defaults they lack. So do version 4 files,
+without the GameShark button, and version 5 files, without the next state
+slot. If a default of those two is taken, that control gets the first free
+function key or gamepad source instead, so no older control moves. A version 2
+speed key saved as F1, F2 or F10, which became default hotkeys, loads as that
+control's default, or the other default if that one is taken, until the next
+speed save writes it. A version 6 file is unreadable to older builds, which
+then use their defaults and leave it in place. With a limit, each fast-forward
+step waits its guest period divided by the limit on a schedule that restarts
+on entry; those waits, like slow motion's, stay out of `requested_wait_ns` and
+`elapsed_wait_ns`.
 
 `Player::set_slow_motion` asks for slower timed play, at the profile's
 slow-motion speed, under the same

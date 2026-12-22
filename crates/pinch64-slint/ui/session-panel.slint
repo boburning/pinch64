@@ -2,7 +2,7 @@
 
 import { ActionList, WrappedButton } from "button.slint";
 import { Theme } from "theme.slint";
-import { CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, Screen } from "screen.slint";
+import { CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, Screen, StateSlotText } from "screen.slint";
 
 component MenuButton inherits WrappedButton {
     in property <bool> preferred;
@@ -408,11 +408,7 @@ export component SessionPanel inherits FocusScope {
                     clicked => { root.diagnostics(); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
-                    caption: root.progress.has-state && root.progress.unkept
-                        ? @tr("State slot {} of {} · Saved {}, only until you end the game", root.progress.slot, root.progress.slots, root.progress.saved)
-                        : root.progress.has-state
-                        ? @tr("State slot {} of {} · Saved {}", root.progress.slot, root.progress.slots, root.progress.saved)
-                        : @tr("State slot {} of {} · Empty", root.progress.slot, root.progress.slots);
+                    caption: StateSlotText.label(root.progress.slot, root.progress.slots, root.progress.saved, root.progress.unkept);
                     enabled: root.paused;
                     preferred: root.progress.focus == Intent.state-slot;
                     viewport: scroll.bounds;

@@ -279,6 +279,7 @@ These are the defaults.
 | Pause | Escape |
 | Quick save | F2 |
 | Quick load | F1 |
+| Next state slot | F3 |
 | Screenshot | F10 |
 | Fullscreen | F11 or Alt+Enter |
 | Frame advance | F9 |
@@ -291,24 +292,24 @@ These are the defaults.
 
 On the first gamepad, hold Back and then press the right trigger to
 fast-forward, or the left trigger for slow motion. Hold Back and press the
-right bumper to quick save, the left bumper to quick load, or the top face
-button (Y on Xbox-style pads) for a screenshot. Hold Back, then hold the right
-face button (B on Xbox-style pads) as the GameShark button. While paused,
-**Gamepads…** › **Controller 1 controls** can move these six shortcuts to
-other buttons or triggers, but not the right stick; choosing one that
-another shortcut uses swaps them. During play Back pauses when you release
-it, unless a shortcut acted while you held it. A button or trigger you were
-already holding, such as Z, stays in the game, so you can still pause
-while holding Z. A shortcut's button or trigger stays out of the game
-until you release it. Only Shift toggles a speed; Tab or F8 with
-Ctrl, Alt or another modifier does nothing during play. The Keyboard panel
-can move fast-forward and slow motion to other keys, and quick save, quick
-load, frame advance, screenshot, fullscreen and the GameShark button to
-other function keys.
-Escape and Alt+Enter stay fixed. Choosing a key another control has swaps
-them, unless that control can't use the other key: a hotkey can only be
-F1 to F12, because the pause menu uses Tab, \` and punctuation for
-navigation or typing. The keys named in this guide are the defaults.
+right bumper to quick save, the left bumper to quick load, the left face
+button (X on Xbox-style pads) for the next state slot, or the top face button
+(Y) for a screenshot. Hold Back, then hold the right face button (B) as the
+GameShark button. While paused, **Gamepads…** › **Controller 1 controls** can
+move these seven shortcuts to other buttons or triggers, but not the right
+stick; choosing one that another shortcut uses swaps them. During play Back
+pauses when you release it, unless a shortcut acted while you held it. A
+button or trigger you were already holding, such as Z, stays in the game, so
+you can still pause while holding Z. A shortcut's button or trigger stays out
+of the game until you release it. Only Shift toggles a speed; Tab or F8 with
+Ctrl, Alt or another modifier does nothing during play. The Keyboard panel can
+move fast-forward and slow motion to other keys, and quick save, quick load,
+the next state slot, frame advance, screenshot, fullscreen and the GameShark
+button to other function keys. Escape and Alt+Enter stay fixed. Choosing a key
+another control has swaps them, unless that control can't use the other key: a
+hotkey can only be F1 to F12, because the pause menu uses Tab, \` and
+punctuation for navigation or typing. The keys named in this guide are the
+defaults.
 
 Press F10 during play or on the pause menu's first page to save the game
 picture as a PNG in the profile's `screenshots` folder, named after the
@@ -623,9 +624,10 @@ Open **Game progress…** while paused. **Save state** keeps the exact point you
 are at, and **Load state** returns to it, also after you ended the game or
 closed Pinch64. Each game has five slots for states. **State slot** shows the
 current one and when its state was saved, and choosing it goes on to the next
-slot. Saving and loading use the current slot. A game opens at the slot saved
-last, going by the dates of the files. If a state couldn't be written, the row
-says that it lasts only until you end the game.
+slot. F3 does that during play and on the pause menu's first page, and a
+notice names the slot. Saving and loading use the current slot. A game opens
+at the slot saved last, going by the dates of the files. If a state couldn't
+be written, the row says that it lasts only until you end the game.
 
 Press F2 to quick save during play or on the pause menu's first page, and F1
 to quick load, as in DuckStation. A quick save replaces the state in the

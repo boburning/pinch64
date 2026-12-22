@@ -767,7 +767,7 @@ mod tests {
     fn rebound_speed_keys_replace_the_defaults_and_never_reach_the_game() {
         let mut keys = Keys::default();
         let settings = SpeedSettings::default()
-            .bind(Control::FastForward, 0xF3)
+            .bind(Control::FastForward, 0xF4)
             .unwrap()
             .bind(Control::SlowMotion, b'`')
             .unwrap();
@@ -793,7 +793,7 @@ mod tests {
             }
         }
         assert!(keys.press_mapped(
-            (F3, &unremapped(F3)),
+            (F4, &unremapped(F4)),
             settings,
             Mods::None,
             false,
@@ -802,7 +802,7 @@ mod tests {
         ));
         assert!(keys.fast_forward());
         assert_eq!(keys.mask(), 0);
-        assert!(keys.release(F3));
+        assert!(keys.release(F4));
         assert!(keys.press_mapped(
             (Backquote, &unremapped(Backquote)),
             settings,
