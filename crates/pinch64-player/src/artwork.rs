@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
@@ -22,7 +23,8 @@ const SIDE: u32 = 512;
 /// A larger file is not a picture of a game box.
 const FILE_LIMIT: u64 = 32 << 20;
 const SOURCE_SIDE: u32 = 8192;
-/// For the decoded picture. It holds 8192x8192 with 8 bits a channel.
+/// For decoding one picture, and nearly all that takes. It is enough for
+/// 8192x8192 with 8 bits a channel, unless a JPEG is progressive.
 const MEMORY: u64 = 256 << 20;
 
 /// Opaque or not, as rows of RGBA with plain alpha.
@@ -53,14 +55,21 @@ fn path(profile: &Path, game: &[u8; 32]) -> PathBuf {
 /// Read a picture, keep a copy for this game in place of the last one, and
 /// return the copy. The last one stays when anything fails.
 pub fn add(profile: &Path, game: &[u8; 32], source: &Path) -> Result<Artwork, ArtworkError> {
-    let (picture, orientation) = decode(source, SOURCE_SIDE, MEMORY)
+    /// One large picture in memory at a time. Reading the file is not part
+    /// of it, so a drive that does not answer holds up nothing else.
+    static DECODING: Mutex<()> = Mutex::new(());
+    let bytes = read(source)
         .map_err(|_| ArtworkError::Source)?
         .ok_or(ArtworkError::Source)?;
+    let turn = DECODING.lock().unwrap_or_else(PoisonError::into_inner);
+    let (picture, orientation) =
+        decode(&bytes, SOURCE_SIDE, MEMORY).map_err(|_| ArtworkError::Source)?;
     let mut picture = if picture.width().max(picture.height()) > SIDE {
         picture.thumbnail(SIDE, SIDE)
     } else {
         picture
     };
+    drop(turn);
     // Turning makes a second picture, so only the small one is turned.
     picture.apply_orientation(orientation);
     let picture = DynamicImage::from(picture.into_rgba8());
@@ -79,7 +88,11 @@ pub fn add(profile: &Path, game: &[u8; 32], source: &Path) -> Result<Artwork, Ar
 
 /// The copy kept for this game. A damaged one is an error.
 pub fn load(profile: &Path, game: &[u8; 32]) -> io::Result<Option<Artwork>> {
-    Ok(decode(&path(profile, game), SIDE, MEMORY)?.map(|(picture, _)| artwork(picture)))
+    let Some(bytes) = read(&path(profile, game))? else {
+        return Ok(None);
+    };
+    let (picture, _) = decode(&bytes, SIDE, MEMORY)?;
+    Ok(Some(artwork(picture)))
 }
 
 /// Delete the copy kept for this game, damaged or not.
@@ -99,17 +112,12 @@ fn artwork(picture: DynamicImage) -> Artwork {
     }
 }
 
-/// A JPEG that was cut short still decodes, to gray. In a whole one an end
-/// marker follows the last scan. Neither occurs within the data of a scan.
-fn is_cut_jpeg(bytes: &[u8]) -> bool {
-    let last = |marker| bytes.windows(2).rposition(|two| two == [0xff, marker]);
-    last(0xd9) < last(0xda)
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "not a usable picture")
 }
 
-/// None when there is no such file. Phones store photos sideways and say so,
-/// which the picture does not reflect yet.
-fn decode(path: &Path, side: u32, memory: u64) -> io::Result<Option<(DynamicImage, Orientation)>> {
-    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "not a usable picture");
+/// None when there is no such file.
+fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     // Opening a pipe or a device could wait forever.
     match fs::metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -124,23 +132,70 @@ fn decode(path: &Path, side: u32, memory: u64) -> io::Result<Option<(DynamicImag
     if bytes.len() as u64 > FILE_LIMIT {
         return Err(invalid());
     }
+    Ok(Some(bytes))
+}
+
+/// What the decoder needs for a JPEG besides the picture. None when the file
+/// ends before the picture does, which would decode to gray. Anything after
+/// the picture, such as the video of a motion photo, does not count.
+fn jpeg_memory(bytes: &[u8]) -> Option<u64> {
+    let (mut at, mut samples, mut channels, mut whole) = (0, 0, 0, true);
+    loop {
+        // Within a scan, ff is followed by 0 or by a restart marker.
+        let marker = *bytes.get(at + 1)?;
+        if bytes[at] != 0xff || matches!(marker, 0 | 1 | 0xd0..=0xd8 | 0xff) {
+            at += 1;
+            continue;
+        }
+        if marker == 0xd9 {
+            // Two bytes for each value of a picture that comes in parts.
+            return Some(if whole { 0 } else { samples * 2 });
+        }
+        let length = usize::from(u16::from_be_bytes([
+            *bytes.get(at + 2)?,
+            *bytes.get(at + 3)?,
+        ]));
+        let segment = bytes.get(at + 4..)?;
+        match marker {
+            // A frame. The three left out are tables and a reserved one.
+            0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
+                let side = |at: usize| {
+                    let two = segment.get(at..at + 2)?;
+                    // Whole blocks of up to 32 pixels.
+                    Some(u64::from(u16::from_be_bytes([two[0], two[1]])).next_multiple_of(32))
+                };
+                channels = *segment.get(5)?;
+                samples = side(1)? * side(3)? * u64::from(channels);
+                whole = !matches!(marker, 0xc2 | 0xc6 | 0xca | 0xce);
+            }
+            0xda => whole &= *segment.first()? == channels,
+            _ => {}
+        }
+        at += 2 + length;
+    }
+}
+
+/// Phones store photos sideways and say so, which the picture does not
+/// reflect yet.
+fn decode(bytes: &[u8], side: u32, memory: u64) -> io::Result<(DynamicImage, Orientation)> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(side);
     limits.max_image_height = Some(side);
     limits.max_alloc = Some(memory);
-    let mut reader = ImageReader::new(Cursor::new(&bytes)).with_guessed_format()?;
-    if reader.format() == Some(ImageFormat::Jpeg) && is_cut_jpeg(&bytes) {
-        return Err(invalid());
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+    // The decoders do not count all that they need themselves.
+    if reader.format() == Some(ImageFormat::Jpeg) {
+        let extra = jpeg_memory(bytes).ok_or_else(invalid)?;
+        limits.reserve(extra).map_err(|_| invalid())?;
     }
     reader.limits(limits.clone());
     let mut decoder = reader.into_decoder().map_err(|_| invalid())?;
-    // The decoder counts only what it needs itself.
     limits
         .reserve(decoder.total_bytes())
         .map_err(|_| invalid())?;
     let orientation = decoder.orientation().map_err(|_| invalid())?;
     let picture = DynamicImage::from_decoder(decoder).map_err(|_| invalid())?;
-    Ok(Some((picture, orientation)))
+    Ok((picture, orientation))
 }
 
 #[cfg(test)]
@@ -238,9 +293,43 @@ mod tests {
         ImageBuffer::<Rgba<u16>, _>::new(100, 100)
             .save(&source)
             .unwrap();
-        assert!(decode(&source, 100, 79_999).is_err());
-        assert!(decode(&source, 100, 80_000).is_ok());
-        assert!(decode(&source, 99, 80_000).is_err());
+        let deep = fs::read(&source).unwrap();
+        assert!(decode(&deep, 100, 79_999).is_err());
+        assert!(decode(&deep, 100, 80_000).is_ok());
+        assert!(decode(&deep, 99, 80_000).is_err());
+    }
+
+    /// 16x16 gray with this frame marker: the headers, a scan, the end.
+    fn jpeg(frame: u8, scans: usize) -> Vec<u8> {
+        let mut bytes = vec![0xff, 0xd8];
+        // A preview with an end of its own, within a segment.
+        bytes.extend([0xff, 0xe1, 0, 6, 0xff, 0xda, 0xff, 0xd9]);
+        bytes.extend([0xff, frame, 0, 11, 8, 0, 16, 0, 16, 1, 1, 0x11, 0]);
+        for _ in 0..scans {
+            bytes.extend([0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0]);
+            bytes.extend([0x12, 0xff, 0, 0xd9, 0xff, 0xd0, 0x34]);
+        }
+        bytes.extend([0xff, 0xd9]);
+        bytes
+    }
+
+    #[test]
+    fn a_progressive_jpeg_counts_its_parts() {
+        assert_eq!(jpeg_memory(&jpeg(0xc0, 1)), Some(0));
+        assert_eq!(jpeg_memory(&jpeg(0xc2, 3)), Some(32 * 32 * 2));
+        for end in 0..jpeg(0xc2, 3).len() {
+            assert_eq!(jpeg_memory(&jpeg(0xc2, 3)[..end]), None, "{end}");
+        }
+    }
+
+    #[test]
+    fn what_follows_a_jpeg_does_not_matter() {
+        let (directory, _) = profile();
+        let source = directory.path().join("motion.jpg");
+        RgbImage::new(64, 64).save(&source).unwrap();
+        let mut bytes = fs::read(&source).unwrap();
+        bytes.extend([0, 1, 0xff, 0xda, 0, 9, 0xff, 0xc2, 0xff]);
+        assert!(decode(&bytes, 64, MEMORY).is_ok());
     }
 
     #[test]

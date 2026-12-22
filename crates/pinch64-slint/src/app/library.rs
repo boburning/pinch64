@@ -6,6 +6,7 @@
 //! recent game is missing.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -182,8 +183,10 @@ pub(super) struct Library {
     interrupted: bool,
     /// Why the last choice failed. It hides the status until the next try.
     trouble: Option<LibraryStatus>,
-    /// Why this game's picture was not changed.
-    picture_trouble: Option<([u8; 32], LibraryStatus)>,
+    /// Why the pictures of these games were not changed. Each stays until its
+    /// game was selected with it, and then no longer is.
+    picture_troubles: BTreeMap<[u8; 32], LibraryStatus>,
+    picture_trouble_shown: Option<[u8; 32]>,
     view: LibraryView,
 }
 
@@ -210,7 +213,8 @@ impl Library {
             fresh: false,
             interrupted: false,
             trouble: None,
-            picture_trouble: None,
+            picture_troubles: BTreeMap::new(),
+            picture_trouble_shown: None,
             view: LibraryView::default(),
         }
     }
@@ -270,7 +274,7 @@ impl Library {
         self.waiting = None;
         self.view.folder = SharedString::default();
         self.trouble = None;
-        self.picture_trouble = None;
+        self.drop_shown_trouble();
         self.fresh = false;
         self.interrupted = false;
         self.status = LibraryStatus::Ready;
@@ -373,6 +377,7 @@ impl Library {
             .collect();
         if words != self.words {
             self.words = words;
+            self.drop_shown_trouble();
             self.arrange();
         }
     }
@@ -436,7 +441,7 @@ impl Library {
             return None;
         }
         if !self.pictures.can_add() {
-            self.picture_trouble = Some((id, LibraryStatus::PictureBusy));
+            self.picture_troubles.insert(id, LibraryStatus::PictureBusy);
             return None;
         }
         Some(id)
@@ -447,29 +452,44 @@ impl Library {
             && self.selected.as_ref().and_then(digest) == Some(id)
             && self.pictures.state() == PictureState::Shown
         {
-            let removed = self.pictures.remove(id);
-            self.picture_trouble = (!removed).then_some((id, LibraryStatus::PictureNotSaved));
+            self.picture_troubles.remove(&id);
+            if !self.pictures.remove(id) {
+                self.picture_troubles
+                    .insert(id, LibraryStatus::PictureNotSaved);
+            }
         }
     }
 
-    fn project_picture(&mut self, ui: &AppWindow, id: Option<[u8; 32]>) {
+    fn drop_shown_trouble(&mut self) {
+        if let Some(game) = self.picture_trouble_shown.take() {
+            self.picture_troubles.remove(&game);
+        }
+    }
+
+    fn observe_picture(&mut self, id: Option<[u8; 32]>) {
         for (game, error) in self.pictures.observe() {
             let trouble = match error {
                 ArtworkError::Source => LibraryStatus::PictureNotRead,
                 ArtworkError::Profile => LibraryStatus::PictureNotSaved,
             };
-            self.picture_trouble = Some((game, trouble));
+            self.picture_troubles.insert(game, trouble);
         }
         self.pictures.want(id);
         self.view.picture = self.pictures.state();
-        // Its game alone shows a failure, and a search shows what it found.
-        if let Some((game, trouble)) = self.picture_trouble
-            && id == Some(game)
-            && !self.view.searching
+        if self.picture_trouble_shown != id {
+            self.drop_shown_trouble();
+        }
+        // Its game alone shows a failure, also over what a search found.
+        if let Some(id) = id
+            && let Some(trouble) = self.picture_troubles.get(&id)
             && self.trouble.is_none()
         {
-            self.view.status = trouble;
+            self.view.status = *trouble;
+            self.picture_trouble_shown = Some(id);
         }
+    }
+
+    fn project_picture(&self, ui: &AppWindow) {
         let image = self.pictures.image().cloned().unwrap_or_default();
         if ui.get_library_picture() != image {
             ui.set_library_picture(image);
@@ -493,7 +513,8 @@ impl Library {
         self.view.selected = selected.map_or(-1, |row| row as i32);
         let game = selected.and_then(|row| self.game(row));
         let id = game.and_then(digest).filter(|_| self.showing());
-        self.project_picture(ui, id);
+        self.observe_picture(id);
+        self.project_picture(ui);
         let game = selected.and_then(|row| self.game(row));
         let several = game.is_some_and(|game| game.kind == Kind::Several);
         let favorite = game.is_some_and(|game| self.is_favorite(game));
@@ -662,7 +683,10 @@ impl Desktop {
         game: [u8; 32],
     ) {
         if !ui.window().has_winit_window() {
-            desktop.library.trouble = Some(LibraryStatus::NoPicker);
+            desktop
+                .library
+                .picture_troubles
+                .insert(game, LibraryStatus::NoPicker);
             return;
         }
         desktop.picking = true;
@@ -686,7 +710,7 @@ impl Desktop {
                 && desktop.library.showing()
             {
                 desktop.library.trouble = None;
-                desktop.library.picture_trouble = None;
+                desktop.library.picture_troubles.remove(&game);
                 desktop.library.pictures.add(game, file.path().to_owned());
             }
             desktop.publish_keys();
@@ -694,7 +718,10 @@ impl Desktop {
         });
         if task.is_err() {
             desktop.picking = false;
-            desktop.library.trouble = Some(LibraryStatus::NoPicker);
+            desktop
+                .library
+                .picture_troubles
+                .insert(game, LibraryStatus::NoPicker);
         }
     }
 
@@ -953,5 +980,41 @@ mod tests {
         finish(&mut library);
         library.close(true);
         assert!(!library.interrupted());
+    }
+
+    #[test]
+    fn each_game_shows_why_its_own_picture_failed() {
+        let fixture = Fixture::new();
+        let mut library = Library::load(&fixture.profile, || {});
+        let games = [[1; 32], [2; 32], [3; 32]];
+        let status = |id: Option<[u8; 32]>, library: &mut Library| {
+            library.view.status = LibraryStatus::Ready;
+            library.observe_picture(id);
+            library.view.status
+        };
+        for game in games {
+            library.pictures.add(game, fixture.folder.join("gone.png"));
+        }
+        // They all fail while the panel is closed, and it opens after that.
+        for _ in 0..2000 {
+            status(None, &mut library);
+            if library.picture_troubles.len() == games.len() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        library.begin(&fixture.profile);
+        for game in &games[..2] {
+            for _ in 0..2 {
+                let seen = status(Some(*game), &mut library);
+                assert_eq!(seen, LibraryStatus::PictureNotRead);
+            }
+        }
+        // It was seen, so it is gone once its game is left or on a search.
+        assert_eq!(status(Some(games[0]), &mut library), LibraryStatus::Ready);
+        let seen = status(Some(games[2]), &mut library);
+        assert_eq!(seen, LibraryStatus::PictureNotRead);
+        library.search("one");
+        assert_eq!(status(Some(games[2]), &mut library), LibraryStatus::Ready);
     }
 }

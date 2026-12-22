@@ -596,6 +596,38 @@ fn a_picture_belongs_to_the_selected_game() {
         assert_eq!(ui.get_library().picture, PictureState::None, "{mouse}");
     }
 
+    // A failure shows during a search too, until the search changes.
+    artwork::add(&profile, &digest, &brand).unwrap();
+    key(&ui, Key::Backtab);
+    key(&ui, Key::DownArrow);
+    key(&ui, Key::Home);
+    ui.invoke_library_search("alpha".into());
+    until(&ui, "the picture shows in a search", || {
+        ui.get_library().picture == PictureState::Shown
+    });
+    let copies = profile.join(artwork::FOLDER);
+    let copy = std::fs::read_dir(&copies).unwrap().next().unwrap();
+    let copy = copy.unwrap().path();
+    std::fs::remove_file(&copy).unwrap();
+    std::fs::create_dir(&copy).unwrap();
+    let remove = |ui: &AppWindow| {
+        let library = ui.get_library();
+        ui.invoke_library_action(LibraryAction::RemovePicture, library.selected, library.key);
+        ui.invoke_observe(false);
+        settle();
+    };
+    remove(&ui);
+    assert_eq!(ui.get_library().status, LibraryStatus::PictureNotSaved);
+    assert!(shows(
+        &ui,
+        "Couldn’t change the picture. Check the profile folder."
+    ));
+    ui.invoke_library_search("".into());
+    ui.invoke_observe(false);
+    settle();
+    assert_eq!(ui.get_library().status, LibraryStatus::Ready);
+    std::fs::remove_dir(&copy).unwrap();
+
     // A narrow window has the button but not the picture.
     artwork::add(&profile, &digest, &brand).unwrap();
     key(&ui, Key::Backtab);

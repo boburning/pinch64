@@ -262,8 +262,9 @@ export component LibraryPanel inherits Rectangle {
                     accessible-label: self.text;
                     // Speak the result of a search while the field has focus,
                     // but not the progress of a check over the typing.
-                    // Also why a picture was refused, once a file was chosen.
+                    // Also why a picture was refused or not changed.
                     accessible-live-region: (root.library.searching && (root.counting || !root.checking))
+                        || root.library.status == LibraryStatus.no-picker
                         || root.library.status == LibraryStatus.picture-not-read
                         || root.library.status == LibraryStatus.picture-not-saved
                         || root.library.status == LibraryStatus.picture-busy ? AccessibleLiveness.polite : AccessibleLiveness.off;
