@@ -71,6 +71,8 @@ pub struct Block {
     /// What the block costs when it runs to its end.
     pub count: u32,
     pub end: End,
+    /// The delay slot, if the caller runs that word. `words` end before it.
+    pub open_slot: Option<u16>,
 }
 
 /// Byte offsets into the caller's context.
@@ -191,25 +193,31 @@ impl Lowering<'_> {
         let left = builder.ins().iadd_imm_s(left, i64::from(uncounted));
         builder.def_var(self.left, left);
         if let Some(end) = slot {
-            let one = self.word(1);
-            let (taken, resume) = match end {
-                End::Branch { taken, otherwise } => {
-                    let decision = self.emitter.builder.use_var(self.taken);
-                    let (yes, no) = (self.word(taken.into()), self.word(otherwise.into()));
-                    let resume = self.emitter.builder.ins().select(decision, yes, no);
-                    (decision, resume)
-                }
-                End::Jump(target) => (one, self.word(target.into())),
-                End::Register => (one, self.target()),
-                End::Goto(_) | End::Leave(_) => unreachable!("no delay slot"),
-            };
-            self.store(one, self.layout.slot);
-            self.store(taken, self.layout.taken);
-            self.store(resume, self.layout.resume);
+            self.enter_slot(end);
         }
         let pc = self.word(pc.into());
         self.leave(pc, Exit::Step);
         self.emitter.builder.switch_to_block(stay);
+    }
+
+    /// Tell the caller that the next word is a delay slot, and where `end`
+    /// goes from there.
+    fn enter_slot(&mut self, end: End) {
+        let one = self.word(1);
+        let (taken, resume) = match end {
+            End::Branch { taken, otherwise } => {
+                let decision = self.emitter.builder.use_var(self.taken);
+                let (yes, no) = (self.word(taken.into()), self.word(otherwise.into()));
+                let resume = self.emitter.builder.ins().select(decision, yes, no);
+                (decision, resume)
+            }
+            End::Jump(target) => (one, self.word(target.into())),
+            End::Register => (one, self.target()),
+            End::Goto(_) | End::Leave(_) => unreachable!("no delay slot"),
+        };
+        self.store(one, self.layout.slot);
+        self.store(taken, self.layout.taken);
+        self.store(resume, self.layout.resume);
     }
 
     fn target(&mut self) -> Value {
@@ -316,6 +324,7 @@ impl Lowering<'_> {
         let last = block.words.len().wrapping_sub(1);
         for (index, word) in block.words.iter().enumerate() {
             let slot = (index == last
+                && block.open_slot.is_none()
                 && matches!(block.end, End::Branch { .. } | End::Jump(_) | End::Register))
             .then_some(block.end);
             for &action in &word.actions {
@@ -328,6 +337,12 @@ impl Lowering<'_> {
         }
         vectors.flush(&mut self.emitter.builder);
         file(&mut self.emitter.scalars).leave(&mut self.emitter.builder);
+        if let Some(pc) = block.open_slot {
+            self.enter_slot(block.end);
+            let pc = self.word(pc.into());
+            self.leave(pc, Exit::Step);
+            return;
+        }
         match block.end {
             End::Goto(pc) | End::Jump(pc) => {
                 self.emitter.builder.ins().jump(labels[&pc], &[]);

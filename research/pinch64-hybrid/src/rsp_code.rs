@@ -31,8 +31,11 @@ const FLAGS: [&str; 7] = [
     "-w",
 ];
 const WORDS: usize = 0x400;
+/// The upper 11 bits of a read of a device register, which the core steps
+/// if the register's value isn't known.
+const MFC0: u32 = 0x200;
 /// Longest block, which bounds how much of a run's end is interpreted.
-const MAX_BLOCK: usize = 48;
+const MAX_BLOCK: usize = 16;
 /// Unprepared visits to an entry before it is prepared.
 const LEARN_AFTER: u16 = 16;
 /// Modules asked for in one run, and modules recalled from earlier ones,
@@ -107,9 +110,14 @@ impl Module {
                     break;
                 }
                 if kind == Kind::Plain {
+                    let may_step = here >> 21 == MFC0 || actions(here, pc).is_none();
                     pc = step(pc);
                     if leaders.contains(&pc) {
                         break;
+                    }
+                    if may_step {
+                        // After the core's step, the next run starts here.
+                        leaders.insert(pc);
                     }
                     continue;
                 }
@@ -188,6 +196,7 @@ impl Module {
             count: words.len() as u32,
             words,
             end,
+            open_slot: None,
         };
         for (pc, here) in plain {
             let Some(actions) = actions(here, pc) else {
@@ -200,10 +209,8 @@ impl Module {
         };
         // A transfer whose slot is another transfer is left to the core.
         let slot_pc = step(after);
-        let slot = (kind(here) != Kind::Refused)
-            .then(|| self.words[&slot_pc])
-            .filter(|&slot| kind(slot) == Kind::Plain)
-            .and_then(|slot| actions(slot, slot_pc));
+        let slot = self.words.get(&slot_pc).copied();
+        let slot = slot.filter(|&slot| kind(here) != Kind::Refused && kind(slot) == Kind::Plain);
         let (Some(slot), Some(own)) = (slot, actions(here, after)) else {
             return finish(words, End::Leave(after));
         };
@@ -211,10 +218,12 @@ impl Module {
             pc: after,
             actions: own,
         });
-        words.push(Word {
+        let slot = actions(slot, slot_pc);
+        let open_slot = slot.is_none().then_some(slot_pc);
+        words.extend(slot.map(|actions| Word {
             pc: slot_pc,
-            actions: slot,
-        });
+            actions,
+        }));
         let end = match kind(here) {
             Kind::Branch => End::Branch {
                 taken: target(after, here),
@@ -223,7 +232,10 @@ impl Module {
             Kind::Jump => End::Jump(target(after, here)),
             _ => End::Register,
         };
-        finish(words, end)
+        Block {
+            open_slot,
+            ..finish(words, end)
+        }
     }
 
     fn write(&self, leaders: &BTreeSet<u16>) -> String {
