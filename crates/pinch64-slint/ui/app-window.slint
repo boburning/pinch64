@@ -341,7 +341,8 @@ export component AppWindow inherits Window {
                     padding: 12px;
                     spacing: 8px;
                     // Leave room for both actions before showing the wordmark.
-                    property <length> mark-width: root.screen.home ? 136px : 110px;
+                    property <length> mark-width: !root.screen.home ? 110px
+                        : self.width < 510px ? 96px : 136px;
                     property <bool> use-image: !Theme.high-contrast && root.brand.width > 0;
                     property <bool> branded: !root.screen.playing
                         || actions.preferred-width + self.mark-width + 2 * self.spacing + 2 * self.padding <= self.width;

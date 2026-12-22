@@ -769,6 +769,11 @@ fn home_artwork_yields_to_controls_and_messages() {
     draw(&ui);
     inside(&ui, "Open game");
     inside(&ui, "Game setup…");
+    // Stacked actions need the compact header to leave room for more rows.
+    let stage = ElementHandle::find_by_element_id(&ui, "AppWindow::stage")
+        .next()
+        .unwrap();
+    assert!(stage.absolute_position().y <= 62.);
     let action = button(&ui, "Open game");
     assert!(action.size().width > 300. && action.absolute_position().x < 60.);
 }
