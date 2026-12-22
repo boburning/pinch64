@@ -81,8 +81,6 @@ fn target(pc: u16, word: u32) -> u16 {
 struct Module {
     entries: BTreeSet<u16>,
     words: BTreeMap<u16, u32>,
-    /// Where it goes on in another module.
-    exits: BTreeSet<u16>,
 }
 
 type Imem = [u8; 4 * WORDS];
@@ -93,14 +91,8 @@ fn word(imem: &Imem, pc: u16) -> u32 {
 }
 
 impl Module {
-    /// What `entries` reach without going past a word that is `elsewhere`,
-    /// with the start of every block.
-    fn discover(
-        imem: &Imem,
-        entries: BTreeSet<u16>,
-        elsewhere: impl Fn(u16) -> bool,
-    ) -> (Self, BTreeSet<u16>) {
-        let mut exits = BTreeSet::new();
+    /// What `entries` reach, with the start of every block.
+    fn discover(imem: &Imem, entries: BTreeSet<u16>) -> (Self, BTreeSet<u16>) {
         let mut leaders = entries.clone();
         let mut words = BTreeMap::new();
         let mut open: Vec<u16> = entries.iter().copied().collect();
@@ -117,10 +109,6 @@ impl Module {
                     if leaders.contains(&pc) {
                         break;
                     }
-                    if elsewhere(pc) {
-                        exits.insert(pc);
-                        break;
-                    }
                     continue;
                 }
                 // The slot belongs to this block, and may start another.
@@ -134,21 +122,14 @@ impl Module {
                     returns.then(|| step(slot)),
                 ];
                 for leader in next.into_iter().flatten() {
-                    if !leaders.contains(&leader) && elsewhere(leader) {
-                        exits.insert(leader);
-                    } else if leaders.insert(leader) {
+                    if leaders.insert(leader) {
                         open.push(leader);
                     }
                 }
                 break;
             }
         }
-        let module = Self {
-            entries,
-            words,
-            exits,
-        };
-        (module, leaders)
+        (Self { entries, words }, leaders)
     }
 
     /// The start of every block, for a module that came without them. `None`
@@ -159,8 +140,7 @@ impl Module {
             imem.get_mut(usize::from(pc)..usize::from(pc) + 4)?
                 .copy_from_slice(&word.to_be_bytes());
         }
-        let (whole, leaders) =
-            Self::discover(&imem, self.entries.clone(), |pc| self.exits.contains(&pc));
+        let (whole, leaders) = Self::discover(&imem, self.entries.clone());
         (whole == *self).then_some(leaders)
     }
 
@@ -170,9 +150,7 @@ impl Module {
         let mut plain = Vec::new();
         let mut pc = leader;
         loop {
-            if plain.len() == MAX_BLOCK
-                || pc != leader && (leaders.contains(&pc) || self.exits.contains(&pc))
-            {
+            if plain.len() == MAX_BLOCK || pc != leader && leaders.contains(&pc) {
                 return (plain, None, pc);
             }
             let here = self.words[&pc];
@@ -185,15 +163,7 @@ impl Module {
     }
 
     fn blocks(&self, leaders: &BTreeSet<u16>) -> BTreeMap<u16, Block> {
-        let exit = |&pc: &u16| {
-            let block = Block {
-                words: Vec::new(),
-                count: 0,
-                end: End::Elsewhere(pc),
-            };
-            (pc, block)
-        };
-        let mut blocks: BTreeMap<u16, Block> = self.exits.iter().map(exit).collect();
+        let mut blocks = BTreeMap::new();
         // Splitting a long block adds a leader, which then gets a block too.
         let mut open: Vec<u16> = leaders.iter().copied().collect();
         while let Some(leader) = open.pop() {
@@ -370,9 +340,6 @@ impl Module {
         for entry in &self.entries {
             writeln!(text, "{entry:x}").unwrap();
         }
-        for exit in &self.exits {
-            writeln!(text, "{exit:x} elsewhere").unwrap();
-        }
         for (pc, word) in &self.words {
             writeln!(text, "{pc:x} {word:08x}").unwrap();
         }
@@ -384,9 +351,6 @@ impl Module {
         let mut module = Self::default();
         for line in text.lines() {
             match line.split_once(' ') {
-                Some((pc, "elsewhere")) => {
-                    module.exits.insert(hex(pc)? as u16);
-                }
                 Some((pc, word)) => {
                     module.words.insert(hex(pc)? as u16, hex(word)?);
                 }
@@ -403,6 +367,9 @@ struct Prepared {
     module: Module,
     /// The module's words again, quick to compare.
     words: Vec<(u16, u32)>,
+    /// Where entering it gets anywhere. The core runs the first word of the
+    /// module's other entries.
+    entries: Vec<u16>,
     run: RegionFn,
     /// What `run` lives in, unless that stays loaded.
     _code: Option<CompiledRegion>,
@@ -411,9 +378,14 @@ struct Prepared {
 impl Prepared {
     fn new(module: Module, run: RegionFn, code: Option<CompiledRegion>) -> Self {
         let words = module.words.iter().map(|(&pc, &word)| (pc, word)).collect();
+        let entries = module.entries.iter().copied();
+        let entries = entries
+            .filter(|&pc| actions(module.words[&pc], pc).is_some())
+            .collect();
         Self {
             module,
             words,
+            entries,
             run,
             _code: code,
         }
@@ -677,38 +649,40 @@ impl RspCode {
     /// The entry table for the IMEM contents that `generation` names.
     pub(crate) fn select(&mut self, generation: u64, memory: &[u8; 0x2000]) -> *mut usize {
         if self.generation != Some(generation) {
-            let begin = Instant::now();
-            if self.in_flight != 0 {
-                while let Ok(response) = self.results.try_recv() {
-                    self.receive(response);
-                }
+            if self.in_flight != 0
+                && let Ok(response) = self.results.try_recv()
+            {
+                preparing(|| self.receive(response));
             }
-            let imem = &memory[0x1000..];
-            let hash = hash(imem);
-            let found = self
-                .images
-                .iter()
-                .position(|image| image.hash == hash && image.imem[..] == *imem)
-                .unwrap_or_else(|| {
-                    self.images.truncate(MAX_IMAGES - 1);
-                    self.images.push(Image {
-                        hash,
-                        imem: Box::new(imem.try_into().expect("4 KiB")),
-                        table: Box::new([UNKNOWN; WORDS]),
-                        heat: Box::new([0; WORDS]),
-                    });
-                    self.images.len() - 1
-                });
-            // Images recur in short cycles, so keep recent ones in front.
-            self.images[..=found].rotate_right(1);
+            looking(|| self.show(&memory[0x1000..]));
             self.generation = Some(generation);
-            held_since(begin);
         }
         self.images[0].table.as_mut_ptr()
     }
 
+    /// Bring the image with these contents to the front.
+    fn show(&mut self, imem: &[u8]) {
+        let hash = hash(imem);
+        let found = self
+            .images
+            .iter()
+            .position(|image| image.hash == hash && image.imem[..] == *imem)
+            .unwrap_or_else(|| {
+                self.images.truncate(MAX_IMAGES - 1);
+                self.images.push(Image {
+                    hash,
+                    imem: Box::new(imem.try_into().expect("4 KiB")),
+                    table: Box::new([UNKNOWN; WORDS]),
+                    heat: Box::new([0; WORDS]),
+                });
+                self.images.len() - 1
+            });
+        // Images recur in short cycles, so keep recent ones in front.
+        self.images[..=found].rotate_right(1);
+    }
+
     fn install(&mut self, prepared: Prepared) {
-        for entry in &prepared.module.entries {
+        for entry in &prepared.entries {
             self.by_entry[usize::from(*entry) / 4].push(self.modules.len() as u16);
         }
         self.modules.push(prepared);
@@ -722,9 +696,10 @@ impl RspCode {
                 self.counters.rsp_from_cache += u64::from(response.recalled);
                 for image in &mut self.images {
                     if prepared.matches(&image.imem) {
-                        for &entry in &prepared.module.entries {
+                        for &entry in &prepared.entries {
                             let code = &mut image.table[usize::from(entry) / 4];
-                            if *code <= COUNTED {
+                            // The new one joins those in use when it was made.
+                            if *code <= COUNTED || self.compiler == Compiler::Cranelift {
                                 *code = prepared.run as usize;
                             }
                         }
@@ -741,11 +716,11 @@ impl RspCode {
     fn find(&mut self, pc: u32, learn: bool) -> usize {
         let index = pc as usize / 4;
         if self.images[0].table[index] == UNKNOWN {
-            let begin = Instant::now();
-            let found = self.module_at(&self.images[0].imem, pc as u16);
-            let value = found.map_or(COUNTED, |prepared| prepared.run as usize);
+            let value = looking(|| {
+                self.module_at(&self.images[0].imem, pc as u16)
+                    .map_or(COUNTED, |prepared| prepared.run as usize)
+            });
             self.images[0].table[index] = value;
-            held_since(begin);
             if value != COUNTED {
                 return value;
             }
@@ -757,35 +732,19 @@ impl RspCode {
             if image.heat[index] >= LEARN_AFTER && (self.fixed || self.in_flight == 0) {
                 image.table[index] = NONE;
                 if !self.fixed {
-                    let begin = Instant::now();
-                    self.request(pc as u16);
-                    held_since(begin);
+                    preparing(|| self.request());
                 }
             }
         }
         NONE
     }
 
-    fn request(&mut self, pc: u16) {
-        let (module, leaders) = match self.compiler {
-            Compiler::Clang => self.all_hot(),
-            Compiler::Cranelift => self.reached_from(pc),
-        };
+    fn request(&mut self) {
+        let (module, leaders) = self.all_hot();
         if self.admit(&module) {
             self.counters.rsp_modules += 1;
             self.send(module, leaders, false);
         }
-    }
-
-    /// What `pc` reaches outside other modules, to be entered at any block.
-    /// A loop is always whole, because each part of it reaches the rest.
-    fn reached_from(&self, pc: u16) -> (Module, BTreeSet<u16>) {
-        let imem = &self.images[0].imem;
-        let (mut module, leaders) = Module::discover(imem, BTreeSet::from([pc]), |pc| {
-            self.module_at(imem, pc).is_some()
-        });
-        module.entries.clone_from(&leaders);
-        (module, leaders)
     }
 
     /// The latest module with these contents that can be entered here.
@@ -797,19 +756,30 @@ impl RspCode {
             .find(|prepared| prepared.matches(imem))
     }
 
-    /// Every entry of the current image that has been seen often, together.
+    /// Every entry of the current image that has been seen often, together
+    /// with the modules already in use there.
     fn all_hot(&self) -> (Module, BTreeSet<u16>) {
         let image = &self.images[0];
-        let mut entries: BTreeSet<u16> = (0..WORDS)
-            .filter(|&index| image.heat[index] >= LEARN_AFTER / 2)
-            .map(|index| 4 * index as u16)
+        let hot = (0..WORDS).filter(|&index| image.heat[index] >= LEARN_AFTER / 2);
+        let mut entries: BTreeSet<u16> = hot.map(|index| 4 * index as u16).collect();
+        let used = |prepared: &Prepared| match self.compiler {
+            Compiler::Clang => !prepared.module.entries.is_disjoint(&entries),
+            Compiler::Cranelift => image.table.contains(&(prepared.run as usize)),
+        };
+        let used: Vec<&Prepared> = self
+            .modules
+            .iter()
+            .filter(|prepared| prepared.matches(&image.imem) && used(prepared))
             .collect();
-        for prepared in &self.modules {
-            if prepared.matches(&image.imem) && !prepared.module.entries.is_disjoint(&entries) {
-                entries.extend(&prepared.module.entries);
-            }
+        for prepared in used {
+            entries.extend(&prepared.module.entries);
         }
-        Module::discover(&image.imem, entries, |_| false)
+        let (mut module, leaders) = Module::discover(&image.imem, entries);
+        if self.compiler == Compiler::Cranelift {
+            // Another entry costs no more than its place in a table.
+            module.entries.clone_from(&leaders);
+        }
+        (module, leaders)
     }
 
     pub(crate) fn finish(&mut self) {
@@ -838,12 +808,29 @@ impl Drop for RspCode {
     }
 }
 
-/// How long looking for, requesting and installing RSP code held up the
-/// machine, in this process.
-pub(crate) static HELD_NS: AtomicU64 = AtomicU64::new(0);
+/// How long the machine waited, in this process, while its thread requested
+/// and installed RSP code, that thread's CPU time for it, and how long it
+/// waited while its thread looked for code that is there.
+pub(crate) static HELD_NS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
-fn held_since(begin: Instant) {
-    HELD_NS.fetch_add(begin.elapsed().as_nanos() as u64, Ordering::Relaxed);
+fn add(counter: usize, ns: u64) {
+    HELD_NS[counter].fetch_add(ns, Ordering::Relaxed);
+}
+
+/// Time a rare step both ways. Other programs can lengthen only the wait.
+fn preparing<T>(work: impl FnOnce() -> T) -> T {
+    let (wall, cpu) = (Instant::now(), thread_cpu_ns());
+    let done = work();
+    add(1, thread_cpu_ns() - cpu);
+    add(0, wall.elapsed().as_nanos() as u64);
+    done
+}
+
+fn looking<T>(work: impl FnOnce() -> T) -> T {
+    let begin = Instant::now();
+    let done = work();
+    add(2, begin.elapsed().as_nanos() as u64);
+    done
 }
 
 pub(crate) unsafe extern "C" fn find(code: *mut c_void, pc: u32, learn: i32) -> usize {

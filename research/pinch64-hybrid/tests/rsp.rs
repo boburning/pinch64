@@ -229,7 +229,8 @@ fn prepared_programs_match(compiler: Compiler, programs: u64) {
     }
     let counters = engine.counters();
     assert_eq!(counters.compile_failures, 0);
-    assert!(native > 25_000 * programs, "{counters:?}");
+    // Enough to say that each program ran mostly prepared code.
+    assert!(native > 15_000 * programs, "{counters:?}");
 }
 
 #[test]

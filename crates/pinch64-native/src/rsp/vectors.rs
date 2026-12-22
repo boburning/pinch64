@@ -602,6 +602,7 @@ impl Vectors {
                 product
             }
         });
+        let products = upper;
         if kind == F {
             let add_low = old_low.unwrap_or_else(|| {
                 let round = b.ins().iconst(types::I16, 0x8000);
@@ -637,7 +638,13 @@ impl Vectors {
                     *part = b.ins().iadd(*part, addend);
                 }
             }
-            self.low = Some(low_bits(b, upper));
+            // The low halves again, with fewer steps than narrowing `upper`.
+            let low = if kind == L {
+                b.ins().unarrow(products[0], products[1])
+            } else {
+                b.ins().imul(left, right)
+            };
+            self.low = Some(old_low.map_or(low, |old| b.ins().iadd(low, old)));
             upper = upper.map(|x| b.ins().sshr_imm_u(x, 16));
         }
         if accumulate {
@@ -882,35 +889,45 @@ fn sum(
 }
 
 fn route(b: &mut FunctionBuilder<'_>, vt: Value, element: u8) -> Value {
-    match element {
-        0 | 1 => vt,
-        8..=15 => {
-            let lane = b.ins().extractlane(vt, element & 7);
-            b.ins().splat(types::I16X8, lane)
-        }
-        _ => {
-            // Preserve the byte within the lane. Replace the lane index
-            // within each pair (2..3) or each group of four (4..7).
-            let mask = if element < 4 { 1 } else { 3 };
-            // Shuffle one half at a time so Cranelift can use SSE2's
-            // PSHUFLW and PSHUFHW. A general byte permutation can request
-            // an unavailable libcall on machines without SSSE3.
-            let order = MemFlagsData::new().with_endianness(Endianness::Little);
-            let mut result = b.ins().bitcast(types::I8X16, order, vt);
-            for half in 0..2 {
-                let bytes: [u8; 16] = std::array::from_fn(|i| {
-                    if i / 8 == half {
-                        (i as u8 & !(mask << 1)) | ((element & mask) << 1)
-                    } else {
-                        i as u8
-                    }
-                });
-                let shuffle = b.func.dfg.immediates.push(bytes.to_vec().into());
-                result = b.ins().shuffle(result, result, shuffle);
+    if element < 2 {
+        return vt;
+    }
+    let order = MemFlagsData::new().with_endianness(Endianness::Little);
+    let mut result = b.ins().bitcast(types::I8X16, order, vt);
+    let mut shuffle = |source: &dyn Fn(u8) -> u8| {
+        let bytes: [u8; 16] = std::array::from_fn(|i| source(i as u8));
+        let bytes = b.func.dfg.immediates.push(bytes.to_vec().into());
+        result = b.ins().shuffle(result, result, bytes);
+    };
+    // A general byte permutation can request an unavailable libcall on
+    // machines without SSSE3. So shuffle within one half at a time, for which
+    // Cranelift can use SSE2's PSHUFLW and PSHUFHW, and whole words with
+    // PSHUFD. A trip through a scalar register would take longer.
+    if element >= 8 {
+        let (half, lane) = (element >> 2 & 1, element & 3);
+        shuffle(&|i| {
+            if i / 8 == half {
+                half * 8 + lane * 2 + i % 2
+            } else {
+                i
             }
-            b.ins().bitcast(types::I16X8, order, result)
+        });
+        shuffle(&|i| half * 8 + i % 4);
+    } else {
+        // Preserve the byte within the lane. Replace the lane index
+        // within each pair (2..3) or each group of four (4..7).
+        let mask = if element < 4 { 1 } else { 3 };
+        for half in 0..2 {
+            shuffle(&|i| {
+                if i / 8 == half {
+                    (i & !(mask << 1)) | ((element & mask) << 1)
+                } else {
+                    i
+                }
+            });
         }
     }
+    b.ins().bitcast(types::I16X8, order, result)
 }
 
 fn widen(b: &mut FunctionBuilder<'_>, lanes: Value, half: usize, signed: bool) -> Value {
@@ -957,8 +974,8 @@ fn clamp_low(b: &mut FunctionBuilder<'_>, upper: [Value; 2], low: Value) -> Valu
         b.ins().icmp(IntCC::Equal, x, signed)
     });
     let fits = b.ins().snarrow(fits[0], fits[1]);
-    let signs = upper.map(|x| b.ins().sshr_imm_u(x, 31));
-    let negative = b.ins().snarrow(signs[0], signs[1]);
+    let clamped = b.ins().snarrow(upper[0], upper[1]);
+    let negative = b.ins().sshr_imm_u(clamped, 15);
     let saturated = b.ins().bnot(negative);
     b.ins().bitselect(fits, low, saturated)
 }

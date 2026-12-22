@@ -11,10 +11,10 @@ use super::{
     Allocation, CompileError, Control, Emitter, Frame, Operation, Scalars, finish_code, host_module,
 };
 use cranelift_codegen::ir::{
-    AbiParam, BlockArg, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, Type, Value,
-    condcodes::IntCC, types,
+    AbiParam, BlockArg, BlockCall, InstBuilder, JumpTableData, MemFlagsData, StackSlotData,
+    StackSlotKind, Type, Value, condcodes::IntCC, types,
 };
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::Module;
 use std::collections::BTreeMap;
 use std::mem::{offset_of, size_of};
@@ -63,8 +63,6 @@ pub enum End {
     Register,
     /// The caller runs the word here.
     Leave(u16),
-    /// The caller finds the code here.
-    Elsewhere(u16),
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +131,8 @@ struct Lowering<'a> {
     taken: Variable,
     jump: Variable,
     exit: cranelift_codegen::ir::Block,
+    /// Goes to the PC it is given, inside the region if that can be entered.
+    dispatch: cranelift_codegen::ir::Block,
     helper: cranelift_codegen::ir::SigRef,
     helper_address: i64,
 }
@@ -201,7 +201,7 @@ impl Lowering<'_> {
                 }
                 End::Jump(target) => (one, self.word(target.into())),
                 End::Register => (one, self.target()),
-                End::Goto(_) | End::Leave(_) | End::Elsewhere(_) => unreachable!("no delay slot"),
+                End::Goto(_) | End::Leave(_) => unreachable!("no delay slot"),
             };
             self.store(one, self.layout.slot);
             self.store(taken, self.layout.taken);
@@ -344,15 +344,12 @@ impl Lowering<'_> {
             }
             End::Register => {
                 let target = self.target();
-                self.leave(target, Exit::Next);
+                let go = self.dispatch;
+                self.emitter.builder.ins().jump(go, &[target.into()]);
             }
             End::Leave(pc) => {
                 let pc = self.word(pc.into());
                 self.leave(pc, Exit::Step);
-            }
-            End::Elsewhere(pc) => {
-                let pc = self.word(pc.into());
-                self.leave(pc, Exit::Next);
             }
         }
     }
@@ -367,7 +364,7 @@ fn file(scalars: &mut Scalars) -> &mut File {
 
 impl CompiledRegion {
     /// Compile `blocks`, each named by its first PC, to be entered at any of
-    /// `entries`. Every goto and branch must name a block.
+    /// `entries`, by the caller or a register jump. Every goto and branch must name a block.
     pub fn compile(
         entries: &[u16],
         blocks: &BTreeMap<u16, Block>,
@@ -447,18 +444,37 @@ impl CompiledRegion {
         let exit = builder.create_block();
         builder.append_block_param(exit, types::I32);
         builder.append_block_param(exit, types::I32);
-        let mut switch = Switch::new();
-        for pc in entries {
-            switch.set_entry(u128::from(*pc / 4), labels[pc]);
-        }
+        let dispatch = builder.create_block();
+        builder.append_block_param(dispatch, types::I32);
         let pc = builder.ins().load(types::I32, TRUSTED, state, layout.pc);
-        let why = builder.ins().iconst(types::I32, Exit::Step as i64);
-        let unknown = builder.create_block();
-        builder.set_cold_block(unknown);
-        // PCs are multiples of 4, so this makes a dense table.
+        builder.ins().jump(dispatch, &[pc.into()]);
+
+        // PCs are multiples of 4 below 4096.
+        builder.switch_to_block(dispatch);
+        let pc = builder.block_params(dispatch)[0];
         let index = builder.ins().ushr_imm_u(pc, 2);
-        switch.emit(&mut builder, index, unknown);
-        builder.switch_to_block(unknown);
+        let outside = builder.create_block();
+        builder.set_cold_block(outside);
+        let mut table = vec![
+            outside;
+            entries
+                .iter()
+                .max()
+                .map_or(0, |last| usize::from(*last) / 4 + 1)
+        ];
+        for pc in entries {
+            table[usize::from(*pc) / 4] = labels[pc];
+        }
+        let pool = &mut builder.func.dfg.value_lists;
+        let table: Vec<_> = table
+            .into_iter()
+            .map(|block| BlockCall::new(block, [], pool))
+            .collect();
+        let other = BlockCall::new(outside, [], pool);
+        let table = builder.create_jump_table(JumpTableData::new(other, &table));
+        builder.ins().br_table(index, table);
+        builder.switch_to_block(outside);
+        let why = builder.ins().iconst(types::I32, Exit::Next as i64);
         builder.ins().jump(exit, &[pc.into(), why.into()]);
 
         let helper_signature = builder.import_signature(helper_signature);
@@ -481,6 +497,7 @@ impl CompiledRegion {
             taken,
             jump,
             exit,
+            dispatch,
             helper: helper_signature,
             helper_address: helper as usize as i64,
         };

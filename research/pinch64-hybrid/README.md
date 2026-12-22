@@ -20,16 +20,24 @@ instructions and RSP words:
    symbols, signatures or per-title settings.
 3. Device access, COP0, exceptions, TLB changes, and floating-point cases that
    are not plain return to the core's reference step, one instruction at a time.
-4. `csrc/rsp_interp.c` interprets live IMEM words. Often entered ones are found
-   and compiled in the same way (`src/rsp_code.rs`), as one function for all
-   the words that direct control flow reaches from them. It runs only while
-   IMEM holds exactly those words. BREAK and the COP0 moves that act on
-   something take the core's own RSP step.
+4. `csrc/rsp_interp.c` interprets live IMEM words. Words that transfers often
+   lead to are compiled on a worker thread (`src/rsp_code.rs`), as one function
+   for all the words that direct control flow reaches from them and from the
+   code already in use in the same program. It runs only while IMEM holds
+   exactly those words. BREAK and the COP0 moves that act on something take the
+   core's own RSP step.
 
-Interpreted and prepared code expand the same per-instruction C in
-`csrc/sem.h` and `csrc/rsp.h`. They stop at the same instructions, so preparation, and how
-quickly it finishes, is meant never to change guest state. Runs with prepared
-code used, partly withheld and fully withheld check that.
+RSP code has two compilers. `PINCH64_HYBRID_COMPILER=cranelift` uses the one
+that the emulator already ships for RSP blocks, with control flow added
+(`crates/pinch64-native/src/rsp/region.rs`). It needs no tool on the host, and
+its cache keeps only guest words, which the next run compiles again. `clang`,
+the default, is what earlier measurements used.
+
+Interpreted code and what clang prepares expand the same per-instruction C in
+`csrc/sem.h` and `csrc/rsp.h`. Cranelift code has its own lowering, except for
+rare words, which call that C. All stop at the same instructions, so
+preparation, and how quickly it finishes, is meant never to change guest state.
+Runs with prepared code used, partly withheld and fully withheld check that.
 
 ## Contract
 
@@ -58,7 +66,8 @@ TLB-mapped code is interpreted.
 
 ## Use
 
-Linux with clang on the path. The feature is off unless both the build and the
+Linux with clang on the path to build it, and to prepare code unless
+`PINCH64_HYBRID=rsp` runs with `PINCH64_HYBRID_COMPILER=cranelift`. The feature is off unless both the build and the
 environment ask for it.
 
 ```sh
@@ -74,7 +83,7 @@ cache as it is and compiles nothing, for timing. Counters go to standard error
 at the end of a run. Prepared C and libraries are derived from game code. Keep
 them private.
 
-Prepared CPU code needs an x86-64-v2 host and prepared RSP code x86-64-v3 (AVX2).
+Prepared CPU code needs an x86-64-v2 host and RSP code from clang x86-64-v3 (AVX2).
 Neither is checked. A cached library is used only if its manifest and its own
 bytes have the digests recorded with them. That finds damage, not tampering.
 
@@ -95,7 +104,7 @@ registers, COP1 off and every rounding mode. Other tests there have expected
 values written by hand: code replaced by DMA, code that stores over itself while
 prepared, a withheld region, and code beside and under deferred RDP output.
 `tests/rsp.rs` compares single RSP words and programs, interpreted and
-prepared, with the core's own RSP words for random word budgets.
+prepared by either compiler, with the core's own RSP words for random word budgets.
 `tests/host.rs` checks that when the host draws, how much it asks for at once,
 snapshots and prepared code leave guest state alone, with events placed on
 the ticks where a drawing pause could reorder them.
