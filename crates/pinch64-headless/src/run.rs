@@ -236,9 +236,18 @@ struct FieldRecord {
     replay_trace: Option<String>,
     #[cfg(feature = "native-cpu")]
     native: Option<NativeRequest>,
-    /// RSP plans compiled and compile time during the request.
     #[cfg(feature = "native-rsp")]
-    rsp: Option<(u64, u64)>,
+    rsp: Option<RspRequest>,
+}
+
+/// RSP plans compiled on demand or taken from preparation during one request.
+#[cfg(feature = "native-rsp")]
+#[derive(serde::Serialize)]
+struct RspRequest {
+    compiled: u64,
+    compilation_ns: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prepared_used: Option<u64>,
 }
 
 /// Native CPU work during one request, the change in the engine's counters.
@@ -320,11 +329,8 @@ impl FieldRecord {
             record["rdp_draws"] = draw_report(draws);
         }
         #[cfg(feature = "native-rsp")]
-        if let Some((compiled, compilation_ns)) = self.rsp {
-            record["rsp_blocks"] = serde_json::json!({
-                "compiled": compiled,
-                "compilation_ns": compilation_ns,
-            });
+        if let Some(rsp) = &self.rsp {
+            record["rsp_blocks"] = serde_json::json!(rsp);
         }
         #[cfg(feature = "native-cpu")]
         if let Some(native) = &self.native {
@@ -1048,22 +1054,18 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         session.record_rsp_spans();
     }
     #[cfg(feature = "native-rsp")]
-    let rsp_prepare = (!options.rsp_prepare.is_empty()).then(|| {
+    let rsp_prepare = (!options.rsp_prepare.is_empty()).then(|| -> Result<(), String> {
         let mut spans = Vec::new();
         for path in options.rsp_prepare {
-            match rsp_spans::read(path) {
-                Ok(read) => spans.extend(read),
-                Err(reason) => {
-                    return serde_json::json!({
-                        "status": "rejected",
-                        "reason": format!("{}: {reason}", path.display()),
-                    });
-                }
-            }
+            spans.extend(
+                rsp_spans::read(path).map_err(|reason| format!("{}: {reason}", path.display()))?,
+            );
         }
         session.prepare_rsp_spans(spans);
-        serde_json::json!({"status": "prepared"})
+        Ok(())
     });
+    #[cfg(feature = "native-rsp")]
+    let prepared = matches!(rsp_prepare, Some(Ok(())));
     #[cfg(feature = "native-cpu")]
     let mut native = options.native_cpu.then(pinch64_core::NativeCpu::default);
     #[cfg(feature = "native-cpu")]
@@ -1186,9 +1188,13 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             || (matches!(symbols, Some(Ok(_))) && first_exception.is_none()))
         .then_some(&mut record as &mut dyn FnMut(_));
         #[cfg(feature = "native-rsp")]
-        let rsp_before = options
-            .rsp_requests
-            .then(|| session.machine().rsp_compilation_stats());
+        let rsp_before = options.rsp_requests.then(|| {
+            let machine = session.machine();
+            (
+                machine.rsp_compilation_stats(),
+                prepared.then(|| machine.rsp_prepared().used),
+            )
+        });
         #[cfg(feature = "native-cpu")]
         let mut native_request = None;
         #[cfg(feature = "native-cpu")]
@@ -1316,12 +1322,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             #[cfg(feature = "native-cpu")]
             native: native_request,
             #[cfg(feature = "native-rsp")]
-            rsp: rsp_before.map(|before| {
-                let after = session.machine().rsp_compilation_stats();
-                (
-                    after.compiled - before.compiled,
-                    after.compilation_ns - before.compilation_ns,
-                )
+            rsp: rsp_before.map(|(before, used)| {
+                let machine = session.machine();
+                let after = machine.rsp_compilation_stats();
+                RspRequest {
+                    compiled: after.compiled - before.compiled,
+                    compilation_ns: after.compilation_ns - before.compilation_ns,
+                    prepared_used: used.map(|prior| machine.rsp_prepared().used - prior),
+                }
             }),
         });
         motors.sample(&session, index + 1);
@@ -1704,16 +1712,19 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         })
     });
     #[cfg(feature = "native-rsp")]
-    let rsp_prepare = rsp_prepare.map(|mut report| {
-        if report["status"] == "prepared" {
+    let rsp_prepare = rsp_prepare.map(|result| match result {
+        Err(reason) => serde_json::json!({"status": "rejected", "reason": reason}),
+        Ok(()) => {
             let prepared = session.machine().rsp_prepared();
-            report["spans"] = prepared.spans.into();
-            report["compiled"] = prepared.compiled.into();
-            report["refused"] = prepared.refused.into();
-            report["used"] = prepared.used.into();
-            report["compilation_ns"] = prepared.compilation_ns.into();
+            serde_json::json!({
+                "status": "prepared",
+                "spans": prepared.spans,
+                "compiled": prepared.compiled,
+                "refused": prepared.refused,
+                "used": prepared.used,
+                "compilation_ns": prepared.compilation_ns,
+            })
         }
-        report
     });
     #[cfg(feature = "native-rsp")]
     let rsp_spans_out = options.rsp_spans_out.map(|path| {

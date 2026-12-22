@@ -3175,6 +3175,13 @@ plans), the plans `used`, and the preparation's `compilation_ns`. A file
 that is unreadable or malformed gives `rejected` with a `reason`, prepares
 nothing, and the run continues on demand.
 
+With `--rsp-requests` and a `prepared` result, each request also reports
+`fields[].rsp_blocks.prepared_used`. It counts waiting plans taken during
+that request. The sum equals `rsp_prepare.used`. Once a plan is taken,
+executing it again adds nothing. The count is zero for idle requests, when
+blocks are off or when every span was refused. If preparation was omitted
+or rejected, the field is absent.
+
 With preparation, `rsp_blocks.compiled` counts only demand compilations,
 so it falls by `used`. To measure compiler time for the run, use
 `--rsp-requests`, sum `fields[].rsp_blocks.compilation_ns` and add
