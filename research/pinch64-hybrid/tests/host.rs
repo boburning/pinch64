@@ -703,7 +703,11 @@ fn a_field_request_keeps_to_its_budget() {
                 ExecutionExit::BudgetExhausted | ExecutionExit::EventDue { .. } => {}
                 exit => panic!("{exit:?}"),
             }
-            assert!(report.retired <= budget + 1, "{} of {budget}", report.retired);
+            assert!(
+                report.retired <= budget + 1,
+                "{} of {budget}",
+                report.retired
+            );
         }
     }
 }
