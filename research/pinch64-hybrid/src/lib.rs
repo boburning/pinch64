@@ -83,6 +83,8 @@ unsafe extern "C" {
 pub struct Options {
     /// Prepare frequently visited code in the background.
     pub prepare: bool,
+    /// Prepare RSP code only, to tell its share of a gain.
+    pub rsp_only: bool,
     /// Keep prepared code here and use it again on the next launch.
     pub cache: Option<PathBuf>,
     /// Refuse to install one region in this many, chosen by digest, so that
@@ -93,17 +95,17 @@ pub struct Options {
 }
 
 impl Options {
-    /// `PINCH64_HYBRID=interpret|prepare`, `PINCH64_HYBRID_CACHE=DIR`,
+    /// `PINCH64_HYBRID=interpret|rsp|prepare`, `PINCH64_HYBRID_CACHE=DIR`,
     /// `PINCH64_HYBRID_WITHHOLD=N`, `PINCH64_HYBRID_SLICE=TICKS` and
     /// `PINCH64_HYBRID_RSP=HALF_TICKS`. `None` when the runtime is not
     /// requested.
     pub fn from_environment() -> Option<Self> {
         let mode = std::env::var("PINCH64_HYBRID").ok()?;
         assert!(
-            matches!(mode.as_str(), "interpret" | "prepare"),
-            "PINCH64_HYBRID must be interpret or prepare"
+            matches!(mode.as_str(), "interpret" | "rsp" | "prepare"),
+            "PINCH64_HYBRID must be interpret, rsp or prepare"
         );
-        let prepare = mode == "prepare";
+        let prepare = mode != "interpret";
         let number = |name| {
             std::env::var(name)
                 .ok()
@@ -118,6 +120,7 @@ impl Options {
         }
         Some(Self {
             prepare,
+            rsp_only: mode == "rsp",
             cache: std::env::var_os("PINCH64_HYBRID_CACHE")
                 .map(PathBuf::from)
                 .filter(|_| prepare),
@@ -262,7 +265,8 @@ pub fn unmeasured<T>(work: impl FnOnce() -> T) -> T {
 }
 
 /// With `PINCH64_FIELD_CPU` set, print this thread's CPU time and the time of
-/// day in ns, then the graphics tasks and full RDP syncs so far.
+/// day in ns, then the graphics tasks and full RDP syncs so far, then the CPU
+/// time of all other threads.
 pub fn report_field_cpu() {
     if !*WANTED {
         return;
@@ -270,13 +274,15 @@ pub fn report_field_cpu() {
     let count = |counter: &std::sync::atomic::AtomicU64| {
         counter.load(std::sync::atomic::Ordering::Relaxed)
     };
+    let thread = clock_ns(libc::CLOCK_THREAD_CPUTIME_ID);
     eprintln!(
-        "fieldcpu {} {} {} {}",
-        clock_ns(libc::CLOCK_THREAD_CPUTIME_ID)
+        "fieldcpu {} {} {} {} {}",
+        thread
             - UNMEASURED.load(std::sync::atomic::Ordering::Relaxed),
         clock_ns(libc::CLOCK_MONOTONIC),
         count(&flat::GRAPHICS_TASKS),
         count(&flat::FULL_SYNCS),
+        clock_ns(libc::CLOCK_PROCESS_CPUTIME_ID) - thread,
     );
 }
 
@@ -527,6 +533,9 @@ impl Hybrid {
     }
 
     fn service(&mut self) {
+        if self.options.rsp_only {
+            return;
+        }
         let (Some(preparer), Some(code)) = (&mut self.preparer, &mut self.code) else {
             return;
         };
@@ -622,7 +631,7 @@ impl FlatEngine for Hybrid {
             entries,
             heat,
             ram_bytes: ram_bytes as u32,
-            learn: if self.preparer.is_some() {
+            learn: if self.preparer.is_some() && !self.options.rsp_only {
                 LEARN_AFTER
             } else {
                 0
