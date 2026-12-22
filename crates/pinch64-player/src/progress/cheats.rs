@@ -108,7 +108,7 @@ impl SaveHome<'_> {
 pub(super) fn lock(paths: &SavePaths, in_use: Problem) -> Result<SaveLock, Problem> {
     paths
         .open_lock()
-        .map_err(|error| open_problem(error, Problem::CheatCopy, in_use))
+        .map_err(|error| open_problem(error, Problem::CheatSaves, in_use))
 }
 
 fn copy(

@@ -95,6 +95,7 @@ pub(super) fn seed(home: &SaveHome, paths: &SavePaths, digest: [u8; 32]) -> Resu
     let own = found(&paths.data)?;
     if !own && !found(&home.source(origin, &paths.data))? && found(&home.source(origin, &owner))? {
         // Ordinary play refuses a binding whose card is gone.
+        report_error!("copy a game card for play with cheats: its file is missing");
         return Err(Problem::CheatCopy);
     }
     home.seed_locked(

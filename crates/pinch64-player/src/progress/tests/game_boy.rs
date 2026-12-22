@@ -470,9 +470,21 @@ fn cheats_play_with_a_copy_of_the_game_boy_save() {
     assert_eq!(fs::read(&ordinary).unwrap(), ram);
     drop(owner);
     // Damage in the copy is not blamed on the ordinary folder.
-    fs::write(save_of(&apart, &rom), b"short").unwrap();
-    assert_eq!(
-        boot_transfer_at(&game, home, roms).err(),
-        Some(Problem::CheatSaves)
-    );
+    let own = save_of(&apart, &rom);
+    let refused = || {
+        assert_eq!(
+            boot_transfer_at(&game, home, roms).err(),
+            Some(Problem::CheatSaves)
+        );
+    };
+    fs::write(&own, b"short").unwrap();
+    refused();
+    fs::remove_file(&own).unwrap();
+    fs::create_dir(&own).unwrap();
+    refused();
+    fs::remove_dir(&own).unwrap();
+    let backups = own.with_added_extension("previous");
+    fs::create_dir(&backups).unwrap();
+    fs::write(backups.join("1.sav"), &ram).unwrap();
+    refused();
 }

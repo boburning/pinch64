@@ -473,7 +473,8 @@ A cheat can change what the game saves, and turning it off does not undo
 that. So a game with cheats has its own cartridge save, Controller Paks and
 Game Boy saves. They start as copies of your ordinary ones the first time
 each is needed, and cheats never write the ordinary files. Later ordinary
-progress does not reach the copies. To start again from your ordinary saves,
+progress does not reach the copies, even if the game could not start when
+they were made. To start again from your ordinary saves,
 delete that game's folder in `cheats` in the profile. Its name is the
 SHA-256 of the game.
 

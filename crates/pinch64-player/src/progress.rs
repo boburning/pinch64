@@ -1113,8 +1113,15 @@ impl Progress {
                 })?;
             }
         }
+        // Point to the folder that holds this session's file.
+        let own = |problem| match problem {
+            Problem::ReadGameBoy if home.origin.is_some() => Problem::CheatSaves,
+            problem => problem,
+        };
         for paths in game_boy_paths.iter().flatten() {
-            paths.validate().map_err(game_boy_open_problem)?;
+            paths
+                .validate()
+                .map_err(|error| own(game_boy_open_problem(error)))?;
         }
         // Copy what this session mounts, before anything here can start a
         // blank file in its place.
@@ -1247,11 +1254,6 @@ impl Progress {
             let Some(paths) = paths else {
                 accessories[port] = Some(Accessory::TransferPak(Some(blank)));
                 continue;
-            };
-            // Point to the folder that holds this session's file.
-            let own = |problem| match problem {
-                Problem::ReadGameBoy if home.origin.is_some() => Problem::CheatSaves,
-                problem => problem,
             };
             let ram = game_boy_save::ram_len(&blank);
             let clock = blank.clock_at(GuestTime::default()).is_some();
