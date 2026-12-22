@@ -401,7 +401,9 @@ export component SessionPanel inherits FocusScope {
                         : @tr("Export for RetroArch…");
                     enabled: root.idle;
                     preferred: root.progress.focus == item;
-                    description: root.feedback != "" ? root.feedback
+                    // The result belongs to the action that was used. The
+                    // others still say what they do.
+                    description: root.feedback != "" && self.preferred ? root.feedback
                         : item == Intent.copy-end ? @tr("Copy N64 saves and end. Game Boy saves go only to the profile.")
                         : item == Intent.mupen ? @tr("Export for Mupen64Plus or RMG. Installed cards share one .mpk file.")
                         : item == Intent.project ? @tr("Write cartridge files and a separate .mpk for each installed card for Project64.")

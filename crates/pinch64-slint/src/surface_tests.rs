@@ -84,6 +84,15 @@ fn report_controls(ui: &AppWindow) {
         }
         last.set(ReportAction::Show);
         set(step, false);
+        // Focus returns to this button, which says what happened.
+        assert_eq!(
+            button(ui, "Save report…").accessible_description().unwrap(),
+            match step {
+                ReportStep::NoSelection => "No file selected. Nothing saved.",
+                ReportStep::Saved => "Report saved.",
+                _ => "That file already exists. Choose a new name.",
+            }
+        );
         route(vec![Activate]);
         assert_eq!(last.get(), ReportAction::Save);
         route(vec![Previous, Activate]);
@@ -1434,6 +1443,10 @@ fn copy_controls(ui: &AppWindow) {
         result.absolute_position().y + result.size().height <= scroll.absolute_position().y + 1.
     );
     within_scroll(ui, "SessionPanel", "Export for RetroArch…");
+    // Only the action that was used has the result as its description.
+    let description = |label| button(ui, label).accessible_description().unwrap();
+    assert_eq!(description("Export for RetroArch…"), message);
+    assert!(description("Export for Mupen64Plus…").contains("share one .mpk file"));
     app::menu::navigate(
         ui,
         Phase::Paused,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { Announcement } from "announcement.slint";
 import { GameList } from "archive-picker.slint";
 import { ActionList, ReleaseScope, WrappedButton } from "button.slint";
 import { Theme } from "theme.slint";
@@ -26,6 +27,10 @@ export struct LibraryView {
     picture: PictureState,
     // A search leaves out some games.
     searching: bool,
+    // Speak the status: a check that the player asked for has ended, or a
+    // choice failed. Alternates between 1 and 2, so that the same status is
+    // spoken again.
+    told: int,
 }
 
 // Fluent's editor stays light until the desktop reports a color scheme, and
@@ -151,6 +156,12 @@ export component LibraryPanel inherits Rectangle {
     private property <bool> counting: root.library.searching && (root.rows.length > 0 || !root.checking)
         && (root.checking || root.library.status == LibraryStatus.ready || root.library.status == LibraryStatus.partial);
     private property <bool> failing: !root.checking && root.library.status != LibraryStatus.ready && !root.counting;
+    private property <bool> refused: root.library.status == LibraryStatus.not-saved
+        || root.library.status == LibraryStatus.no-picker
+        || root.library.status == LibraryStatus.favorite-not-saved
+        || root.library.status == LibraryStatus.picture-not-read
+        || root.library.status == LibraryStatus.picture-not-saved
+        || root.library.status == LibraryStatus.picture-busy;
     private property <string> status:
         root.library.status == LibraryStatus.not-saved ? @tr("Couldn’t save this choice. Check the profile folder.")
         : root.library.status == LibraryStatus.no-picker ? @tr("Couldn’t open the file chooser.")
@@ -261,13 +272,10 @@ export component LibraryPanel inherits Rectangle {
                     accessible-role: text;
                     accessible-label: self.text;
                     // Speak the result of a search while the field has focus,
-                    // but not the progress of a check over the typing.
-                    // Also why a picture was refused or not changed.
-                    accessible-live-region: (root.library.searching && (root.counting || !root.checking))
-                        || root.library.status == LibraryStatus.no-picker
-                        || root.library.status == LibraryStatus.picture-not-read
-                        || root.library.status == LibraryStatus.picture-not-saved
-                        || root.library.status == LibraryStatus.picture-busy ? AccessibleLiveness.polite : AccessibleLiveness.off;
+                    // but not the progress of a check over the typing. The
+                    // announcements below speak the rest.
+                    accessible-live-region: root.library.searching && (root.counting || !root.checking) && !root.refused
+                        ? AccessibleLiveness.polite : AccessibleLiveness.off;
                 }
                 field := SearchField {
                     label: @tr("Search games");
@@ -467,4 +475,9 @@ export component LibraryPanel inherits Rectangle {
             }
         }
     }
+
+    // Both stay, unlike those for hotkey results in AppWindow. A screen
+    // reader can miss the message of an announcer that was just replaced.
+    Announcement { text: root.library.told == 1 ? root.status : ""; }
+    Announcement { text: root.library.told == 2 ? root.status : ""; }
 }
