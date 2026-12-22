@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::{LibraryAction, LibraryStatus, PictureState};
-use slint::platform::{Key, WindowEvent};
+use slint::platform::{Key, PointerEventButton, WindowEvent};
 use std::path::Path;
 use std::time::Duration;
 
@@ -559,29 +559,42 @@ fn a_picture_belongs_to_the_selected_game() {
     assert_eq!(ui.get_library().status, LibraryStatus::NoPicker);
 
     // A press that began while the picture was still read removes nothing.
-    artwork::add(&profile, &digest, &brand).unwrap();
-    key(&ui, Key::Backtab);
-    key(&ui, Key::DownArrow);
-    key(&ui, Key::Tab);
-    until(&ui, "the other game has none", || {
-        ui.get_library().picture == PictureState::None
-    });
-    ui.invoke_library_selected(0, ui.get_library().key);
-    settle();
-    assert_eq!(ui.get_library().picture, PictureState::Loading);
-    ui.window().dispatch_event(WindowEvent::KeyPressed {
-        text: Key::Return.into(),
-    });
-    until(&ui, "the picture arrives", || {
-        ui.get_library().picture == PictureState::Shown
-    });
-    ui.window().dispatch_event(WindowEvent::KeyReleased {
-        text: Key::Return.into(),
-    });
-    settle();
-    ui.invoke_library_action(LibraryAction::AddPicture, 0, ui.get_library().key);
-    assert_eq!(ui.get_library().picture, PictureState::Shown);
-    assert!(artwork::load(&profile, &digest).unwrap().is_some());
+    for mouse in [false, true] {
+        artwork::add(&profile, &digest, &brand).unwrap();
+        key(&ui, Key::Backtab);
+        key(&ui, Key::DownArrow);
+        until(&ui, "the other game has none", || {
+            ui.get_library().picture == PictureState::None
+        });
+        key(&ui, Key::Home);
+        key(&ui, Key::Tab);
+        assert_eq!(ui.get_library().picture, PictureState::Loading);
+        let add = button(&ui, "Add picture…");
+        let (corner, size) = (add.absolute_position(), add.size());
+        let position =
+            slint::LogicalPosition::new(corner.x + size.width / 2., corner.y + size.height / 2.);
+        let text = slint::SharedString::from(Key::Return);
+        let button = PointerEventButton::Left;
+        ui.window().dispatch_event(if mouse {
+            WindowEvent::PointerPressed { position, button }
+        } else {
+            WindowEvent::KeyPressed { text: text.clone() }
+        });
+        until(&ui, "the picture arrives", || {
+            ui.get_library().picture == PictureState::Shown
+        });
+        ui.window().dispatch_event(if mouse {
+            WindowEvent::PointerReleased { position, button }
+        } else {
+            WindowEvent::KeyReleased { text }
+        });
+        settle();
+        assert_eq!(ui.get_library().picture, PictureState::Shown, "{mouse}");
+        assert!(artwork::load(&profile, &digest).unwrap().is_some());
+        // The next whole press does remove it.
+        key(&ui, Key::Return);
+        assert_eq!(ui.get_library().picture, PictureState::None, "{mouse}");
+    }
 
     // A narrow window has the button but not the picture.
     artwork::add(&profile, &digest, &brand).unwrap();

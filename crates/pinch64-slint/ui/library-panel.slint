@@ -366,7 +366,15 @@ export component LibraryPanel inherits Rectangle {
                             : self.shown ? "" : @tr("Pinch64 keeps its own copy of the file you choose.");
                         enabled: root.enabled && list.current-item >= 0 && !root.library.several;
                         revision: "\{scope.revision}/\{self.caption}";
-                        clicked => { root.action(self.shown ? LibraryAction.remove-picture : LibraryAction.add-picture, list.current-item, root.key); }
+                        // The revision guards only keys, so guard the mouse here.
+                        private property <bool> late;
+                        changed revision => { if (self.pressed) { self.late = true; } }
+                        changed pressed => { self.late = false; }
+                        clicked => {
+                            if (!self.late) {
+                                root.action(self.shown ? LibraryAction.remove-picture : LibraryAction.add-picture, list.current-item, root.key);
+                            }
+                        }
                     }
                 }
                 // One row, or one column where the row does not fit. A flex
