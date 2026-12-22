@@ -167,11 +167,15 @@ fn digest(game: &Game) -> Option<[u8; 32]> {
     }
 }
 
-/// Whether each word is somewhere in the path below the folder.
+/// Whether each word is somewhere in the path below the folder. Every
+/// listed file has an ending such as `.z64`. A word that is only inside it,
+/// such as "64", would find nearly every game, so that takes the dot too.
 fn matches(game: &Game, folder: &Path, words: &[String]) -> bool {
     let path = game.path.strip_prefix(folder).unwrap_or(&game.path);
     let path = path.to_string_lossy().to_lowercase();
-    words.iter().all(|word| path.contains(word))
+    let dot = path.rfind('.').unwrap_or(path.len());
+    let found = |word: &String| path.find(word).is_some_and(|start| start <= dot);
+    words.iter().all(found)
 }
 
 pub(super) struct Library {
@@ -1153,6 +1157,38 @@ mod tests {
         finish(&mut library);
         library.close(true);
         assert!(!library.interrupted());
+    }
+
+    #[test]
+    fn a_search_leaves_out_the_file_ending_unless_it_has_the_dot() {
+        let game = |path: &str| Game {
+            path: Path::new("/games.n64").join(path),
+            kind: Kind::Several,
+            missing: false,
+        };
+        let games = [
+            game("Mario 64.z64"),
+            game("Banjo.Z64"),
+            game("n64 demos/Overlay v1.1.v64"),
+            game("Pack.zip"),
+        ];
+        for (search, found) in [
+            ("64", &[0, 2][..]),
+            ("z", &[]),
+            ("n64", &[2]),
+            ("mario z64", &[]),
+            (".z64", &[0, 1]),
+            ("banjo.z64", &[1]),
+            ("v1.1", &[2]),
+            (".v", &[2]),
+            ("zip", &[]),
+        ] {
+            let words: Vec<_> = search.split_whitespace().map(str::to_owned).collect();
+            let rows: Vec<_> = (0..games.len())
+                .filter(|&row| matches(&games[row], Path::new("/games.n64"), &words))
+                .collect();
+            assert_eq!(rows, found, "{search}");
+        }
     }
 
     #[test]
