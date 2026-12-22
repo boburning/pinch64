@@ -66,6 +66,42 @@ impl SettingsFile<'_> {
         write_owned_state(&path, &bytes)
     }
 
+    /// Change a list that another player on the same profile can write
+    /// between the read and the write: apply the change to what is stored
+    /// instead of replacing it. A writer holding the lock is retried briefly
+    /// too. Returns the list as written.
+    pub fn update<T: PartialEq>(
+        &self,
+        profile: &Path,
+        load: impl Fn() -> io::Result<T>,
+        change: impl Fn(&T) -> io::Result<T>,
+        encode: impl Fn(&T) -> Vec<u8>,
+    ) -> Result<T, WriteStateError> {
+        let mut attempts = 0;
+        loop {
+            let current = load()?;
+            let next = change(&current)?;
+            if next == current {
+                return Ok(next);
+            }
+            match self.save(profile, &encode(&next), || Ok(load()? == current)) {
+                Err(WriteStateError::BeforeReplacement(error))
+                    if attempts < 4
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::AlreadyExists | io::ErrorKind::WouldBlock
+                        ) =>
+                {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                // The new list is visible. It needs no stronger promise.
+                Ok(()) | Err(WriteStateError::DirectorySync(_)) => return Ok(next),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     pub fn invalid(&self) -> io::Error {
         io::Error::new(
             io::ErrorKind::InvalidData,

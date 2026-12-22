@@ -105,37 +105,19 @@ impl Recent {
         Self::update(profile, |recent| recent.without(game))
     }
 
-    // Another player on the same profile can write between the read and
-    // the write. Apply the change to its list instead of replacing it.
-    // A writer holding the lock is retried briefly too.
     fn update(profile: &Path, change: impl Fn(&Self) -> Self) -> Result<Self, WriteStateError> {
-        let mut attempts = 0;
-        loop {
-            let current = Self::load(profile)?;
-            let next = change(&current);
-            if next == current {
-                return Ok(next);
-            }
-            let mut payload = vec![PLATFORM, next.games.len() as u8];
-            for game in &next.games {
-                payload.extend(encode(game).expect("only encodable paths are added"));
-            }
-            match SETTINGS.save(profile, &payload, || Ok(Self::load(profile)? == current)) {
-                Err(WriteStateError::BeforeReplacement(error))
-                    if attempts < 4
-                        && matches!(
-                            error.kind(),
-                            io::ErrorKind::AlreadyExists | io::ErrorKind::WouldBlock
-                        ) =>
-                {
-                    attempts += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(20));
+        SETTINGS.update(
+            profile,
+            || Self::load(profile),
+            |current| Ok(change(current)),
+            |next| {
+                let mut payload = vec![PLATFORM, next.games.len() as u8];
+                for game in &next.games {
+                    payload.extend(encode(game).expect("only encodable paths are added"));
                 }
-                // The new list is visible. History needs no stronger promise.
-                Ok(()) | Err(WriteStateError::DirectorySync(_)) => return Ok(next),
-                Err(error) => return Err(error),
-            }
-        }
+                payload
+            },
+        )
     }
 }
 

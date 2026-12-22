@@ -1225,6 +1225,21 @@ fn compact_games_folder_reveals_each_action() {
         ui.show().unwrap();
         draw(&ui);
         draw(&ui);
+        // Ctrl+F shows the search wherever the panel is scrolled to.
+        for event in [
+            WindowEvent::KeyPressed {
+                text: Key::Control.into(),
+            },
+            WindowEvent::KeyPressed { text: "f".into() },
+            WindowEvent::KeyReleased { text: "f".into() },
+            WindowEvent::KeyReleased {
+                text: Key::Control.into(),
+            },
+        ] {
+            ui.window().dispatch_event(event);
+        }
+        draw(&ui);
+        within_scroll(&ui, "LibraryPanel", "Search games");
         // The list can open a game only when its row is in view.
         keystroke(&ui, Key::DownArrow);
         draw(&ui);
@@ -1237,6 +1252,7 @@ fn compact_games_folder_reveals_each_action() {
             "Done",
             "Choose folder…",
             "Check again",
+            "Add favorite",
             "Open selected game",
         ] {
             draw(&ui);
@@ -1252,7 +1268,7 @@ fn compact_games_folder_reveals_each_action() {
             assert_eq!((action, row), (crate::LibraryAction::Open, 0));
             count.set(count.get() + 1);
         });
-        for _ in 0..5 {
+        for _ in 0..6 {
             keystroke(&ui, Key::Backtab);
             draw(&ui);
         }
@@ -1270,10 +1286,11 @@ fn compact_games_folder_reveals_each_action() {
         draw(&ui);
         keystroke(&ui, Key::Return);
         draw(&ui);
-        let away = size > 22.;
-        assert_eq!(opened.get(), i32::from(!away), "{size}");
+        // With small text, the font decides if any of the row stays in view.
+        let first = opened.get();
+        assert!(first == 0 || first == 1 && size == 22., "{first} at {size}");
         keystroke(&ui, Key::Return);
-        assert_eq!(opened.get(), 2 - i32::from(away), "{size}");
+        assert_eq!(opened.get(), first + 1, "{size}");
         ui.hide().unwrap();
     }
 }
@@ -1398,6 +1415,28 @@ fn new_games_do_not_scroll_the_list_away_from_the_reader() {
     assert_eq!(opened.get(), 0);
     keystroke(&ui, Key::Return);
     assert_eq!(opened.get(), 1);
+
+    // A search that hides the selected game starts at its first match.
+    let field = ElementHandle::find_by_accessible_label(&ui, "Search games")
+        .next()
+        .unwrap();
+    let window = ui.as_weak();
+    let results = rows(40);
+    ui.on_library_search(move |_| {
+        let ui = window.unwrap();
+        ui.set_library_games(results.clone());
+        ui.set_library(crate::LibraryView {
+            key: "7".into(),
+            selected: -1,
+            searching: true,
+            ..ui.get_library()
+        });
+    });
+    field.set_accessible_value("z");
+    draw(&ui);
+    draw(&ui);
+    let first = shown("1 of 40. 0.z64").unwrap();
+    assert!(first.absolute_position().y >= list.absolute_position().y - 1.);
     ui.hide().unwrap();
 }
 
@@ -1464,5 +1503,64 @@ fn a_double_click_opens_a_game_in_either_list() {
     });
     double_click();
     assert_eq!(opened.take(), [(crate::LibraryAction::Open, 1, "2".into())]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn the_search_cursor_stays_in_view() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(640., 480.));
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.set_library(crate::LibraryView {
+        showing: true,
+        folder: "/games".into(),
+        selected: -1,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    draw(&ui);
+    let field = ElementHandle::find_by_accessible_label(&ui, "Search games")
+        .next()
+        .unwrap();
+    // The cursor is what blinks.
+    let blinking = || {
+        let shot = || {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(200));
+            ui.window().take_snapshot().unwrap()
+        };
+        let first = shot();
+        (0..6).any(|_| shot().as_slice() != first.as_slice())
+    };
+    draw(&ui);
+    assert!(!blinking(), "another control has focus");
+    for rtl in [false, true] {
+        ui.global::<Theme>().set_rtl(rtl);
+        for text in ["", "abc", &"a long name ".repeat(12)] {
+            field.set_accessible_value(text);
+            draw(&ui);
+            // Click where the text is not, unless it fills the field.
+            let (at, size) = (field.absolute_position(), field.size());
+            let position = slint::LogicalPosition::new(
+                at.x + size.width * if rtl { 0.2 } else { 0.8 },
+                at.y + size.height / 2.,
+            );
+            let button = slint::platform::PointerEventButton::Left;
+            ui.window()
+                .dispatch_event(WindowEvent::PointerPressed { position, button });
+            ui.window()
+                .dispatch_event(WindowEvent::PointerReleased { position, button });
+            for end in [Key::Home, Key::End] {
+                keystroke(&ui, end);
+                draw(&ui);
+                assert!(blinking(), "right to left: {rtl}, {} letters", text.len());
+            }
+        }
+    }
     ui.hide().unwrap();
 }

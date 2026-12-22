@@ -65,3 +65,4 @@ slint-build = { version = "~1.19.1", optional = true }
 
 [dev-dependencies]
 i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }
+zip = { version = "=9.9.0", default-features = false }
