@@ -2,7 +2,7 @@
 
 import { ActionList, WrappedButton } from "button.slint";
 import { Theme } from "theme.slint";
-import { CopyStatus, Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
+import { CopyStatus, Intent, PictureSize, PointStatus, ProgressView, Question, Screen } from "screen.slint";
 
 component MenuButton inherits WrappedButton {
     in property <bool> preferred;
@@ -337,6 +337,22 @@ export component SessionPanel inherits FocusScope {
                     clicked => { root.request(Intent.fast-audio); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: root.screen.picture-size == PictureSize.fit ? @tr("Picture size · Fit")
+                        : root.screen.picture-size == PictureSize.whole ? @tr("Picture size · Whole multiple")
+                        : @tr("Picture size · Stretch");
+                    enabled: root.idle && root.screen.display-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.picture-size); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: root.screen.sharp ? @tr("Picture scaling · Sharp") : @tr("Picture scaling · Smooth");
+                    enabled: root.idle && root.screen.display-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.picture-scaling); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     caption: @tr("Gamepads…");
                     enabled: root.idle;
                     preferred: root.return-to-gamepads;
@@ -401,7 +417,9 @@ export component SessionPanel inherits FocusScope {
                         : @tr("Export for RetroArch…");
                     enabled: root.idle;
                     preferred: root.progress.focus == item;
-                    description: root.feedback != "" ? root.feedback
+                    // The result belongs to the action that was used. The
+                    // others still say what they do.
+                    description: root.feedback != "" && self.preferred ? root.feedback
                         : item == Intent.copy-end ? @tr("Copy N64 saves and end. Game Boy saves go only to the profile.")
                         : item == Intent.mupen ? @tr("Export for Mupen64Plus or RMG. Installed cards share one .mpk file.")
                         : item == Intent.project ? @tr("Write cartridge files and a separate .mpk for each installed card for Project64.")

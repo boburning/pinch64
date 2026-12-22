@@ -84,6 +84,15 @@ fn report_controls(ui: &AppWindow) {
         }
         last.set(ReportAction::Show);
         set(step, false);
+        // Focus returns to this button, which says what happened.
+        assert_eq!(
+            button(ui, "Save report…").accessible_description().unwrap(),
+            match step {
+                ReportStep::NoSelection => "No file selected. Nothing saved.",
+                ReportStep::Saved => "Report saved.",
+                _ => "That file already exists. Choose a new name.",
+            }
+        );
         route(vec![Activate]);
         assert_eq!(last.get(), ReportAction::Save);
         route(vec![Previous, Activate]);
@@ -337,8 +346,11 @@ fn speed_controls(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
         fast_limit: 0,
         slow_speed: 50,
         speed_editable: true,
+        display_editable: true,
         ..original.clone()
     });
+    button(ui, "Picture size · Fit").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::PictureSize);
     button(ui, "Fast-forward limit · Unlimited").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::FastLimit);
     button(ui, "Slow-motion speed · 50%").invoke_accessible_default_action();
@@ -350,9 +362,11 @@ fn speed_controls(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
         slow_speed: 25,
         fast_audio: true,
         speed_editable: false,
+        picture_size: crate::PictureSize::Whole,
         ..original.clone()
     });
     for label in [
+        "Picture size · Whole multiple",
         "Fast-forward limit · 300%",
         "Slow-motion speed · 25%",
         "Fast-forward sound · On",
@@ -440,7 +454,7 @@ fn unreadable_defaults(profile: &std::path::Path) {
             game: None,
             exit_after_game: false,
             fullscreen: false,
-            patch: None,
+            add_on: None,
         },
     )
     .unwrap();
@@ -609,13 +623,18 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     button(ui, "Game setup…").invoke_accessible_default_action();
     inside(ui, "Done");
     inside(ui, "Console memory · Auto");
-    // There is no native chooser on this backend. All five controls
+    // There is no native chooser on this backend. All six controls
     // must report that failure and stay on Home without starting a game.
     let stale = ui.get_setup().key;
     settle();
     for (label, intent, hint) in [
         ("Open buffered…", Act::OpenBuffered, "homebrew"),
         ("Open paused…", Act::OpenPaused, "copy saves"),
+        (
+            "Open with cheats…",
+            Act::OpenCheats,
+            "own copy of your saves",
+        ),
         (
             "Open with a patch…",
             Act::OpenPatched,
@@ -632,6 +651,26 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
                 .unwrap()
                 .contains(hint)
         );
+        // The message is shorter while a chooser is open. Its return after
+        // Cancel must not push the focused row out of view, where the next
+        // press would only scroll. The window is still inactive then.
+        let shown = ui.get_setup();
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(false));
+        for status in [SetupStatus::Choosing, SetupStatus::Ready] {
+            ui.set_setup(SetupView {
+                status,
+                focus: intent,
+                ..shown.clone()
+            });
+            settle();
+        }
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        settle();
+        within_scroll(ui, "SetupPanel", label);
+        ui.set_setup(shown);
+        settle();
         // A held Enter must never repeat into the native chooser.
         // Moving focus away and back disarms the original press.
         let before = ui.get_setup();
@@ -689,6 +728,37 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
         ui.invoke_setup_action(intent, 0, Choice::Auto, stale.clone());
         assert_eq!(ui.get_setup().key, after.key);
     }
+    for _ in 0..6 {
+        tap(Key::Tab);
+    }
+    // A mouse click leaves focus on Done. Slint then scrolls to the chosen
+    // row itself, even if the list was scrolled behind the chooser.
+    let shown = ui.get_setup();
+    let choose = |status| {
+        ui.set_setup(SetupView {
+            status,
+            focus: Act::RestoreCard,
+            ..shown.clone()
+        });
+        settle();
+    };
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(false));
+    choose(SetupStatus::Choosing);
+    let size = ui.window().size();
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(size.width as f32 / 2., size.height as f32 / 2.),
+        delta_x: 0.,
+        delta_y: 4000.,
+    });
+    settle();
+    choose(SetupStatus::Ready);
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    settle();
+    within_scroll(ui, "SetupPanel", "Restore previous card…");
+    ui.set_setup(shown);
+    settle();
     for _ in 0..5 {
         tap(Key::Tab);
     }
@@ -1383,6 +1453,10 @@ fn copy_controls(ui: &AppWindow) {
         result.absolute_position().y + result.size().height <= scroll.absolute_position().y + 1.
     );
     within_scroll(ui, "SessionPanel", "Export for RetroArch…");
+    // Only the action that was used has the result as its description.
+    let description = |label| button(ui, label).accessible_description().unwrap();
+    assert_eq!(description("Export for RetroArch…"), message);
+    assert!(description("Export for Mupen64Plus…").contains("share one .mpk file"));
     app::menu::navigate(
         ui,
         Phase::Paused,
@@ -2444,7 +2518,7 @@ fn desktop_controls_on_the_semantic_backend() {
             game: None,
             exit_after_game: false,
             fullscreen: false,
-            patch: None,
+            add_on: None,
         },
     )
     .unwrap();
@@ -2505,7 +2579,7 @@ fn desktop_controls_on_the_semantic_backend() {
             game: None,
             exit_after_game: false,
             fullscreen: false,
-            patch: None,
+            add_on: None,
         },
     )
     .unwrap();
@@ -2526,7 +2600,7 @@ fn desktop_controls_on_the_semantic_backend() {
             game: None,
             exit_after_game: false,
             fullscreen: false,
-            patch: None,
+            add_on: None,
         },
     )
     .unwrap();
@@ -2534,6 +2608,28 @@ fn desktop_controls_on_the_semantic_backend() {
     assert!(!ui.get_screen().speed_editable);
     app::Desktop::finish(app).unwrap();
     assert_eq!(std::fs::read(&speed).unwrap(), b"P64SPD\x09\x00\x00\x32");
+    std::fs::remove_file(&speed).unwrap();
+
+    // And an unreadable display file, which leaves the speed editable.
+    let display = profile.join("display.bin");
+    std::fs::write(&display, b"P64DSP\x01\x03\x00").unwrap();
+    let ui = AppWindow::new().unwrap();
+    let app = app::Desktop::connect(
+        &ui,
+        Startup {
+            profile: profile.clone(),
+            brand: None,
+            game: None,
+            exit_after_game: false,
+            fullscreen: false,
+            add_on: None,
+        },
+    )
+    .unwrap();
+    assert!(ui.get_settings_warning().contains("could not be read"));
+    assert!(ui.get_screen().speed_editable && !ui.get_screen().display_editable);
+    app::Desktop::finish(app).unwrap();
+    assert_eq!(std::fs::read(&display).unwrap(), b"P64DSP\x01\x03\x00");
     std::fs::remove_dir_all(&profile).unwrap();
 
     // Layout-only states. The native workflow checks their effects.
@@ -3517,8 +3613,8 @@ fn recent_games_on_home() {
 
     // A patched game says so, and which of its files is missing.
     let patched = |found: bool| RecentGame {
-        patch: "English.bps".into(),
-        patch_missing: !found,
+        add_on: "English.bps".into(),
+        add_on_missing: !found,
         ..game("Alpha.z64", "/games", found)
     };
     ui.set_recent_games(games(vec![patched(true), patched(false)]));
@@ -3527,6 +3623,15 @@ fn recent_games_on_home() {
     let missing = button(&ui, "Alpha.z64 with English.bps (not found)");
     let description = missing.accessible_description().unwrap();
     assert!(description.starts_with("Its patch was not found in /games."));
+    ui.set_recent_games(games(vec![RecentGame {
+        add_on: "Lives.txt".into(),
+        cheats: true,
+        ..patched(false)
+    }]));
+    settle();
+    let missing = button(&ui, "Alpha.z64 with Lives.txt (not found)");
+    let description = missing.accessible_description().unwrap();
+    assert!(description.starts_with("Its cheat file was not found in /games."));
 
     // Nothing starts while another action is under way.
     ui.set_recent_games(games(vec![game("Alpha.z64", "/games", true)]));
@@ -3547,7 +3652,7 @@ fn recent_games_on_home() {
     let played = |path: &std::path::Path| pinch64_player::Played {
         path: path.to_owned(),
         digest: None,
-        patch: None,
+        add_on: None,
     };
     pinch64_player::Recent::add(&profile, &played(&kept)).unwrap();
     pinch64_player::Recent::add(&profile, &played(&gone)).unwrap();
@@ -3560,7 +3665,7 @@ fn recent_games_on_home() {
             game: None,
             exit_after_game: false,
             fullscreen: false,
-            patch: None,
+            add_on: None,
         },
     )
     .unwrap();
@@ -3654,11 +3759,11 @@ fn recent_games_on_home() {
     app::Desktop::finish(app).unwrap();
     ui.hide().unwrap();
 
-    // Home opens a patched game with its patch. This one is no patch.
+    // Home opens a game with its patch or its cheats. Neither file works.
     let ready = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../pinch64-headless/tests/fixtures/libdragon-overlay/overlay.z64");
     let entry = pinch64_player::Played {
-        patch: Some(ready.clone()),
+        add_on: Some(pinch64_player::AddOn::Patch(ready.clone())),
         ..played(&ready)
     };
     let archive = directory.path().join("Two.zip");
@@ -3671,9 +3776,16 @@ fn recent_games_on_home() {
     }
     writer.finish().unwrap();
     let zipped = pinch64_player::Played {
-        patch: Some(ready),
+        add_on: Some(pinch64_player::AddOn::Patch(ready.clone())),
         ..played(&archive)
     };
+    let cheats = directory.path().join("Lives.txt");
+    std::fs::write(&cheats, "# Lives\n80001000 0163").unwrap();
+    let cheating = pinch64_player::Played {
+        add_on: Some(pinch64_player::AddOn::Cheats(cheats)),
+        ..played(&ready)
+    };
+    pinch64_player::Recent::add(&profile, &cheating).unwrap();
     pinch64_player::Recent::add(&profile, &zipped).unwrap();
     pinch64_player::Recent::add(&profile, &entry).unwrap();
     let ui = AppWindow::new().unwrap();
@@ -3685,21 +3797,27 @@ fn recent_games_on_home() {
             game: None,
             exit_after_game: false,
             fullscreen: false,
-            patch: None,
+            add_on: None,
         },
     )
     .unwrap();
-    ui.invoke_open_recent(0);
-    assert_eq!(ui.get_game_name(), "overlay.z64 with overlay.z64");
-    for _ in 0..1000 {
-        ui.invoke_observe(false);
-        if !ui.get_screen().waiting && !ui.get_screen().status.is_empty() {
-            break;
+    let refused = |row, name: &str, problem: &str| {
+        ui.invoke_open_recent(row);
+        assert_eq!(ui.get_game_name(), name);
+        for _ in 0..1000 {
+            ui.invoke_observe(false);
+            if !ui.get_screen().waiting && !ui.get_screen().status.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    let status = ui.get_screen().status;
-    assert!(status.contains("Couldn’t read this patch"), "{status}");
+        let status = ui.get_screen().status;
+        assert!(status.contains(problem), "{status}");
+    };
+    let name = "overlay.z64 with overlay.z64";
+    refused(0, name, "Couldn’t read this patch");
+    let name = "overlay.z64 with Lives.txt";
+    refused(2, name, "can’t use line 2 of this cheat file");
     // The game chosen from a ZIP is still named with its patch.
     ui.invoke_open_recent(1);
     assert_eq!(ui.get_game_name(), "Two.zip with overlay.z64");
@@ -3725,7 +3843,7 @@ fn recent_games_on_home() {
             game: None,
             exit_after_game: false,
             fullscreen: false,
-            patch: None,
+            add_on: None,
         },
     )
     .unwrap();

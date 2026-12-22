@@ -1594,6 +1594,7 @@ fn repeated_speed_changes_stay_on_their_row() {
         paused: true,
         can_resume: true,
         speed_editable: true,
+        display_editable: true,
         ..Default::default()
     };
     ui.set_screen(paused.clone());
@@ -1611,7 +1612,13 @@ fn repeated_speed_changes_stay_on_their_row() {
     for _ in 0..7 {
         keystroke(&ui, Key::Tab);
     }
-    for row in [Intent::FastLimit, Intent::SlowSpeed, Intent::FastAudio] {
+    for row in [
+        Intent::FastLimit,
+        Intent::SlowSpeed,
+        Intent::FastAudio,
+        Intent::PictureSize,
+        Intent::PictureScaling,
+    ] {
         keystroke(&ui, Key::Tab);
         for _ in 0..2 {
             keystroke(&ui, Key::Space);
@@ -1632,9 +1639,26 @@ fn repeated_speed_changes_stay_on_their_row() {
             draw(&ui);
         }
     }
+    // The last row in view says each choice.
+    for (sharp, label) in [
+        (true, "Picture scaling · Sharp"),
+        (false, "Picture scaling · Smooth"),
+    ] {
+        ui.set_screen(Screen {
+            sharp,
+            ..paused.clone()
+        });
+        draw(&ui);
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .is_some(),
+            "{label}"
+        );
+    }
     // A failed save explains itself at the top of the list, in view.
     keystroke(&ui, Key::Space);
-    assert_eq!(requests.take(), [Intent::FastAudio]);
+    assert_eq!(requests.take(), [Intent::PictureScaling]);
     ui.set_screen(Screen {
         waiting: true,
         speed_editable: false,
@@ -1665,4 +1689,128 @@ fn repeated_speed_changes_stay_on_their_row() {
     keystroke(&ui, Key::Space);
     assert_eq!(requests.take(), [Intent::Resume]);
     ui.hide().unwrap();
+}
+
+#[test]
+fn a_clicked_gamepad_row_keeps_keyboard_focus_after_it_changes() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let ui = compact();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    let page = |on: bool, key: &str| GamepadView {
+        showing: true,
+        page: GamepadPage::Home,
+        key: key.into(),
+        pause_on_disconnect: on,
+        focus_row: if on { 0 } else { -1 },
+        commands: ModelRc::new(VecModel::from(vec![GamepadCommand {
+            key: key.into(),
+            action: GamepadAction::TogglePause,
+            index: 0,
+        }])),
+        ..Default::default()
+    };
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let actions = seen.clone();
+    let weak = ui.as_weak();
+    // The player answers this row at once, inside the click.
+    ui.on_gamepad_command(move |cmd| {
+        actions.borrow_mut().push(cmd.action);
+        if cmd.action == GamepadAction::TogglePause {
+            weak.unwrap().set_gamepads(page(true, "2"));
+        }
+    });
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    ui.set_gamepads(page(false, "1"));
+    draw(&ui);
+    let row = button(&ui, "Pause on disconnect · Off");
+    let position = slint::LogicalPosition::new(
+        row.absolute_position().x + 40.,
+        row.absolute_position().y + row.size().height / 2.,
+    );
+    let button = PointerEventButton::Left;
+    ui.window()
+        .dispatch_event(WindowEvent::PointerPressed { position, button });
+    ui.window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
+    draw(&ui);
+    keystroke(&ui, Key::Escape);
+    assert_eq!(
+        seen.take(),
+        [GamepadAction::TogglePause, GamepadAction::Back]
+    );
+    ui.hide().unwrap();
+}
+
+/// The size of the drawn picture for each choice, window and source.
+#[test]
+fn picture_size_follows_the_choice_and_the_source_lines() {
+    use crate::PictureSize::{Fit, Stretch, Whole};
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.show().unwrap();
+    let shown = |size, scale: f32, window: (f32, f32), source: (u32, u32)| {
+        ui.window()
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+        ui.window().set_size(LogicalSize::new(window.0, window.1));
+        ui.set_game_image(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(
+            source.0, source.1,
+        )));
+        // Fullscreen has no header, so the stage is the whole window.
+        ui.set_screen(Screen {
+            playing: true,
+            full: true,
+            picture_size: size,
+            ..Default::default()
+        });
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(80));
+        let picture = ElementHandle::find_by_element_id(&ui, "AppWindow::picture")
+            .next()
+            .unwrap();
+        let (at, size) = (picture.absolute_position(), picture.size());
+        [at.x, at.y, size.width, size.height].map(|v| (v * scale).round() as i32)
+    };
+    for (choice, window, source, expected) in [
+        (Fit, (1920., 1080.), (640, 240), [240, 0, 1440, 1080]),
+        (Fit, (900., 1000.), (640, 240), [0, 163, 900, 675]),
+        (Stretch, (1920., 1080.), (640, 240), [0, 0, 1920, 1080]),
+        (Whole, (1920., 1080.), (640, 240), [320, 60, 1280, 960]),
+        // Two fields give the same size as one.
+        (Whole, (1920., 1080.), (640, 480), [320, 60, 1280, 960]),
+        // The width can be the limit, and PAL has more lines.
+        (Whole, (900., 1000.), (640, 240), [130, 260, 640, 480]),
+        (Whole, (1920., 1080.), (640, 288), [384, 108, 1152, 864]),
+        (Whole, (420., 400.), (640, 480), [50, 80, 320, 240]),
+        // Too small for one multiple.
+        (Whole, (320., 210.), (640, 240), [20, 0, 280, 210]),
+    ] {
+        assert_eq!(
+            shown(choice, 1., window, source),
+            expected,
+            "{choice:?} {window:?} {source:?}"
+        );
+    }
+    // Multiples count screen pixels, not logical ones. Exact multiples stay
+    // exact at scales that 32-bit floats can't represent.
+    for (scale, window, lines, expected) in [
+        (1.5, (1920., 1080.), 240, [320, 60, 1280, 960]),
+        (1.8, (2560., 1440.), 240, [320, 0, 1920, 1440]),
+        (1.8, (3840., 2160.), 240, [480, 0, 2880, 2160]),
+        (1.4, (2560., 1440.), 288, [320, 0, 1920, 1440]),
+        (1.25, (2304., 1728.), 288, [0, 0, 2304, 1728]),
+        (1.75, (2560., 1600.), 240, [320, 80, 1920, 1440]),
+    ] {
+        let logical = (window.0 / scale, window.1 / scale);
+        assert_eq!(
+            shown(Whole, scale, logical, (640, lines)),
+            expected,
+            "{scale} {window:?} {lines}"
+        );
+    }
 }

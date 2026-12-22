@@ -21,7 +21,7 @@ work can proceed without closing every parent or qualifying every future host.
 | --- | --- | --- |
 | Correct output geometry and a game's active native widescreen mode | Existing M3-05, M4-04 and M4-09 presentation scope | Preserve the active display aspect and aperture within the declared scope, recover from display changes, and give intelligible guidance where the game owns its mode. |
 | Higher internal resolution and Auto quality | [M3-04 / #8](https://github.com/boburning/pinch64/issues/8), [M3-05 / #9](https://github.com/boburning/pinch64/issues/9), [M4-08 / #14](https://github.com/boburning/pinch64/issues/14) for the fixed beta setting, [M6-27 / #1520](https://github.com/boburning/pinch64/issues/1520) for Auto | Native plus qualified backend-supported scales, manual intent and effective settings; after the fixed native first beta (D32), fixed or launch-only selection is valid before live transitions qualify. |
-| Output scaling, aspect preferences, crop and stretch | [M6-20 / #420](https://github.com/boburning/pinch64/issues/420), early optional slice | Aspect-preserving fit and integer sizing, explicit crop/stretch, per-game override and reset, with tested mode/scene changes. |
+| Output scaling, aspect preferences, crop and stretch | [M6-20 / #420](https://github.com/boburning/pinch64/issues/420), early optional slice | Aspect-preserving fit and integer sizing, explicit crop/stretch, per-game override and reset, with tested mode/scene changes. The Slint player has fit (default), whole-multiple and stretched sizes with smooth or sharp sampling for every game ([player](../crates/pinch64-slint/README.md)). Crop and per-game choices remain. |
 | AA, filtering, VI appearance and downsampling | M6-20 with M4-09, using applicable M3 evidence | Start [clarity comparisons](TESTING.md#image-clarity-comparisons) at 1×. Offer a proven option with measured cost and an immediate or clearly explained restart-based return. |
 | Shader/CRT presets and capture | M6-20 early optional slices | One qualified existing preset workflow and one player-facing screenshot/capture path; distinguish raw game output from the composed image. |
 | HD texture replacement | M6-20 later independent slice | One documented pack-format/revision scope with import, enable/disable, removal, bounded loading and memory, and original-texture fallback. |
@@ -210,9 +210,11 @@ GameShark subset for `pinch64 cartridge run` and the libretro core. A code
 patch in RDRAM takes effect when the program next fills the patched I-cache
 line; tests cover KSEG0 code under native, reference and stepped execution.
 Headless movies record and replay the codes, and save states restore only
-with the cheats they were saved with. A headless cheat file can name the
-cartridge revisions it is for and is refused on any other. The pilot does
-not yet cover a standalone player toggle.
+with the cheats they were saved with. A cheat file can name the
+cartridge revisions it is for and is refused on any other. The Slint player
+opens a game with a cheat file and keeps that play's progress apart
+([play a game with cheats](../crates/pinch64-slint/README.md#play-a-game-with-cheats)).
+It can't yet turn single cheats on and off.
 
 Keep original content identity, ordered patch recipe/effective content,
 guest-affecting runtime configuration and visual-asset/preset identity separate.

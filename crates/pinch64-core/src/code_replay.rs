@@ -62,11 +62,12 @@
 //! lies in the range with replay RDRAM after the same number of producer
 //! instructions. Fills see only the PI copies preceding the fill, even
 //! on the same tick. All four bytes must agree with the last replay CPU
-//! stores. The low 32 bits of the last store PC touching any of those
-//! bytes must match the word's recorded writer. This cannot distinguish
-//! visits to the same PC or identify each byte's writer. Placed lines,
-//! ROM copies and external bytes revoke credit for the bytes they supply.
-//! Only inputs applied before the check affect it.
+//! stores. The last store touching any byte must also match the low 32
+//! bits of the recorded PC and its position in the captured instruction
+//! sequence. This distinguishes repeated visits to one PC. It does not
+//! identify each contributing byte's writer. Placed lines, ROM copies
+//! and external bytes revoke credit for the bytes they supply. Only
+//! inputs applied before the check affect it.
 //!
 //! A restore ends the current segment. Check outstanding words on the
 //! former path, then start with a fresh replay machine, even on a round
@@ -91,7 +92,7 @@
 //! later start misses its earlier stores and shows as mismatched words. The
 //! replay is a diagnostic, never a source of guest state.
 
-use crate::code_record::{CodeLine, CodeObserver, LIMIT};
+use crate::code_record::{CodeLine, CodeObserver, LIMIT, StoreSteps};
 use crate::icache::LINE_BYTES;
 use crate::{
     CartridgeImage, DelaySlot, ExecutionExit, GuestTime, Machine, PhysicalAddress, RunRequest,
@@ -221,6 +222,11 @@ pub(crate) struct Capture {
     /// the segment index and the number of instructions already retired
     /// there. Replay and capture can take different numbers of ticks.
     fills: Vec<(usize, u64)>,
+    /// Last producer store by physical word on this path.
+    stores: StoreSteps,
+    /// One position per checked word, in retained line and word order.
+    /// Zero means the recorded writer predates this capture.
+    writer_steps: Vec<u64>,
     /// First instruction retired at each KSEG0 PC per path.
     code: Vec<(PhysicalAddress, u32)>,
     placed: std::collections::HashSet<u32>,
@@ -263,6 +269,8 @@ impl Capture {
             next_fill: 0,
             first_undrained: 0,
             fills: Vec::new(),
+            stores: StoreSteps::new(ram, 0),
+            writer_steps: Vec::new(),
             segments: Vec::new(),
             external: Vec::new(),
             reads: std::collections::HashMap::new(),
@@ -339,6 +347,7 @@ impl Capture {
             && let Some(segment) = self.segments.last_mut().filter(|s| s.exit == Exit::Open)
         {
             segment.steps += 1;
+            self.stores.completed += 1;
             // The CPU executes its store, advances devices, then reports
             // retirement. A PI completion on that tick follows the store.
             // Copies during stalls before this step stay where they were.
@@ -361,12 +370,20 @@ impl Capture {
         }
     }
 
-    pub(crate) fn stored(&mut self, pc: u64, ram: Range<usize>) {
+    pub(crate) fn stored(
+        &mut self,
+        pc: u64,
+        physical: PhysicalAddress,
+        len: usize,
+        ram: Option<Range<usize>>,
+    ) {
         let input = if self.inside(pc) {
+            self.stores.stored(physical.0 as usize, len);
             Input::Producer
         } else {
             Input::External
         };
+        let Some(ram) = ram else { return };
         let end = ram.end.min(self.inputs.len());
         self.inputs[ram.start.min(end)..end].fill(input);
     }
@@ -488,10 +505,14 @@ impl Capture {
     }
 
     /// Called once per new CodeLine, hence bounded by the same limit.
-    pub(crate) fn filled(&mut self, at: GuestTime) {
+    pub(crate) fn filled(&mut self, line: &CodeLine) {
         self.next_fill += 1;
-        if let Some(progress) = self.segment_progress(at) {
+        if let Some(progress) = self.segment_progress(line.at) {
             self.fills.push(progress);
+        }
+        for (word, _) in producer_words(line, &self.range) {
+            let address = line.physical.0 as usize + 4 * word;
+            self.writer_steps.push(self.stores.at(address));
         }
     }
 
@@ -502,6 +523,7 @@ impl Capture {
         self.first_line = 0;
         self.first_undrained = self.next_fill;
         self.fills.clear();
+        self.writer_steps.clear();
     }
 
     /// The former segment has no further steps, even if execution
@@ -517,6 +539,9 @@ impl Capture {
             open.instructions = self.active.take().map(Instructions::finish);
         }
         self.placed.clear();
+        // Keep the position in the full capture and pending comparisons,
+        // but no store on the discarded path can explain a future fill.
+        self.stores = StoreSteps::new(ram, self.stores.completed);
         self.inputs = vec![Input::External; ram];
     }
 
@@ -586,7 +611,8 @@ pub struct CodeReplay {
     pub exit_mismatches: u64,
     /// Fetched words attributed to a store inside the range.
     pub words_checked: u64,
-    /// Checked words matching the last writer PC, stored bytes and replay RAM.
+    /// Checked words matching the last writer PC and producer instruction
+    /// position, stored bytes and replay RAM.
     /// Replay continues past a mismatch with captured registers, so this is
     /// evidence only when both mismatch counts are 0 and `replayed_steps`
     /// equals `captured_steps`.
@@ -673,6 +699,7 @@ fn replay(
     let mut fills = capture.fills.iter().peekable();
     let mut sp_words = capture.sp_words.iter().peekable();
     let mut addresses = std::collections::HashSet::new();
+    let mut completed = 0;
     let last = capture.boundary(ram, lines.len());
     let mut start = Boundary {
         lines: capture.first_line,
@@ -698,7 +725,7 @@ fn replay(
                 while let Some(copy) = copies.next_if(|copy| copy.after_fills <= ordinal) {
                     copy.supply(machine, image, &mut report);
                 }
-                check_line(Some(machine), line, range, &mut report);
+                check_line(Some(machine), line, capture, &mut report);
             }
             while let Some(copy) =
                 copies.next_if(|copy| matches!(copy.at, CopyAt::Between(at) if at <= segment.at))
@@ -741,9 +768,17 @@ fn replay(
                     ReplayEvent::Fill(fetched.next().expect("recorded fill").1),
                 ))
             });
+            // A short replay must not shift the positions of stores in
+            // later segments. Anchor each to the captured prefix instead.
+            machine
+                .code_observer
+                .as_mut()
+                .expect("replay observer")
+                .begin_replay_segment(completed);
+            completed += segment.steps;
             replay_segment(
                 machine,
-                range,
+                capture,
                 segment,
                 previous,
                 instructions,
@@ -758,10 +793,11 @@ fn replay(
                     copy.supply(machine, image, &mut report);
                 }
             }
-            check_line(guest.as_ref(), line, range, &mut report);
+            check_line(guest.as_ref(), line, capture, &mut report);
         }
         start = end;
     }
+    debug_assert_eq!(report.words_checked as usize, capture.writer_steps.len());
     report.external_addresses = addresses.len() as u64;
     report
 }
@@ -808,7 +844,7 @@ enum ReplayEvent<'a> {
 
 fn replay_segment<'a>(
     machine: &mut Machine,
-    range: &Range<u32>,
+    capture: &Capture,
     segment: &Segment,
     previous: Exit,
     instructions: Option<[u8; 32]>,
@@ -841,12 +877,12 @@ fn replay_segment<'a>(
     machine.cpu.delay_slot = segment.delay_slot;
     let before = report.replayed_steps;
     let mut events = events.peekable();
-    let exited = run_segment(machine, range, segment.steps, &mut events, report);
+    let exited = run_segment(machine, capture, segment.steps, &mut events, report);
     // A short replay still owes a result for every retained fill. Supply
     // inputs needed by later segments but never credit the partial machine.
     for (_, event) in events {
         match event {
-            ReplayEvent::Fill(line) => check_line(None, line, range, report),
+            ReplayEvent::Fill(line) => check_line(None, line, capture, report),
             ReplayEvent::Copy(copy, image) => copy.supply(machine, image, report),
         }
     }
@@ -907,7 +943,7 @@ fn in_image(image: &CartridgeImage, cartridge: u32, length: usize) -> usize {
 /// not complete.
 fn run_segment<'a>(
     machine: &mut Machine,
-    range: &Range<u32>,
+    capture: &Capture,
     steps: u64,
     events: &mut std::iter::Peekable<impl Iterator<Item = (u64, ReplayEvent<'a>)>>,
     report: &mut CodeReplay,
@@ -915,11 +951,11 @@ fn run_segment<'a>(
     for step in 0..=steps {
         while let Some((_, event)) = events.next_if(|(after, _)| *after == step) {
             match event {
-                ReplayEvent::Fill(line) => check_line(Some(machine), line, range, report),
+                ReplayEvent::Fill(line) => check_line(Some(machine), line, capture, report),
                 ReplayEvent::Copy(copy, image) => copy.supply(machine, image, report),
             }
         }
-        if step == steps || !range.contains(&(machine.cpu.pc.0 as u32)) {
+        if step == steps || !capture.inside(machine.cpu.pc.0) {
             break;
         }
         let run = machine.run(RunRequest {
@@ -947,37 +983,43 @@ fn supply(machine: &mut Machine, start: usize, bytes: &[u8]) {
     }
 }
 
+fn producer_words(line: &CodeLine, range: &Range<u32>) -> impl Iterator<Item = (usize, u32)> {
+    line.stores
+        .iter()
+        .enumerate()
+        .filter_map(move |(word, pc)| pc.filter(|pc| range.contains(pc)).map(|pc| (word, pc)))
+}
+
 /// Lines are already in record order, with nondecreasing ticks between
 /// restores. Count each fetched word only on the path that produced it.
 fn check_line(
     machine: Option<&Machine>,
     line: &CodeLine,
-    range: &Range<u32>,
+    capture: &Capture,
     report: &mut CodeReplay,
 ) {
     let mut checked = 0;
     let mut matched = 0;
-    for (word, &pc) in line.stores.iter().enumerate() {
-        let Some(pc) = pc.filter(|pc| range.contains(pc)) else {
-            continue;
-        };
+    for (word, pc) in producer_words(line, &capture.range) {
+        let step = capture.writer_steps[report.words_checked as usize];
+        report.words_checked += 1;
         checked += 1;
         let address = line.physical.0 as usize + 4 * word;
         let bytes = line.bytes.as_chunks::<4>().0[word];
         if let Some(machine) = machine
+            && step != 0
             && machine
                 .code_observer
                 .as_ref()
                 .expect("replay observer")
                 .replay_writer(address, bytes)
-                == Some(pc)
+                == Some((pc, step))
             && machine.ram.get(address..address + 4) == Some(&bytes[..])
         {
             matched += 1;
         }
     }
     if checked > 0 {
-        report.words_checked += u64::from(checked);
         report.words_matched += u64::from(matched);
         report.lines.push(ReplayedLine {
             at: line.at,
@@ -1036,6 +1078,7 @@ mod tests {
         produced[..4].fill(0x5a);
         let mut stores = [None; 8];
         stores[0] = Some(CODE + 4);
+        capture.writer_steps.push(2);
         let lines = vec![
             CodeLine {
                 at: GuestTime::from_ticks(2),
@@ -1173,6 +1216,53 @@ mod tests {
     }
 
     #[test]
+    fn a_drain_keeps_the_writer_but_replacing_the_capture_forgets_its_position() {
+        let mut m = writer(&[
+            0xad00_0000, // sw zero, 0(t0)
+            0xbd14_0000, // cache Fill I, 0(t0)
+            0xbd14_0000,
+            0xbd14_0000,
+        ]);
+        m.enable_code_capture(CODE..CODE + 16);
+        run(&mut m, 2);
+        m.take_code_record().unwrap();
+        run(&mut m, 1);
+        let same = m.replay_code_capture().unwrap();
+        assert_eq!((same.words_checked, same.words_matched), (1, 1));
+        m.take_code_record().unwrap();
+        m.enable_code_capture(CODE..CODE + 16);
+        run(&mut m, 1);
+        let new = m.replay_code_capture().unwrap();
+        assert_eq!((new.words_checked, new.words_matched), (1, 0));
+        assert_eq!((new.replayed_steps, new.exit_mismatches), (1, 0));
+    }
+
+    #[test]
+    fn a_short_replay_does_not_shift_stores_in_the_next_segment() {
+        let mut m = writer(&[
+            0xc109_0040, // ll t1, 64(t0) outside the capture
+            0xe109_0040, // sc t1, 64(t0)
+            0x1120_0007, // beq t1, zero, helper (only in replay)
+            0xad00_0000, // sw zero, 0(t0) on both paths
+            0xad00_0004, // sw zero, 4(t0) missed in replay
+            0x1000_0004, // b helper
+            0,
+            0xad00_0008, // next: sw zero, 8(t0) on both paths
+            0xbd14_0000, // cache Fill I, 0(t0)
+            0,
+            0x1000_fffc, // helper: b next
+            0,
+        ]);
+        m.enable_code_capture(CODE + 4..CODE + 40);
+        run(&mut m, 11);
+        assert_eq!(m.cpu.gpr[9], 1);
+        let r = m.replay_code_capture().unwrap();
+        assert_eq!((r.segments, r.exit_mismatches), (2, 1));
+        assert_eq!((r.captured_steps, r.replayed_steps), (8, 5));
+        assert_eq!((r.words_checked, r.words_matched), (3, 2));
+    }
+
+    #[test]
     fn short_replay_cannot_verify_a_fill_it_never_reaches() {
         let mut m = writer(&[
             0xc109_0000, // ll t1, 0(t0) outside the capture
@@ -1234,6 +1324,44 @@ mod tests {
             assert_eq!(fill.stores[0], Some(CODE + 12));
             assert_eq!(replay.segments, if linked { 1 } else { 2 });
             assert_eq!(replay.captured_steps, if linked { 8 } else { 5 });
+            assert_eq!(replay.replayed_steps, replay.captured_steps);
+            assert_eq!((replay.register_mismatches, replay.exit_mismatches), (0, 0));
+            assert_eq!(
+                (replay.words_checked, replay.words_matched),
+                (1, u64::from(linked))
+            );
+        }
+    }
+
+    #[test]
+    fn replay_must_reach_the_same_visit_to_a_store_in_a_delay_slot() {
+        for linked in [true, false] {
+            // Both calls execute the same SW. Only the helper sets the
+            // reservation. Without it SC fails and the second SW goes to
+            // scratch, leaving the earlier zero and its identical PC.
+            let mut m = writer(&[
+                0x0c00_040a, // jal store
+                0x250a_0000, // addiu t2, t0, 0
+                0x0c00_040c, // jal helper
+                0x250a_0020, // addiu t2, t0, 32
+                0xe109_0040, // sc t1, 64(t0)
+                0x0009_4940, // sll t1, t1, 5
+                0x0149_5023, // subu t2, t2, t1
+                0x0c00_040a, // jal store
+                0,
+                0xbd14_0000, // cache Fill I, 0(t0)
+                0x03e0_0008, // store: jr ra
+                0xad40_0000, // sw zero, 0(t2)
+                0xc109_0040, // helper: ll t1, 64(t0)
+                0x03e0_0008, // jr ra
+                0,
+            ]);
+            m.enable_code_capture(CODE..CODE + if linked { 60 } else { 48 });
+            run(&mut m, 17);
+            assert_eq!(m.cpu.gpr[9], 32, "the guest SC succeeded");
+            let replay = m.replay_code_capture().unwrap();
+            assert_eq!(replay.segments, if linked { 1 } else { 2 });
+            assert_eq!(replay.captured_steps, if linked { 17 } else { 14 });
             assert_eq!(replay.replayed_steps, replay.captured_steps);
             assert_eq!((replay.register_mismatches, replay.exit_mismatches), (0, 0));
             assert_eq!(
@@ -1516,6 +1644,7 @@ mod tests {
         let (mut capture, mut lines) = capture();
         capture.range.end += 4;
         capture.segments[0].steps = 3;
+        capture.writer_steps[0] = 3;
         capture.segments[0].to += 4;
         capture.segments[0].gpr[10] = 0x8003;
         // SW zero, 0(s1) reaches RAM. MTC0 t2, Config makes KSEG0
@@ -1535,11 +1664,12 @@ mod tests {
 
     #[test]
     fn placing_code_does_not_count_as_storing_it() {
-        let (capture, mut lines) = capture();
+        let (mut capture, mut lines) = capture();
         // The placed line extends past the end of the range. Even a
         // nonzero word at CODE + 8 already agrees before the first store.
         lines[0].bytes[8..12].fill(0x31);
         lines[0].stores[2] = Some(CODE + 4);
+        capture.writer_steps.insert(0, 2); // Alleged writer is the second instruction.
         lines[0].at = GuestTime::from_ticks(3);
         let placed = replay(&capture, &lines, 0, &image(0x5a), 0x4000);
         assert_eq!((placed.words_checked, placed.words_matched), (2, 1));
@@ -2120,7 +2250,7 @@ mod tests {
             });
         }
         let observer = machine.code_observer.as_mut().unwrap();
-        let capture = *observer.capture.take().unwrap();
+        let mut capture = *observer.capture.take().unwrap();
         let mut line = [0; LINE_BYTES];
         line[..16].copy_from_slice(&bytes);
         let mut produced = [0; LINE_BYTES];
@@ -2143,6 +2273,7 @@ mod tests {
                 rom: [None; 8],
             },
         ];
+        capture.filled(&lines[1]);
         (capture, lines, machine)
     }
 

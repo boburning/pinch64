@@ -20,8 +20,15 @@ IS-Viewer. `overlay.elf` is the same build's ELF without DWARF, for
   of a 4 Kbit EEPROM. A short script wrote it from the format's description,
   with zlib's CRC-32 and none of Pinch64's code. Its result has SHA-256
   `a527865b0c2ef69f5c83890067ff77821ac9266354f570730bd915a753efd8fe`.
+- `flips.bps`: 72 bytes, SHA-256
+  `334a3277c1e4a305be9411b2263ac7a5e886a7b7e172437e118146a444be58b8`. A BPS
+  patch for `overlay.z64` that an independent tool wrote, see
+  [below](#the-flips-patch). Its result has SHA-256
+  `7868ff025d736c0bcb321669238b3396ac19a75c68090d2bae7c56d1909c348b`.
 - Source: [`src/overlay.c`](src/overlay.c) and the [`Makefile`](Makefile)
   are original Pinch64 work under GPL-3.0-or-later.
+  Both patches hold only original Pinch64 bytes, under the same license. No
+  Flips code is in them.
 
 ## Use
 
@@ -62,3 +69,31 @@ They link no `libm.a` object. The RDP scene's
 [`COPYING.NEWLIB`](../libdragon-rdp-scene/COPYING.NEWLIB) and
 [`NOTICE-newlib-extra.txt`](../libdragon-rdp-scene/NOTICE-newlib-extra.txt)
 cover these newlib objects too. The combination is GPL-3.0-or-later.
+
+## The Flips patch
+
+[Flips](https://github.com/Alcaro/Flips) wrote `flips.bps` on 22 December 2026.
+Its command-line program (`Floating IPS v1.40-pre`, GPL-3.0) was built with
+`-DFLIPS_CLI` from the unmodified C++ sources in the
+[`flips-sys` 0.2.1](https://crates.io/crates/flips-sys/0.2.1) package, whose
+archive has SHA-256
+`a94ef748d415468398ffd0f9f938f371c1a4df24dd2124435958cea9bff3f06e`. The tool
+isn't part of this repository, a dependency or needed for any check.
+
+The patch's target was `overlay.z64` with three changes:
+
+1. The one `loaded` in the file, which the second line of output prints, is
+   `edited`.
+2. The 1,024 original bytes from `0x12700` are repeated at `0x1F000`, in the
+   zeros that end the file.
+3. `Pinch64 patch fixture. ` (with its final space) follows 40 times from
+   `0x1F400`.
+
+```sh
+flips --create --bps-delta --exact overlay.z64 target.z64 flips.bps
+```
+
+The program doesn't read the second and third changes. They are there so that
+Flips uses all four BPS actions: SourceRead, TargetRead, SourceCopy and
+TargetCopy, the last also over bytes it is still writing. Flips applied its
+patch to `overlay.z64` and gave the target back exactly.

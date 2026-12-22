@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod bindings;
+pub mod display;
 pub mod favorites;
 pub mod game_ports;
 pub mod gamepad;

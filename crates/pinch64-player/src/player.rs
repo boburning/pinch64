@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -13,6 +13,7 @@ use crate::{
 };
 use pinch64_core::{CartridgeImage, ControllerState, EepromActivity, EepromMode, SaveBoard};
 pub use pinch64_host::PortPresence as Presence;
+use pinch64_host::cheats::Cheats;
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::save_migration::Profile;
 use pinch64_host::{
@@ -20,7 +21,9 @@ use pinch64_host::{
     PaceDecision, Pacer, PakNote, PakSpace, RdpDevice, RdpError, RenderScale, Renderer, WorkBudget,
     pace_for, pak_directory,
 };
+use pinch64_sdl::display::Settings as DisplaySettings;
 use pinch64_sdl::game_ports::GamePorts;
+use pinch64_sdl::recent::AddOn;
 use pinch64_sdl::setup::Setup;
 use pinch64_sdl::speed::{SHORTCUTS, Settings as SpeedSettings, Shortcut};
 use pinch64_sdl::stick_settings::Settings as StickSettings;
@@ -52,7 +55,9 @@ impl Drop for Completed<'_> {
 }
 
 use crate::audio::{AudioBuffer, AudioHealth, DeviceOutput, Mixer, QueueHealth};
-use crate::progress::{Progress, SyncFailure, WriteStatus, card_bytes, transfer_pak};
+use crate::progress::{
+    Progress, SaveHome, SyncFailure, WriteStatus, card_bytes, cheats, transfer_pak,
+};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Phase {
@@ -195,6 +200,16 @@ pub enum Problem {
     ReadPatch,
     /// The patch was made for another game or revision.
     OtherPatch,
+    /// The cheat file can't be read or has no codes.
+    ReadCheats,
+    /// This line of the cheat file is not a code that this console can use.
+    CheatLine(usize),
+    /// The cheat file names other games or revisions than this one.
+    OtherCheats,
+    /// An ordinary save can't be copied for play with cheats.
+    CheatCopy,
+    /// The game's own saves for play with cheats can't be used.
+    CheatSaves,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -355,6 +370,8 @@ pub struct Observation {
     pub save_digest: [u8; 32],
     /// The game's file, which `save_digest` differs from under a patch.
     pub source_digest: [u8; 32],
+    /// Active cheat codes. A game with any keeps its progress apart.
+    pub cheat_codes: usize,
     pub audio_unavailable: bool,
     pub audio_health: AudioHealth,
     pub pacing_health: PacingHealth,
@@ -568,8 +585,8 @@ pub struct OpenGame {
     eeprom_mode: EepromMode,
     recovery: Option<PathBuf>,
     game: PathBuf,
-    /// Applied to `game` before anything else looks at it.
-    patch: Option<PathBuf>,
+    /// A patch applies to `game` before anything else looks at it.
+    add_on: Option<AddOn>,
     profile: PathBuf,
     expansion: Option<bool>,
     presence: [Presence; gamepad::PORTS],
@@ -835,6 +852,7 @@ struct Output {
     writes: WriteStatus,
     save_digest: [u8; 32],
     source_digest: [u8; 32],
+    cheat_codes: usize,
     expansion_active: bool,
     expansion_conflict: bool,
     save_board: Option<SaveBoard>,
@@ -1201,6 +1219,7 @@ impl InputSample {
 /// save owner are constructed, used and dropped on the worker thread.
 pub struct Player {
     pub(crate) pad_bindings: PadBindings,
+    pub(crate) display: DisplaySettings,
     pub(crate) key_bindings: pinch64_sdl::keyboard::Bindings,
     session: u64,
     request: u64,
@@ -1260,6 +1279,7 @@ impl Player {
         Ok(Self {
             exchange,
             pad_bindings: PadBindings::default(),
+            display: DisplaySettings::default(),
             key_bindings: Default::default(),
             session: 0,
             request: 0,
@@ -1420,10 +1440,10 @@ impl Player {
         self.launch(game, None, profile, recovery, start, buffered)
     }
 
-    /// Play what this BPS patch makes of the game. It has its own progress,
-    /// and neither file changes.
-    pub fn open_patched(&mut self, game: PathBuf, patch: PathBuf, profile: PathBuf) -> bool {
-        self.launch(game, Some(patch), profile, None, Start::Play, false)
+    /// Play what a BPS patch makes of the game, or play it with cheats.
+    /// Either has its own progress, and neither file changes.
+    pub fn open_with(&mut self, game: PathBuf, add_on: AddOn, profile: PathBuf) -> bool {
+        self.launch(game, Some(add_on), profile, None, Start::Play, false)
     }
 
     /// Prepare a positional launch while the desktop is still coming up.
@@ -1432,11 +1452,11 @@ impl Player {
     pub fn open_during_startup(
         &mut self,
         game: PathBuf,
-        patch: Option<PathBuf>,
+        add_on: Option<AddOn>,
         profile: PathBuf,
     ) -> bool {
         let (ready, wait) = mpsc::channel();
-        if !self.launch(game, patch, profile, None, Start::AwaitWindow(wait), false) {
+        if !self.launch(game, add_on, profile, None, Start::AwaitWindow(wait), false) {
             return false;
         }
         self.startup = Some(ready);
@@ -1453,7 +1473,7 @@ impl Player {
     fn launch(
         &mut self,
         game: PathBuf,
-        patch: Option<PathBuf>,
+        add_on: Option<AddOn>,
         profile: PathBuf,
         recovery: Option<PathBuf>,
         start: Start,
@@ -1475,7 +1495,7 @@ impl Player {
             },
             recovery,
             game,
-            patch,
+            add_on,
             profile,
             expansion: self.expansion,
             presence: self.presence,
@@ -1898,10 +1918,14 @@ impl Player {
                 }
             }
         }
+        let live = controls_live(output.phase, pending);
         drop(output);
-        self.sampled_menu = None;
-        self.reserve_menu_buttons = entering_game;
-        self.set_keys(0, false, self.window_focused);
+        // A quick save keeps every held control and later gamepad input.
+        if !live {
+            self.sampled_menu = None;
+            self.reserve_menu_buttons = entering_game;
+            self.set_keys(0, false, self.window_focused);
+        }
         true
     }
 
@@ -2058,6 +2082,7 @@ impl Player {
                             self.exchange.input.lock().unwrap().set_toggles(next)
                         }
                         Change::Speed { next, .. } => *self.exchange.speed.lock().unwrap() = next,
+                        Change::Display { next, .. } => self.display = next,
                     }
                 }
                 result
@@ -2124,6 +2149,7 @@ impl Player {
                     writes: output.writes,
                     save_digest: output.save_digest,
                     source_digest: output.source_digest,
+                    cheat_codes: output.cheat_codes,
                     audio_unavailable: false,
                     audio_health: output.audio_health,
                     pacing_health: output.pacing_health,
@@ -3132,16 +3158,7 @@ impl Active {
         {
             return Err(Problem::UnreadableCardBinding);
         }
-        let (mut session, progress) = Progress::boot(
-            image,
-            &request.game,
-            &request.profile,
-            hardware,
-            paks,
-            assigned,
-            request.card_serial,
-            &request.game_boys,
-        )?;
+        let (mut session, progress) = Self::boot(image, request, hardware, paks, assigned)?;
         let renderer = start_renderer(session.hardware().expansion_pak);
         let failure = if hardware.expansion_pak && !plan.expansion_use.required() {
             Problem::OptionalExpansionRenderer
@@ -3180,6 +3197,54 @@ impl Active {
             },
             game_ports,
         ))
+    }
+
+    /// The game with its progress and cheats, ready for a renderer.
+    fn boot(
+        image: CartridgeImage,
+        request: &OpenGame,
+        hardware: LaunchHardware,
+        paks: [PakChoice; gamepad::PORTS],
+        assigned: [Option<usize>; gamepad::PORTS],
+    ) -> Result<(CartridgeSession, Progress), Problem> {
+        let codes = match &request.add_on {
+            Some(AddOn::Cheats(file)) => Some(read_cheats(file, &image, hardware)?),
+            _ => None,
+        };
+        let folder = cheats::folder(&request.profile, image.sha256());
+        let home = if codes.is_some() {
+            SaveHome::with_cheats(&folder, &request.profile)
+        } else {
+            SaveHome::from(&request.profile)
+        };
+        let (mut session, progress) = Progress::boot(
+            image,
+            &request.game,
+            home,
+            hardware,
+            paks,
+            assigned,
+            request.card_serial,
+            &request.game_boys,
+        )
+        .map_err(|problem| match problem {
+            // The remedies for these work on the ordinary files, which an
+            // ordinary start and the copies have found sound.
+            Problem::ReadSave
+            | Problem::SaveSize
+            | Problem::UnmatchedSave
+            | Problem::MissingSaveWithHistory
+            | Problem::ReadControllerPak
+            | Problem::MissingCardWithHistory
+            | Problem::GameCardUnavailable
+                if codes.is_some() =>
+            {
+                Problem::CheatSaves
+            }
+            other => other,
+        })?;
+        session.set_cheats(codes);
+        Ok((session, progress))
     }
 
     /// Enter or leave fast-forward before a step. Leaving re-anchors the
@@ -3368,6 +3433,7 @@ impl Active {
         }
         let (input, pickup) = exchange.input.lock().unwrap().pickup();
         let ports = input.gameplay(self.presence);
+        self.session.apply_cheats();
         #[cfg(feature = "native-cpu")]
         let outcome = self
             .session
@@ -3839,7 +3905,7 @@ fn run(
                 let mut board = None;
                 let result = prepared.and_then(|(request, mut image)| {
                     source = image.sha256();
-                    if let Some(patch) = &request.patch {
+                    if let Some(AddOn::Patch(patch)) = &request.add_on {
                         image = content::patched(&image, patch, &exchange.cancel_open)
                             .map_err(content_problem)?;
                     }
@@ -3887,6 +3953,7 @@ fn run(
                             session.session.hardware().eeprom_mode == EepromMode::Buffered;
                         output.expansion_conflict = usage.required() && !output.expansion_active;
                         output.save_digest = session.session.cartridge_sha256();
+                        output.cheat_codes = session.session.cheats().map_or(0, Cheats::len);
                         output.save_board = board;
                         output.installed_paks = PakChoice::installed(&session.session);
                         output.game_card_available = session.progress.game_card_available();
@@ -4197,6 +4264,37 @@ fn run(
         ));
     }
     Ok(())
+}
+
+/// A cheat file is a list of short codes; 64 KiB holds thousands.
+const CHEATS_LIMIT: usize = 64 * 1024;
+
+/// Read a cheat file, whole or not at all, for this game and its memory.
+fn read_cheats(
+    file: &Path,
+    image: &CartridgeImage,
+    hardware: LaunchHardware,
+) -> Result<Cheats, Problem> {
+    let bytes = crate::progress::read_file(file, CHEATS_LIMIT).map_err(|error| {
+        report_error!("read cheats: {error}");
+        Problem::ReadCheats
+    })?;
+    // Codes are ASCII. A comment can be in any encoding.
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.trim_start_matches('\u{feff}');
+    let rdram = if hardware.expansion_pak { 8 } else { 4 } << 20;
+    let cheats = Cheats::parse(text, rdram).map_err(|error| {
+        report_error!("read cheats: {error}");
+        Problem::CheatLine(error.line)
+    })?;
+    if cheats.is_empty() {
+        return Err(Problem::ReadCheats);
+    }
+    cheats.check_cartridge(Some(image)).map_err(|error| {
+        report_error!("read cheats: {error}");
+        Problem::OtherCheats
+    })?;
+    Ok(cheats)
 }
 
 fn content_problem(error: content::Error) -> Problem {
@@ -5069,6 +5167,31 @@ mod tests {
         assert!(!controls_live(Phase::Playing, Pending::LoadingState));
         assert!(!controls_live(Phase::Paused, Pending::None));
         assert!(!controls_live(Phase::Paused, Pending::CapturingState));
+    }
+
+    #[test]
+    fn requesting_a_quick_save_leaves_the_controls_with_the_game() {
+        let mut player = Player::new(|| {}).unwrap();
+        // Accept requests here instead of in the worker.
+        let (send, _requests) = mpsc::channel();
+        let worker = player.requests.replace(send);
+        player.exchange.output.lock().unwrap().phase = Phase::Playing;
+        player.set_keys(1, true, true);
+        let keyboard = |player: &Player| player.exchange.input.lock().unwrap().keyboard;
+        let held = keyboard(&player);
+        assert_ne!(held, ControllerState::default());
+
+        assert!(player.request(Action::CaptureState));
+        assert_eq!(keyboard(&player), held);
+        // Gamepads reach the game only while its input is active.
+        assert!(player.input_active);
+
+        player.exchange.output.lock().unwrap().pending = Pending::None;
+        assert!(player.request(Action::Pause));
+        assert_eq!(keyboard(&player), ControllerState::default());
+        assert!(!player.input_active);
+        player.exchange.output.lock().unwrap().phase = Phase::Home;
+        player.requests = worker;
     }
 
     fn check_state_hotkeys(io: &mut DesktopIo) {

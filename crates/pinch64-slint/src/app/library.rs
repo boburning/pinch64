@@ -143,6 +143,23 @@ fn run(
     show(&index, status, 0, 0);
 }
 
+/// `LibraryView::told` while a message waits. The status text does not
+/// speak for it meanwhile.
+const HELD: i32 = -1;
+
+/// Why something the player just chose was not done.
+fn refused(status: LibraryStatus) -> bool {
+    matches!(
+        status,
+        LibraryStatus::NotSaved
+            | LibraryStatus::NoPicker
+            | LibraryStatus::FavoriteNotSaved
+            | LibraryStatus::PictureNotRead
+            | LibraryStatus::PictureNotSaved
+            | LibraryStatus::PictureBusy
+    )
+}
+
 fn digest(game: &Game) -> Option<[u8; 32]> {
     match game.kind {
         Kind::Game { digest, .. } => Some(digest),
@@ -150,11 +167,15 @@ fn digest(game: &Game) -> Option<[u8; 32]> {
     }
 }
 
-/// Whether each word is somewhere in the path below the folder.
+/// Whether each word is somewhere in the path below the folder. Every
+/// listed file has an ending such as `.z64`. A word that is only inside it,
+/// such as "64", would find nearly every game, so that takes the dot too.
 fn matches(game: &Game, folder: &Path, words: &[String]) -> bool {
     let path = game.path.strip_prefix(folder).unwrap_or(&game.path);
     let path = path.to_string_lossy().to_lowercase();
-    words.iter().all(|word| path.contains(word))
+    let dot = path.rfind('.').unwrap_or(path.len());
+    let found = |word: &String| path.find(word).is_some_and(|start| start <= dot);
+    words.iter().all(found)
 }
 
 pub(super) struct Library {
@@ -181,6 +202,13 @@ pub(super) struct Library {
     fresh: bool,
     /// The panel was left before its check ended.
     interrupted: bool,
+    /// The player asked for a check, and its end was not announced yet.
+    asked: bool,
+    /// The status is about to show a new failure, maybe the same as before.
+    failed: bool,
+    /// The failure that the status shows was not announced yet.
+    untold: bool,
+    told_second: bool,
     /// Why the last choice failed. It hides the status until the next try.
     trouble: Option<LibraryStatus>,
     /// Why the pictures of these games were not changed. Each stays until its
@@ -212,6 +240,10 @@ impl Library {
             status: LibraryStatus::default(),
             fresh: false,
             interrupted: false,
+            asked: false,
+            failed: false,
+            untold: false,
+            told_second: false,
             trouble: None,
             picture_troubles: BTreeMap::new(),
             picture_trouble_shown: None,
@@ -225,6 +257,11 @@ impl Library {
 
     pub(super) fn showing(&self) -> bool {
         self.view.showing
+    }
+
+    /// An announcement waits for the window to be active.
+    pub(super) fn untold(&self) -> bool {
+        self.untold || self.ended()
     }
 
     pub(super) fn clear_focus(&mut self) {
@@ -277,6 +314,7 @@ impl Library {
         self.drop_shown_trouble();
         self.fresh = false;
         self.interrupted = false;
+        (self.asked, self.untold, self.view.told) = (false, false, 0);
         self.status = LibraryStatus::Ready;
         self.arrange();
         let Some(folder) = &self.folder else { return };
@@ -327,14 +365,20 @@ impl Library {
             // means to choose again.
             Ok(()) | Err(pinch64_player::WriteStateError::DirectorySync(_)) => {}
             Err(_) => {
-                self.trouble = Some(LibraryStatus::NotSaved);
+                self.refuse(LibraryStatus::NotSaved);
                 return;
             }
         }
         self.folder = Some(folder);
         self.games.clear();
         self.selected = None;
+        self.begin_asked(profile);
+    }
+
+    fn begin_asked(&mut self, profile: &Path) {
         self.begin(profile);
+        self.asked = true;
+        self.view.told = HELD;
     }
 
     /// Work out the rows again, under a new key.
@@ -378,6 +422,8 @@ impl Library {
         if words != self.words {
             self.words = words;
             self.drop_shown_trouble();
+            // The panel announces what this search finds.
+            (self.untold, self.view.told) = (false, 0);
             self.arrange();
         }
     }
@@ -400,7 +446,7 @@ impl Library {
                 self.select(row);
                 self.arrange();
             }
-            Err(_) => self.trouble = Some(LibraryStatus::FavoriteNotSaved),
+            Err(_) => self.refuse(LibraryStatus::FavoriteNotSaved),
         }
     }
 
@@ -459,6 +505,11 @@ impl Library {
         }
     }
 
+    fn refuse(&mut self, trouble: LibraryStatus) {
+        self.trouble = Some(trouble);
+        self.failed = true;
+    }
+
     /// Why a press just now changed no picture. It replaces older troubles.
     fn refuse_picture(&mut self, game: [u8; 32], trouble: LibraryStatus) {
         self.trouble = None;
@@ -497,8 +548,56 @@ impl Library {
             && self.trouble.is_none()
         {
             self.view.status = *trouble;
-            self.picture_trouble_shown = Some(id);
+            self.failed |= self.picture_trouble_shown.replace(id) != Some(id);
         }
+    }
+
+    /// Announce how a check that the player asked for ended, and every new
+    /// failure. Focus stays on a button that can't say either. A screen
+    /// reader breaks off a message when the window becomes active again,
+    /// so wait for that after a file chooser.
+    fn tell(&mut self, previous: LibraryStatus, active: bool) {
+        if self.view.status != previous {
+            self.untold = false;
+            if !self.asked {
+                self.view.told = 0;
+            } else if self.view.told != 0 {
+                // Not the progress of a check, but still what a search finds.
+                self.view.told = HELD;
+            }
+        }
+        if std::mem::take(&mut self.failed) && self.view.refused {
+            self.untold = true;
+        }
+        // The end of a check waits while the status shows a failure instead.
+        let ended = self.ended() && !self.view.refused;
+        if !self.untold && !ended {
+            return;
+        }
+        if !active {
+            self.view.told = HELD;
+            return;
+        }
+        self.view.told = if self.told_second { 2 } else { 1 };
+        self.told_second = !self.told_second;
+        self.untold = false;
+        if ended {
+            self.asked = false;
+        }
+    }
+
+    /// A check that the player asked for has ended.
+    fn ended(&self) -> bool {
+        self.asked && self.status != LibraryStatus::Checking
+    }
+
+    /// Settle the status, for the selected game's picture too, and what to
+    /// announce about it.
+    fn observe_status(&mut self, previous: LibraryStatus, game: Option<[u8; 32]>, active: bool) {
+        self.view.status = self.shown_status();
+        self.observe_picture(game);
+        self.view.refused = refused(self.view.status);
+        self.tell(previous, active);
     }
 
     fn project_picture(&self, ui: &AppWindow) {
@@ -512,7 +611,7 @@ impl Library {
         self.trouble.unwrap_or(self.status)
     }
 
-    pub(super) fn project(&mut self, ui: &AppWindow) -> bool {
+    pub(super) fn project(&mut self, ui: &AppWindow, active: bool) -> bool {
         let mut rows = self.observe();
         if !self.showing() && !ui.get_library().showing {
             // Nothing shows a check for a recent game, and its rows must not
@@ -520,12 +619,11 @@ impl Library {
             self.view.key = ui.get_library().key;
             rows = false;
         }
-        self.view.status = self.shown_status();
         let selected = self.selected.as_ref().and_then(|game| self.find(game));
         self.view.selected = selected.map_or(-1, |row| row as i32);
         let game = selected.and_then(|row| self.game(row));
         let id = game.and_then(digest).filter(|_| self.showing());
-        self.observe_picture(id);
+        self.observe_status(ui.get_library().status, id, active);
         self.project_picture(ui);
         let game = selected.and_then(|row| self.game(row));
         let several = game.is_some_and(|game| game.kind == Kind::Several);
@@ -597,7 +695,7 @@ impl Desktop {
         {
             self.library.select(row);
             // The favorite button is about this game now.
-            if self.library.project(ui) {
+            if self.library.project(ui, self.window_active(ui)) {
                 self.menu.invalidate();
             }
         }
@@ -641,7 +739,7 @@ impl Desktop {
         match action {
             LibraryAction::Show => {}
             LibraryAction::Back => desktop.library.close(true),
-            LibraryAction::Check => desktop.library.begin(&desktop.profile),
+            LibraryAction::Check => desktop.library.begin_asked(&desktop.profile),
             LibraryAction::Favorite => {
                 if let Ok(row) = usize::try_from(row)
                     && desktop.library.view.key == key
@@ -737,7 +835,7 @@ impl Desktop {
 
     fn choose_folder(state: &Rc<RefCell<Self>>, desktop: &mut Self, ui: &AppWindow) {
         if !ui.window().has_winit_window() {
-            desktop.library.trouble = Some(LibraryStatus::NoPicker);
+            desktop.library.refuse(LibraryStatus::NoPicker);
             return;
         }
         desktop.picking = true;
@@ -767,7 +865,7 @@ impl Desktop {
         });
         if task.is_err() {
             desktop.picking = false;
-            desktop.library.trouble = Some(LibraryStatus::NoPicker);
+            desktop.library.refuse(LibraryStatus::NoPicker);
         }
     }
 }
@@ -829,6 +927,75 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         panic!("the check never ended");
+    }
+
+    #[test]
+    fn what_a_player_asked_for_is_told_once_the_window_is_active() {
+        use LibraryStatus::{Checking, NoPicker, PictureNotRead, Ready};
+        let fixture = Fixture::new();
+        let mut library = Library::load(&fixture.profile, || {});
+        let mut previous = Ready;
+        let mut look = |library: &mut Library, game: Option<[u8; 32]>, active| {
+            library.observe_status(previous, game, active);
+            previous = library.view.status;
+            library.view.told
+        };
+        let (a, b) = (Some([1; 32]), Some([2; 32]));
+        library.status = Ready;
+        assert_eq!(look(&mut library, a, true), 0);
+
+        // A failure waits for the window, and is told once.
+        library.add_picture_trouble([1; 32], PictureNotRead);
+        assert_eq!(look(&mut library, a, false), HELD);
+        assert!(library.untold());
+        assert_eq!(look(&mut library, a, true), 1);
+        assert!(!library.untold());
+        assert_eq!(look(&mut library, a, true), 1);
+        // The same one again is new. Another game's waits for that game.
+        library.add_picture_trouble([1; 32], PictureNotRead);
+        assert_eq!(look(&mut library, a, true), 2);
+        library.add_picture_trouble([2; 32], PictureNotRead);
+        assert_eq!(look(&mut library, a, true), 2);
+        assert_eq!(look(&mut library, b, true), 1);
+        assert_eq!(look(&mut library, a, true), 0);
+
+        // Neither a failure nor a search during a check loses its end, and
+        // what the search finds is not held back.
+        library.asked = true;
+        library.status = Checking;
+        library.add_picture_trouble([1; 32], PictureNotRead);
+        assert_eq!(look(&mut library, a, true), 2);
+        assert_eq!(look(&mut library, b, true), HELD);
+        library.add_picture_trouble([2; 32], PictureNotRead);
+        assert_eq!(look(&mut library, b, true), 1);
+        library.search("one");
+        assert_eq!(look(&mut library, b, true), 0);
+        library.search("");
+        assert_eq!(look(&mut library, b, true), 0);
+        library.status = Ready;
+        assert_eq!(look(&mut library, b, false), HELD);
+        assert!(library.untold());
+        assert_eq!(look(&mut library, b, true), 2);
+        assert!(!library.untold());
+
+        // An end behind a failure is told once the failure is gone.
+        library.asked = true;
+        library.status = Checking;
+        library.refuse(NoPicker);
+        assert_eq!(look(&mut library, b, true), 1);
+        library.status = Ready;
+        assert_eq!(look(&mut library, b, true), 1);
+        library.trouble = None;
+        assert_eq!(look(&mut library, b, true), 2);
+        assert_eq!(look(&mut library, b, true), 2);
+
+        // Both wait for the window: the failure first, then the end.
+        library.asked = true;
+        assert_eq!(look(&mut library, a, false), HELD);
+        library.add_picture_trouble([1; 32], PictureNotRead);
+        assert_eq!(look(&mut library, a, false), HELD);
+        assert_eq!(look(&mut library, a, true), 1);
+        assert_eq!(look(&mut library, b, true), 2);
     }
 
     #[test]
@@ -993,6 +1160,38 @@ mod tests {
     }
 
     #[test]
+    fn a_search_leaves_out_the_file_ending_unless_it_has_the_dot() {
+        let game = |path: &str| Game {
+            path: Path::new("/games.n64").join(path),
+            kind: Kind::Several,
+            missing: false,
+        };
+        let games = [
+            game("Mario 64.z64"),
+            game("Banjo.Z64"),
+            game("n64 demos/Overlay v1.1.v64"),
+            game("Pack.zip"),
+        ];
+        for (search, found) in [
+            ("64", &[0, 2][..]),
+            ("z", &[]),
+            ("n64", &[2]),
+            ("mario z64", &[]),
+            (".z64", &[0, 1]),
+            ("banjo.z64", &[1]),
+            ("v1.1", &[2]),
+            (".v", &[2]),
+            ("zip", &[]),
+        ] {
+            let words: Vec<_> = search.split_whitespace().map(str::to_owned).collect();
+            let rows: Vec<_> = (0..games.len())
+                .filter(|&row| matches(&games[row], Path::new("/games.n64"), &words))
+                .collect();
+            assert_eq!(rows, found, "{search}");
+        }
+    }
+
+    #[test]
     fn each_game_shows_why_its_own_picture_failed() {
         let fixture = Fixture::new();
         let mut library = Library::load(&fixture.profile, || {});
@@ -1028,12 +1227,12 @@ mod tests {
         assert_eq!(status(Some(games[2]), &mut library), LibraryStatus::Ready);
 
         // A press shows its failure over an older trouble of the panel.
-        library.trouble = Some(LibraryStatus::FavoriteNotSaved);
+        library.refuse(LibraryStatus::FavoriteNotSaved);
         library.refuse_picture(games[0], LibraryStatus::PictureBusy);
         let seen = status(Some(games[0]), &mut library);
         assert_eq!(seen, LibraryStatus::PictureBusy);
         // The next failure waits for its game while a trouble hides it.
-        library.trouble = Some(LibraryStatus::FavoriteNotSaved);
+        library.refuse(LibraryStatus::FavoriteNotSaved);
         library.add_picture_trouble(games[0], LibraryStatus::PictureNotRead);
         for id in [Some(games[0]), Some(games[1])] {
             let seen = status(id, &mut library);

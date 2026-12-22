@@ -191,6 +191,7 @@ impl Editor {
             }
             _ if self.view.page != Page::Overview => return None,
             Action::OpenPatched => super::Launch::Patched,
+            Action::OpenCheats => super::Launch::Cheats,
             Action::OpenPaused => super::Launch::Paused,
             Action::OpenBuffered => super::Launch::Buffered,
             Action::ImportSave => super::Launch::Import,
@@ -231,6 +232,7 @@ impl Editor {
     pub fn launched(&mut self, launch: super::Launch) {
         self.launch_focus = match launch {
             super::Launch::Patched => Some(Action::OpenPatched),
+            super::Launch::Cheats => Some(Action::OpenCheats),
             super::Launch::Paused => Some(Action::OpenPaused),
             super::Launch::Buffered => Some(Action::OpenBuffered),
             super::Launch::Play | super::Launch::Cards | super::Launch::GameBoy(_) => None,
@@ -583,6 +585,7 @@ fn zip_retry_restores_only_the_cancelled_setup_launch() {
     let mut view = player.observe(false);
     for (mode, focus) in [
         (Launch::Patched, Action::OpenPatched),
+        (Launch::Cheats, Action::OpenCheats),
         (Launch::Paused, Action::OpenPaused),
         (Launch::Buffered, Action::OpenBuffered),
     ] {

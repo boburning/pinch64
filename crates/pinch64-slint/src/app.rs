@@ -20,7 +20,7 @@ use slint::{
 
 use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
-use crate::{AppWindow, Intent, Question, Screen, video};
+use crate::{AppWindow, Intent, PictureSize, Question, Screen, video};
 
 mod artwork;
 pub(crate) mod brand;
@@ -98,8 +98,10 @@ pub struct Desktop {
     keyboard: keyboard::Editor,
     /// Speed settings could be read, so they can be edited.
     speed_readable: bool,
-    /// A speed setting is being saved.
-    speed_saving: bool,
+    /// Display settings could be read, so they can be edited.
+    display_readable: bool,
+    /// The pause menu row whose setting is being saved.
+    row_saving: Option<Intent>,
     /// A quick save or load in progress.
     quick: Option<QuickRun>,
     /// A short notice over the game and when it ends.
@@ -144,6 +146,11 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
         Problem::ArchiveChanged => text.get_archive_changed(),
         Problem::ReadPatch => text.get_read_patch(),
         Problem::OtherPatch => text.get_other_patch(),
+        Problem::ReadCheats => text.get_read_cheats(),
+        Problem::CheatLine(line) => text.invoke_cheat_line(line as i32),
+        Problem::OtherCheats => text.get_other_cheats(),
+        Problem::CheatCopy => text.get_cheat_copy(),
+        Problem::CheatSaves => text.get_cheat_saves(),
         Problem::OptionalExpansionRenderer => text.get_optional_expansion_renderer(),
         Problem::UnmatchedSave => text.get_unmatched_save(),
         Problem::SaveSize => text.get_save_size(),
@@ -206,7 +213,8 @@ impl Desktop {
             gamepads: gamepad::Editor::new(&settings),
             keyboard: keyboard::Editor::new(settings.keyboard),
             speed_readable: settings.speed,
-            speed_saving: false,
+            display_readable: settings.display,
+            row_saving: None,
             quick: None,
             notice: None,
             told: (SharedString::default(), false),
@@ -227,6 +235,7 @@ impl Desktop {
             && settings.sticks
             && settings.toggles
             && settings.speed
+            && settings.display
             && window_readable
             && settings.hardware
             && desktop.borrow().recents.readable()
@@ -309,6 +318,7 @@ impl Desktop {
                 if matches!(
                     action,
                     crate::SetupAction::OpenPatched
+                        | crate::SetupAction::OpenCheats
                         | crate::SetupAction::OpenPaused
                         | crate::SetupAction::OpenBuffered
                         | crate::SetupAction::ImportSave
@@ -382,8 +392,8 @@ impl Desktop {
                     && let Some(name) = desktop.view.archive_labels.get(index).cloned()
                     && desktop.player.request(Action::Select { request, index })
                 {
-                    let patch = desktop.recents.opening_patch();
-                    ui.set_game_name(launch::game_name(&ui, &name, patch));
+                    let add_on = desktop.recents.opening_add_on();
+                    ui.set_game_name(launch::game_name(&ui, &name, add_on));
                     desktop.observe(&ui, false);
                 }
             }
@@ -420,7 +430,7 @@ impl Desktop {
         if let Some(game) = launch.game {
             let (state, window) = weak();
             let fullscreen = launch.fullscreen;
-            let patch = launch.patch;
+            let add_on = launch.add_on;
             Timer::single_shot(Duration::ZERO, move || {
                 if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
                     let mut desktop = state.borrow_mut();
@@ -428,7 +438,7 @@ impl Desktop {
                     if fullscreen {
                         desktop.start_fullscreen = launch::StartFullscreen::Asked;
                     }
-                    if !desktop.open(&ui, game, patch, GameOpen::CommandLine) {
+                    if !desktop.open(&ui, game, add_on, GameOpen::CommandLine) {
                         desktop.start_fullscreen = launch::StartFullscreen::Off;
                         desktop.exit_after.refused();
                         // Show the way back at once.
@@ -477,7 +487,7 @@ impl Desktop {
         // A missing game may be back. The worker finds out, as it does for a
         // picked file, and a failure looks for the file again.
         self.listed_open = true;
-        self.open(ui, game.path, game.patch, GameOpen::Listed);
+        self.open(ui, game.path, game.add_on, GameOpen::Listed);
     }
 
     fn forget_recent(&mut self, ui: &AppWindow, row: usize) {
@@ -545,6 +555,11 @@ impl Desktop {
         self.player.set_slow_motion(game && self.keys.slow_motion());
     }
 
+    /// Without a native window, as in tests, nothing takes focus from it.
+    fn window_active(&self, ui: &AppWindow) -> bool {
+        self.focused || !ui.window().has_winit_window()
+    }
+
     fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
         match event {
             WindowEvent::RedrawRequested if self.awaiting_window => {
@@ -562,6 +577,14 @@ impl Desktop {
                         self.keyboard.project(ui);
                     }
                     self.modifiers = ModifiersState::empty();
+                } else if self.library.untold() {
+                    // After Slint has told a screen reader about the window.
+                    let window = ui.as_weak();
+                    Timer::single_shot(Duration::ZERO, move || {
+                        if let Some(ui) = window.upgrade() {
+                            ui.invoke_observe(false);
+                        }
+                    });
                 }
                 self.publish_keys();
             }
@@ -668,6 +691,16 @@ impl Desktop {
         }
     }
 
+    /// The menu waits for the save of a setting row. Leave focus on the row
+    /// instead of returning it to Resume.
+    fn save_row(&mut self, row: Intent, accepted: bool) -> bool {
+        if accepted {
+            self.row_saving = Some(row);
+            self.progress.focus = row;
+        }
+        accepted
+    }
+
     fn request(&mut self, ui: &AppWindow, intent: Intent) {
         if self.picking
             || self.closing
@@ -714,7 +747,7 @@ impl Desktop {
                     .open(&self.player, &self.view, intent == Intent::Controls)
             }
             Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio
-                if self.speed_readable && !self.speed_saving =>
+                if self.speed_readable && self.row_saving.is_none() =>
             {
                 let speed = self.player.speed();
                 let next = match intent {
@@ -722,13 +755,20 @@ impl Desktop {
                     Intent::SlowSpeed => speed.next_slow_speed(),
                     _ => speed.toggle_fast_audio(),
                 };
-                self.speed_saving = self.player.change_speed(&self.profile, next);
-                // The menu waits for the save. Leave focus on this row
-                // instead of returning it to Resume.
-                if self.speed_saving {
-                    self.progress.focus = intent;
-                }
-                self.speed_saving
+                let accepted = self.player.change_speed(&self.profile, next);
+                self.save_row(intent, accepted)
+            }
+            Intent::PictureSize | Intent::PictureScaling
+                if self.display_readable && self.row_saving.is_none() =>
+            {
+                let display = self.player.display();
+                let next = if intent == Intent::PictureSize {
+                    display.next_size()
+                } else {
+                    display.toggle_sharp()
+                };
+                let accepted = self.player.change_display(&self.profile, next);
+                self.save_row(intent, accepted)
             }
             Intent::Gamepads if self.gamepads.open(&self.view) => {
                 self.ensure_timer(ui);
@@ -949,20 +989,30 @@ impl Desktop {
         self.keyboard
             .reconcile(&mut self.player, &self.profile, &next, self.closing);
         self.progress.reconcile(&next, self.closing);
-        if self.speed_saving && next.pending != Pending::SavingSettings {
-            self.speed_saving = false;
+        if next.pending != Pending::SavingSettings
+            && let Some(row) = self.row_saving.take()
+        {
             let messages = ui.global::<crate::PlayerMessages>();
+            let picture = matches!(row, Intent::PictureSize | Intent::PictureScaling);
             match next.edit_result {
                 Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
-                    self.message = messages.get_speed_not_saved();
+                    self.message = if picture {
+                        messages.get_display_not_saved()
+                    } else {
+                        messages.get_speed_not_saved()
+                    };
                 }
                 Some(pinch64_player::EditResult::Unsynced) => {
-                    self.message = messages.get_speed_unsynced();
+                    self.message = if picture {
+                        messages.get_display_unsynced()
+                    } else {
+                        messages.get_speed_unsynced()
+                    };
                 }
                 // A worker failure explains itself.
                 _ => {}
             }
-            self.progress.speed_saved(next.edit_result);
+            self.progress.row_saved(next.edit_result);
         }
         let recents = self.recents.observe(&self.profile, &next);
         // A drive may have returned during play.
@@ -1082,7 +1132,7 @@ impl Desktop {
         } else {
             problem_message(ui, view.problem)
         };
-        let speed = self.player.speed();
+        let (speed, display) = (self.player.speed(), self.player.display());
         let screen = Screen {
             home: view.phase == Phase::Home,
             copied_folder: if view.phase == Phase::Home && view.problem == Problem::None {
@@ -1128,7 +1178,14 @@ impl Desktop {
             notice,
             told: self.told.0.clone(),
             told_odd: self.told.1,
-            speed_editable: self.speed_readable && !self.speed_saving,
+            speed_editable: self.speed_readable && self.row_saving.is_none(),
+            picture_size: match display.size {
+                pinch64_player::PictureSize::Fit => PictureSize::Fit,
+                pinch64_player::PictureSize::Whole => PictureSize::Whole,
+                pinch64_player::PictureSize::Stretch => PictureSize::Stretch,
+            },
+            sharp: display.sharp,
+            display_editable: self.display_readable && self.row_saving.is_none(),
             speed: view
                 .fast_forward
                 .and_then(|fast| fast.speed)
@@ -1157,7 +1214,7 @@ impl Desktop {
             let advance = hotkeys[pinch64_player::speed::Hotkey::FrameAdvance as usize];
             ui.set_advance_key(crate::input::speed_label(advance).into());
         }
-        if self.library.project(ui) {
+        if self.library.project(ui, self.window_active(ui)) {
             self.menu.invalidate();
         }
         if self.keyboard.project(ui) {

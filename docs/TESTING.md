@@ -1269,15 +1269,20 @@ A full-line copy can still verify the version against the image.
 
 All four bytes must agree with both the last replay CPU stores and replay
 RAM. The values can differ if code enables caching. Several stores can
-assemble a word. For the last replay store to any byte of the word, the
-low 32 bits of its PC must also match the recorded PC. Placed code, PI
-buffers and external bytes clear store evidence for the bytes they supply.
+assemble a word. For the last store touching any byte of the word, replay
+must match both the low 32 bits of the PC and the instruction's position
+in the captured producer. A delay slot counts as its own instruction.
+Placed code, PI buffers and external bytes clear store evidence for the
+bytes they supply.
 Only inputs applied before the check affect it.
 
 For example, excluding the helper that ran LL can make replay retire SC
 without writing. An earlier SW of the same value leaves the bytes correct
 but the writer wrong. A later SW after an instruction-cache fill cannot
-fix that fill either. Compare with a capture that includes LL.
+fix that fill either. Even two visits to the same SW can differ. If a
+failed SC redirects the second SW elsewhere, the first SW still leaves
+the expected PC and bytes. That earlier visit cannot verify the word.
+Compare with a capture that includes LL.
 
 A restore ends the current segment. Replay checks earlier fills on their
 own path, even if guest ticks repeat. It starts again with a fresh machine.
@@ -1293,9 +1298,11 @@ ordered retired PCs and instruction words. If data placed over code makes
 replay run a different instruction, the segment counts toward
 `exit_mismatches` even when the final PC and output agree.
 
-The record names one PC per word. It cannot distinguish repeated stores
-at that PC or identify each byte's writer. The exported version file omits
-writer PCs. Repeat the capture and replay to check an older result.
+The record still names one PC per word. Capture keeps the last store's
+position separately for each checked word at a retained fill. It does
+not identify each contributing byte's writer or change which fills are
+distinct. The exported version file omits writer PCs and store positions.
+Repeat the capture and replay to check an older result.
 Replay continues past a mismatch with captured values, so require both
 mismatch counts to be 0 and the step counts to agree. Any `dropped`
 capture or record entries prevent replay, even after a record drain.
@@ -4712,9 +4719,12 @@ refuses `--cheats` (see `--movie-out` under
 [headless cartridge field runs](#headless-cartridge-field-runs)). A trace
 binds no cheats, as it binds no input: `--verify-trace` needs the same
 `--cheats` file and `--gameshark-press` requests as the run that wrote it. Code-record files do not record
-cheats, so `--cheats` conflicts with `--code-verify`. The pilot does not
-cover a
-standalone player toggle.
+cheats, so `--cheats` conflicts with `--code-verify`.
+
+The Slint player reads the same file format (`--cheats FILE` or Game setup)
+and applies it before every field. It has no GameShark button. The player
+service's `cheats` progress tests cover the separate progress folder, and
+`every_step_applies_the_cheats_and_a_restart_keeps_them` the session.
 
 ### Exact-base patches
 
@@ -4745,8 +4755,9 @@ file. The Slint player opens a patched game with progress of its own
 `a_bps_patch_changes_the_image_that_boots_and_its_identity` use authored
 images and patches built by the specification, plus one hand-assembled
 patch whose checksums came from Python's zlib; no game data is involved.
-No patch from an independent BPS producer (Flips or beat) is checked in
-yet, so this is not yet the independently qualified fixture #419 asks for.
+`a_patch_from_flips_boots_the_game_it_describes` boots a public homebrew ROM
+with a patch that Flips, an independent BPS tool, made
+([origin](../crates/pinch64-headless/tests/fixtures/libdragon-overlay/README.md#the-flips-patch)).
 
 ### Image clarity comparisons
 

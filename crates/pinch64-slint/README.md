@@ -96,7 +96,7 @@ cancelled, so a network drive that does not answer holds up neither Home
 nor the other games. A game counts as there until its check says
 otherwise. Opening a game from a drive that does not answer still waits
 for the system to give up, like any other open. The list is `recent.bin`
-in the profile. It holds file paths, also of patches, and the SHA-256 of
+in the profile. It holds file paths, also of patches and cheat files, and the SHA-256 of
 each game before any patch. Deleting it removes only the list, never saves
 or settings. A list written on another operating system is ignored and replaced by the next game.
 
@@ -117,9 +117,10 @@ and press Enter to open it, as if you had picked its file. A ZIP with
 several games is one entry and asks which one to play.
 
 Type in **Search games** to filter the list by file and folder name. Every
-word must match, in any order and case. Enter or Down moves to the list
-without opening a game. Escape clears the search, and pressed again leaves
-the panel. Ctrl+F returns to the search.
+word must match, in any order and case. File endings count only with their
+dot, such as `.v64`, so "64" finds Mario 64 and not every `.z64` file.
+Enter or Down moves to the list without opening a game. Escape clears the
+search, and pressed again leaves the panel. Ctrl+F returns to the search.
 
 **Add favorite** puts the selected game at the top of the list. Pinch64
 remembers favorites by content, so one stays a favorite when you rename or
@@ -358,6 +359,25 @@ a hotkey would get Tab, \` or punctuation, and **Reset all keys** restores
 Tab, F8 and the hotkeys as well. A
 trigger that changes speed stays out of the game until you release it.
 
+Two more choices in the pause menu change how the window draws the picture.
+You can see the effect behind the menu.
+
+- **Picture size.** **Fit** (the default) is the largest 4:3 picture that
+  fits. **Whole multiple** is the largest 4:3 picture whose height is a
+  whole multiple of the game's lines, such as 960 for a 240-line game on a
+  1080-line screen, with a wider border. A window too small for one
+  multiple uses Fit. **Stretch** fills the window and changes the
+  proportions; it does not show more of the game.
+- **Picture scaling.** **Smooth** (the default) blends neighboring pixels.
+  **Sharp** keeps hard pixel edges. Together with Whole multiple every line
+  is equally tall, except in an interlaced picture at an odd multiple.
+  Columns can still differ in width, for example with 288-line PAL pictures.
+  Without a usable graphics card, or with `SLINT_BACKEND=winit-software`,
+  the window always draws hard edges and some lines can be a pixel taller.
+
+Both are saved in the profile at once and apply to every game. They do not
+change the game, its internal resolution, its own filtering or screenshots.
+
 Open **Keyboard…** while paused to see all current bindings. Game controls,
 Tab and punctuation use physical US keyboard positions. For F1 to F12,
 the player and editor use the function key your desktop sends, including
@@ -425,6 +445,52 @@ patched game that would need a known recommendation, so choose them in Game
 setup. **Import cartridge save…** can't take a save into a patched game yet.
 Pinch64 can't tell whether a patch is a good one, and it neither finds nor
 downloads patches.
+
+## Play a game with cheats
+
+Put GameShark codes in a text file, one on each line. `#` starts a comment:
+
+```text
+# Example only: use codes made for your game and version
+80123456 0063
+D0123457 0020
+81123458 2400
+```
+
+Open **Game setup…** on Home, choose **Open with cheats…**, pick that file,
+then the game. A launcher can pass the file instead:
+
+```sh
+pinch64 --cheats "/path/to/cheats.txt" "/path/to/game.z64"
+```
+
+Every code in the file is on for the whole game. To turn cheats off, end the
+game and open it without the file; to change them, edit the file and open it
+again. Each game's name shows its cheat file, and **Recent games** lists it
+apart from the ordinary game.
+
+A cheat can change what the game saves, and turning it off does not undo
+that. So a game with cheats has its own cartridge save, Controller Paks and
+Game Boy saves. They start as copies of your ordinary ones the first time
+each is needed, and cheats never write the ordinary files. Later ordinary
+progress does not reach the copies, even if the game could not start when
+they were made. To start again from your ordinary saves,
+delete that game's folder in `cheats` in the profile. Its name is the
+SHA-256 of the game.
+
+Importing, restoring and creating saves on Home work on ordinary progress
+only, so they can't put a save into that folder. They also can't tell that a
+copied or older save comes from play with cheats: if you choose one, it
+becomes ordinary progress.
+
+If a line can't be used, Home says which one and nothing starts. The
+[cheat reference](../../docs/TESTING.md#cheat-pilot) lists the supported
+codes and explains `cartridge` lines, which tie a file to a game version.
+Codes that wait for the GameShark button (88, 89, A8 and A9) are accepted
+but do nothing here yet, since the player has no such button. Cheats can't
+be combined with a patch, and RetroArch `.cht` files are not read. Pinch64
+neither finds cheats nor checks that they work: a code for another version
+of a game can crash it.
 
 ## Choose the hardware
 

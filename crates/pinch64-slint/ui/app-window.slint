@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { Announcement } from "announcement.slint";
 import { ActionList, Activation, Button, WrappedButton } from "button.slint";
 import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, RecoveryText, RecoveryView } from "recovery-panel.slint";
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
-import { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, RecentGame, Screen } from "screen.slint";
+import { CardWarning, CopyResult, CopyStatus, Intent, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
@@ -21,7 +22,7 @@ import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel
 export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
 import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
 export { ReportAction, ReportStep, ReportView }
-export { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, RecentGame, Screen, SystemColors, Theme }
+export { CardWarning, CopyResult, CopyStatus, Intent, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, SystemColors, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
@@ -37,7 +38,10 @@ export global PlayerMessages {
     out property <string> patch-title: @tr("Choose a BPS patch");
     out property <string> patch-game-title: @tr("Choose the game this patch is for");
     out property <string> patch-filter: @tr("BPS patches");
-    pure public function game-name(game: string, patch: string) -> string { return patch == "" ? game : @tr("{} with {}", game, patch); }
+    out property <string> cheats-title: @tr("Choose a cheat file");
+    out property <string> cheats-game-title: @tr("Choose the game these cheats are for");
+    out property <string> cheats-filter: @tr("Text files");
+    pure public function game-name(game: string, add-on: string) -> string { return add-on == "" ? game : @tr("{} with {}", game, add-on); }
     out property <string> save-filter: @tr("Cartridge saves and history");
     out property <string> restore-title: @tr("Select a previous card or a verified copy");
     out property <string> cards-title: @tr("Import Controller Paks");
@@ -67,6 +71,11 @@ export global PlayerMessages {
     out property <string> archive-limit: @tr("The file exceeds the loading limits. Try the original cartridge image or a smaller ZIP.");
     out property <string> read-patch: @tr("Couldn’t read this patch. Check that the file is there and is a complete BPS patch.");
     out property <string> other-patch: @tr("This patch is for a different game or version. Choose the game file it was made for.");
+    out property <string> read-cheats: @tr("Couldn’t read cheats from this file. Choose a text file with one GameShark code on each line.");
+    pure public function cheat-line(line: int) -> string { return @tr("The game can’t use line {} of this cheat file. Correct or remove that line, or choose another file.", line); }
+    out property <string> other-cheats: @tr("These cheats are for a different game or version. Choose the game they were made for.");
+    out property <string> cheat-copy: @tr("Couldn’t copy this game’s saves for play with cheats. Open the game without cheats to see what is wrong.");
+    out property <string> cheat-saves: @tr("Couldn’t use the separate saves this game keeps for play with cheats. Your ordinary saves are safe. Check its folder in cheats in the profile, or move that folder away to start again from your ordinary saves.");
     out property <string> archive-no-game: @tr("This ZIP contains no supported N64 cartridge image.");
     out property <string> archive-changed: @tr("The ZIP or its selection changed. Choose the ZIP again.");
     out property <string> optional-expansion-renderer: @tr("Graphics couldn’t start. Try Standard (4 MB) in Game setup or check your Vulkan graphics driver.");
@@ -98,6 +107,8 @@ export global PlayerMessages {
     out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
     out property <string> speed-unsynced: @tr("Speed updated. Storage could not confirm the save. Check your settings next time.");
     out property <string> speed-not-saved: @tr("Couldn’t save the speed setting. Check the profile folder. The previous setting is unchanged.");
+    out property <string> display-unsynced: @tr("Picture updated. Storage could not confirm the save. Check your settings next time.");
+    out property <string> display-not-saved: @tr("Couldn’t save the picture setting. Check the profile folder. The previous setting is unchanged.");
     out property <string> state-saved: @tr("State saved");
     out property <string> state-loaded: @tr("State loaded");
     out property <string> no-state: @tr("No saved state yet");
@@ -113,17 +124,6 @@ component PlayNotice inherits Text {
     color: #f7ecdf;
     horizontal-alignment: center;
     accessible-role: text;
-}
-
-// Speaks its text once through a screen reader when it appears, without
-// taking focus or drawing anything.
-component Announcement {
-    in property <string> text;
-    width: 0px;
-    height: 0px;
-    accessible-role: AccessibleRole.text;
-    accessible-label: root.text;
-    accessible-live-region: polite;
 }
 
 export component AppWindow inherits Window {
@@ -421,14 +421,29 @@ export component AppWindow inherits Window {
                 background: root.screen.home ? Theme.background : #0b0a0e;
                 clip: true;
 
-                if !root.screen.home : Image {
-                    width: min(stage.width, stage.height * 4 / 3);
-                    height: self.width * 3 / 4;
-                    x: (stage.width - self.width) / 2;
-                    y: (stage.height - self.height) / 2;
+                if !root.screen.home : picture := Image {
+                    property <length> fit: min(stage.width * 3 / 4, stage.height);
+                    // An interlaced picture has the lines of two fields. Use
+                    // one field, so the size stays when a game switches.
+                    property <length> lines: 1phx * (self.source.height > 300 ? self.source.height / 2 : self.source.height);
+                    // Display scales such as 180% turn an exact multiple into
+                    // slightly less, so allow for that before rounding down.
+                    property <int> multiple: root.screen.picture-size == PictureSize.whole && self.lines > 0px
+                        ? floor(self.fit / self.lines + 0.001) : 0;
+                    property <bool> whole: self.multiple > 0;
+                    property <bool> stretch: root.screen.picture-size == PictureSize.stretch;
+                    height: self.stretch ? stage.height
+                        : self.whole ? self.multiple * self.lines : self.fit;
+                    width: self.stretch ? stage.width : self.height * 4 / 3;
+                    // Start on a whole pixel of the stage, for clean edges.
+                    pure function centered(space: length) -> length {
+                        return self.whole ? floor(space / 2 / 1phx + 0.01) * 1phx : space / 2;
+                    }
+                    x: self.centered(stage.width - self.width);
+                    y: self.centered(stage.height - self.height);
                     source: root.game-image;
                     image-fit: fill;
-                    image-rendering: smooth;
+                    image-rendering: root.screen.sharp ? ImageRendering.pixelated : ImageRendering.smooth;
                 }
                 game-scope := FocusScope {
                     enabled: root.screen.playing && !root.busy;
@@ -783,13 +798,14 @@ export component AppWindow inherits Window {
                                             row.focus();
                                         }
                                     }
-                                    private property <string> name: PlayerMessages.game-name(game.label, game.patch);
+                                    private property <string> name: PlayerMessages.game-name(game.label, game.add-on);
                                     row := WrappedButton {
                                         viewport: home.bounds;
                                         reveal(position, size) => { home.reveal(position, size); }
                                         caption: game.found ? parent.name : @tr("{} (not found)", parent.name);
                                         description: game.found ? game.folder
-                                            : game.patch-missing ? @tr("Its patch was not found in {}. Choose the game to look again.", game.folder)
+                                            : game.add-on-missing && game.cheats ? @tr("Its cheat file was not found in {}. Choose the game to look again.", game.folder)
+                                            : game.add-on-missing ? @tr("Its patch was not found in {}. Choose the game to look again.", game.folder)
                                             : @tr("Not found in {}. Choose it to look again.", game.folder);
                                         enabled: !root.busy;
                                         init => {

@@ -4,6 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
+use pinch64_player::AddOn;
 
 /// Play a Nintendo 64 game from a local cartridge image or ZIP.
 #[derive(Parser)]
@@ -32,6 +33,11 @@ pub struct Options {
     #[arg(long, value_name = "FILE", requires = "game")]
     patch: Option<PathBuf>,
 
+    /// Play GAME with the GameShark codes in this text file. The game then
+    /// keeps its progress apart, starting from a copy of the ordinary saves.
+    #[arg(long, value_name = "FILE", requires = "game", conflicts_with = "patch")]
+    cheats: Option<PathBuf>,
+
     /// Open a cartridge image or ZIP.
     #[arg(value_name = "GAME")]
     game: Option<PathBuf>,
@@ -41,7 +47,7 @@ pub struct Startup {
     pub profile: PathBuf,
     pub brand: Option<PathBuf>,
     pub game: Option<PathBuf>,
-    pub patch: Option<PathBuf>,
+    pub add_on: Option<AddOn>,
     pub exit_after_game: bool,
     pub fullscreen: bool,
 }
@@ -72,7 +78,11 @@ impl Options {
             profile,
             brand: self.brand_dir.as_deref().map(absolute).transpose()?,
             game: self.game.as_deref().map(absolute).transpose()?,
-            patch: self.patch.as_deref().map(absolute).transpose()?,
+            add_on: match (&self.patch, &self.cheats) {
+                (Some(patch), _) => Some(AddOn::Patch(absolute(patch)?)),
+                (None, Some(cheats)) => Some(AddOn::Cheats(absolute(cheats)?)),
+                (None, None) => None,
+            },
             exit_after_game: self.exit_after_game,
             fullscreen: self.fullscreen,
         })
@@ -96,6 +106,7 @@ mod tests {
             "--exit-after-game",
             "--fullscreen",
             "--patch",
+            "--cheats",
             "[GAME]",
         ] {
             assert!(help.to_string().contains(token));
@@ -108,9 +119,12 @@ mod tests {
             ["pinch64", "--exit-after-game", "--brand-dir=b"],
             ["pinch64", "--fullscreen", "--profile=p"],
             ["pinch64", "--patch=x.bps", "--profile=p"],
+            ["pinch64", "--cheats=x.txt", "--profile=p"],
         ] {
             assert!(Options::try_parse_from(args).is_err());
         }
+        let both = ["pinch64", "--patch=x.bps", "--cheats=x.txt", "game.z64"];
+        assert!(Options::try_parse_from(both).is_err());
     }
 
     #[test]
@@ -132,7 +146,12 @@ mod tests {
         assert_eq!(paths.profile, here.join("new player"));
         assert_eq!(paths.brand, Some(here.join("brand")));
         assert_eq!(paths.game, Some(here.join("game.zip")));
-        assert_eq!(paths.patch, Some(here.join("new.bps")));
+        assert_eq!(paths.add_on, Some(AddOn::Patch(here.join("new.bps"))));
+        let paths = Options::try_parse_from(["pinch64", "--cheats=c.txt", "game.zip"])
+            .unwrap()
+            .resolve_with(|| Some(std::env::temp_dir()))
+            .unwrap();
+        assert_eq!(paths.add_on, Some(AddOn::Cheats(here.join("c.txt"))));
     }
 
     #[test]

@@ -254,10 +254,27 @@ fn parse_line(code: &str, rdram_bytes: usize) -> Result<Line, String> {
     }
 }
 
+/// The first line of a cheat file that can't be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineError {
+    /// Counted from 1.
+    pub line: usize,
+    reason: String,
+}
+
+impl std::fmt::Display for LineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "line {}: {}", self.line, self.reason)
+    }
+}
+
+impl std::error::Error for LineError {}
+
 impl Cheats {
     /// Parse and check a cheat file for a machine with `rdram_bytes` of
     /// installed RDRAM, or say which line is wrong.
-    pub fn parse(text: &str, rdram_bytes: usize) -> Result<Self, String> {
+    pub fn parse(text: &str, rdram_bytes: usize) -> Result<Self, LineError> {
+        let refuse = |line, reason| LineError { line, reason };
         let mut cartridges = Vec::new();
         let mut codes = Vec::new();
         for (index, raw) in text.lines().enumerate() {
@@ -267,18 +284,20 @@ impl Cheats {
             if word.eq_ignore_ascii_case("cartridge") {
                 let revision = rest;
                 if !codes.is_empty() {
-                    return Err(format!(
-                        "line {number}: `cartridge` lines come before the codes"
+                    return Err(refuse(
+                        number,
+                        "`cartridge` lines come before the codes".to_owned(),
                     ));
                 }
                 cartridges.push(Revision::parse(revision.trim()).ok_or_else(|| {
-                    format!("line {number}: expected `cartridge GAME VV` (a game code of four ASCII letters or digits and a hexadecimal version) or `cartridge sha256 HEX`")
+                    refuse(number, "expected `cartridge GAME VV` (a game code of four ASCII letters or digits and a hexadecimal version) or `cartridge sha256 HEX`".to_owned())
                 })?);
             } else if !line.is_empty() {
                 codes.push((number, line.to_owned()));
             }
         }
-        let mut cheats = Self::check(codes.into_iter(), "line", rdram_bytes)?;
+        let mut cheats = Self::check(codes.into_iter(), rdram_bytes)
+            .map_err(|(number, reason)| refuse(number, reason))?;
         cheats.cartridges = cartridges;
         Ok(cheats)
     }
@@ -340,20 +359,20 @@ impl Cheats {
             .iter()
             .enumerate()
             .map(|(index, [address, value])| (index + 1, format!("{address} {value}")));
-        Self::check(codes, "code", rdram_bytes)
+        Self::check(codes, rdram_bytes)
+            .map_err(|(number, reason)| format!("code {number}: {reason}"))
     }
 
+    /// Check numbered codes, or give the number and what is wrong with it.
     fn check(
         lines: impl Iterator<Item = (usize, String)>,
-        label: &str,
         rdram_bytes: usize,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, (usize, String)> {
         let mut codes = Vec::new();
         let mut canonical = Vec::new();
         let mut pending: Option<(usize, Line)> = None;
         for (number, code) in lines {
-            let line = parse_line(&code, rdram_bytes)
-                .map_err(|error| format!("{label} {number}: {error}"))?;
+            let line = parse_line(&code, rdram_bytes).map_err(|reason| (number, reason))?;
             // `parse_line` accepted two hexadecimal words, so spell their values.
             let mut words = code
                 .split_whitespace()
@@ -364,17 +383,16 @@ impl Cheats {
                 (None, Line::Store(store)) => Code::Store(store),
                 (None, Line::Boot(store)) => Code::Boot(store),
                 (Some(_), Line::Boot(_)) => {
-                    return Err(format!(
-                        "{label} {number}: a conditional or repeater must be followed by an 80, 81, 88, 89, A0, A1, A8 or A9 store, not a boot-time code"
-                    ));
+                    return Err((number, "a conditional or repeater must be followed by an 80, 81, 88, 89, A0, A1, A8 or A9 store, not a boot-time code".to_owned()));
                 }
                 (None, line) => {
                     pending = Some((number, line));
                     continue;
                 }
                 (Some(_), Line::If { .. } | Line::Repeat { .. }) => {
-                    return Err(format!(
-                        "{label} {number}: a conditional or repeater must be followed by a store"
+                    return Err((
+                        number,
+                        "a conditional or repeater must be followed by a store".to_owned(),
                     ));
                 }
                 (
@@ -409,14 +427,18 @@ impl Cheats {
                     let last = store.address + u32::from(count - 1) * u32::from(step);
                     let width = 1 + u32::from(store.halfword);
                     if store.halfword && step % 2 != 0 {
-                        return Err(format!(
-                            "{label} {number}: a halfword repeat needs an even step, not {step:02X}"
+                        return Err((
+                            number,
+                            format!("a halfword repeat needs an even step, not {step:02X}"),
                         ));
                     }
                     if (last + width) as usize > rdram_bytes {
-                        return Err(format!(
-                            "{label} {number}: the repeat ends at {last:06X}, outside the {} MiB of installed RDRAM",
-                            rdram_bytes >> 20
+                        return Err((
+                            number,
+                            format!(
+                                "the repeat ends at {last:06X}, outside the {} MiB of installed RDRAM",
+                                rdram_bytes >> 20
+                            ),
                         ));
                     }
                     Code::Repeat {
@@ -433,8 +455,9 @@ impl Cheats {
             codes.push(store);
         }
         if let Some((number, _)) = pending {
-            return Err(format!(
-                "{label} {number}: a conditional or repeater must be followed by a store"
+            return Err((
+                number,
+                "a conditional or repeater must be followed by a store".to_owned(),
             ));
         }
         Ok(Self {
@@ -691,7 +714,7 @@ mod tests {
             ("cartridge", "line 1: expected `cartridge GAME VV`"),
             ("cartridge\tNTSE", "line 1: expected `cartridge GAME VV`"),
         ] {
-            let error = Cheats::parse(text, MIB4).unwrap_err();
+            let error = Cheats::parse(text, MIB4).unwrap_err().to_string();
             assert!(error.starts_with(reason), "{text}: {error}");
         }
     }
@@ -873,7 +896,7 @@ A0001008 0042
             ),
             ("80001000 0001\n80001000 0001 0001", "line 2: expected"),
         ] {
-            let error = Cheats::parse(text, MIB4).unwrap_err();
+            let error = Cheats::parse(text, MIB4).unwrap_err().to_string();
             assert!(error.contains(reason), "{error} for {text:?}");
         }
         // The Expansion Pak's RDRAM admits higher addresses.

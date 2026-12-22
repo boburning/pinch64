@@ -3,7 +3,11 @@
 export enum Intent { open-game, cancel-open, pause, resume, review-card, end-game, fullscreen, retry, quit,
     progress, save-details, back, capture, load, restart, gamepads, keyboard, controls, setup, paks,
     copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed, fast-audio,
+    picture-size, picture-scaling,
     quick-save, quick-load, screenshot }
+// The largest 4:3 picture, the largest one that is a whole multiple of the
+// game's lines, or the full window.
+export enum PictureSize { fit, whole, stretch }
 export enum Question { none, restart, replace, end, copy-end, card }
 export enum PointStatus {
     idle, capturing, loading, restarting, captured, loaded, unavailable, save-pending,
@@ -46,10 +50,12 @@ export struct ProgressView {
 export struct RecentGame {
     label: string,
     folder: string,
-    // The patch it is played with, if any.
-    patch: string,
-    // `folder` is then where the patch was.
-    patch-missing: bool,
+    // The patch or cheat file it is played with, if any.
+    add-on: string,
+    // Whether that is a cheat file.
+    cheats: bool,
+    // `folder` is then where the patch or cheat file was.
+    add-on-missing: bool,
     found: bool,
 }
 
@@ -104,6 +110,11 @@ export struct Screen {
     told: string,
     told-odd: bool,
     speed-editable: bool,
+    // How the window draws the picture: its size, and whether enlarging
+    // keeps hard pixel edges.
+    picture-size: PictureSize,
+    sharp: bool,
+    display-editable: bool,
     status: string,
     copied-folder: string,
     // A launcher's game failed: leaving returns to the launcher.

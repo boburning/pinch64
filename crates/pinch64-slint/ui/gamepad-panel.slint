@@ -475,7 +475,10 @@ export component GamepadPanel inherits Rectangle {
                             || (cmd.action == GamepadAction.bind && root.gamepads.used-by[cmd.index] == root.gamepads.binding);
                         // A closing panel still receives change notifications.
                         // Its old rows must not take focus back from Pause.
-                        current: root.gamepads.showing && root.current == row;
+                        // A clicked row also outlives its replacement until
+                        // the click ends, and focus given to it is lost.
+                        current: root.gamepads.showing && root.current == row
+                            && cmd.key == root.gamepads.key;
                         viewport: scroll.bounds;
                         pointer-generation: root.pointer-generation;
                         reveal(top, size) => { root.reveal(top, size); }
