@@ -184,7 +184,50 @@ pub(crate) struct CodeObserver {
 enum Stores {
     Record(StoreShadow),
     /// Indexed by backing RAM word on the bare replay machine.
-    Replay(WordStores),
+    Replay(WordStores, StoreSteps),
+}
+
+/// One-based producer instruction that last touched each word. Only
+/// capture and bare replay need this. Allocate pages as stores arrive.
+pub(crate) struct StoreSteps {
+    pub(crate) completed: u64,
+    pages: Vec<Option<Box<[u64; STEP_WORDS]>>>,
+}
+
+// A page tracks 512 bytes of guest memory. Keep scattered writes cheap
+// while spending under 1% of a fully populated map on directory entries.
+const STEP_WORDS: usize = 128;
+
+impl StoreSteps {
+    pub(crate) fn new(bytes: usize, completed: u64) -> Self {
+        Self {
+            completed,
+            pages: vec![None; bytes.div_ceil(4 * STEP_WORDS)],
+        }
+    }
+
+    pub(crate) fn stored(&mut self, start: usize, len: usize) {
+        // The CPU reports the store before retirement. A wide or masked
+        // store gives every word it touches the same instruction number.
+        if len == 0 {
+            return;
+        }
+        for word in start / 4..start.saturating_add(len).div_ceil(4) {
+            let Some(page) = self.pages.get_mut(word / STEP_WORDS) else {
+                break;
+            };
+            let steps = page.get_or_insert_with(|| Box::new([0; STEP_WORDS]));
+            steps[word % STEP_WORDS] = self.completed + 1;
+        }
+    }
+
+    pub(crate) fn at(&self, address: usize) -> u64 {
+        let word = address / 4;
+        self.pages
+            .get(word / STEP_WORDS)
+            .and_then(Option::as_ref)
+            .map_or(0, |page| page[word % STEP_WORDS])
+    }
 }
 
 /// Last PC touching any byte of each word, and the last CPU store value
@@ -281,7 +324,8 @@ impl CodeObserver {
     pub(crate) fn retired(&mut self, pc: u64, instruction: u32) {
         if let Some(capture) = &mut self.capture {
             capture.retired(pc, instruction);
-        } else if matches!(self.stores, Some(Stores::Replay(_))) {
+        } else if let Some(Stores::Replay(_, steps)) = &mut self.stores {
+            steps.completed += 1;
             self.replayed.record(pc, instruction);
         }
     }
@@ -292,27 +336,37 @@ impl CodeObserver {
 
     pub(crate) fn for_replay(ram: usize) -> Self {
         Self {
-            stores: Some(Stores::Replay(WordStores::new(ram.div_ceil(4)))),
+            stores: Some(Stores::Replay(
+                WordStores::new(ram.div_ceil(4)),
+                StoreSteps::new(ram, 0),
+            )),
             ..Self::default()
         }
+    }
+
+    pub(crate) fn begin_replay_segment(&mut self, completed: u64) {
+        let Some(Stores::Replay(_, steps)) = &mut self.stores else {
+            unreachable!("bare replay observer")
+        };
+        steps.completed = completed;
     }
 
     /// Supplying a byte from the capture or the image replaces any CPU
     /// store to it, even if it has the same value.
     pub(crate) fn supplied(&mut self, ram: Range<usize>) {
-        if let Some(Stores::Replay(written)) = &mut self.stores {
+        if let Some(Stores::Replay(written, _)) = &mut self.stores {
             for address in ram {
                 written.lanes[address / 4] &= !(1 << (address % 4));
             }
         }
     }
 
-    pub(crate) fn replay_writer(&self, address: usize, word: [u8; 4]) -> Option<u32> {
-        let Some(Stores::Replay(written)) = &self.stores else {
+    pub(crate) fn replay_writer(&self, address: usize, word: [u8; 4]) -> Option<(u32, u64)> {
+        let Some(Stores::Replay(written, steps)) = &self.stores else {
             return None;
         };
         debug_assert!(address.is_multiple_of(4));
-        written.writer(address / 4, word)
+        Some((written.writer(address / 4, word)?, steps.at(address)))
     }
 
     /// Stores from a discarded continuation cannot explain a new fill.
@@ -353,7 +407,7 @@ impl CodeObserver {
                 });
                 (shadow.writers(line, &bytes), rom)
             }
-            Some(Stores::Replay(_)) => return,
+            Some(Stores::Replay(..)) => return,
             None => ([None; WORDS], [None; WORDS]),
         };
         let replaced = self.filled.insert(line.0, bytes);
@@ -378,16 +432,17 @@ impl CodeObserver {
             return;
         }
         self.seen.insert((line.0, bytes, stores, rom));
-        self.record.lines.push(CodeLine {
+        let entry = CodeLine {
             at,
             physical: line,
             bytes,
             stores,
             rom,
-        });
+        };
         if let Some(capture) = &mut self.capture {
-            capture.filled(at);
+            capture.filled(&entry);
         }
+        self.record.lines.push(entry);
     }
 
     pub(crate) fn tracks_stores(&self) -> bool {
@@ -406,17 +461,18 @@ impl CodeObserver {
         match &mut self.stores {
             Some(Stores::Record(shadow)) => {
                 shadow.cpu.stored(pc as u32, physical.0 as usize, bytes);
+                if let Some(capture) = &mut self.capture {
+                    capture.stored(pc, physical, bytes.len(), ram.clone());
+                }
                 if let Some(ram) = ram {
-                    shadow.origins(ram.clone()).fill(0);
-                    if let Some(capture) = &mut self.capture {
-                        capture.stored(pc, ram);
-                    }
+                    shadow.origins(ram).fill(0);
                 }
             }
-            Some(Stores::Replay(written)) => {
+            Some(Stores::Replay(written, steps)) => {
                 if let Some(ram) = ram {
                     debug_assert_eq!(ram.len(), bytes.len());
                     written.stored(pc as u32, ram.start, bytes);
+                    steps.stored(ram.start, bytes.len());
                 }
             }
             None => {}
@@ -613,12 +669,30 @@ mod tests {
     }
 
     #[test]
+    fn store_positions_preserve_the_full_step_and_only_touch_written_words() {
+        let boundary = STEP_WORDS * 4;
+        let prefix = 1_u64 << 32;
+        let mut steps = StoreSteps::new(boundary * 3, prefix);
+        steps.stored(boundary - 1, 2);
+        assert_eq!(steps.at(boundary - 8), 0);
+        assert_eq!(steps.at(boundary - 4), prefix + 1);
+        assert_eq!(steps.at(boundary), prefix + 1);
+        assert_eq!(steps.at(boundary + 4), 0);
+        steps.completed += 1;
+        steps.stored(boundary - 1, 1);
+        assert_eq!(steps.at(boundary - 4), prefix + 2);
+        assert_eq!(steps.at(boundary), prefix + 1);
+        assert!(steps.pages[2].is_none());
+    }
+
+    #[test]
     fn replay_must_rewrite_only_the_bytes_replaced_by_an_input() {
         let mut replay = CodeObserver::for_replay(8);
         let pc = 0xffff_ffff_8000_1000;
         replay.stored(pc, PhysicalAddress(0), Some(0..8), b"abcdefgh");
-        assert_eq!(replay.replay_writer(0, *b"abcd"), Some(0x8000_1000));
-        assert_eq!(replay.replay_writer(4, *b"efgh"), Some(0x8000_1000));
+        replay.retired(pc, 0);
+        assert_eq!(replay.replay_writer(0, *b"abcd"), Some((0x8000_1000, 1)));
+        assert_eq!(replay.replay_writer(4, *b"efgh"), Some((0x8000_1000, 1)));
 
         // An input replaces the last byte of one word and the first of
         // the next. Even identical replacement values revoke both writers.
@@ -626,11 +700,12 @@ mod tests {
         assert_eq!(replay.replay_writer(0, *b"abcd"), None);
         assert_eq!(replay.replay_writer(4, *b"efgh"), None);
         replay.stored(pc + 4, PhysicalAddress(3), Some(3..4), b"d");
-        assert_eq!(replay.replay_writer(0, *b"abcd"), Some(0x8000_1004));
+        replay.retired(pc + 4, 0);
+        assert_eq!(replay.replay_writer(0, *b"abcd"), Some((0x8000_1004, 2)));
         assert_eq!(replay.replay_writer(4, *b"efgh"), None);
         replay.stored(pc + 8, PhysicalAddress(4), Some(4..5), b"e");
-        assert_eq!(replay.replay_writer(4, *b"efgh"), Some(0x8000_1008));
-        assert_eq!(replay.replay_writer(0, *b"abcd"), Some(0x8000_1004));
+        assert_eq!(replay.replay_writer(4, *b"efgh"), Some((0x8000_1008, 3)));
+        assert_eq!(replay.replay_writer(0, *b"abcd"), Some((0x8000_1004, 2)));
     }
 
     #[test]

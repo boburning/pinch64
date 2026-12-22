@@ -1269,15 +1269,20 @@ A full-line copy can still verify the version against the image.
 
 All four bytes must agree with both the last replay CPU stores and replay
 RAM. The values can differ if code enables caching. Several stores can
-assemble a word. For the last replay store to any byte of the word, the
-low 32 bits of its PC must also match the recorded PC. Placed code, PI
-buffers and external bytes clear store evidence for the bytes they supply.
+assemble a word. For the last store touching any byte of the word, replay
+must match both the low 32 bits of the PC and the instruction's position
+in the captured producer. A delay slot counts as its own instruction.
+Placed code, PI buffers and external bytes clear store evidence for the
+bytes they supply.
 Only inputs applied before the check affect it.
 
 For example, excluding the helper that ran LL can make replay retire SC
 without writing. An earlier SW of the same value leaves the bytes correct
 but the writer wrong. A later SW after an instruction-cache fill cannot
-fix that fill either. Compare with a capture that includes LL.
+fix that fill either. Even two visits to the same SW can differ. If a
+failed SC redirects the second SW elsewhere, the first SW still leaves
+the expected PC and bytes. That earlier visit cannot verify the word.
+Compare with a capture that includes LL.
 
 A restore ends the current segment. Replay checks earlier fills on their
 own path, even if guest ticks repeat. It starts again with a fresh machine.
@@ -1293,9 +1298,11 @@ ordered retired PCs and instruction words. If data placed over code makes
 replay run a different instruction, the segment counts toward
 `exit_mismatches` even when the final PC and output agree.
 
-The record names one PC per word. It cannot distinguish repeated stores
-at that PC or identify each byte's writer. The exported version file omits
-writer PCs. Repeat the capture and replay to check an older result.
+The record still names one PC per word. Capture keeps the last store's
+position separately for each checked word at a retained fill. It does
+not identify each contributing byte's writer or change which fills are
+distinct. The exported version file omits writer PCs and store positions.
+Repeat the capture and replay to check an older result.
 Replay continues past a mismatch with captured values, so require both
 mismatch counts to be 0 and the step counts to agree. Any `dropped`
 capture or record entries prevent replay, even after a record drain.
