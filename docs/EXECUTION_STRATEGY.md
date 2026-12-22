@@ -1000,14 +1000,15 @@ on a wrong boot entry address. An unscored follow-up with that fixed then
 stopped at a device access from library code that it did not recognize. The
 second candidate keeps the game's own kernel running and leaves devices, RSP,
 RDP, audio, saves and snapshots to the existing machine. It replaces only
-ordinary CPU instructions. An interpreter over live memory runs everything by
-default. Code that runs often is found, translated and compiled in the
-background, and used when it is ready. No title, library or service is
-recognized. The research branch in
-[#1832](https://github.com/boburning/pinch64/pull/1832) is not merged.
+ordinary CPU instructions. An interpreter over live memory runs them by default.
+Code that runs often is found, translated and compiled in the background, and
+used when it is ready. No title, library or service is recognized. The research
+branch in [#1832](https://github.com/boburning/pinch64/pull/1832) is not merged.
 
-The [recorded result](https://github.com/boburning/pinch64/issues/4#issuecomment-7939309313) supports these claims for the frozen build, on
-one Linux cloud host with a software renderer:
+The [recorded
+result](https://github.com/boburning/pinch64/issues/4#issuecomment-7939309313)
+supports these claims for the frozen build, on one Linux cloud host with a
+software renderer:
 
 - Fully interpreted and prepared runs matched on every printed field and in
   final state, in the two development games and the untouched game. On a
@@ -1015,25 +1016,29 @@ one Linux cloud host with a software renderer:
 - The untouched game ran once from a cold start into interactive play. The
   runtime, input route and pass rule were fixed first. No code, setting or
   per-game fact was added afterwards.
-- Input, audio output, an ordinary save with reload, the guest's pause menu,
-  replaced code and snapshot continuation were each exercised in at least one
-  game or test. This is not a library-wide compatibility claim.
+- Input, audio frame production (counted, not listened to), an ordinary save
+  with reload, the guest's pause menu, replaced code and snapshot continuation
+  were each exercised in at least one game or test. Some of these checks used a
+  development build. This is not a library-wide compatibility claim.
 - The contract is not the exact machine's. Caches are not modeled, each
   instruction that this runtime runs costs two CPU ticks, and Inexact is not
-  maintained. Tests of those behaviors fail as declared.
+  maintained. All 71 nemu64-test failures are tests of cache contents or
+  Inexact.
 
 The simpler CPU contract and its interpreter cut the emulation thread's CPU time
 by 30 to 44% over whole routes in the three games, against the ordinary machine.
 Their effects were not separated. That is a different contract, not a faster
-version of the same machine, and no player speed was measured. Native code added
-16% in the untouched game and nothing clear in the other two, although at least
-97% of the engine's instructions were native. In single profiles of play, the
-RSP and its DMA took 35 to 57% of the emulation thread. CPU interpretation took
-10 to 30%, which is about the most that native CPU code can remove. Speed
-therefore needs cheaper RSP execution as well as CPU work. An [earlier
+version of the same machine, and no player speed was measured. Native code saved
+a further 16% in the untouched game, which stands still for most of its play
+window, and nothing clear in the other two, although at least 97% of the
+engine's instructions were native. In single profiles of play, the RSP and its
+DMA took 35 to 57% of the emulation thread. CPU interpretation took 10 to 30%,
+which is about the most that native CPU code can remove. Speed therefore needs
+cheaper RSP execution as well as CPU work. An [earlier
 test](https://github.com/boburning/pinch64/issues/10#issuecomment-7920270826) of
-looser RSP and DMA timing alone gained about 1.13 times on the ordinary player.
-The [next test](IMPLEMENTATION_PLAN.md#december-22-status) uses looser timing to
+looser RSP and DMA timing alone made the ordinary machine's emulation thread
+about 1.13 times as fast in headless runs, and wall time about 1.07 times. The
+[next test](IMPLEMENTATION_PLAN.md#december-22-status) uses looser timing to
 allow cheaper RSP code. Wider compiled coverage under the present contract does
 not reopen the question.
 
@@ -1041,8 +1046,9 @@ not reopen the question.
 
 The stop/reopen rules in this section govern the measured block, trace,
 prepared-unit and resident-unit campaigns, including their tested relaxed
-variants. They are not feasibility bounds or entry criteria for E20's
-service-level prepared runtime. E20 has its own declared behavior and cost model.
+variants. They are not feasibility bounds or entry criteria for E20's prepared
+runtimes, whether they replace services or keep the game's own kernel. Each has
+its own declared behavior and cost model.
 
 Decision of December 20, 2026, recorded on
 [#3](https://github.com/boburning/pinch64/issues/3#issuecomment-7879290129)
