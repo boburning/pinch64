@@ -15,6 +15,17 @@ Use the SPDX identifier `GPL-3.0-or-later` for original source where the format
 supports it. The full GPL version 3 text is included in `LICENSE`; the grant above
 provides the later-version option.
 
+## Pinch64 desktop artwork
+
+On 22 December 2026 the owner confirmed authority and approved inclusion of
+the v3.1 Shell P icons, flat wordmarks and welcome mascot in the public
+Pinch64 repository and desktop builds. Artwork rights are reserved. The
+software license does not grant a separate license to reuse the artwork.
+The [asset record](docs/FRONTEND.md#brand-permissions) identifies the
+approved files, their sources and how to replace them.
+
+## Other material
+
 Third-party code, headers, shaders, tools, and diagnostic fixtures retain their
 original copyright notices and license terms. The [dependency and provenance
 records](docs/DEPENDENCIES.md#versions-provenance-and-patches) identify the

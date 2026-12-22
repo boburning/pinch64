@@ -44,27 +44,38 @@ capabilities. The prototype supplies design evidence for later roadmap owners.
 | `Pinch64-v03(1).zip` | Private historical prototype, research, workflow references and browser evidence | `a63868778ddd11c08cb019e9c8a40a50915e5c316a1f886fac563a8cd1d1fa3d` |
 | `pinch64_v3.1_qualification_report.md` | Scope and results of the brand-package checks | `17306dd5ddb8c371c7fbfd4b9c010bf64306f2c49e6c59e5cbdfae40be3a98df` |
 
-Retain these source archives with the maintainer outside the software tree.
-Derive public application resources from the production package only after
-permission is recorded. Select only the variants each platform uses. In ordinary
-UI, prefer the functional light and dark wordmarks and native app icon, with a
-small optional mascot at first launch or in About. The illustrated title and
-campaign art belong in optional promotional contexts. For local evaluation,
-`--brand-dir` accepts the extracted production `runtime/` directory without
-changing the application bundle. Default builds use a text wordmark and platform
-icon behavior. The separate [artwork plan](ARTWORK.md) owns optional game art.
+Keep source archives, creative history, campaign artwork and private previews
+outside the software tree. The [desktop player](../crates/pinch64-slint/README.md)
+embeds the light and dark marks, window icon and empty Home illustration.
+High contrast uses live product text and omits the illustration. Keep the
+game picture, controls, status and recovery messages clear of decorative art.
+The separate [artwork plan](ARTWORK.md) owns optional game art.
 
 ### Brand permissions
 
-The software license covers original code. Public use of the supplied marks,
-mascot, promotional art and their derivatives requires the owner to record
-authority and scope. Keep the current brand archives, embedded previews and
-captures containing that art private. The packages document generated or
-AI-edited imagery with selected inputs and alpha/export recipes. Editable mark
-and layout sources have their own provenance. Record verified human
-contributions and the sources, service terms and permissions that apply to
-each family. Preserve factual credits without assuming ownership of every
-generated element. See the [U.S. Copyright Office guidance](https://copyright.gov/newsnet/2025/1060.html).
+On 22 December 2026 the owner confirmed authority and approved the following
+v3.1 files for the public Pinch64 repository and desktop builds, with artwork
+rights reserved. See [COPYING.md](../COPYING.md), also shipped with the player.
+These are unmodified, manifest-verified exports from the production package.
+Paths on the left are relative to its `runtime/` directory. The Slint assets
+are in [ui/brand](../crates/pinch64-slint/ui/brand) under their original filenames.
+
+| Production file | Use |
+| --- | --- |
+| `icons/pinch64-256.png` | Slint window icon |
+| `icons/windows/pinch64.ico` | Windows MSVC executable resource |
+| `icons/linux/hicolor/scalable/apps/pinch64.svg` | [AppImage icon](../tools/package/appimage/pinch64.svg) |
+| `wordmarks/pinch64-flat.svg`, `wordmarks/pinch64-flat-dark.svg` | Light and dark headers |
+| `illustrations/mascot-384.png` | Empty Home with space beside the actions |
+
+The Shell P icons and path-based lettering derive from editable artwork.
+The mascot is a selected AI-generated or AI-edited illustration exported
+with the production opacity correction. No font files are included. Keep
+the source lock, generation and editing history, and export recipes with
+the private originals. To rebrand a build, replace the files above and
+update the accompanying notices. A runtime override leaves packaged icons
+and embedded assets intact. This approval does not cover other artwork,
+additional distribution contexts or trademark clearance.
 
 Consider [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) for eligible
 non-mark illustrations where the owner can grant rights. It permits

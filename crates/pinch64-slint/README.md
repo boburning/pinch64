@@ -53,6 +53,15 @@ in the profile. Closing while minimized or in fullscreen keeps the last
 windowed size and maximized state. Pinch64 fits the size to the current
 display and leaves positioning to the desktop.
 
+## Desktop artwork
+
+The [v3.1 artwork](../../docs/FRONTEND.md#brand-permissions) ships with the
+player. To preview replacements, pass `--brand-dir` followed by the extracted
+production `runtime` directory. Each available window icon, flat wordmark or
+mascot overrides its bundled counterpart for that run. Missing or unreadable
+files leave the defaults in place. The executable and AppImage icons stay
+the same.
+
 ## Start and finish a session
 
 1. Choose **Open game** or append the quoted game path to the launch
