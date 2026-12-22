@@ -108,14 +108,17 @@ pub struct Options {
     pub withhold: Option<u64>,
     /// Timing parameters, for choosing the frozen ones.
     pub contract: Contract,
+    /// Run every lap of an RSP loop that waits for DPC_CURRENT, to compare
+    /// with passing the steady ones.
+    pub every_lap: bool,
 }
 
 impl Options {
     /// `PINCH64_HYBRID=interpret|rsp|prepare`, `PINCH64_HYBRID_CACHE=DIR`,
     /// `PINCH64_HYBRID_FIXED=1`, `PINCH64_HYBRID_COMPILER=clang|cranelift`,
-    /// `PINCH64_HYBRID_WITHHOLD=N`, `PINCH64_HYBRID_SLICE=TICKS` and
-    /// `PINCH64_HYBRID_RSP=HALF_TICKS`. `None` when the runtime is not
-    /// requested.
+    /// `PINCH64_HYBRID_WITHHOLD=N`, `PINCH64_HYBRID_SLICE=TICKS`,
+    /// `PINCH64_HYBRID_RSP=HALF_TICKS` and `PINCH64_HYBRID_EVERY_LAP=1`.
+    /// `None` when the runtime is not requested.
     pub fn from_environment() -> Option<Self> {
         let mode = std::env::var("PINCH64_HYBRID").ok()?;
         assert!(
@@ -151,6 +154,7 @@ impl Options {
                 .ok()
                 .map(|count| count.parse().expect("a count")),
             contract,
+            every_lap: setting("PINCH64_HYBRID_EVERY_LAP").is_some_and(|value| value != 0),
         })
     }
 }
@@ -741,6 +745,10 @@ impl FlatEngine for Hybrid {
         if let Some(code) = &mut self.code {
             code.pages_written(pages);
         }
+    }
+
+    fn pass_polls(&self) -> bool {
+        !self.options.every_lap
     }
 
     fn as_any(&mut self) -> &mut dyn std::any::Any {

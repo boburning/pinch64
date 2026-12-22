@@ -25,6 +25,12 @@ instructions and RSP words:
    the words that direct control flow reaches from them. It runs only while
    IMEM holds exactly those words. BREAK and the COP0 moves that act on
    something take the core's own RSP step.
+5. An RSP loop that only reads DPC_CURRENT until it changes passes its steady
+   laps at once. The core finds the loop by its instruction words, with the
+   check that the reference machine already uses for it. A lap leaves every
+   register and memory byte as it found them, so only host time changes. This
+   is the one place where the shape of guest code matters. It names no title
+   or library.
 
 Interpreted and prepared code expand the same per-instruction C in
 `csrc/sem.h` and `csrc/rsp.h`. They stop at the same instructions, so preparation, and how
@@ -79,8 +85,11 @@ Neither is checked. A cached library is used only if its manifest and its own
 bytes have the digests recorded with them. That finds damage, not tampering.
 
 `PINCH64_HYBRID_REQUEST=N` runs at most `N` instructions per request and
-`PINCH64_HYBRID_RELOAD=N` saves and reloads the machine every `N` fields. Neither
-may change anything a run reports.
+`PINCH64_HYBRID_RELOAD=N` saves and reloads the machine every `N` fields.
+Neither may change anything a run reports. `PINCH64_HYBRID_EVERY_LAP=1` runs
+every lap of an RSP loop that waits for DPC_CURRENT. It may change no guest
+state, digest or picture. The RSP word and step counters do differ, so shares
+of them are not comparable between the two.
 
 ## Tests
 
@@ -101,7 +110,11 @@ snapshots and prepared code leave guest state alone, with events placed on
 the ticks where a drawing pause could reorder them.
 `tests/machine.rs` boots a small guest in a whole machine. It continues
 snapshots in new machines, including from an exception vector,
-and restores to before a code change.
+and restores to before a code change. It also runs an RSP wait for the RDP
+with its laps passed and with every lap run, and compares the machines.
+`tests/polls.rs` compares waits with laps passed against the same words run
+one at a time, for several word costs and slice lengths. The loops include
+ones that only look like a wait. Two lap counts are written by hand.
 
 The reference CPU is also what runs refused instructions, so agreement with it
 is not independent. nemu64-test, whose expectations come from hardware, is the

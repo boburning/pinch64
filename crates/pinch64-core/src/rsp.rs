@@ -154,6 +154,21 @@ impl CurrentPoll {
     }
 }
 
+/// Whole laps of `lap` half ticks that fit in `room` half ticks and whose
+/// reads return what the read at half tick `read_at` did. The read `k` laps
+/// later runs at half tick `read_at + k * lap`, in tick half of that.
+#[cfg(feature = "flat-runtime")]
+fn flat_steady_laps(view: &crate::dp::CurrentView, read_at: u64, lap: u64, room: u64) -> u64 {
+    if !view.known() {
+        return 0;
+    }
+    let last = view
+        .steady_through(read_at / 2)
+        .saturating_mul(2)
+        .saturating_add(1);
+    (last.saturating_sub(read_at) / lap).min(room / lap)
+}
+
 #[cfg(test)]
 thread_local!(pub(crate) static SKIPPED_POLL_LAPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
 
@@ -605,6 +620,83 @@ impl Rsp {
     pub(crate) fn next_moves_dpc(&self) -> bool {
         let word = self.memory.instruction(self.pc);
         word >> 26 == 0x10 && word >> 11 & 0x18 == 8
+    }
+
+    /// The DPC_CURRENT read at the PC, as its address and word.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn flat_current_read(&self) -> Option<(u16, u32)> {
+        let word = self.memory.instruction(self.pc);
+        current_read(word).then_some((self.pc, word))
+    }
+
+    /// The half ticks to pass after the DPC_CURRENT `read` ran at half tick
+    /// `read_at` with words costing `cost`: the whole laps of its poll that
+    /// end by `target` and whose reads return the same value. `view` gives
+    /// what DPC_CURRENT reports and is asked only inside a poll. Also
+    /// returns the laps.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn flat_poll_pass<'a>(
+        &self,
+        read: (u16, u32),
+        read_at: u64,
+        target: u64,
+        cost: u64,
+        view: impl FnOnce() -> &'a crate::dp::CurrentView,
+    ) -> (u64, u64) {
+        let Some(words) = self.flat_poll_words(read) else {
+            return (0, 0);
+        };
+        let lap = words * cost;
+        let room = target.saturating_sub(read_at + cost);
+        let laps = flat_steady_laps(view(), read_at, lap, room);
+        (laps * lap, laps)
+    }
+
+    /// The words in one lap of a DPC_CURRENT poll whose `read` has just
+    /// run, when the lap after it returns to the read with every register
+    /// and memory byte as now. A read in the slot of a taken branch leaves
+    /// the lap, so execution must continue at the word after the read.
+    #[cfg(feature = "flat-runtime")]
+    fn flat_poll_words(&self, (pc, word): (u16, u32)) -> Option<u64> {
+        // The read is no branch and does not halt, so nothing is pending.
+        debug_assert!(!self.taken_slot && self.resume_pc.is_none() && !self.halted);
+        if self.pc != (pc + 4) & Self::PC_MASK {
+            return None;
+        }
+        CurrentPoll::at(&self.memory, pc, word)
+            .filter(|poll| poll.returns(&self.registers, &self.memory))
+            .map(|poll| poll.words)
+    }
+
+    /// Run words that each take `cost` half ticks from `time` until fewer
+    /// than `cost` remain before `target`, as [`crate::Machine`] does under
+    /// the flat contract when every word takes this step. A read sees
+    /// `view` at its tick. With `pass`, steady poll laps pass as they do
+    /// there. Returns the time reached and the laps passed.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn flat_run_polling(
+        &mut self,
+        view: &crate::dp::CurrentView,
+        mut time: u64,
+        target: u64,
+        cost: u64,
+        pass: bool,
+    ) -> (u64, u64) {
+        let mut passed = 0;
+        while target.saturating_sub(time) >= cost {
+            let read = self.flat_current_read();
+            let tick = time / 2;
+            self.flat_step(&mut CurrentDpc { view, tick })
+                .expect("a word that this step runs");
+            let read_at = time;
+            time += cost;
+            if pass && let Some(read) = read {
+                let (span, laps) = self.flat_poll_pass(read, read_at, target, cost, || view);
+                time += span;
+                passed += laps;
+            }
+        }
+        (time, passed)
     }
 
     /// Run the word at the PC with no pipeline model. An error leaves it to
