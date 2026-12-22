@@ -1348,6 +1348,28 @@ fn new_games_do_not_scroll_the_list_away_from_the_reader() {
     assert_eq!(opened.get(), 0);
     keystroke(&ui, Key::Return);
     assert_eq!(opened.get(), 1);
+
+    // A search that hides the selected game starts at its first match.
+    let field = ElementHandle::find_by_accessible_label(&ui, "Search games")
+        .next()
+        .unwrap();
+    let window = ui.as_weak();
+    let results = rows(40);
+    ui.on_library_search(move |_| {
+        let ui = window.unwrap();
+        ui.set_library_games(results.clone());
+        ui.set_library(crate::LibraryView {
+            key: "7".into(),
+            selected: -1,
+            searching: true,
+            ..ui.get_library()
+        });
+    });
+    field.set_accessible_value("z");
+    draw(&ui);
+    draw(&ui);
+    let first = shown("1 of 40. 0.z64").unwrap();
+    assert!(first.absolute_position().y >= list.absolute_position().y - 1.);
     ui.hide().unwrap();
 }
 

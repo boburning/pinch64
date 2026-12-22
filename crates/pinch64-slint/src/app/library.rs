@@ -336,6 +336,10 @@ impl Library {
         else {
             return;
         };
+        // Never do the opposite of what the button said.
+        if favorite != self.view.favorite {
+            return;
+        }
         match Favorites::set(profile, id, !favorite) {
             Ok(favorites) => {
                 self.favorites = favorites;
@@ -446,11 +450,15 @@ fn labels(games: &[Game]) -> Vec<String> {
 }
 
 impl Desktop {
-    pub(super) fn library_selected(&mut self, row: i32, key: &str) {
+    pub(super) fn library_selected(&mut self, ui: &AppWindow, row: i32, key: &str) {
         if self.library.view.key == key
             && let Ok(row) = usize::try_from(row)
         {
             self.library.select(row);
+            // The favorite button is about this game now.
+            if self.library.project(ui) {
+                self.menu.invalidate();
+            }
         }
     }
 

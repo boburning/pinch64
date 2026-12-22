@@ -208,6 +208,20 @@ fn games_folder_lists_checks_and_opens() {
     assert_eq!(std::fs::read(&choice).unwrap(), b"damaged");
 }
 
+/// A ZIP with two games.
+fn several() -> Vec<u8> {
+    let mut second = ROM.to_vec();
+    *second.last_mut().unwrap() ^= 0x40;
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in [("a.z64", ROM), ("b.z64", &second)] {
+        archive
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut archive, bytes).unwrap();
+    }
+    archive.finish().unwrap().into_inner()
+}
+
 fn type_text(ui: &AppWindow, text: &str) {
     for letter in text.chars() {
         for event in [
@@ -334,8 +348,29 @@ fn search_and_favorites_follow_the_game() {
         ["Zeta.z64 (favorite)", "Alpha One.z64", "Beta.z64"]
     );
 
+    // The button is about the selected game at once, with no other event.
+    std::fs::write(folder.join("Many.zip"), several()).unwrap();
+    check_again(&ui, LibraryStatus::Ready);
+    assert_eq!(rows(&ui).len(), 4);
+    let enabled = |label: &str| button(&ui, label).accessible_enabled() == Some(true);
+    for (add, enabled_now) in [(false, true), (true, true), (true, true), (true, false)] {
+        key(&ui, Key::DownArrow);
+        assert_eq!(shows(&ui, "Add favorite"), add);
+        assert_eq!(shows(&ui, "Remove favorite"), !add);
+        let label = if add {
+            "Add favorite"
+        } else {
+            "Remove favorite"
+        };
+        assert_eq!(enabled(label), enabled_now);
+    }
+    key(&ui, Key::UpArrow);
+    assert!(enabled("Add favorite"));
+    std::fs::remove_file(folder.join("Many.zip")).unwrap();
+    check_again(&ui, LibraryStatus::Ready);
+    key(&ui, Key::Home);
+
     // By keyboard: from the list past Done, Choose folder and Check again.
-    key(&ui, Key::DownArrow);
     for _ in 0..4 {
         key(&ui, Key::Tab);
     }

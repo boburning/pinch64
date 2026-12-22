@@ -68,8 +68,9 @@ component SearchField inherits Rectangle {
         input := TextInput {
             // Keep the cursor in view in a long search.
             private property <length> shift;
-            x: min(0px, max(parent.width - self.width, self.shift));
-            width: max(parent.width, self.preferred-width + self.text-cursor-width);
+            x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.shift));
+            // Leave room for a cursor at the end, also on the right.
+            width: max(parent.width - self.text-cursor-width, self.preferred-width);
             height: parent.height;
             single-line: true;
             enabled: root.enabled;
@@ -135,15 +136,20 @@ export component LibraryPanel inherits Rectangle {
 
     private property <string> key: root.library.key;
     private property <bool> chosen: root.library.folder != "";
-    private property <bool> failing: root.library.status != LibraryStatus.checking && root.library.status != LibraryStatus.ready;
+    private property <bool> checking: root.library.status == LibraryStatus.checking;
+    // What the search found matters more than an incomplete check, but not
+    // more than a failure. A running check can still find a first match.
+    private property <bool> counting: root.library.searching && (root.rows.length > 0 || !root.checking)
+        && (root.checking || root.library.status == LibraryStatus.ready || root.library.status == LibraryStatus.partial);
+    private property <bool> failing: !root.checking && root.library.status != LibraryStatus.ready && !root.counting;
     private property <string> status:
         root.library.status == LibraryStatus.not-saved ? @tr("Couldn’t save this choice. Check the profile folder.")
         : root.library.status == LibraryStatus.no-picker ? @tr("Couldn’t open the folder chooser.")
         : root.library.status == LibraryStatus.favorite-not-saved ? @tr("Couldn’t save your favorites. Check the profile folder.")
         : !root.chosen ? @tr("Choose the folder that holds your games. Pinch64 lists them here and leaves the files as they are.")
-        : root.library.searching && root.rows.length == 0 ? @tr("No games match your search.")
-        : root.library.searching && !root.failing ? @tr("{n} game found" | "{n} games found" % root.rows.length)
-        : root.library.status == LibraryStatus.checking ? (root.library.total == 0 ? @tr("Looking for games…")
+        : root.counting && root.rows.length == 0 ? @tr("No games match your search.")
+        : root.counting ? @tr("{n} game found" | "{n} games found" % root.rows.length)
+        : root.checking ? (root.library.total == 0 ? @tr("Looking for games…")
             : @tr("Checking file {} of {}…", root.library.done, root.library.total))
         : root.library.status == LibraryStatus.unreachable ? @tr("Can’t reach this folder. Reconnect its drive, then check again.")
         : root.library.status == LibraryStatus.empty-drive ? @tr("None of these games is in the folder now. Reconnect its drive, then check again.")
@@ -152,7 +158,15 @@ export component LibraryPanel inherits Rectangle {
         : @tr("{n} game" | "{n} games" % root.rows.length);
 
     // Rows change while files are checked. Their selection follows the game.
-    changed key => { list.keep-row(root.library.selected); }
+    private property <bool> searched;
+    changed key => {
+        if (root.searched) {
+            root.searched = false;
+            list.restart(root.library.selected);
+        } else {
+            list.keep-row(root.library.selected);
+        }
+    }
 
     background: Theme.surface;
     border-color: Theme.divider;
@@ -240,7 +254,12 @@ export component LibraryPanel inherits Rectangle {
                 field := SearchField {
                     label: @tr("Search games");
                     enabled: root.enabled && root.chosen;
-                    edited(text) => { root.search(text); }
+                    edited(text) => {
+                        let before = root.key;
+                        root.search(text);
+                        // Another space changes no rows.
+                        if (root.key != before) { root.searched = true; }
+                    }
                     // Neither key opens a game. The list needs its own press.
                     leave => { list.enter(); }
                 }
@@ -278,12 +297,25 @@ export component LibraryPanel inherits Rectangle {
                     private property <length> gap: 8px;
                     // Room that the row has left, shared by its buttons.
                     private property <length> spare: (self.width - 4 * self.gap - done.unwrapped-width - choose.unwrapped-width
-                        - again.unwrapped-width - favorite.unwrapped-width - open.unwrapped-width) / 5;
+                        - again.unwrapped-width - self.favorite-width - open.unwrapped-width) / 5;
+                    // Both captions, so the row keeps its shape as they change.
+                    private property <length> favorite-width: max(add.preferred-width, remove.preferred-width) + 24px;
                     private property <bool> stacked: self.spare < 0px;
                     height: self.stacked ? open.y + open.height : done.height;
 
                     pure function row-x(start: length, size: length) -> length {
                         return self.stacked ? 0px : Theme.rtl ? self.width - start - size : start;
+                    }
+
+                    add := Text {
+                        visible: false;
+                        text: @tr("Add favorite");
+                        accessible-role: none;
+                    }
+                    remove := Text {
+                        visible: false;
+                        text: @tr("Remove favorite");
+                        accessible-role: none;
                     }
 
                     done := WrappedButton {
@@ -320,10 +352,10 @@ export component LibraryPanel inherits Rectangle {
                     favorite := WrappedButton {
                         viewport: scroll.bounds;
                         reveal(position, size) => { scroll.reveal(position, size); }
-                        width: parent.stacked ? parent.width : self.unwrapped-width + parent.spare;
+                        width: parent.stacked ? parent.width : parent.favorite-width + parent.spare;
                         x: parent.row-x(done.width + parent.gap + choose.width + parent.gap + again.width + parent.gap, self.width);
                         y: parent.stacked ? again.y + again.height + parent.gap : 0px;
-                        caption: root.library.favorite ? @tr("Remove favorite") : @tr("Add favorite");
+                        caption: root.library.favorite ? remove.text : add.text;
                         description: root.library.several ? @tr("A ZIP with several games can’t be a favorite.") : "";
                         enabled: root.enabled && list.current-item >= 0 && !root.library.several;
                         revision: scope.revision;

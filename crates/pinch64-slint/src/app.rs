@@ -274,12 +274,12 @@ impl Desktop {
                 state.borrow_mut().library_search(&ui, &text);
             }
         });
-        let state = Rc::downgrade(&desktop);
+        let (state, window) = weak();
         ui.on_library_selected(move |row, key| {
-            if let Some(state) = state.upgrade()
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade())
                 && let Ok(mut desktop) = state.try_borrow_mut()
             {
-                desktop.library_selected(row, &key);
+                desktop.library_selected(&ui, row, &key);
             }
         });
         let (state, window) = weak();
