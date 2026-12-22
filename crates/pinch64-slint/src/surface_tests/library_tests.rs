@@ -74,8 +74,10 @@ fn checked(ui: &AppWindow, status: LibraryStatus) {
 }
 
 fn check_again(ui: &AppWindow, status: LibraryStatus) {
+    // A quick check can end before its first observation. Its key is new.
+    let key = ui.get_library().key;
     button(ui, "Check again").invoke_accessible_default_action();
-    assert_eq!(ui.get_library().status, LibraryStatus::Checking);
+    assert_ne!(ui.get_library().key, key);
     checked(ui, status);
 }
 

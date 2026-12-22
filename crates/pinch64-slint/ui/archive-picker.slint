@@ -38,7 +38,18 @@ component GameRows inherits ListView {
     accessible-item-count: root.model.length;
     accessible-delegate-focus: root.current-item;
 
+    // Whether the reader left the selected row in view. New rows clear the
+    // selection for a moment, which says nothing about that.
+    private property <bool> following: true;
+    changed can-open => {
+        if (root.current-item >= 0) { root.following = root.can-open; }
+    }
+
     protected function keep(index: int) {
+        if (root.following) {
+            root.select(index, false);
+            return;
+        }
         root.from-end = false;
         root.selection-key = root.request-key;
         root.selection = index;
@@ -153,9 +164,14 @@ component GameRows inherits ListView {
 // Games to pick from, for a ZIP or the games folder. A new request-key
 // clears the selection.
 export component GameList inherits GameRows {
-    // Select the row that a game moved to, without scrolling to it.
+    // Select the row that a game moved to. Scroll to it only if the reader
+    // did not scroll away from it.
     public function keep-row(index: int) {
         root.keep(index);
+    }
+
+    public function show-row() {
+        root.select(root.current-item, false);
     }
 
     public function navigate(forward: bool) {

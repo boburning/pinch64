@@ -262,9 +262,13 @@ impl Library {
         self.selected = self.games.get(row).cloned();
     }
 
+    fn shown_status(&self) -> LibraryStatus {
+        self.trouble.unwrap_or(self.status)
+    }
+
     pub(super) fn project(&mut self, ui: &AppWindow) -> bool {
         let mut rows = self.observe();
-        self.view.status = self.trouble.unwrap_or(self.status);
+        self.view.status = self.shown_status();
         self.view.selected = self
             .selected
             .as_ref()
@@ -494,9 +498,13 @@ mod tests {
         assert!(news.upgrade().is_some(), "the check is still stuck");
         // It ends by itself once the drive answers.
         drop(turn);
-        while news.upgrade().is_some() {
+        for _ in 0..2000 {
+            if news.upgrade().is_none() {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
+        assert!(news.upgrade().is_none());
         assert!(!fixture.stored());
 
         // One that may finish does store its index.
@@ -519,6 +527,24 @@ mod tests {
         finish(&mut library);
         assert_eq!(library.status, LibraryStatus::Ready);
         assert_eq!(library.games.len(), 1);
+    }
+
+    #[test]
+    fn a_running_check_does_not_hide_why_a_choice_failed() {
+        let fixture = Fixture::new();
+        let (mut library, stops, turn) = held(&fixture.profile);
+        library.show(&fixture.profile);
+        stops.recv().unwrap();
+        let choice = fixture.profile.join("library-folder.bin");
+        std::fs::write(&choice, b"damaged").unwrap();
+        library.choose(&fixture.profile, fixture.profile.clone());
+        drop(turn);
+        finish(&mut library);
+        assert_eq!(library.shown_status(), LibraryStatus::NotSaved);
+        assert_eq!(library.folder.as_ref(), Some(&fixture.folder));
+        library.begin(&fixture.profile);
+        finish(&mut library);
+        assert_eq!(library.shown_status(), LibraryStatus::Ready);
     }
 
     #[test]

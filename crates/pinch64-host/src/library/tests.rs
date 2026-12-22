@@ -199,6 +199,17 @@ fn a_renamed_only_game_is_not_an_absent_folder() {
 }
 
 #[test]
+fn a_removed_file_that_was_no_game_is_not_an_absent_folder() {
+    let scratch = Scratch::new();
+    let other = scratch.put("other.z64", b"not a game");
+    let mut index = scratch.index();
+    scan(&mut index);
+    fs::remove_file(other).unwrap();
+    assert_eq!(scan(&mut index), (Summary::default(), 0));
+    assert!(index.files.is_empty());
+}
+
+#[test]
 fn a_folder_past_the_depth_limit_is_reported_and_keeps_no_removed_file() {
     let scratch = Scratch::new();
     scratch.put("1/2/3/4/5/6/7/8/in.z64", &game(1));

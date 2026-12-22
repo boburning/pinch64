@@ -74,6 +74,8 @@ export component LibraryPanel inherits Rectangle {
                 scroll.reveal(list.absolute-position.y, list.height);
             } else if (list.can-open && root.enabled) {
                 root.action(LibraryAction.open, list.current-item, root.key);
+            } else {
+                list.show-row();
             }
         }
 

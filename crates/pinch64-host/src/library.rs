@@ -117,8 +117,8 @@ impl Index {
         };
         // An unmounted drive can leave an empty folder behind. Keep the
         // whole index then. Otherwise a file that is gone was removed.
-        let absent =
-            !self.files.is_empty() && !self.files.keys().any(|path| found.contains_key(path));
+        let absent = self.files.values().any(|entry| entry.kind != Kind::Other)
+            && !self.files.keys().any(|path| found.contains_key(path));
         self.files.retain(|path, entry| {
             entry.missing = !found.contains_key(path);
             !entry.missing || absent || full || unread.iter().any(|below| path.starts_with(below))
@@ -322,7 +322,11 @@ fn walk(
                 }
             };
             let path = below.join(entry.file_name());
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let Ok(kind) = entry.file_type() else {
+                unread.push(path);
+                continue;
+            };
+            if kind.is_dir() {
                 if depth < DEPTH_LIMIT {
                     folders.push((path, depth + 1));
                 } else {

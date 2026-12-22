@@ -1268,5 +1268,56 @@ fn new_games_do_not_scroll_the_list_away_from_the_reader() {
     draw(&ui);
     let row = shown("1 of 41. 0.z64").unwrap();
     assert_eq!(row.accessible_item_selected(), Some(true));
+
+    // A selected row that was in view stays in view as rows sort in.
+    ui.set_library_games(rows(80));
+    let show = |key: &str, selected| {
+        ui.set_library(crate::LibraryView {
+            key: key.into(),
+            selected,
+            ..ui.get_library()
+        });
+        draw(&ui);
+        draw(&ui);
+        assert_eq!(
+            button(&ui, "Open selected game").accessible_enabled(),
+            Some(true),
+            "{key}"
+        );
+    };
+    show("3", 12);
+    show("4", 60);
+
+    // So does the last game when the panel opens again.
+    let view = ui.get_library();
+    ui.set_library(crate::LibraryView::default());
+    draw(&ui);
+    ui.set_library(crate::LibraryView {
+        key: "5".into(),
+        selected: -1,
+        ..view
+    });
+    draw(&ui);
+    show("6", 60);
+
+    // Enter on a row that was scrolled away shows it. The next one opens it.
+    let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = opened.clone();
+    ui.on_library_action(move |_, row, _| {
+        assert_eq!(row, 60);
+        count.set(count.get() + 1);
+    });
+    let list = ElementHandle::find_by_element_id(&ui, "LibraryPanel::list")
+        .next()
+        .unwrap();
+    wheel(&ui, &list, false, 1500.);
+    draw(&ui);
+    assert!(shown("61 of 80. 60.z64").is_none());
+    keystroke(&ui, Key::Return);
+    draw(&ui);
+    assert!(shown("61 of 80. 60.z64").is_some());
+    assert_eq!(opened.get(), 0);
+    keystroke(&ui, Key::Return);
+    assert_eq!(opened.get(), 1);
     ui.hide().unwrap();
 }
