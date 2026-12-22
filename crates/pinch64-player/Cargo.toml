@@ -11,6 +11,8 @@ native-cpu = ["pinch64-host/native-cpu"]
 
 [dependencies]
 getrandom = "0.4.4"
+# Reads the pictures that people choose for their games.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 pinch64-core = { path = "../pinch64-core" }
 pinch64-host = { path = "../pinch64-host", features = ["rdp", "archive-content", "native-rsp"] }
 pinch64-sdl = { path = "../pinch64-sdl" }
@@ -18,5 +20,6 @@ png = "0.18.1"
 sdl3.workspace = true
 
 [dev-dependencies]
+tempfile = "3.27.0"
 # Writes test ZIPs; the same pinned version the host reads them with.
 zip = { version = "=9.9.0", default-features = false }

@@ -19,6 +19,7 @@ macro_rules! report_error {
     }};
 }
 
+pub mod artwork;
 mod audio;
 mod player;
 mod progress;

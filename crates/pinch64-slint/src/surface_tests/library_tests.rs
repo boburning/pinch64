@@ -3,8 +3,8 @@
 //! The games folder panel, with a real profile, folder and check thread.
 
 use super::*;
-use crate::{LibraryAction, LibraryStatus};
-use slint::platform::{Key, WindowEvent};
+use crate::{LibraryAction, LibraryStatus, PictureState};
+use slint::platform::{Key, PointerEventButton, WindowEvent};
 use std::path::Path;
 use std::time::Duration;
 
@@ -370,8 +370,9 @@ fn search_and_favorites_follow_the_game() {
     check_again(&ui, LibraryStatus::Ready);
     key(&ui, Key::Home);
 
-    // By keyboard: from the list past Done, Choose folder and Check again.
-    for _ in 0..4 {
+    // By keyboard: from the list past Add picture, Done, Choose folder and
+    // Check again.
+    for _ in 0..5 {
         key(&ui, Key::Tab);
     }
     key(&ui, Key::Return);
@@ -496,6 +497,148 @@ fn leaving_the_panel_early_still_finds_a_moved_game() {
         let game = ui.get_recent_games().row_data(0).unwrap();
         game.found && game.label == "New.z64"
     });
+    app::Desktop::finish(app).unwrap();
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_picture_belongs_to_the_selected_game() {
+    use pinch64_player::artwork;
+    use pinch64_player::library::{Index, Kind};
+    i_slint_backend_testing::init_no_event_loop();
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let folder = directory.path().join("games");
+    std::fs::create_dir(&folder).unwrap();
+    let mut other = ROM.to_vec();
+    *other.last_mut().unwrap() ^= 0x80;
+    std::fs::write(folder.join("Alpha.z64"), ROM).unwrap();
+    std::fs::write(folder.join("Beta.z64"), other).unwrap();
+    std::fs::write(folder.join("Many.zip"), several()).unwrap();
+    let mut index = Index::load(&profile, &folder);
+    index.scan(&Default::default(), |_, _, _| {}).unwrap();
+    let Kind::Game { digest, .. } = index.games()[0].kind else {
+        panic!("not a game");
+    };
+    let brand = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/brand/pinch64-256.png");
+    artwork::add(&profile, &digest, &brand).unwrap();
+    pinch64_player::save_folder(&profile, &folder, None).unwrap();
+
+    let (ui, app) = connect(&profile);
+    button(&ui, "Games folder…").invoke_accessible_default_action();
+    checked(&ui, LibraryStatus::Ready);
+    let enabled = |label: &str| button(&ui, label).accessible_enabled() == Some(true);
+    let picture = "Picture of the selected game";
+    assert!(!enabled("Add picture…") && !shows(&ui, picture));
+    key(&ui, Key::DownArrow);
+    until(&ui, "the picture shows", || {
+        ui.get_library().picture == PictureState::Shown
+    });
+    assert!(shows(&ui, picture) && enabled("Remove picture"));
+    assert_eq!(ui.get_library_picture().size().width, 256);
+    // Not for a moment on another game, or on a ZIP with several.
+    key(&ui, Key::DownArrow);
+    assert!(!shows(&ui, picture) && enabled("Add picture…"));
+    assert_eq!(ui.get_library_picture().size().width, 0);
+    key(&ui, Key::DownArrow);
+    assert!(!enabled("Add picture…"));
+    key(&ui, Key::Home);
+    until(&ui, "the picture is back", || {
+        ui.get_library().picture == PictureState::Shown
+    });
+
+    // An action for other rows does nothing. Focus stays on the button.
+    ui.invoke_library_action(LibraryAction::RemovePicture, 0, "0".into());
+    assert_eq!(ui.get_library().picture, PictureState::Shown);
+    key(&ui, Key::Tab);
+    key(&ui, Key::Return);
+    assert!(!shows(&ui, picture) && enabled("Add picture…"));
+    assert_eq!(artwork::load(&profile, &digest).unwrap(), None);
+    assert!(brand.is_file());
+    key(&ui, Key::Return);
+    assert_eq!(ui.get_library().status, LibraryStatus::NoPicker);
+
+    // A press that began while the picture was still read removes nothing.
+    for mouse in [false, true] {
+        artwork::add(&profile, &digest, &brand).unwrap();
+        key(&ui, Key::Backtab);
+        key(&ui, Key::DownArrow);
+        until(&ui, "the other game has none", || {
+            ui.get_library().picture == PictureState::None
+        });
+        key(&ui, Key::Home);
+        key(&ui, Key::Tab);
+        assert_eq!(ui.get_library().picture, PictureState::Loading);
+        let add = button(&ui, "Add picture…");
+        let (corner, size) = (add.absolute_position(), add.size());
+        let position =
+            slint::LogicalPosition::new(corner.x + size.width / 2., corner.y + size.height / 2.);
+        let text = slint::SharedString::from(Key::Return);
+        let button = PointerEventButton::Left;
+        ui.window().dispatch_event(if mouse {
+            WindowEvent::PointerPressed { position, button }
+        } else {
+            WindowEvent::KeyPressed { text: text.clone() }
+        });
+        until(&ui, "the picture arrives", || {
+            ui.get_library().picture == PictureState::Shown
+        });
+        ui.window().dispatch_event(if mouse {
+            WindowEvent::PointerReleased { position, button }
+        } else {
+            WindowEvent::KeyReleased { text }
+        });
+        settle();
+        assert_eq!(ui.get_library().picture, PictureState::Shown, "{mouse}");
+        assert!(artwork::load(&profile, &digest).unwrap().is_some());
+        // The next whole press does remove it.
+        key(&ui, Key::Return);
+        assert_eq!(ui.get_library().picture, PictureState::None, "{mouse}");
+    }
+
+    // A failure shows during a search too, until the search changes.
+    artwork::add(&profile, &digest, &brand).unwrap();
+    key(&ui, Key::Backtab);
+    key(&ui, Key::DownArrow);
+    key(&ui, Key::Home);
+    ui.invoke_library_search("alpha".into());
+    until(&ui, "the picture shows in a search", || {
+        ui.get_library().picture == PictureState::Shown
+    });
+    let copies = profile.join(artwork::FOLDER);
+    let copy = std::fs::read_dir(&copies).unwrap().next().unwrap();
+    let copy = copy.unwrap().path();
+    std::fs::remove_file(&copy).unwrap();
+    std::fs::create_dir(&copy).unwrap();
+    let remove = |ui: &AppWindow| {
+        let library = ui.get_library();
+        ui.invoke_library_action(LibraryAction::RemovePicture, library.selected, library.key);
+        ui.invoke_observe(false);
+        settle();
+    };
+    remove(&ui);
+    assert_eq!(ui.get_library().status, LibraryStatus::PictureNotSaved);
+    assert!(shows(
+        &ui,
+        "Couldn’t change the picture. Check the profile folder."
+    ));
+    ui.invoke_library_search("".into());
+    ui.invoke_observe(false);
+    settle();
+    assert_eq!(ui.get_library().status, LibraryStatus::Ready);
+    std::fs::remove_dir(&copy).unwrap();
+
+    // A narrow window has the button but not the picture.
+    artwork::add(&profile, &digest, &brand).unwrap();
+    key(&ui, Key::Backtab);
+    key(&ui, Key::DownArrow);
+    key(&ui, Key::Home);
+    until(&ui, "the new picture shows", || {
+        ui.get_library().picture == PictureState::Shown
+    });
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    settle();
+    assert!(!shows(&ui, picture) && enabled("Remove picture"));
     app::Desktop::finish(app).unwrap();
     ui.hide().unwrap();
 }

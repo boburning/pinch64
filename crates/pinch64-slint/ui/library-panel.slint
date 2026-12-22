@@ -4,8 +4,10 @@ import { GameList } from "archive-picker.slint";
 import { ActionList, ReleaseScope, WrappedButton } from "button.slint";
 import { Theme } from "theme.slint";
 
-export enum LibraryAction { show, back, choose-folder, check, open, favorite }
-export enum LibraryStatus { checking, ready, partial, unreachable, empty-drive, not-saved, no-picker, favorite-not-saved }
+export enum LibraryAction { show, back, choose-folder, check, open, favorite, add-picture, remove-picture }
+// Whether the selected game has one of its own.
+export enum PictureState { none, loading, adding, shown }
+export enum LibraryStatus { checking, ready, partial, unreachable, empty-drive, not-saved, no-picker, favorite-not-saved, picture-not-read, picture-not-saved, picture-busy }
 export struct LibraryView {
     showing: bool,
     return-focus: bool,
@@ -21,6 +23,7 @@ export struct LibraryView {
     // About the selected game.
     favorite: bool,
     several: bool,
+    picture: PictureState,
     // A search leaves out some games.
     searching: bool,
 }
@@ -133,6 +136,7 @@ component SearchField inherits Rectangle {
 
 export component LibraryPanel inherits Rectangle {
     in property <LibraryView> library;
+    in property <image> picture;
     in property <[StandardListViewItem]> rows;
     in property <bool> enabled;
     callback action(LibraryAction, int, string);
@@ -149,8 +153,11 @@ export component LibraryPanel inherits Rectangle {
     private property <bool> failing: !root.checking && root.library.status != LibraryStatus.ready && !root.counting;
     private property <string> status:
         root.library.status == LibraryStatus.not-saved ? @tr("Couldn’t save this choice. Check the profile folder.")
-        : root.library.status == LibraryStatus.no-picker ? @tr("Couldn’t open the folder chooser.")
+        : root.library.status == LibraryStatus.no-picker ? @tr("Couldn’t open the file chooser.")
         : root.library.status == LibraryStatus.favorite-not-saved ? @tr("Couldn’t save your favorites. Check the profile folder.")
+        : root.library.status == LibraryStatus.picture-not-read ? @tr("Couldn’t use this picture. Choose a PNG or JPEG file.")
+        : root.library.status == LibraryStatus.picture-not-saved ? @tr("Couldn’t change the picture. Check the profile folder.")
+        : root.library.status == LibraryStatus.picture-busy ? @tr("Other pictures are still being added. Try again later.")
         : !root.chosen ? @tr("Choose the folder that holds your games. Pinch64 lists them here and leaves the files as they are.")
         : root.counting && root.rows.length == 0 ? @tr("No games match your search.")
         : root.counting ? @tr("{n} game found" | "{n} games found" % root.rows.length)
@@ -255,7 +262,12 @@ export component LibraryPanel inherits Rectangle {
                     accessible-label: self.text;
                     // Speak the result of a search while the field has focus,
                     // but not the progress of a check over the typing.
-                    accessible-live-region: root.library.searching && (root.counting || !root.checking) ? AccessibleLiveness.polite : AccessibleLiveness.off;
+                    // Also why a picture was refused or not changed.
+                    accessible-live-region: (root.library.searching && (root.counting || !root.checking))
+                        || root.library.status == LibraryStatus.no-picker
+                        || root.library.status == LibraryStatus.picture-not-read
+                        || root.library.status == LibraryStatus.picture-not-saved
+                        || root.library.status == LibraryStatus.picture-busy ? AccessibleLiveness.polite : AccessibleLiveness.off;
                 }
                 field := SearchField {
                     label: @tr("Search games");
@@ -269,30 +281,99 @@ export component LibraryPanel inherits Rectangle {
                     // Neither key opens a game. The list needs its own press.
                     leave => { list.enter(); }
                 }
+                // The list, and the selected game's picture beside it where
+                // there is room. Its button is under one or the other.
                 Rectangle {
+                    private property <length> side: 200px;
+                    private property <bool> wide: self.width >= 30rem + self.side;
                     vertical-stretch: 1;
-                    border-color: list.has-focus ? Theme.focus-ring
-                        : Theme.high-contrast ? Theme.surface : Theme.control-line;
-                    border-width: list.has-focus ? 2px : 1px;
-                    border-radius: 8px;
-                    VerticalLayout {
-                        padding: Theme.high-contrast ? 2px : 3px;
-                        list := GameList {
-                            accessible-label: @tr("Games in this folder");
-                            accessible-description: root.status;
-                            model: root.rows;
-                            request-key: root.key;
-                            min-height: max(100px, 4rem);
-                            preferred-height: self.min-height;
-                            changed has-focus => {
-                                if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); }
+                    min-height: self.wide ? max(frame.min-height, 160px + cover-button.height + 10px)
+                        : frame.min-height + cover-button.height + 10px;
+                    frame := Rectangle {
+                        x: Theme.rtl && parent.wide ? parent.width - self.width : 0px;
+                        y: 0px;
+                        width: parent.wide ? parent.width - parent.side - 10px : parent.width;
+                        height: parent.wide ? parent.height : parent.height - cover-button.height - 10px;
+                        border-color: list.has-focus ? Theme.focus-ring
+                            : Theme.high-contrast ? Theme.surface : Theme.control-line;
+                        border-width: list.has-focus ? 2px : 1px;
+                        border-radius: 8px;
+                        VerticalLayout {
+                            padding: Theme.high-contrast ? 2px : 3px;
+                            list := GameList {
+                                accessible-label: @tr("Games in this folder");
+                                accessible-description: root.status;
+                                model: root.rows;
+                                request-key: root.key;
+                                min-height: max(100px, 4rem);
+                                preferred-height: self.min-height;
+                                changed has-focus => {
+                                    if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); }
+                                }
+                                min-width: 0px;
+                                changed current-item => {
+                                    if (self.current-item >= 0) { root.selected(self.current-item, root.key); }
+                                }
+                                open(index) => {
+                                    if (root.enabled) { root.action(LibraryAction.open, index, root.key); }
+                                }
                             }
-                            min-width: 0px;
-                            changed current-item => {
-                                if (self.current-item >= 0) { root.selected(self.current-item, root.key); }
-                            }
-                            open(index) => {
-                                if (root.enabled) { root.action(LibraryAction.open, index, root.key); }
+                        }
+                    }
+                    cover := Rectangle {
+                        visible: parent.wide;
+                        x: Theme.rtl ? 0px : parent.width - self.width;
+                        y: 0px;
+                        width: parent.side;
+                        height: parent.height - cover-button.height - 10px;
+                        border-width: 1px;
+                        border-radius: 8px;
+                        border-color: Theme.high-contrast ? Theme.surface : Theme.control-line;
+                        if root.library.picture == PictureState.shown : Image {
+                            x: 6px;
+                            y: 6px;
+                            width: parent.width - 12px;
+                            height: parent.height - 12px;
+                            source: root.picture;
+                            image-fit: contain;
+                            accessible-role: image;
+                            accessible-label: @tr("Picture of the selected game");
+                        }
+                        // Always the same space, so the list stays where it is.
+                        if root.library.picture != PictureState.shown : Text {
+                            x: 6px;
+                            width: parent.width - 12px;
+                            height: 100%;
+                            text: root.library.picture == PictureState.loading ? @tr("Loading picture…")
+                                : root.library.picture == PictureState.adding ? @tr("Adding picture…") : @tr("No picture");
+                            color: Theme.secondary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            accessible-role: none;
+                        }
+                    }
+                    cover-button := WrappedButton {
+                        viewport: scroll.bounds;
+                        reveal(position, size) => { scroll.reveal(position, size); }
+                        x: parent.wide && !Theme.rtl ? parent.width - self.width : 0px;
+                        y: parent.height - self.height;
+                        width: parent.wide ? parent.side : parent.width;
+                        // A picture can arrive during a press, which then does nothing.
+                        private property <bool> shown: root.library.picture == PictureState.shown;
+                        caption: self.shown ? @tr("Remove picture")
+                            : root.library.picture == PictureState.adding ? @tr("Adding picture…") : @tr("Add picture…");
+                        description: root.library.several ? @tr("A ZIP with several games can’t have a picture.")
+                            : self.shown ? "" : @tr("Pinch64 keeps its own copy of the file you choose.");
+                        enabled: root.enabled && list.current-item >= 0 && !root.library.several;
+                        revision: "\{scope.revision}/\{self.caption}";
+                        // The revision guards only keys, so guard the mouse here.
+                        private property <bool> late;
+                        changed revision => { if (self.pressed) { self.late = true; } }
+                        changed pressed => { self.late = false; }
+                        clicked => {
+                            if (!self.late) {
+                                root.action(self.shown ? LibraryAction.remove-picture : LibraryAction.add-picture, list.current-item, root.key);
                             }
                         }
                     }

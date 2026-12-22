@@ -7,8 +7,8 @@ import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
 import { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, RecentGame, Screen } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
-import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView } from "library-panel.slint";
-export { LibraryAction, LibraryStatus, LibraryView }
+import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
+export { LibraryAction, LibraryStatus, LibraryView, PictureState }
 import { PakPanel } from "pak-panel.slint";
 import { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
 export { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
@@ -83,6 +83,8 @@ export global PlayerMessages {
     out property <string> project-title: @tr("Export saves for Project64");
     out property <string> retroarch-title: @tr("Export saves for RetroArch");
     out property <string> library-title: @tr("Choose your games folder");
+    out property <string> picture-title: @tr("Choose a picture for this game");
+    out property <string> picture-files: @tr("PNG and JPEG pictures");
     pure public function missing-game(name: string) -> string { return @tr("{} (not found)", name); }
     pure public function favorite-game(name: string) -> string { return @tr("{} (favorite)", name); }
     pure public function several-games(name: string) -> string { return @tr("{} (several games)", name); }
@@ -163,6 +165,7 @@ export component AppWindow inherits Window {
     in property <[StandardListViewItem]> members;
     in property <LibraryView> library;
     in property <[StandardListViewItem]> library-games;
+    in property <image> library-picture;
     callback library-action(LibraryAction, int, string);
     callback library-selected(int, string);
     callback library-search(string);
@@ -571,9 +574,11 @@ export component AppWindow inherits Window {
                     command(cmd) => { root.gamepad-command(cmd); }
                 }
                 if root.library.showing : LibraryPanel {
-                    width: min(stage.width - 32px, 660px);
+                    // Large text needs a wider panel for the picture beside the list.
+                    width: min(stage.width - 32px, max(900px, 30rem + 240px));
                     height: min(stage.height - 24px, 620px);
                     library: root.library;
+                    picture: root.library-picture;
                     rows: root.library-games;
                     enabled: !root.busy;
                     action(kind, row, key) => { root.library-action(kind, row, key); }

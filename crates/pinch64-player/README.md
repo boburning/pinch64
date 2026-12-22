@@ -94,6 +94,7 @@ a progress file. See [content loading](../pinch64-host/src/content.rs),
 | `recent.bin` | Paths and SHA-256 of up to eight games that recently started, newest first (Slint Home). History only; deleting it loses nothing else. |
 | `library-folder.bin` | The games folder (Slint Home). |
 | `favorites.bin` | Favorite games (Slint Home), as SHA-256 digests of their normalized images. |
+| `artwork/` | One picture for each game that a person gave one (Slint Home): `<SHA-256>.cover.png`, a small copy named by the digest of the normalized image. Deleting it removes the pictures only. |
 | `library.bin` | Index of the games in that folder: paths, sizes, times and content digests. A cache that can be deleted at any time. |
 | `screenshots/` | PNG screenshots of the game picture (the screenshot key, F10 by default, or its Back shortcut, the top face button by default). |
 
