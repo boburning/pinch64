@@ -150,9 +150,10 @@ export component AppWindow inherits Window {
     callback review-recovery(string, bool);
     in property <string> settings-warning;
     in property <image> game-image;
-    in property <image> app-icon;
-    in property <image> light-wordmark;
-    in property <image> dark-wordmark;
+    in property <image> app-icon: @image-url("brand/pinch64-256.png");
+    in property <image> light-wordmark: @image-url("brand/pinch64-flat.svg");
+    in property <image> dark-wordmark: @image-url("brand/pinch64-flat-dark.svg");
+    in property <image> mascot: @image-url("brand/mascot-384.png");
     in property <[StandardListViewItem]> members;
     // Newest first. Opening one is like choosing its file again.
     in property <[RecentGame]> recent-games;
@@ -340,15 +341,17 @@ export component AppWindow inherits Window {
                     padding: 12px;
                     spacing: 8px;
                     // Leave room for both actions before showing the wordmark.
+                    property <length> mark-width: root.screen.home ? 136px : 110px;
+                    property <bool> use-image: !Theme.high-contrast && root.brand.width > 0;
                     property <bool> branded: !root.screen.playing
-                        || actions.preferred-width + 110px + 2 * self.spacing + 2 * self.padding <= self.width;
-                    if controls.branded && root.brand.width > 0 : Image {
+                        || actions.preferred-width + self.mark-width + 2 * self.spacing + 2 * self.padding <= self.width;
+                    if controls.branded && controls.use-image : Image {
                         source: root.brand;
-                        width: 110px;
-                        height: 36px;
+                        width: controls.mark-width;
+                        height: self.width * 550 / 1415;
                         image-fit: contain;
                     }
-                    if controls.branded && root.brand.width == 0 : Text {
+                    if controls.branded && !controls.use-image : Text {
                         horizontal-alignment: Theme.reading;
                         text: "Pinch64";
                         color: Theme.text;
@@ -586,8 +589,24 @@ export component AppWindow inherits Window {
                 if root.screen.home && root.recovery.key == "" && !root.screen.choosing && !root.configuring
                     && !root.reporting && !root.gamepads.showing && !root.keyboard.showing : Rectangle {
                     background: transparent;
+                    // The illustration uses spare space beside the unchanged action panel.
+                    // Keep the pointing claw facing the panel in either reading direction.
+                    property <length> art-width: min(224px, stage.width - panel.width - 96px,
+                        (stage.height - 48px) * 4 / 5);
+                    property <bool> welcome: self.art-width >= 152px && !Theme.high-contrast
+                        && !root.busy && !root.screen.opening && !root.screen.failed
+                        && root.recovery.status == RecoveryStatus.idle && root.home-result == ""
+                        && root.recent-games.length == 0 && root.mascot.width > 0;
+                    if self.welcome : Image {
+                        x: panel.x - self.width - 32px;
+                        y: (parent.height - self.height) / 2;
+                        width: parent.art-width;
+                        height: self.width * 5 / 4;
+                        source: root.mascot;
+                        image-fit: contain;
+                    }
                     panel := Rectangle {
-                        x: (parent.width - self.width) / 2;
+                        x: (parent.width - self.width + (parent.welcome ? parent.art-width + 32px : 0px)) / 2;
                         y: (parent.height - self.height) / 2;
                         width: min(520px, stage.width - 40px);
                         height: min(content.min-height, stage.height - 24px);

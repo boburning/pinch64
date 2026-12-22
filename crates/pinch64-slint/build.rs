@@ -4,11 +4,34 @@
 #[path = "build/pseudolocale.rs"]
 mod pseudolocale;
 
+// Slint sets the running window icon. Explorer reads the executable resource.
+#[cfg(feature = "player")]
+fn windows_icon() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
+        || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
+    {
+        return;
+    }
+    println!("cargo::rerun-if-changed=build/icon.rc");
+    println!("cargo::rerun-if-changed=ui/brand/pinch64.ico");
+    let resource = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("icon.res");
+    let status = std::process::Command::new("rc.exe")
+        .args(["/nologo", "/fo"])
+        .arg(&resource)
+        .arg("build/icon.rc")
+        .status()
+        .expect("run Windows SDK rc.exe from the Visual Studio developer prompt");
+    assert!(status.success(), "compile the Pinch64 executable icon");
+    println!("cargo::rustc-link-arg-bin=pinch64={}", resource.display());
+}
+
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(slint_inspection)");
     #[cfg(feature = "player")]
     {
         use slint_build::{CompilerConfiguration, EmbedResourcesKind};
+
+        windows_icon();
 
         // Slint provides no runtime version string. Use the one resolved
         // version in the build, and stop on an ambiguous dependency graph.
