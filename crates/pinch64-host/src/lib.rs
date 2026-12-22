@@ -26,7 +26,10 @@ pub mod content;
 mod draws;
 pub mod game_boy_save;
 mod input;
+#[cfg(feature = "archive-content")]
+pub mod library;
 pub mod movie;
+pub mod native_path;
 mod pacing;
 mod pak_space;
 pub mod patch;

@@ -6,7 +6,7 @@ import { Theme } from "theme.slint";
 
 // Keep the model lazy. Rows may wrap to different heights, so selection
 // uses each selected row's actual laid-out position and height.
-component ArchiveRows inherits ListView {
+component GameRows inherits ListView {
     in property <[StandardListViewItem]> model;
     in property <string> request-key;
     out property <int> current-item: root.selection-key == root.request-key
@@ -37,6 +37,24 @@ component ArchiveRows inherits ListView {
     horizontal-scrollbar-policy: always-off;
     accessible-item-count: root.model.length;
     accessible-delegate-focus: root.current-item;
+
+    // Whether the reader left the selected row in view. New rows clear the
+    // selection for a moment, which says nothing about that.
+    private property <bool> following: true;
+    changed can-open => {
+        if (root.current-item >= 0) { root.following = root.can-open; }
+    }
+
+    protected function keep(index: int) {
+        if (root.following) {
+            root.select(index, false);
+            return;
+        }
+        root.from-end = false;
+        root.selection-key = root.request-key;
+        root.selection = index;
+        root.layout-revision += 1;
+    }
 
     protected function select(index: int, backwards: bool) {
         if (index < 0 || index >= root.model.length) { return; }
@@ -143,7 +161,19 @@ component ArchiveRows inherits ListView {
     }
 }
 
-component ArchiveList inherits ArchiveRows {
+// Games to pick from, for a ZIP or the games folder. A new request-key
+// clears the selection.
+export component GameList inherits GameRows {
+    // Select the row that a game moved to. Scroll to it only if the reader
+    // did not scroll away from it.
+    public function keep-row(index: int) {
+        root.keep(index);
+    }
+
+    public function show-row() {
+        root.select(root.current-item, false);
+    }
+
     public function navigate(forward: bool) {
         keys.focus();
         root.step(forward);
@@ -237,7 +267,7 @@ export component ArchivePicker inherits Rectangle {
                 border-radius: 8px;
                 VerticalLayout {
                     padding: Theme.high-contrast ? 2px : 3px;
-                    list := ArchiveList {
+                    list := GameList {
                         accessible-description: root.warning;
                         accessible-label: @tr("Games in this ZIP");
                         model: root.members;

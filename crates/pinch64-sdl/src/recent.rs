@@ -4,7 +4,10 @@
 //! history, not an index: removing the file loses only the list.
 
 use crate::bindings::SettingsFile;
-use pinch64_host::WriteStateError;
+use pinch64_host::{
+    WriteStateError,
+    native_path::{self, LONGEST, PLATFORM, encode},
+};
 use std::{
     io::{self, Read},
     path::{Path, PathBuf},
@@ -18,15 +21,6 @@ const SETTINGS: SettingsFile = SettingsFile {
 
 /// The list keeps at most this many games.
 pub const LIMIT: usize = 8;
-
-// A path from another operating system names nothing here.
-#[cfg(unix)]
-const PLATFORM: u8 = 0;
-#[cfg(windows)]
-const PLATFORM: u8 = 1;
-
-// Longer paths are not remembered.
-const LONGEST: usize = 4096;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Recent {
@@ -56,15 +50,8 @@ impl Recent {
         }
         let mut games = Vec::with_capacity(count);
         for _ in 0..count {
-            let [low, high, tail @ ..] = rest else {
-                return Err(SETTINGS.invalid());
-            };
-            let length = usize::from(u16::from_le_bytes([*low, *high]));
-            let unit = if platform == 1 { 2 } else { 1 };
-            if length == 0 || length > LONGEST || tail.len() < length * unit {
-                return Err(SETTINGS.invalid());
-            }
-            let (encoded, tail) = tail.split_at(length * unit);
+            let (encoded, tail) =
+                native_path::split(rest, platform).ok_or_else(|| SETTINGS.invalid())?;
             games.push(encoded);
             rest = tail;
         }
@@ -74,7 +61,10 @@ impl Recent {
         if platform != PLATFORM {
             return Ok(Self::default());
         }
-        let games = games.into_iter().map(decode).collect::<Vec<_>>();
+        let games = games
+            .into_iter()
+            .map(native_path::decode)
+            .collect::<Vec<_>>();
         if games
             .iter()
             .enumerate()
@@ -146,36 +136,6 @@ impl Recent {
                 Err(error) => return Err(error),
             }
         }
-    }
-}
-
-/// The length in units, then the path's native units in little-endian order.
-fn encode(game: &Path) -> Option<Vec<u8>> {
-    #[cfg(unix)]
-    let units: Vec<u8> = std::os::unix::ffi::OsStrExt::as_bytes(game.as_os_str()).to_vec();
-    #[cfg(windows)]
-    let units: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(game.as_os_str()).collect();
-    if units.is_empty() || units.len() > LONGEST {
-        return None;
-    }
-    let mut bytes = (units.len() as u16).to_le_bytes().to_vec();
-    #[cfg(unix)]
-    bytes.extend(units);
-    #[cfg(windows)]
-    bytes.extend(units.into_iter().flat_map(u16::to_le_bytes));
-    Some(bytes)
-}
-
-fn decode(encoded: &[u8]) -> PathBuf {
-    #[cfg(unix)]
-    return PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(encoded));
-    #[cfg(windows)]
-    {
-        let wide = encoded
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect::<Vec<_>>();
-        <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&wide).into()
     }
 }
 

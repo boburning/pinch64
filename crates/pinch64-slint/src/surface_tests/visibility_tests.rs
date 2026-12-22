@@ -754,6 +754,7 @@ fn compact_home_reveals_each_action_including_the_return_from_reports() {
         "Diagnostics…",
         "Open game",
         "Game setup…",
+        "Games folder…",
         "Gamepads…",
         "Controls…",
         "Diagnostics…",
@@ -1130,4 +1131,272 @@ fn a_hotkey_result_is_announced_once_and_the_menu_keeps_focus() {
         })
         .find_all();
     assert_eq!(live.len(), 1);
+}
+
+#[test]
+fn compact_games_folder_reveals_each_action() {
+    testing_backend();
+    for size in [22., 35., 56.] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_text_size(size);
+        ui.set_screen(Screen {
+            home: true,
+            ..Default::default()
+        });
+        ui.set_library_games(ModelRc::new(VecModel::from(vec![
+            StandardListViewItem::from("Alpha.z64"),
+            StandardListViewItem::from("Beta.z64"),
+        ])));
+        ui.set_library(crate::LibraryView {
+            showing: true,
+            folder: "/media/drive/Games".into(),
+            key: "1".into(),
+            status: crate::LibraryStatus::Unreachable,
+            selected: -1,
+            ..Default::default()
+        });
+        ui.show().unwrap();
+        draw(&ui);
+        draw(&ui);
+        // The list can open a game only when its row is in view.
+        keystroke(&ui, Key::DownArrow);
+        draw(&ui);
+        let row = ElementHandle::find_by_accessible_label(&ui, "1 of 2. Alpha.z64")
+            .next()
+            .unwrap();
+        assert_eq!(row.accessible_item_selected(), Some(true));
+        keystroke(&ui, Key::Tab);
+        for name in [
+            "Done",
+            "Choose folder…",
+            "Check again",
+            "Open selected game",
+        ] {
+            draw(&ui);
+            within_scroll(&ui, "LibraryPanel", name);
+            assert_eq!(button(&ui, name).accessible_enabled(), Some(true), "{name}");
+            keystroke(&ui, Key::Tab);
+        }
+
+        // Enter on a list that was scrolled away shows it before it opens.
+        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = opened.clone();
+        ui.on_library_action(move |action, row, _| {
+            assert_eq!((action, row), (crate::LibraryAction::Open, 0));
+            count.set(count.get() + 1);
+        });
+        for _ in 0..5 {
+            keystroke(&ui, Key::Backtab);
+            draw(&ui);
+        }
+        let list = ElementHandle::find_by_element_id(&ui, "LibraryPanel::scroll")
+            .next()
+            .unwrap();
+        ui.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(
+                list.absolute_position().x + 5.,
+                list.absolute_position().y + 5.,
+            ),
+            delta_x: 0.,
+            delta_y: 4000.,
+        });
+        draw(&ui);
+        keystroke(&ui, Key::Return);
+        draw(&ui);
+        let away = size > 22.;
+        assert_eq!(opened.get(), i32::from(!away), "{size}");
+        keystroke(&ui, Key::Return);
+        assert_eq!(opened.get(), 2 - i32::from(away), "{size}");
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn new_games_do_not_scroll_the_list_away_from_the_reader() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    let rows = |count: usize| {
+        ModelRc::new(VecModel::from(
+            (0..count)
+                .map(|row| StandardListViewItem::from(slint::format!("{row}.z64")))
+                .collect::<Vec<_>>(),
+        ))
+    };
+    let view = crate::LibraryView {
+        showing: true,
+        folder: "/games".into(),
+        key: "1".into(),
+        selected: -1,
+        ..Default::default()
+    };
+    ui.set_library_games(rows(40));
+    ui.set_library(view.clone());
+    ui.show().unwrap();
+    draw(&ui);
+    keystroke(&ui, Key::DownArrow);
+    draw(&ui);
+    let shown = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).next();
+    assert!(shown("1 of 40. 0.z64").is_some());
+    let list = ElementHandle::find_by_element_id(&ui, "LibraryPanel::list")
+        .next()
+        .unwrap();
+    wheel(&ui, &list, false, -500.);
+    draw(&ui);
+    assert!(shown("1 of 40. 0.z64").is_none());
+    let before = shown("15 of 40. 14.z64").unwrap().absolute_position();
+    ui.set_library_games(rows(41));
+    ui.set_library(crate::LibraryView {
+        key: "2".into(),
+        selected: 0,
+        ..view
+    });
+    draw(&ui);
+    draw(&ui);
+    let after = shown("15 of 41. 14.z64").unwrap().absolute_position();
+    assert!((after.y - before.y).abs() < 1., "{before:?} {after:?}");
+    // The first press goes back to the selected game, and opens nothing.
+    assert_eq!(
+        button(&ui, "Open selected game").accessible_enabled(),
+        Some(false)
+    );
+    keystroke(&ui, Key::DownArrow);
+    draw(&ui);
+    let row = shown("1 of 41. 0.z64").unwrap();
+    assert_eq!(row.accessible_item_selected(), Some(true));
+
+    // A selected row that was in view stays in view as rows sort in.
+    ui.set_library_games(rows(80));
+    let show = |key: &str, selected| {
+        ui.set_library(crate::LibraryView {
+            key: key.into(),
+            selected,
+            ..ui.get_library()
+        });
+        draw(&ui);
+        draw(&ui);
+        assert_eq!(
+            button(&ui, "Open selected game").accessible_enabled(),
+            Some(true),
+            "{key}"
+        );
+    };
+    show("3", 12);
+    show("4", 60);
+
+    // So does the last game when the panel opens again.
+    let view = ui.get_library();
+    ui.set_library(crate::LibraryView::default());
+    draw(&ui);
+    ui.set_library(crate::LibraryView {
+        key: "5".into(),
+        selected: -1,
+        ..view
+    });
+    draw(&ui);
+    show("6", 60);
+
+    // Also when the first rows arrive before the panel does.
+    let view = ui.get_library();
+    ui.set_library(crate::LibraryView::default());
+    draw(&ui);
+    ui.set_library(view);
+    draw(&ui);
+    draw(&ui);
+    assert_eq!(
+        button(&ui, "Open selected game").accessible_enabled(),
+        Some(true)
+    );
+
+    // Enter on a row that was scrolled away shows it. The next one opens it.
+    let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = opened.clone();
+    ui.on_library_action(move |_, row, _| {
+        assert_eq!(row, 60);
+        count.set(count.get() + 1);
+    });
+    let list = ElementHandle::find_by_element_id(&ui, "LibraryPanel::list")
+        .next()
+        .unwrap();
+    wheel(&ui, &list, false, 1500.);
+    draw(&ui);
+    assert!(shown("61 of 80. 60.z64").is_none());
+    keystroke(&ui, Key::Return);
+    draw(&ui);
+    assert!(shown("61 of 80. 60.z64").is_some());
+    assert_eq!(opened.get(), 0);
+    keystroke(&ui, Key::Return);
+    assert_eq!(opened.get(), 1);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_double_click_opens_a_game_in_either_list() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    let games = ModelRc::new(VecModel::from(vec![
+        StandardListViewItem::from("Alpha.z64"),
+        StandardListViewItem::from("Beta.z64"),
+    ]));
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = opened.clone();
+    ui.on_library_action(move |action, row, key| seen.borrow_mut().push((action, row, key)));
+    let seen = opened.clone();
+    ui.on_choose(move |key, row| {
+        seen.borrow_mut()
+            .push((crate::LibraryAction::Open, row, key))
+    });
+    let double_click = || {
+        draw(&ui);
+        draw(&ui);
+        let row = ElementHandle::find_by_accessible_label(&ui, "2 of 2. Beta.z64")
+            .next()
+            .unwrap();
+        let position = slint::LogicalPosition::new(
+            row.absolute_position().x + 40.,
+            row.absolute_position().y + row.size().height / 2.,
+        );
+        let button = slint::platform::PointerEventButton::Left;
+        for _ in 0..2 {
+            ui.window()
+                .dispatch_event(WindowEvent::PointerPressed { position, button });
+            ui.window()
+                .dispatch_event(WindowEvent::PointerReleased { position, button });
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(60));
+        }
+    };
+    ui.set_library_games(games.clone());
+    ui.set_library(crate::LibraryView {
+        showing: true,
+        folder: "/games".into(),
+        key: "1".into(),
+        selected: -1,
+        ..Default::default()
+    });
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    double_click();
+    assert_eq!(opened.take(), [(crate::LibraryAction::Open, 1, "1".into())]);
+
+    ui.set_library(crate::LibraryView::default());
+    ui.set_members(games);
+    ui.set_archive_key("2".into());
+    ui.set_screen(Screen {
+        home: true,
+        waiting: true,
+        choosing: true,
+        ..Default::default()
+    });
+    double_click();
+    assert_eq!(opened.take(), [(crate::LibraryAction::Open, 1, "2".into())]);
+    ui.hide().unwrap();
 }

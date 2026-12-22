@@ -167,12 +167,14 @@ impl Desktop {
                     && !desktop.gamepads.showing()
                     && !desktop.keyboard.showing()
                     && !desktop.setup.showing()
+                    && !desktop.library.showing()
                     && desktop.progress.page == super::progress::Page::Menu
                     && !desktop.progress.confirming() =>
             {
                 desktop.gamepads.clear_focus();
                 desktop.keyboard.clear_focus();
                 desktop.setup.clear_focus();
+                desktop.library.clear_focus();
                 desktop.diagnostics.begin(ui);
                 desktop.ensure_timer(ui);
             }

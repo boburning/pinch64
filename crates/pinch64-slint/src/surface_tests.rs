@@ -4,6 +4,7 @@
 //! It has no native dialogs or presented pixels. Font metrics can differ by host.
 
 mod archive_tests;
+mod library_tests;
 mod pseudolocale_tests;
 mod visibility_tests;
 
@@ -3411,7 +3412,9 @@ fn recent_games_on_home() {
     beta.invoke_accessible_default_action();
     forget.invoke_accessible_default_action();
     assert_eq!(calls.take(), [("open", 0), ("open", 1), ("forget", 1)]);
-    // Tab reaches every row, found or not, and its Forget button.
+    // Past Games folder, Tab reaches every row, found or not, and its
+    // Forget button.
+    tap(Key::Tab);
     tap(Key::Tab);
     tap(Key::Tab);
     tap(Key::Return);
