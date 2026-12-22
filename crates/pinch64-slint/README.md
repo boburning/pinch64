@@ -282,6 +282,7 @@ These are the defaults.
 | Screenshot | F10 |
 | Fullscreen | F11 or Alt+Enter |
 | Frame advance | F9 |
+| GameShark button while held | F7 |
 | Fast forward while held | Tab |
 | Fast forward on or off | Shift+Tab |
 | Slow motion while held | F8 |
@@ -291,8 +292,9 @@ These are the defaults.
 On the first gamepad, hold Back and then press the right trigger to
 fast-forward, or the left trigger for slow motion. Hold Back and press the
 right bumper to quick save, the left bumper to quick load, or the top face
-button (Y on Xbox-style pads) for a screenshot. While paused,
-**Gamepads…** › **Controller 1 controls** can move these five shortcuts to
+button (Y on Xbox-style pads) for a screenshot. Hold Back, then hold the right
+face button (B on Xbox-style pads) as the GameShark button. While paused,
+**Gamepads…** › **Controller 1 controls** can move these six shortcuts to
 other buttons or triggers, but not the right stick; choosing one that
 another shortcut uses swaps them. During play Back pauses when you release
 it, unless a shortcut acted while you held it. A button or trigger you were
@@ -301,7 +303,8 @@ while holding Z. A shortcut's button or trigger stays out of the game
 until you release it. Only Shift toggles a speed; Tab or F8 with
 Ctrl, Alt or another modifier does nothing during play. The Keyboard panel
 can move fast-forward and slow motion to other keys, and quick save, quick
-load, frame advance, screenshot and fullscreen to other function keys.
+load, frame advance, screenshot, fullscreen and the GameShark button to
+other function keys.
 Escape and Alt+Enter stay fixed. Choosing a key another control has swaps
 them, unless that control can't use the other key: a hotkey can only be
 F1 to F12, because the pause menu uses Tab, \` and punctuation for
@@ -487,6 +490,12 @@ With `--cheats` there is no list. The game starts with the cheats you last
 played it with, or else as the file has it. If that turns on a cheat that can't
 be used, the game doesn't start and the message names the line.
 
+Some cheats act only while you hold the GameShark button, such as "press to
+jump higher". Their codes start with 88, 89, A8 or A9. Hold F7 during play, or
+Back and the right face button on the first gamepad. It works in frame advance
+too, and does nothing for other cheats. [Controls](#controls) says how to
+change both.
+
 The chosen cheats stay on for the whole game. To change them, end the game
 and choose **Open with cheats…** again; to play without, open the game
 without the file. Each game's name shows its cheat file, and **Recent games**
@@ -510,10 +519,8 @@ A cheat with a line that can't be used stays off, and the list names the
 line. In codes without a name, such a line starts nothing. The
 [cheat reference](../../docs/TESTING.md#cheat-pilot) lists the supported
 codes and explains `cartridge` lines, which tie a file to a game version.
-Codes that wait for the GameShark button (88, 89, A8 and A9) are accepted
-but do nothing here yet, since the player has no such button. Cheats can't
-be combined with a patch, and cheats from RetroArch's own memory search don't
-work. Pinch64 neither finds cheats nor checks that they work: a code for
+Cheats can't be combined with a patch, and cheats from RetroArch's own memory
+search don't work. Pinch64 neither finds cheats nor checks that they work: a code for
 another version of a game can crash it.
 
 ## Choose the hardware

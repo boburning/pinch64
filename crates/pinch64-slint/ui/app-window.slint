@@ -131,9 +131,9 @@ export component AppWindow inherits Window {
     in property <length> text-size <=> root.default-font-size;
     in property <Screen> screen;
     // Bound player hotkeys: quick save, quick load, frame advance,
-    // screenshot and fullscreen. The Keyboard panel changes them. The
-    // defaults match `speed::Hotkey::DEFAULTS`.
-    in property <[string]> hotkeys: [Key.F2, Key.F1, Key.F9, Key.F10, Key.F11];
+    // screenshot, fullscreen and the GameShark button, which the app reads
+    // itself. The Keyboard panel changes them. The defaults match `speed::Hotkey::DEFAULTS`.
+    in property <[string]> hotkeys: [Key.F2, Key.F1, Key.F9, Key.F10, Key.F11, Key.F7];
     // How the bound frame-advance key reads in notices.
     in property <string> advance-key: "F9";
     in property <ProgressView> progress;

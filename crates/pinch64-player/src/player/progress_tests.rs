@@ -734,7 +734,8 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     assert_eq!(player.speed(), limited);
     assert_eq!(
         fs::read(&path).unwrap(),
-        b"P64SPD\x04\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\x10\x02\x09\x08\x0F".to_vec()
+        b"P64SPD\x05\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\xF7\x10\x02\x09\x08\x0F\x0E"
+            .to_vec()
     );
 
     // Another writer replaced the file: the stale write fails and the
@@ -777,7 +778,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     // gamepad shortcuts.
     fs::write(
         &path,
-        b"P64SPD\x04\x00\x00\x4B\x01\xF3\x60\xF1\xF2\xF9\xFA\xFB\x0F\x02\x00\x08\x10",
+        b"P64SPD\x05\x00\x00\x4B\x01\xF3\x60\xF1\xF2\xF9\xFA\xFB\xF4\x0F\x02\x00\x08\x10\x01",
     )
     .unwrap();
     let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
@@ -790,8 +791,8 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
             fast_audio: true,
             fast_key: 0xF3,
             slow_key: crate::speed::key::BACKQUOTE,
-            hotkeys: [0xF1, 0xF2, 0xF9, 0xFA, 0xFB],
-            shortcuts: [15, 2, 0, 8, 16],
+            hotkeys: [0xF1, 0xF2, 0xF9, 0xFA, 0xFB, 0xF4],
+            shortcuts: [15, 2, 0, 8, 16, 1],
         }
     );
     drop(reopened);
@@ -1338,6 +1339,42 @@ fn every_step_applies_the_cheats_and_a_restart_keeps_them() {
         active.restart(&exchange);
         assert_ne!(held(&active), Ok([0x63, 0, 0x12, 0x34]));
     }
+}
+
+#[test]
+fn the_gameshark_button_acts_while_held_on_every_kind_of_step() {
+    let scratch = Scratch::new("cheat-button");
+    let mut active = flash_guest(&scratch.0, 0xff);
+    // The first code always puts back what the button's code changes.
+    let codes = Cheats::parse("80003000 0001\n88003000 0063", 4 << 20).unwrap();
+    active.session.set_cheats(Some(codes));
+    let mut player = Player::new(|| {}).unwrap();
+    let mut step = |player: &Player, timed| {
+        active.step(&player.exchange, &|| {}, timed);
+        let mut byte = [0];
+        let address = pinch64_core::PhysicalAddress(0x3000);
+        let machine = active.session.machine();
+        machine.load_for_host(address, &mut byte).unwrap();
+        byte[0]
+    };
+    for _ in 0..4 {
+        step(&player, false);
+    }
+    for timed in [false, true] {
+        assert_eq!(step(&player, timed), 1);
+        player.set_gameshark(true);
+        assert_eq!(step(&player, timed), 0x63);
+        assert_eq!(step(&player, timed), 0x63);
+        player.set_gameshark(false);
+        assert_eq!(step(&player, timed), 1);
+    }
+    // The gamepad holds it only while the game has the controls.
+    player.pad_holds.gameshark = true;
+    player.set_keys(0, true, true);
+    player.publish_holds();
+    assert_eq!(step(&player, true), 1 + 0x62);
+    player.set_keys(0, false, true);
+    assert_eq!(step(&player, true), 1);
 }
 
 #[test]

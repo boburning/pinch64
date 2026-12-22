@@ -4674,8 +4674,8 @@ boot's codes have started, so a restore neither repeats nor skips them;
 Button codes 88/89 (cached) and A8/A9 (uncached) store only before the
 requests where the host holds the GameShark button, as the device
 reads its own button. Like the other codes, they apply only while the
-game has the VI enabled (see below). The button is a host input, unbound by
-default: `--gameshark-press REQUEST` holds it before that request, and the
+game has the VI enabled (see below). The button is a host input, which only
+the Slint player binds by default: `--gameshark-press REQUEST` holds it before that request, and the
 libretro core's `pinch64_gameshark_button` option makes controller 1's
 Select the button. A conditional before a button code still decides
 whether it stores. Other code types, such as D8, are refused.
@@ -4728,7 +4728,9 @@ binds no cheats, as it binds no input: `--verify-trace` needs the same
 cheats, so `--cheats` conflicts with `--code-verify`.
 
 The Slint player reads the same file format (`--cheats FILE` or Game setup)
-and applies it before every field. It has no GameShark button. The player
+and applies it before every field. Its GameShark button is a
+held key and gamepad shortcut (`Player::set_gameshark`), covered by
+`the_gameshark_button_acts_while_held_on_every_kind_of_step`. The player
 service's `cheats` progress tests cover the separate progress folder, and
 `every_step_applies_the_cheats_and_a_restart_keeps_them` the session.
 
