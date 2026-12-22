@@ -14,6 +14,7 @@ clap.workspace = true
 pinch64-core = { path = "../pinch64-core" }
 # `cartridge run` uses the adapters' cartridge session.
 pinch64-host = { path = "../pinch64-host" }
+pinch64-hybrid = { path = "../../research/pinch64-hybrid", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -23,6 +24,8 @@ sha2.workspace = true
 crc32fast.workspace = true
 
 [features]
+# Research only: PINCH64_HYBRID selects the prototype in research/pinch64-hybrid.
+hybrid = ["dep:pinch64-hybrid", "pinch64-host/flat-runtime"]
 native-cpu = ["pinch64-host/native-cpu"]
 # Compiled RSP blocks, as in the player frontends. Opt-in here so reference
 # builds need no Cranelift. With it, blocks run by default on x86-64;

@@ -1149,6 +1149,16 @@ impl Dpc {
         self.stage == OutputStage::Deferred && self.footprint.blocks(range, access)
     }
 
+    /// Word `word` of the page bitmaps that deferred output guards.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn guarded_page_words(&self, word: usize) -> (u64, u64) {
+        if self.stage == OutputStage::Deferred {
+            self.footprint.guarded_page_words(word)
+        } else {
+            (0, 0)
+        }
+    }
+
     /// Make deferred output pending, before an access whose RDRAM effect is
     /// not bounded here or a refused access that asked for it. Returns whether
     /// it did.
@@ -1532,6 +1542,10 @@ impl crate::Machine {
             })
             .collect::<Result<Vec<_>, _>>()?;
         for (write, range) in writes.iter().zip(ranges) {
+            #[cfg(feature = "flat-runtime")]
+            if let Some(hidden) = self.hidden_rdram.as_mut() {
+                hidden.record_other(range.clone());
+            }
             self.ram[range].copy_from_slice(write.bytes);
         }
         if !hidden.is_empty() {

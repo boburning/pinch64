@@ -1,0 +1,636 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The engine against the reference CPU, whose own instruction semantics
+//! are held to the hardware suite in `conformance/nemu64-test`. Expected
+//! values in the code-change tests are written by hand.
+
+use pinch64_core::ExecutionExit;
+use pinch64_core::flat::{
+    FlatBurst, FlatEngine, FlatExit, FlatProbe, GUARD_READ, NO_READ, NO_WRITE,
+};
+use pinch64_hybrid::{Hybrid, Options};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+const RAM: usize = 0x40000;
+const CODE: u32 = 0x8001_0000;
+const DATA: u32 = 0x8000_4000;
+const CU1: u32 = 1 << 29;
+const FR: u32 = 1 << 26;
+/// Inexact cause and flag, which the contract leaves unmaintained.
+const INEXACT: u32 = 1 << 12 | 1 << 2;
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        // SplitMix64.
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, bound: u32) -> u32 {
+        (self.next() % u64::from(bound)) as u32
+    }
+
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.below(items.len() as u32) as usize]
+    }
+
+    fn value(&mut self) -> u64 {
+        match self.below(6) {
+            0 => self.pick(&[0, 1, u64::MAX, i64::MIN as u64, i64::MAX as u64]),
+            1 => self.pick(&[0x7fff_ffff, 0xffff_ffff_8000_0000, 0x8000_0000, 0xffff_ffff]),
+            2 => u64::from(self.below(256)),
+            3 | 4 => self.next() as u32 as i32 as u64,
+            _ => self.next(),
+        }
+    }
+
+    /// A bit pattern for a single (or double) register, mostly ordinary.
+    fn float(&mut self, double: bool) -> u64 {
+        const SINGLES: [f32; 10] = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.5,
+            0.5,
+            2.5,
+            -2.5,
+            f32::MAX,
+            f32::MIN_POSITIVE,
+            f32::INFINITY,
+        ];
+        const DOUBLES: [f64; 12] = [
+            0.0,
+            -0.0,
+            1.0,
+            0.5,
+            -2.5,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            2_147_483_647.5,
+            -2_147_483_648.5,
+            9_007_199_254_740_991.0,
+            1.000_000_059_604_644_8,
+            f64::NEG_INFINITY,
+        ];
+        match (self.below(40), double) {
+            (0, _) => self.next(),
+            (1, false) => u64::from(self.pick(&[0x7fc0_0000u32, 0x7fbf_ffff, 1])),
+            (1, true) => self.pick(&[1, 0x7ff8 << 48, 0x7ff7 << 48]),
+            (2..=9, false) => u64::from(self.pick(&SINGLES).to_bits()),
+            (2..=9, true) => self.pick(&DOUBLES).to_bits(),
+            (10..=20, false) => u64::from((self.next() as i32 as f32 / 1024.0).to_bits()),
+            (10..=20, true) => (self.next() as i64 as f64 / 1e12).to_bits(),
+            // Any sign and fraction, with exponents near one.
+            (_, false) => self.next() & 0x87ff_ffff | 0x3c00_0000,
+            (_, true) => self.next() & 0x801f_ffff_ffff_ffff | 0x3fe0_0000_0000_0000,
+        }
+    }
+}
+
+fn i(op: u32, rs: u32, rt: u32, immediate: u32) -> u32 {
+    op << 26 | rs << 21 | rt << 16 | immediate & 0xffff
+}
+
+fn r(function: u32, rs: u32, rt: u32, rd: u32, shift: u32) -> u32 {
+    rs << 21 | rt << 16 | rd << 11 | shift << 6 | function
+}
+
+/// One instruction that is not a transfer. Registers 1 to 4 hold data
+/// addresses and stay constant. `moves` allows reads of FCSR, whose Inexact
+/// bits must then never have been set.
+fn plain(rng: &mut Rng, floats: bool) -> u32 {
+    let source = rng.below(32);
+    let other = rng.below(32);
+    let target = rng.pick(&[0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+    if floats && rng.below(3) != 0 {
+        // Singles live in registers 0 to 7, doubles in 8 to 15 and integers
+        // in 16 to 23, so that most operands mean something.
+        let format = rng.pick(&[16, 16, 16, 17, 17, 17, 20, 21]);
+        let base = match format {
+            16 => 0,
+            17 => 8,
+            _ => 16,
+        };
+        let (fs, ft) = (base + rng.below(8), base + rng.below(8));
+        let function = match (format, rng.below(8)) {
+            (16 | 17, 0..=3) => rng.below(4),
+            (16 | 17, 4) => 0x30 | rng.below(16),
+            (16 | 17, 5) => 4 + rng.below(4),
+            (16 | 17, 6) => rng.pick(&[8, 9, 10, 11, 12, 13, 14, 15, 0x24, 0x25]),
+            (16, _) => 0x21,
+            (17, _) => 0x20,
+            _ => rng.pick(&[0x20, 0x21]),
+        };
+        let fd = rng.below(8)
+            + match function {
+                0x20 => 0,
+                0x21 => 8,
+                8..=15 | 0x24 | 0x25 => 16,
+                _ => base,
+            };
+        let ft = if !(4..0x30).contains(&function) {
+            ft
+        } else {
+            0
+        };
+        let fd = if function >= 0x30 { 0 } else { fd };
+        return 0x11 << 26 | format << 21 | ft << 16 | fs << 11 | fd << 6 | function;
+    }
+    match rng.below(10) {
+        0..=2 => {
+            let function = rng.pick(&[
+                0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
+                0x04, 0x06, 0x07, 0x14, 0x16, 0x17,
+            ]);
+            r(function, source, other, target, 0)
+        }
+        3 => {
+            let function = rng.pick(&[0, 2, 3, 0x38, 0x3a, 0x3b, 0x3c, 0x3e, 0x3f]);
+            r(function, 0, other, target, rng.below(32))
+        }
+        4 => match rng.below(3) {
+            0 => r(rng.pick(&[0x10, 0x12]), 0, 0, target, 0),
+            1 => r(rng.pick(&[0x11, 0x13]), source, 0, 0, 0),
+            _ => r(0x18 + rng.below(8), source, other, 0, 0),
+        },
+        5 | 6 => {
+            let op = rng.pick(&[8, 9, 10, 11, 12, 13, 14, 15, 24, 25]);
+            i(
+                op,
+                if op == 15 { 0 } else { source },
+                target,
+                rng.next() as u32,
+            )
+        }
+        7 => {
+            let (rs, rd) = (rng.pick(&[0, 1, 4, 5]), rng.below(24));
+            0x11 << 26 | rs << 21 | target << 16 | rd << 11
+        }
+        _ => {
+            let (op, size) = rng.pick(&[
+                (0x20, 1),
+                (0x21, 2),
+                (0x23, 4),
+                (0x24, 1),
+                (0x25, 2),
+                (0x27, 4),
+                (0x37, 8),
+                (0x22, 1),
+                (0x26, 1),
+                (0x1a, 1),
+                (0x1b, 1),
+                (0x28, 1),
+                (0x29, 2),
+                (0x2b, 4),
+                (0x3f, 8),
+                (0x2a, 1),
+                (0x2e, 1),
+                (0x2c, 1),
+                (0x2d, 1),
+                (0x31, 4),
+                (0x35, 8),
+                (0x39, 4),
+                (0x3d, 8),
+            ]);
+            let mut at = (rng.below(0x400) as i32 - 0x200) & -size;
+            if rng.below(40) == 0 {
+                at += 1;
+            }
+            // Data near the first two bases holds singles, the rest doubles.
+            let (base, rt) = match op {
+                0x31 | 0x39 => (1 + rng.below(2), rng.below(8)),
+                0x35 | 0x3d => (3 + rng.below(2), 8 + rng.below(8)),
+                _ => (1 + rng.below(4), target),
+            };
+            i(op, base, rt, at as u32)
+        }
+    }
+}
+
+/// Straight code with short forward branches, ending in a jump to itself.
+fn program(rng: &mut Rng, at: u32, floats: bool) -> Vec<u32> {
+    let length = 30;
+    let mut words = Vec::new();
+    while words.len() < length {
+        if rng.below(6) == 0 {
+            let skip = 1 + rng.below(4);
+            let (a, b) = (rng.below(18), rng.below(18));
+            words.push(match rng.below(5) {
+                4 => 3 << 26 | ((at >> 2) + words.len() as u32 + 1 + skip) & 0x03ff_ffff,
+                0 => i(rng.pick(&[4, 5, 0x14, 0x15]), a, b, skip),
+                1 => i(rng.pick(&[6, 7, 0x16, 0x17]), a, 0, skip),
+                2 => i(1, a, rng.pick(&[0, 1, 2, 3, 0x10, 0x11, 0x12, 0x13]), skip),
+                _ => i(0x11, 8, rng.below(4), skip),
+            });
+        }
+        words.push(plain(rng, floats));
+    }
+    words.extend([0; 5]);
+    let end = at + 4 * words.len() as u32;
+    words.extend([2 << 26 | (end >> 2) & 0x03ff_ffff, 0]);
+    words
+}
+
+struct Bench {
+    directory: PathBuf,
+    status: u32,
+    /// A physical address that deferred RDP output would change.
+    deferred: usize,
+    engine: Hybrid,
+    hidden: Vec<u8>,
+    written: Vec<u64>,
+    map: Vec<u32>,
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        // Interpreted benches never create it.
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+impl Bench {
+    fn new(prepare: bool, withhold: Option<u64>) -> Self {
+        let mut map = vec![NO_READ | NO_WRITE; 1 << 20];
+        for page in 0..RAM as u32 >> 12 {
+            map[0x80000 + page as usize] = page << 12;
+        }
+        // Tests run side by side, so each prepares code in its own directory.
+        static BENCHES: AtomicU32 = AtomicU32::new(0);
+        let bench = BENCHES.fetch_add(1, Ordering::Relaxed);
+        let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("semantics-{}-{bench}", std::process::id()));
+        Self {
+            engine: Hybrid::new(Options {
+                prepare,
+                cache: Some(directory.clone()),
+                withhold,
+            }),
+            directory,
+            status: CU1 | FR,
+            deferred: usize::MAX,
+            hidden: vec![0; RAM / 2],
+            written: vec![0; 1],
+            map,
+        }
+    }
+
+    fn burst(&mut self, probe: &mut FlatProbe, left: i64) -> (FlatExit, i64) {
+        let fast_fp = probe.fcsr & (3 | 1 << 7) == 0;
+        let mut burst = FlatBurst {
+            gpr: &mut probe.gpr,
+            fpr: &mut probe.fpr,
+            hi: &mut probe.hi,
+            lo: &mut probe.lo,
+            fcsr: &mut probe.fcsr,
+            ram: &mut probe.ram,
+            hidden: &mut self.hidden,
+            written: &mut self.written,
+            map: &mut self.map,
+            fill: &mut |_| NO_READ | NO_WRITE,
+            clear: &|physical, bytes, _| {
+                let end = physical as usize + bytes;
+                !(physical as usize..end).contains(&self.deferred)
+            },
+            pc: probe.pc,
+            slot: probe.slot,
+            left,
+            cop1: self.status & CU1 != 0,
+            fast_fp,
+            full_fpr: self.status & FR != 0,
+        };
+        let exit = self.engine.burst(&mut burst);
+        let count = left - burst.left;
+        (probe.pc, probe.slot) = (burst.pc, burst.slot);
+        (exit, count)
+    }
+
+    /// Make each address hot, then wait until its code is installed.
+    fn prepare(&mut self, probe: &FlatProbe, entries: &[u32]) {
+        for &entry in entries {
+            for _ in 0..40 {
+                let mut probe = FlatProbe {
+                    pc: entry as i32 as u64,
+                    ..probe.clone()
+                };
+                self.burst(&mut probe, 1);
+            }
+        }
+        for _ in 0..2 {
+            for _ in 0..600 {
+                let mut probe = probe.clone();
+                probe.pc = CODE as i32 as u64;
+                self.burst(&mut probe, 1);
+            }
+            self.engine.finish();
+        }
+    }
+}
+
+fn start(rng: &mut Rng, ram: &[u8], entry: u32) -> FlatProbe {
+    let mut gpr = std::array::from_fn(|_| rng.value());
+    gpr[0] = 0;
+    for (index, base) in gpr[1..=4].iter_mut().enumerate() {
+        *base = (DATA + 0x400 * index as u32) as i32 as u64;
+    }
+    FlatProbe {
+        gpr,
+        fpr: std::array::from_fn(|index| match index / 8 {
+            0 => rng.float(false),
+            1 => rng.float(true),
+            _ => rng.value() as i32 as u64,
+        }),
+        hi: rng.value(),
+        lo: rng.value(),
+        // Flush, with any rounding mode in a quarter of the runs.
+        fcsr: 1 << 24 | if rng.below(4) == 0 { rng.below(4) } else { 0 },
+        pc: entry as i32 as u64,
+        slot: None,
+        ram: ram.to_vec(),
+    }
+}
+
+/// Compare one program run in bursts of random length with the reference.
+/// Returns whether it ran to its end without an exception.
+fn compare(bench: &mut Bench, rng: &mut Rng, first: &FlatProbe, words: &[u32]) -> bool {
+    // Mostly the ordinary mode, sometimes paired registers or no COP1.
+    bench.status = rng.pick(&[CU1 | FR, CU1 | FR, CU1 | FR, CU1, CU1, FR]);
+    let mut hybrid = first.clone();
+    let mut retired = 0;
+    let finished = loop {
+        let left = 1 + i64::from(rng.below(40));
+        let (exit, count) = bench.burst(&mut hybrid, left);
+        retired += count as u64;
+        match exit {
+            FlatExit::Idle => break true,
+            FlatExit::Quantum => {}
+            FlatExit::Publish { .. } => unreachable!("nothing is deferred"),
+            FlatExit::Step => {
+                let report = hybrid.run_reference(bench.status, 1);
+                if report.exit != ExecutionExit::BudgetExhausted {
+                    break false;
+                }
+                retired += report.retired;
+            }
+        }
+        assert!(retired < 200, "the program ends");
+    };
+    let mut expected = first.clone();
+    // An exception ends both runs at the same instruction.
+    expected.run_reference(bench.status, retired + u64::from(!finished));
+    for probe in [&mut hybrid, &mut expected] {
+        probe.fcsr &= !INEXACT;
+    }
+    if hybrid != expected {
+        let differs = hybrid
+            .ram
+            .iter()
+            .zip(&expected.ram)
+            .position(|(left, right)| left != right);
+        hybrid.ram.clear();
+        expected.ram.clear();
+        panic!(
+            "RAM differs at {differs:x?} after {retired}\n{words:08x?}\n{first:x?}\n{hybrid:x?}\n{expected:x?}",
+            first = FlatProbe {
+                ram: Vec::new(),
+                ..first.clone()
+            }
+        );
+    }
+    finished
+}
+
+fn against_reference(prepare: bool, floats: bool, programs: u32, runs: u32) {
+    let mut rng = Rng(0x5eed + u64::from(floats));
+    let mut ram: Vec<u8> = (0..RAM).map(|_| rng.next() as u8).collect();
+    let doubles = (DATA + 0x600) as usize & 0x1fff_ffff;
+    for (index, bytes) in ram.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        let value = if index * 8 < doubles {
+            rng.float(false) << 32 | rng.float(false) & 0xffff_ffff
+        } else {
+            rng.float(true)
+        };
+        bytes.copy_from_slice(&value.to_be_bytes());
+    }
+    let mut entries = Vec::new();
+    let mut at = CODE;
+    for _ in 0..programs {
+        let words = program(&mut rng, at, floats);
+        for (index, word) in words.iter().enumerate() {
+            let offset = (at & 0x1fff_ffff) as usize + 4 * index;
+            ram[offset..offset + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        entries.push((at, words.clone()));
+        at += 4 * words.len() as u32 + 0x40;
+    }
+    let mut bench = Bench::new(prepare, None);
+    if prepare {
+        let probe = start(&mut rng, &ram, CODE);
+        let starts: Vec<u32> = entries.iter().map(|(at, _)| *at).collect();
+        bench.prepare(&probe, &starts);
+    }
+    let before = bench.engine.counters();
+    let mut finished = 0;
+    for _ in 0..runs {
+        for (at, words) in &entries {
+            let first = start(&mut rng, &ram, *at);
+            finished += u32::from(compare(&mut bench, &mut rng, &first, words));
+        }
+    }
+    let after = bench.engine.counters();
+    let native = after.native - before.native;
+    let interpreted = after.interpreted - before.interpreted;
+    eprintln!(
+        "{finished}/{} finished, {native} native, {interpreted} interpreted",
+        programs * runs
+    );
+    assert!(
+        finished > programs * runs / 4,
+        "most programs reach their end"
+    );
+    assert_eq!(native > interpreted, prepare);
+}
+
+#[test]
+fn interpreted_integer_code_matches_the_reference() {
+    against_reference(false, false, 400, 10);
+}
+
+#[test]
+fn interpreted_floating_point_matches_the_reference() {
+    against_reference(false, true, 400, 10);
+}
+
+#[test]
+fn prepared_integer_code_matches_the_reference() {
+    against_reference(true, false, 120, 20);
+}
+
+#[test]
+fn prepared_floating_point_matches_the_reference() {
+    against_reference(true, true, 120, 20);
+}
+
+const ADDIU: u32 = 9;
+
+/// Counts r5 down to zero, adding a constant to r6 on each pass.
+fn loop_adding(constant: u32) -> [u32; 6] {
+    [
+        i(ADDIU, 6, 6, constant),
+        i(ADDIU, 5, 5, 0xffff),
+        i(5, 5, 0, -3i32 as u32),
+        0,
+        2 << 26 | ((CODE + 16) >> 2) & 0x03ff_ffff,
+        0,
+    ]
+}
+
+fn write(ram: &mut [u8], at: u32, words: &[u32]) {
+    let at = (at & 0x1fff_ffff) as usize;
+    for (bytes, word) in ram[at..].as_chunks_mut::<4>().0.iter_mut().zip(words) {
+        bytes.copy_from_slice(&word.to_be_bytes());
+    }
+}
+
+fn blank(pc: u32) -> FlatProbe {
+    FlatProbe {
+        gpr: [0; 32],
+        fpr: [0; 32],
+        hi: 0,
+        lo: 0,
+        fcsr: 0,
+        pc: pc as i32 as u64,
+        slot: None,
+        ram: vec![0; RAM],
+    }
+}
+
+/// The loop's sum, whether it ran natively, and the machine afterwards.
+fn sum(bench: &mut Bench, probe: &FlatProbe, passes: u64) -> (u64, bool) {
+    let mut probe = probe.clone();
+    probe.gpr[5] = passes;
+    let before = bench.engine.counters().native;
+    let (exit, _) = bench.burst(&mut probe, 1000);
+    assert_eq!(exit, FlatExit::Idle);
+    (probe.gpr[6], bench.engine.counters().native > before)
+}
+
+#[test]
+fn code_replaced_by_a_transfer_is_not_run_from_its_old_preparation() {
+    let mut bench = Bench::new(true, None);
+    let mut probe = blank(CODE);
+    write(&mut probe.ram, CODE, &loop_adding(3));
+    assert_eq!(sum(&mut bench, &probe, 10), (30, false));
+    bench.prepare(&probe, &[CODE]);
+    assert_eq!(sum(&mut bench, &probe, 10), (30, true));
+
+    // The machine reports the page a DMA wrote. The new code was never seen.
+    write(&mut probe.ram, CODE, &loop_adding(7));
+    let page = (CODE & 0x1fff_ffff) >> 12;
+    bench.engine.pages_written(&[1 << page]);
+    assert_eq!(sum(&mut bench, &probe, 10), (70, false));
+
+    // Loading the first code again makes its preparation usable again.
+    write(&mut probe.ram, CODE, &loop_adding(3));
+    bench.engine.pages_written(&[1 << page]);
+    assert_eq!(sum(&mut bench, &probe, 10), (30, true));
+}
+
+#[test]
+fn a_store_into_running_prepared_code_takes_effect() {
+    // Each pass stores r7 over the add. The first pass adds 1, later ones 5.
+    let words = [
+        i(ADDIU, 6, 6, 1),
+        i(0x2b, 1, 7, 0),
+        i(ADDIU, 5, 5, 0xffff),
+        i(5, 5, 0, -4i32 as u32),
+        0,
+        2 << 26 | ((CODE + 20) >> 2) & 0x03ff_ffff,
+        0,
+    ];
+    let mut bench = Bench::new(true, None);
+    let mut probe = blank(CODE);
+    write(&mut probe.ram, CODE, &words);
+    probe.gpr[1] = CODE as i32 as u64;
+    probe.gpr[7] = u64::from(i(ADDIU, 6, 6, 5));
+    let mut quiet = probe.clone();
+    quiet.gpr[1] = DATA as i32 as u64;
+    bench.prepare(&quiet, &[CODE]);
+    assert_eq!(sum(&mut bench, &quiet, 10), (10, true));
+    assert_eq!(sum(&mut bench, &probe, 10), (1 + 9 * 5, true));
+    assert!(bench.engine.counters().code_stores > 0);
+}
+
+#[test]
+fn a_withheld_region_runs_through_the_interpreter() {
+    let mut bench = Bench::new(true, Some(1));
+    let mut probe = blank(CODE);
+    write(&mut probe.ram, CODE, &loop_adding(3));
+    bench.prepare(&probe, &[CODE]);
+    assert_eq!(sum(&mut bench, &probe, 10), (30, false));
+    let counters = bench.engine.counters();
+    assert!(counters.regions_withheld > 0);
+    assert_eq!(counters.native, 0);
+}
+
+#[test]
+fn prepared_code_stops_at_a_page_closed_to_reads() {
+    let mut bench = Bench::new(true, None);
+    let mut probe = blank(CODE);
+    write(&mut probe.ram, CODE, &loop_adding(3));
+    bench.prepare(&probe, &[CODE]);
+    let page = CODE as usize >> 12;
+    bench.map[page] |= NO_READ;
+    probe.gpr[5] = 10;
+    assert_eq!(bench.burst(&mut probe.clone(), 100), (FlatExit::Step, 0));
+    bench.map[page] &= !NO_READ;
+    assert_eq!(sum(&mut bench, &probe, 10), (30, true));
+}
+
+#[test]
+fn code_beside_deferred_output_runs_and_code_under_it_waits() {
+    for prepare in [false, true] {
+        let mut bench = Bench::new(prepare, None);
+        let mut probe = blank(CODE);
+        // The loop starts one word in, so its branch and slot are in different
+        // doublewords, the unit of the exact test.
+        let entry = CODE + 4;
+        let words = [
+            i(ADDIU, 6, 6, 3),
+            i(ADDIU, 5, 5, 0xffff),
+            i(5, 5, 0, -3i32 as u32),
+            0,
+            2 << 26 | ((entry + 16) >> 2) & 0x03ff_ffff,
+            0,
+        ];
+        write(&mut probe.ram, entry, &words);
+        probe.pc = entry as i32 as u64;
+        if prepare {
+            bench.prepare(&probe, &[entry]);
+        }
+        bench.map[CODE as usize >> 12] |= NO_READ | GUARD_READ;
+        assert_eq!(sum(&mut bench, &probe, 10), (30, prepare));
+
+        // The slot of the loop's branch waits, before the branch has run.
+        let slot = entry + 12;
+        bench.deferred = (slot & 0x1fff_ffff) as usize;
+        probe.gpr[5] = 10;
+        let wait = FlatExit::Publish {
+            physical: slot & 0x1fff_ffff,
+            store: false,
+        };
+        assert_eq!(bench.burst(&mut probe, 100), (wait, 2));
+        assert_eq!((probe.pc as u32, probe.slot), (entry + 8, None));
+
+        // Once drawn, the same burst goes on.
+        bench.deferred = usize::MAX;
+        assert_eq!(bench.burst(&mut probe, 98).0, FlatExit::Idle);
+        assert_eq!(probe.gpr[6], 30);
+    }
+}
