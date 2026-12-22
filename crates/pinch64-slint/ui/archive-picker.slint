@@ -170,6 +170,12 @@ export component GameList inherits GameRows {
         root.keep(index);
     }
 
+    // Move here from another control, to the first row if none is selected.
+    public function enter() {
+        keys.focus();
+        root.select(max(root.current-item, 0), false);
+    }
+
     public function show-row() {
         root.select(root.current-item, false);
     }

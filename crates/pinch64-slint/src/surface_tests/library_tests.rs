@@ -207,3 +207,154 @@ fn games_folder_lists_checks_and_opens() {
     ui.hide().unwrap();
     assert_eq!(std::fs::read(&choice).unwrap(), b"damaged");
 }
+
+fn type_text(ui: &AppWindow, text: &str) {
+    for letter in text.chars() {
+        for event in [
+            WindowEvent::KeyPressed {
+                text: letter.into(),
+            },
+            WindowEvent::KeyReleased {
+                text: letter.into(),
+            },
+        ] {
+            ui.window().dispatch_event(event);
+        }
+    }
+    settle();
+}
+
+#[test]
+fn search_and_favorites_follow_the_game() {
+    i_slint_backend_testing::init_no_event_loop();
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let folder = directory.path().join("games");
+    std::fs::create_dir_all(folder.join("Racing")).unwrap();
+    std::fs::create_dir(&profile).unwrap();
+    for (index, name) in ["Alpha One.z64", "Beta.z64", "Racing/Gamma.z64"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut game = ROM.to_vec();
+        *game.last_mut().unwrap() ^= index as u8;
+        std::fs::write(folder.join(name), game).unwrap();
+    }
+    pinch64_player::save_folder(&profile, &folder, None).unwrap();
+    let (ui, app) = connect(&profile);
+    button(&ui, "Games folder…").invoke_accessible_default_action();
+    checked(&ui, LibraryStatus::Ready);
+    assert_eq!(rows(&ui), ["Alpha One.z64", "Beta.z64", "Gamma.z64"]);
+    let enabled = |label: &str| button(&ui, label).accessible_enabled() == Some(true);
+    let selected = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .is_some_and(|row| row.accessible_item_selected() == Some(true))
+    };
+    assert!(!enabled("Add favorite"));
+
+    // Select Beta, then search for something else. Letters go to the field.
+    key(&ui, Key::DownArrow);
+    key(&ui, Key::DownArrow);
+    assert!(selected("2 of 3. Beta.z64"));
+    key(&ui, Key::Backtab);
+    type_text(&ui, "one ALPHA");
+    assert_eq!(rows(&ui), ["Alpha One.z64"]);
+    assert!(shows(&ui, "1 game found"));
+    // The hidden game is not selected, and nothing else is in its place.
+    assert!(!enabled("Open selected game") && !enabled("Add favorite"));
+    // Enter goes to the list. It opens nothing, however long it is held.
+    let hold = |repeat: bool| {
+        let text = Key::Return.into();
+        ui.window().dispatch_event(if repeat {
+            WindowEvent::KeyPressRepeated { text }
+        } else {
+            WindowEvent::KeyPressed { text }
+        });
+    };
+    hold(false);
+    settle();
+    hold(true);
+    settle();
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Return.into(),
+    });
+    settle();
+    assert!(ui.get_library().showing);
+    assert!(selected("1 of 1. Alpha One.z64") && enabled("Open selected game"));
+
+    // Escape clears the search, and the selection follows its game.
+    key(&ui, Key::Escape);
+    assert!(ui.get_library().showing);
+    assert_eq!(rows(&ui).len(), 3);
+    assert!(selected("1 of 3. Alpha One.z64"));
+    // A folder name finds what is in it. Down goes to the list too.
+    key(&ui, Key::Backtab);
+    type_text(&ui, "racing");
+    assert_eq!(rows(&ui), ["Gamma.z64"]);
+    type_text(&ui, "x");
+    assert!(rows(&ui).is_empty() && shows(&ui, "No games match your search."));
+    key(&ui, Key::Return);
+    key(&ui, Key::Return);
+    assert!(ui.get_library().showing);
+    key(&ui, Key::Escape);
+    key(&ui, Key::Backtab);
+    type_text(&ui, "gamma");
+    key(&ui, Key::DownArrow);
+    assert!(selected("1 of 1. Gamma.z64"));
+
+    // A favorite goes to the top, and the button keeps focus on it.
+    button(&ui, "Add favorite").invoke_accessible_default_action();
+    settle();
+    key(&ui, Key::Escape);
+    assert_eq!(
+        rows(&ui),
+        ["Gamma.z64 (favorite)", "Alpha One.z64", "Beta.z64"]
+    );
+    assert!(selected("1 of 3. Gamma.z64 (favorite)"));
+    assert!(enabled("Remove favorite"));
+    // A row from before the change marks nothing.
+    let stale = ui.get_library().key;
+    button(&ui, "Check again").invoke_accessible_default_action();
+    ui.invoke_library_action(LibraryAction::Favorite, 1, stale);
+    checked(&ui, LibraryStatus::Ready);
+    assert_eq!(rows(&ui).len(), 3);
+    assert!(!rows(&ui)[1].contains("favorite"));
+
+    // It outlives a new name and a new index.
+    std::fs::rename(folder.join("Racing/Gamma.z64"), folder.join("Zeta.z64")).unwrap();
+    app::Desktop::finish(app).unwrap();
+    ui.hide().unwrap();
+    std::fs::remove_file(profile.join("library.bin")).unwrap();
+    let (ui, app) = connect(&profile);
+    button(&ui, "Games folder…").invoke_accessible_default_action();
+    checked(&ui, LibraryStatus::Ready);
+    assert_eq!(
+        rows(&ui),
+        ["Zeta.z64 (favorite)", "Alpha One.z64", "Beta.z64"]
+    );
+
+    // By keyboard: from the list past Done, Choose folder and Check again.
+    key(&ui, Key::DownArrow);
+    for _ in 0..4 {
+        key(&ui, Key::Tab);
+    }
+    key(&ui, Key::Return);
+    assert_eq!(rows(&ui), ["Alpha One.z64", "Beta.z64", "Zeta.z64"]);
+    key(&ui, Key::Return);
+    assert_eq!(rows(&ui)[0], "Zeta.z64 (favorite)", "focus stayed");
+
+    // A damaged file is not replaced, and the panel says so.
+    let file = profile.join("favorites.bin");
+    std::fs::write(&file, b"damaged").unwrap();
+    key(&ui, Key::Return);
+    assert_eq!(ui.get_library().status, LibraryStatus::FavoriteNotSaved);
+    assert_eq!(rows(&ui)[0], "Zeta.z64 (favorite)");
+    assert_eq!(std::fs::read(&file).unwrap(), b"damaged");
+    app::Desktop::finish(app).unwrap();
+    ui.hide().unwrap();
+    let (ui, app) = connect(&profile);
+    assert_ne!(ui.get_settings_warning(), "");
+    app::Desktop::finish(app).unwrap();
+    ui.hide().unwrap();
+}

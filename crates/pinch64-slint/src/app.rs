@@ -268,6 +268,12 @@ impl Desktop {
                 Self::library_action(&state, &ui, action, row, &key);
             }
         });
+        let (state, window) = weak();
+        ui.on_library_search(move |text| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                state.borrow_mut().library_search(&ui, &text);
+            }
+        });
         let state = Rc::downgrade(&desktop);
         ui.on_library_selected(move |row, key| {
             if let Some(state) = state.upgrade()

@@ -1159,6 +1159,21 @@ fn compact_games_folder_reveals_each_action() {
         ui.show().unwrap();
         draw(&ui);
         draw(&ui);
+        // Ctrl+F shows the search wherever the panel is scrolled to.
+        for event in [
+            WindowEvent::KeyPressed {
+                text: Key::Control.into(),
+            },
+            WindowEvent::KeyPressed { text: "f".into() },
+            WindowEvent::KeyReleased { text: "f".into() },
+            WindowEvent::KeyReleased {
+                text: Key::Control.into(),
+            },
+        ] {
+            ui.window().dispatch_event(event);
+        }
+        draw(&ui);
+        within_scroll(&ui, "LibraryPanel", "Search games");
         // The list can open a game only when its row is in view.
         keystroke(&ui, Key::DownArrow);
         draw(&ui);
@@ -1171,6 +1186,7 @@ fn compact_games_folder_reveals_each_action() {
             "Done",
             "Choose folder…",
             "Check again",
+            "Add favorite",
             "Open selected game",
         ] {
             draw(&ui);
@@ -1186,7 +1202,7 @@ fn compact_games_folder_reveals_each_action() {
             assert_eq!((action, row), (crate::LibraryAction::Open, 0));
             count.set(count.get() + 1);
         });
-        for _ in 0..5 {
+        for _ in 0..6 {
             keystroke(&ui, Key::Backtab);
             draw(&ui);
         }

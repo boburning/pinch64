@@ -84,6 +84,7 @@ export global PlayerMessages {
     out property <string> retroarch-title: @tr("Export saves for RetroArch");
     out property <string> library-title: @tr("Choose your games folder");
     pure public function missing-game(name: string) -> string { return @tr("{} (not found)", name); }
+    pure public function favorite-game(name: string) -> string { return @tr("{} (favorite)", name); }
     pure public function several-games(name: string) -> string { return @tr("{} (several games)", name); }
     out property <string> recent-not-saved: @tr("Couldn’t update recent games. Check the profile folder.");
     out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
@@ -163,6 +164,7 @@ export component AppWindow inherits Window {
     in property <[StandardListViewItem]> library-games;
     callback library-action(LibraryAction, int, string);
     callback library-selected(int, string);
+    callback library-search(string);
     // Newest first. Opening one is like choosing its file again.
     in property <[RecentGame]> recent-games;
     // After Forget, the row to focus, or -2 for Open game, which also takes
@@ -572,6 +574,7 @@ export component AppWindow inherits Window {
                     enabled: !root.busy;
                     action(kind, row, key) => { root.library-action(kind, row, key); }
                     selected(row, key) => { root.library-selected(row, key); }
+                    search(text) => { root.library-search(text); }
                 }
                 if root.reporting : ReportPanel {
                     width: min(stage.width - 16px, 720px);
