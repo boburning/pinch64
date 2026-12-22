@@ -610,6 +610,16 @@ fn cheats_are_chosen_from_their_file_before_the_game() {
     row("Back").invoke_accessible_default_action();
     settle();
 
+    // Once the file is corrected, the broken one is on as it was played.
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("12001000", "80001002")).unwrap();
+    pick(SetupAction::OpenCheats, Launch::Cheats, listed(&file));
+    settle();
+    let both = vec!["Broken".to_owned(), "Health".to_owned()];
+    assert_eq!(on(), Some(both));
+    row("Back").invoke_accessible_default_action();
+    settle();
+
     // A long file shows its first cheats, and a search finds the others.
     let long: String = (0..200)
         .map(|n| format!("cheat{n}_desc = \"Item {n}\"\ncheat{n}_code = \"80001000 0001\"\n"))

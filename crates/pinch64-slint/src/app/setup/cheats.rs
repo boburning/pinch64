@@ -7,7 +7,11 @@ use super::{Action, Editor, Page, Status};
 use crate::SetupCheat;
 use pinch64_player::{AddOn, CheatFile, Observation};
 use slint::{Model, VecModel};
-use std::{collections::HashSet, path::PathBuf, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    rc::Rc,
+};
 
 const ROWS: usize = 50;
 
@@ -64,12 +68,20 @@ impl Editor {
         if !self.open(view) {
             return;
         }
-        // The game may not have started, so this can be newer.
-        let on: Option<HashSet<String>> = if self.cheats.file == file {
-            let left = self.cheats.cheats.iter().filter(|cheat| cheat.on);
-            Some(left.map(|cheat| cheat.name.to_string()).collect())
-        } else {
-            played.map(|played| played.into_iter().collect())
+        let played: Option<HashSet<String>> = played.map(|played| played.into_iter().collect());
+        // Kept even if no game started. One that could not be used was not
+        // turned off, so it may come back once it can.
+        let mut left = HashMap::new();
+        if self.cheats.file == file {
+            let usable = self.cheats.cheats.iter().filter(|cheat| cheat.broken == 0);
+            left.extend(usable.map(|cheat| (cheat.name.to_string(), cheat.on)));
+        }
+        let on = |cheat: &pinch64_player::Cheat| {
+            cheat.error().is_none()
+                && left.get(&cheat.name).copied().unwrap_or_else(|| {
+                    let played = played.as_ref();
+                    played.map_or(cheat.on, |played| played.contains(&cheat.name))
+                })
         };
         self.cheats = Choice {
             cheats: cheats
@@ -77,8 +89,7 @@ impl Editor {
                 .iter()
                 .map(|cheat| SetupCheat {
                     name: cheat.name.as_str().into(),
-                    on: cheat.error().is_none()
-                        && on.as_ref().map_or(cheat.on, |on| on.contains(&cheat.name)),
+                    on: on(cheat),
                     broken: cheat.error().map_or(0, |error| error.line as i32),
                 })
                 .collect(),
