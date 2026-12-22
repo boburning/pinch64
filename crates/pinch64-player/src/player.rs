@@ -1898,10 +1898,14 @@ impl Player {
                 }
             }
         }
+        let live = controls_live(output.phase, pending);
         drop(output);
-        self.sampled_menu = None;
-        self.reserve_menu_buttons = entering_game;
-        self.set_keys(0, false, self.window_focused);
+        // A quick save keeps every held control and later gamepad input.
+        if !live {
+            self.sampled_menu = None;
+            self.reserve_menu_buttons = entering_game;
+            self.set_keys(0, false, self.window_focused);
+        }
         true
     }
 
@@ -5069,6 +5073,31 @@ mod tests {
         assert!(!controls_live(Phase::Playing, Pending::LoadingState));
         assert!(!controls_live(Phase::Paused, Pending::None));
         assert!(!controls_live(Phase::Paused, Pending::CapturingState));
+    }
+
+    #[test]
+    fn requesting_a_quick_save_leaves_the_controls_with_the_game() {
+        let mut player = Player::new(|| {}).unwrap();
+        // Accept requests here instead of in the worker.
+        let (send, _requests) = mpsc::channel();
+        let worker = player.requests.replace(send);
+        player.exchange.output.lock().unwrap().phase = Phase::Playing;
+        player.set_keys(1, true, true);
+        let keyboard = |player: &Player| player.exchange.input.lock().unwrap().keyboard;
+        let held = keyboard(&player);
+        assert_ne!(held, ControllerState::default());
+
+        assert!(player.request(Action::CaptureState));
+        assert_eq!(keyboard(&player), held);
+        // Gamepads reach the game only while its input is active.
+        assert!(player.input_active);
+
+        player.exchange.output.lock().unwrap().pending = Pending::None;
+        assert!(player.request(Action::Pause));
+        assert_eq!(keyboard(&player), ControllerState::default());
+        assert!(!player.input_active);
+        player.exchange.output.lock().unwrap().phase = Phase::Home;
+        player.requests = worker;
     }
 
     fn check_state_hotkeys(io: &mut DesktopIo) {
