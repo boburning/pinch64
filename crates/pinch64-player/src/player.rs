@@ -3490,6 +3490,10 @@ impl Active {
             None
         };
         #[cfg(feature = "measure")]
+        if let Some(frame) = &frame {
+            self.measure.picture(frame);
+        }
+        #[cfg(feature = "measure")]
         let mut replaced = false;
         let mut output = exchange.output.lock().unwrap();
         output.guest_ticks = ticks;

@@ -11,6 +11,7 @@ use std::time::Instant;
 use pinch64_host::script::Script;
 use pinch64_host::{CartridgeSession, PaceDecision};
 
+use crate::Frame;
 use crate::audio::{AudioHealth, QueueHealth};
 
 pub(crate) struct Measure {
@@ -18,6 +19,8 @@ pub(crate) struct Measure {
     route: Option<Script>,
     begin: Instant,
     step: u64,
+    shots: Option<PathBuf>,
+    picture_sum: u32,
 }
 
 /// What one paced step did.
@@ -72,7 +75,8 @@ impl Measure {
                     log,
                     "step start_us work_us cpu_us guest_ticks late_us rebased picture replaced \
                      short_pulls missing_frames trimmed_frames dry_restarts dropped_frames queued \
-                     rsp_words rsp_prepared rsp_from_cache"
+                     rsp_words rsp_prepared rsp_from_cache pulls batches unavailable_batches \
+                     picture_sum"
                 );
                 log
             }),
@@ -82,6 +86,8 @@ impl Measure {
             }),
             begin: Instant::now(),
             step: 0,
+            shots: path("PINCH64_STEP_SHOTS"),
+            picture_sum: 0,
         }
     }
 
@@ -91,12 +97,30 @@ impl Measure {
         ports
     }
 
+    /// A cheap sum of the picture, to tell whether it changes, and with
+    /// `PINCH64_STEP_SHOTS=DIRECTORY` one picture in every 1,800 steps.
+    pub(crate) fn picture(&mut self, frame: &Frame) {
+        if self.log.is_none() {
+            return;
+        }
+        self.picture_sum = frame.pixels.iter().step_by(61).fold(0, |sum: u32, pixel| {
+            sum.rotate_left(5) ^ u32::from_le_bytes(*pixel)
+        });
+        if let Some(folder) = &self.shots
+            && self.step.is_multiple_of(1800)
+        {
+            let mut bytes = format!("P6 {} {} 255\n", frame.width, frame.height).into_bytes();
+            bytes.extend(frame.pixels.iter().flat_map(|pixel| &pixel[..3]));
+            let _ = std::fs::write(folder.join(format!("{:06}.ppm", self.step)), bytes);
+        }
+    }
+
     pub(crate) fn record(&mut self, step: &Step) {
         let Some(log) = &mut self.log else { return };
         let (audio, pulls) = (&step.audio, &step.queue.pulls);
         let _ = writeln!(
             log,
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
             self.step - 1,
             step.start.duration_since(self.begin).as_micros(),
             step.end.duration_since(step.start).as_micros(),
@@ -115,6 +139,10 @@ impl Measure {
             step.engine.rsp_words,
             step.engine.rsp_prepared,
             step.engine.rsp_from_cache,
+            pulls.requests,
+            audio.batches,
+            audio.unavailable_batches,
+            std::mem::take(&mut self.picture_sum),
         );
         if self.step.is_multiple_of(600) {
             let _ = log.flush();
