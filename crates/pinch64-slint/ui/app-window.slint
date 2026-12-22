@@ -167,6 +167,8 @@ export component AppWindow inherits Window {
     in property <image> app-icon: @image-url("brand/pinch64-256.png");
     in property <image> light-wordmark: @image-url("brand/pinch64-flat.svg");
     in property <image> dark-wordmark: @image-url("brand/pinch64-flat-dark.svg");
+    pure callback fit-mascot(image, int) -> image;
+    fit-mascot(original, width) => { return original; }
     in property <image> mascot: @image-url("brand/mascot-384.png");
     in property <[StandardListViewItem]> members;
     in property <LibraryView> library;
@@ -640,9 +642,11 @@ export component AppWindow inherits Window {
                     if self.welcome : Image {
                         x: panel.x - self.width - 32px;
                         y: (parent.height - self.height) / 2;
-                        width: parent.art-width;
+                        // Four physical pixels across give five whole rows.
+                        // Keep the fitted image at 1:1 even at fractional DPI.
+                        width: floor(parent.art-width / 4phx) * 4phx;
                         height: self.width * 5 / 4;
-                        source: root.mascot;
+                        source: root.fit-mascot(root.mascot, round(self.width / 1phx));
                         image-fit: contain;
                     }
                     panel := Rectangle {

@@ -3846,6 +3846,7 @@ dependencies = [
  "i-slint-backend-selector",
  "i-slint-backend-testing",
  "i-slint-compiler",
+ "image",
  "pinch64-player",
  "rfd",
  "serde_json",

@@ -4,6 +4,7 @@ Name=Pinch64
 Comment=Play Nintendo 64 games
 Exec=pinch64 %f
 Icon=pinch64
+StartupWMClass=io.github.boburning.pinch64
 Terminal=false
 Categories=Game;Emulator;
 MimeType=application/x-n64-rom;

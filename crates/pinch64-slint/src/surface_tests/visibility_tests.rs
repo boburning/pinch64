@@ -713,9 +713,28 @@ fn a_controller_can_read_current_bindings_and_return_to_controls() {
 }
 
 #[test]
+fn the_embedded_mascot_can_be_filtered_at_display_size() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    crate::app::brand::connect(&ui, None);
+    // The bundled image must support pixel readback on both sides of
+    // its original size. A synthetic RGBA buffer alone can't prove that.
+    let original = ui.get_mascot();
+    assert_eq!((original.size().width, original.size().height), (384, 480));
+    for (width, height) in [(224, 280), (448, 560)] {
+        let fitted = ui.invoke_fit_mascot(original.clone(), width);
+        assert_eq!(
+            (fitted.size().width, fitted.size().height),
+            (width as u32, height)
+        );
+    }
+}
+
+#[test]
 fn home_artwork_yields_to_controls_and_messages() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
+    crate::app::brand::connect(&ui, None);
     let home = Screen {
         home: true,
         ..Default::default()
