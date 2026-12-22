@@ -7,150 +7,188 @@
 [#4](https://github.com/boburning/pinch64/issues/4) and
 [Project #3](https://github.com/users/boburning/projects/3) keep ownership of
 accepted work until the owner records the decisions in
-[section 5](#5-decisions-for-the-owner). It was written against
-[`99152b66`](https://github.com/boburning/pinch64/tree/99152b66) after the owner
+[section 9](#9-decisions-for-the-owner). It was written against
+[`668570e0`](https://github.com/boburning/pinch64/tree/668570e0) after the owner
 stated the end goal: something like
 [Peanuts Native](https://github.com/igawa6/peanuts-native), for N64 games and
 not limited to Android.
 
 ## 1. Outcome
 
-A player picks an N64 ROM they own and presses **Build**. The app prepares the game once and from then on starts it as a prepared, enhanced game: high resolution, and widescreen and higher frame rates where a kit supports them. A game with no kit still builds and plays at original quality. This works on Windows, Linux and Steam Deck first, then Android and macOS.
+A player picks an N64 ROM they own and presses **Build**. Where the project has a kit for that game, the app prepares it once and from then on starts it as a prepared, enhanced game. Every other game plays in the same app through the emulator. The catalogue of kits keeps growing.
+
+The long-term product is that catalogue and the process that makes it. The runtime and the renderer are means, adopted where an existing one fits.
 
 What must still work:
 
 - Offline, account-free play of original ROMs and existing saves.
 - The exact machine, unchanged, as the reference for every other mode.
 - One instance-owned machine and deterministic guest time inside each declared timing contract.
-- No game code, ROM-derived output or private catalogue result in Git. Built games stay on the player's device.
+- No ROM bytes, translated code, assets or private catalogue result in Git. Built games stay on the player's device.
 - No paid capacity, hosted backend or telemetry.
 
 Not goals: cycle-exact timing in native builds, converting every ROM to compiled-only code, and an iOS or console release.
 
-## 2. What the evidence says to build first
+## 2. The bet
 
-1. **The fast runtime passed a narrow speed test.** The [hybrid](../EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel) speed test ([#1838](https://github.com/boburning/pinch64/pull/1838), [result](https://github.com/boburning/pinch64/issues/4#issuecomment-7956803824)) scored 1.54–2.01× the ordinary player on five games, including 1.84× on an untuned one. The score is emulation-thread CPU on one cloud host over one route per game, not frame rate. It includes native CPU code and a warm cache. It rests on one reading of the "same named actions" check; read literally, Mario Kart 64 fails that check. With a correction for the extra set of rounds the outcome would be unclear.
-2. **The gain came from simpler timing and compiled RSP code.** Native CPU code added nothing reliable (0.93–1.09×) at 21–32 instructions per entry, and cost 9–27 CPU minutes per game to prepare with clang. The arm without native CPU code scored 1.65–2.05× over seven rounds and has not passed by itself.
-3. **Graphics is where the product is.** Enhancements come from rendering the display list, not from CPU speed. Rendering it at a high level should also remove most RSP work; that is an expectation, not a measurement.
-4. **ROM-only builds are demonstrated elsewhere, and quality is per game.** [N64Recomp-X](https://github.com/TechProGabe/N64Recomp-X) reports that 246 games build from the ROM alone, and rates 9 of them playable on its target. Two of those nine ratings come from builds that also used its learning rounds.
+**Per-game understanding is the scarce thing, and Pinch64 can manufacture it.**
 
-So the order is: fast runtime, then display-list rendering, then the Build flow and kits, then function-level CPU translation behind its own gate.
+- A faster emulator, a high-resolution renderer and a Build button do not by themselves give a player more than existing N64 emulators do. N64 emulation is not slow, so the Peanuts form does not carry its value over. What an emulator cannot give is a game that is known: checked against a reference, with enhancements that need knowledge of that game.
+- The recompilation projects get that knowledge from human decompilation, one game at a time. The [ecosystem survey](../ECOSYSTEM.md#recompilation-and-native-ports) lists a handful of shipped ports.
+- Peanuts scales the same kind of work with profiles and agents. Its release lists 197 games, each with a project-shipped profile. It publishes an agent bring-up guide, a symptom index and a catalogue of frame-rate methods, and its contributing guide has a section on AI agents.
+- Pinch64 has three assets together that no other project has: an exact, instrumented machine; agents that design, implement and check; and a large private corpus.
+- The tools to consume the knowledge exist. [N64Recomp](https://github.com/N64Recomp/N64Recomp) takes a ROM and a symbol file, without an ELF. [N64Recomp-X](https://github.com/TechProGabe/N64Recomp-X) reports a ROM-only analyser that names 56–75 library functions per game with none wrong against five decompilations.
 
-## 3. Architecture
+Two earlier results set the limits of the bet:
 
-| Part | What it does | Starts from |
-|---|---|---|
-| Exact machine | Reference, oracle, boot ROM, fallback of last resort | `pinch64-core`, unchanged |
-| Fast runtime | Guest keeps its own kernel. Declared coarse timing (contract C2, from the [speed-test plan](https://github.com/boburning/pinch64/issues/4#issuecomment-7939511874) and the hybrid README on the #1838 branch). Interpreter plus prepared RSP code | `research/pinch64-hybrid` and `reference/flat.rs` on the #1838 branch |
-| Task-level graphics | Graphics tasks with a known microcode go to a display-list renderer. Audio tasks and unknown microcode stay on the RSP | New. [RT64](https://github.com/rt64/rt64) behind a shim crate, as `pinch64-rdp` does for paraLLEl-RDP |
-| Translator | Whole guest functions to host code with Cranelift, written as cached objects. No C toolchain on the device | New. Reuses `integer_ir.rs` decoding and the Cranelift code in `pinch64-native` |
-| Analyser | Finds functions, code segments, microcode and save type from the ROM, plus facts learned while the game runs | New. The first input exists: the opt-in code record of instruction-cache fills and cartridge DMA ([`Machine::enable_code_record`](../ARCHITECTURE.md#ownership)). C2 models no caches, so the fast runtime needs its own record |
-| Built game | Per-ROM folder on the device: manifest, analysis, prepared code per host, renderer caches, learned facts | New. Follows D31: bound to the build that made it, with the ROM named by digest |
-| Kit | Project-shipped, signed, data only: identity, fixes, renderer hints, enhancement options, tier. Its smoke route stays private under the current rule | New. Needs the kit decision in [section 5](#5-decisions-for-the-owner) |
-| Oracle harness | Plays a scripted route on the exact machine and on the built game, then compares pictures, audio, saves and named actions | `tools/bench`, headless runner, existing route controls |
-| Player | Library, Build queue, per-game page, tiers | `pinch64-player`, `pinch64-slint` |
+- The first prepared-runtime candidate replaced the system library and had to recognize it in every game, with no per-game facts allowed. It [failed its transfer](../EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel) on a wrong boot entry address, and an unscored follow-up then stopped at library code it did not recognize. The factory removes the rule: an agent may bring each game up, and the kit records every fact used.
+- The [hybrid](../EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel) keeps the game's own kernel and recognizes nothing. It passed a transfer and a narrow [speed test](https://github.com/boburning/pinch64/issues/4#issuecomment-7956803824), in which native CPU code added nothing reliable. So a build never has to recognize the library to run, and CPU translation has to earn its place.
 
-Two rules hold the design together:
+The bet can fail. [Section 5](#5-phase-a--the-factory-test) tests it first and cheaply, and [section 8](#8-if-the-test-fails) says what remains.
 
-- **Every layer falls back to the one below it.** Unknown code runs in the interpreter. Unknown microcode runs on the RSP and paraLLEl-RDP. A game with no kit uses defaults.
-- **A kit never contains game code or data.** It holds addresses, guarded patches and settings. Prepared code, caches and learned facts are made on the player's device and stay there. The current [publication rule](../TESTING.md#compatibility-evidence-levels) does not cover distributing patches, recipes or input recordings, so shipping kits needs an owner decision first.
-
-## 4. Phases
+## 3. How gates work
 
 Agents design, implement and check this work. So every gate and stop rule below is a scripted check with these properties:
 
-- An agent can run it on a host that agents can reach today: a cloud x86-64 Linux session with software Vulkan, or the hosted `ubuntu-24.04-arm` runner. It needs no owner hardware and no person.
+- An agent can run it on a host that agents can reach today: a cloud x86-64 Linux session with software Vulkan, the hosted `ubuntu-24.04-arm` runner or the hosted Windows runner. It needs no owner hardware and no person.
 - A check on a hosted public runner uses public cartridges only. A check that needs an authorized private game runs in an agent's cloud session under the [private-input rules](../../tools/bench/README.md#private-test-inputs).
 - It is declared and frozen before the scored run, and a fresh reviewing agent can recompute the result from the raw output.
-- Speed is a paired ratio on one host, not a frame rate. Agents cannot measure the owner's hardware, and cloud hosts drift. So a gate makes no hardware-specific performance claim; the [host scope](../TESTING.md#current-host-verification-scope) keeps those for the owner's PC.
+- Speed is a paired ratio on one host, not a frame rate. A gate makes no hardware-specific performance claim; the [host scope](../TESTING.md#current-host-verification-scope) keeps those for the owner's PC.
 - Pictures are compared by a stated measure and then by an independent agent review, as the speed test did.
 
-Checks that need the owner or a device the owner holds are listed in [owner confirmations](#owner-confirmations). They add evidence when they happen. They block nothing. Durations are estimates of agent and CI time.
+Checks that need the owner or a device the owner holds are listed in [owner confirmations](#owner-confirmations). They add evidence when they happen. They block nothing.
 
-### Phase 0 — Decide and set up (days)
+This proposal sets no dates. Work is ordered by what depends on what: each phase starts when the gate it depends on has passed, and independent work runs alongside.
 
-- Record the decisions in section 5.
-- Move the hybrid crate into the workspace behind a feature, with its contract document.
-- Licence review under the [provenance rules](../../CONTRIBUTING.md#files-privacy-costs-and-license): RT64 and N64Recomp publish an MIT licence and N64ModernRuntime GPL-3.0. N64Recomp-X publishes `LICENSE.md`: MIT for its own code, with third-party parts under their own terms. Review those parts before any reuse.
+## 4. Architecture
 
-### Phase 1 — Fast runtime in the player (1–2 weeks)
+| Part | What it does | Starts from |
+|---|---|---|
+| Exact machine | Reference and oracle. It also observes: which words ran as code, where each came from in the ROM, and which code touched which device | `pinch64-core`. The opt-in code record exists ([`Machine::enable_code_record`](../ARCHITECTURE.md#ownership)) |
+| Factory | Per game: survey, code map, bring-up, routes, enhancement methods, kit. Run by agents from a written guide and a symptom index | New. Uses `tools/bench`, the headless runner and the [knowledge-flow rules](../EXECUTION_STRATEGY.md#recommended-composition-and-knowledge-flow) |
+| Code map | Functions, loaded segments and overlays, indirect targets, library names where known. Each entry says whether it is observed, inferred or validated | New. Written in N64Recomp's symbol format, so that existing tools read it. A map made from a commercial ROM stays in private sessions unless the owner allows publishing it; the analyser that makes it is ordinary code and ships |
+| Kit | Project-shipped, signed, data only: identity, renderer and timing settings, enhancement options. It carries the code map only if the owner allows that in [section 9](#9-decisions-for-the-owner) | New |
+| Native path | Translated game code with a runtime and a display-list renderer | Adopt first: N64Recomp, [N64ModernRuntime](https://github.com/N64Recomp/N64ModernRuntime) and [RT64](https://github.com/rt64/rt64), unmodified. The hybrid runtime is the second candidate |
+| Fallback path | Every game without a kit, and every game whose native build fails | The player and the ordinary machine. The fast runtime improves it on a [parallel track](#7-parallel-track--the-fallback-player) |
+| Oracle harness | Plays a scripted route on the exact machine and on the built game, then compares named actions, audio, saves and pictures | `tools/bench`, headless runner, existing route controls |
+| Player | Library with labels from the compatibility inventory, Build queue, per-game page | `pinch64-player`, `pinch64-slint` |
 
-- Productise C2 with compiled RSP code only. Drop the clang path for CPU code. This arm has not passed by itself; this phase must show that it does.
-- Prepare RSP code through the Cranelift RSP compiler that `pinch64-native` already has, so that no C compiler ships. The hybrid's interpreters are C and its prepared RSP code needs AVX2; decide what replaces each, and keep the C version as a test comparison.
-- Add a per-game "Exact / Fast" setting. On the #1838 branch a snapshot records whether the fast runtime has taken over; state what a save state made in one mode does in the other.
-- Add an agent-run scripted route for a sixth game that no earlier tuning used, written and frozen before any run of it on the fast runtime.
+Three rules hold the design together:
 
-**Gate:** paired runs in one cloud session over six games: the five speed-test games and the sixth game. For each game the ordinary runtime's emulation-thread CPU per field divided by the fast runtime's is at least 1.5, and the lower end of its 95% interval is at least 1.3. After the two runs are aligned at the first action in play, each later named action happens within 30 fields of the Exact run; boot and menus may be earlier. The fast runtime and its tests also build and pass on the hosted Windows runner. Audio in play is within 1%, a save made in play reloads in the exact machine, and repeat, request-size and snapshot-reload controls end in the same state. nemu64-test fails only tests of cache contents or of the Inexact flag.
-**Stop rule:** any miss fails the gate. If two or more games miss the ratio, attribute the fast runtime's time before any later phase.
+- **Knowledge is the product; mechanisms are replaceable.** A kit must not depend on which translator or runtime reads it.
+- **Every layer falls back to the one below it.** A game with no kit, or a failed build, plays through the emulator.
+- **A kit never contains game code or data.** Prepared code, caches and learned facts are made on the player's device and stay there. Shipping patches or routes needs an owner decision first, because the current [publication rule](../TESTING.md#compatibility-evidence-levels) does not cover them.
 
-Whether Fast may be a default, or the beta's mode, stays the owner's decision. D23's one guest-fidelity contract does not allow it today. No phase waits for that decision, because Fast stays opt-in until it is made.
+## 5. Phase A — the factory test
 
-### Phase 2 — Display-list rendering, one game (2–3 weeks)
+It comes first because everything in [section 6](#6-if-the-test-passes) depends on its result. It needs no player change and no new product code. It answers four questions on five games.
 
-- Spike first (2–3 days): link RT64 on Linux, hand it memory and one graphics task from Super Mario 64, get a picture. Settle the memory layout it expects and how it returns frame buffer contents to the game.
-- Classify each RSP task. Graphics tasks with a recognised microcode skip the RSP; the renderer reads the display list from guest memory. Everything else takes the existing path.
-- Declare the contract (C3): what guest state a skipped task leaves, when its completion interrupts arrive, and how frame buffer reads behave.
-- Extend the oracle harness: same route on both renderers at 1×, pictures compared with a stated tolerance and reviewed.
+**Games.** Three with a public decompilation to score against, and two without one. Choose the three keyed games from the [owner-supplied candidates](../EXECUTION_STRATEGY.md#validation-corpus), for different engines. Choose the two unkeyed games from the authorized library, and record that no public decompilation or symbol map was found for them. Fix the order of the five before the first run. Use each answer key for scoring only: keep it out of discovery, out of Git and out of the kit, as the [existing scoring rule](../EXECUTION_STRATEGY.md#learning-from-misses) requires. Check each key's terms before use.
 
-**Gate:** an agent-run route in Super Mario 64 from boot to a collected star, on software Vulkan. At 1× the stated picture measure against paraLLEl-RDP stays inside its declared tolerance on every compared field, and an independent agent review of at least 24 fields finds no drawing fault that only the new renderer has. The same route at 4× completes with the same named actions, audio and save.
-**Stop rule:** if RT64 cannot be embedded, or cannot draw the route on software Vulkan, within two weeks, evaluate one alternative renderer before writing one. Renderer time on software Vulkan is recorded, not judged, because it measures a CPU rasteriser.
+| Question | What an agent does | Frozen measure |
+|---|---|---|
+| A1. Can agents derive the code map without a decompilation? | Static analysis of the ROM, plus what the exact machine observed on a scripted route | Against each key, in the segments the frozen route loads: precision and recall of function start addresses, and library names right, wrong and unknown |
+| A2. Does the map make a working native build? | Give the map to unmodified N64Recomp. Run its output on N64ModernRuntime with RT64. Where that does not boot, give the same functions to the hybrid runtime as its regions | The route's named actions, audio and save, compared with the exact machine |
+| A3. Can an agent add an enhancement from the map alone? | In one game, raise the frame rate by a method from a written catalogue, with no decompilation | On the frozen route, in guest time, against the unpatched run on the same runtime: distinct game-drawn frames per guest second, and the interval of a guest event named before the run |
+| A4. What does a game cost? | Record agent session hours, CI minutes, and every manual fact and patch, per game. Count work on shared tools separately | Median over the five, and the fifth against the first in the fixed order |
 
-### Phase 3 — Build flow, built-game format and kits (2–3 weeks, overlaps phase 2)
+**Gate.** All of:
 
-- Define the built-game folder and the kit format. Sign kits; refuse unsigned ones. Development builds accept a test key that agents hold. The release key is an owner item.
-- Build pipeline: identify the ROM by hash, analyse it, prepare RSP code, warm renderer caches, write the folder. Resumable, with a progress report and a shareable log.
-- Player: library with tiers, Build and Rebuild, a queue, per-game page.
-- Tiers: **Builds**, **Plays** (an agent-run smoke route passes the oracle) and **Checked** (an agent-run route of at least 10 minutes in play passes, with an independent agent picture review). An owner or community device run adds a "confirmed on" note with the device; it is not a tier and nothing waits for it. Map these to the existing [compatibility evidence levels](../TESTING.md#compatibility-evidence-levels) instead of adding a second scale.
-- First kits: the five speed-test games.
+- A1: a found function is one whose start address matches the key. On the three keyed games recall is at least 90%, and at least 95% on two of them. At most 5% of reported starts are absent from the key. No library function has a wrong name, and each game meets a floor of named library functions that is frozen before the run. Unknowns are reported separately.
+- A2: at least three of the five games reach play and pass their route on one of the two runtimes. At least one of the three has no decompilation.
+- A3: in one game the patched run draws at least 2.0 times the unpatched run's distinct frames per guest second, with no generated or interpolated frames. The named guest event recurs within 1% of its unpatched interval, and the route's named actions still pass.
+- A4: the median is at most 12 agent session hours per game, and the fifth game cost less than the first.
 
-**Gate:** a fresh agent session that has not read the flow's code or documentation drives the player through the [Slint headless automation](../SLINT_MIGRATION.md#5-work-packages-and-execution-order) with an injected file picker, in a cloud session, from a clean profile to building and starting two authorized games. The session record shows both games reaching their smoke-route actions. A rebuild after an interrupted build ends with the same manifest and prepared-code digests. The player and the Build flow also build and pass their tests on the hosted Windows runner. Native dialogs and GPU presentation are outside this gate.
+**What each outcome means.** Read from the top; the first row that matches decides.
 
-### Phase 4 — Kit factory (3–4 weeks, then continuous)
+| Outcome | Next step |
+|---|---|
+| A1 fails | The bet is wrong as stated. Take the [fallback](#8-if-the-test-fails) |
+| A1 passes; fewer than three games pass A2 on any runtime | The map is good and the runtimes are not. Keep the map for enhancement and diagnosis; take the [fallback](#8-if-the-test-fails) for execution |
+| A1 passes; three games pass A2 but none is unkeyed | Not a pass: the result may depend on knowledge of the keyed games. Run A2 again on two new unkeyed games before deciding |
+| A1 and A2 pass; A3 fails | The factory plan for execution only. Enhancements stay with their existing owners until a method passes |
+| A1, A2 and A3 pass; A4 misses either limit | One more round on five new games after improving the guide. A second miss means a small, hand-picked catalogue |
+| All four pass | The factory plan in [section 6](#6-if-the-test-passes). Use the runtime that passed the most games; if both runtimes were needed, keep both until phase C's comparison |
+| Anything else | Not a pass. Take the [fallback](#8-if-the-test-fails) |
 
-- Automatic bring-up: for each ROM, build, run a boot route, classify the result, and propose a kit. Agents do this across the corpus; results from private ROMs stay private.
-- Measure the cost of bringing five games on different engines to Plays, in agent hours and CI minutes.
-- Enhancement options per kit: resolution first, then widescreen, then frame rate. Each needs a measured note, as the Peanuts contributing guide requires for its frame-rate rows. Widescreen stays under [M6-25 / #499](https://github.com/boburning/pinch64/issues/499) and frame-rate work under the [enhancement owners](../ENHANCEMENTS.md).
+## 6. If the test passes
 
-**Gate:** 20 games at Plays and 10 at Checked, each from an agent-written route, and a measured median cost per game.
-**Rule for the next step:** that cost sets the catalogue target. If the median is above four agent hours per game, improve the bring-up tooling before widening the catalogue.
+### Phase B — the factory at scale
 
-### Phase 5 — Function-level CPU translation (3–4 weeks, gated)
+Starts when phase A passes, and then continues for as long as the catalogue grows.
 
-The earlier native CPU work lost because its units were short and every entry was expensive. This design changes both:
+- Write the agent bring-up guide and the symptom index from the five games. Each new failure adds one line to the index.
+- Define the kit format and its signing. Development builds accept a test key that agents hold; the release key is an owner item.
+- Do not store a tier in a kit. Record each result as an observation in the existing [compatibility inventory](../TESTING.md#compatibility-evidence-levels) and derive labels from it. An agent-run route establishes at most Gameplay demonstrated; a player judgment needs human review under the existing rule. Two route lengths are used below: a smoke route, and a long route of at least 10 minutes in play with an independent agent picture review.
+- Run bring-up across the corpus. Results from private ROMs stay private; a published kit holds only what the owner has cleared.
 
-- A unit is a whole function. Calls between translated functions are direct.
-- Loads and stores are inline for ordinary memory. Device addresses, COP0 and exceptions leave to the interpreter.
-- Time is added per basic block. Slice ends are checked at loop back-edges and calls. At a check, the code writes back guest state and the interpreter continues from that instruction until the next function entry.
-- Functions come from the analyser and from addresses the interpreter saw. Translation happens at Build and in the background, and is cached in the built game.
+**Gate:** 20 games pass a smoke route against the oracle and 10 of them pass a long route, each route written by an agent. The median cost of the last ten is lower than that of the first ten.
+**Stop rule:** if cost per game does not fall, improve the guide and tools before adding games.
 
-**Gate:** paired runs of the sixth game in a cloud x86-64 session: the phase 1 runtime's emulation-thread CPU time divided by the translated runtime's is at least 1.3, with the lower end of its 95% interval at least 1.15. Final state is identical when translated code is withheld, which requires the interpreter to end slices at the same points as translated code. On the `ubuntu-24.04-arm` runner, translated code for the public cartridges runs with identical final state; no ratio is claimed there.
-**Stop rule:** a miss parks CPU translation again. Nothing else in this plan depends on it.
+### Phase C — Build in the app
 
-### Phase 6 — Android and macOS (starts after phase 3)
+Starts when phase A passes. It can run alongside phase B, because it needs only the kit format and one working game.
 
-- ARM64 first, on the hosted runner, because agents can run it. Android: extend the existing Kotlin diagnostic and `pinch64-android` to the player's session, audio and input. Confirm the renderer runs on Vulkan there; RT64 lists only Windows, Linux and macOS, so this is the largest unknown.
-- macOS: the renderer supports Metal; the fast runtime needs an ARM64 pass of the prepared RSP code.
+- Choose the code generator that runs on the player's machine. Compare three in paired agent runs: a bundled C compiler, as N64Recomp-X ships; N64Recomp's in-memory generator; and a Cranelift translator that reads the same map. Measure build time, equal final state on the routes, and emulation-thread CPU.
+- Build pipeline: identify the ROM by hash, fetch or read its kit, generate code, warm renderer caches, write the built-game folder. Resumable, with a progress report and a shareable log.
+- Player: library, Build and Rebuild, a queue, a per-game page, and the emulator for everything else.
 
-**Gate:** three public cartridges build and pass their routes against the exact machine on the `ubuntu-24.04-arm` runner. The Android libraries and app cross-build, and the adapter's host tests pass with the player session. This is an ARM64 portability gate. Android and macOS stay "not run" until an emulator, a no-cost runner or a device executes them.
+**Gate:** a fresh agent session that has not read the flow's code or documentation drives the player through the [Slint headless automation](../SLINT_MIGRATION.md#5-work-packages-and-execution-order) with an injected file picker, in a cloud session, from a clean profile to building and starting two authorized games. The session record shows both reaching their smoke-route actions. A rebuild after an interrupted build ends with the same manifest and prepared-code digests. The player and the Build flow also build and pass their tests on the hosted Windows runner. Native dialogs and GPU presentation are outside this gate.
 
-### Phase 7 — Service replacement and deeper enhancement (optional)
+### Phase D — enhancement methods
 
-Behaviour-based libultra recognition, checked against the exact machine and enabled per kit. It is useful for games where frame-rate work needs control of the game's scheduler. Do it only after phase 4 shows which games need it.
+Starts when phase B's gate passes, and then continues.
 
-## 5. Decisions for the owner
+- Keep one catalogue of methods, cheapest and most general first, as Peanuts does for frame rate. Each kit names the method it uses and carries its measurement.
+- Order: resolution, then frame rate, then widescreen. Frame-rate patches and widescreen stay under [M6-25 / #499](https://github.com/boburning/pinch64/issues/499) and visual work under the [enhancement owners](../ENHANCEMENTS.md).
 
-These are decisions, not gates: each is a yes or no on an issue, and none needs owner hardware or play. Headless, isolated research (the phase 1 measurement, the phase 2 spike and phase 5) proceeds under #3 and #4 once the owner accepts replacing the E20 sequence. The Exact / Fast setting, the Build flow, kits and a second renderer in any player build wait for their rows, because D30 claims no production runtime adoption and [reconsidering a choice](../DECISIONS.md#reconsidering-a-choice) asks for owner approval after the experiment.
+**Gate, per method:** it passes its measure on three games, one of which did not shape it.
+
+### Phase E — ARM64, Android and macOS
+
+Starts when phase C's gate passes.
+
+- The survey records recompiled ports that ship Android ARM64 and Linux ARM64 builds with RT64, so the renderer is not the unknown it first appeared to be. Confirm it on the hosted ARM64 runner.
+
+**Gate:** three public cartridges build and pass their routes against the exact machine on the `ubuntu-24.04-arm` runner. The public cartridges are small authored guests without the system library or display lists, so if the selected stack cannot run one, the gate is that the stack builds and passes its own tests there, and RT64 on ARM64 stays "not run". The Android libraries and app cross-build, and the adapter's host tests pass with the player session. This is an ARM64 portability gate. Android and macOS stay "not run" until an emulator, a no-cost runner or a device executes them.
+
+### An early release
+
+Once two games pass a long route with an enhancement that no emulator offers for them, propose a preview. It would start feedback that does not depend on the owner's time. Releasing is the owner's decision and is not a gate.
+
+## 7. Parallel track — the fallback player
+
+This serves every game without a kit, and the beta. It is not on the path to the bet and depends on nothing in it, so it can run at any time.
+
+- **Fast runtime.** Productise contract C2 from the [speed-test plan](https://github.com/boburning/pinch64/issues/4#issuecomment-7939511874) with compiled RSP code only, through the Cranelift RSP compiler that `pinch64-native` already has. This arm has not passed by itself.
+  **Gate:** paired runs in one cloud session over six games: the five speed-test games and one that no earlier tuning used. For each, the ordinary runtime's emulation-thread CPU per field divided by the fast runtime's is at least 1.5, with the lower end of its 95% interval at least 1.3. After the runs are aligned at the first action in play, each later named action happens within 30 fields of the Exact run. Audio in play is within 1%, and a save made in play reloads in the exact machine.
+  **Stop rule:** any miss fails the gate. After one miss, fix that game or record why it is outside the contract, then rerun. If two or more games miss, attribute the time before more work. The optional Deck run in [owner confirmations](#owner-confirmations) replaces the speed plan's adoption proposal that starts with a Deck check.
+- **Display-list rendering in the emulator.** Only if phase A adopts RT64: graphics tasks with a recognized microcode go to it, and everything else keeps the current path.
+  **Gate:** an agent-run route in Super Mario 64 from boot to a collected star on software Vulkan. At 1× the stated picture measure against paraLLEl-RDP stays inside its declared tolerance, and an independent agent review of at least 24 fields finds no fault that only the new renderer has.
+
+Whether Fast may be a default, or the beta's mode, stays the owner's decision. D23's one guest-fidelity contract does not allow it today.
+
+## 8. If the test fails
+
+The project still has a coherent product: the fallback player above, with a Build step that prepares RSP code and renderer caches, and kits that hold settings only. That is a good emulator with a verified reference. It should be described as that, and not as native builds.
+
+The code map keeps its value either way, for diagnosis and for enhancement patches.
+
+## 9. Decisions for the owner
+
+These are decisions, not gates: each is a yes or no on an issue, and none needs owner hardware or play. Phase A is headless research and can start once the owner accepts the first two rows. Anything that reaches a player build waits for its own row, because D30 claims no production runtime adoption and [reconsidering a choice](../DECISIONS.md#reconsidering-a-choice) asks for owner approval after the experiment.
 
 | Decision | Recommendation |
 |---|---|
-| New goal statement | Adopt [section 1](#1-outcome) as the product goal; record as a new decision |
-| [D29](../DECISIONS.md#d29-delivery-boundaries): per-game facts | Allow project-shipped kits as product inputs. Keep "the player supplies only a ROM" |
-| Kits and the publication rule | Decide whether the project may ship per-title addresses, guarded patches and routes. Until then kits hold identity and settings only |
-| D23 and D30: coarse timing in the player | Allow Fast as a named, opt-in mode after the phase 1 gate. The speed-test result says looser timing needs the owner's decision. D30 claims no production runtime adoption today |
-| D23: the beta's mode | Decide separately whether the beta may ship Fast. This proposal does not assume it |
-| D07 and D09: renderer | Allow the phase 2 experiment. Decide on a second production renderer after its gate |
-| D28 and [D32](../DECISIONS.md#d32-delivery-boundaries): enhancements and native 1× | Keep both for Exact. Decide on higher scales for built games after phase 2; keep M6-20 and M6-25 as the enhancement owners |
-| E20 checkpoints on #3 and #4 | Close them as superseded, not as passed. Replace them with the phase gates here |
+| E20 checkpoints on #3 and #4 | Close them as superseded, not as passed. Replace them with phase A |
+| A per-game factory | Authorize it. The [capability levels](../EXECUTION_STRATEGY.md#capability-levels) say no per-game port factory is authorized today |
+| New goal statement | Adopt [section 1](#1-outcome) if phase A passes; record as a new decision |
+| [D29](../DECISIONS.md#d29-delivery-boundaries): shipped facts | D29 already allows shipped and learned facts to assist. Confirm that kit settings are such facts |
+| Kits and the publication rule | Decide whether a kit may publish a code map derived from a commercial ROM, and guarded patches and routes. The current publication list names none of them. Until then such maps stay in private sessions and a published kit holds identity and settings. If the answer is no, the Build step derives the map on the player's device with the same analyser, as N64Recomp-X does |
+| Adopted native stack | After phase A, decide on N64Recomp, N64ModernRuntime and RT64 as [dependencies](../DEPENDENCIES.md#planned-adoption), or on the hybrid runtime instead |
+| D07 and D09: renderer | Decide on a second production renderer after its gate |
+| D23 and D30: coarse timing in the player | Allow Fast as a named, opt-in mode after its gate. Decide separately whether the beta may ship it |
+| D28 and [D32](../DECISIONS.md#d32-delivery-boundaries): enhancements and native 1× | Keep both for Exact. Decide on built games after phase D's first method passes |
 | [#10](https://github.com/boburning/pinch64/issues/10): compiled CPU units in the ordinary machine | Stop further recognizers and units there. Keep the measured results |
 
 ### Owner confirmations
@@ -159,43 +197,47 @@ Optional. Each adds evidence that agents cannot produce. None is a gate.
 
 | Confirmation | What it adds |
 |---|---|
-| Paired Fast against ordinary run on the Steam Deck and the owner's PC | Real frame rate and pacing on a real GPU |
 | Playing a built game | Feel, input latency and sound that scripted routes do not judge |
-| An enhancement at the wider aspect or higher frame rate | Whether it looks right in motion |
+| An enhancement in motion | Whether it looks right |
+| Paired Fast against ordinary run on the Steam Deck and the owner's PC | Real frame rate and pacing on a real GPU |
 | A run on an Android phone or a Mac | Device evidence for that host |
 
-## 6. What stops and what continues
+## 10. What stops and what continues
 
-- **Stop, if the owner agrees to the #10 row:** new compiled CPU blocks and loop regions inside the ordinary machine (32 words at most on main). The beta's speed stays with #10 until the owner decides whether Fast may serve it.
+- **Stop, if the owner agrees to the #10 row:** new compiled CPU blocks and loop regions inside the ordinary machine. The beta's speed stays with #10 until the owner decides whether Fast may serve it.
 - **Continue:** the Slint player, saves, input, audio, conformance, and beta work at 1×.
 - **Keep as is:** the exact machine and its tests. It is the reference for every gate above.
 
-## 7. Risks
+## 11. Risks
 
 | Risk | Sign | Response |
 |---|---|---|
-| The fast contract breaks games outside the five | Bring-up failures cluster on timing | Per-kit timing settings; fall back to Exact for that game |
-| RT64 does not fit (Android, embedding, frame buffer effects) | Phase 2 spike or phase 6 fails | One alternative renderer evaluated; paraLLEl-RDP remains the fallback |
-| Per-game cost is too high | Phase 4 median above target | Better bring-up tooling first, then a smaller catalogue with tiers shown honestly |
-| CPU translation misses again | Phase 5 gate | Park it; no other phase depends on it |
-| Agents cannot judge how an enhancement feels | A fault that picture checks miss reaches players | Enhancements are opt-in and say what checked them. Per-kit picture checks cover HUD placement and culling at the wider aspect. An owner or community note adds to that label |
+| The adopted runtime needs per-game glue | A2 passes only on the hybrid | Use the hybrid; record the finding |
+| Cost per game does not fall | Phase B stop rule | Better guide and tools, then a smaller catalogue |
+| Agent-only gates pass and nobody wants the result | No interest after a preview | The early release and community notes; the owner confirmations |
+| Agents cannot judge how an enhancement feels | A fault that picture checks miss reaches players | Enhancements are opt-in and say what checked them |
+| Answer keys leak into discovery | A1 scores that do not transfer to the unkeyed games | The A2 requirement for an unkeyed game; keys held by the scoring agent only |
+| The fast contract breaks games outside the six | Bring-up failures cluster on timing | Per-kit timing settings; fall back to Exact for that game |
 
-## 8. First issues to open
+## 12. First issues to open
 
-1. Record the goal and the decisions in section 5.
-2. Move the hybrid runtime into the workspace behind a feature.
-3. Prepared RSP code through Cranelift, compared with the C version.
-4. Fast mode in the player, with the Exact / Fast setting.
-5. Scripted route for a sixth, untuned game, and the paired Fast against ordinary run on six games.
-6. RT64 embedding spike on Linux.
-7. Task classification and the C3 contract.
-8. Oracle harness: route comparison across renderers.
-9. Built-game folder and kit format, with signing.
-10. Build flow and library tiers in the player.
+1. Record the two decisions that phase A needs.
+2. Choose and freeze the five games, their routes and the measures.
+3. Code map from static analysis and the exact machine's observations, in N64Recomp's symbol format.
+4. Scoring tool against a decompilation key, with the key kept out of discovery.
+5. Build N64Recomp, N64ModernRuntime and RT64 unmodified in a cloud session; record what each needs.
+6. Hybrid runtime that takes the map's functions as its regions.
+7. Frame-rate method catalogue and the A3 measurement.
+8. Oracle harness: route comparison between the exact machine and a native build.
+9. Phase A result, recomputed by an independent agent.
+10. Parallel track: prepared RSP code through Cranelift, and the six-game paired run.
 
-## 9. Not verified
+## 13. Not verified
 
-- RT64, N64Recomp and N64Recomp-X were not built or run. Their capabilities are from their own documentation, read on December 22.
-- Whether RT64 runs on Android or on software Vulkan, and what memory layout it expects, are open until the phase 2 spike. Its README says emulator support is "not available in this repository yet" and that widescreen and frame interpolation have "limited game support"; [the enhancement guide](../ENHANCEMENTS.md) already records that caution.
-- Durations are estimates. The project has no measured cost for bringing a game to a checked state.
-- The fast runtime's result comes from one cloud host and one route per game, and from the arm that includes native CPU code.
+- N64Recomp, N64ModernRuntime, RT64 and N64Recomp-X were not built or run for this proposal. Their capabilities are from their own documentation and source, read on December 22, and from the [ecosystem survey](../ECOSYSTEM.md#recompilation-and-native-ports).
+- Published ports built on N64ModernRuntime are per-game projects. How much of their glue is general is unknown until A2.
+- RT64's README says emulator support is "not available in this repository yet" and that widescreen and frame interpolation have "limited game support". Whether it draws on software Vulkan is unknown.
+- N64Recomp's in-memory generator exists in its source. Whether it suits whole games is not established.
+- The thresholds in section 5 are proposals. N64Recomp-X reports 91% to nearly 100% of functions found on five games, counted in the segments it found; it missed one game's compressed main segment, and its documents mention a patched recompiler. That is why 90% and 95% were chosen.
+- The project has no measured cost for bringing a game to a checked state. Phase A's fourth question measures it.
+- The fast runtime's speed-test result comes from one cloud host and one route per game, and from the arm that includes native CPU code.
