@@ -1,80 +1,297 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::path::Path;
+//! The picture of the selected game in the games folder panel. Files are
+//! read and written on threads that nothing joins, because a chosen file
+//! can sit on a drive that does not answer. A result is used only for the
+//! game it belongs to.
 
-use image::{ImageBuffer, Rgba, imageops};
-use slint::{Image, SharedPixelBuffer};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
 
-use crate::AppWindow;
+use pinch64_player::artwork::{self, Artwork, ArtworkError};
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
-pub(crate) fn connect(ui: &AppWindow, brand: Option<&Path>) {
-    ui.on_fit_mascot(fit_mascot);
-    if let Some(dir) = brand {
-        // A partial or unreadable preview keeps the bundled defaults.
-        let image = |name: &str| Image::load_from_path(&dir.join(name));
-        if let Ok(icon) = image("icons/pinch64-256.png") {
-            ui.set_app_icon(icon);
+use crate::PictureState;
+
+pub(super) type Game = [u8; 32];
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// Pictures that may be added at once, one for each game.
+const ADDING: usize = 4;
+
+/// One answer from a thread. A thread that failed gives none.
+struct Job<T> {
+    game: Game,
+    answer: mpsc::Receiver<T>,
+}
+
+impl<T: Send + 'static> Job<T> {
+    fn start(game: Game, wake: Wake, work: impl FnOnce() -> T + Send + 'static) -> Self {
+        /// Wakes also when a decoder panics.
+        struct Last(Wake);
+        impl Drop for Last {
+            fn drop(&mut self) {
+                (self.0)();
+            }
         }
-        if let Ok(mark) = image("wordmarks/pinch64-flat.svg") {
-            ui.set_light_wordmark(mark);
-        }
-        if let Ok(mark) = image("wordmarks/pinch64-flat-dark.svg") {
-            ui.set_dark_wordmark(mark);
-        }
-        if let Ok(mascot) = image("illustrations/mascot-384.png") {
-            ui.set_mascot(mascot);
+        let (send, answer) = mpsc::channel();
+        // Without a thread the sender is gone, which ends the job.
+        let _ = std::thread::Builder::new()
+            .name("game picture".into())
+            .spawn(move || {
+                let _last = Last(wake);
+                let send = send;
+                let _ = send.send(work());
+            });
+        Self { game, answer }
+    }
+
+    /// None while it runs, then its answer if it has one.
+    fn ended(&self) -> Option<Option<T>> {
+        match self.answer.try_recv() {
+            Ok(answer) => Some(Some(answer)),
+            Err(mpsc::TryRecvError::Disconnected) => Some(None),
+            Err(mpsc::TryRecvError::Empty) => None,
         }
     }
 }
 
-// Slint's software renderer samples a single texel per output pixel. Filter
-// the illustration in physical pixels, with alpha premultiplied to keep
-// transparent pixels from tinting the edges on light or dark backgrounds.
-fn fit_mascot(original: Image, width: i32) -> Image {
-    let size = original.size();
-    // Keep the work bounded to twice the production width. Let Slint fit
-    // other preview shapes and extreme scales as it does for the wordmark.
-    if !(1..=768).contains(&width) || size.width != 384 || size.height != 480 || width == 384 {
-        return original;
-    }
-    let Some(pixels) = original.to_rgba8_premultiplied() else {
-        return original;
-    };
-    let Some(src) =
-        ImageBuffer::<Rgba<u8>, _>::from_raw(size.width, size.height, pixels.as_bytes())
-    else {
-        return original;
-    };
-    let width = width as u32;
-    let height = (width * 5 + 2) / 4;
-    let dst = imageops::resize(&src, width, height, imageops::FilterType::Triangle);
-    Image::from_rgba8_premultiplied(SharedPixelBuffer::clone_from_slice(
-        dst.as_raw(),
-        width,
-        height,
+pub(super) struct Pictures {
+    profile: PathBuf,
+    wake: Wake,
+    /// One read of a kept copy at a time. The profile answers quickly.
+    load: Option<Job<Option<Artwork>>>,
+    adds: Vec<Job<Result<Artwork, ArtworkError>>>,
+    wanted: Option<Game>,
+    /// What is known of one game's picture. None once it has none.
+    known: Option<(Game, Option<Image>)>,
+}
+
+fn image(artwork: &Artwork) -> Image {
+    Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        &artwork.rgba,
+        artwork.width,
+        artwork.height,
     ))
+}
+
+impl Pictures {
+    pub(super) fn new(profile: &Path, wake: Wake) -> Self {
+        Self {
+            profile: profile.to_owned(),
+            wake,
+            load: None,
+            adds: Vec::new(),
+            wanted: None,
+            known: None,
+        }
+    }
+
+    /// Show the picture of this game, once it is read.
+    pub(super) fn want(&mut self, game: Option<Game>) {
+        self.wanted = game;
+        let Some(game) = game.filter(|_| self.load.is_none()) else {
+            return;
+        };
+        if self.known.as_ref().is_none_or(|(known, _)| *known != game) {
+            let profile = self.profile.clone();
+            // A damaged copy counts as none, and can be replaced.
+            self.load = Some(Job::start(game, self.wake.clone(), move || {
+                artwork::load(&profile, &game).unwrap_or_default()
+            }));
+        }
+    }
+
+    /// The picture of the wanted game, if it has one and that is known.
+    pub(super) fn image(&self) -> Option<&Image> {
+        let (game, image) = self.known.as_ref()?;
+        image.as_ref().filter(|_| self.wanted == Some(*game))
+    }
+
+    pub(super) fn state(&self) -> PictureState {
+        match (self.wanted, &self.known) {
+            (None, _) => PictureState::None,
+            (Some(game), _) if self.adds.iter().any(|add| add.game == game) => PictureState::Adding,
+            (Some(game), Some((known, image))) if game == *known => match image {
+                Some(_) => PictureState::Shown,
+                None => PictureState::None,
+            },
+            _ => PictureState::Loading,
+        }
+    }
+
+    /// Room for another picture. Those under way can wait for their drives.
+    pub(super) fn can_add(&self) -> bool {
+        self.adds.len() < ADDING
+    }
+
+    pub(super) fn add(&mut self, game: Game, source: PathBuf) {
+        if !self.can_add() || self.adds.iter().any(|add| add.game == game) {
+            return;
+        }
+        let profile = self.profile.clone();
+        self.adds.push(Job::start(game, self.wake.clone(), move || {
+            artwork::add(&profile, &game, &source)
+        }));
+    }
+
+    pub(super) fn remove(&mut self, game: Game) -> bool {
+        let removed = artwork::remove(&self.profile, &game).is_ok();
+        if removed {
+            self.learn(game, None);
+        }
+        removed
+    }
+
+    /// What a read under way finds for this game is older than this.
+    fn learn(&mut self, game: Game, image: Option<Image>) {
+        self.load.take_if(|load| load.game == game);
+        if self.wanted == Some(game) || self.known.as_ref().is_some_and(|(known, _)| *known == game)
+        {
+            self.known = Some((game, image));
+        }
+    }
+
+    /// Take the answers. Returns the games whose picture was not added.
+    pub(super) fn observe(&mut self) -> Vec<(Game, ArtworkError)> {
+        if let Some(load) = &self.load
+            && let Some(answer) = load.ended()
+        {
+            self.known = Some((load.game, answer.flatten().as_ref().map(image)));
+            self.load = None;
+        }
+        let mut failed = Vec::new();
+        let mut index = 0;
+        while let Some(add) = self.adds.get(index) {
+            let game = add.game;
+            let Some(answer) = add.ended() else {
+                index += 1;
+                continue;
+            };
+            self.adds.remove(index);
+            match answer.unwrap_or(Err(ArtworkError::Source)) {
+                Ok(artwork) => self.learn(game, Some(image(&artwork))),
+                Err(error) => failed.push((game, error)),
+            }
+        }
+        failed
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    const PNG: &[u8] = include_bytes!("../../ui/brand/pinch64-256.png");
+    const A: Game = [1; 32];
+    const B: Game = [2; 32];
+
+    /// Until nothing runs. Returns the failures.
+    fn settle(pictures: &mut Pictures) -> Vec<(Game, ArtworkError)> {
+        let mut failed = Vec::new();
+        for _ in 0..2000 {
+            failed.extend(pictures.observe());
+            pictures.want(pictures.wanted);
+            if pictures.load.is_none() && pictures.adds.is_empty() {
+                return failed;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the picture never came");
+    }
+
+    fn start() -> (tempfile::TempDir, PathBuf, Pictures) {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("box.png");
+        std::fs::write(&source, PNG).unwrap();
+        let pictures = Pictures::new(&directory.path().join("profile"), Arc::new(|| {}));
+        (directory, source, pictures)
+    }
 
     #[test]
-    fn transparent_colors_do_not_bleed_into_the_mascot() {
-        // Alternating opaque red and transparent blue should become
-        // half-opaque red in the interior at half size.
-        let stripes = [255u8, 0, 0, 255, 0, 0, 255, 0].repeat(192 * 480);
-        let original = Image::from_rgba8(SharedPixelBuffer::clone_from_slice(&stripes, 384, 480));
-        let half = fit_mascot(original.clone(), 192)
-            .to_rgba8_premultiplied()
-            .unwrap();
-        assert_eq!((half.width(), half.height()), (192, 240));
-        let pixel = half.as_slice()[120 * 192 + 96];
-        assert_eq!((pixel.g, pixel.b), (0, 0));
-        assert_eq!(pixel.r, pixel.a);
-        assert!((127..=128).contains(&pixel.a));
-        for width in [0, 384, 10000] {
-            assert_eq!(fit_mascot(original.clone(), width), original);
+    fn a_late_picture_belongs_to_its_own_game() {
+        let (_directory, source, mut pictures) = start();
+        pictures.want(Some(A));
+        assert_eq!(pictures.state(), PictureState::Loading);
+        assert!(settle(&mut pictures).is_empty());
+        assert_eq!(pictures.state(), PictureState::None);
+        pictures.add(A, source);
+        assert_eq!(pictures.state(), PictureState::Adding);
+        // The selection moves on before the picture is stored.
+        pictures.want(Some(B));
+        assert!(settle(&mut pictures).is_empty());
+        assert_eq!(pictures.state(), PictureState::None);
+        assert!(pictures.image().is_none());
+        pictures.want(Some(A));
+        assert_eq!(pictures.state(), PictureState::Loading);
+        assert!(settle(&mut pictures).is_empty());
+        assert_eq!(pictures.state(), PictureState::Shown);
+        assert_eq!(pictures.image().unwrap().size().width, 256);
+        pictures.want(None);
+        assert!(pictures.image().is_none());
+    }
+
+    #[test]
+    fn a_file_that_never_answers_holds_up_only_its_own_game() {
+        let (_directory, source, mut pictures) = start();
+        pictures.add(B, source.clone());
+        assert!(settle(&mut pictures).is_empty());
+        let mut stuck = Vec::new();
+        for game in 3..3 + ADDING as u8 {
+            assert!(pictures.can_add());
+            let (answer, held) = mpsc::channel::<()>();
+            stuck.push(answer);
+            pictures
+                .adds
+                .push(Job::start([game; 32], Arc::new(|| {}), move || {
+                    let _ = held.recv();
+                    Err(ArtworkError::Source)
+                }));
         }
+        assert!(!pictures.can_add());
+        pictures.want(Some(B));
+        for _ in 0..2000 {
+            assert!(pictures.observe().is_empty());
+            if pictures.state() == PictureState::Shown {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(pictures.state(), PictureState::Shown);
+        pictures.want(Some([3; 32]));
+        assert_eq!(pictures.state(), PictureState::Adding);
+        drop(stuck);
+        assert_eq!(settle(&mut pictures).len(), ADDING);
+        assert!(pictures.can_add());
+    }
+
+    #[test]
+    fn a_removed_picture_does_not_come_back_from_an_older_read() {
+        let (_directory, source, mut pictures) = start();
+        pictures.want(Some(A));
+        pictures.add(A, source);
+        assert!(settle(&mut pictures).is_empty());
+        // Read it again, and remove it before that has an answer.
+        pictures.known = None;
+        pictures.want(Some(A));
+        assert!(pictures.load.is_some());
+        assert!(pictures.remove(A));
+        assert!(settle(&mut pictures).is_empty());
+        assert_eq!(pictures.state(), PictureState::None);
+    }
+
+    #[test]
+    fn a_picture_that_can_not_be_read_keeps_the_last_one() {
+        let (directory, source, mut pictures) = start();
+        pictures.want(Some(A));
+        pictures.add(A, source);
+        assert!(settle(&mut pictures).is_empty());
+        pictures.add(A, directory.path().join("gone.png"));
+        assert!(matches!(
+            settle(&mut pictures)[..],
+            [(A, ArtworkError::Source)]
+        ));
+        assert_eq!(pictures.state(), PictureState::Shown);
     }
 }
