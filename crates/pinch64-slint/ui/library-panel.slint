@@ -29,8 +29,10 @@ export struct LibraryView {
     searching: bool,
     // Speak the status: a check that the player asked for has ended, or a
     // choice failed. Alternates between 1 and 2, so that the same status is
-    // spoken again.
+    // spoken again. Anything but 0 speaks instead of the status text.
     told: int,
+    // The status says why a choice was not done.
+    refused: bool,
 }
 
 // Fluent's editor stays light until the desktop reports a color scheme, and
@@ -156,12 +158,7 @@ export component LibraryPanel inherits Rectangle {
     private property <bool> counting: root.library.searching && (root.rows.length > 0 || !root.checking)
         && (root.checking || root.library.status == LibraryStatus.ready || root.library.status == LibraryStatus.partial);
     private property <bool> failing: !root.checking && root.library.status != LibraryStatus.ready && !root.counting;
-    private property <bool> refused: root.library.status == LibraryStatus.not-saved
-        || root.library.status == LibraryStatus.no-picker
-        || root.library.status == LibraryStatus.favorite-not-saved
-        || root.library.status == LibraryStatus.picture-not-read
-        || root.library.status == LibraryStatus.picture-not-saved
-        || root.library.status == LibraryStatus.picture-busy;
+    private property <string> hint: @tr("Choose the folder that holds your games. Pinch64 lists them here and leaves the files as they are.");
     private property <string> status:
         root.library.status == LibraryStatus.not-saved ? @tr("Couldn’t save this choice. Check the profile folder.")
         : root.library.status == LibraryStatus.no-picker ? @tr("Couldn’t open the file chooser.")
@@ -169,7 +166,7 @@ export component LibraryPanel inherits Rectangle {
         : root.library.status == LibraryStatus.picture-not-read ? @tr("Couldn’t use this picture. Choose a PNG or JPEG file.")
         : root.library.status == LibraryStatus.picture-not-saved ? @tr("Couldn’t change the picture. Check the profile folder.")
         : root.library.status == LibraryStatus.picture-busy ? @tr("Other pictures are still being added. Try again later.")
-        : !root.chosen ? @tr("Choose the folder that holds your games. Pinch64 lists them here and leaves the files as they are.")
+        : !root.chosen ? root.hint
         : root.counting && root.rows.length == 0 ? @tr("No games match your search.")
         : root.counting ? @tr("{n} game found" | "{n} games found" % root.rows.length)
         : root.checking ? (root.library.total == 0 ? @tr("Looking for games…")
@@ -274,7 +271,8 @@ export component LibraryPanel inherits Rectangle {
                     // Speak the result of a search while the field has focus,
                     // but not the progress of a check over the typing. The
                     // announcements below speak the rest.
-                    accessible-live-region: root.library.searching && (root.counting || !root.checking) && !root.refused
+                    accessible-live-region: root.library.searching && (root.counting || !root.checking)
+                        && root.library.told == 0 && !root.library.refused
                         ? AccessibleLiveness.polite : AccessibleLiveness.off;
                 }
                 field := SearchField {
@@ -430,7 +428,7 @@ export component LibraryPanel inherits Rectangle {
                         x: parent.row-x(done.width + parent.gap, self.width);
                         y: parent.stacked ? done.y + done.height + parent.gap : 0px;
                         caption: @tr("Choose folder…");
-                        description: root.chosen ? root.library.folder : root.status;
+                        description: root.chosen ? root.library.folder : root.hint;
                         enabled: root.enabled;
                         clicked => { root.action(LibraryAction.choose-folder, 0, root.key); }
                     }

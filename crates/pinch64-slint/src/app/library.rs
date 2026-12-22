@@ -143,6 +143,10 @@ fn run(
     show(&index, status, 0, 0);
 }
 
+/// `LibraryView::told` while a message waits. The status text does not
+/// speak for it meanwhile.
+const HELD: i32 = -1;
+
 /// Why something the player just chose was not done.
 fn refused(status: LibraryStatus) -> bool {
     matches!(
@@ -196,8 +200,7 @@ pub(super) struct Library {
     interrupted: bool,
     /// The player asked for this check, so its result is announced.
     asked: bool,
-    /// A choice failed since the last look. The same one can fail again
-    /// before the status was ever shown without it.
+    /// The status is about to show a new failure, maybe the same as before.
     failed: bool,
     /// Something to announce waits for the window to be active.
     untold: bool,
@@ -371,6 +374,7 @@ impl Library {
     fn begin_asked(&mut self, profile: &Path) {
         self.begin(profile);
         self.asked = true;
+        self.view.told = HELD;
     }
 
     /// Work out the rows again, under a new key.
@@ -414,6 +418,8 @@ impl Library {
         if words != self.words {
             self.words = words;
             self.drop_shown_trouble();
+            // The panel announces what this search finds.
+            (self.untold, self.view.told) = (false, 0);
             self.arrange();
         }
     }
@@ -509,7 +515,6 @@ impl Library {
     /// A new one was not seen yet, even if the last one of this game was.
     fn add_picture_trouble(&mut self, game: [u8; 32], trouble: LibraryStatus) {
         self.picture_troubles.insert(game, trouble);
-        self.failed = true;
         self.picture_trouble_shown.take_if(|shown| *shown == game);
     }
 
@@ -539,7 +544,7 @@ impl Library {
             && self.trouble.is_none()
         {
             self.view.status = *trouble;
-            self.picture_trouble_shown = Some(id);
+            self.failed |= self.picture_trouble_shown.replace(id) != Some(id);
         }
     }
 
@@ -548,24 +553,31 @@ impl Library {
     /// reader breaks off a message when the window becomes active again,
     /// so wait for that after a file chooser.
     fn tell(&mut self, previous: LibraryStatus, active: bool) {
-        let status = self.view.status;
-        let failed = refused(status) && std::mem::take(&mut self.failed);
-        if failed || status != previous {
-            self.view.told = 0;
-            self.untold = refused(status);
+        let failure = self.view.refused;
+        if self.view.status != previous {
+            // Never the progress of the check that was asked for.
+            (self.untold, self.view.told) = (false, if self.asked { HELD } else { 0 });
         }
-        if refused(status) {
-            self.asked = false;
-        } else if self.view.searching {
-            // The panel announces what a search found.
-            (self.asked, self.untold, self.view.told) = (false, false, 0);
-        } else if self.asked && status != LibraryStatus::Checking {
-            self.asked = false;
+        if std::mem::take(&mut self.failed) && failure {
             self.untold = true;
         }
-        if self.untold && active {
+        if self.asked && self.status != LibraryStatus::Checking {
+            self.asked = false;
+            // A failure hides the result.
+            self.untold |= !failure;
+        }
+        if !self.untold {
+            return;
+        }
+        self.view.told = if !active {
+            HELD
+        } else if self.told_second {
+            2
+        } else {
+            1
+        };
+        if active {
             self.untold = false;
-            self.view.told = if self.told_second { 2 } else { 1 };
             self.told_second = !self.told_second;
         }
     }
@@ -595,6 +607,7 @@ impl Library {
         let game = selected.and_then(|row| self.game(row));
         let id = game.and_then(digest).filter(|_| self.showing());
         self.observe_picture(id);
+        self.view.refused = refused(self.view.status);
         self.tell(ui.get_library().status, active);
         self.project_picture(ui);
         let game = selected.and_then(|row| self.game(row));
@@ -902,27 +915,60 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_is_told_once_the_window_is_active() {
+    fn what_a_player_asked_for_is_told_once_the_window_is_active() {
+        use LibraryStatus::{Checking, NoPicker, PictureNotRead, Ready};
         let fixture = Fixture::new();
         let mut library = Library::load(&fixture.profile, || {});
-        let told = |library: &mut Library, status, previous, active| {
-            library.view.status = status;
+        let mut previous = Ready;
+        let mut look = |library: &mut Library, game: Option<[u8; 32]>, active| {
+            library.view.status = library.shown_status();
+            library.observe_picture(game);
+            library.view.refused = refused(library.view.status);
             library.tell(previous, active);
+            previous = library.view.status;
             library.view.told
         };
-        use LibraryStatus::{Checking, PictureNotRead, Ready};
-        assert_eq!(told(&mut library, Ready, Ready, true), 0);
-        assert_eq!(told(&mut library, PictureNotRead, Ready, false), 0);
+        let (a, b) = (Some([1; 32]), Some([2; 32]));
+        library.status = Ready;
+        assert_eq!(look(&mut library, a, true), 0);
+
+        // A failure waits for the window, and is told once.
+        library.add_picture_trouble([1; 32], PictureNotRead);
+        assert_eq!(look(&mut library, a, false), HELD);
         assert!(library.untold());
-        assert_eq!(told(&mut library, PictureNotRead, PictureNotRead, true), 1);
+        assert_eq!(look(&mut library, a, true), 1);
         assert!(!library.untold());
-        assert_eq!(told(&mut library, PictureNotRead, PictureNotRead, true), 1);
-        assert_eq!(told(&mut library, Ready, PictureNotRead, true), 0);
-        // The end of a check waits too, and then says the latest.
+        assert_eq!(look(&mut library, a, true), 1);
+        // The same one again is new. Another game's waits for that game.
+        library.add_picture_trouble([1; 32], PictureNotRead);
+        assert_eq!(look(&mut library, a, true), 2);
+        library.add_picture_trouble([2; 32], PictureNotRead);
+        assert_eq!(look(&mut library, a, true), 2);
+        assert_eq!(look(&mut library, b, true), 1);
+        assert_eq!(look(&mut library, a, true), 0);
+
+        // Neither a failure nor a search during a check loses its end.
         library.asked = true;
-        assert_eq!(told(&mut library, Checking, Ready, true), 0);
-        assert_eq!(told(&mut library, Ready, Checking, false), 0);
-        assert_eq!(told(&mut library, Ready, Ready, true), 2);
+        library.status = Checking;
+        library.add_picture_trouble([1; 32], PictureNotRead);
+        assert_eq!(look(&mut library, a, true), 2);
+        assert_eq!(look(&mut library, b, true), HELD);
+        library.search("one");
+        library.search("");
+        look(&mut library, b, true);
+        library.status = Ready;
+        assert_eq!(look(&mut library, b, false), HELD);
+        assert_eq!(look(&mut library, b, true), 1);
+
+        // A failure that is shown when the check ends hides its result.
+        library.asked = true;
+        library.status = Checking;
+        library.refuse(NoPicker);
+        assert_eq!(look(&mut library, b, true), 2);
+        library.status = Ready;
+        assert_eq!(look(&mut library, b, true), 2);
+        library.trouble = None;
+        assert_eq!(look(&mut library, b, true), 0);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::{LibraryAction, LibraryStatus, PictureState};
+use i_slint_backend_testing::ElementRoot;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use std::path::Path;
 use std::time::Duration;
@@ -88,17 +89,17 @@ fn shows(ui: &AppWindow, text: &str) -> bool {
         .is_some()
 }
 
+/// What a screen reader is told now, by the announcers and the status text.
 fn told(ui: &AppWindow) -> Vec<String> {
     settle();
-    ElementHandle::find_by_element_type_name(ui, "Announcement")
-        .map(|e| {
-            assert_eq!(
-                e.accessible_live_region(),
-                Some(i_slint_backend_testing::AccessibleLiveness::Polite)
-            );
-            e.accessible_label().unwrap().to_string()
+    ui.root_element()
+        .query_descendants()
+        .match_predicate(|e| {
+            e.accessible_live_region() == Some(i_slint_backend_testing::AccessibleLiveness::Polite)
         })
-        .filter(|text| !text.is_empty())
+        .find_all()
+        .iter()
+        .map(|e| e.accessible_label().unwrap().to_string())
         .collect()
 }
 
@@ -129,10 +130,15 @@ fn a_requested_check_and_a_failure_are_announced() {
     check_again(&ui, LibraryStatus::Ready);
     assert_eq!(told(&ui), ["1 game"]);
     // A search speaks for itself, and its end is not a new result.
-    for text in ["beta", ""] {
-        ui.invoke_library_search(text.into());
-        assert!(told(&ui).is_empty(), "after {text:?}");
-    }
+    ui.invoke_library_search("beta".into());
+    assert_eq!(ui.get_library().told, 0);
+    assert_eq!(told(&ui), ["1 game found"]);
+    // The same count again needs an announcer, and only one voice.
+    check_again(&ui, LibraryStatus::Ready);
+    assert_ne!(ui.get_library().told, 0);
+    assert_eq!(told(&ui), ["1 game found"]);
+    ui.invoke_library_search("".into());
+    assert!(told(&ui).is_empty());
 
     // The test window has no native parent for a chooser.
     button(&ui, "Choose folder…").invoke_accessible_default_action();
