@@ -294,7 +294,7 @@ impl Progress {
                 Intent::Progress
             }
             Intent::Restart if view.phase != Phase::Paused || view.save_blocked => Intent::Back,
-            Intent::Capture if view.phase != Phase::Paused => Intent::Back,
+            Intent::Capture | Intent::StateSlot if view.phase != Phase::Paused => Intent::Back,
             Intent::Load
                 if (view.phase != Phase::Paused || !view.has_state)
                     && view.state_result != StateResult::RecoverRenderer =>
@@ -309,6 +309,10 @@ impl Progress {
             warning: card_warning(view).unwrap_or_default(),
             focus,
             has_state: view.has_state,
+            unkept: view.slot_unkept,
+            slot: view.state_slot as i32 + 1,
+            slots: pinch64_player::STATE_SLOTS as i32,
+            saved: view.state_saved.as_ref().into(),
             programming: view.save_programming,
             copies: self.page == Page::Progress
                 && (copies::available(view) || view.pending == Pending::CopyingSaves),
@@ -326,7 +330,7 @@ impl Progress {
                 Pending::LoadingState => PointStatus::Loading,
                 Pending::None => match view.state_result {
                     StateResult::Idle => PointStatus::Idle,
-                    StateResult::Captured if view.state_unkept != 0 => PointStatus::CapturedUnkept,
+                    StateResult::Captured if view.slot_unkept => PointStatus::CapturedUnkept,
                     StateResult::Captured => PointStatus::Captured,
                     StateResult::Loaded => PointStatus::Loaded,
                     StateResult::CaptureUnavailable => PointStatus::Unavailable,
@@ -436,7 +440,7 @@ mod tests {
         let status = |view: &Observation| Progress::default().project(view).status;
         view.state_result = StateResult::Captured;
         assert_eq!(status(&view), PointStatus::Captured);
-        view.state_unkept = 1;
+        view.slot_unkept = true;
         assert_eq!(status(&view), PointStatus::CapturedUnkept);
         view.state_result = StateResult::Loaded;
         assert_eq!(status(&view), PointStatus::Loaded);
@@ -494,6 +498,23 @@ mod tests {
             view.conflicts = 0;
             assert_eq!(progress.project(&view).focus, Intent::Progress);
         }
+    }
+
+    #[test]
+    fn the_slot_row_keeps_focus_until_the_game_stops() {
+        let mut view = paused();
+        view.slot_unkept = true;
+        let progress = Progress {
+            focus: Intent::StateSlot,
+            page: Page::Progress,
+            ..Progress::default()
+        };
+        let shown = progress.project(&view);
+        assert_eq!(shown.focus, Intent::StateSlot);
+        assert!(shown.unkept);
+        assert_eq!((shown.slot, shown.slots), (1, 5));
+        view.phase = Phase::Interrupted;
+        assert_eq!(progress.project(&view).focus, Intent::Back);
     }
 
     #[test]

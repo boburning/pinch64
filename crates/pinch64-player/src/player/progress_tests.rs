@@ -78,15 +78,15 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         &fitted.game_boys,
     )
     .unwrap();
-    let state_file = StateFile::new(&progress, &session);
+    let state_files = StateFiles::new(&progress, &session);
     Active {
         #[cfg(feature = "native-cpu")]
         native: pinch64_core::NativeCpu::default(),
         presence: [Presence::Empty; gamepad::PORTS],
         session,
         progress,
-        state: None,
-        state_file,
+        states: Default::default(),
+        state_files,
         pacer: Pacer::new(60.0),
         fast: None,
         slow: false,
@@ -140,10 +140,10 @@ fn finish_erase(active: &mut Active) {
 fn assert_progress_protected(active: &mut Active) {
     assert_eq!(
         active.session.save(),
-        active.state.as_ref().unwrap().snapshot.save()
+        active.states[0].as_ref().unwrap().snapshot.save()
     );
     let before = active.session.machine().state_digest();
-    let result = active.load_state();
+    let result = active.load_state(0);
     assert!(
         result == StateResult::ProtectProgress,
         "unexpected load result {}",
@@ -156,7 +156,7 @@ fn assert_progress_protected(active: &mut Active) {
 fn loading_before_a_live_flash_erase_preserves_it_until_completion() {
     let scratch = Scratch::new("live-erase");
     let mut active = flash_guest(&scratch.0, 0x31);
-    assert!(active.capture_state() == StateResult::Captured);
+    assert!(active.capture_state(0) == StateResult::Captured);
     assert_eq!(step(&mut active), ERASE_BUSY);
     assert_progress_protected(&mut active);
     finish_erase(&mut active);
@@ -171,11 +171,11 @@ fn loading_before_a_live_flash_erase_preserves_it_until_completion() {
         .unwrap();
     assert_eq!(fs::read(save_path).unwrap(), expected);
 
-    assert!(active.capture_state() == StateResult::Captured);
+    assert!(active.capture_state(0) == StateResult::Captured);
     let settled = active.session.machine().observe_cpu();
     assert_eq!(step(&mut active), ERASE_READY);
     assert!(active.session.machine().observe_cpu().time > settled.time);
-    assert!(active.load_state() == StateResult::Loaded);
+    assert!(active.load_state(0) == StateResult::Loaded);
     assert_eq!(active.session.machine().observe_cpu(), settled);
 }
 
@@ -185,7 +185,7 @@ fn loading_a_pending_flash_erase_cannot_restart_a_completed_erase() {
     // Erasing an already erased sector leaves the committed bytes equal.
     let mut active = flash_guest(&scratch.0, 0xff);
     assert_eq!(step(&mut active), ERASE_BUSY);
-    assert!(active.capture_state() == StateResult::Captured);
+    assert!(active.capture_state(0) == StateResult::Captured);
     finish_erase(&mut active);
     assert_progress_protected(&mut active);
     assert_eq!(step(&mut active), ERASE_READY);
@@ -379,7 +379,7 @@ fn defaults_and_title_writes_preserve_overrides_and_active_hardware() {
         output.phase = Phase::Paused;
         output.save_digest = digest;
         output.game_ports = Some(GamePorts::default());
-        output.has_state = true;
+        output.states[0] = Some("saved".into());
         output.active_presence[1] = Presence::Empty;
         output.cards[0] = 3;
     }
@@ -955,6 +955,7 @@ fn running_player(label: &str, code: Vec<u32>) -> (Scratch, Player) {
     let mut player = Player::spawn(move |exchange, requests| {
         let mut active = boot(&profile, "idle.z64", guest::rom(code));
         active.presence[0] = Presence::Connected;
+        exchange.output.lock().unwrap().state_unkept = active.state_files.failed();
         held.recv_timeout(ADVANCE_TIMEOUT).unwrap();
         run(exchange, requests, &|| {}, Some(active))
     })
@@ -1632,7 +1633,7 @@ fn counting_game() -> Vec<u8> {
 fn kept_state(profile: &Path) -> PathBuf {
     let mut files = fs::read_dir(profile.join("states")).unwrap();
     let file = files.next().unwrap().unwrap().path();
-    assert!(files.next().is_none(), "one state for each game");
+    assert!(files.next().is_none(), "one state for each slot");
     file
 }
 
@@ -1641,31 +1642,31 @@ fn a_state_outlasts_its_session_and_the_cheats_it_was_saved_with() {
     for codes in [None, Some("80003000 0063\n81003002 1234")] {
         let scratch = Scratch::new("kept-state");
         let mut active = boot(&scratch.0, "count.z64", counting_game());
-        assert!(!active.state_file.found);
+        assert!(!active.state_files.found[0].is_some());
         let codes = codes.map(|codes| Cheats::parse(codes, 4 << 20).unwrap());
         active.session.set_cheats(codes);
         step(&mut active);
-        assert!(active.capture_state() == StateResult::Captured);
+        assert!(active.capture_state(0) == StateResult::Captured);
         // Only the newest state is kept.
         step(&mut active);
-        assert!(active.capture_state() == StateResult::Captured);
+        assert!(active.capture_state(0) == StateResult::Captured);
         let saved = active.session.machine().state_digest();
         step(&mut active);
         drop(active);
         kept_state(&scratch.0);
 
         let mut active = boot(&scratch.0, "count.z64", counting_game());
-        assert!(active.state_file.found);
+        assert!(active.state_files.found[0].is_some());
         let now = Cheats::parse("80003004 0001", 4 << 20).unwrap();
         active.session.set_cheats(Some(now.clone()));
         step(&mut active);
-        assert_eq!(active.load_state(), StateResult::Loaded);
+        assert_eq!(active.load_state(0), StateResult::Loaded);
         assert_eq!(active.session.machine().state_digest(), saved);
         assert_eq!(active.session.cheats(), Some(&now));
         // Loading it again needs no file.
         fs::remove_file(kept_state(&scratch.0)).unwrap();
         step(&mut active);
-        assert_eq!(active.load_state(), StateResult::Loaded);
+        assert_eq!(active.load_state(0), StateResult::Loaded);
         assert_eq!(active.session.machine().state_digest(), saved);
     }
 }
@@ -1676,7 +1677,7 @@ fn a_kept_state_that_does_not_fit_changes_nothing() {
     let profile = &scratch.0;
     let mut active = boot(profile, "count.z64", counting_game());
     step(&mut active);
-    assert!(active.capture_state() == StateResult::Captured);
+    assert!(active.capture_state(0) == StateResult::Captured);
     drop(active);
     let file = kept_state(profile);
     let good = fs::read(&file).unwrap();
@@ -1684,7 +1685,7 @@ fn a_kept_state_that_does_not_fit_changes_nothing() {
     let refused = |active: &mut Active, expected: StateResult, bytes: &[u8]| {
         fs::write(&file, bytes).unwrap();
         let before = active.session.machine().state_digest();
-        assert_eq!(active.load_state(), expected);
+        assert_eq!(active.load_state(0), expected);
         assert_eq!(active.session.machine().state_digest(), before);
         assert_eq!(fs::read(&file).unwrap(), bytes);
     };
@@ -1772,12 +1773,12 @@ fn a_kept_state_needs_the_same_paks_cards_and_game_boy_cartridges() {
     for (same, others) in cases {
         let mut active = open(same());
         step(&mut active);
-        assert!(active.capture_state() == StateResult::Captured);
+        assert!(active.capture_state(0) == StateResult::Captured);
         drop(active);
         for other in others {
-            assert_eq!(open(other).load_state(), StateResult::DifferentPaks);
+            assert_eq!(open(other).load_state(0), StateResult::DifferentPaks);
         }
-        assert_eq!(open(same()).load_state(), StateResult::Loaded);
+        assert_eq!(open(same()).load_state(0), StateResult::Loaded);
     }
 }
 
@@ -1788,20 +1789,147 @@ fn the_newest_of_several_quick_saves_is_kept() {
     let states: Vec<_> = (0..4)
         .map(|_| {
             step(&mut active);
-            assert!(active.capture_state() == StateResult::Captured);
-            active.state.clone().unwrap()
+            assert!(active.capture_state(0) == StateResult::Captured);
+            active.states[0].clone().unwrap()
         })
         .collect();
     let saved = active.session.machine().state_digest();
-    active.state_file.finish();
+    active.state_files.finish();
     // Faster than they can be written, so some wait and are replaced.
     for state in states {
-        active.state_file.write(state);
+        active.state_files.write(0, state);
     }
     drop(active);
     let mut active = boot(&scratch.0, "count.z64", counting_game());
-    assert_eq!(active.load_state(), StateResult::Loaded);
+    assert_eq!(active.load_state(0), StateResult::Loaded);
     assert_eq!(active.session.machine().state_digest(), saved);
+}
+
+#[test]
+fn waiting_slots_are_written_in_the_order_saved() {
+    let scratch = Scratch::new("kept-order");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let mut save = |slot| {
+        step(&mut active);
+        assert!(active.capture_state(slot) == StateResult::Captured);
+        active.states[slot].clone().unwrap()
+    };
+    let states = [(3, save(3)), (4, save(4)), (0, save(0))];
+    active.state_files.finish();
+    fs::remove_dir_all(scratch.0.join("states")).unwrap();
+    // Slots 5 and 1 wait for slot 4.
+    for (slot, state) in states {
+        active.state_files.write(slot, state);
+    }
+    drop(active);
+    let active = boot(&scratch.0, "count.z64", counting_game());
+    assert_eq!(active.state_files.newest, 0);
+}
+
+#[test]
+fn each_slot_keeps_its_own_state() {
+    let scratch = Scratch::new("kept-slots");
+    let file = |slot: usize| {
+        let digest = kept_digest();
+        let name = match slot {
+            0 => format!("{digest}.state"),
+            _ => format!("{digest}-{}.state", slot + 1),
+        };
+        scratch.0.join("states").join(name)
+    };
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    assert_eq!(active.state_files.newest, 0);
+    let mut saved = Vec::new();
+    // Slot 4 is saved before slot 2, without waiting for either write.
+    for slot in [0, 3, 1] {
+        step(&mut active);
+        assert!(active.capture_state(slot) == StateResult::Captured);
+        saved.push((slot, active.session.machine().state_digest()));
+    }
+    for (slot, digest) in &saved {
+        assert_eq!(active.load_state(*slot), StateResult::Loaded);
+        assert_eq!(active.session.machine().state_digest(), *digest);
+    }
+    drop(active);
+    let written = [0, 1, 3].map(|slot| fs::read(file(slot)).unwrap());
+    assert!(!file(2).exists() && !file(4).exists());
+
+    // The slot saved last is the one a session starts with.
+    let hour = std::time::Duration::from_secs(3600);
+    let at = |slot, age: u32| {
+        let opened = fs::File::options().write(true).open(file(slot)).unwrap();
+        opened
+            .set_modified(std::time::SystemTime::now() - hour * age)
+            .unwrap();
+    };
+    at(0, 3);
+    at(1, 2);
+    at(3, 1);
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let found = active.state_files.found.each_ref().map(Option::is_some);
+    assert_eq!(found, [true, true, false, true, false]);
+    assert_eq!(active.state_files.newest, 3);
+    for (slot, digest) in &saved {
+        assert_eq!(active.load_state(*slot), StateResult::Loaded);
+        assert_eq!(active.session.machine().state_digest(), *digest);
+    }
+    // Saving to one leaves the other files alone.
+    step(&mut active);
+    assert!(active.capture_state(1) == StateResult::Captured);
+    drop(active);
+    assert_eq!(fs::read(file(0)).unwrap(), written[0]);
+    assert_eq!(fs::read(file(3)).unwrap(), written[2]);
+    assert!(fs::read(file(1)).unwrap() != written[1]);
+}
+
+/// The SHA-256 that names the counting game's files.
+fn kept_digest() -> String {
+    let scratch = Scratch::new("kept-digest");
+    let active = boot(&scratch.0, "count.z64", counting_game());
+    let digest = active.session.cartridge_sha256();
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[test]
+fn a_paused_game_changes_its_state_slot() {
+    let (scratch, mut player) = advancing_player("state-slot", true);
+    wait_for(&mut player, &|view| view.revision.field >= 2);
+    let idle = |view: &Observation| view.pending == Pending::None;
+    assert!(!player.next_state_slot(), "still playing");
+    // A file where the folder belongs, so slot 1 can't be written.
+    let states = scratch.0.join("states");
+    fs::write(&states, b"").unwrap();
+    assert!(player.request(Action::Pause));
+    let view = wait_for(&mut player, &idle);
+    assert_eq!((view.state_slot, view.has_state), (0, false));
+    assert!(player.request(Action::CaptureState));
+    assert!(!player.next_state_slot(), "still saving");
+    let failed = wait_for(&mut player, &|view| idle(view) && view.state_unkept != 0);
+    assert!(failed.has_state && failed.slot_unkept);
+    assert!(!failed.state_saved.is_empty());
+
+    assert!(player.next_state_slot());
+    let view = player.observe(false);
+    assert_eq!((view.state_slot, view.has_state), (1, false));
+    assert_eq!(view.state_result, StateResult::Idle);
+    assert!(view.state_saved.is_empty());
+    assert!(!player.request(Action::LoadState));
+    fs::remove_file(&states).unwrap();
+    assert!(player.request(Action::CaptureState));
+    let view = wait_for(&mut player, &idle);
+    // The other slot's failure is no news about this one.
+    assert_eq!(view.state_unkept, failed.state_unkept);
+    assert!(view.has_state && !view.slot_unkept);
+
+    // The state that could not be written still loads.
+    for _ in 1..STATE_SLOTS {
+        assert!(player.next_state_slot());
+    }
+    assert_eq!(player.observe(false).state_slot, 0);
+    assert!(player.request(Action::LoadState));
+    let view = wait_for(&mut player, &idle);
+    assert_eq!(view.state_result, StateResult::Loaded);
+    player.finish().unwrap();
 }
 
 #[test]
@@ -1837,24 +1965,24 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
     let view = player.observe(false);
     assert!(!view.has_state && view.state_unkept == 0);
     step(&mut active);
-    assert!(active.capture_state() == StateResult::Captured);
+    assert!(active.capture_state(0) == StateResult::Captured);
     let saved = active.session.machine().state_digest();
-    active.state_file.finish();
+    active.state_files.finish();
     let first = player.observe(false).state_unkept;
     assert_ne!(first, 0);
     assert!(!active.save_blocked);
     // Each failure can be told apart, so each is reported.
-    assert!(active.capture_state() == StateResult::Captured);
-    active.state_file.finish();
+    assert!(active.capture_state(0) == StateResult::Captured);
+    active.state_files.finish();
     assert!(![0, first].contains(&player.observe(false).state_unkept));
     step(&mut active);
-    assert_eq!(active.load_state(), StateResult::Loaded);
+    assert_eq!(active.load_state(0), StateResult::Loaded);
     assert_eq!(active.session.machine().state_digest(), saved);
 
     // The next one can be written, and the next open offers it.
     fs::remove_file(scratch.0.join("states")).unwrap();
-    assert!(active.capture_state() == StateResult::Captured);
-    active.state_file.finish();
+    assert!(active.capture_state(0) == StateResult::Captured);
+    active.state_files.finish();
     assert_eq!(player.observe(false).state_unkept, 0);
     drop(active);
     let opened = Opened {
@@ -1875,15 +2003,15 @@ fn a_cartridge_clock_goes_back_only_with_a_state_of_this_session() {
     bytes[0x3c..0x40].copy_from_slice(b"ED\0\x01"); // a Joybus clock, no save
     let mut active = boot(&scratch.0, "clock.z64", bytes.clone());
     let start = active.session.cartridge_clock().unwrap();
-    assert!(active.capture_state() == StateResult::Captured);
+    assert!(active.capture_state(0) == StateResult::Captured);
     let later = start.advanced(3 * 86_400);
     assert!(active.session.set_cartridge_clock(later));
-    assert_eq!(active.load_state(), StateResult::Loaded);
+    assert_eq!(active.load_state(0), StateResult::Loaded);
     assert_eq!(active.session.cartridge_clock(), Some(start));
     drop(active);
 
     let mut active = boot(&scratch.0, "clock.z64", bytes);
     assert!(active.session.set_cartridge_clock(later));
-    assert_eq!(active.load_state(), StateResult::Loaded);
+    assert_eq!(active.load_state(0), StateResult::Loaded);
     assert_eq!(active.session.cartridge_clock(), Some(later));
 }

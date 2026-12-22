@@ -206,7 +206,7 @@ impl super::Desktop {
                 return true;
             }
             Plan::NoState => {
-                self.tell(text.get_no_state());
+                self.tell(text.invoke_no_state(self.state_slot()));
                 return true;
             }
             Plan::Request(run) => (run.first_action(), run),
@@ -243,16 +243,16 @@ impl super::Desktop {
                     self.quick = stage(Stage::Acting);
                 }
             }
-            Next::Saved => self.tell(text.get_state_saved()),
+            Next::Saved => self.tell(text.invoke_state_saved(self.state_slot())),
             Next::Loaded if run.from_play && self.can_resume() => {
                 if self.player.request(Action::Resume) {
                     self.quick = stage(Stage::Resuming);
                 } else {
-                    self.tell(text.get_state_loaded());
+                    self.tell(text.invoke_state_loaded(self.state_slot()));
                 }
             }
             Next::Loaded | Next::LoadedPadLost | Next::Resumed => {
-                self.tell(text.get_state_loaded())
+                self.tell(text.invoke_state_loaded(self.state_slot()))
             }
             Next::NotSaved => self.tell(text.get_state_not_saved()),
             Next::Explain => {
@@ -261,6 +261,11 @@ impl super::Desktop {
             }
             Next::Stop => {}
         }
+    }
+
+    /// The current state slot as the player shows it.
+    fn state_slot(&self) -> i32 {
+        self.view.state_slot as i32 + 1
     }
 
     /// Say once for each state that it could not be written, after its
@@ -273,8 +278,10 @@ impl super::Desktop {
         {
             return;
         }
-        let warned = std::mem::replace(&mut self.state_unkept, self.view.state_unkept);
-        if ![0, warned].contains(&self.view.state_unkept) {
+        // Later failures have higher numbers. A slot that works again can
+        // leave another slot's earlier one, which was already told.
+        if self.view.state_unkept > self.state_unkept {
+            self.state_unkept = self.view.state_unkept;
             let text = ui.global::<PlayerMessages>();
             self.tell(if self.view.phase == Phase::Home {
                 text.get_state_lost()

@@ -736,7 +736,11 @@ impl Desktop {
             || self.progress.page == progress::Page::Progress
                 && !matches!(
                     intent,
-                    Intent::Back | Intent::Capture | Intent::Load | Intent::Restart
+                    Intent::Back
+                        | Intent::StateSlot
+                        | Intent::Capture
+                        | Intent::Load
+                        | Intent::Restart
                 )
         {
             return;
@@ -812,6 +816,10 @@ impl Desktop {
             }
             Intent::Back if stopped => {
                 self.progress.back() || self.can_resume() && self.player.request(Action::Resume)
+            }
+            Intent::StateSlot if stopped && self.progress.page == progress::Page::Progress => {
+                self.progress.focus = Intent::StateSlot;
+                self.player.next_state_slot()
             }
             Intent::Capture if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.focus = Intent::Capture;
@@ -1297,7 +1305,7 @@ fn each_state_that_could_not_be_kept_is_reported_once() {
     };
     let app = Desktop::connect(&ui, startup).unwrap();
     const UNKEPT: &str = "State saved until you end the game. Check the profile folder.";
-    const LOST: &str = "Couldn’t keep the last state of that game. Check the profile folder.";
+    const LOST: &str = "Couldn’t keep a state of that game. Check the profile folder.";
     for (phase, pending, blocked, failure, told) in [
         (Phase::Playing, Pending::None, false, 0, ""),
         (Phase::Playing, Pending::CapturingState, false, 1, ""),
@@ -1357,5 +1365,37 @@ fn picture_rows_follow_the_file_in_use() {
         assert_eq!((screen.picture_scope, screen.crop), (scope, 2), "{own:?}");
         assert_eq!(screen.display_editable, editable, "{own:?} {readable}");
     }
+    Desktop::finish(app).unwrap();
+}
+
+#[test]
+fn game_progress_accepts_the_slot_row() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let ui = AppWindow::new().unwrap();
+    let startup = crate::startup::Startup {
+        profile: root.path().to_owned(),
+        brand: None,
+        game: None,
+        exit_after_game: false,
+        fullscreen: false,
+        add_on: None,
+    };
+    let app = Desktop::connect(&ui, startup).unwrap();
+    for (page, reaches) in [
+        (progress::Page::Progress, true),
+        (progress::Page::SaveDetails, false),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.view.phase = Phase::Paused;
+        desktop.progress.page = page;
+        desktop.progress.focus = Intent::Back;
+        desktop.request(&ui, Intent::StateSlot);
+        // Only a request that is taken looks at the player again, which
+        // has no game and returns to the first page.
+        let taken = desktop.progress.page == progress::Page::Menu;
+        assert_eq!(taken, reaches, "{page:?}");
+    }
+    app.borrow_mut().view.phase = Phase::Home;
     Desktop::finish(app).unwrap();
 }

@@ -29,7 +29,8 @@ pub fn save(
     let png = encode(width, height, rgba)?;
     let folder = profile.join(FOLDER);
     fs::create_dir_all(&folder)?;
-    let stem = format!("{} {}", file_name(game), local_time(WallClock::now()));
+    let (date, [hour, minute, second]) = local_time(WallClock::now());
+    let stem = format!("{} {date} {hour}-{minute}-{second}", file_name(game));
     for attempt in 1..=ATTEMPTS {
         let name = match attempt {
             1 => format!("{stem}.png"),
@@ -139,8 +140,9 @@ fn file_name(game: &str) -> String {
     }
 }
 
-/// The local date and time as `YYYY-MM-DD HH-MM-SS`.
-fn local_time(clock: WallClock) -> String {
+/// The local date as `YYYY-MM-DD`, and the hour, minute and second in two
+/// digits each.
+pub(crate) fn local_time(clock: WallClock) -> (String, [String; 3]) {
     let local = clock
         .unix_seconds
         .saturating_add(i64::from(clock.utc_offset_seconds));
@@ -157,11 +159,9 @@ fn local_time(clock: WallClock) -> String {
     let day = day_of_year - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}-{:02}-{:02}",
-        seconds / 3600,
-        seconds / 60 % 60,
-        seconds % 60
+    (
+        format!("{year:04}-{month:02}-{day:02}"),
+        [seconds / 3600, seconds / 60 % 60, seconds % 60].map(|part| format!("{part:02}")),
     )
 }
 
@@ -221,10 +221,11 @@ mod tests {
     #[test]
     fn local_time_formats_the_civil_date() {
         let at = |unix_seconds, utc_offset_seconds| {
-            local_time(WallClock {
+            let (date, time) = local_time(WallClock {
                 unix_seconds,
                 utc_offset_seconds,
-            })
+            });
+            format!("{date} {}", time.join("-"))
         };
         assert_eq!(at(0, 0), "1970-01-01 00-00-00");
         // 2000-02-29T23:59:59Z, a leap day in a century leap year.

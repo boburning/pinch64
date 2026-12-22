@@ -97,7 +97,7 @@ export component SessionPanel inherits FocusScope {
         progress.question == Question.card ? @tr("{} Stay paused to copy saves from Game progress first.", card-notice)
         : progress.question == Question.copy-end ? @tr("The cartridge is still saving. Copying and ending now loses the unfinished write. The copy keeps previously completed saves. Game Boy saves are written to the profile first and excluded from the copy.")
         : progress.question == Question.end ? @tr("The cartridge is still saving. Ending now will lose the unfinished write. Previously completed saves will be kept.")
-        : progress.question == Question.replace ? @tr("You’ll lose the previous state. You can’t undo this.")
+        : progress.question == Question.replace ? @tr("You’ll lose the state saved {} in slot {}. You can’t undo this.", progress.saved, progress.slot)
         : progress.programming ? @tr("The cartridge is still saving. Restarting now will lose the unfinished write and unsaved play. Cancel and resume to let saving finish.")
         : @tr("Unsaved play will be lost. Cartridge and Controller Pak saves will be kept.");
 
@@ -199,7 +199,7 @@ export component SessionPanel inherits FocusScope {
                     text: @tr("Audio unavailable");
                 }
                 if !root.asking && root.progress.showing && root.screen.paused : Explanation {
-                    text: @tr("A state keeps one point in this game, also after you end it. Save in the game too: another version of Pinch64 can’t load a state.");
+                    text: @tr("Each state slot keeps one point in this game, also after you end it. Save in the game too: another version of Pinch64 can’t load a state.");
                 }
                 if !root.asking && root.progress.showing && root.progress.status != PointStatus.idle : Explanation {
                     text: root.point;
@@ -406,6 +406,18 @@ export component SessionPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.diagnostics(); }
+                }
+                if !root.asking && root.progress.showing : MenuButton {
+                    caption: root.progress.has-state && root.progress.unkept
+                        ? @tr("State slot {} of {} · Saved {}, only until you end the game", root.progress.slot, root.progress.slots, root.progress.saved)
+                        : root.progress.has-state
+                        ? @tr("State slot {} of {} · Saved {}", root.progress.slot, root.progress.slots, root.progress.saved)
+                        : @tr("State slot {} of {} · Empty", root.progress.slot, root.progress.slots);
+                    enabled: root.paused;
+                    preferred: root.progress.focus == Intent.state-slot;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.state-slot); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
                     caption: root.progress.has-state ? @tr("Replace state…") : @tr("Save state");

@@ -110,11 +110,11 @@ export global PlayerMessages {
     out property <string> speed-not-saved: @tr("Couldn’t save the speed setting. Check the profile folder. The previous setting is unchanged.");
     out property <string> display-unsynced: @tr("Picture updated. Storage could not confirm the save. Check your settings next time.");
     out property <string> display-not-saved: @tr("Couldn’t save the picture setting. Check the profile folder. The previous setting is unchanged.");
-    out property <string> state-saved: @tr("State saved");
+    pure public function state-saved(slot: int) -> string { return @tr("State saved in slot {}", slot); }
     out property <string> state-unkept: @tr("State saved until you end the game. Check the profile folder.");
-    out property <string> state-lost: @tr("Couldn’t keep the last state of that game. Check the profile folder.");
-    out property <string> state-loaded: @tr("State loaded");
-    out property <string> no-state: @tr("No saved state yet");
+    out property <string> state-lost: @tr("Couldn’t keep a state of that game. Check the profile folder.");
+    pure public function state-loaded(slot: int) -> string { return @tr("State loaded from slot {}", slot); }
+    pure public function no-state(slot: int) -> string { return @tr("No state in slot {}", slot); }
     out property <string> state-not-saved: @tr("Couldn’t save a state now");
     out property <string> state-not-loaded: @tr("Couldn’t load a state now");
     out property <string> screenshot-saved: @tr("Screenshot saved");
