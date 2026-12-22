@@ -32,6 +32,7 @@ pub use audio::{AudioHealth, PullHealth, QueueHealth};
 pub use pinch64_core::{SaveBoard, SaveDevice, SaveSource};
 pub use pinch64_host::{PakNote, PakSpace, save_migration::Profile as Export};
 pub use pinch64_host::{WriteStateError, library};
+pub use pinch64_sdl::display::{Settings as DisplaySettings, Size as PictureSize};
 pub use pinch64_sdl::favorites::Favorites;
 pub use pinch64_sdl::gamepad::PORTS;
 pub use pinch64_sdl::keyboard::Layout as KeyLayout;

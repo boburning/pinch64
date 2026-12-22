@@ -804,6 +804,47 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     assert_eq!(fs::read(&path).unwrap(), b"P64SPD\x09\x00\x00\x32");
 }
 
+#[test]
+fn display_settings_save_only_while_paused() {
+    let scratch = Scratch::new("display");
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
+    let path = scratch.0.join("display.bin");
+    let defaults = crate::DisplaySettings::default();
+    let next = defaults.next_size().toggle_sharp();
+    assert!(!player.change_display(&scratch.0, next));
+
+    player.exchange.output.lock().unwrap().phase = Phase::Paused;
+    let save = |player: &mut Player, next| {
+        assert!(player.change_display(&scratch.0, next));
+        wake.recv_timeout(Duration::from_secs(10)).unwrap();
+        player.observe(false).edit_result
+    };
+    assert_eq!(save(&mut player, next), Some(EditResult::Saved));
+    assert_eq!(player.display(), next);
+
+    // An unreadable file refuses the write, warns and gives the defaults.
+    fs::write(&path, b"P64DSP\x09\x00\x00").unwrap();
+    assert_eq!(save(&mut player, defaults), Some(EditResult::Failed));
+    assert_eq!(player.display(), next);
+    let (fallback, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(!status.display && status.speed);
+    assert_eq!(fallback.display(), defaults);
+    drop(fallback);
+    assert_eq!(fs::read(&path).unwrap(), b"P64DSP\x09\x00\x00");
+
+    fs::write(&path, b"P64DSP\x01\x02\x01").unwrap();
+    let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(status.display);
+    assert_eq!(
+        reopened.display(),
+        defaults.next_size().next_size().toggle_sharp()
+    );
+}
+
 /// A worker playing an idle guest that waits for interrupts. With `video`
 /// the guest starts the VI, so every request reaches a field. Without it
 /// every request ends at its budget.

@@ -358,6 +358,25 @@ a hotkey would get Tab, \` or punctuation, and **Reset all keys** restores
 Tab, F8 and the hotkeys as well. A
 trigger that changes speed stays out of the game until you release it.
 
+Two more choices in the pause menu change how the window draws the picture.
+You can see the effect behind the menu.
+
+- **Picture size.** **Fit** (the default) is the largest 4:3 picture that
+  fits. **Whole multiple** is the largest 4:3 picture whose height is a
+  whole multiple of the game's lines, such as 960 for a 240-line game on a
+  1080-line screen, with a wider border. A window too small for one
+  multiple uses Fit. **Stretch** fills the window and changes the
+  proportions; it does not show more of the game.
+- **Picture scaling.** **Smooth** (the default) blends neighboring pixels.
+  **Sharp** keeps hard pixel edges. Together with Whole multiple every line
+  is equally tall, except in an interlaced picture at an odd multiple.
+  Columns can still differ in width, for example with 288-line PAL pictures.
+  Without a usable graphics card, or with `SLINT_BACKEND=winit-software`,
+  the window always draws hard edges and some lines can be a pixel taller.
+
+Both are saved in the profile at once and apply to every game. They do not
+change the game, its internal resolution, its own filtering or screenshots.
+
 Open **Keyboard…** while paused to see all current bindings. Game controls,
 Tab and punctuation use physical US keyboard positions. For F1 to F12,
 the player and editor use the function key your desktop sends, including

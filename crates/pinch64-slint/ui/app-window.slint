@@ -6,7 +6,7 @@ import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, Recover
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
-import { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, RecentGame, Screen } from "screen.slint";
+import { CardWarning, CopyResult, CopyStatus, Intent, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
@@ -22,7 +22,7 @@ import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel
 export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
 import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
 export { ReportAction, ReportStep, ReportView }
-export { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, RecentGame, Screen, SystemColors, Theme }
+export { CardWarning, CopyResult, CopyStatus, Intent, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, SystemColors, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
@@ -99,6 +99,8 @@ export global PlayerMessages {
     out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
     out property <string> speed-unsynced: @tr("Speed updated. Storage could not confirm the save. Check your settings next time.");
     out property <string> speed-not-saved: @tr("Couldn’t save the speed setting. Check the profile folder. The previous setting is unchanged.");
+    out property <string> display-unsynced: @tr("Picture updated. Storage could not confirm the save. Check your settings next time.");
+    out property <string> display-not-saved: @tr("Couldn’t save the picture setting. Check the profile folder. The previous setting is unchanged.");
     out property <string> state-saved: @tr("State saved");
     out property <string> state-loaded: @tr("State loaded");
     out property <string> no-state: @tr("No saved state yet");
@@ -411,14 +413,29 @@ export component AppWindow inherits Window {
                 background: root.screen.home ? Theme.background : #0b0a0e;
                 clip: true;
 
-                if !root.screen.home : Image {
-                    width: min(stage.width, stage.height * 4 / 3);
-                    height: self.width * 3 / 4;
-                    x: (stage.width - self.width) / 2;
-                    y: (stage.height - self.height) / 2;
+                if !root.screen.home : picture := Image {
+                    property <length> fit: min(stage.width * 3 / 4, stage.height);
+                    // An interlaced picture has the lines of two fields. Use
+                    // one field, so the size stays when a game switches.
+                    property <length> lines: 1phx * (self.source.height > 300 ? self.source.height / 2 : self.source.height);
+                    // Display scales such as 180% turn an exact multiple into
+                    // slightly less, so allow for that before rounding down.
+                    property <int> multiple: root.screen.picture-size == PictureSize.whole && self.lines > 0px
+                        ? floor(self.fit / self.lines + 0.001) : 0;
+                    property <bool> whole: self.multiple > 0;
+                    property <bool> stretch: root.screen.picture-size == PictureSize.stretch;
+                    height: self.stretch ? stage.height
+                        : self.whole ? self.multiple * self.lines : self.fit;
+                    width: self.stretch ? stage.width : self.height * 4 / 3;
+                    // Start on a whole pixel of the stage, for clean edges.
+                    pure function centered(space: length) -> length {
+                        return self.whole ? floor(space / 2 / 1phx + 0.01) * 1phx : space / 2;
+                    }
+                    x: self.centered(stage.width - self.width);
+                    y: self.centered(stage.height - self.height);
                     source: root.game-image;
                     image-fit: fill;
-                    image-rendering: smooth;
+                    image-rendering: root.screen.sharp ? ImageRendering.pixelated : ImageRendering.smooth;
                 }
                 game-scope := FocusScope {
                     enabled: root.screen.playing && !root.busy;

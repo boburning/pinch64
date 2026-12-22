@@ -152,9 +152,9 @@ impl Progress {
         accepted
     }
 
-    /// A saved speed keeps its row. Any other result is explained at the
+    /// A saved setting keeps its row. Any other result is explained at the
     /// top of the menu, so return there and show it.
-    pub fn speed_saved(&mut self, result: Option<EditResult>) {
+    pub fn row_saved(&mut self, result: Option<EditResult>) {
         if result != Some(EditResult::Saved) {
             self.focus = Intent::Resume;
         }
@@ -260,7 +260,7 @@ impl Progress {
         let focus = match self.focus {
             Intent::SaveDetails if view.save_failures().next().is_none() => Intent::Progress,
             Intent::Resume if view.save_failures().next().is_some() => Intent::SaveDetails,
-            // A hotkey or speed row keeps focus on its row, even beside a
+            // A hotkey or setting row keeps focus on its row, even beside a
             // save problem the player already passed. Only a stopped game,
             // which removes Resume, moves it.
             Intent::QuickSave
@@ -268,6 +268,8 @@ impl Progress {
             | Intent::FastLimit
             | Intent::SlowSpeed
             | Intent::FastAudio
+            | Intent::PictureSize
+            | Intent::PictureScaling
                 if view.phase == Phase::Interrupted && view.save_failures().next().is_some() =>
             {
                 Intent::SaveDetails
@@ -278,6 +280,8 @@ impl Progress {
             | Intent::FastLimit
             | Intent::SlowSpeed
             | Intent::FastAudio
+            | Intent::PictureSize
+            | Intent::PictureScaling
                 if view.phase == Phase::Interrupted =>
             {
                 Intent::Progress
@@ -443,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hotkey_or_speed_change_keeps_its_row_unless_the_game_stops() {
+    fn a_hotkey_or_setting_change_keeps_its_row_unless_the_game_stops() {
         let mut view = paused();
         for intent in [
             Intent::QuickSave,
@@ -451,6 +455,8 @@ mod tests {
             Intent::FastLimit,
             Intent::SlowSpeed,
             Intent::FastAudio,
+            Intent::PictureSize,
+            Intent::PictureScaling,
         ] {
             let progress = Progress {
                 focus: intent,
@@ -469,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn a_speed_that_was_not_saved_returns_to_its_message() {
+    fn a_setting_that_was_not_saved_returns_to_its_message() {
         for (result, focus) in [
             (Some(EditResult::Saved), Intent::SlowSpeed),
             (Some(EditResult::Failed), Intent::Resume),
@@ -481,7 +487,7 @@ mod tests {
                 focus: Intent::SlowSpeed,
                 ..Progress::default()
             };
-            progress.speed_saved(result);
+            progress.row_saved(result);
             assert_eq!(progress.focus, focus, "{result:?}");
         }
     }

@@ -20,7 +20,7 @@ use slint::{
 
 use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
-use crate::{AppWindow, Intent, Question, Screen, video};
+use crate::{AppWindow, Intent, PictureSize, Question, Screen, video};
 
 mod artwork;
 pub(crate) mod brand;
@@ -98,8 +98,10 @@ pub struct Desktop {
     keyboard: keyboard::Editor,
     /// Speed settings could be read, so they can be edited.
     speed_readable: bool,
-    /// A speed setting is being saved.
-    speed_saving: bool,
+    /// Display settings could be read, so they can be edited.
+    display_readable: bool,
+    /// The pause menu row whose setting is being saved.
+    row_saving: Option<Intent>,
     /// A quick save or load in progress.
     quick: Option<QuickRun>,
     /// A short notice over the game and when it ends.
@@ -206,7 +208,8 @@ impl Desktop {
             gamepads: gamepad::Editor::new(&settings),
             keyboard: keyboard::Editor::new(settings.keyboard),
             speed_readable: settings.speed,
-            speed_saving: false,
+            display_readable: settings.display,
+            row_saving: None,
             quick: None,
             notice: None,
             told: (SharedString::default(), false),
@@ -227,6 +230,7 @@ impl Desktop {
             && settings.sticks
             && settings.toggles
             && settings.speed
+            && settings.display
             && window_readable
             && settings.hardware
             && desktop.borrow().recents.readable()
@@ -681,6 +685,16 @@ impl Desktop {
         }
     }
 
+    /// The menu waits for the save of a setting row. Leave focus on the row
+    /// instead of returning it to Resume.
+    fn save_row(&mut self, row: Intent, accepted: bool) -> bool {
+        if accepted {
+            self.row_saving = Some(row);
+            self.progress.focus = row;
+        }
+        accepted
+    }
+
     fn request(&mut self, ui: &AppWindow, intent: Intent) {
         if self.picking
             || self.closing
@@ -727,7 +741,7 @@ impl Desktop {
                     .open(&self.player, &self.view, intent == Intent::Controls)
             }
             Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio
-                if self.speed_readable && !self.speed_saving =>
+                if self.speed_readable && self.row_saving.is_none() =>
             {
                 let speed = self.player.speed();
                 let next = match intent {
@@ -735,13 +749,20 @@ impl Desktop {
                     Intent::SlowSpeed => speed.next_slow_speed(),
                     _ => speed.toggle_fast_audio(),
                 };
-                self.speed_saving = self.player.change_speed(&self.profile, next);
-                // The menu waits for the save. Leave focus on this row
-                // instead of returning it to Resume.
-                if self.speed_saving {
-                    self.progress.focus = intent;
-                }
-                self.speed_saving
+                let accepted = self.player.change_speed(&self.profile, next);
+                self.save_row(intent, accepted)
+            }
+            Intent::PictureSize | Intent::PictureScaling
+                if self.display_readable && self.row_saving.is_none() =>
+            {
+                let display = self.player.display();
+                let next = if intent == Intent::PictureSize {
+                    display.next_size()
+                } else {
+                    display.toggle_sharp()
+                };
+                let accepted = self.player.change_display(&self.profile, next);
+                self.save_row(intent, accepted)
             }
             Intent::Gamepads if self.gamepads.open(&self.view) => {
                 self.ensure_timer(ui);
@@ -962,20 +983,30 @@ impl Desktop {
         self.keyboard
             .reconcile(&mut self.player, &self.profile, &next, self.closing);
         self.progress.reconcile(&next, self.closing);
-        if self.speed_saving && next.pending != Pending::SavingSettings {
-            self.speed_saving = false;
+        if next.pending != Pending::SavingSettings
+            && let Some(row) = self.row_saving.take()
+        {
             let messages = ui.global::<crate::PlayerMessages>();
+            let picture = matches!(row, Intent::PictureSize | Intent::PictureScaling);
             match next.edit_result {
                 Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
-                    self.message = messages.get_speed_not_saved();
+                    self.message = if picture {
+                        messages.get_display_not_saved()
+                    } else {
+                        messages.get_speed_not_saved()
+                    };
                 }
                 Some(pinch64_player::EditResult::Unsynced) => {
-                    self.message = messages.get_speed_unsynced();
+                    self.message = if picture {
+                        messages.get_display_unsynced()
+                    } else {
+                        messages.get_speed_unsynced()
+                    };
                 }
                 // A worker failure explains itself.
                 _ => {}
             }
-            self.progress.speed_saved(next.edit_result);
+            self.progress.row_saved(next.edit_result);
         }
         let recents = self.recents.observe(&self.profile, &next);
         // A drive may have returned during play.
@@ -1095,7 +1126,7 @@ impl Desktop {
         } else {
             problem_message(ui, view.problem)
         };
-        let speed = self.player.speed();
+        let (speed, display) = (self.player.speed(), self.player.display());
         let screen = Screen {
             home: view.phase == Phase::Home,
             copied_folder: if view.phase == Phase::Home && view.problem == Problem::None {
@@ -1141,7 +1172,14 @@ impl Desktop {
             notice,
             told: self.told.0.clone(),
             told_odd: self.told.1,
-            speed_editable: self.speed_readable && !self.speed_saving,
+            speed_editable: self.speed_readable && self.row_saving.is_none(),
+            picture_size: match display.size {
+                pinch64_player::PictureSize::Fit => PictureSize::Fit,
+                pinch64_player::PictureSize::Whole => PictureSize::Whole,
+                pinch64_player::PictureSize::Stretch => PictureSize::Stretch,
+            },
+            sharp: display.sharp,
+            display_editable: self.display_readable && self.row_saving.is_none(),
             speed: view
                 .fast_forward
                 .and_then(|fast| fast.speed)
