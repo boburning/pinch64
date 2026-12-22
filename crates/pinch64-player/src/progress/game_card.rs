@@ -5,7 +5,7 @@
 
 use super::{
     Problem, SaveFile, SavePaths,
-    cheats::{SaveHome, Unfit},
+    cheats::{self, SaveHome, Unfit},
 };
 use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage};
 use pinch64_host::{AutoPak, check_output_paths, create_owned_state, new_controller_pak};
@@ -86,7 +86,19 @@ pub(super) fn can_displace(paths: &SavePaths, digest: [u8; 32], bytes: &[u8]) ->
 /// Copy the profile's card and its binding for a game with cheats. An
 /// interrupted copy leaves the card alone; the next start adds the binding.
 pub(super) fn seed(home: &SaveHome, paths: &SavePaths, digest: [u8; 32]) -> Result<(), Problem> {
-    home.seed(
+    let Some(origin) = home.origin else {
+        return Ok(());
+    };
+    let _lock = cheats::lock(paths, Problem::ControllerPakInUse)?;
+    let owner = paths.data.with_extension("owner");
+    let found = |path: &Path| cheats::exists(path).map_err(|_| Problem::CheatCopy);
+    let own = found(&paths.data)?;
+    if !own && !found(&home.source(origin, &paths.data))? && found(&home.source(origin, &owner))? {
+        // Ordinary play refuses a binding whose card is gone.
+        return Err(Problem::CheatCopy);
+    }
+    home.seed_locked(
+        origin,
         &paths.data,
         CONTROLLER_PAK_BYTES,
         Unfit::Refuse,
@@ -100,12 +112,17 @@ pub(super) fn seed(home: &SaveHome, paths: &SavePaths, digest: [u8; 32]) -> Resu
         return Ok(());
     }
     let expected = binding(digest, &card);
-    home.seed(
-        &paths.data.with_extension("owner"),
-        expected.len(),
-        Unfit::Refuse,
-        |_, bytes| bytes == expected,
-    )
+    home.seed_locked(origin, &owner, expected.len(), Unfit::Refuse, |_, bytes| {
+        bytes == expected
+    })
+    // The ordinary pair is another card by now, so the fault is in this one.
+    .map_err(|problem| {
+        if own {
+            Problem::GameCardUnavailable
+        } else {
+            problem
+        }
+    })
 }
 
 // Bind the complete normalized image identity and immutable card ID. Only

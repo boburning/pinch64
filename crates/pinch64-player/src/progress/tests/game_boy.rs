@@ -464,8 +464,15 @@ fn cheats_play_with_a_copy_of_the_game_boy_save() {
     // RAM alone, as a cart reader writes it.
     let ram = vec![0x33; 0x2000];
     fs::write(&ordinary, &ram).unwrap();
-    let (session, _) = boot_transfer_at(&game, home, roms).unwrap();
+    let (session, owner) = boot_transfer_at(&game, home, roms).unwrap();
     assert_eq!(first_byte(&session, 0), 0x33);
     assert_eq!(fs::read(save_of(&apart, &rom)).unwrap(), ram);
     assert_eq!(fs::read(&ordinary).unwrap(), ram);
+    drop(owner);
+    // Damage in the copy is not blamed on the ordinary folder.
+    fs::write(save_of(&apart, &rom), b"short").unwrap();
+    assert_eq!(
+        boot_transfer_at(&game, home, roms).err(),
+        Some(Problem::CheatSaves)
+    );
 }

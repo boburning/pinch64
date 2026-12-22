@@ -175,8 +175,19 @@ fn the_game_card_and_its_binding_are_copied_together() {
     let binding = card(&game.apart).with_extension("owner");
     fs::remove_file(&binding).unwrap();
     drop(game.cheat(auto).unwrap());
-    // A card without its binding is refused as in ordinary play.
+    // By now the ordinary card is another one. The fault is in the copy.
+    fs::remove_file(&binding).unwrap();
+    let mut other = bytes.clone();
+    other[0x20] ^= 1;
+    put(&card(&game.apart), &other);
+    assert_eq!(game.cheat(auto).err(), Some(Problem::GameCardUnavailable));
     fs::remove_dir_all(&game.apart).unwrap();
+    // A binding without its card is refused as in ordinary play.
+    fs::remove_file(&ordinary).unwrap();
+    assert_eq!(game.cheat(auto).err(), Some(Problem::CheatCopy));
+    assert!(!card(&game.apart).exists());
+    // So is a card without its binding.
+    fs::write(&ordinary, &bytes).unwrap();
     fs::remove_file(ordinary.with_extension("owner")).unwrap();
     assert_eq!(game.cheat(auto).err(), Some(Problem::CheatCopy));
     assert!(!card(&game.apart).exists());
@@ -215,4 +226,37 @@ fn a_cartridge_clock_starts_from_the_ordinary_one() {
     drop(cheat());
     assert!(!own.exists());
     assert_eq!(fs::read(&ordinary).unwrap(), b"short");
+}
+
+#[test]
+fn a_second_start_leaves_the_files_of_the_open_one_alone() {
+    let root = scratch("cheat-twice");
+    let game = Game::new(&root, 0x10);
+    // Neither file exists yet when the first session opens.
+    let (mut session, mut owner) = game.cheat(FIRST_PAK).unwrap();
+    let ordinary = game.save(&game.profile);
+    let card = |home: &Path| SavePaths::pak(home, 0).data;
+    put(&ordinary, &[0x51; 512]);
+    put(&card(&game.profile), &[0x7b; CONTROLLER_PAK_BYTES]);
+    assert_eq!(game.cheat(NO_PAKS).err(), Some(Problem::GameInUse));
+    assert!(!game.save(&game.apart).exists());
+    session.reset_with_save(vec![0x99; 512].into()).unwrap();
+    owner.sync(&session).unwrap();
+    assert_eq!(fs::read(game.save(&game.apart)).unwrap(), [0x99; 512]);
+    assert_eq!(fs::read(&ordinary).unwrap(), [0x51; 512]);
+
+    // The same card, inserted while another session has it.
+    let plain = root.0.join("plain.z64");
+    fs::write(&plain, cartridge_bytes(0)).unwrap();
+    let game = Game {
+        file: plain,
+        profile: game.profile.clone(),
+        apart: game.apart.clone(),
+    };
+    let (mut session, mut owner) = game.cheat(NO_PAKS).unwrap();
+    assert_eq!(
+        owner.change_pak(&mut session, 0, PakChoice::Controller, 0),
+        PakResult::Locked
+    );
+    assert!(!card(&game.apart).exists());
 }

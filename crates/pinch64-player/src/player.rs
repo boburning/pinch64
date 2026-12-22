@@ -3158,43 +3158,7 @@ impl Active {
         {
             return Err(Problem::UnreadableCardBinding);
         }
-        let codes = match &request.add_on {
-            Some(AddOn::Cheats(file)) => Some(read_cheats(file, &image, hardware)?),
-            _ => None,
-        };
-        let folder = cheats::folder(&request.profile, image.sha256());
-        let home = if codes.is_some() {
-            SaveHome::with_cheats(&folder, &request.profile)
-        } else {
-            SaveHome::from(&request.profile)
-        };
-        let (mut session, progress) = Progress::boot(
-            image,
-            &request.game,
-            home,
-            hardware,
-            paks,
-            assigned,
-            request.card_serial,
-            &request.game_boys,
-        )
-        .map_err(|problem| match problem {
-            // The remedies for these work on the ordinary files, which an
-            // ordinary start and the copies have found sound.
-            Problem::ReadSave
-            | Problem::SaveSize
-            | Problem::UnmatchedSave
-            | Problem::MissingSaveWithHistory
-            | Problem::ReadControllerPak
-            | Problem::MissingCardWithHistory
-            | Problem::GameCardUnavailable
-                if codes.is_some() =>
-            {
-                Problem::CheatSaves
-            }
-            other => other,
-        })?;
-        session.set_cheats(codes);
+        let (mut session, progress) = Self::boot(image, request, hardware, paks, assigned)?;
         let renderer = start_renderer(session.hardware().expansion_pak);
         let failure = if hardware.expansion_pak && !plan.expansion_use.required() {
             Problem::OptionalExpansionRenderer
@@ -3233,6 +3197,54 @@ impl Active {
             },
             game_ports,
         ))
+    }
+
+    /// The game with its progress and cheats, ready for a renderer.
+    fn boot(
+        image: CartridgeImage,
+        request: &OpenGame,
+        hardware: LaunchHardware,
+        paks: [PakChoice; gamepad::PORTS],
+        assigned: [Option<usize>; gamepad::PORTS],
+    ) -> Result<(CartridgeSession, Progress), Problem> {
+        let codes = match &request.add_on {
+            Some(AddOn::Cheats(file)) => Some(read_cheats(file, &image, hardware)?),
+            _ => None,
+        };
+        let folder = cheats::folder(&request.profile, image.sha256());
+        let home = if codes.is_some() {
+            SaveHome::with_cheats(&folder, &request.profile)
+        } else {
+            SaveHome::from(&request.profile)
+        };
+        let (mut session, progress) = Progress::boot(
+            image,
+            &request.game,
+            home,
+            hardware,
+            paks,
+            assigned,
+            request.card_serial,
+            &request.game_boys,
+        )
+        .map_err(|problem| match problem {
+            // The remedies for these work on the ordinary files, which an
+            // ordinary start and the copies have found sound.
+            Problem::ReadSave
+            | Problem::SaveSize
+            | Problem::UnmatchedSave
+            | Problem::MissingSaveWithHistory
+            | Problem::ReadControllerPak
+            | Problem::MissingCardWithHistory
+            | Problem::GameCardUnavailable
+                if codes.is_some() =>
+            {
+                Problem::CheatSaves
+            }
+            other => other,
+        })?;
+        session.set_cheats(codes);
+        Ok((session, progress))
     }
 
     /// Enter or leave fast-forward before a step. Leaving re-anchors the

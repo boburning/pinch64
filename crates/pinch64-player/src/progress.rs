@@ -1119,13 +1119,16 @@ impl Progress {
         // Copy what this session mounts, before anything here can start a
         // blank file in its place.
         if let Some((paths, capacity)) = save_paths.as_ref().zip(capacity) {
-            home.seed(&paths.data, capacity, Unfit::Refuse, |_, bytes| {
+            let in_use = Problem::GameInUse;
+            home.seed(paths, capacity, Unfit::Refuse, in_use, |_, bytes| {
                 bytes.len() == capacity
             })?;
         }
         if let Some(paths) = &clock_paths {
-            home.seed(&paths.data, CLOCK_FILE_BYTES, Unfit::Skip, |_, bytes| {
-                bytes.len() == CLOCK_FILE_BYTES
+            let length = CLOCK_FILE_BYTES;
+            let in_use = Problem::GameInUse;
+            home.seed(paths, length, Unfit::Skip, in_use, |_, bytes| {
+                bytes.len() == length
             })?;
         }
         for (choice, paths) in paks.iter().zip(&pak_paths) {
@@ -1140,7 +1143,8 @@ impl Progress {
         for (inserted, paths) in transfer.iter().zip(&game_boy_paths) {
             if let (Some(Some(inserted)), Some(paths)) = (inserted, paths) {
                 let longest = game_boy_save::ram_len(&inserted.blank) + CLOCK_FOOTER_BYTES;
-                home.seed(&paths.data, longest, Unfit::Refuse, |_, bytes| {
+                let in_use = Problem::GameBoyInUse;
+                home.seed(paths, longest, Unfit::Refuse, in_use, |_, bytes| {
                     game_boy_save::mount(inserted.rom.clone(), Some(bytes)).is_ok()
                 })?;
             }
@@ -1244,6 +1248,11 @@ impl Progress {
                 accessories[port] = Some(Accessory::TransferPak(Some(blank)));
                 continue;
             };
+            // Point to the folder that holds this session's file.
+            let own = |problem| match problem {
+                Problem::ReadGameBoy if home.origin.is_some() => Problem::CheatSaves,
+                problem => problem,
+            };
             let ram = game_boy_save::ram_len(&blank);
             let clock = blank.clock_at(GuestTime::default()).is_some();
             let file = SaveFile::open_media(
@@ -1251,11 +1260,12 @@ impl Progress {
                 ram + if clock { CLOCK_FOOTER_BYTES } else { 0 },
                 Problem::ReadGameBoy,
                 game_boy_open_problem,
-            )?;
+            )
+            .map_err(own)?;
             let cartridge =
                 game_boy_save::mount(rom, file.committed.as_deref()).map_err(|error| {
                     report_error!("read Game Boy save {}: {error}", file.path.display());
-                    Problem::ReadGameBoy
+                    own(Problem::ReadGameBoy)
                 })?;
             let baseline = game_boy_save::file(&cartridge, GuestTime::default(), 0)
                 .expect("a cartridge with a save path keeps a save")
@@ -1516,8 +1526,10 @@ impl Progress {
                     folder: &self.profile,
                     origin: self.origin.as_deref(),
                 };
-                if home.seed_card(&paths).is_err() {
-                    return PakResult::Unreadable;
+                match home.seed_card(&paths) {
+                    Ok(()) => {}
+                    Err(Problem::ControllerPakInUse) => return PakResult::Locked,
+                    Err(_) => return PakResult::Unreadable,
                 }
                 let mut file = match SaveFile::open_card(paths) {
                     Ok(file) => file,
