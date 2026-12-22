@@ -736,16 +736,10 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     // chooser, asking for a Game Boy cartridge fails and stays on the page.
     action(Act::Accessory, 2, Choice::Auto);
     let cartridge = "Transfer Pak with a Game Boy cartridge…";
-    let empty = "Transfer Pak, no cartridge";
     let compact = ui.window().size();
-    // Both choices can start below the compact viewport. Move from Back
-    // to each row and open the chooser from the keyboard.
+    // Both choices can start below the compact viewport. The cartridge
+    // picker is the last choice before Back.
     tap(Key::Backtab);
-    within_scroll(ui, "SetupPanel", cartridge);
-    tap(Key::Backtab);
-    inside(ui, empty);
-    within_scroll(ui, "SetupPanel", empty);
-    tap(Key::Tab);
     inside(ui, cartridge);
     within_scroll(ui, "SetupPanel", cartridge);
     assert!(
@@ -779,8 +773,11 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     assert_eq!(ui.get_setup().focus, Act::Accessory);
     assert_eq!(ui.get_setup().port, 2);
     within_scroll(ui, "SetupPanel", "Pak 3 · Auto");
-    // Retry through the accessible action in the larger window.
-    action(Act::Accessory, 2, Choice::Auto);
+    // Reopen the focused row and retry through the accessible action.
+    tap(Key::Return);
+    assert_eq!(ui.get_setup().page, Page::Accessory);
+    assert_eq!(ui.get_setup().port, 2);
+    inside(ui, "Back");
     ui.window().set_size(LogicalSize::new(1100., 1030.));
     settle();
     button(ui, cartridge).invoke_accessible_default_action();
@@ -788,7 +785,16 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     ui.window().set_size(compact);
     settle();
     check_picker_failure();
-    action(Act::Choose, 2, Choice::Transfer);
+    // Start from Back again regardless of the accessible action's focus.
+    tap(Key::UpArrow);
+    tap(Key::Backtab);
+    tap(Key::Backtab);
+    let empty = "Transfer Pak, no cartridge";
+    inside(ui, empty);
+    within_scroll(ui, "SetupPanel", empty);
+    tap(Key::Return);
+    assert_eq!(ui.get_setup().page, Page::Overview);
+    inside(ui, "Done");
     assert_eq!(ui.get_setup().status, SetupStatus::Changed);
     assert_eq!(ui.get_setup().focus, Act::Accessory);
     ui.window().set_size(LogicalSize::new(1100., 1030.));
