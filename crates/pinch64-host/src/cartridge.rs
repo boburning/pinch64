@@ -1131,6 +1131,12 @@ impl CartridgeSession {
         self.machine.flat_engine().map(|(_, stats)| stats)
     }
 
+    /// Research only: the engine that runs the guest now, for its counters.
+    #[cfg(feature = "flat-runtime")]
+    pub fn flat_engine(&mut self) -> Option<&mut dyn pinch64_core::flat::FlatEngine> {
+        self.machine.flat_engine().map(|(engine, _)| engine)
+    }
+
     /// Whether local RSP windows run compiled blocks. Guest behavior is the
     /// same either way. Starts at the host default: on for x86-64 builds with
     /// `native-rsp`; `PINCH64_NATIVE_RSP` set to exactly `0` or `1` overrides

@@ -21,6 +21,8 @@ macro_rules! report_error {
 
 pub mod artwork;
 mod audio;
+#[cfg(feature = "measure")]
+mod measure;
 mod player;
 mod progress;
 pub mod screenshot;

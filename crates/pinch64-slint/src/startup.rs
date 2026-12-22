@@ -69,6 +69,10 @@ impl Options {
     fn resolve_with(self, local: impl FnOnce() -> Option<PathBuf>) -> io::Result<Startup> {
         let profile = match self.profile {
             Some(path) => absolute(&path)?,
+            // A test player never opens the profile of the real one.
+            None if cfg!(feature = "measure") => {
+                return Err(io::Error::other("This test player needs --profile"));
+            }
             None => local()
                 .filter(|p| p.is_absolute())
                 .ok_or_else(|| io::Error::other("Cannot locate local data. Specify --profile."))?

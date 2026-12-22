@@ -8,6 +8,10 @@ description = "Standalone session, device and progress services for Pinch64"
 
 [features]
 native-cpu = ["pinch64-host/native-cpu"]
+# Research only: a step log and scripted input for a test player.
+measure = []
+# Research only: PINCH64_HYBRID selects the prototype in research/pinch64-hybrid.
+hybrid = ["measure", "dep:pinch64-hybrid", "pinch64-host/flat-runtime"]
 
 [dependencies]
 getrandom = "0.4.4"
@@ -15,6 +19,7 @@ getrandom = "0.4.4"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 pinch64-core = { path = "../pinch64-core" }
 pinch64-host = { path = "../pinch64-host", features = ["rdp", "archive-content", "native-rsp"] }
+pinch64-hybrid = { path = "../../research/pinch64-hybrid", optional = true }
 pinch64-sdl = { path = "../pinch64-sdl" }
 png = "0.18.1"
 sdl3.workspace = true

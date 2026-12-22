@@ -3039,6 +3039,8 @@ struct Active {
     conflicts: u32,
     writes: WriteStatus,
     mixer: Mixer,
+    #[cfg(feature = "measure")]
+    measure: crate::measure::Measure,
 }
 
 /// What a step does with its guest audio.
@@ -3177,6 +3179,16 @@ impl Active {
         if !session.attach_renderer(renderer) {
             return Err(failure);
         }
+        #[cfg(feature = "hybrid")]
+        if let Some(requested) = pinch64_hybrid::Options::from_environment() {
+            session.set_flat_engine(
+                || {
+                    let options = pinch64_hybrid::Options::from_environment().expect("still set");
+                    Box::new(pinch64_hybrid::Hybrid::new(options))
+                },
+                requested.contract,
+            );
+        }
         Ok((
             Self {
                 presence,
@@ -3194,6 +3206,8 @@ impl Active {
                 conflicts: 0,
                 writes: WriteStatus::default(),
                 mixer: Mixer::default(),
+                #[cfg(feature = "measure")]
+                measure: crate::measure::Measure::from_environment(),
             },
             game_ports,
         ))
@@ -3433,6 +3447,8 @@ impl Active {
         }
         let (input, pickup) = exchange.input.lock().unwrap().pickup();
         let ports = input.gameplay(self.presence);
+        #[cfg(feature = "measure")]
+        let ports = self.measure.ports().unwrap_or(ports);
         self.session.apply_cheats();
         #[cfg(feature = "native-cpu")]
         let outcome = self
@@ -3473,6 +3489,8 @@ impl Active {
         } else {
             None
         };
+        #[cfg(feature = "measure")]
+        let mut replaced = false;
         let mut output = exchange.output.lock().unwrap();
         output.guest_ticks = ticks;
         if let Some(digest) = &mut output.input_digest {
@@ -3517,6 +3535,10 @@ impl Active {
                 output.fields += 1;
                 output.pictured = true;
                 if delivered_field {
+                    #[cfg(feature = "measure")]
+                    {
+                        replaced = output.frame_changed;
+                    }
                     output.frame = frame;
                     output.frame_changed = true;
                 }
@@ -3600,6 +3622,18 @@ impl Active {
         if delivered_field {
             wake();
         }
+        #[cfg(feature = "measure")]
+        self.measure.record(&crate::measure::Step {
+            start,
+            end,
+            ticks: elapsed,
+            decision,
+            picture: delivered_field,
+            replaced,
+            audio: self.mixer.health,
+            queue: exchange.audio.snapshot(),
+            engine: crate::measure::Engine::of(&mut self.session),
+        });
         end + decision.delay
     }
 }
