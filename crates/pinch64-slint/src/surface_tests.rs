@@ -2410,7 +2410,7 @@ fn quick_state_keys_and_notice() {
     assert!(ui.get_showing_controls());
     assert!(shown(
         &ui,
-        "Press F2 to quick save or F1 to quick load. A quick save replaces this session’s temporary state without asking."
+        "Press F2 to quick save or F1 to quick load. A quick save replaces the game’s state without asking."
     ));
     assert!(shown(
         &ui,
@@ -2754,7 +2754,7 @@ fn desktop_controls_on_the_semantic_backend() {
     inside(&ui, "End game");
     inside(&ui, "Game progress…");
     assert!(
-        ElementHandle::find_by_accessible_label(&ui, "Save temporary state")
+        ElementHandle::find_by_accessible_label(&ui, "Save state")
             .next()
             .is_none()
     );
@@ -2806,11 +2806,8 @@ fn desktop_controls_on_the_semantic_backend() {
     );
     // A long export list leaves the pause menu scrolled. On entry the
     // first action must be readable even though Back has initial focus.
-    within_scroll(&ui, "SessionPanel", "Save temporary state");
-    assert_eq!(
-        button(&ui, "Load temporary state").accessible_enabled(),
-        Some(false)
-    );
+    within_scroll(&ui, "SessionPanel", "Save state");
+    assert_eq!(button(&ui, "Load state").accessible_enabled(), Some(false));
     let tap = |key: Key| {
         ui.window()
             .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
@@ -2825,7 +2822,7 @@ fn desktop_controls_on_the_semantic_backend() {
     tap(Key::Backtab);
     tap(Key::Return);
     assert_eq!(requested.get(), Intent::Back);
-    button(&ui, "Save temporary state").invoke_accessible_default_action();
+    button(&ui, "Save state").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::Capture);
     let key = "9007199254740999";
     let answered = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
@@ -2839,11 +2836,8 @@ fn desktop_controls_on_the_semantic_backend() {
         ..ProgressView::default()
     };
     ui.set_progress(progress.clone());
-    assert_eq!(
-        button(&ui, "Load temporary state").accessible_enabled(),
-        Some(true)
-    );
-    button(&ui, "Replace temporary state…").invoke_accessible_default_action();
+    assert_eq!(button(&ui, "Load state").accessible_enabled(), Some(true));
+    button(&ui, "Replace state…").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::Capture);
     progress.question = Question::Replace;
     progress.key = key.into();
@@ -3114,7 +3108,11 @@ fn mounted_card_controls() {
     let enabled = |name| button(&ui, name).accessible_enabled().unwrap();
     inside(&ui, "Back to pause menu");
     let reminder = || {
-        ElementHandle::find_by_accessible_label(&ui, "To load the temporary state, use the same Paks on the same controllers as when you saved it.").count()
+        ElementHandle::find_by_accessible_label(
+            &ui,
+            "To load the state, use the same Paks on the same controllers as when you saved it.",
+        )
+        .count()
     };
     assert_eq!(reminder(), 0);
     ui.set_progress(ProgressView {
@@ -3382,8 +3380,28 @@ fn a_refused_quick_load_reason_is_on_the_focused_back_row() {
     let back = button(&ui, "Back to pause menu");
     assert_eq!(
         back.accessible_description().unwrap(),
-        "Loading would replace your cartridge progress. Save a new temporary state to keep your current progress."
+        "Loading would replace your cartridge progress. Save a new state to keep your current progress."
     );
+    // A kept state can also come from another session.
+    for (status, reason) in [
+        (PointStatus::OtherVersion, "Another version of Pinch64"),
+        (
+            PointStatus::OtherMemory,
+            "This state needs the console memory",
+        ),
+        (PointStatus::Unreadable, "The state file is damaged"),
+        (
+            PointStatus::CapturedUnkept,
+            "State saved until you end the game.",
+        ),
+    ] {
+        ui.set_progress(ProgressView {
+            status,
+            ..ui.get_progress()
+        });
+        let description = back.accessible_description().unwrap();
+        assert!(description.starts_with(reason), "{description}");
+    }
     ui.set_progress(ProgressView {
         status: PointStatus::Idle,
         ..ui.get_progress()

@@ -42,7 +42,7 @@ proceed without waiting for a redraw.
 
 At a pause, inspect the last published result. A pause can leave
 programming in progress on the cartridge. Ending or restarting can lose
-that unfinished write. A temporary state can carry pending operations.
+that unfinished write. A save state can carry pending operations.
 A load that would change protected save data, an accepted write or the
 mounted Pak configuration can be refused. Keep both the live game and
 the state available after a refusal. Restart and a successful load start
@@ -205,10 +205,20 @@ or MBC2 cells with their unused high bits set, is compared in Pinch64's
 form and written back in it, as 48-byte footers and clear high bits,
 only when progress changes. One cartridge can be in
 one Transfer Pak at a time, and a Transfer Pak cannot be inserted or
-removed during play. A temporary state loads only when every Transfer
+removed during play. A save state loads only when every Transfer
 Pak cartridge's RAM matches, and a cartridge with a timer must also be
 at the same guest tick, so in practice a state taken earlier does not
 load while such a cartridge is inserted.
+
+[The save state](src/states.rs) of a game is `states/<SHA-256>.state` in the
+folder that holds its progress: the profile, or `cheats/<SHA-256>` for a game
+with a cheat file. `<SHA-256>` is that of the image as played. Each capture is
+written on a thread of its own, the newest one last, and ending the session
+waits for it. A failed write sets `state_unkept` and blocks nothing. The file
+takes no lock: with the same game in two windows, the last capture stays. It is
+read at the first load of a session that has not captured one. Only a core
+built from the same sources can restore it (D31), and every check for newer
+progress applies as for a state of this session.
 
 [Host storage](../pinch64-host/src/storage.rs) coordinates participating
 local writers. Linux locks the existing destination or uses a directory
@@ -236,7 +246,7 @@ the source, active files, owner records and history.
   since later writes can rotate out the selected generation.
 - **Copy saves.** A new `Pinch64-copy-N` directory holds completed
   cartridge progress and mounted cards under their raw filenames.
-  Temporary states, game images, the separate clock file and Game Boy
+  Save states, game images, the separate clock file and Game Boy
   saves are excluded. A copy alone leaves a blocked write unresolved. When
   concluding a session by copy, a still-pending cartridge operation can be
   lost. Concluding by copy first writes the Transfer Pak cartridges' saves
@@ -258,7 +268,7 @@ the source, active files, owner records and history.
   or `.srm` needs the correct game even when its size matches. A multi-card
   import may leave earlier successful cards in place if a later one fails.
   [The service](src/progress.rs) keeps import and export separate from
-  temporary states. Check the source bytes as well as the converted result.
+  save states. Check the source bytes as well as the converted result.
 
 ## Reading a desktop report
 

@@ -113,6 +113,8 @@ pub struct Desktop {
     picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
     /// A screenshot being written.
     screenshot: Option<shot::Pending>,
+    /// Whether the last observation had a state that could not be written.
+    state_unkept: bool,
     /// The hotkeys last given to the window.
     hotkeys: Option<[u8; pinch64_player::speed::HOTKEYS]>,
     setup: setup::Editor,
@@ -221,6 +223,7 @@ impl Desktop {
             told: (SharedString::default(), false),
             picture: None,
             screenshot: None,
+            state_unkept: false,
             hotkeys: None,
             setup: setup::Editor::new(settings.hardware),
             diagnostics: diagnostics::Diagnostics::default(),
@@ -1075,6 +1078,7 @@ impl Desktop {
             ui.window().set_fullscreen(true);
         }
         self.advance_quick(ui);
+        self.warn_unkept(ui);
         self.finish_screenshot(ui);
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {

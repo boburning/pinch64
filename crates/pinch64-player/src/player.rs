@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use crate::{
     EditResult,
     settings::{Change, SettingsWrite},
+    states::{State, StateFile},
 };
 use pinch64_core::{CartridgeImage, ControllerState, EepromActivity, EepromMode, SaveBoard};
 pub use pinch64_host::PortPresence as Presence;
@@ -17,9 +18,9 @@ use pinch64_host::cheats::{CheatFile, Cheats, LineError};
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::save_migration::Profile;
 use pinch64_host::{
-    ButtonLatch, CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, LaunchPlan,
-    PaceDecision, Pacer, PakNote, PakSpace, RdpDevice, RdpError, RenderScale, Renderer, WorkBudget,
-    pace_for, pak_directory,
+    ButtonLatch, CartridgeField, CartridgeSession, LaunchHardware, LaunchPlan, PaceDecision, Pacer,
+    PakNote, PakSpace, RdpDevice, RdpError, RenderScale, Renderer, WorkBudget, pace_for,
+    pak_directory,
 };
 use pinch64_sdl::display::Settings as DisplaySettings;
 use pinch64_sdl::game_ports::GamePorts;
@@ -143,6 +144,12 @@ pub enum StateResult {
     Recovered,
     ProtectControllerPak,
     DifferentPaks,
+    /// The kept state is from another build of the emulation core.
+    OtherVersion,
+    /// The kept state was saved with other launch hardware.
+    OtherMemory,
+    /// The kept state's file can't be read, or is damaged.
+    Unreadable,
     Restarted,
     RestartFailed,
 }
@@ -441,7 +448,11 @@ pub struct Observation {
     pub moving_gamepad_sticks: u32,
     pub missing_gamepads: u32,
     pub reconnect_port: Option<usize>,
+    /// Whether there is a state to load, from this session or an earlier one.
     pub has_state: bool,
+    /// The newest state could not be written to the profile, so it ends
+    /// with the session.
+    pub state_unkept: bool,
     pub state_result: StateResult,
     pub pak_result: PakResult,
     pub recovery: Recovery,
@@ -893,6 +904,8 @@ struct Output {
     game_boy_saves: [Option<Arc<str>>; gamepad::PORTS],
     rumble_motors: [bool; gamepad::PORTS],
     has_state: bool,
+    /// Set by the state writer, beside the worker.
+    state_unkept: Arc<AtomicBool>,
     state_result: StateResult,
     pak_result: PakResult,
     recovery: Recovery,
@@ -1627,7 +1640,7 @@ impl Player {
                 next.paks[port] = GamePorts::card_code(card);
             }
         }
-        // The worker is paused. Preserve active topology and temporary state.
+        // The worker is paused. Preserve active topology and the save state.
         let mounted = if let GameChoice::MountedCard(card) = choice {
             Some(card)
         } else {
@@ -2274,6 +2287,7 @@ impl Player {
                     missing_gamepads: 0,
                     reconnect_port: None,
                     has_state: output.has_state,
+                    state_unkept: output.state_unkept.load(Ordering::Relaxed),
                     state_result: output.state_result,
                     pak_result: output.pak_result,
                     recovery: output.recovery,
@@ -3110,14 +3124,6 @@ fn mask_menu_buttons(held: &mut u16, reserve_buttons: bool, pad: &mut Option<Con
     pad.buttons &= !*held;
 }
 
-struct TemporaryState {
-    snapshot: CartridgeSnapshot,
-    paks: [PakChoice; gamepad::PORTS],
-    cards: [u8; gamepad::PORTS],
-    /// The cheats it was saved with.
-    cheats: Option<Cheats>,
-}
-
 /// A game ready to play, with what its open publishes.
 struct Opened {
     active: Active,
@@ -3132,6 +3138,8 @@ impl Opened {
         output.game_ports_uncertain = false;
         output.game_display = self.game_display;
         output.cheats = self.cheats;
+        output.has_state = self.active.state_file.exists();
+        output.state_unkept = self.active.state_file.failed();
         self.active
     }
 }
@@ -3165,7 +3173,9 @@ struct Active {
     #[cfg(feature = "native-cpu")]
     native: pinch64_core::NativeCpu,
     progress: Progress,
-    state: Option<TemporaryState>,
+    /// The state of this session, or the kept one once it was read.
+    state: Option<Arc<State>>,
+    state_file: StateFile,
     pacer: Pacer,
     fast: Option<FastRun>,
     slow: bool,
@@ -3318,6 +3328,7 @@ impl Active {
         if !session.attach_renderer(renderer) {
             return Err(failure);
         }
+        let state_file = StateFile::new(progress.folder(), &session);
         Ok(Opened {
             active: Self {
                 presence,
@@ -3326,6 +3337,7 @@ impl Active {
                 native: pinch64_core::NativeCpu::default(),
                 progress,
                 state: None,
+                state_file,
                 pacer: Pacer::new(60.0),
                 fast: None,
                 slow: false,
@@ -3461,12 +3473,15 @@ impl Active {
         let Some(state) = self.session.snapshot() else {
             return StateResult::CaptureUnavailable;
         };
-        self.state = Some(TemporaryState {
+        let state = Arc::new(State {
             snapshot: state,
             paks: PakChoice::installed(&self.session),
             cards: self.progress.cards(),
             cheats: self.session.cheats().cloned(),
+            earlier: false,
         });
+        self.state_file.write(state.clone());
+        self.state = Some(state);
         StateResult::Captured
     }
 
@@ -3481,21 +3496,28 @@ impl Active {
                 }
             };
         }
-        let Some(TemporaryState {
+        if self.save_blocked {
+            return StateResult::SavePending;
+        }
+        let (installed, mounted) = (PakChoice::installed(&self.session), self.progress.cards());
+        let state = match &self.state {
+            Some(state) => state.clone(),
+            None => match self.state_file.read(&self.session, installed, mounted) {
+                Ok(state) => self.state.insert(Arc::new(state)).clone(),
+                Err(refused) => return refused,
+            },
+        };
+        let State {
             snapshot: state,
             paks,
             cards,
             cheats,
-        }) = &self.state
-        else {
-            return StateResult::LoadFailed;
-        };
-        if self.save_blocked {
-            return StateResult::SavePending;
-        }
+            earlier,
+        } = &*state;
         // A cartridge clock's control and block 1 are progress. Its time
-        // goes back with the state, and the file keeps that time when the
-        // session ends; libretro's save protection refuses any difference.
+        // goes back with a state of this session, and the file keeps that
+        // time when the session ends; libretro's save protection refuses any
+        // difference. After an earlier session's state the clock goes on.
         let steady = |clock: Option<pinch64_core::CartridgeClock>| {
             clock.map(|clock| (clock.control, clock.block1))
         };
@@ -3504,7 +3526,7 @@ impl Active {
         {
             return StateResult::ProtectProgress;
         }
-        if *paks != PakChoice::installed(&self.session) || *cards != self.progress.cards() {
+        if *paks != installed || *cards != mounted {
             return StateResult::DifferentPaks;
         }
         // A Game Boy cartridge's RAM is progress, and so is its timer,
@@ -3518,18 +3540,22 @@ impl Active {
         // A state goes back into a session with the cheats it was saved
         // with. Play then goes on with those chosen since, as if they had
         // changed right after the load.
+        let clock = self.session.cartridge_clock().filter(|_| *earlier);
         let chosen = self.session.cheats().cloned();
         self.session.set_cheats(cheats.clone());
         let restored = self.session.restore(state);
         self.session.set_cheats(chosen);
         match restored {
             Ok(()) => {
+                if let Some(clock) = clock {
+                    self.session.set_cartridge_clock(clock);
+                }
                 #[cfg(feature = "native-cpu")]
                 self.native.restart();
                 StateResult::Loaded
             }
             Err(error) => {
-                report_error!("load temporary state: {error}");
+                report_error!("load save state: {error}");
                 if self.session.renderer_recovery_pending() {
                     StateResult::RecoverRenderer
                 } else {
@@ -4372,7 +4398,8 @@ fn run(
                         }
                     }
                     output.vulkan = VulkanDevice::attached(&active.session);
-                    output.has_state = active.state.is_some();
+                    // Saving can only add one. A refused file stays.
+                    output.has_state |= active.state.is_some();
                     output.finish_state_action(result, active.session.halted().is_some());
                     if result == StateResult::Loaded {
                         output.retire_frame(&active.session);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Quick save and load of the session's temporary state, from the bound
+//! Quick save and load of the game's state, from the bound
 //! keys (F2 and F1 by default) or Back with a bumper. A save during play
 //! keeps playing. A load from play pauses, loads and resumes, with the
 //! pause menu hidden meanwhile.
@@ -260,6 +260,14 @@ impl super::Desktop {
                 self.progress.select(Intent::Back);
             }
             Next::Stop => {}
+        }
+    }
+
+    /// Say once that the newest state could not be written.
+    pub(super) fn warn_unkept(&mut self, ui: &AppWindow) {
+        let warned = std::mem::replace(&mut self.state_unkept, self.view.state_unkept);
+        if self.view.state_unkept && !warned {
+            self.tell(ui.global::<PlayerMessages>().get_state_unkept());
         }
     }
 

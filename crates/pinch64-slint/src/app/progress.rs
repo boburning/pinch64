@@ -17,7 +17,7 @@ pub(super) enum Page {
     SaveDetails,
 }
 
-/// Local navigation never owns the guest, its temporary state or the outcome
+/// Local navigation never owns the guest, its save state or the outcome
 /// of an operation. A confirmation applies only to the observed paused point.
 pub(super) struct Progress {
     pub page: Page,
@@ -326,6 +326,7 @@ impl Progress {
                 Pending::LoadingState => PointStatus::Loading,
                 Pending::None => match view.state_result {
                     StateResult::Idle => PointStatus::Idle,
+                    StateResult::Captured if view.state_unkept => PointStatus::CapturedUnkept,
                     StateResult::Captured => PointStatus::Captured,
                     StateResult::Loaded => PointStatus::Loaded,
                     StateResult::CaptureUnavailable => PointStatus::Unavailable,
@@ -336,6 +337,9 @@ impl Progress {
                     StateResult::Recovered => PointStatus::Recovered,
                     StateResult::ProtectControllerPak => PointStatus::ProtectPak,
                     StateResult::DifferentPaks => PointStatus::DifferentPaks,
+                    StateResult::OtherVersion => PointStatus::OtherVersion,
+                    StateResult::OtherMemory => PointStatus::OtherMemory,
+                    StateResult::Unreadable => PointStatus::Unreadable,
                     StateResult::Restarted => PointStatus::Restarted,
                     StateResult::RestartFailed if view.phase == Phase::Interrupted => {
                         PointStatus::RestartStopped
@@ -424,6 +428,18 @@ mod tests {
             assert_eq!(ui.get_progress().focus, Intent::EndGame);
         }
         ui.hide().unwrap();
+    }
+
+    #[test]
+    fn a_state_that_could_not_be_kept_says_so_where_it_was_saved() {
+        let mut view = paused();
+        let status = |view: &Observation| Progress::default().project(view).status;
+        view.state_result = StateResult::Captured;
+        assert_eq!(status(&view), PointStatus::Captured);
+        view.state_unkept = true;
+        assert_eq!(status(&view), PointStatus::CapturedUnkept);
+        view.state_result = StateResult::Loaded;
+        assert_eq!(status(&view), PointStatus::Loaded);
     }
 
     #[test]

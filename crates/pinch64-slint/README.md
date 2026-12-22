@@ -516,7 +516,7 @@ To change cheats during a game, pause it and choose **Cheats…**. The change
 starts when you resume, and **Recent games** remembers it. Turning a cheat off
 stops its codes, but what they already changed stays changed. Codes that start
 with F0 or F1 act only as a game starts, so they wait for **Restart game…**, as
-their cheat says in the list. You can load a temporary state whichever cheats
+their cheat says in the list. You can load a state whichever cheats
 were on when you saved it; the game goes on with those you have on now. The
 menu has no **Cheats…** if the file names none. To play without the file or
 with another one, end the game and open it again. Each game's name shows its
@@ -619,8 +619,9 @@ prepared to lose those saves.
 
 ## Manage progress
 
-Open **Game progress…** while paused. A temporary state belongs to the
-current session. Press F2 to quick save it during play or on the pause
+Open **Game progress…** while paused. **Save state** keeps the exact point
+you are at, one for each game, and **Load state** returns to it, also after
+you ended the game or closed Pinch64. Press F2 to quick save it during play or on the pause
 menu's first page, and F1 to quick load it, as in DuckStation. A quick
 save replaces the state without asking, and the game keeps running. A
 quick load from play pauses briefly, loads and continues. With
@@ -636,11 +637,23 @@ show "Couldn’t save a state now" or "Couldn’t load a state now". The
 game's controls, speed and rumble stay live during a quick save, and a
 Back tap or Esc during the brief capture is not taken. On the gamepad, a
 quick save while holding Back with a trigger keeps that speed.
-Save in the game for progress you want to keep. To load
-the temporary state, use the same cards and Paks on the same controllers.
-A load can be refused if it would overwrite newer progress. For games
-with a cartridge clock, loading a state rewinds the clock too. The player
-tries to save that clock time when you end the session.
+
+Save in the game too for progress you want to keep. A state works only in
+the Pinch64 version that saved it, or one with the same emulation core, and
+updates usually change that. A load can also be refused if it would overwrite
+newer progress, so after you save in the game, save a new state. To load a
+state, use the same cards and Paks on the same controllers, and the same
+console memory. A refused state stays until you save another one. A game
+opened with a cheat file has its own state. For games with a cartridge clock,
+loading a state from this session rewinds the clock too, and the player tries
+to save that clock time when you end the session. After a state from an earlier
+session the clock keeps its current time.
+
+States are files of 10 MB or more in the profile's `states` folder, or in
+the game's folder in `cheats`, named by the SHA-256 of the game. You can delete
+them. Do not load one from somebody else: a changed file can crash Pinch64.
+If a state can't be written, Pinch64 says so and it lasts until you end the
+game.
 
 If the pause menu says **Check saves**, choose **Review save problem…**.
 Read the file names and advice for each problem. Use Up and Down to

@@ -52,6 +52,17 @@ fn flash_guest(profile: &Path, fill: u8) -> Active {
 }
 
 fn boot(profile: &Path, name: &str, bytes: Vec<u8>) -> Active {
+    let no_paks = [PakChoice::NoPak; gamepad::PORTS];
+    boot_with(profile, name, bytes, LaunchHardware::default(), no_paks)
+}
+
+fn boot_with(
+    profile: &Path,
+    name: &str,
+    bytes: Vec<u8>,
+    hardware: LaunchHardware,
+    paks: [PakChoice; gamepad::PORTS],
+) -> Active {
     let game = profile.join(name);
     fs::write(&game, &bytes).unwrap();
     let image = CartridgeImage::from_bytes(bytes).unwrap();
@@ -59,13 +70,14 @@ fn boot(profile: &Path, name: &str, bytes: Vec<u8>) -> Active {
         image,
         &game,
         profile,
-        LaunchHardware::default(),
-        [PakChoice::NoPak; gamepad::PORTS],
+        hardware,
+        paks,
         [None; gamepad::PORTS],
         42,
         &Default::default(),
     )
     .unwrap();
+    let state_file = StateFile::new(profile, &session);
     Active {
         #[cfg(feature = "native-cpu")]
         native: pinch64_core::NativeCpu::default(),
@@ -73,6 +85,7 @@ fn boot(profile: &Path, name: &str, bytes: Vec<u8>) -> Active {
         session,
         progress,
         state: None,
+        state_file,
         pacer: Pacer::new(60.0),
         fast: None,
         slow: false,
@@ -1598,4 +1611,186 @@ fn a_game_opened_with_a_cheat_file_runs_its_codes_and_saves_apart() {
         codes: 0,
     }));
     assert_eq!(named(&view), profile.join("cheats").join(&hex).join(&save));
+}
+
+/// A game with FlashRAM that counts for as long as it runs.
+fn counting_game() -> Vec<u8> {
+    let mut code = guest::vi_ntsc(0x2000);
+    code.extend([
+        0x254a_0001, // addiu t2, t2, 1
+        0x1000_fffe,
+        0,
+    ]);
+    let mut bytes = guest::rom(code);
+    bytes[0x3f] = 0x50;
+    bytes
+}
+
+fn kept_state(profile: &Path) -> PathBuf {
+    let mut files = fs::read_dir(profile.join("states")).unwrap();
+    let file = files.next().unwrap().unwrap().path();
+    assert!(files.next().is_none(), "one state for each game");
+    file
+}
+
+#[test]
+fn a_state_outlasts_its_session_and_the_cheats_it_was_saved_with() {
+    for codes in [None, Some("80003000 0063\n81003002 1234")] {
+        let scratch = Scratch::new("kept-state");
+        let mut active = boot(&scratch.0, "count.z64", counting_game());
+        assert!(!active.state_file.exists());
+        let codes = codes.map(|codes| Cheats::parse(codes, 4 << 20).unwrap());
+        active.session.set_cheats(codes);
+        step(&mut active);
+        assert!(active.capture_state() == StateResult::Captured);
+        // Only the newest state is kept.
+        step(&mut active);
+        assert!(active.capture_state() == StateResult::Captured);
+        let saved = active.session.machine().state_digest();
+        step(&mut active);
+        drop(active);
+        kept_state(&scratch.0);
+
+        let mut active = boot(&scratch.0, "count.z64", counting_game());
+        assert!(active.state_file.exists());
+        let now = Cheats::parse("80003004 0001", 4 << 20).unwrap();
+        active.session.set_cheats(Some(now.clone()));
+        step(&mut active);
+        assert_eq!(active.load_state(), StateResult::Loaded);
+        assert_eq!(active.session.machine().state_digest(), saved);
+        assert_eq!(active.session.cheats(), Some(&now));
+        // Loading it again needs no file.
+        fs::remove_file(kept_state(&scratch.0)).unwrap();
+        step(&mut active);
+        assert_eq!(active.load_state(), StateResult::Loaded);
+        assert_eq!(active.session.machine().state_digest(), saved);
+    }
+}
+
+#[test]
+fn a_kept_state_that_does_not_fit_changes_nothing() {
+    let scratch = Scratch::new("kept-refusal");
+    let profile = &scratch.0;
+    let mut active = boot(profile, "count.z64", counting_game());
+    step(&mut active);
+    assert!(active.capture_state() == StateResult::Captured);
+    drop(active);
+    let file = kept_state(profile);
+    let good = fs::read(&file).unwrap();
+
+    let refused = |active: &mut Active, expected: StateResult, bytes: &[u8]| {
+        fs::write(&file, bytes).unwrap();
+        let before = active.session.machine().state_digest();
+        assert_eq!(active.load_state(), expected);
+        assert_eq!(active.session.machine().state_digest(), before);
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+    };
+    let mut active = boot(profile, "count.z64", counting_game());
+    let mut damaged = good.clone();
+    damaged[good.len() / 2] ^= 1;
+    refused(&mut active, StateResult::Unreadable, &damaged);
+    refused(
+        &mut active,
+        StateResult::Unreadable,
+        &good[..good.len() - 1],
+    );
+    refused(&mut active, StateResult::Unreadable, b"");
+    let mut newer = good.clone();
+    newer[6] += 1;
+    refused(&mut active, StateResult::OtherVersion, &newer);
+    // The snapshot itself is from another build, in an intact file.
+    let mut other = good.clone();
+    let tag = b"pinch64/cartridge-snapshot/";
+    let at = other
+        .windows(tag.len())
+        .position(|window| window == tag)
+        .unwrap();
+    other[at] = b'P';
+    let digest = pinch64_host::sha256_hex(&other[7 + 64..]);
+    other[7..7 + 64].copy_from_slice(digest.as_bytes());
+    refused(&mut active, StateResult::OtherVersion, &other);
+
+    // Newer progress in the game's own save. The file itself is fine.
+    let mut save = vec![0xff; FLASH_BYTES];
+    save[0] = 1;
+    active
+        .session
+        .reset_with_save(save.into_boxed_slice())
+        .unwrap();
+    refused(&mut active, StateResult::ProtectProgress, &good);
+    drop(active);
+
+    let no_paks = [PakChoice::NoPak; gamepad::PORTS];
+    let mut hardware = LaunchHardware::default();
+    hardware.expansion_pak = !hardware.expansion_pak;
+    let mut active = boot_with(profile, "count.z64", counting_game(), hardware, no_paks);
+    refused(&mut active, StateResult::OtherMemory, &good);
+    drop(active);
+    let mut paks = no_paks;
+    paks[0] = PakChoice::Rumble;
+    let hardware = LaunchHardware::default();
+    let mut active = boot_with(profile, "count.z64", counting_game(), hardware, paks);
+    refused(&mut active, StateResult::DifferentPaks, &good);
+}
+
+#[test]
+fn a_state_that_cannot_be_written_works_until_the_game_ends() {
+    let scratch = Scratch::new("unkept-state");
+    let mut player = Player::new(|| {}).unwrap();
+    let opened = Opened {
+        active: boot(&scratch.0, "count.z64", counting_game()),
+        game_ports: None,
+        game_display: GameDisplay::default(),
+        cheats: None,
+    };
+    // A file where the folder belongs.
+    fs::write(scratch.0.join("states"), b"").unwrap();
+    let mut active = opened.publish(&mut player.exchange.output.lock().unwrap());
+    let view = player.observe(false);
+    assert!(!view.has_state && !view.state_unkept);
+    step(&mut active);
+    assert!(active.capture_state() == StateResult::Captured);
+    let saved = active.session.machine().state_digest();
+    active.state_file.finish();
+    assert!(player.observe(false).state_unkept);
+    assert!(!active.save_blocked);
+    step(&mut active);
+    assert_eq!(active.load_state(), StateResult::Loaded);
+    assert_eq!(active.session.machine().state_digest(), saved);
+
+    // The next one can be written, and the next open offers it.
+    fs::remove_file(scratch.0.join("states")).unwrap();
+    assert!(active.capture_state() == StateResult::Captured);
+    active.state_file.finish();
+    assert!(!player.observe(false).state_unkept);
+    drop(active);
+    let opened = Opened {
+        active: boot(&scratch.0, "count.z64", counting_game()),
+        game_ports: None,
+        game_display: GameDisplay::default(),
+        cheats: None,
+    };
+    opened.publish(&mut player.exchange.output.lock().unwrap());
+    assert!(player.observe(false).has_state);
+    player.finish().unwrap();
+}
+
+#[test]
+fn a_cartridge_clock_goes_back_only_with_a_state_of_this_session() {
+    let scratch = Scratch::new("kept-clock");
+    let mut bytes = guest::rom(vec![0x1000_ffff, 0]);
+    bytes[0x3c..0x40].copy_from_slice(b"ED\0\x01"); // a Joybus clock, no save
+    let mut active = boot(&scratch.0, "clock.z64", bytes.clone());
+    let start = active.session.cartridge_clock().unwrap();
+    assert!(active.capture_state() == StateResult::Captured);
+    let later = start.advanced(3 * 86_400);
+    assert!(active.session.set_cartridge_clock(later));
+    assert_eq!(active.load_state(), StateResult::Loaded);
+    assert_eq!(active.session.cartridge_clock(), Some(start));
+    drop(active);
+
+    let mut active = boot(&scratch.0, "clock.z64", bytes);
+    assert!(active.session.set_cartridge_clock(later));
+    assert_eq!(active.load_state(), StateResult::Loaded);
+    assert_eq!(active.session.cartridge_clock(), Some(later));
 }
