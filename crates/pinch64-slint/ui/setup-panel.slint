@@ -456,7 +456,7 @@ export component SetupPanel inherits FocusScope {
                     text: cheat.broken > 0 ? cheat.name
                         : cheat.on ? @tr("{} · On", cheat.name) : @tr("{} · Off", cheat.name);
                     note: cheat.broken > 0 ? @tr("Can’t be used because of line {}.", cheat.broken)
-                        : root.setup.live && cheat.boot ? @tr("Has codes that wait until you restart the game.") : "";
+                        : root.setup.live && cheat.boot ? @tr("Has codes that act only when the game starts or restarts.") : "";
                     preferred: root.focus-target == SetupAction.cheat && root.seat == index;
                     viewport: root.viewport;
                     accessible-description: self.note;
