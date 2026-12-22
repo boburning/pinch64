@@ -545,6 +545,11 @@ impl Desktop {
         self.player.set_slow_motion(game && self.keys.slow_motion());
     }
 
+    /// Without a native window, as in tests, nothing takes focus from it.
+    fn window_active(&self, ui: &AppWindow) -> bool {
+        self.focused || !ui.window().has_winit_window()
+    }
+
     fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
         match event {
             WindowEvent::RedrawRequested if self.awaiting_window => {
@@ -562,6 +567,14 @@ impl Desktop {
                         self.keyboard.project(ui);
                     }
                     self.modifiers = ModifiersState::empty();
+                } else if self.library.untold() {
+                    // After Slint has told a screen reader about the window.
+                    let window = ui.as_weak();
+                    Timer::single_shot(Duration::ZERO, move || {
+                        if let Some(ui) = window.upgrade() {
+                            ui.invoke_observe(false);
+                        }
+                    });
                 }
                 self.publish_keys();
             }
@@ -1157,7 +1170,7 @@ impl Desktop {
             let advance = hotkeys[pinch64_player::speed::Hotkey::FrameAdvance as usize];
             ui.set_advance_key(crate::input::speed_label(advance).into());
         }
-        if self.library.project(ui) {
+        if self.library.project(ui, self.window_active(ui)) {
             self.menu.invalidate();
         }
         if self.keyboard.project(ui) {

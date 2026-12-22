@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { Announcement } from "announcement.slint";
 import { ActionList, Activation, Button, WrappedButton } from "button.slint";
 import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, RecoveryText, RecoveryView } from "recovery-panel.slint";
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
@@ -113,17 +114,6 @@ component PlayNotice inherits Text {
     color: #f7ecdf;
     horizontal-alignment: center;
     accessible-role: text;
-}
-
-// Speaks its text once through a screen reader when it appears, without
-// taking focus or drawing anything.
-component Announcement {
-    in property <string> text;
-    width: 0px;
-    height: 0px;
-    accessible-role: AccessibleRole.text;
-    accessible-label: root.text;
-    accessible-live-region: polite;
 }
 
 export component AppWindow inherits Window {

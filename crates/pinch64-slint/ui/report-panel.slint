@@ -20,6 +20,17 @@ export component ReportPanel inherits FocusScope {
     callback request(ReportAction, string);
     private property <bool> review: root.report.step == ReportStep.preview || root.report.step == ReportStep.choosing;
     private property <string> privacy: @tr("No game names, paths or saves. Review before sharing.");
+    // The focused button carries it for a screen reader.
+    private property <string> message: root.review ? root.privacy
+        : root.report.step == ReportStep.preparing ? @tr("Preparing report…")
+        : root.report.step == ReportStep.no-selection ? @tr("No file selected. Nothing saved.")
+        : root.report.step == ReportStep.writing ? @tr("Saving report…")
+        : root.report.step == ReportStep.saved ? @tr("Report saved.")
+        : root.report.step == ReportStep.needs-json ? @tr("Use a file name ending in .json.")
+        : root.report.step == ReportStep.exists ? @tr("That file already exists. Choose a new name.")
+        : root.report.step == ReportStep.no-dialog ? @tr("Couldn’t open the file chooser.")
+        : root.report.step == ReportStep.write-error ? @tr("Couldn’t save the report. Try another folder.")
+        : @tr("Couldn’t prepare the report.");
     private property <bool> working: root.report.step == ReportStep.preparing
         || root.report.step == ReportStep.writing;
     private property <bool> failed: root.report.step == ReportStep.failed
@@ -82,16 +93,7 @@ export component ReportPanel inherits FocusScope {
                 Text {
                     min-width: 0px;
                     horizontal-alignment: Theme.reading;
-                    text: root.review ? root.privacy
-                        : root.report.step == ReportStep.preparing ? @tr("Preparing report…")
-                        : root.report.step == ReportStep.no-selection ? @tr("No file selected. Nothing saved.")
-                        : root.report.step == ReportStep.writing ? @tr("Saving report…")
-                        : root.report.step == ReportStep.saved ? @tr("Report saved.")
-                        : root.report.step == ReportStep.needs-json ? @tr("Use a file name ending in .json.")
-                        : root.report.step == ReportStep.exists ? @tr("That file already exists. Choose a new name.")
-                        : root.report.step == ReportStep.no-dialog ? @tr("Couldn’t open the file chooser.")
-                        : root.report.step == ReportStep.write-error ? @tr("Couldn’t save the report. Try another folder.")
-                        : @tr("Couldn’t prepare the report.");
+                    text: root.message;
                     wrap: word-wrap;
                     color: root.failed ? Theme.error : root.review ? Theme.secondary : Theme.text;
                     accessible-role: text;
@@ -121,6 +123,7 @@ export component ReportPanel inherits FocusScope {
             close-report := WrappedButton {
                 width: (actions.width - actions.spacing) * (root.compact ? 0.45 : 0.5);
                 caption: close-label.text;
+                description: root.review || root.report.step == ReportStep.failed ? root.message : "";
                 short-label: root.compact ? @tr("Close") : "";
                 enabled: !root.modal && !root.working;
                 private property <bool> preferred: self.enabled && (root.report.step == ReportStep.preview || root.report.step == ReportStep.failed);
@@ -131,6 +134,7 @@ export component ReportPanel inherits FocusScope {
             save-report := WrappedButton {
                 width: actions.width - actions.spacing - close-report.width;
                 caption: save-label.text;
+                description: root.review ? "" : root.message;
                 short-label: root.compact ? @tr("Save…") : "";
                 primary: true;
                 enabled: preview.enabled && root.report.content == preview.text;
