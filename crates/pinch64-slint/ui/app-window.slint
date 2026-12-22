@@ -636,7 +636,9 @@ export component AppWindow inherits Window {
                     if self.welcome : Image {
                         x: panel.x - self.width - 32px;
                         y: (parent.height - self.height) / 2;
-                        width: parent.art-width;
+                        // Four physical pixels across give five whole rows.
+                        // Keep the fitted image at 1:1 even at fractional DPI.
+                        width: floor(parent.art-width / 4phx) * 4phx;
                         height: self.width * 5 / 4;
                         source: root.fit-mascot(root.mascot, round(self.width / 1phx));
                         image-fit: contain;

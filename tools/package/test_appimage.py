@@ -408,6 +408,7 @@ class Pack(unittest.TestCase):
                 check_player.check_package(bad, self.temp / name)
 
         desktop = configparser.ConfigParser(interpolation=None)
+        desktop.optionxform = str  # Desktop entry keys are case-sensitive.
         desktop.read(image / "pinch64.desktop")
         launcher = desktop["Desktop Entry"]
         self.assertEqual(launcher["Exec"], "pinch64 %f")

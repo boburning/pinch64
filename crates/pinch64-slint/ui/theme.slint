@@ -22,7 +22,7 @@ export global Theme {
     private property <bool> use-system: high-contrast && system-colors.active;
     // Keep the platform binding live. On Linux the scheme can arrive
     // after window construction. Pinch64 defaults to dark and Fluent to
-    // light while the scheme is unknown.
+    // light while the scheme is unknown. Only tests override scheme-known.
     in property <bool> dark: Palette.color-scheme != ColorScheme.light;
     in property <bool> scheme-known: Palette.color-scheme != ColorScheme.unknown;
     out property <bool> paint-controls: high-contrast || !scheme-known;
@@ -44,7 +44,7 @@ export global Theme {
     out property <color> secondary: use-system ? system-colors.text : pick(#c4b9c7, #635269, #ffffff, #000000);
     out property <color> disabled-text: use-system ? system-colors.disabled : pick(#c4b9c7, #635269, #c0c0c0, #3f3f3f);
     out property <color> action: use-system ? system-colors.highlight : pick(#ff9179, #9e2729, #ffff00, #00007a);
-    out property <color> action-hover: high-contrast ? action : action.mix(action-text, 92%);
+    out property <color> action-hover: high-contrast ? action : action.brighter(8%);
     out property <color> action-text: use-system ? system-colors.highlighted-text : pick(#24182d, #ffffff, #000000, #ffffff);
     // Highlight is a background and can match Window or ButtonFace.
     // Draw the focus stroke with the foreground for the surface it covers.

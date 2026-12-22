@@ -8,6 +8,8 @@ use slint::{Image, SharedPixelBuffer};
 use crate::AppWindow;
 
 pub(crate) fn connect(ui: &AppWindow, brand: Option<&Path>) {
+    // Install before the first Home render. Changing the callback alone
+    // doesn't invalidate an already evaluated image binding.
     ui.on_fit_mascot(fit_mascot);
     if let Some(dir) = brand {
         // A partial or unreadable preview keeps the bundled defaults.

@@ -169,12 +169,15 @@ export component Button inherits Rectangle {
     }
     private property <bool> paint: root.primary || Theme.paint-controls;
     private property <bool> highlighted: root.enabled && (root.primary || control.pressed);
+    // Depress the caption without moving the hit target or focus ring.
+    private property <bool> action-down: root.primary && !Theme.high-contrast && (control.pressed || keys.armed);
+    private property <bool> selected: control.pressed && !root.action-down;
     if root.paint : Rectangle {
         border-radius: Theme.high-contrast ? 0px : 4px;
         background: !root.enabled ? Theme.surface
-            : control.pressed ? Theme.selection
+            : root.selected ? Theme.selection
             : !root.primary ? Theme.raised
-            : pointer.has-hover ? Theme.action-hover : Theme.action;
+            : pointer.has-hover && !root.action-down ? Theme.action-hover : Theme.action;
         border-color: !root.enabled ? Theme.disabled-text
             : root.highlighted ? self.background
             : root.has-focus ? Theme.control-focus : Theme.control-line;
@@ -195,14 +198,14 @@ export component Button inherits Rectangle {
         // This is a paint overlay. Only the control participates in
         // intrinsic sizing while the row chooses a width.
         x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
+        y: (parent.height - self.height) / 2 + (root.action-down ? 1px : 0px);
         visible: root.wrap-label || root.paint;
         width: max(1px, parent.width - (root.wrap-label && root.short-label == "" ? 24px : 8px));
         height: parent.height - (root.wrap-label ? 12px : 4px);
         text: root.wrap-label && root.short-label != "" ? root.short-label : root.text;
         color: !root.enabled ? Theme.disabled-text
             : !root.paint ? Palette.control-foreground
-            : control.pressed ? Theme.selection-text : root.primary ? Theme.action-text : Theme.control-text;
+            : root.selected ? Theme.selection-text : root.primary ? Theme.action-text : Theme.control-text;
         horizontal-alignment: center;
         vertical-alignment: center;
         wrap: root.wrap-label ? TextWrap.word-wrap : TextWrap.no-wrap;

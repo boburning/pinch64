@@ -101,12 +101,18 @@ fn contrast_controls_keep_text_and_focus_visible() {
             theme.set_dark(dark);
             assert_eq!(action_outline(&ui), [fill, fill, ink, ink, fill, fill]);
             let origin = find(&ui, "Open game").absolute_position();
-            ui.window().dispatch_event(WindowEvent::PointerMoved {
-                position: slint::LogicalPosition::new(origin.x + 20., origin.y + 12.),
-            });
+            let position = slint::LogicalPosition::new(origin.x + 20., origin.y + 12.);
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
             let hover = action_outline(&ui);
-            assert_ne!(hover[0], fill);
+            assert!(hover[0][1] > fill[1], "the primary hover should brighten");
             assert_eq!(hover[2], ink);
+            let button = slint::platform::PointerEventButton::Left;
+            ui.window()
+                .dispatch_event(WindowEvent::PointerPressed { position, button });
+            assert_eq!(action_outline(&ui), [fill, fill, ink, ink, fill, fill]);
+            ui.window()
+                .dispatch_event(WindowEvent::PointerReleased { position, button });
             ui.window().dispatch_event(WindowEvent::PointerExited);
             tap(&ui, Key::Tab);
             assert_eq!(action_outline(&ui), [fill; 6]);

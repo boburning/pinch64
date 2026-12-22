@@ -1951,14 +1951,18 @@ fn home_button_releases() {
             origin.x + item.size().width / 2.,
             origin.y + item.size().height / 2.,
         );
-        let button = slint::platform::PointerEventButton::Left;
+        let left = slint::platform::PointerEventButton::Left;
         ui.window()
             .dispatch_event(WindowEvent::PointerMoved { position });
-        ui.window()
-            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: left,
+        });
         assert!(seen.take().is_empty());
-        ui.window()
-            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: left,
+        });
         assert_eq!(seen.take(), [intent]);
     }
     ui.hide().unwrap();
