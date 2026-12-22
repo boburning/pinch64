@@ -7,8 +7,8 @@ import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
 import { CardWarning, CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, RecentGame, Screen } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
-import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView } from "library-panel.slint";
-export { LibraryAction, LibraryStatus, LibraryView }
+import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
+export { LibraryAction, LibraryStatus, LibraryView, PictureState }
 import { PakPanel } from "pak-panel.slint";
 import { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
 export { Directory, PakFeedback, PakView, SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
@@ -574,7 +574,8 @@ export component AppWindow inherits Window {
                     command(cmd) => { root.gamepad-command(cmd); }
                 }
                 if root.library.showing : LibraryPanel {
-                    width: min(stage.width - 32px, 900px);
+                    // Large text needs a wider panel for the picture beside the list.
+                    width: min(stage.width - 32px, max(900px, 30rem + 240px));
                     height: min(stage.height - 24px, 620px);
                     library: root.library;
                     picture: root.library-picture;

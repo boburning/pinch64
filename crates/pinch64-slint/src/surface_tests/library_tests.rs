@@ -3,7 +3,7 @@
 //! The games folder panel, with a real profile, folder and check thread.
 
 use super::*;
-use crate::{LibraryAction, LibraryStatus};
+use crate::{LibraryAction, LibraryStatus, PictureState};
 use slint::platform::{Key, WindowEvent};
 use std::path::Path;
 use std::time::Duration;
@@ -531,7 +531,9 @@ fn a_picture_belongs_to_the_selected_game() {
     let picture = "Picture of the selected game";
     assert!(!enabled("Add picture…") && !shows(&ui, picture));
     key(&ui, Key::DownArrow);
-    until(&ui, "the picture shows", || ui.get_library().picture);
+    until(&ui, "the picture shows", || {
+        ui.get_library().picture == PictureState::Shown
+    });
     assert!(shows(&ui, picture) && enabled("Remove picture"));
     assert_eq!(ui.get_library_picture().size().width, 256);
     // Not for a moment on another game, or on a ZIP with several.
@@ -541,11 +543,13 @@ fn a_picture_belongs_to_the_selected_game() {
     key(&ui, Key::DownArrow);
     assert!(!enabled("Add picture…"));
     key(&ui, Key::Home);
-    until(&ui, "the picture is back", || ui.get_library().picture);
+    until(&ui, "the picture is back", || {
+        ui.get_library().picture == PictureState::Shown
+    });
 
     // An action for other rows does nothing. Focus stays on the button.
-    ui.invoke_library_action(LibraryAction::Picture, 0, "0".into());
-    assert!(ui.get_library().picture);
+    ui.invoke_library_action(LibraryAction::RemovePicture, 0, "0".into());
+    assert_eq!(ui.get_library().picture, PictureState::Shown);
     key(&ui, Key::Tab);
     key(&ui, Key::Return);
     assert!(!shows(&ui, picture) && enabled("Add picture…"));
@@ -554,12 +558,39 @@ fn a_picture_belongs_to_the_selected_game() {
     key(&ui, Key::Return);
     assert_eq!(ui.get_library().status, LibraryStatus::NoPicker);
 
+    // A press that began while the picture was still read removes nothing.
+    artwork::add(&profile, &digest, &brand).unwrap();
+    key(&ui, Key::Backtab);
+    key(&ui, Key::DownArrow);
+    key(&ui, Key::Tab);
+    until(&ui, "the other game has none", || {
+        ui.get_library().picture == PictureState::None
+    });
+    ui.invoke_library_selected(0, ui.get_library().key);
+    settle();
+    assert_eq!(ui.get_library().picture, PictureState::Loading);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Return.into(),
+    });
+    until(&ui, "the picture arrives", || {
+        ui.get_library().picture == PictureState::Shown
+    });
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Return.into(),
+    });
+    settle();
+    ui.invoke_library_action(LibraryAction::AddPicture, 0, ui.get_library().key);
+    assert_eq!(ui.get_library().picture, PictureState::Shown);
+    assert!(artwork::load(&profile, &digest).unwrap().is_some());
+
     // A narrow window has the button but not the picture.
     artwork::add(&profile, &digest, &brand).unwrap();
     key(&ui, Key::Backtab);
     key(&ui, Key::DownArrow);
     key(&ui, Key::Home);
-    until(&ui, "the new picture shows", || ui.get_library().picture);
+    until(&ui, "the new picture shows", || {
+        ui.get_library().picture == PictureState::Shown
+    });
     ui.window().set_size(LogicalSize::new(420., 400.));
     settle();
     assert!(!shows(&ui, picture) && enabled("Remove picture"));

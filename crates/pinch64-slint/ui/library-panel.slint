@@ -4,8 +4,10 @@ import { GameList } from "archive-picker.slint";
 import { ActionList, ReleaseScope, WrappedButton } from "button.slint";
 import { Theme } from "theme.slint";
 
-export enum LibraryAction { show, back, choose-folder, check, open, favorite, picture }
-export enum LibraryStatus { checking, ready, partial, unreachable, empty-drive, not-saved, no-picker, favorite-not-saved, picture-not-read, picture-not-saved }
+export enum LibraryAction { show, back, choose-folder, check, open, favorite, add-picture, remove-picture }
+// Whether the selected game has one of its own.
+export enum PictureState { none, loading, adding, shown }
+export enum LibraryStatus { checking, ready, partial, unreachable, empty-drive, not-saved, no-picker, favorite-not-saved, picture-not-read, picture-not-saved, picture-busy }
 export struct LibraryView {
     showing: bool,
     return-focus: bool,
@@ -21,7 +23,7 @@ export struct LibraryView {
     // About the selected game.
     favorite: bool,
     several: bool,
-    picture: bool,
+    picture: PictureState,
     // A search leaves out some games.
     searching: bool,
 }
@@ -155,6 +157,7 @@ export component LibraryPanel inherits Rectangle {
         : root.library.status == LibraryStatus.favorite-not-saved ? @tr("Couldn’t save your favorites. Check the profile folder.")
         : root.library.status == LibraryStatus.picture-not-read ? @tr("Couldn’t use this picture. Choose a PNG or JPEG file.")
         : root.library.status == LibraryStatus.picture-not-saved ? @tr("Couldn’t change the picture. Check the profile folder.")
+        : root.library.status == LibraryStatus.picture-busy ? @tr("Other pictures are still being added. Try again later.")
         : !root.chosen ? @tr("Choose the folder that holds your games. Pinch64 lists them here and leaves the files as they are.")
         : root.counting && root.rows.length == 0 ? @tr("No games match your search.")
         : root.counting ? @tr("{n} game found" | "{n} games found" % root.rows.length)
@@ -259,7 +262,11 @@ export component LibraryPanel inherits Rectangle {
                     accessible-label: self.text;
                     // Speak the result of a search while the field has focus,
                     // but not the progress of a check over the typing.
-                    accessible-live-region: root.library.searching && (root.counting || !root.checking) ? AccessibleLiveness.polite : AccessibleLiveness.off;
+                    // Also why a picture was refused, once a file was chosen.
+                    accessible-live-region: (root.library.searching && (root.counting || !root.checking))
+                        || root.library.status == LibraryStatus.picture-not-read
+                        || root.library.status == LibraryStatus.picture-not-saved
+                        || root.library.status == LibraryStatus.picture-busy ? AccessibleLiveness.polite : AccessibleLiveness.off;
                 }
                 field := SearchField {
                     label: @tr("Search games");
@@ -321,7 +328,7 @@ export component LibraryPanel inherits Rectangle {
                         border-width: 1px;
                         border-radius: 8px;
                         border-color: Theme.high-contrast ? Theme.surface : Theme.control-line;
-                        if root.library.picture : Image {
+                        if root.library.picture == PictureState.shown : Image {
                             x: 6px;
                             y: 6px;
                             width: parent.width - 12px;
@@ -332,11 +339,12 @@ export component LibraryPanel inherits Rectangle {
                             accessible-label: @tr("Picture of the selected game");
                         }
                         // Always the same space, so the list stays where it is.
-                        if !root.library.picture : Text {
+                        if root.library.picture != PictureState.shown : Text {
                             x: 6px;
                             width: parent.width - 12px;
                             height: 100%;
-                            text: @tr("No picture");
+                            text: root.library.picture == PictureState.loading ? @tr("Loading picture…")
+                                : root.library.picture == PictureState.adding ? @tr("Adding picture…") : @tr("No picture");
                             color: Theme.secondary;
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -350,12 +358,15 @@ export component LibraryPanel inherits Rectangle {
                         x: parent.wide && !Theme.rtl ? parent.width - self.width : 0px;
                         y: parent.height - self.height;
                         width: parent.wide ? parent.side : parent.width;
-                        caption: root.library.picture ? @tr("Remove picture") : @tr("Add picture…");
+                        // A picture can arrive during a press, which then does nothing.
+                        private property <bool> shown: root.library.picture == PictureState.shown;
+                        caption: self.shown ? @tr("Remove picture")
+                            : root.library.picture == PictureState.adding ? @tr("Adding picture…") : @tr("Add picture…");
                         description: root.library.several ? @tr("A ZIP with several games can’t have a picture.")
-                            : root.library.picture ? "" : @tr("Pinch64 keeps its own copy of the file you choose.");
+                            : self.shown ? "" : @tr("Pinch64 keeps its own copy of the file you choose.");
                         enabled: root.enabled && list.current-item >= 0 && !root.library.several;
-                        revision: scope.revision;
-                        clicked => { root.action(LibraryAction.picture, list.current-item, root.key); }
+                        revision: "\{scope.revision}/\{self.caption}";
+                        clicked => { root.action(self.shown ? LibraryAction.remove-picture : LibraryAction.add-picture, list.current-item, root.key); }
                     }
                 }
                 // One row, or one column where the row does not fit. A flex

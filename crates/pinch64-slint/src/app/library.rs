@@ -21,7 +21,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, StandardListViewItem, VecMod
 use super::Desktop;
 use super::artwork::Pictures;
 use super::launch::GameOpen;
-use crate::{AppWindow, LibraryAction, LibraryStatus, LibraryView, PlayerMessages};
+use crate::{AppWindow, LibraryAction, LibraryStatus, LibraryView, PictureState, PlayerMessages};
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -182,6 +182,8 @@ pub(super) struct Library {
     interrupted: bool,
     /// Why the last choice failed. It hides the status until the next try.
     trouble: Option<LibraryStatus>,
+    /// Why this game's picture was not changed.
+    picture_trouble: Option<([u8; 32], LibraryStatus)>,
     view: LibraryView,
 }
 
@@ -208,6 +210,7 @@ impl Library {
             fresh: false,
             interrupted: false,
             trouble: None,
+            picture_trouble: None,
             view: LibraryView::default(),
         }
     }
@@ -267,6 +270,7 @@ impl Library {
         self.waiting = None;
         self.view.folder = SharedString::default();
         self.trouble = None;
+        self.picture_trouble = None;
         self.fresh = false;
         self.interrupted = false;
         self.status = LibraryStatus::Ready;
@@ -422,32 +426,51 @@ impl Library {
         self.selected = self.game(row).cloned();
     }
 
-    /// Add a picture, or remove the one that is there. The caller asks for
-    /// the file when this returns a game.
-    fn toggle_picture(&mut self, row: usize) -> Option<[u8; 32]> {
+    /// Whether the selected game can get a picture. The caller then asks for
+    /// the file. Each action is refused when the button said something else.
+    fn can_add_picture(&mut self, row: usize) -> Option<[u8; 32]> {
         let id = self.game(row).and_then(digest)?;
-        // Never do the opposite of what the button said.
-        if self.pictures.adding() || self.selected.as_ref().and_then(digest) != Some(id) {
+        if self.selected.as_ref().and_then(digest) != Some(id)
+            || self.pictures.state() != PictureState::None
+        {
             return None;
         }
-        if !self.view.picture {
-            return Some(id);
+        if !self.pictures.can_add() {
+            self.picture_trouble = Some((id, LibraryStatus::PictureBusy));
+            return None;
         }
-        self.trouble = (!self.pictures.remove(id)).then_some(LibraryStatus::PictureNotSaved);
-        None
+        Some(id)
+    }
+
+    fn remove_picture(&mut self, row: usize) {
+        if let Some(id) = self.game(row).and_then(digest)
+            && self.selected.as_ref().and_then(digest) == Some(id)
+            && self.pictures.state() == PictureState::Shown
+        {
+            let removed = self.pictures.remove(id);
+            self.picture_trouble = (!removed).then_some((id, LibraryStatus::PictureNotSaved));
+        }
     }
 
     fn project_picture(&mut self, ui: &AppWindow, id: Option<[u8; 32]>) {
-        match self.pictures.observe() {
-            Ok(()) => {}
-            Err(ArtworkError::Source) => self.trouble = Some(LibraryStatus::PictureNotRead),
-            Err(ArtworkError::Profile) => self.trouble = Some(LibraryStatus::PictureNotSaved),
+        for (game, error) in self.pictures.observe() {
+            let trouble = match error {
+                ArtworkError::Source => LibraryStatus::PictureNotRead,
+                ArtworkError::Profile => LibraryStatus::PictureNotSaved,
+            };
+            self.picture_trouble = Some((game, trouble));
         }
         self.pictures.want(id);
-        self.view.status = self.shown_status();
-        let image = self.pictures.image().cloned();
-        self.view.picture = image.is_some();
-        let image = image.unwrap_or_default();
+        self.view.picture = self.pictures.state();
+        // Its game alone shows a failure, and a search shows what it found.
+        if let Some((game, trouble)) = self.picture_trouble
+            && id == Some(game)
+            && !self.view.searching
+            && self.trouble.is_none()
+        {
+            self.view.status = trouble;
+        }
+        let image = self.pictures.image().cloned().unwrap_or_default();
         if ui.get_library_picture() != image {
             ui.set_library_picture(image);
         }
@@ -593,13 +616,21 @@ impl Desktop {
                     desktop.library.toggle_favorite(&desktop.profile, row);
                 }
             }
-            LibraryAction::Picture => {
+            LibraryAction::AddPicture | LibraryAction::RemovePicture => {
                 let row = usize::try_from(row)
                     .ok()
                     .filter(|_| desktop.library.view.key == key);
-                if let Some(game) = row.and_then(|row| desktop.library.toggle_picture(row)) {
-                    Self::choose_picture(state, desktop, ui, game);
-                    desktop.publish_keys();
+                match row {
+                    None => {}
+                    Some(row) if action == LibraryAction::RemovePicture => {
+                        desktop.library.remove_picture(row);
+                    }
+                    Some(row) => {
+                        if let Some(game) = desktop.library.can_add_picture(row) {
+                            Self::choose_picture(state, desktop, ui, game);
+                            desktop.publish_keys();
+                        }
+                    }
                 }
             }
             LibraryAction::Open => {
@@ -655,6 +686,7 @@ impl Desktop {
                 && desktop.library.showing()
             {
                 desktop.library.trouble = None;
+                desktop.library.picture_trouble = None;
                 desktop.library.pictures.add(game, file.path().to_owned());
             }
             desktop.publish_keys();

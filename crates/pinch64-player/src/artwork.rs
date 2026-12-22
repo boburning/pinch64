@@ -11,6 +11,7 @@ use std::fs::{self, File};
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 
+use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use pinch64_host::{WriteStateError, write_owned_state};
 
@@ -21,6 +22,7 @@ const SIDE: u32 = 512;
 /// A larger file is not a picture of a game box.
 const FILE_LIMIT: u64 = 32 << 20;
 const SOURCE_SIDE: u32 = 8192;
+/// For the decoded picture. It holds 8192x8192 with 8 bits a channel.
 const MEMORY: u64 = 256 << 20;
 
 /// Opaque or not, as rows of RGBA with plain alpha.
@@ -51,14 +53,16 @@ fn path(profile: &Path, game: &[u8; 32]) -> PathBuf {
 /// Read a picture, keep a copy for this game in place of the last one, and
 /// return the copy. The last one stays when anything fails.
 pub fn add(profile: &Path, game: &[u8; 32], source: &Path) -> Result<Artwork, ArtworkError> {
-    let picture = decode(source, SOURCE_SIDE)
+    let (picture, orientation) = decode(source, SOURCE_SIDE, MEMORY)
         .map_err(|_| ArtworkError::Source)?
         .ok_or(ArtworkError::Source)?;
-    let picture = if picture.width().max(picture.height()) > SIDE {
+    let mut picture = if picture.width().max(picture.height()) > SIDE {
         picture.thumbnail(SIDE, SIDE)
     } else {
         picture
     };
+    // Turning makes a second picture, so only the small one is turned.
+    picture.apply_orientation(orientation);
     let picture = DynamicImage::from(picture.into_rgba8());
     let mut bytes = Cursor::new(Vec::new());
     picture
@@ -75,7 +79,7 @@ pub fn add(profile: &Path, game: &[u8; 32], source: &Path) -> Result<Artwork, Ar
 
 /// The copy kept for this game. A damaged one is an error.
 pub fn load(profile: &Path, game: &[u8; 32]) -> io::Result<Option<Artwork>> {
-    Ok(decode(&path(profile, game), SIDE)?.map(artwork))
+    Ok(decode(&path(profile, game), SIDE, MEMORY)?.map(|(picture, _)| artwork(picture)))
 }
 
 /// Delete the copy kept for this game, damaged or not.
@@ -95,8 +99,16 @@ fn artwork(picture: DynamicImage) -> Artwork {
     }
 }
 
-/// None when there is no such file.
-fn decode(path: &Path, side: u32) -> io::Result<Option<DynamicImage>> {
+/// A JPEG that was cut short still decodes, to gray. In a whole one an end
+/// marker follows the last scan. Neither occurs within the data of a scan.
+fn is_cut_jpeg(bytes: &[u8]) -> bool {
+    let last = |marker| bytes.windows(2).rposition(|two| two == [0xff, marker]);
+    last(0xd9) < last(0xda)
+}
+
+/// None when there is no such file. Phones store photos sideways and say so,
+/// which the picture does not reflect yet.
+fn decode(path: &Path, side: u32, memory: u64) -> io::Result<Option<(DynamicImage, Orientation)>> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "not a usable picture");
     // Opening a pipe or a device could wait forever.
     match fs::metadata(path) {
@@ -115,21 +127,26 @@ fn decode(path: &Path, side: u32) -> io::Result<Option<DynamicImage>> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(side);
     limits.max_image_height = Some(side);
-    limits.max_alloc = Some(MEMORY);
-    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-    reader.limits(limits);
+    limits.max_alloc = Some(memory);
+    let mut reader = ImageReader::new(Cursor::new(&bytes)).with_guessed_format()?;
+    if reader.format() == Some(ImageFormat::Jpeg) && is_cut_jpeg(&bytes) {
+        return Err(invalid());
+    }
+    reader.limits(limits.clone());
     let mut decoder = reader.into_decoder().map_err(|_| invalid())?;
-    // Phones store photos sideways and say so.
+    // The decoder counts only what it needs itself.
+    limits
+        .reserve(decoder.total_bytes())
+        .map_err(|_| invalid())?;
     let orientation = decoder.orientation().map_err(|_| invalid())?;
-    let mut picture = DynamicImage::from_decoder(decoder).map_err(|_| invalid())?;
-    picture.apply_orientation(orientation);
-    Ok(Some(picture))
+    let picture = DynamicImage::from_decoder(decoder).map_err(|_| invalid())?;
+    Ok(Some((picture, orientation)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{Rgb, RgbImage, RgbaImage};
+    use image::{ImageBuffer, Rgb, RgbImage, Rgba, RgbaImage};
 
     const GAME: [u8; 32] = [0xa5; 32];
 
@@ -189,7 +206,18 @@ mod tests {
         // The header promises more than the limit, or more than follows.
         let mut huge = png.clone();
         huge[16..20].copy_from_slice(&100_000_u32.to_be_bytes());
-        for bytes in [&b""[..], b"not a picture", &png[..png.len() / 2], &huge] {
+        let jpeg = directory.path().join("good.jpg");
+        RgbImage::from_fn(64, 64, |x, y| Rgb([x as u8 * 4, y as u8 * 4, 0]))
+            .save(&jpeg)
+            .unwrap();
+        let jpeg = fs::read(jpeg).unwrap();
+        for bytes in [
+            &jpeg[..jpeg.len() - 20],
+            &b""[..],
+            b"not a picture",
+            &png[..png.len() / 2],
+            &huge,
+        ] {
             fs::write(&bad, bytes).unwrap();
             let result = add(&profile, &GAME, &bad);
             assert!(matches!(result, Err(ArtworkError::Source)), "{result:?}");
@@ -200,6 +228,34 @@ mod tests {
             assert!(matches!(result, Err(ArtworkError::Source)), "{result:?}");
         }
         assert_eq!(load(&profile, &GAME).unwrap(), Some(kept));
+    }
+
+    #[test]
+    fn a_picture_that_needs_too_much_memory_is_refused() {
+        let (directory, _) = profile();
+        let source = directory.path().join("deep.png");
+        // Eight bytes a pixel.
+        ImageBuffer::<Rgba<u16>, _>::new(100, 100)
+            .save(&source)
+            .unwrap();
+        assert!(decode(&source, 100, 79_999).is_err());
+        assert!(decode(&source, 100, 80_000).is_ok());
+        assert!(decode(&source, 99, 80_000).is_err());
+    }
+
+    #[test]
+    fn a_sideways_photo_is_turned() {
+        let (directory, profile) = profile();
+        let source = directory.path().join("photo.jpg");
+        RgbImage::new(800, 400).save(&source).unwrap();
+        let mut bytes = fs::read(&source).unwrap();
+        // One tag: turn a quarter to the right.
+        let exif = b"\xff\xe1\0\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        bytes.splice(2..2, *exif);
+        fs::write(&source, bytes).unwrap();
+        let added = add(&profile, &GAME, &source).unwrap();
+        assert_eq!((added.width, added.height), (256, 512));
+        assert_eq!(load(&profile, &GAME).unwrap(), Some(added));
     }
 
     #[test]
