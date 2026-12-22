@@ -76,9 +76,11 @@ in the same second gets a number.
 Use the SHA-256 of the normalized cartridge image as the game key.
 Different paths and ZIP entries can lead to the same game. The short
 hint in a ZIP label describes the member as stored. Never use it to pick
-a progress file. A game opened with a BPS patch (`Player::open_patched`)
+a progress file. A game opened with a BPS patch (`Player::open_with`)
 uses the digest of the patched image for everything below, and reports the
-original's as `Observation::source_digest`. See [content loading](../pinch64-host/src/content.rs),
+original's as `Observation::source_digest`. A game opened with cheats
+(`Player::open_with`) keeps the files that hold progress in a folder of
+its own. See [content loading](../pinch64-host/src/content.rs),
 [profile handling](src/settings.rs) and [save ownership](src/progress.rs).
 
 | Relative path | Meaning |
@@ -88,13 +90,14 @@ original's as `Observation::source_digest`. See [content loading](../pinch64-hos
 | `paks/controller-1.mpk` through `controller-4.mpk` | Numbered 32 KiB cards. A card can contain notes from several games. |
 | `paks/<digest>.mpk` and its owner record | A dedicated card for a supported game. The owner binds the game and card ID. Preserve both files together. |
 | `gameboy/<digest>.sav` | The save of a Game Boy cartridge in a Transfer Pak, keyed by the ROM's SHA-256 (of the ROM itself, so a ZIP holding it shares the save), in the [Game Boy save format](../pinch64-host/src/game_boy_save.rs): battery RAM, then a 48-byte clock footer for a cartridge with a timer. |
+| `cheats/<digest>/` | The `saves/`, `paks/` and `gameboy/` files of that game when played with cheats, laid out as in the profile. Each starts as a copy of the profile's own file, which play with cheats never writes. Deleting the folder makes the next such start copy again. |
 | `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `toggles.bin` | Buttons that toggle on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys and the gamepad Back shortcuts. |
 | `display.bin` | How the window draws the picture: fit, whole multiple or stretch, and smooth or sharp scaling. |
 | `window.bin` | Normal desktop window size and maximized preference. |
-| `recent.bin` | Paths, patch paths and SHA-256 before any patch of up to eight games that recently started, newest first (Slint Home). History only; deleting it loses nothing else. |
+| `recent.bin` | Paths, patch or cheat file paths and SHA-256 before any patch of up to eight games that recently started, newest first (Slint Home). History only; deleting it loses nothing else. |
 | `library-folder.bin` | The games folder (Slint Home). |
 | `favorites.bin` | Favorite games (Slint Home), as SHA-256 digests of their normalized images. |
 | `artwork/` | One picture for each game that a person gave one (Slint Home): `<SHA-256>.cover.png`, a small copy named by the digest of the normalized image. Deleting it removes the pictures only. |

@@ -156,6 +156,7 @@ fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
         "save_digest",
         "notes",
         "frame",
+        "cheat_codes",
         "input_sha256",
         "native_cpu",
         "save_board",
@@ -356,6 +357,8 @@ fn board_identification_can_survive_an_open_error_but_activity_needs_a_game() {
         capture(&view)["session"]["eeprom_activity"]["buffered"],
         true
     );
+    view.cheat_codes = 3;
+    assert_eq!(capture(&view)["session"]["cheat_codes"], 3);
 }
 
 #[test]

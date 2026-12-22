@@ -146,6 +146,11 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
         Problem::ArchiveChanged => text.get_archive_changed(),
         Problem::ReadPatch => text.get_read_patch(),
         Problem::OtherPatch => text.get_other_patch(),
+        Problem::ReadCheats => text.get_read_cheats(),
+        Problem::CheatLine(line) => text.invoke_cheat_line(line as i32),
+        Problem::OtherCheats => text.get_other_cheats(),
+        Problem::CheatCopy => text.get_cheat_copy(),
+        Problem::CheatSaves => text.get_cheat_saves(),
         Problem::OptionalExpansionRenderer => text.get_optional_expansion_renderer(),
         Problem::UnmatchedSave => text.get_unmatched_save(),
         Problem::SaveSize => text.get_save_size(),
@@ -313,6 +318,7 @@ impl Desktop {
                 if matches!(
                     action,
                     crate::SetupAction::OpenPatched
+                        | crate::SetupAction::OpenCheats
                         | crate::SetupAction::OpenPaused
                         | crate::SetupAction::OpenBuffered
                         | crate::SetupAction::ImportSave
@@ -386,8 +392,8 @@ impl Desktop {
                     && let Some(name) = desktop.view.archive_labels.get(index).cloned()
                     && desktop.player.request(Action::Select { request, index })
                 {
-                    let patch = desktop.recents.opening_patch();
-                    ui.set_game_name(launch::game_name(&ui, &name, patch));
+                    let add_on = desktop.recents.opening_add_on();
+                    ui.set_game_name(launch::game_name(&ui, &name, add_on));
                     desktop.observe(&ui, false);
                 }
             }
@@ -424,7 +430,7 @@ impl Desktop {
         if let Some(game) = launch.game {
             let (state, window) = weak();
             let fullscreen = launch.fullscreen;
-            let patch = launch.patch;
+            let add_on = launch.add_on;
             Timer::single_shot(Duration::ZERO, move || {
                 if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
                     let mut desktop = state.borrow_mut();
@@ -432,7 +438,7 @@ impl Desktop {
                     if fullscreen {
                         desktop.start_fullscreen = launch::StartFullscreen::Asked;
                     }
-                    if !desktop.open(&ui, game, patch, GameOpen::CommandLine) {
+                    if !desktop.open(&ui, game, add_on, GameOpen::CommandLine) {
                         desktop.start_fullscreen = launch::StartFullscreen::Off;
                         desktop.exit_after.refused();
                         // Show the way back at once.
@@ -481,7 +487,7 @@ impl Desktop {
         // A missing game may be back. The worker finds out, as it does for a
         // picked file, and a failure looks for the file again.
         self.listed_open = true;
-        self.open(ui, game.path, game.patch, GameOpen::Listed);
+        self.open(ui, game.path, game.add_on, GameOpen::Listed);
     }
 
     fn forget_recent(&mut self, ui: &AppWindow, row: usize) {

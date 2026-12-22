@@ -297,7 +297,7 @@ fn a_patch_that_can_not_be_used_starts_nothing() {
             Problem::ReadGame,
         ),
     ] {
-        assert!(player.open_patched(game.clone(), patch.clone(), profile.clone()));
+        assert!(player.open_with(game.clone(), AddOn::Patch(patch.clone()), profile.clone(),));
         wakes.recv_timeout(Duration::from_secs(5)).unwrap();
         let view = player.observe(false);
         assert_eq!((view.phase, view.pending), (Phase::Home, Pending::None));
@@ -312,11 +312,73 @@ fn a_patch_that_can_not_be_used_starts_nothing() {
     const PATCHED: &str = "a527865b0c2ef69f5c83890067ff77821ac9266354f570730bd915a753efd8fe";
     std::fs::create_dir_all(profile.join("saves")).unwrap();
     std::fs::write(profile.join(format!("saves/{PATCHED}.sav")), b"short").unwrap();
-    assert!(player.open_patched(game.clone(), patch, profile));
+    assert!(player.open_with(game.clone(), AddOn::Patch(patch), profile));
     wakes.recv_timeout(Duration::from_secs(5)).unwrap();
     let view = player.observe(false);
     assert_eq!(view.problem, Problem::SaveSize);
     assert_eq!(hex(view.source_digest), ORIGINAL);
     assert_eq!(hex(view.save_digest), PATCHED);
+    player.finish().unwrap();
+}
+
+#[test]
+fn cheats_that_can_not_be_used_start_nothing() {
+    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    let game = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../pinch64-headless/tests/fixtures/libdragon-overlay/overlay.z64");
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let file = directory.path().join("cheats.txt");
+    let (send, wakes) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = send.send(());
+    })
+    .unwrap();
+    let mut open = |codes: Option<&[u8]>| {
+        match codes {
+            Some(codes) => std::fs::write(&file, codes).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        let add_on = AddOn::Cheats(file.clone());
+        assert!(player.open_with(game.clone(), add_on, profile.clone()));
+        wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+        let view = player.observe(false);
+        assert_eq!((view.phase, view.pending), (Phase::Home, Pending::None));
+        assert_eq!(view.cheat_codes, 0);
+        view
+    };
+    let long = vec![b'#'; CHEATS_LIMIT + 1];
+    for (codes, problem) in [
+        (
+            Some(&b"80001000 0001\n\nnot a code"[..]),
+            Problem::CheatLine(3),
+        ),
+        (Some(b"D0001000 0001"), Problem::CheatLine(1)),
+        (Some(b"# only a comment"), Problem::ReadCheats),
+        (Some(&long), Problem::ReadCheats),
+        (
+            Some(b"cartridge NZZZ 00\n80001000 0001"),
+            Problem::OtherCheats,
+        ),
+        (None, Problem::ReadCheats),
+    ] {
+        assert_eq!(open(codes).problem, problem);
+    }
+    assert!(!profile.exists());
+
+    // A byte order mark, Windows line ends and a comment in another
+    // encoding are fine: these codes get as far as the game's saves.
+    let codes = b"\xef\xbb\xbf80001000 0001\r\n# vies infinies \xe9\r\n";
+    let digest = CartridgeImage::from_bytes(std::fs::read(&game).unwrap())
+        .unwrap()
+        .sha256();
+    let hex = digest.map(|byte| format!("{byte:02x}")).concat();
+    let ordinary = profile.join(format!("saves/{hex}.sav"));
+    let own = profile.join(format!("cheats/{hex}/saves/{hex}.sav"));
+    for (save, problem) in [(&own, Problem::CheatSaves), (&ordinary, Problem::CheatCopy)] {
+        std::fs::create_dir_all(save.parent().unwrap()).unwrap();
+        std::fs::write(save, b"short").unwrap();
+        assert_eq!(open(Some(codes)).problem, problem);
+    }
     player.finish().unwrap();
 }

@@ -3,7 +3,10 @@
 //! One title-owned Controller Pak on port 1. A numbered card has no
 //! ownership relationship with this image, even when its contents look right.
 
-use super::{Problem, SaveFile, SavePaths};
+use super::{
+    Problem, SaveFile, SavePaths,
+    cheats::{SaveHome, Unfit},
+};
 use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage};
 use pinch64_host::{AutoPak, check_output_paths, create_owned_state, new_controller_pak};
 use pinch64_sdl::gamepad::PORTS;
@@ -78,6 +81,31 @@ pub(super) fn can_recover(paths: &SavePaths, digest: [u8; 32], bytes: &[u8]) -> 
 
 pub(super) fn can_displace(paths: &SavePaths, digest: [u8; 32], bytes: &[u8]) -> bool {
     bound_card(paths, digest, bytes).is_some_and(|card| AutoPak::can_displace_card(digest, card))
+}
+
+/// Copy the profile's card and its binding for a game with cheats. An
+/// interrupted copy leaves the card alone; the next start adds the binding.
+pub(super) fn seed(home: &SaveHome, paths: &SavePaths, digest: [u8; 32]) -> Result<(), Problem> {
+    home.seed(
+        &paths.data,
+        CONTROLLER_PAK_BYTES,
+        Unfit::Refuse,
+        |source, bytes| can_recover(&SavePaths::new(source.to_owned()), digest, bytes),
+    )?;
+    let Ok(card) = super::read_file(&paths.data, CONTROLLER_PAK_BYTES) else {
+        // Opening the card reports one that is there and unreadable.
+        return Ok(());
+    };
+    if card.len() != CONTROLLER_PAK_BYTES {
+        return Ok(());
+    }
+    let expected = binding(digest, &card);
+    home.seed(
+        &paths.data.with_extension("owner"),
+        expected.len(),
+        Unfit::Refuse,
+        |_, bytes| bytes == expected,
+    )
 }
 
 // Bind the complete normalized image identity and immutable card ID. Only
