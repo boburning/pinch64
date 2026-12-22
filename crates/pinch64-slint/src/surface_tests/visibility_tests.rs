@@ -1334,3 +1334,69 @@ fn new_games_do_not_scroll_the_list_away_from_the_reader() {
     assert_eq!(opened.get(), 1);
     ui.hide().unwrap();
 }
+
+#[test]
+fn a_double_click_opens_a_game_in_either_list() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    let games = ModelRc::new(VecModel::from(vec![
+        StandardListViewItem::from("Alpha.z64"),
+        StandardListViewItem::from("Beta.z64"),
+    ]));
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = opened.clone();
+    ui.on_library_action(move |action, row, key| seen.borrow_mut().push((action, row, key)));
+    let seen = opened.clone();
+    ui.on_choose(move |key, row| {
+        seen.borrow_mut()
+            .push((crate::LibraryAction::Open, row, key))
+    });
+    let double_click = || {
+        draw(&ui);
+        draw(&ui);
+        let row = ElementHandle::find_by_accessible_label(&ui, "2 of 2. Beta.z64")
+            .next()
+            .unwrap();
+        let position = slint::LogicalPosition::new(
+            row.absolute_position().x + 40.,
+            row.absolute_position().y + row.size().height / 2.,
+        );
+        let button = slint::platform::PointerEventButton::Left;
+        for _ in 0..2 {
+            ui.window()
+                .dispatch_event(WindowEvent::PointerPressed { position, button });
+            ui.window()
+                .dispatch_event(WindowEvent::PointerReleased { position, button });
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(60));
+        }
+    };
+    ui.set_library_games(games.clone());
+    ui.set_library(crate::LibraryView {
+        showing: true,
+        folder: "/games".into(),
+        key: "1".into(),
+        selected: -1,
+        ..Default::default()
+    });
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    double_click();
+    assert_eq!(opened.take(), [(crate::LibraryAction::Open, 1, "1".into())]);
+
+    ui.set_library(crate::LibraryView::default());
+    ui.set_members(games);
+    ui.set_archive_key("2".into());
+    ui.set_screen(Screen {
+        home: true,
+        waiting: true,
+        choosing: true,
+        ..Default::default()
+    });
+    double_click();
+    assert_eq!(opened.take(), [(crate::LibraryAction::Open, 1, "2".into())]);
+    ui.hide().unwrap();
+}
