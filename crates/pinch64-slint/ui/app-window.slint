@@ -159,6 +159,8 @@ export component AppWindow inherits Window {
     in property <image> app-icon: @image-url("brand/pinch64-256.png");
     in property <image> light-wordmark: @image-url("brand/pinch64-flat.svg");
     in property <image> dark-wordmark: @image-url("brand/pinch64-flat-dark.svg");
+    pure callback fit-mascot(image, int) -> image;
+    fit-mascot(original, width) => { return original; }
     in property <image> mascot: @image-url("brand/mascot-384.png");
     in property <[StandardListViewItem]> members;
     in property <LibraryView> library;
@@ -631,7 +633,7 @@ export component AppWindow inherits Window {
                         y: (parent.height - self.height) / 2;
                         width: parent.art-width;
                         height: self.width * 5 / 4;
-                        source: root.mascot;
+                        source: root.fit-mascot(root.mascot, round(self.width / 1phx));
                         image-fit: contain;
                     }
                     panel := Rectangle {

@@ -62,6 +62,10 @@ mascot overrides its bundled counterpart for that run. Missing or unreadable
 files leave the defaults in place. The executable and AppImage icons stay
 the same.
 
+Primary actions such as **Open game** use coral on dark desktops and deep
+red on light desktops. High contrast keeps the system highlight colors
+where available and uses a square focus outline.
+
 ## Start and finish a session
 
 1. Choose **Open game** or append the quoted game path to the launch

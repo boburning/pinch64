@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import configparser
 import gzip
 import hashlib
 import io
@@ -405,6 +406,15 @@ class Pack(unittest.TestCase):
             bad.write_bytes(out.read_bytes()[:offset] + changed.read_bytes())
             with self.assertRaisesRegex(check_player.Failure, reason):
                 check_player.check_package(bad, self.temp / name)
+
+        desktop = configparser.ConfigParser(interpolation=None)
+        desktop.read(image / "pinch64.desktop")
+        launcher = desktop["Desktop Entry"]
+        self.assertEqual(launcher["Exec"], "pinch64 %f")
+        self.assertEqual(launcher["StartupWMClass"], "io.github.boburning.pinch64")
+        icon = image / (launcher["Icon"] + ".svg")
+        self.assertTrue(icon.samefile(image / ".DirIcon"))
+        self.assertEqual(icon.read_bytes(), (appimage.HERE / "appimage/pinch64.svg").read_bytes())
 
         entry = image / "AppRun"
         entry.unlink()

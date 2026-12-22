@@ -15,7 +15,7 @@ required-features = ["player"]
 [features]
 player = [
     "dep:clap", "dep:dirs", "dep:find-msvc-tools", "dep:i-slint-backend-selector", "dep:pinch64-player", "dep:rfd",
-    "dep:i-slint-compiler",
+    "dep:i-slint-compiler", "dep:image",
     "dep:async-io", "dep:futures-lite", "dep:url", "dep:x11rb", "dep:zbus",
     "dep:windows", "dep:windows-core",
     "dep:serde_json", "dep:sha2", "dep:slint", "dep:slint-build", "dep:tempfile", "dep:toml",
@@ -26,6 +26,7 @@ native-cpu = ["player", "pinch64-player/native-cpu"]
 clap = { workspace = true, optional = true }
 # Read the active platform’s double-click interval for destructive confirmations.
 i-slint-backend-selector = { version = "=1.19.1", default-features = false, optional = true }
+image = { version = "0.25.10", default-features = false, optional = true }
 dirs = { version = "6.0.0", optional = true }
 pinch64-player = { path = "../pinch64-player", optional = true }
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"], optional = true }

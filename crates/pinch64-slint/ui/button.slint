@@ -114,8 +114,8 @@ export component ReleaseScope inherits FocusScope {
 }
 
 // Fluent supplies sizing, focus, pointer input and the single accessible button.
-// Its colors are read-only. Paint the desktop colors over it in contrast
-// mode or without a known scheme. Preserve focus across changes.
+// Fluent's accent is read-only. Paint primary actions in the player palette
+// without replacing the focused control when the desktop scheme changes.
 export component Button inherits Rectangle {
     in property <string> text;
     in property <string> revision: root.text;
@@ -150,22 +150,30 @@ export component Button inherits Rectangle {
         enabled: root.enabled;
         revision: root.revision;
         activate => { root.clicked(); }
-        control := Control {
-            width: parent.width;
-            height: parent.height;
-            enabled: root.enabled;
-            primary: root.primary;
-            text: root.wrap-label ? "" : root.text;
-            accessible-label: root.text;
-            accessible-description: root.description;
-            changed pressed => { if (self.pressed) { keys.cancel(); } }
-            clicked => { keys.cancel(); root.clicked(); }
+        // Observe hover around the control, which still handles activation.
+        pointer := TouchArea {
+            enabled: root.enabled && root.primary;
+            control := Control {
+                width: parent.width;
+                height: parent.height;
+                enabled: root.enabled;
+                opacity: root.paint ? 0 : 1;
+                text: root.wrap-label ? "" : root.text;
+                accessible-label: root.text;
+                accessible-description: root.description;
+                changed pressed => { if (self.pressed) { keys.cancel(); } }
+                clicked => { keys.cancel(); root.clicked(); }
+            }
         }
     }
+    private property <bool> paint: root.primary || Theme.paint-controls;
     private property <bool> highlighted: root.enabled && (root.primary || control.pressed);
-    if Theme.paint-controls : Rectangle {
+    if root.paint : Rectangle {
+        border-radius: Theme.high-contrast ? 0px : 4px;
         background: !root.enabled ? Theme.surface
-            : control.pressed ? Theme.selection : root.primary ? Theme.action : Theme.raised;
+            : control.pressed ? Theme.selection
+            : !root.primary ? Theme.raised
+            : pointer.has-hover ? Theme.action-hover : Theme.action;
         border-color: !root.enabled ? Theme.disabled-text
             : root.highlighted ? self.background
             : root.has-focus ? Theme.control-focus : Theme.control-line;
@@ -177,6 +185,7 @@ export component Button inherits Rectangle {
             y: 2px;
             width: parent.width - 4px;
             height: parent.height - 4px;
+            border-radius: Theme.high-contrast ? 0px : 2px;
             border-width: 2px;
             border-color: label.color;
         }
@@ -186,12 +195,12 @@ export component Button inherits Rectangle {
         // intrinsic sizing while the row chooses a width.
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        visible: root.wrap-label || Theme.paint-controls;
+        visible: root.wrap-label || root.paint;
         width: max(1px, parent.width - (root.wrap-label && root.short-label == "" ? 24px : 8px));
         height: parent.height - (root.wrap-label ? 12px : 4px);
         text: root.wrap-label && root.short-label != "" ? root.short-label : root.text;
         color: !root.enabled ? Theme.disabled-text
-            : !Theme.paint-controls ? (root.primary ? Palette.accent-foreground : Palette.control-foreground)
+            : !root.paint ? Palette.control-foreground
             : control.pressed ? Theme.selection-text : root.primary ? Theme.action-text : Theme.control-text;
         horizontal-alignment: center;
         vertical-alignment: center;

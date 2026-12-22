@@ -716,6 +716,7 @@ fn a_controller_can_read_current_bindings_and_return_to_controls() {
 fn home_artwork_yields_to_controls_and_messages() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
+    crate::app::artwork::connect(&ui, None);
     let home = Screen {
         home: true,
         ..Default::default()
