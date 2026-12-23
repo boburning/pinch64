@@ -1900,10 +1900,19 @@ impl Player {
         {
             return false;
         }
-        // Whatever else changes a machine would part it from the other
-        // player's, which can't know of it.
+        // A room pauses and goes on when both players can, so nothing is
+        // pending until then. Whatever else changes a machine would part it
+        // from the other player's, which can't know of it.
         if output.room.is_some() && !matches!(action, Action::Return { .. }) {
-            return false;
+            let asked = match action {
+                Action::Pause => output.phase == Phase::Playing,
+                // Also takes back a pause that has not come yet.
+                Action::Resume => matches!(output.phase, Phase::Playing | Phase::Paused),
+                _ => false,
+            };
+            return asked
+                && output.pending == Pending::None
+                && self.requests.as_ref().unwrap().send(action).is_ok();
         }
         // A delayed click must not target a newer choice, even if the new
         // archive has the same number of rows or the same card is selected.
@@ -2574,8 +2583,10 @@ impl Player {
             }
             if self.disconnect_pause_due && playing && self.request(Action::Pause) {
                 self.disconnect_pause_due = false;
-                view.pending = Pending::Pausing;
-                view.revision.request = self.request;
+                if view.room.is_none() {
+                    view.pending = Pending::Pausing;
+                    view.revision.request = self.request;
+                }
                 view.menu_commands.clear();
             }
         }
@@ -5479,6 +5490,25 @@ mod tests {
             player.exchange.output.lock().unwrap().phase = Phase::Home;
             player.observe(true);
         }
+        // In a room too, where nothing is pending.
+        player.set_pause_on_disconnect(true);
+        let primary = attach();
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.phase = Phase::Playing;
+            output.active_presence = [Auto, Empty, Empty, Empty];
+            output.room = Some(RoomView::default());
+        }
+        player.observe(true);
+        drop(primary);
+        assert_eq!(player.observe(true).pending, Pending::None);
+        assert!(matches!(requests.try_recv(), Ok(Action::Pause)));
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.phase = Phase::Home;
+            output.room = None;
+        }
+        player.observe(true);
         // A loss during a quick save pauses as soon as the capture ends.
         player.set_pause_on_disconnect(true);
         let primary = attach();

@@ -5,7 +5,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 
-use pinch64_room::{Invite, Reason};
+use pinch64_room::{Asked, Invite, Reason};
 
 use super::room::Request;
 use super::*;
@@ -264,8 +264,7 @@ fn nothing_but_the_controllers_moves_a_room() {
         player.set_fast_forward(true);
         player.set_gameshark(true);
         for action in [
-            Action::Pause,
-            Action::Resume,
+            Action::ResumeForPaks,
             Action::Restart,
             Action::CaptureState,
             Action::LoadState,
@@ -305,6 +304,75 @@ fn nothing_but_the_controllers_moves_a_room() {
     end(&mut host);
     let files = std::fs::read_dir(table.folder.path()).unwrap().count();
     assert_eq!(files, 1);
+}
+
+#[test]
+fn either_player_pauses_and_resumes_the_game_for_both() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 2);
+    assert!(!host.request(Action::Pause), "no game yet");
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    let paused = |view: &Observation| view.phase == Phase::Paused;
+    let playing = |view: &Observation| view.phase == Phase::Playing;
+    for player in [&mut host, &mut guest] {
+        until(player, playing);
+        assert!(!player.request(Action::Restart));
+    }
+    for (host_asks, host_resumes) in [(true, false), (false, false), (false, true)] {
+        hold(&mut host, A, 5);
+        hold(&mut guest, START, 5);
+        let asks = if host_asks { &mut host } else { &mut guest };
+        assert!(asks.request(Action::Pause));
+        for (player, asked) in [(&mut host, host_asks), (&mut guest, !host_asks)] {
+            let view = until(player, paused);
+            assert_eq!(view.pending, Pending::None);
+            let asked = if asked { Asked::Here } else { Asked::There };
+            assert_eq!(view.room.unwrap().paused, Some(asked));
+            assert!(!player.request(Action::Pause));
+            assert!(!player.request(Action::CaptureState));
+        }
+        let stood = requests(&host);
+        assert_eq!(stood, requests(&guest));
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!((stood, stood), (requests(&host), requests(&guest)));
+        let resumes = if host_resumes { &mut host } else { &mut guest };
+        assert!(resumes.request(Action::Resume));
+        for player in [&mut host, &mut guest] {
+            let view = until(player, playing);
+            assert_eq!(view.room.unwrap().paused, None);
+            until_ran(player, stood + 5);
+        }
+    }
+
+    // One taken back before it came stops nobody for long.
+    assert!(host.request(Action::Pause) && host.request(Action::Resume));
+    let ran = requests(&host);
+    until_ran(&host, ran + 10);
+    until_ran(&guest, ran + 10);
+    assert!(playing(&host.observe(false)) && playing(&guest.observe(false)));
+
+    // Who leaves a paused game leaves it paused for the other.
+    assert!(guest.request(Action::Pause));
+    until(&mut host, paused);
+    until(&mut guest, paused);
+    let theirs = trace(&guest);
+    end(&mut guest);
+    let view = until(&mut host, |view| {
+        view.room.as_ref().unwrap().departed.is_some()
+    });
+    assert!(paused(&view));
+    assert!(host.request(Action::Resume));
+    until(&mut host, playing);
+    // Alone, the game still pauses, and ends from there.
+    hold(&mut host, 0, 5);
+    assert!(host.request(Action::Pause));
+    until(&mut host, paused);
+    let ours = trace(&host);
+    assert!(theirs.len() > 30);
+    assert_eq!(ours[..theirs.len()], theirs);
+    assert_plain_run_matches(&game, &ours);
+    end(&mut host);
 }
 
 #[test]
@@ -432,6 +500,17 @@ fn a_game_that_halts_halts_for_both_and_can_be_ended() {
         assert!(!player.request(Action::Restart));
     }
     assert_eq!(trace(&host), trace(&guest));
+    // Asked for in the last request, before the halt was seen.
+    let late = host.requests.as_ref().unwrap();
+    for action in [Action::Pause, Action::Resume] {
+        late.send(action).unwrap();
+        thread::sleep(Duration::from_millis(100));
+    }
+    let view = host.observe(false);
+    assert_eq!(
+        (view.phase, view.problem),
+        (Phase::Interrupted, Problem::GameStopped)
+    );
     end(&mut host);
     end(&mut guest);
 }

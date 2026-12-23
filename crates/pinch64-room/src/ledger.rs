@@ -11,9 +11,20 @@
 //! ```text
 //! 0..4  held (u32): the sender holds every entry of the receiver's before this
 //! 4..8  first (u32): index of the first entry carried
-//! then, per entry, for each of the sender's ports in order:
-//!       buttons (u16), stick x (i8), stick y (i8)
+//! then, per entry:
+//!       pause (u8): 1 if the sender asks for a pause here, otherwise 0
+//!       for each of the sender's ports in order:
+//!             buttons (u16), stick x (i8), stick y (i8)
 //! ```
+//!
+//! # Pauses
+//!
+//! A pause travels in an entry, so both sides meet it at the same request
+//! without another message: after the request that entry applies at, neither
+//! takes the next one. A player resumes by submitting its next entry, and
+//! that entry tells the other to go on. Entries up to the paused request
+//! were taken before their player could know of the pause, so a pause asked
+//! for in one of them is the same pause, and is not made again.
 //!
 //! Integers are little-endian. Every datagram carries all entries the
 //! receiver is not known to hold, so a later one makes up for a lost one,
@@ -23,7 +34,7 @@ use std::collections::VecDeque;
 
 use pinch64_core::ControllerState;
 
-use crate::Reason;
+use crate::{Asked, Reason};
 
 /// The longest input delay a room runs with.
 pub const MAX_DELAY: u32 = 15;
@@ -39,6 +50,12 @@ const PAD: usize = 4;
 
 type Pads = [ControllerState; 4];
 
+#[derive(Clone, Copy)]
+struct Entry {
+    pads: Pads,
+    pause: bool,
+}
+
 pub struct Ledger {
     connected: [bool; 4],
     /// The other player's ports; the other connected ones are this player's.
@@ -49,12 +66,18 @@ pub struct Ledger {
     /// Requests whose controllers were handed out.
     taken: u32,
     /// This player's entries not yet applied, up to the last submitted.
-    local: VecDeque<Pads>,
+    local: VecDeque<Entry>,
     /// This player's entries the other is not known to hold, up to the last
     /// submitted.
-    unacked: VecDeque<Pads>,
+    unacked: VecDeque<Entry>,
     /// The other player's entries from the first not yet applied.
-    remote: VecDeque<Pads>,
+    remote: VecDeque<Entry>,
+    /// The next entry asks for a pause.
+    pub pause: bool,
+    /// The last request the players paused after, and who asked.
+    paused: Option<(u32, Asked)>,
+    /// How many requests they paused after.
+    pub pauses: u32,
     /// Entries arrived since the last datagram told what is held.
     pub ack_owed: bool,
     /// Why the other player is gone.
@@ -75,6 +98,9 @@ impl Ledger {
             local: VecDeque::new(),
             unacked: VecDeque::new(),
             remote: VecDeque::new(),
+            pause: false,
+            paused: None,
+            pauses: 0,
             ack_owed: false,
             gone: None,
             rests_from: None,
@@ -102,10 +128,22 @@ impl Ledger {
             "one entry per request, before its controllers are taken"
         );
         self.submitted += 1;
-        self.local.push_back(pads);
+        let entry = Entry {
+            pads,
+            pause: std::mem::take(&mut self.pause),
+        };
+        self.local.push_back(entry);
         if self.gone.is_none() {
-            self.unacked.push_back(pads);
+            self.unacked.push_back(entry);
         }
+    }
+
+    /// Who asked for the pause the players stand in, until either submits
+    /// its next entry.
+    pub fn paused(&self) -> Option<Asked> {
+        let (request, asked) = self.paused?;
+        let next = request + 1;
+        (self.taken == next && self.submitted == next && self.held() <= next).then_some(asked)
     }
 
     /// The controllers of the next request, or `None` until the other
@@ -127,10 +165,26 @@ impl Ledger {
             let local = self.local.pop_front().expect("submitted before");
             for (port, state) in ports.iter_mut().enumerate() {
                 if self.ours(port) {
-                    *state = Some(local[port]);
+                    *state = Some(local.pads[port]);
                 } else if let Some(remote) = remote.filter(|_| self.theirs[port]) {
-                    *state = Some(remote[port]);
+                    *state = Some(remote.pads[port]);
                 }
+            }
+            let entry = self.taken - self.delay;
+            let asked = if local.pause {
+                Some(Asked::Here)
+            } else if remote.is_some_and(|remote| remote.pause) {
+                Some(Asked::There)
+            } else {
+                None
+            };
+            if let Some(asked) = asked
+                && self.paused.is_none_or(|(request, _)| entry > request)
+            {
+                self.paused = Some((self.taken, asked));
+                self.pauses += 1;
+                // This is also the one that was still to be asked for.
+                self.pause = false;
             }
         }
         self.taken += 1;
@@ -149,11 +203,12 @@ impl Ledger {
     /// What the other player needs to know now.
     pub fn datagram(&mut self) -> Vec<u8> {
         self.ack_owed = false;
-        let mut datagram = Vec::with_capacity(HEADER + self.unacked.len() * PAD * 4);
+        let mut datagram = Vec::with_capacity(HEADER + self.unacked.len() * (1 + PAD * 4));
         datagram.extend(self.held().to_le_bytes());
         datagram.extend((self.submitted - self.unacked.len() as u32).to_le_bytes());
-        for pads in &self.unacked {
-            for (port, pad) in pads.iter().enumerate() {
+        for entry in &self.unacked {
+            datagram.push(entry.pause.into());
+            for (port, pad) in entry.pads.iter().enumerate() {
                 if self.ours(port) {
                     datagram.extend(pad.buttons.to_le_bytes());
                     datagram.extend([pad.x as u8, pad.y as u8]);
@@ -171,7 +226,7 @@ impl Ledger {
             Ok::<_, &'static str>(u32::from_le_bytes(bytes.try_into().expect("4 bytes")))
         };
         let (acknowledged, first) = (word(0)?, word(4)?);
-        let entry = PAD * self.theirs.iter().filter(|&&theirs| theirs).count();
+        let entry = 1 + PAD * self.theirs.iter().filter(|&&theirs| theirs).count();
         let entries = &datagram[HEADER..];
         if !entries.len().is_multiple_of(entry) {
             return Err("a datagram that ends within an entry");
@@ -187,6 +242,9 @@ impl Ledger {
         if first > held {
             return Err("a gap between entries");
         }
+        if entries.iter().step_by(entry).any(|&pause| pause > 1) {
+            return Err("an entry that neither pauses nor plays");
+        }
         // `first` is at most `held` and `count` at most `WINDOW`.
         let end = first.saturating_add(count as u32);
         if end > self.needed() + WINDOW {
@@ -199,19 +257,22 @@ impl Ledger {
         self.ack_owed |= count > 0;
         for index in held.max(first)..end {
             let at = (index - first) as usize * entry;
-            let mut bytes = entries[at..at + entry].as_chunks::<PAD>().0.iter();
-            self.remote
-                .push_back(std::array::from_fn(|port| match self.theirs[port] {
-                    true => {
-                        let pad = bytes.next().expect("one state per port");
-                        ControllerState {
-                            buttons: u16::from_le_bytes([pad[0], pad[1]]),
-                            x: pad[2] as i8,
-                            y: pad[3] as i8,
-                        }
+            let mut bytes = entries[at + 1..at + entry].as_chunks::<PAD>().0.iter();
+            let pads = std::array::from_fn(|port| match self.theirs[port] {
+                true => {
+                    let pad = bytes.next().expect("one state per port");
+                    ControllerState {
+                        buttons: u16::from_le_bytes([pad[0], pad[1]]),
+                        x: pad[2] as i8,
+                        y: pad[3] as i8,
                     }
-                    false => ControllerState::default(),
-                }));
+                }
+                false => ControllerState::default(),
+            });
+            self.remote.push_back(Entry {
+                pads,
+                pause: entries[at] == 1,
+            });
         }
         Ok(())
     }
@@ -320,6 +381,127 @@ mod tests {
     }
 
     #[test]
+    fn both_players_pause_after_the_same_requests_over_a_bad_link() {
+        for delay in [0, 1, 2, 7, MAX_DELAY] {
+            for seed in 0..60 {
+                let mut players = pair(delay);
+                // The requests each player stood still after.
+                let mut stops: [Vec<u32>; 2] = Default::default();
+                // The entries that asked for a pause.
+                let mut asked: [Vec<u32>; 2] = Default::default();
+                let mut way: [Vec<Vec<u8>>; 2] = Default::default();
+                let mut step = seed << 32 | 1 << 31;
+                while players.iter().any(|player| player.taken < 200) {
+                    step += 1;
+                    let choice = mix(step);
+                    let me = (choice & 1) as usize;
+                    let player = &mut players[me];
+                    match (choice >> 1) % 4 {
+                        0 | 1 => {
+                            for _ in 0..(choice >> 8) % 40 {
+                                // Whoever finds the game paused resumes it
+                                // sooner or later.
+                                if player.paused().is_some() && !(choice >> 20).is_multiple_of(4) {
+                                    break;
+                                }
+                                if player.submitted == player.taken {
+                                    let entry = player.submitted;
+                                    if mix(step ^ u64::from(entry) << 40).is_multiple_of(16) {
+                                        player.pause = true;
+                                        asked[me].push(entry);
+                                    }
+                                    player.submit(pads(me as u16, entry));
+                                }
+                                let Some(ports) = player.take() else {
+                                    break;
+                                };
+                                let request = player.taken - 1;
+                                assert_eq!(ports, expected(request, delay));
+                                if player.paused.is_some_and(|(at, _)| at == request) {
+                                    stops[me].push(request);
+                                }
+                            }
+                            let datagram = player.datagram();
+                            if (choice >> 16) % 5 > 1 {
+                                way[1 - me].push(datagram);
+                            }
+                        }
+                        _ if way[me].is_empty() => {}
+                        _ => {
+                            let at = (choice >> 8) as usize % way[me].len();
+                            let datagram = way[me].swap_remove(at);
+                            player.receive(&datagram).unwrap();
+                        }
+                    }
+                    assert!(step & 0x7fff_ffff < 1_000_000, "stuck");
+                }
+                let [ours, theirs] = &stops;
+                // Worked out from who asked when: an entry up to the last
+                // stop asks for that one.
+                let mut stops: Vec<u32> = Vec::new();
+                for entry in 0..200 - delay {
+                    if asked.iter().any(|asked| asked.contains(&entry))
+                        && stops.last().is_none_or(|&stop| entry > stop)
+                    {
+                        stops.push(entry + delay);
+                    }
+                }
+                assert!(stops.len() > 2);
+                for run in [ours, theirs] {
+                    assert_eq!(run[..stops.len()], stops, "delay {delay}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pause_holds_both_until_either_goes_on() {
+        for delay in [0, 2] {
+            for (asks, resumes) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                let mut players = pair(delay);
+                let exchange = |players: &mut [Ledger; 2]| {
+                    for me in 0..2 {
+                        let datagram = players[me].datagram();
+                        players[1 - me].receive(&datagram).unwrap();
+                    }
+                };
+                let submit = |players: &mut [Ledger; 2], me: usize| {
+                    let entry = players[me].submitted;
+                    players[me].submit(pads(me as u16, entry));
+                };
+                players[asks].pause = true;
+                for request in 0..=delay {
+                    for me in 0..2 {
+                        assert_eq!(players[me].paused(), None);
+                        submit(&mut players, me);
+                    }
+                    exchange(&mut players);
+                    // The other one asks too, just before the pause lands.
+                    players[1 - asks].pause = request == delay;
+                    for player in &mut players {
+                        assert_eq!(player.take(), Some(expected(request, delay)));
+                    }
+                }
+                assert!(!players[1 - asks].pause);
+                exchange(&mut players);
+                assert_eq!(players[asks].paused(), Some(Asked::Here));
+                assert_eq!(players[1 - asks].paused(), Some(Asked::There));
+                submit(&mut players, resumes);
+                assert_eq!(players[resumes].paused(), None);
+                assert!(players[1 - resumes].paused().is_some());
+                exchange(&mut players);
+                assert_eq!(players[1 - resumes].paused(), None);
+                submit(&mut players, 1 - resumes);
+                exchange(&mut players);
+                for player in &mut players {
+                    assert_eq!(player.take(), Some(expected(delay + 1, delay)));
+                    assert_eq!(player.paused(), None);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_player_can_get_a_whole_window_ahead() {
         // The bound the receiver enforces is one an honest player reaches.
         let [mut host, mut guest] = pair(MAX_DELAY);
@@ -385,8 +567,8 @@ mod tests {
         let ports = host.take().unwrap();
         assert_eq!(ports.map(|port| port.is_some()), connected);
         // One port per entry travels each way.
-        assert_eq!(host.datagram().len(), HEADER + PAD);
-        host.receive(&[&[0; HEADER][..], &[1, 0, 2, 3]].concat())
+        assert_eq!(host.datagram().len(), HEADER + 1 + PAD);
+        host.receive(&[&[0; HEADER][..], &[0, 1, 0, 2, 3]].concat())
             .unwrap();
         host.submit(pads(0, 1));
         let ports = host.take().unwrap();
@@ -415,7 +597,7 @@ mod tests {
             bytes
         };
         let entries = |first: u32, count: usize| {
-            let mut bytes = vec![0; HEADER + count * 2 * PAD];
+            let mut bytes = vec![0; HEADER + count * (1 + 2 * PAD)];
             bytes[4..8].copy_from_slice(&first.to_le_bytes());
             bytes
         };
@@ -424,7 +606,9 @@ mod tests {
             (good[..7].to_vec(), "short"),
             (good[..good.len() - 1].to_vec(), "within an entry"),
             // One port's state where the guest has two ports.
-            (good[..HEADER + PAD].to_vec(), "within an entry"),
+            (good[..HEADER + 1 + PAD].to_vec(), "within an entry"),
+            (with(HEADER, 2), "neither pauses"),
+            (with(HEADER + 1 + 2 * PAD, 0xff), "neither pauses"),
             (with(0, 2), "never sent"),
             (with(0, u32::MAX), "never sent"),
             (with(4, 1), "a gap"),

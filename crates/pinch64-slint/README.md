@@ -466,12 +466,13 @@ The game always starts from the beginning, with no Controller Pak, and its
 progress is not kept. Your own saves are not read or changed. A game that
 needs a patch or cheats can't be played this way yet.
 
-Neither player can pause the other's game, so **Esc**, **Menu** or Back on
-the gamepad opens a small menu while the game goes on. Save states, restart,
-frame advance, fast-forward, slow motion and the GameShark button do not
-work here. Screenshots and fullscreen do. If the connection stalls, the game
-waits for the other player. If they leave, you can keep playing, and their
-controller rests.
+**Esc**, **Menu** or Back on the gamepad pauses the game for both players, and
+both get a small menu. Either player can resume it for both, or end the game
+for themselves. Losing your only gamepad pauses it too, if you kept that
+setting on. Save states, restart, frame advance, fast-forward, slow motion
+and the GameShark button do not work here. Screenshots and fullscreen do. If
+the connection stalls, the game waits for the other player. If they leave,
+you can keep playing, and their controller rests.
 
 The computers connect directly and nothing goes through a server. The
 invitation holds the address of the host's main network connection, which

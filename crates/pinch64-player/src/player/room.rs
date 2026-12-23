@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use pinch64_host::movie::{Cartridge, Render};
 use pinch64_host::script::Start as Boot;
 use pinch64_host::session::{Contract, ContractParts, Timeline, host_build, renderer_build};
-use pinch64_room::{Arrival, Error, Guest, Host, Invite, Offer, Reason, Room};
+use pinch64_room::{Arrival, Asked, Error, Guest, Host, Invite, Offer, Reason, Room};
 
 use super::*;
 
@@ -18,6 +18,9 @@ use super::*;
 const JOIN_WAIT: Duration = Duration::from_secs(10);
 /// How often a wait looks for a request to stop.
 const LOOK: Duration = Duration::from_millis(50);
+/// How often a paused player looks whether the other one goes on, which
+/// that one then waits for.
+const PAUSED_LOOK: Duration = Duration::from_millis(5);
 /// A wait for the other player that is worth telling this one.
 const NOTICED_WAIT: Duration = Duration::from_millis(250);
 
@@ -99,6 +102,10 @@ pub struct RoomView {
     pub waiting: bool,
     /// The other player is gone. Its controllers rest and the game goes on.
     pub departed: Option<Reason>,
+    /// Who paused the game, while it is paused. Either player can resume it.
+    pub paused: Option<Asked>,
+    /// How many pauses are over. One can be before this player got to it.
+    pub pauses: u32,
 }
 
 pub(super) struct Request {
@@ -330,21 +337,31 @@ pub(super) fn play(
         pacer: Pacer::new(60.0),
         mixer: Mixer::default(),
         repaying: false,
+        hold: false,
     };
     let mut deadline = Instant::now();
     loop {
+        match run.stand(exchange, requests, wake, &room) {
+            Stand::No => {}
+            Stand::Over => deadline = Instant::now(),
+            Stand::Ended => break,
+        }
         match requests.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            // Only an end is ever sent to a room.
-            Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(action) => match run.asked(&action, &mut room) {
+                true => continue,
+                false => break,
+            },
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         match run.step(exchange, requests, wake, &mut machine, &mut room, ours) {
             Step::Next(at) => deadline = at,
             Step::Ended => break,
             Step::Halted => {
                 room.leave();
-                // The picture stays until this player ends the game.
-                let _ = requests.recv();
+                // The picture stays until this player ends the game. A
+                // pause can have been asked for before the player saw this.
+                while let Ok(Action::Pause | Action::Resume) = requests.recv() {}
                 return Ok(());
             }
         }
@@ -361,14 +378,98 @@ enum Step {
     Halted,
 }
 
+enum Stand {
+    /// The game is not paused.
+    No,
+    Over,
+    /// This player ended the game.
+    Ended,
+}
+
 struct Run {
     pacer: Pacer,
     mixer: Mixer,
     /// See `Active::repaying`.
     repaying: bool,
+    /// This player asked for a pause and did not take it back.
+    hold: bool,
 }
 
 impl Run {
+    /// Do what this player asks for in play. `false` if it ends the game.
+    fn asked(&mut self, action: &Action, room: &mut Room) -> bool {
+        self.hold = match action {
+            Action::Pause => true,
+            Action::Resume => false,
+            _ => return false,
+        };
+        // The pause it already stands in is enough.
+        room.ask_pause(self.hold && room.paused().is_none());
+        true
+    }
+
+    /// If the game is paused after the last request, stand still until
+    /// either player resumes it.
+    fn stand(
+        &mut self,
+        exchange: &Exchange,
+        requests: &Receiver<Action>,
+        wake: &Wake,
+        room: &Room,
+    ) -> Stand {
+        let over = |output: &mut Output| {
+            if let Some(view) = &mut output.room {
+                view.paused = None;
+                view.pauses = room.pauses();
+            }
+        };
+        let asked = room
+            .paused()
+            .filter(|&asked| asked == Asked::There || self.hold);
+        let Some(asked) = asked else {
+            over(&mut exchange.output.lock().unwrap());
+            return Stand::No;
+        };
+        self.mixer.clear(&exchange.audio);
+        let show = |departed| {
+            let mut output = exchange.output.lock().unwrap();
+            output.phase = Phase::Paused;
+            output.audio_health = self.mixer.health;
+            if let Some(view) = &mut output.room {
+                view.paused = Some(asked);
+                view.departed = departed;
+            }
+            drop(output);
+            wake();
+        };
+        let mut departed = room.departed();
+        show(departed);
+        while room.paused().is_some() {
+            match requests.recv_timeout(PAUSED_LOOK) {
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(Action::Resume) => break,
+                // Asked for before this player saw the pause.
+                Ok(Action::Pause) => {}
+                Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => return Stand::Ended,
+            }
+            if room.departed() != departed {
+                departed = room.departed();
+                show(departed);
+            }
+        }
+        {
+            let mut output = exchange.output.lock().unwrap();
+            output.phase = Phase::Playing;
+            output.reset_worker_run();
+            over(&mut output);
+        }
+        wake();
+        self.hold = false;
+        self.pacer = Pacer::new(60.0);
+        self.repaying = false;
+        Stand::Over
+    }
+
     /// Run one request in real time.
     fn step(
         &mut self,
@@ -387,7 +488,7 @@ impl Run {
         ));
         let ports = match room.take(Duration::ZERO) {
             Some(ports) => ports,
-            None => match await_other(exchange, requests, wake, room) {
+            None => match self.await_other(exchange, requests, wake, room) {
                 Some(ports) => ports,
                 None => return Step::Ended,
             },
@@ -452,32 +553,35 @@ impl Run {
             Step::Next(end + decision.delay)
         }
     }
-}
 
-/// Wait for the other player's controllers, or `None` once this player ends
-/// the game. A player who leaves or is lost ends the wait: its controllers
-/// then rest.
-fn await_other(
-    exchange: &Exchange,
-    requests: &Receiver<Action>,
-    wake: &Wake,
-    room: &mut Room,
-) -> Option<Ports> {
-    let since = Instant::now();
-    let mut told = false;
-    loop {
-        if let Some(ports) = room.take(LOOK) {
-            return Some(ports);
-        }
-        if !matches!(requests.try_recv(), Err(mpsc::TryRecvError::Empty)) {
-            return None;
-        }
-        if !told && since.elapsed() >= NOTICED_WAIT {
-            told = true;
-            if let Some(view) = &mut exchange.output.lock().unwrap().room {
-                view.waiting = true;
+    /// Wait for the other player's controllers, or `None` once this player ends
+    /// the game. A player who leaves or is lost ends the wait: its controllers
+    /// then rest.
+    fn await_other(
+        &mut self,
+        exchange: &Exchange,
+        requests: &Receiver<Action>,
+        wake: &Wake,
+        room: &mut Room,
+    ) -> Option<Ports> {
+        let since = Instant::now();
+        let mut told = false;
+        loop {
+            if let Some(ports) = room.take(LOOK) {
+                return Some(ports);
             }
-            wake();
+            match requests.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {}
+                Ok(action) if self.asked(&action, room) => {}
+                Ok(_) | Err(mpsc::TryRecvError::Disconnected) => return None,
+            }
+            if !told && since.elapsed() >= NOTICED_WAIT {
+                told = true;
+                if let Some(view) = &mut exchange.output.lock().unwrap().room {
+                    view.waiting = true;
+                }
+                wake();
+            }
         }
     }
 }

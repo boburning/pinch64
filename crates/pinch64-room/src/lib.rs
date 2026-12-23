@@ -14,7 +14,9 @@
 //!    ([`Room::submit`]) and gets everybody's for the same request
 //!    ([`Room::take`]), which on both sides are the ones given `delay`
 //!    requests earlier.
-//! 5. When a player leaves or is lost, its ports stay connected with the
+//! 5. Either player can ask for a pause ([`Room::ask_pause`]). Both then stand
+//!    still after the same request, until either goes on.
+//! 6. When a player leaves or is lost, its ports stay connected with the
 //!    controllers at rest, and the other plays on.
 //!
 //! The link is QUIC with TLS 1.3. The invitation names the host's
@@ -56,6 +58,13 @@ pub enum Reason {
     Lost,
     /// It sent something no player sends, or said that this player did.
     Broken,
+}
+
+/// Which player asked for a pause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Here,
+    There,
 }
 
 /// Why there is no room.
@@ -339,6 +348,26 @@ impl Room {
     pub fn submit(&mut self, ports: [ControllerState; 4]) {
         self.0.with(|ledger| ledger.submit(ports));
         self.0.wake();
+    }
+
+    /// Whether the next [`submit`](Self::submit) asks for a pause, which
+    /// comes `delay` requests after that one.
+    pub fn ask_pause(&mut self, ask: bool) {
+        self.0.with(|ledger| ledger.pause = ask);
+    }
+
+    /// How many pauses came so far, with the one the game may stand in.
+    /// One that the other player ended before this one got there counts.
+    pub fn pauses(&self) -> u32 {
+        self.0.with(|ledger| ledger.pauses)
+    }
+
+    /// Who asked for the pause the game stands in, between
+    /// [`take`](Self::take) and the next [`submit`](Self::submit). To stay
+    /// in it, do not submit. Submitting goes on, for both players, and
+    /// this gives `None` soon after the other one did so.
+    pub fn paused(&self) -> Option<Asked> {
+        self.0.with(|ledger| ledger.paused())
     }
 
     /// The controllers to run the next request with, or `None` when the

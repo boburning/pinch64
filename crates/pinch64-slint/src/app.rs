@@ -1104,7 +1104,7 @@ impl Desktop {
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
         let before = std::mem::replace(&mut self.view, next).phase;
         self.offer_continue(ui, before);
-        self.follow_room(ui);
+        let enter_game = self.follow_room(ui) || enter_game;
         if self.listed_open
             && (self.view.phase != Phase::Home || self.view.pending == Pending::None)
         {

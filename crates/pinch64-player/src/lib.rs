@@ -34,7 +34,7 @@ pub use pinch64_core::{SaveBoard, SaveDevice, SaveSource};
 pub use pinch64_host::cheats::{Cheat, CheatFile};
 pub use pinch64_host::{PakNote, PakSpace, save_migration::Profile as Export};
 pub use pinch64_host::{WriteStateError, library};
-pub use pinch64_room::{Invite, MAX_DELAY, NotAnInvite, Reason as Departure};
+pub use pinch64_room::{Asked, Invite, MAX_DELAY, NotAnInvite, Reason as Departure};
 pub use pinch64_sdl::display::{Settings as DisplaySettings, Size as PictureSize};
 pub use pinch64_sdl::favorites::Favorites;
 pub use pinch64_sdl::gamepad::PORTS;
