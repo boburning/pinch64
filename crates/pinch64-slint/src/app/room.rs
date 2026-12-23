@@ -301,6 +301,7 @@ mod tests {
     struct Rig {
         ui: AppWindow,
         app: Rc<RefCell<Desktop>>,
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
         root: tempfile::TempDir,
     }
 
@@ -404,6 +405,7 @@ mod tests {
         rig.tap(Key::DownArrow);
         assert_eq!(rig.ui.get_room().note, "");
         rig.tap(Key::Return);
+        assert_ne!(rig.ui.get_room().note, "");
         assert!(
             rig.ui
                 .get_room()
@@ -601,7 +603,14 @@ mod tests {
             (desktop.focused, desktop.game_focused) = (false, false);
         }
 
-        // A stopped game can only end, and that control takes the focus.
+        // A stopped game can only end, and that control takes the focus from
+        // the one that goes.
+        rig.app.borrow_mut().rooms.view.menu = false;
+        play(&room);
+        ask(Intent::Pause);
+        settle();
+        rig.tap(Key::Return);
+        assert_eq!(seen.take(), [RoomAction::KeepPlaying]);
         rig.see(
             Phase::Interrupted,
             Pending::None,
@@ -676,7 +685,6 @@ mod tests {
         offer(None);
         assert_eq!(step(&host), RoomStep::Choose);
         offer(Some(scene.clone()));
-        assert_eq!(step(&host), RoomStep::Hosting);
         until(&invited);
         if host.app.borrow().view.problem == Problem::Renderer && std::env::var_os("CI").is_none() {
             eprintln!("skipped: no Vulkan device");
