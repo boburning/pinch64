@@ -22,12 +22,13 @@ KINDS = {"logo": "mark", "title": "wait", "star": "mark", "door": "wait", "flag"
 EXACT = {"logo": 40, "title": 100, "star": 900, "door": 1200, "flag": 1500}
 
 
-def actions(requests, ticks=None, status=None):
+def actions(requests, ticks=None, status=None, armed=None, last=None):
     """One action per name. A request of None is an action that was not matched."""
     listed = []
     for name, kind in KINDS.items():
         request = requests[name]
-        entry = {"name": name, "kind": kind, "status": "matched", "armed_request": 0}
+        entry = {"name": name, "kind": kind, "status": "matched",
+                 "armed_request": (armed or {}).get(name, 0)}
         if request is None:
             entry["status"] = (status or {}).get(name, "missed" if kind == "mark" else "timed_out")
             entry["best"] = None
@@ -35,7 +36,8 @@ def actions(requests, ticks=None, status=None):
                 entry["armed_request"] = None
         else:
             entry.update(request=request, ticks=(ticks or {}).get(name, 1000 * request),
-                         distance=0, best={"request": request, "distance": 0})
+                         distance=0, last_request=(last or {}).get(name, request),
+                         best={"request": request, "distance": 0})
         listed.append(entry)
     return listed
 
@@ -46,8 +48,8 @@ def report(listed, status="completed", route=ROUTE, program=PROGRAM, grid="32x24
             "route": {"sha256": route, "grid": grid, "status": status, "actions": listed}}
 
 
-def run(status="completed", ticks=None, unmatched=None, **requests):
-    return report(actions({**EXACT, **requests}, ticks, unmatched), status)
+def run(status="completed", ticks=None, unmatched=None, armed=None, last=None, **requests):
+    return report(actions({**EXACT, **requests}, ticks, unmatched, armed, last), status)
 
 
 class RouteCompare(unittest.TestCase):
@@ -94,8 +96,8 @@ class RouteCompare(unittest.TestCase):
         self.assertEqual(self.verdicts(result), {
             "logo": (0, "aligned"), "title": (0, "within"), "star": (0, "within"),
             "door": (0, "within"), "flag": (0, "within")})
-        self.assertEqual(result["counts"], {"judged": 4, "within": 4, "outside": 0,
-                                            "not_reached": 0, "reference_missing": 0})
+        self.assertEqual(result["counts"], {"judged": 4, "within": 4, "outside": 0, "not_reached": 0,
+                                            "reference_missing": 0, "at_arming": 0})
         self.assertEqual((result["largest_difference"], result["order"]), (0, "pass"))
         self.assertEqual([row["tick_difference"] for row in result["actions"]], [0] * 5)
 
@@ -138,32 +140,53 @@ class RouteCompare(unittest.TestCase):
         stopped = run("wait_timed_out", door=None, flag=None, unmatched={"flag": "not_armed"})
         result = self.judge(run(), stopped)
         self.assertEqual(result["failures"], ["candidate_wait_timed_out", "not_reached"])
-        self.assertEqual(result["counts"], {"judged": 4, "within": 2, "outside": 0,
-                                            "not_reached": 2, "reference_missing": 0})
+        self.assertEqual(result["counts"], {"judged": 4, "within": 2, "outside": 0, "not_reached": 2,
+                                            "reference_missing": 0, "at_arming": 0})
         self.assertEqual(self.verdicts(result)["door"], (None, "not_reached"))
         self.assertEqual(result["candidate_status"], "wait_timed_out")
         self.assertEqual(result["actions"][3]["candidate"],
-                         {"status": "timed_out", "request": None, "ticks": None})
+                         {"status": "timed_out", "armed_request": 0, "request": None, "ticks": None})
 
         result = self.judge(run(), run("mark_missed", flag=None))
         self.assertEqual(result["failures"], ["not_reached"])
         self.assertEqual(result["counts"]["not_reached"], 1)
 
-    def test_a_candidate_that_stopped_after_its_last_action_passes(self):
-        for status in ("budget_exhausted", "halted", "interrupted"):
+    def test_a_candidate_that_stopped_before_its_route_ended_fails(self):
+        # Every action is matched and within the window: only the status fails.
+        for status in ("wait_timed_out", "budget_exhausted", "halted", "interrupted"):
             with self.subTest(status=status):
                 result = self.judge(run(), run(status))
-                self.assertEqual((result["verdict"], result["candidate_status"]), ("pass", status))
-        # A stopped wait fails even if the damaged report shows every action.
-        self.assertEqual(self.judge(run(), run("wait_timed_out"))["failures"],
-                         ["candidate_wait_timed_out"])
+                self.assertEqual(result["failures"], [f"candidate_{status}"])
+                self.assertEqual(result["candidate_status"], status)
+                self.assertEqual((result["counts"]["within"], result["order"]), (4, "pass"))
+                self.assertEqual(self.judge(run(status), run(status))["failures"],
+                                 ["reference_not_completed", f"candidate_{status}"])
+                code, out, err = self.call(run(), run(status), "--counts-only")
+                self.assertEqual((code, err), (1, ""))
+                self.assertTrue(out.startswith(f"Route comparison fail (candidate_{status}): "), out)
+        # A halt in the route's last request leaves an armed mark pending.
+        halted = run("halted", flag=None, unmatched={"flag": "pending"})
+        self.assertEqual(self.judge(run(), halted)["failures"], ["candidate_halted", "not_reached"])
+        short = run("budget_exhausted", door=None, flag=None,
+                    unmatched={"door": "pending", "flag": "not_armed"})
+        self.assertEqual(self.judge(run(), short)["failures"],
+                         ["candidate_budget_exhausted", "not_reached"])
+
+    def test_a_candidate_whose_route_ended_fails_only_through_its_actions(self):
+        # A missed mark is the one way a route reaches its end without completing.
+        self.assertEqual(self.judge(run(), run("mark_missed", flag=None))["failures"],
+                         ["not_reached"])
+        result = self.judge(run(), run("mark_missed", logo=None), "--align", "title")
+        self.assertEqual((result["verdict"], result["candidate_status"]), ("pass", "mark_missed"))
+        self.assertEqual(self.judge(run(), run())["candidate_status"], "completed")
 
     def test_a_reference_that_did_not_complete_fails(self):
         short = run("budget_exhausted", flag=None, unmatched={"flag": "pending"})
-        for candidate in (run(), short):
+        for candidate, stopped in ((run(), []), (short, ["candidate_budget_exhausted"])):
             with self.subTest(candidate=candidate["route"]["status"]):
                 result = self.judge(short, candidate)
-                self.assertEqual(result["failures"], ["reference_not_completed", "reference_missing"])
+                self.assertEqual(result["failures"],
+                                 ["reference_not_completed", *stopped, "reference_missing"])
                 self.assertEqual(self.verdicts(result)["flag"], (None, "reference_missing"))
                 self.assertEqual(result["counts"]["reference_missing"], 1)
                 self.assertEqual(result["reference_status"], "budget_exhausted")
@@ -228,8 +251,8 @@ class RouteCompare(unittest.TestCase):
         self.assertEqual(result["alignment"]["name"], "title")
         self.assertEqual(self.verdicts(result)["logo"], (None, "not_reached"))
         self.assertEqual(result["failures"], ["not_reached"])
-        self.assertEqual(result["counts"], {"judged": 4, "within": 3, "outside": 0,
-                                            "not_reached": 1, "reference_missing": 0})
+        self.assertEqual(result["counts"], {"judged": 4, "within": 3, "outside": 0, "not_reached": 1,
+                                            "reference_missing": 0, "at_arming": 0})
         # Named, the earlier action is left out and the candidate's status is only reported.
         result = self.judge(run(), candidate, "--align", "title")
         self.assertEqual(self.verdicts(result)["logo"], (None, "not_judged"))
@@ -275,7 +298,49 @@ class RouteCompare(unittest.TestCase):
                          [0, 0, 8_090_000])
         self.assertEqual(result["actions"][4]["tick_difference"], 2**64 - 1 - 10_000 - 1_500_000)
         self.assertEqual(result["actions"][2]["candidate"],
-                         {"status": "matched", "request": 900, "ticks": 9_000_000})
+                         {"status": "matched", "armed_request": 0, "request": 900,
+                          "ticks": 9_000_000})
+
+    def test_a_match_at_the_armed_request_is_noted_and_not_failed(self):
+        def notes(result):
+            return {row["name"]: row["at_arming"] for row in result["actions"]}
+
+        # Armed at the request it matched at: the picture was already showing.
+        result = self.judge(run(armed={"star": 900, "door": 1200}),
+                            run(armed={"title": 99, "door": 1200, "flag": 1500}))
+        self.assertEqual(notes(result), {"logo": None, "title": None, "star": "reference",
+                                         "door": "both", "flag": "candidate"})
+        self.assertEqual((result["verdict"], result["counts"]["at_arming"]), ("pass", 3))
+        self.assertEqual(result["actions"][3]["reference"]["armed_request"], 1200)
+        # The alignment action is counted: its offset rests on that request.
+        result = self.judge(run(armed={"logo": 40}), run())
+        self.assertEqual((notes(result)["logo"], result["counts"]["at_arming"]), ("reference", 1))
+        self.assertEqual(result["verdict"], "pass")
+        # Before a named alignment action it is noted and not counted.
+        result = self.judge(run(armed={"logo": 40}), run(), "--align", "title")
+        self.assertEqual((notes(result)["logo"], result["counts"]["at_arming"]), ("reference", 0))
+        # So is an action whose difference could not be taken.
+        result = self.judge(run(armed={"flag": 1500}), run("mark_missed", flag=None))
+        self.assertEqual((notes(result)["flag"], result["counts"]["at_arming"]), ("reference", 0))
+        self.assertEqual(result["failures"], ["not_reached"])
+        # An outside action is counted, and a held row counts from its first request.
+        result = self.judge(run(), run(star=940, armed={"star": 940}, last={"star": 944}))
+        self.assertEqual((notes(result)["star"], result["counts"]["at_arming"]), ("candidate", 1))
+        self.assertEqual(result["failures"], ["outside_window"])
+        # An action that was armed and never matched has no request to note.
+        result = self.judge(run(), run("mark_missed", flag=None, armed={"flag": 1500}))
+        self.assertEqual(notes(result)["flag"], None)
+        # Nor has one that was never armed, in either run or in both.
+        unarmed = run("budget_exhausted", flag=None, unmatched={"flag": "not_armed"})
+        self.assertEqual(unarmed["route"]["actions"][4]["armed_request"], None)
+        for reference, candidate in ((run(), unarmed), (unarmed, run()), (unarmed, unarmed)):
+            self.assertEqual(notes(self.judge(reference, candidate))["flag"], None)
+
+    def test_the_last_request_of_a_held_row_changes_nothing(self):
+        held = run(last={"title": 104, "star": 2**32 - 1})
+        self.assertEqual(held["route"]["actions"][1]["last_request"], 104)
+        self.assertEqual(self.judge(run(), held), self.judge(run(), run()))
+        self.assertEqual(self.judge(held, run()), self.judge(run(), run()))
 
     def test_reports_of_different_runs_are_refused(self):
         other = "c3" * 32
@@ -389,8 +454,21 @@ class RouteCompare(unittest.TestCase):
             ("action 3: matched without request", without("request")),
             ("action 3: matched without request", without("ticks")),
             ("action 3: matched without request", without("distance")),
-            ("action 3: request, ticks or distance without a match", star(status="missed")),
-            ("action 3: request, ticks or distance without a match", star(status="pending")),
+            ("action 3: matched without request", without("last_request")),
+            ("action 3: last_request is not an unsigned integer", star(last_request="900")),
+            ("action 3: last_request is not an unsigned integer", star(last_request=True)),
+            ("action 3: last_request is not an unsigned integer", star(last_request=900.0)),
+            ("action 3: last_request is not an unsigned integer", star(last_request=-1)),
+            ("action 3: last_request is not an unsigned integer", star(last_request=2**32)),
+            ("action 3: last_request is not an unsigned integer", star(last_request=None)),
+            ("action 3: last_request is before request", star(last_request=899)),
+            ("action 3: request, ticks, distance or last_request without a match",
+             star(status="missed")),
+            ("action 3: request, ticks, distance or last_request without a match",
+             star(status="pending")),
+            ("action 3: request, ticks, distance or last_request without a match",
+             lambda r: [r["route"]["actions"][2].pop(key) for key in ("request", "ticks", "distance")]
+             and r["route"]["actions"][2].update(status="missed")),
             ("action 3: unknown status", star(status="timed_out")),
             ("action 3: unknown status", star(status="done")),
             ("action 3: unknown status", star(status=None)),
@@ -450,14 +528,17 @@ class RouteCompare(unittest.TestCase):
         self.assertEqual(self.judge(run(), candidate), self.judge(run(), run()))
 
     def test_json_shape(self):
-        result = self.judge(run(), run("mark_missed", title=108, star=939, door=1207, flag=None,
-                                       ticks={"title": 108_500}), "--align", "title")
+        # Both logos and the candidate's title matched at the request they were armed at.
+        result = self.judge(run(armed={"logo": 40}),
+                            run("mark_missed", title=108, star=939, door=1207, flag=None,
+                                ticks={"title": 108_500}, armed={"logo": 40, "title": 108}),
+                            "--align", "title")
         self.assertEqual(result, {
             "format": "pinch64-route-comparison", "version": 1,
             "verdict": "fail", "failures": ["outside_window", "not_reached"],
             "window": 30,
             "counts": {"judged": 3, "within": 1, "outside": 1, "not_reached": 1,
-                       "reference_missing": 0},
+                       "reference_missing": 0, "at_arming": 1},
             "largest_difference": 31,
             "order": "pass", "order_pair": None,
             "program_sha256": PROGRAM, "route_sha256": ROUTE, "grid": "32x24",
@@ -465,50 +546,67 @@ class RouteCompare(unittest.TestCase):
             "alignment": {"name": "title", "selected": "named", "offset": 8, "tick_offset": 8500},
             "actions": [
                 {"name": "logo", "kind": "mark",
-                 "reference": {"status": "matched", "request": 40, "ticks": 40_000},
-                 "candidate": {"status": "matched", "request": 40, "ticks": 40_000},
-                 "difference": -8, "tick_difference": -8500, "verdict": "not_judged"},
+                 "reference": {"status": "matched", "armed_request": 40, "request": 40,
+                               "ticks": 40_000},
+                 "candidate": {"status": "matched", "armed_request": 40, "request": 40,
+                               "ticks": 40_000},
+                 "difference": -8, "tick_difference": -8500, "verdict": "not_judged",
+                 "at_arming": "both"},
                 {"name": "title", "kind": "wait",
-                 "reference": {"status": "matched", "request": 100, "ticks": 100_000},
-                 "candidate": {"status": "matched", "request": 108, "ticks": 108_500},
-                 "difference": 0, "tick_difference": 0, "verdict": "aligned"},
+                 "reference": {"status": "matched", "armed_request": 0, "request": 100,
+                               "ticks": 100_000},
+                 "candidate": {"status": "matched", "armed_request": 108, "request": 108,
+                               "ticks": 108_500},
+                 "difference": 0, "tick_difference": 0, "verdict": "aligned",
+                 "at_arming": "candidate"},
                 {"name": "star", "kind": "mark",
-                 "reference": {"status": "matched", "request": 900, "ticks": 900_000},
-                 "candidate": {"status": "matched", "request": 939, "ticks": 939_000},
-                 "difference": 31, "tick_difference": 30_500, "verdict": "outside"},
+                 "reference": {"status": "matched", "armed_request": 0, "request": 900,
+                               "ticks": 900_000},
+                 "candidate": {"status": "matched", "armed_request": 0, "request": 939,
+                               "ticks": 939_000},
+                 "difference": 31, "tick_difference": 30_500, "verdict": "outside",
+                 "at_arming": None},
                 {"name": "door", "kind": "wait",
-                 "reference": {"status": "matched", "request": 1200, "ticks": 1_200_000},
-                 "candidate": {"status": "matched", "request": 1207, "ticks": 1_207_000},
-                 "difference": -1, "tick_difference": -1500, "verdict": "within"},
+                 "reference": {"status": "matched", "armed_request": 0, "request": 1200,
+                               "ticks": 1_200_000},
+                 "candidate": {"status": "matched", "armed_request": 0, "request": 1207,
+                               "ticks": 1_207_000},
+                 "difference": -1, "tick_difference": -1500, "verdict": "within",
+                 "at_arming": None},
                 {"name": "flag", "kind": "mark",
-                 "reference": {"status": "matched", "request": 1500, "ticks": 1_500_000},
-                 "candidate": {"status": "missed", "request": None, "ticks": None},
-                 "difference": None, "tick_difference": None, "verdict": "not_reached"},
+                 "reference": {"status": "matched", "armed_request": 0, "request": 1500,
+                               "ticks": 1_500_000},
+                 "candidate": {"status": "missed", "armed_request": 0, "request": None,
+                               "ticks": None},
+                 "difference": None, "tick_difference": None, "verdict": "not_reached",
+                 "at_arming": None},
             ],
         })
 
     def test_text_table(self):
         candidate = run("mark_missed", title=108, star=939, door=1207, flag=None,
-                        ticks={"title": 108_500})
-        code, out, err = self.call(run(), candidate, "--align", "title")
+                        ticks={"title": 108_500}, armed={"logo": 40, "title": 108})
+        code, out, err = self.call(run(armed={"logo": 40}), candidate, "--align", "title")
         self.assertEqual((code, err), (1, ""))
         self.assertEqual(out.splitlines(), [
             f"Route SHA-256 {ROUTE} grid 32x24",
             f"Program SHA-256 {PROGRAM}",
             "Reference completed, candidate mark_missed",
             "Alignment title (named) offset +8 ticks +8500",
-            "name   kind  reference  candidate  difference  ticks   verdict",
-            "logo   mark  40         40         -8          -8500   not_judged",
-            "title  wait  100        108        +0          +0      aligned",
+            "name   kind  reference  candidate  difference  ticks   verdict      note",
+            "logo   mark  40         40         -8          -8500   not_judged   at_arming both",
+            "title  wait  100        108        +0          +0      aligned      at_arming candidate",
             "star   mark  900        939        +31         +30500  outside",
             "door   wait  1200       1207       -1          -1500   within",
             "flag   mark  1500       missed     -           -       not_reached",
             ("Route comparison fail (outside_window, not_reached): judged 3, within 1, outside 1, "
-             "not reached 1, reference missing 0, largest difference 31, window 30, order pass"),
+             "not reached 1, reference missing 0, largest difference 31, matched at arming 1, "
+             "window 30, order pass"),
         ])
         code, out, _ = self.call(run(star=900, door=910), run(star=915, door=905))
         self.assertEqual(code, 1)
-        self.assertEqual(out.splitlines()[3], "Alignment logo (first matched in both) offset +0 ticks +0")
+        self.assertEqual(out.splitlines()[3],
+                         "Alignment logo (first matched in both) offset +0 ticks +0")
         self.assertEqual(out.splitlines()[-2], "Order fail: reference has star before door, "
                                                "candidate has them the other way round")
         code, out, _ = self.call(run(), run("mark_missed", star=None), "--align", "star")
@@ -521,14 +619,20 @@ class RouteCompare(unittest.TestCase):
         cases = (
             (run(), run(), [], 0,
              ("Route comparison pass: judged 4, within 4, outside 0, not reached 0, "
-              "reference missing 0, largest difference 0, window 30, order pass")),
+              "reference missing 0, largest difference 0, matched at arming 0, window 30, "
+              "order pass")),
+            (run(armed={"star": 900}), run(armed={"star": 900, "flag": 1500}), [], 0,
+             ("Route comparison pass: judged 4, within 4, outside 0, not reached 0, "
+              "reference missing 0, largest difference 0, matched at arming 2, window 30, "
+              "order pass")),
             (run(star=900, door=910), run("mark_missed", star=915, door=905, flag=None), [], 1,
              ("Route comparison fail (not_reached, order): judged 4, within 3, outside 0, "
-              "not reached 1, reference missing 0, largest difference 15, window 30, order fail")),
+              "not reached 1, reference missing 0, largest difference 15, matched at arming 0, "
+              "window 30, order fail")),
             (run(), run("mark_missed", star=None), ["--align", "star"], 1,
              ("Route comparison fail (alignment_unmatched): judged 0, within 0, outside 0, "
-              "not reached 0, reference missing 0, largest difference none, window 30, "
-              "order not_checked")),
+              "not reached 0, reference missing 0, largest difference none, matched at arming 0, "
+              "window 30, order not_checked")),
         )
         for reference, candidate, options, status, line in cases:
             with self.subTest(line=line):
@@ -547,7 +651,8 @@ class RouteCompare(unittest.TestCase):
 
     def test_exit_status_of_the_command(self):
         with tempfile.TemporaryDirectory() as tmp:
-            files = {"exact": run(), "late": run(star=931), "other": report(actions(EXACT), route="c3" * 32)}
+            files = {"exact": run(), "late": run(star=931),
+                     "other": report(actions(EXACT), route="c3" * 32)}
             for name, content in files.items():
                 (Path(tmp) / f"{name}.json").write_text(json.dumps(content))
             (Path(tmp) / "broken.json").write_text("{")

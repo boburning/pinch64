@@ -10,7 +10,10 @@ The alignment action is `--align NAME`, or else the first action in file order
 that both runs matched. Its offset, the candidate's request minus the
 reference's, is taken from every candidate request. Each later action must
 then be within `--window` requests of the reference, and the matched actions
-must come in the same order in both runs.
+must come in the same order in both runs. A run that stopped before its
+route's end fails. An action matched at its armed request is noted as
+`at_arming`: its picture was already showing, so its request says when it
+was armed and not when the picture appeared.
 
 Only `format`, `version`, `cartridge_sha256`, `input` and `route` are read.
 The result is evidence within the window only. It never shows that either
@@ -39,6 +42,8 @@ ROUTE_STATUSES = ("completed", "wait_timed_out", "mark_missed", "budget_exhauste
 ACTION_STATUSES = {"wait": ("matched", "timed_out", "pending", "not_armed"),
                    "mark": ("matched", "missed", "pending", "not_armed")}
 JUDGED = ("within", "outside", "not_reached", "reference_missing")
+# The run ended before the route did, so later input was not used.
+STOPPED = ("wait_timed_out", "budget_exhausted", "halted", "interrupted")
 
 
 class Refusal(ValueError):
@@ -142,19 +147,23 @@ def action_of(action):
         unsigned(armed, U32, "armed_request")
     if (armed is None) != (status == "not_armed"):
         raise Refusal("armed_request disagrees with the status")
-    sighting = [key in action for key in ("request", "ticks", "distance")]
+    # A match is reported whole: its first request, ticks, distance and last request.
+    row = [key in action for key in ("request", "ticks", "distance", "last_request")]
     request = ticks = None
     if status == "matched":
-        if not all(sighting):
-            raise Refusal("matched without request, ticks and distance")
+        if not all(row):
+            raise Refusal("matched without request, ticks, distance and last_request")
         request = unsigned(action["request"], U32, "request")
         ticks = unsigned(action["ticks"], U64, "ticks")
         unsigned(action["distance"], U32, "distance")
         if request < armed:
             raise Refusal("matched before it was armed")
-    elif any(sighting):
-        raise Refusal("request, ticks or distance without a match")
-    return {"name": name, "kind": kind, "status": status, "request": request, "ticks": ticks}
+        if unsigned(action["last_request"], U32, "last_request") < request:
+            raise Refusal("last_request is before request")
+    elif any(row):
+        raise Refusal("request, ticks, distance or last_request without a match")
+    return {"name": name, "kind": kind, "status": status, "armed_request": armed,
+            "request": request, "ticks": ticks}
 
 
 def compare(reference, candidate, align, window):
@@ -202,15 +211,23 @@ def compare(reference, candidate, align, window):
             verdict = "not_judged"
         else:
             verdict = "within" if abs(difference) <= window else "outside"
+        # Matched at the armed request: the picture was showing before the action looked.
+        early = [role for role, run in (("reference", first), ("candidate", second))
+                 if run["request"] is not None and run["request"] == run["armed_request"]]
+        shown = ("status", "armed_request", "request", "ticks")
         rows.append({
             "name": first["name"], "kind": first["kind"],
-            "reference": {key: first[key] for key in ("status", "request", "ticks")},
-            "candidate": {key: second[key] for key in ("status", "request", "ticks")},
+            "reference": {key: first[key] for key in shown},
+            "candidate": {key: second[key] for key in shown},
             "difference": difference, "tick_difference": tick_difference, "verdict": verdict,
+            "at_arming": "both" if len(early) == 2 else early[0] if early else None,
         })
 
     counts = {verdict: sum(row["verdict"] == verdict for row in rows) for verdict in JUDGED}
-    counts = {"judged": sum(counts.values()), **counts}
+    # Of the actions whose requests the verdict uses.
+    noted = sum(row["at_arming"] is not None for row in rows
+                if row["verdict"] in ("aligned", "within", "outside"))
+    counts = {"judged": sum(counts.values()), **counts, "at_arming": noted}
     differences = [abs(row["difference"]) for row in rows if row["verdict"] in ("within", "outside")]
     order, pair = "not_checked", None
     if aligned:
@@ -226,7 +243,7 @@ def compare(reference, candidate, align, window):
 
     failures = [reason for reason, failed in (
         ("reference_not_completed", reference["status"] != "completed"),
-        ("candidate_wait_timed_out", candidate["status"] == "wait_timed_out"),
+        (f"candidate_{candidate['status']}", candidate["status"] in STOPPED),
         ("alignment_unmatched", not aligned),
         ("outside_window", counts["outside"]),
         ("not_reached", counts["not_reached"]),
@@ -262,6 +279,7 @@ def counts_line(result):
             f"within {counts['within']}, outside {counts['outside']}, "
             f"not reached {counts['not_reached']}, reference missing {counts['reference_missing']}, "
             f"largest difference {'none' if largest is None else largest}, "
+            f"matched at arming {counts['at_arming']}, "
             f"window {result['window']}, order {result['order']}")
 
 
@@ -284,9 +302,10 @@ def text(result):
         lines.append(f"Alignment {alignment['name']} ({chosen}) not matched in both")
     else:
         lines.append("Alignment none: no action matched in both")
-    table = [("name", "kind", "reference", "candidate", "difference", "ticks", "verdict")]
+    table = [("name", "kind", "reference", "candidate", "difference", "ticks", "verdict", "note")]
     table.extend((row["name"], row["kind"], seen(row["reference"]), seen(row["candidate"]),
-                  signed(row["difference"]), signed(row["tick_difference"]), row["verdict"])
+                  signed(row["difference"]), signed(row["tick_difference"]), row["verdict"],
+                  f"at_arming {row['at_arming']}" if row["at_arming"] else "")
                  for row in result["actions"])
     widths = [max(map(len, column)) for column in zip(*table)]
     lines.extend("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip()

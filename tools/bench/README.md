@@ -2027,11 +2027,13 @@ later.
 
 The comparison passes only when all of these hold:
 
-- the reference route's `status` is `completed`, since a run that stopped
-  short is not a scoring run;
-- the candidate's is not `wait_timed_out`, because that run stopped and
-  used no later input. Any other candidate status is reported and fails
-  only through its actions;
+- the reference route's `status` is `completed`, since any other run is
+  not a scoring run;
+- the candidate's is not `wait_timed_out`, `budget_exhausted`, `halted`
+  or `interrupted`. Each of those runs stopped before its route ended,
+  even one that shows every action matched, and the failure names the
+  status. A candidate whose route reached its end with `mark_missed` is
+  reported and fails only through its actions;
 - the alignment action matched in both runs and at least one action is
   judged;
 - no judged action is `outside`, `not_reached` or `reference_missing`;
@@ -2045,11 +2047,25 @@ a failure, the counts and the largest absolute difference among `within`
 and `outside` actions. `--json` prints the same facts as one
 `pinch64-route-comparison` version 1 object.
 
+The note `at_arming reference`, `candidate` or `both` (JSON `at_arming`)
+marks an action whose `request` equals its `armed_request` in that
+report. Its picture was already showing when the action was armed, so
+the request says when it was armed and not when the picture appeared,
+and its difference is [no measurement](../../docs/TESTING.md#routes) of
+the machines. The comparison does not fail on it. `matched at arming`
+counts these among the alignment action and the `within` and `outside`
+actions, the ones whose requests the verdict uses. A pass with a count
+above 0 rests partly on arming times, most of all when the alignment
+action has the note. Change the route to arm that action before the
+earliest request at which its picture can show, and run both machines
+again.
+
 The exit status is 0 for a pass and 1 for a failed comparison. It is 2
 for a usage error or files that cannot be compared: a file that is not a
-version 2 report of a `--route` run, a member of the wrong type, reports
-of different route files, images or grids, different action names or
-order, or an `--align` name the route does not have. A refusal names the
+version 2 report of a `--route` run, a member of the wrong type, a
+matched action without its `last_request` or with one before its
+`request`, reports of different route files, images or grids, different
+action names or order, or an `--align` name the route does not have. A refusal names the
 reference or candidate report and, where it applies, an action by its
 position. It prints no path, name or digest.
 
