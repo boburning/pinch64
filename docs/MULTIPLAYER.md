@@ -652,8 +652,9 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   no longer match, and the player stops for both. This is not the
   [canonical state hash](#deterministic-session-contract): it costs
   microseconds and never waits for a GPU, but a difference in RDRAM counts
-  only once the game acts on it. A machine that halts sends no more checks,
-  so if only one does, the other player goes on alone. It finds faults and not cheating.
+  only once the game acts on it. A machine that halts sends no more checks.
+  If only one does and no earlier check differed, the other player goes on
+  alone. The comparison finds faults and not cheating.
 - **Progress.** The player service starts every room without a save or Paks
   and keeps nothing of it. Restart, save states, cheats and the speed
   controls do not work in a room.
