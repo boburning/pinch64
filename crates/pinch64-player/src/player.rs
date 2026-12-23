@@ -1170,6 +1170,9 @@ struct Exchange {
     gameshark: AtomicBool,
     /// The profile's fast-forward limit and slow-motion speed.
     speed: Mutex<SpeedSettings>,
+    /// Let this player's machine alone see other buttons in a room.
+    #[cfg(test)]
+    tamper: AtomicBool,
 }
 
 impl Output {

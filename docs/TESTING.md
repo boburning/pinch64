@@ -4021,7 +4021,8 @@ independent expectation is one `cartridge run --replay-trace` of both
 scripts merged, with every entry the delay later and the connected ports at
 rest before that. JSON reports also give why the other player left, the
 first request (counted from 1) with its controllers at rest, and the longest
-wait for its entry. Requests run as fast as both machines allow, so this
+wait for its entry. A run stops with a `problem` where the two machines no
+longer [match](MULTIPLAYER.md#two-player-rooms). Requests run as fast as both machines allow, so this
 says nothing about play at real time. The invitation file admits its
 reader. Keep it out of logs and delete it afterwards.
 
@@ -4041,15 +4042,21 @@ The [player service's room
 tests](../crates/pinch64-player/src/player/room_tests.rs) run two whole
 players in real time over loopback, without a renderer. Both must record the
 same controllers for every request and the same machine after every
-sixteenth, and a separate machine given those controllers must match. They
-also cover refused actions, another game, giving up on either side, a player
+sixteenth, and a separate machine given those controllers must match. One
+test changes the buttons that a single machine sees, and both players must
+stop at the same request. They also cover refused actions, another game, giving up on either side, a player
 who asks to come in without an invitation, a host that was asked ten times,
 a stalled player, pauses that either side starts and ends, one who leaves and
 a game that halts. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,
 release build), two players of the authored guest kept 59.8 requests a
 second at delays 0, 1 and 3, and two of a private commercial game rendered
 on lavapipe matched for 1,107 requests at 24 a second, all that the
-container's CPU could draw. Real-time play with rendering at full speed and
+container's CPU could draw. The comparison of the machines was tried with
+that game and the headless command, rendered on lavapipe with delay 2: no
+alarm in 2,300 requests that reach play, and none for single bits of RDRAM
+or one-request button changes that the game never acted on. Six requests of
+other input on one side, in a menu and in play, were noticed within three
+requests of the first, and both sides stopped at the same one. Real-time play with rendering at full speed and
 audible sound have not been observed.
 
 The [Slint player's room tests](../crates/pinch64-slint/src/app/room.rs)

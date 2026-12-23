@@ -168,6 +168,7 @@ pub(super) fn message(ui: &AppWindow, problem: RoomProblem) -> SharedString {
         RoomProblem::Differs => text.get_differs(),
         RoomProblem::Gone => text.get_gone(),
         RoomProblem::TurnedAway => text.get_turned_away(),
+        RoomProblem::Parted => text.get_parted(),
     }
 }
 
@@ -388,7 +389,8 @@ impl Desktop {
             .and_then(|room| room.departed)
             .filter(|_| !self.rooms.view.departed);
         self.rooms.view.playing = playing;
-        if !playing {
+        // Nobody is left to compare it with.
+        if !playing || departed {
             self.rooms.view.joined = SharedString::default();
             self.rooms.compare = None;
         }
@@ -579,6 +581,28 @@ mod tests {
         rig.tap(" ");
         assert!(told());
         assert_eq!(steps(), RoomStep::Choose);
+        // In a small window the note moves the button, which stays in sight.
+        rig.press("Back to Home");
+        rig.ui
+            .window()
+            .set_size(slint::LogicalSize::new(420., 400.));
+        rig.press("Play with another player…");
+        let field = rig.find("Invitation").unwrap();
+        field.set_accessible_value("pinch64-room/1/half");
+        settle();
+        for key in [Key::Tab, Key::Tab, Key::DownArrow] {
+            rig.tap(key);
+        }
+        rig.tap(" ");
+        assert!(told());
+        settle();
+        let join = rig.find("Join a game…").unwrap();
+        let bottom = join.absolute_position().y + join.size().height;
+        assert!(bottom <= 400., "{bottom}");
+        rig.ui
+            .window()
+            .set_size(slint::LogicalSize::new(700., 660.));
+        settle();
         // A complete one asks for the game, which this backend can't.
         field.set_accessible_value(format!(" {INVITE}\n"));
         settle();
@@ -977,10 +1001,13 @@ mod tests {
         rig.see(
             Phase::Interrupted,
             Pending::None,
-            Problem::GameStopped,
+            Problem::Room(RoomProblem::Parted),
             Some(room),
         );
         settle();
+        assert!(rig.find("Game stopped").is_some());
+        let why = rig.ui.global::<RoomMessages>().get_parted();
+        assert!(rig.find(&why).is_some());
         assert!(rig.find("End game").is_some());
         assert!(rig.find("Resume").is_none());
         rig.tap(Key::Return);
@@ -1158,6 +1185,7 @@ mod tests {
         assert!(paused(&guest) && guest.ui.get_room().menu);
         let gone = "The other player is gone. You can keep playing, and their controller rests.";
         assert!(guest.find(gone).is_some());
+        assert!(guest.find(&joined).is_none() && guest.ui.get_room().joined.is_empty());
         guest.press("Resume");
         until(&|| playing(&guest));
         guest.app.borrow_mut().request(&guest.ui, Intent::Pause);
