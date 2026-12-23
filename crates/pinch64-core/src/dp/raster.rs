@@ -135,8 +135,8 @@ fn triangle(edges: &[[u32; 2]; 4], clip: &Clip) -> (u64, u64) {
         };
         // Accu64 101949ce ZWE1: a line whose edges coincide still takes the
         // cost of a line. Edges that cross, or leave the scissor, were not
-        // measured and take none. As in paraLLEl-RDP, less than a quarter
-        // pixel is no crossing.
+        // measured and take none. As in paraLLEl-RDP, edges compare in
+        // whole quarter pixels and the scissor's left limit is inclusive.
         if left >> 14 <= right >> 14 && right >= bounds[0] && left < bounds[1] {
             let width = right.min(bounds[1]) - left.max(bounds[0]);
             total.0 += 1;
@@ -332,6 +332,9 @@ mod tests {
             [first, [0; 2], [x << 16, 0], [(x + 32) << 16, 0]]
         };
         assert_eq!(cost(bar(32), OPAQUE, clip), expected);
+        // Its right edge is the scissor's left limit: lines without pixels.
+        let touching = cost(bar(0), OPAQUE, clip);
+        assert!(0 < touching && touching < expected);
         for outside in [
             rectangle([64, 90], [16, 48]),
             rectangle([32, 64], [48, 60]),

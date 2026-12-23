@@ -4340,8 +4340,10 @@ and image read, all taken from the state at the command.
 - Lines and widths are clipped to the scissor, including its interlace
   field. A triangle's span is taken at the middle of each line, or the
   nearest quarter line covered. A line whose edges coincide costs the
-  fixed part. That is within 5% with depth compare, and about 9% too much
-  without it, of Accu64's
+  fixed part. In raw MI.DP that is within 5% with depth compare, and about
+  9% too much without it in
+  [pilot values](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/src/rdp/rdp_zero_width.inc),
+  of Accu64's
   [zero-width edges](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#zero-width-edge-service-by-height).
 
 Without the pixels, the model cannot tell which depth tests fail and
@@ -4349,8 +4351,8 @@ charges each as a pass. Of the modeled time, the cases that fail all of
 them mostly take 0.46 to 0.7 on hardware, and up to 0.86 in two cycles
 at 16 bits. Scenes with much hidden overdraw are charged too much.
 Compare-only and update-only depth are charged as both, and 4- and 8-bit
-color images as 16-bit. Lines outside the scissor or with crossed edges
-are charged nothing, which was not measured. In fill cycle, triangles and
+color images as 16-bit. Lines outside the scissor, or whose edges cross by
+a quarter pixel or more, are charged nothing, which was not measured. In fill cycle, triangles and
 texture rectangles still take only issue time. Active VI and other RDRAM
 traffic, which slow the console further, are not included.
 
