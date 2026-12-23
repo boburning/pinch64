@@ -98,7 +98,7 @@ Four rules hold the design together:
 
 ### Curated data and a finite catalogue
 
-The N64 has about 388 official releases across all regions ([list](https://en.wikipedia.org/wiki/List_of_Nintendo_64_games)), and a released game does not change. Regions and revisions make more ROM images than titles; that number was not counted here. Both facts make per-game data cheaper to keep than on a platform that still grows:
+Wikipedia lists 388 official N64 games across all regions, without the 64DD ([list](https://en.wikipedia.org/wiki/List_of_Nintendo_64_games)), and a released game does not change. Regions and revisions make more ROM images than titles; that number was not counted here. Both facts make per-game data cheaper to keep than on a platform that still grows:
 
 - A checked fact about a ROM image stays true. It needs a new check only when this project's own runtime changes, and agents can rerun those checks.
 - The work is bounded, and the most-played games can come first.
@@ -115,7 +115,7 @@ Three rules keep the cost manageable:
 
 - Curated data may improve a game. It is never needed to run one, which is the fallback rule above.
 - Each entry records what checked it. An entry that fails its check is dropped, not worked around.
-- Curate where a measurement shows a gain. Phase A reports each game's A1 and A2 measures twice: with the automatic map alone, and after the manual facts that A4 counts. The difference, set against the cost per fact, says whether curated maps are worth shipping. It is reported and is not a gate.
+- Curate where a measurement shows a gain. Phase A reports each game's A1 and A2 measures twice: for the automatic map alone, and for the map after the manual facts that A4 counts. Both are scored after discovery ends, so the scoring route stays hidden from it. The difference, set against the cost per fact, says whether curated maps are worth shipping. It is reported and is not a gate.
 
 This is an option to explore. Nothing else in this proposal waits for it.
 
@@ -140,17 +140,18 @@ The parts of one game sum to 102–112%, because the timers cost 9–19% of thre
 They decide three things:
 
 - **The CPU switch is worth testing and is not the main speed lever.** If compiled CPU code cost nothing, the gain in emulation-thread CPU time on this host would be at most 1.23 to 1.53 times.
-- **More of the thread goes to the graphics path than to the CPU interpreter,** in six of the seven games over the whole window, and slightly less in the seventh. That holds with and without the timer correction. So work on the graphics path goes ahead of the code generator comparison. This ranks where time goes; it is not a saving. A display-list renderer replaces that time with its own display-list parsing, transforms, texture handling and draw submission, and it leaves display-list building in the CPU interpreter, scan-out and frame-buffer write-back.
-- **There is a cheaper first target for some games.** In two of the seven, compiled RSP code returns to the core about 45,000 times per field, and 85–90% of those returns are reads of `DPC_CURRENT` in a short loop that waits for the RDP. A second loop shape holds most of a third game's returns. [#1856](https://github.com/boburning/pinch64/pull/1856) passes the idle laps of such waits at once on the research path. It looks for no loop shape: after the read, the core's own step runs the next words ahead, and the lap is idle if they return to the read with nothing changed. In all seven games, every field's guest time, picture hash, audio hash and state hash over 3,000 fields is the same as when every lap runs. Emulation-thread CPU time fell by 31–39% in one game, 20–32% in a second and between −1% and 12% in a third, over three rounds on a host that other work shared. A fourth game passes few laps, and three pass none; those four moved between −9% and +5%, which is the noise of the comparison.
+- **More of the thread goes to the graphics path than to the CPU interpreter,** in six of the seven games over the whole window, and slightly less in the seventh. That holds with and without the timer correction. So work on the graphics path goes ahead of the code generator comparison. That order is provisional until the split is measured on a hardware GPU and with idle waits passed. This ranks where time goes; it is not a saving. A display-list renderer replaces that time with its own display-list parsing, transforms, texture handling and draw submission, and it leaves display-list building in the CPU interpreter, scan-out and frame-buffer write-back.
+- **There is a cheaper first target for some games.** In two of the seven, compiled RSP code returns to the core about 45,000 times per field, and 85–90% of those returns are reads of `DPC_CURRENT` in a short loop that waits for the RDP. A second loop shape holds most of a third game's returns. [#1856](https://github.com/boburning/pinch64/pull/1856) passes the idle laps of such waits at once on the research path. It looks for no loop shape: after the read, the core's own step runs the next words ahead, and the lap is idle if they return to the read with nothing changed. In all seven games, every field's guest time, picture hash, audio hash and state hash over 3,000 fields is the same as when every lap runs. Emulation-thread CPU time fell by 31–39% in one game, 20–32% in a second and between −1% and 12% in a third, over three rounds on a host that other work shared. A fourth game passes few laps, and three pass none; those four moved between −9% and +5% over two rounds, which is the noise of the comparison.
 
-- **A hardware GPU gives the same picture in totals.** A separate session ran three of the games on a Steam Deck OLED at the commit reviewed in #1856, in two rounds with one process at a time. Its raw logs were not read here.
-  - The research runtime took 2.5 to 3.4 times less emulation-thread CPU time than the ordinary machine, and 2.1 to 2.7 times less wall time: 11.7–15.1 ms per field against 26.8–33.2 ms. A field lasts 16.7 ms.
-  - Passing idle waits took 37%, 33% and 9% off the thread, close to the cloud medians. Reports were byte-identical with laps passed and with every lap run.
-  - The emulation thread used 66–71% of wall time and all other threads under 1 ms per field. For 3.6–4.4 ms per field the thread was not on a CPU; how much of that is a wait for the GPU was not measured.
+  The idle waits were part of the graphics path above, so its share is smaller in those games with the waits passed. The split has not been measured again with them passed.
 
-  So the emulation thread is still the limit on that device. The split inside it between the graphics path and the interpreter is still measured only with a software rasterizer.
+- **A hardware GPU gives the same picture in totals.** A separate session ran three of the games on a Steam Deck OLED at commit `92135ae7` of #1856, in two rounds with one process at a time. Its raw logs were not read here.
+  - With idle waits passed, the research runtime took 11.7–15.1 ms of wall time per field. The ordinary machine took 26.8–33.2 ms, which is 2.1 to 2.7 times as much, and 2.5 to 3.4 times as much emulation-thread CPU time. A field lasts 16.7 ms.
+  - With every lap run, the research runtime took 12.8–20.7 ms per field, over a field's time in two of the three games. The ordinary machine took 1.6 to 2.1 times as much wall time and 1.7 to 2.4 times as much thread time.
+  - Passing idle waits took 37%, 33% and 9% off the thread, against cloud medians of 37%, 25% and 8%; the second is above its cloud range. Reports were byte-identical with laps passed and with every lap run.
+  - With laps passed, the emulation thread used 66–71% of wall time and all other threads under 1 ms per field. For 3.7–4.4 ms per field the thread was not on a CPU; how much of that is a wait for the GPU was not measured.
 
-  The idle waits were part of the graphics path above. Without them, the graphics path in the first two games would be about 44% of the thread, not 56–62%, by arithmetic and not by a new measurement. It still exceeds the interpreter's share.
+  So on that device the emulation thread's CPU time is about two thirds of wall time and no other thread is busy. The rest is not attributed. The split inside the thread between the graphics path and the interpreter is still measured only with a software rasterizer.
 
 A third, smaller measurement counted frames against the exact machine. **Slowdown removal is real but narrow in attract sequences.** The coarse contract drew up to 1.1% more frames in five games, and half the CPU cost brought that to 0.2–2.7%. Two of the seven are known to follow frame time. One drew 13% more frames under the coarse contract and 15% more at half the CPU cost; one stretch went from about 300 frames per 600 fields to about 590. The other drew 0.0% and 1.2% more. Heavy scenes in play were not measured.
 
@@ -165,7 +166,7 @@ Native builds are still tested, because they are the goal and because some hosts
 | A1. Can agents derive the code map without a decompilation? | Static analysis of the ROM, plus what the machine observed on discovery routes and machine play | On the scoring route, run on the interpreted base runtime, after the first action in play: the share of retired instructions that lie inside mapped functions. A function counts only if its range holds no other call target retired on that route. Against each key: reported function starts that are absent from it, and library names right, wrong and unknown |
 | A2. Does the map make a working native build? | Generate code from the map and the ROM before the run. Run it with the game's own kernel on the base runtime, with the interpreter covering the rest | Replay of the scoring route's bus log, with a checkpoint at every field: RAM and registers against the interpreter. The share of retired instructions that ran inside a compiled mapped function. The final state of a live run of the scoring route |
 | A3. Can a kit carry a gain that a player sees, checked on that game? | Find the highest slowdown-removal setting that passes the game's route. Or raise the frame rate by a method from a written catalogue, with no decompilation | Distinct game-drawn frames per guest second, in guest time. A frame is a flip to a picture that differs from the one before. The span lies between two named actions in play, chosen before the run |
-| A4. What does a game cost? | Record agent session hours, machine hours, CI minutes, and every manual fact and patch, per game. An agent session hour is an hour of wall time in which an agent session works on that game. Count work on shared tools separately. Keep the A1 and A2 measures from before the first manual fact, so that both can be reported | Median over the five, and the fifth against the first in the fixed order |
+| A4. What does a game cost? | Record agent session hours, machine hours, CI minutes, and every manual fact and patch, per game. An agent session hour is an hour of wall time in which an agent session works on that game. Count work on shared tools separately. Keep a copy of the map from before the first manual fact. The scoring agent scores both maps after discovery. The gates use the final map | Median over the five, and the fifth against the first in the fixed order |
 
 **Gate.** All of:
 
@@ -254,7 +255,7 @@ Every game runs on it, with or without a kit, so it is no longer a side track. P
 - **CPU cost as a setting.** The contract fixes it at two ticks per instruction for every title. Make it a kit setting. It is what slowdown removal changes. The speed-test record already shows the need: one game fell short of audio in a level load at two ticks and not at one.
 - **A timing record across the corpus.** Coarse timing is the one link that no exact check covers. Run each timing setting over the authorized library on scripted input and record which games change in task sequence, audio, saves or named actions. The result bounds the risk and seeds each kit's timing settings. It is mostly machine time, and it is reported, not gated.
 
-**Order.** Work on this gate runs alongside phase A, not after it. The Steam Deck totals in [section 5](#5-phase-a--the-factory-test) put the research runtime at or under a field's time in three attract sequences where the ordinary machine took about twice that, so this gate is the nearest gain a player would see. That is a reason for the order, not evidence that the gate passes: the run was three games without play, and the gate is six games in play, measured in the cloud.
+**Order.** Work on this gate runs alongside phase A, not after it. The Steam Deck totals in [section 5](#5-phase-a--the-factory-test) put the research runtime, with idle waits passed, at 11.7–15.1 ms per field in three attract sequences, under a field's 16.7 ms, where the ordinary machine took 1.6 to 2.0 times a field. So this gate is the nearest gain a player would see. That is a reason for the order, not evidence that the gate passes: the run was three games without play, and the gate is six games in play, measured in the cloud.
 
 Whether the base runtime may be a default, or the beta's mode, stays the owner's decision. D23's one guest-fidelity contract does not allow it today.
 
@@ -276,7 +277,7 @@ These are decisions, not gates: each is a yes or no on an issue, and none needs 
 | [D29](../DECISIONS.md#d29-delivery-boundaries): shipped facts | D29 already allows shipped and learned facts to assist. Confirm that kit settings are such facts |
 | Kits and the publication rule | Decide whether a kit may publish a code map derived from a commercial ROM, and guarded patches and routes. The current publication list names none of them. Until then such maps stay in private sessions and a published kit holds identity and settings. If the answer is no, the Build step derives the map on the player's device with the same analyser, as N64Recomp-X does |
 | D23 and D30: coarse timing in the player | Allow the base runtime as a named, opt-in mode after its gate. Decide separately whether the beta may ship it. Every native build runs under it |
-| The base runtime's work | [Section 7](#7-the-base-runtime) replaces the speed-test plan's next step, an adoption proposal that starts with a Deck check. Accept that change, and that the Deck run becomes an optional confirmation |
+| The base runtime's work | [Section 7](#7-the-base-runtime) replaces the speed-test plan's next step, an adoption proposal that starts with a Deck check. Accept that change, and that the Deck run is a confirmation and not a gate. An agent session on the owner's Deck has since run the totals in [section 5](#5-phase-a--the-factory-test) |
 | D07 and D09: a second renderer | Decide after the graphics switch passes its gate |
 | Adopted recompilation stack | Decide on N64Recomp and N64ModernRuntime as [dependencies](../DEPENDENCIES.md#planned-adoption) only if the kernel switch passes its gate, or if phase A falls back to it |
 | D28 and [D32](../DECISIONS.md#d32-delivery-boundaries): enhancements and native 1× | Keep both for Exact. Decide on built games after phase D's first method passes |
@@ -287,23 +288,23 @@ These are decisions, not gates: each is a yes or no on an issue, and none needs 
 
 ### Owner's answers so far
 
-The owner gave these answers in the planning session on 2026-12-22. They take effect when this proposal merges or when the owner records them on the issues, whichever comes first. Rows not listed here are still open.
+The owner gave these answers in the planning session on 2026-12-22. They take effect when they are recorded on the issues, which the owner asked for once this proposal merges. Merging this file alone changes no decision. Rows not listed here are still open.
 
 | Decision | Answer |
 |---|---|
-| A per-game factory | Authorized as headless research. Phase A may start |
+| A per-game factory | Authorized as headless research. Phase A may start once that is recorded |
 | E20 checkpoints on #3 and #4 | Close as superseded, not as passed |
 | [#10](https://github.com/boburning/pinch64/issues/10): compiled CPU units in the ordinary machine | Stop further recognizers and units. Keep the measured results |
-| Kits and the publication rule | No published code maps for now. Maps stay in private sessions and the Build step derives them on the player's device. Revisit if that proves too slow, or if phase A shows that [curated entries](#curated-data-and-a-finite-catalogue) improve builds enough to be worth shipping |
-| D23 and D30: coarse timing in the player | Allowed only as a named, opt-in mode after its gate. Whether the beta ships it stays open. Exact stays the default |
+| Kits and the publication rule | No published code maps for now. Maps stay in private sessions and the Build step derives them on the player's device. Revisit if that proves too slow, or if phase A shows that [curated entries](#curated-data-and-a-finite-catalogue) improve builds enough to be worth shipping. Guarded patches and routes are not answered yet |
+| D23 and D30: coarse timing in the player | Intended: allowed only as a named, opt-in mode after its gate. Approval is recorded after the gate's result, as [reconsidering a choice](../DECISIONS.md#reconsidering-a-choice) requires. Whether the beta ships it stays open. Exact stays the default |
 | Removing the native CPU path | Not yet. Freeze it, and decide after the code generator comparison |
 | The wait-loop change in [#1856](https://github.com/boburning/pinch64/pull/1856) | Accept into the research branch after a review of its final head |
-| Paired base-runtime against ordinary run on a real GPU | Wanted before graphics work is ranked against CPU work, not optional. A Steam Deck run has given totals, in [section 5](#5-phase-a--the-factory-test). The split inside the emulation thread is still open there |
+| Paired base-runtime against ordinary run on a real GPU | Wanted before the order of graphics work and CPU work is treated as settled. It is not a gate: the order in [section 5](#5-phase-a--the-factory-test) stands as provisional until then. An agent session on the owner's Steam Deck runs it, so it needs no action by the owner. That session has given totals. The split inside the emulation thread is still open there |
 | Order of the base runtime's gate | Work on it alongside phase A, not after. See [section 7](#7-the-base-runtime) |
 | Community codes | Lean: re-derive effects, do not copy Project64's files. Decide before any is shipped |
-| Review of kit-only changes | Full review until several kits exist |
+| Review of kit-only changes | Full review for now. Revisit when several kits exist; the number is not set |
 
-The new goal statement, a second renderer, the adopted recompilation stack and enhancements for built games wait for their evidence, as the table above says.
+The new goal statement, a second renderer, the adopted recompilation stack and enhancements for built games wait for their evidence, as the decisions table says.
 
 ### Owner confirmations
 
@@ -313,7 +314,7 @@ Optional. Each adds evidence that agents cannot produce. None is a gate.
 |---|---|
 | Playing a built game | Feel, input latency and sound that scripted routes do not judge |
 | A gain in motion | Whether slowdown removal or an enhancement looks right |
-| Paired base-runtime against ordinary run on the Steam Deck and the owner's PC | Real frame rate and pacing on a real GPU |
+| Paired base-runtime against ordinary run on the Steam Deck and the owner's PC | Real frame rate and pacing on a real GPU. An agent session on the Deck has run totals for three games, in [section 5](#5-phase-a--the-factory-test). The PC is open |
 | A run on an Android phone or a Mac | Device evidence for that host |
 
 ## 10. What stops and what continues
