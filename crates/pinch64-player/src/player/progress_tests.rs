@@ -79,6 +79,7 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
     )
     .unwrap();
     let state_files = StateFiles::new(&progress, &session);
+    let left_off = state_files.left_off(&session, Mounted::new(&session, &progress));
     Active {
         #[cfg(feature = "native-cpu")]
         native: pinch64_core::NativeCpu::default(),
@@ -86,6 +87,9 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         session,
         progress,
         states: Default::default(),
+        undo: None,
+        undo_load: UndoLoad::Nothing,
+        left_off,
         state_files,
         pacer: Pacer::new(60.0),
         fast: None,
@@ -1583,6 +1587,7 @@ fn a_game_opened_with_a_cheat_file_runs_its_codes_and_saves_apart() {
         boot(Some(AddOn::Cheats {
             file: file.clone(),
             on: on.map(|on| on.iter().map(|&name| name.to_owned()).collect()),
+            patch: None,
         }))
     };
     let lines = |lines: &[&str]| Ok(Some(lines.iter().map(|&line| line.to_owned()).collect()));
@@ -2027,4 +2032,344 @@ fn a_cartridge_clock_goes_back_only_with_a_state_of_this_session() {
     assert!(active.session.set_cartridge_clock(later));
     assert_eq!(active.load_state(0), StateResult::Loaded);
     assert_eq!(active.session.cartridge_clock(), Some(later));
+}
+
+#[test]
+fn a_load_can_be_undone_and_redone() {
+    let scratch = Scratch::new("undo-load");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let digest = |active: &Active| active.session.machine().state_digest();
+    step(&mut active);
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    let saved = digest(&active);
+    step(&mut active);
+    let played = digest(&active);
+    assert_eq!(active.undo_load, UndoLoad::Nothing);
+    assert_eq!(active.load_state(0), StateResult::Loaded);
+    assert_eq!((digest(&active), active.undo_load), (saved, UndoLoad::Undo));
+    // Back to where it was, and then to where it was undone.
+    step(&mut active);
+    let later = digest(&active);
+    assert_eq!(active.undo_load(), StateResult::Undone);
+    assert_eq!(
+        (digest(&active), active.undo_load),
+        (played, UndoLoad::Redo)
+    );
+    assert_eq!(active.undo_load(), StateResult::Loaded);
+    assert_eq!((digest(&active), active.undo_load), (later, UndoLoad::Undo));
+
+    // A refused load keeps the point, and the slots stay as they were.
+    assert_eq!(active.load_state(1), StateResult::Unreadable);
+    assert_eq!(active.undo_load(), StateResult::Undone);
+    assert_eq!(digest(&active), played);
+    assert!(active.states[1].is_none());
+
+    // Cheats chosen since stay on.
+    let now = Cheats::parse("80003004 0001", 4 << 20).unwrap();
+    active.session.set_cheats(Some(now.clone()));
+    assert_eq!(active.undo_load(), StateResult::Loaded);
+    assert_eq!(active.session.cheats(), Some(&now));
+}
+
+#[test]
+fn undoing_a_load_cannot_replace_newer_progress() {
+    let scratch = Scratch::new("undo-progress");
+    let mut active = flash_guest(&scratch.0, 0x31);
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    assert_eq!(active.load_state(0), StateResult::Loaded);
+    finish_erase(&mut active);
+    let before = active.session.machine().state_digest();
+    for _ in 0..2 {
+        assert_eq!(active.undo_load(), StateResult::ProtectProgress);
+        assert_eq!(active.session.machine().state_digest(), before);
+        assert_eq!(active.undo_load, UndoLoad::Undo);
+    }
+}
+
+#[test]
+fn a_paused_game_undoes_a_load_until_it_restarts() {
+    let (_scratch, mut player) = advancing_player("undo-row", true);
+    wait_for(&mut player, &|view| view.revision.field >= 2);
+    let idle = |view: &Observation| view.pending == Pending::None;
+    let act = |player: &mut Player, action| {
+        assert!(player.request(action));
+        let view = wait_for(player, &idle);
+        assert_eq!(view.phase, Phase::Paused);
+        (view.state_result, view.undo_load)
+    };
+    act(&mut player, Action::Pause);
+    assert!(!player.request(Action::UndoLoad));
+    act(&mut player, Action::CaptureState);
+    let loaded = (StateResult::Loaded, UndoLoad::Undo);
+    let undone = (StateResult::Undone, UndoLoad::Redo);
+    assert_eq!(act(&mut player, Action::LoadState), loaded);
+    assert_eq!(act(&mut player, Action::UndoLoad), undone);
+    assert_eq!(act(&mut player, Action::UndoLoad), loaded);
+    let restarted = (StateResult::Restarted, UndoLoad::Nothing);
+    assert_eq!(act(&mut player, Action::Restart), restarted);
+    assert!(!player.request(Action::UndoLoad));
+    player.finish().unwrap();
+}
+
+/// A game that only waits, so a minute of it passes quickly.
+fn waiting_game(profile: &Path) -> Active {
+    let mut code = guest::vi_ntsc(0x2000);
+    code.extend([0x1000_ffff, 0]);
+    let mut bytes = guest::rom(code);
+    bytes[0x3f] = 0x50; // libdragon's header for Matsushita FlashRAM
+    boot(profile, "wait.z64", bytes)
+}
+
+fn play_a_minute(active: &mut Active) {
+    for _ in 0..61 * 60 {
+        let field = active.session.run_field_with_ports([None; gamepad::PORTS]);
+        assert_eq!(field, CartridgeField::Field);
+    }
+}
+
+#[test]
+fn a_game_goes_on_from_where_it_ended() {
+    let scratch = Scratch::new("left-off");
+    let digest = |active: &Active| active.session.machine().state_digest();
+    let mut active = waiting_game(&scratch.0);
+    assert!(active.continues_from().is_none());
+    play_a_minute(&mut active);
+    assert!(active.prepare_return(false));
+    active.keep_left_off();
+    let ended = digest(&active);
+    drop(active);
+    assert!(
+        kept_state(&scratch.0)
+            .to_str()
+            .unwrap()
+            .ends_with("-end.state")
+    );
+
+    let mut active = waiting_game(&scratch.0);
+    assert!(active.state_files.found.iter().all(Option::is_none));
+    assert!(active.continues_from().is_some());
+    step(&mut active);
+    let opened = digest(&active);
+    // A moment's look at the game leaves the point for the next time.
+    active.keep_left_off();
+    assert_eq!(active.continue_game(), StateResult::Loaded);
+    assert_eq!(digest(&active), ended);
+    assert!(active.continues_from().is_none());
+    assert_eq!(active.continue_game(), StateResult::LoadFailed);
+    assert_eq!(active.undo_load(), StateResult::Undone);
+    assert_eq!(digest(&active), opened);
+    drop(active);
+    let mut active = waiting_game(&scratch.0);
+    assert_eq!(active.continue_game(), StateResult::Loaded);
+    assert_eq!(digest(&active), ended);
+
+    // From there on, each end is a new point.
+    step(&mut active);
+    active.keep_left_off();
+    let ended = digest(&active);
+    drop(active);
+    let mut active = waiting_game(&scratch.0);
+    assert_eq!(active.continue_game(), StateResult::Loaded);
+    assert_eq!(digest(&active), ended);
+}
+
+#[test]
+fn a_game_with_newer_progress_starts_over() {
+    let scratch = Scratch::new("left-off-progress");
+    let mut active = waiting_game(&scratch.0);
+    step(&mut active);
+    active.keep_end();
+    let save = |active: &mut Active, fill| {
+        let save = vec![fill; FLASH_BYTES].into_boxed_slice();
+        active.session.reset_with_save(save).unwrap();
+    };
+    save(&mut active, 0x31);
+    assert!(active.sync_save());
+    drop(active);
+
+    let mut active = waiting_game(&scratch.0);
+    assert!(active.continues_from().is_none());
+    let before = active.session.machine().state_digest();
+    assert_eq!(active.continue_game(), StateResult::ProtectProgress);
+    assert_eq!(active.session.machine().state_digest(), before);
+
+    // A damaged point is only not offered.
+    let file = kept_state(&scratch.0);
+    let mut bytes = fs::read(&file).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    drop(active);
+    fs::write(&file, bytes).unwrap();
+    let active = waiting_game(&scratch.0);
+    assert!(active.left_off.is_none() && !active.save_blocked);
+}
+
+#[test]
+fn only_the_games_that_ended_last_keep_a_point() {
+    let scratch = Scratch::new("left-off-games");
+    let active = waiting_game(&scratch.0);
+    let states = scratch.0.join("states");
+    fs::create_dir(&states).unwrap();
+    let hour = Duration::from_secs(3600);
+    let old = |name: &str, age: u32| {
+        let file = fs::File::create(states.join(name)).unwrap();
+        file.set_modified(SystemTime::now() - hour * age).unwrap();
+    };
+    for age in 1..=9 {
+        old(&format!("{age}-end.state"), age);
+        // Slots last until the player deletes them.
+        old(&format!("{age}.state"), 100 + age);
+    }
+    active.keep_end();
+    let left = |name: String| states.join(name).exists();
+    for age in 1..=9 {
+        assert_eq!(left(format!("{age}-end.state")), age <= 7, "{age}");
+        assert!(left(format!("{age}.state")));
+    }
+    assert!(
+        active
+            .state_files
+            .left_off(
+                &active.session,
+                Mounted::new(&active.session, &active.progress)
+            )
+            .is_some()
+    );
+}
+
+#[test]
+fn the_pause_menu_offers_where_the_game_ended() {
+    let scratch = Scratch::new("left-off-menu");
+    let mut first = waiting_game(&scratch.0);
+    play_a_minute(&mut first);
+    first.keep_left_off();
+    drop(first);
+    let idle = |view: &Observation| view.pending == Pending::None;
+    let mut player = play(&scratch.0, waiting_game);
+    let view = wait_for(&mut player, &|view| view.phase == Phase::Playing);
+    assert!(view.left_off.is_some());
+    assert!(!player.request(Action::Continue), "only while paused");
+    assert!(player.request(Action::Pause));
+    let paused = wait_for(&mut player, &idle);
+    assert!(paused.left_off.is_some());
+    assert!(player.request(Action::Continue));
+    let view = wait_for(&mut player, &idle);
+    assert_eq!(view.state_result, StateResult::Loaded);
+    assert_eq!(
+        (view.left_off.clone(), view.undo_load),
+        (None, UndoLoad::Undo)
+    );
+    assert!(view.guest_ticks > paused.guest_ticks);
+    assert!(!player.request(Action::Continue));
+    // Ending keeps the new point before Home shows.
+    let file = kept_state(&scratch.0);
+    fs::remove_file(&file).unwrap();
+    assert!(player.request(Action::Return {
+        discard_programming: false
+    }));
+    wait_for(&mut player, &|view| view.phase == Phase::Home);
+    assert!(file.exists());
+    player.finish().unwrap();
+
+    // So does a player that stops with the game open.
+    let mut player = play(&scratch.0, waiting_game);
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &idle);
+    assert!(player.request(Action::Continue));
+    wait_for(&mut player, &idle);
+    fs::remove_file(&file).unwrap();
+    player.finish().unwrap();
+    assert!(file.exists());
+}
+
+/// A player with `game` open and playing.
+fn play(profile: &Path, game: fn(&Path) -> Active) -> Player {
+    let profile = profile.to_owned();
+    let (opened, ready) = mpsc::channel();
+    let player = Player::spawn(move |exchange, requests| {
+        let game = Opened {
+            active: game(&profile),
+            game_ports: None,
+            game_display: GameDisplay::default(),
+            cheats: None,
+        };
+        let active = {
+            let mut output = exchange.output.lock().unwrap();
+            let active = game.publish(&mut output);
+            output.phase = Phase::Playing;
+            active
+        };
+        opened.send(()).unwrap();
+        run(exchange, requests, &|| {}, Some(active))
+    })
+    .unwrap();
+    ready.recv_timeout(ADVANCE_TIMEOUT).unwrap();
+    player
+}
+
+#[test]
+fn a_stopped_game_or_an_unfinished_save_keeps_the_earlier_point() {
+    let scratch = Scratch::new("left-off-busy");
+    let mut active = flash_guest(&scratch.0, 0x31);
+    active.keep_end();
+    let file = kept_state(&scratch.0);
+    let earlier = fs::read(&file).unwrap();
+    step(&mut active);
+    assert!(active.session.machine().cartridge_save_busy());
+    assert!(active.point().is_some());
+    active.keep_end();
+    assert!(fs::read(&file).unwrap() == earlier);
+    drop(active);
+
+    let scratch = Scratch::new("left-off-stopped");
+    let mut code = guest::vi_ntsc(0x2000);
+    // A misaligned store in its own handler never ends.
+    code.extend([
+        0x3c08_a000, // lui t0, RDRAM
+        0x3c09_ac00, // lui t1, sw zero, 1(zero)
+        0x3529_0001, // ori t1, t1, 1
+        0xad09_0180, // sw t1, 0x180(t0), the exception handler
+        0xac00_0001, // sw zero, 1(zero)
+    ]);
+    let mut active = boot(&scratch.0, "stop.z64", guest::rom(code));
+    active.keep_end();
+    let file = kept_state(&scratch.0);
+    let earlier = fs::read(&file).unwrap();
+    active.session.run_field_with_ports([None; gamepad::PORTS]);
+    assert!(active.session.halted().is_some());
+    active.keep_end();
+    assert!(fs::read(&file).unwrap() == earlier);
+}
+
+#[test]
+fn a_point_that_cannot_load_is_not_offered() {
+    // Closing during a save is refused, and the game stays open.
+    let scratch = Scratch::new("left-off-refused");
+    let active = flash_guest(&scratch.0, 0x31);
+    active.keep_end();
+    drop(active);
+    let mut player = play(&scratch.0, |profile| {
+        let bytes = fs::read(profile.join("erase.z64")).unwrap();
+        boot(profile, "erase.z64", bytes)
+    });
+    assert!(player.observe(false).left_off.is_some());
+    // The guest begins its save before the first field.
+    wait_for(&mut player, &|view| view.revision.field >= 1);
+    assert!(player.request(Action::Return {
+        discard_programming: false
+    }));
+    let view = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert_eq!(view.phase, Phase::Paused);
+    assert!(view.save_programming && view.left_off.is_none());
+    assert!(!player.request(Action::Continue));
+    drop(player);
+
+    // Nor while progress still has to be written.
+    let scratch = Scratch::new("left-off-blocked");
+    let active = waiting_game(&scratch.0);
+    active.keep_end();
+    drop(active);
+    let mut active = waiting_game(&scratch.0);
+    assert!(active.continues_from().is_some());
+    active.save_blocked = true;
+    assert!(active.continues_from().is_none());
 }

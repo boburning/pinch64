@@ -2911,6 +2911,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzma-rust2"
+version = "0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
+
+[[package]]
 name = "mach2"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3772,6 +3778,7 @@ dependencies = [
  "flate2",
  "jiff",
  "libc",
+ "lzma-rust2",
  "pinch64-core",
  "pinch64-rdp",
  "same-file",

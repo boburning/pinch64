@@ -189,9 +189,8 @@ works offline directly from the original file.
 [M4-01 / #34](https://github.com/boburning/pinch64/issues/34) owns content
 preparation and identity. [M4-09 / #370](https://github.com/boburning/pinch64/issues/370)
 owns the player journey. [#591](https://github.com/boburning/pinch64/issues/591)
-tracks ZIP and M5-05 repeats it from the shipped package. Keep [7-Zip / #590](https://github.com/boburning/pinch64/issues/590)
-conditional on decoder integrity, solid-archive cost, cancellation, dependency
-quality and resource limits. ZIP qualification can proceed independently.
+tracks ZIP and M5-05 repeats it from the shipped package. [7-Zip / #590](https://github.com/boburning/pinch64/issues/590)
+follows the same journey and adds no gate to ZIP qualification.
 GZIP remains a secondary candidate. Nested, encrypted and RAR archives are deferred. M6-19 owns optional archive discovery
 and indexing. [Loading qualification](TESTING.md#compressed-cartridge-qualification)
 
@@ -293,6 +292,8 @@ independently wherever their consumed contracts already hold.
 
 **Shared execution research.** Prioritize E20's [prepared-gameplay and transfer proof](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
 through #3/#4, consuming the completed diagnostic, compiler and service evidence.
+From December 23 that priority is the factory test and the base runtime's gate
+under [D33](DECISIONS.md#d33-delivery-boundaries).
 Whole-M5 closure, optional persistence, a production-JIT speedup and completion of
 E17/E18 are not prerequisites. Keep measured default-player improvements active
 and preserve the prior CPU campaign's stop decision within its scope. Product

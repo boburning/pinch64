@@ -173,9 +173,9 @@ fn contrast_controls_keep_text_and_focus_visible() {
         assert_eq!(find(&ui, second).accessible_item_selected(), Some(false));
         readable(&ui, first);
         readable(&ui, second);
-        check_margin(&ui, "Games in this ZIP", text);
+        check_margin(&ui, "Games in this archive", text);
         tap(&ui, Key::Tab);
-        check_margin(&ui, "Games in this ZIP", window);
+        check_margin(&ui, "Games in this archive", window);
         if highlight == window {
             // After Tab the list has lost focus. When selection and
             // surface colors match, the outline still marks the choice.

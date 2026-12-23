@@ -264,6 +264,12 @@ impl Desktop {
                 menu::navigate(&ui, phase, pending, commands);
             }
         });
+        let window = ui.as_weak();
+        ui.on_move_focus(move |forward| {
+            if let Some(ui) = window.upgrade() {
+                menu::move_focus(&ui, forward);
+            }
+        });
         let (state, window) = weak();
         ui.on_request(move |intent| {
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
@@ -740,6 +746,7 @@ impl Desktop {
                         | Intent::StateSlot
                         | Intent::Capture
                         | Intent::Load
+                        | Intent::UndoLoad
                         | Intent::Restart
                 )
         {
@@ -833,13 +840,19 @@ impl Desktop {
                 self.progress.focus = Intent::Load;
                 self.player.request(Action::LoadState)
             }
+            Intent::UndoLoad if stopped && self.progress.page == progress::Page::Progress => {
+                self.progress.focus = Intent::UndoLoad;
+                self.player.request(Action::UndoLoad)
+            }
             Intent::Restart if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.ask(Question::Restart, &self.view)
             }
             Intent::Retry if self.view.state_result == StateResult::RecoverRenderer => {
                 self.player.request(Action::LoadState)
             }
-            Intent::QuickSave | Intent::QuickLoad => self.start_quick(ui, intent),
+            Intent::QuickSave | Intent::QuickLoad | Intent::ContinueGame => {
+                self.start_quick(ui, intent)
+            }
             Intent::NextSlot => self.next_slot(ui),
             Intent::Screenshot => self.take_screenshot(ui),
             Intent::Fullscreen if self.view.phase != Phase::Home => {
@@ -1059,7 +1072,8 @@ impl Desktop {
         let enter_game = next.phase == Phase::Playing
             && next.pending == Pending::None
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
-        self.view = next;
+        let before = std::mem::replace(&mut self.view, next).phase;
+        self.offer_continue(ui, before);
         if self.listed_open
             && (self.view.phase != Phase::Home || self.view.pending == Pending::None)
         {
@@ -1152,11 +1166,12 @@ impl Desktop {
         if self.drop_offer.is_some() && !self.idle() {
             self.drop_offer = None;
         }
-        let notice = self.notice();
         // A result belongs to its session: leave none for object navigation.
         if !matches!(self.view.phase, Phase::Playing | Phase::Paused) {
             self.told.0 = SharedString::default();
+            self.notice = None;
         }
+        let notice = self.notice();
         let view = &self.view;
         let text = ui.global::<crate::PlayerMessages>();
         let changed = view.save_blocked && feedback::progress_changed(view);
@@ -1370,7 +1385,7 @@ fn picture_rows_follow_the_file_in_use() {
 }
 
 #[test]
-fn game_progress_accepts_the_slot_row() {
+fn a_game_that_opens_says_where_it_can_go_on() {
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let ui = AppWindow::new().unwrap();
@@ -1383,15 +1398,63 @@ fn game_progress_accepts_the_slot_row() {
         add_on: None,
     };
     let app = Desktop::connect(&ui, startup).unwrap();
-    for (page, reaches) in [
-        (progress::Page::Progress, true),
-        (progress::Page::SaveDetails, false),
+    const OFFER: &str = "Pause to continue where you left off";
+    for (before, phase, point, notice) in [
+        (Phase::Home, Phase::Playing, true, OFFER),
+        (Phase::Home, Phase::Playing, false, ""),
+        // The pause menu has the row.
+        (Phase::Home, Phase::Paused, true, ""),
+        (Phase::Paused, Phase::Playing, true, ""),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.notice = None;
+        desktop.view.phase = phase;
+        desktop.view.left_off = point.then(|| "2026-12-22 17:05".into());
+        desktop.offer_continue(&ui, before);
+        assert_eq!(desktop.notice(), notice, "{before:?} {phase:?} {point}");
+    }
+    // It does not reach the next game.
+    {
+        let desktop = &mut *app.borrow_mut();
+        desktop.view.phase = Phase::Playing;
+        desktop.offer_continue(&ui, Phase::Home);
+        desktop.project(&ui);
+        assert_eq!(ui.get_screen().notice, OFFER);
+        desktop.view.phase = Phase::Home;
+        desktop.project(&ui);
+        desktop.view.phase = Phase::Playing;
+        desktop.project(&ui);
+        assert_eq!(ui.get_screen().notice, "");
+        desktop.view.phase = Phase::Home;
+    }
+    Desktop::finish(app).unwrap();
+}
+
+#[test]
+fn game_progress_accepts_its_state_rows() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let ui = AppWindow::new().unwrap();
+    let startup = crate::startup::Startup {
+        profile: root.path().to_owned(),
+        brand: None,
+        game: None,
+        exit_after_game: false,
+        fullscreen: false,
+        add_on: None,
+    };
+    let app = Desktop::connect(&ui, startup).unwrap();
+    for (page, row, reaches) in [
+        (progress::Page::Progress, Intent::StateSlot, true),
+        (progress::Page::SaveDetails, Intent::StateSlot, false),
+        (progress::Page::Progress, Intent::UndoLoad, true),
+        (progress::Page::SaveDetails, Intent::UndoLoad, false),
     ] {
         let desktop = &mut *app.borrow_mut();
         desktop.view.phase = Phase::Paused;
         desktop.progress.page = page;
         desktop.progress.focus = Intent::Back;
-        desktop.request(&ui, Intent::StateSlot);
+        desktop.request(&ui, row);
         // Only a request that is taken looks at the player again, which
         // has no game and returns to the first page.
         let taken = desktop.progress.page == progress::Page::Menu;

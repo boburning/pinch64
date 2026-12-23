@@ -4736,6 +4736,8 @@ service's `cheats` progress tests cover the separate progress folder, and
 `Player::change_cheats` changes them in a paused game, and a save state
 saved with other cheats loads without bringing them back:
 `cheats_change_only_while_paused_and_outlast_a_state_saved_without_them`.
+With a patch as well, the codes and any `cartridge` line are for the patched
+game: `cheats_for_a_patched_game_use_its_own_saves`.
 
 ### Exact-base patches
 
@@ -4938,10 +4940,15 @@ and directory range and entry-count validation. The decoder uses the checked
 ZIP footer bytes throughout parsing. ZIP64 end records, split volumes and
 encrypted entries are outside the supported ZIP envelope.
 
-For the conditional 7-Zip target, also qualify compressed headers, solid and
-non-solid layouts, and preflight limits on aggregate decoder memory and solid
-prefix work before any file is mounted. A dictionary limit applied separately to
-each codec is insufficient evidence. Repeat comparable cold launch and cancellation
+For 7z, also qualify compressed headers, solid and non-solid layouts, and
+preflight limits on aggregate decoder memory and solid prefix work before any
+file is mounted. A dictionary limit applied separately to each codec is
+insufficient evidence. The reader runs one decoder at a time, with at most
+256 MiB of dictionary and never more than its block holds. A header takes at
+most 2 MiB as stored and again as decoded. All decoded data counts against the
+two apertures, also what is skipped. A game needs a matching checksum, and its
+whole block must end exactly where the header says. Fixtures come from 7-Zip
+itself, and damaged headers are resealed so that their checksums are right. Repeat comparable cold launch and cancellation
 measurements. Android document providers and real libretro frontends qualify delivery
 and progress ownership in their existing M4-05/M4-06 scopes.
 

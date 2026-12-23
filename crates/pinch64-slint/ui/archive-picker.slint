@@ -161,7 +161,7 @@ component GameRows inherits ListView {
     }
 }
 
-// Games to pick from, for a ZIP or the games folder. A new request-key
+// Games to pick from, for an archive or the games folder. A new request-key
 // clears the selection.
 export component GameList inherits GameRows {
     // Select the row that a game moved to. Scroll to it only if the reader
@@ -256,7 +256,7 @@ export component ArchivePicker inherits Rectangle {
             spacing: root.importing ? 4px : 12px;
             Text {
                 horizontal-alignment: Theme.reading;
-                text: root.importing ? @tr("Choose the matching game") : @tr("Choose a game from the ZIP");
+                text: root.importing ? @tr("Choose the matching game") : @tr("Choose a game from the archive");
                 color: Theme.text;
                 font-size: 21px;
                 font-weight: 700;
@@ -281,7 +281,7 @@ export component ArchivePicker inherits Rectangle {
                     padding: Theme.high-contrast ? 2px : 3px;
                     list := GameList {
                         accessible-description: root.warning;
-                        accessible-label: @tr("Games in this ZIP");
+                        accessible-label: @tr("Games in this archive");
                         model: root.members;
                         request-key: root.request-key;
                         min-height: 60px;

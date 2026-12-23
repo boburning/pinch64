@@ -17,7 +17,7 @@ use std::time::UNIX_EPOCH;
 const NAME: &str = "library.bin";
 /// Raise the version when more files are recognized: files that held no game
 /// are not read again.
-const HEADER: [u8; 7] = *b"P64LIB\x01";
+const HEADER: [u8; 7] = *b"P64LIB\x02";
 /// More candidates than any known collection, and a bound for the file.
 const FILE_LIMIT: usize = 20_000;
 const DEPTH_LIMIT: usize = 8;
@@ -26,9 +26,9 @@ const DEPTH_LIMIT: usize = 8;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
     /// One game. The digest covers the normalized image, so byte orders and
-    /// a ZIP around it do not matter.
+    /// an archive around it do not matter.
     Game { digest: [u8; 32], version: u8 },
-    /// A ZIP with several games. Opening it asks which one.
+    /// An archive with several games. Opening it asks which one.
     Several,
     /// Nothing that can be played. Kept so it is not read each time.
     Other,
@@ -284,7 +284,7 @@ fn identify(path: &Path, cancel: &AtomicBool) -> Result<Kind, content::Error> {
 
 fn is_candidate(path: &Path) -> bool {
     path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
-        ["z64", "n64", "v64", "zip"]
+        ["z64", "n64", "v64", "zip", "7z"]
             .iter()
             .any(|known| ext.eq_ignore_ascii_case(known))
     })

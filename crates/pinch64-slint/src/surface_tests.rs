@@ -1650,6 +1650,141 @@ fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
 }
 
 #[test]
+fn arrow_keys_move_through_home_and_the_pause_menu() {
+    use slint::platform::{Key, WindowEvent};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    let window = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&window.unwrap(), forward));
+    let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = requests.clone();
+    ui.on_request(move |action| log.borrow_mut().push(action));
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+    let press = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    };
+    let release = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        settle();
+    };
+    // Which action the focused control has.
+    let chosen = || {
+        press(Key::Return);
+        release(Key::Return);
+        requests.take()
+    };
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    settle();
+    assert_eq!(chosen(), [Intent::OpenGame]);
+    press(Key::DownArrow);
+    release(Key::DownArrow);
+    assert_eq!(chosen(), [Intent::Setup]);
+    press(Key::UpArrow);
+    release(Key::UpArrow);
+    assert_eq!(chosen(), [Intent::OpenGame]);
+
+    let paused = Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    };
+    let menu = ProgressView {
+        focus: Intent::Resume,
+        ..Default::default()
+    };
+    ui.set_progress(menu.clone());
+    ui.set_screen(paused.clone());
+    settle();
+    assert_eq!(chosen(), [Intent::Resume]);
+    // Held, it goes on, past the rows that fit the window.
+    press(Key::DownArrow);
+    for _ in 0..4 {
+        ui.window().dispatch_event(WindowEvent::KeyPressRepeated {
+            text: Key::DownArrow.into(),
+        });
+    }
+    release(Key::DownArrow);
+    assert_eq!(chosen(), [Intent::Paks]);
+    inside(&ui, "Paks…");
+    press(Key::UpArrow);
+    release(Key::UpArrow);
+    assert_eq!(chosen(), [Intent::Setup]);
+    // With a modifier it is not a menu key.
+    for modifier in [Key::Shift, Key::Control, Key::Alt] {
+        press(modifier);
+        press(Key::UpArrow);
+        release(Key::UpArrow);
+        release(modifier);
+        assert_eq!(chosen(), [Intent::Setup], "{modifier:?}");
+    }
+
+    let page = ProgressView {
+        showing: true,
+        focus: Intent::StateSlot,
+        ..Default::default()
+    };
+    ui.set_progress(page.clone());
+    settle();
+    press(Key::DownArrow);
+    release(Key::DownArrow);
+    assert_eq!(chosen(), [Intent::Capture]);
+
+    let moves = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = moves.clone();
+    ui.on_move_focus(move |_| count.set(count.get() + 1));
+    let unmoved = |what: &str| {
+        settle();
+        press(Key::DownArrow);
+        release(Key::DownArrow);
+        assert_eq!(moves.get(), 0, "{what}");
+    };
+    ui.set_progress(ProgressView {
+        question: Question::Restart,
+        ready: true,
+        key: "1".into(),
+        ..page
+    });
+    unmoved("a confirmation");
+    ui.set_progress(ProgressView {
+        details: "Files to read".into(),
+        ..Default::default()
+    });
+    unmoved("save details");
+    ui.set_progress(menu);
+    ui.set_screen(Screen {
+        modal: true,
+        ..paused.clone()
+    });
+    unmoved("a file chooser");
+    ui.set_screen(Screen {
+        playing: true,
+        ..Default::default()
+    });
+    ui.invoke_focus_game();
+    unmoved("play");
+    ui.set_screen(paused);
+    ui.set_setup(SetupView {
+        page: SetupPage::Overview,
+        ..Default::default()
+    });
+    unmoved("Game setup");
+    ui.set_setup(SetupView::default());
+    settle();
+    press(Key::DownArrow);
+    release(Key::DownArrow);
+    assert_eq!(moves.get(), 1);
+}
+
+#[test]
 fn controller_reads_the_warning_without_selecting_resume() {
     use pinch64_player::{MenuCommand::*, Pending, Phase};
 
@@ -2935,6 +3070,52 @@ fn desktop_controls_on_the_semantic_backend() {
     });
     button(&ui, "Restart game…").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::Restart);
+    // The first page offers where the game ended last, unless a card
+    // warning comes first.
+    let showing = ui.get_progress();
+    let row = "Continue where you left off · 2026-12-22 17:05";
+    ui.set_progress(ProgressView::default());
+    assert!(!shown("Continue where you left off · "));
+    ui.set_progress(ProgressView {
+        left_off: "2026-12-22 17:05".into(),
+        ..ProgressView::default()
+    });
+    button(&ui, row).invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::ContinueGame);
+    let screen = ui.get_screen();
+    ui.set_screen(Screen {
+        can_resume: false,
+        ..screen.clone()
+    });
+    assert_eq!(button(&ui, row).accessible_enabled(), Some(false));
+    ui.set_screen(screen);
+    ui.set_progress(showing);
+    // The row is there only with a load to undo, or an undo to take back.
+    let undo = |label| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .is_some()
+    };
+    assert!(!undo("Undo load state"));
+    let mut undoing = ProgressView {
+        undo: true,
+        ..ui.get_progress()
+    };
+    ui.set_progress(undoing.clone());
+    assert!(!undo("Redo load state"));
+    button(&ui, "Undo load state").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::UndoLoad);
+    undoing.redo = true;
+    undoing.status = PointStatus::Undone;
+    ui.set_progress(undoing.clone());
+    assert!(shown("Load undone. Resume from the pause menu."));
+    requested.set(Intent::Quit);
+    button(&ui, "Redo load state").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::UndoLoad);
+    ui.set_progress(ProgressView {
+        undo: false,
+        ..undoing
+    });
     let progress = ui.get_progress();
     ui.set_progress(ProgressView {
         slot: 1,
@@ -3722,8 +3903,12 @@ fn recent_games_on_home() {
 
     // A patched game says so, and which of its files is missing.
     let patched = |found: bool| RecentGame {
-        add_on: "English.bps".into(),
-        add_on_missing: !found,
+        patch: "English.bps".into(),
+        missing: if found {
+            MissingFile::None
+        } else {
+            MissingFile::Patch
+        },
         ..game("Alpha.z64", "/games", found)
     };
     ui.set_recent_games(games(vec![patched(true), patched(false)]));
@@ -3732,15 +3917,19 @@ fn recent_games_on_home() {
     let missing = button(&ui, "Alpha.z64 with English.bps (not found)");
     let description = missing.accessible_description().unwrap();
     assert!(description.starts_with("Its patch was not found in /games."));
-    ui.set_recent_games(games(vec![RecentGame {
-        add_on: "Lives.txt".into(),
-        cheats: true,
-        ..patched(false)
-    }]));
+    let cheating = |patch: &str| RecentGame {
+        patch: patch.into(),
+        cheats: "Lives.txt".into(),
+        missing: MissingFile::Cheats,
+        ..game("Alpha.z64", "/games", false)
+    };
+    ui.set_recent_games(games(vec![cheating(""), cheating("English.bps")]));
     settle();
-    let missing = button(&ui, "Alpha.z64 with Lives.txt (not found)");
-    let description = missing.accessible_description().unwrap();
-    assert!(description.starts_with("Its cheat file was not found in /games."));
+    for name in ["Lives.txt", "English.bps and Lives.txt"] {
+        let missing = button(&ui, &format!("Alpha.z64 with {name} (not found)"));
+        let description = missing.accessible_description().unwrap();
+        assert!(description.starts_with("Its cheat file was not found in /games."));
+    }
 
     // Nothing starts while another action is under way.
     ui.set_recent_games(games(vec![game("Alpha.z64", "/games", true)]));
@@ -3892,11 +4081,22 @@ fn recent_games_on_home() {
     std::fs::write(&cheats, "# Lives\n80001000 0163").unwrap();
     let cheating = pinch64_player::Played {
         add_on: Some(pinch64_player::AddOn::Cheats {
-            file: cheats,
+            file: cheats.clone(),
             on: None,
+            patch: None,
         }),
         ..played(&ready)
     };
+    // The patch is applied first, so its problem is the one shown.
+    let both = pinch64_player::Played {
+        add_on: Some(pinch64_player::AddOn::Cheats {
+            file: cheats,
+            on: None,
+            patch: Some(ready.clone()),
+        }),
+        ..played(&ready)
+    };
+    pinch64_player::Recent::add(&profile, &both).unwrap();
     pinch64_player::Recent::add(&profile, &cheating).unwrap();
     pinch64_player::Recent::add(&profile, &zipped).unwrap();
     pinch64_player::Recent::add(&profile, &entry).unwrap();
@@ -3930,6 +4130,8 @@ fn recent_games_on_home() {
     refused(0, name, "Couldn’t read this patch");
     let name = "overlay.z64 with Lives.txt";
     refused(2, name, "can’t use line 2 of this cheat file");
+    let name = "overlay.z64 with overlay.z64 and Lives.txt";
+    refused(3, name, "Couldn’t read this patch");
     // The game chosen from a ZIP is still named with its patch.
     ui.invoke_open_recent(1);
     assert_eq!(ui.get_game_name(), "Two.zip with overlay.z64");

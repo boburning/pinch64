@@ -124,20 +124,70 @@ enum Selection {
     GameBoy(PathBuf),
 }
 
+fn dialog(
+    ui: &AppWindow,
+    title: SharedString,
+    filter: SharedString,
+    formats: &[&str],
+) -> rfd::AsyncFileDialog {
+    let all = ui.global::<PlayerMessages>().get_all_files();
+    rfd::AsyncFileDialog::new()
+        .set_parent(&ui.window().window_handle())
+        .set_title(title.as_str())
+        .add_filter(filter.as_str(), formats)
+        .add_filter(all.as_str(), &["*"])
+}
+
+const GAMES: [&str; 5] = ["z64", "n64", "v64", "zip", "7z"];
+const PATCHES: [&str; 2] = ["bps", "BPS"];
+
+fn is_patch(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("bps"))
+}
+
+/// Ask for a game, or for a patch and then the game it is for.
+async fn choose_patchable(
+    ui: &AppWindow,
+    desktop: &std::rc::Weak<RefCell<Desktop>>,
+    title: SharedString,
+) -> Option<(PathBuf, Option<PathBuf>)> {
+    let text = ui.global::<PlayerMessages>();
+    let either = [&GAMES[..], &PATCHES[..]].concat();
+    let chosen = dialog(ui, title, text.get_patchable_filter(), &either)
+        .pick_file()
+        .await?;
+    let chosen = chosen.path().to_owned();
+    if !is_patch(&chosen) {
+        return Some((chosen, None));
+    }
+    if desktop.upgrade()?.borrow().closing {
+        return None;
+    }
+    let game = dialog(
+        ui,
+        text.get_patch_game_title(),
+        text.get_game_filter(),
+        &GAMES,
+    )
+    .pick_file()
+    .await?;
+    Some((game.path().to_owned(), Some(chosen)))
+}
+
 async fn choose(
     ui: &AppWindow,
     desktop: &std::rc::Weak<RefCell<Desktop>>,
     mode: Launch,
 ) -> Option<Selection> {
     let text = ui.global::<PlayerMessages>();
-    let dialog = |title: SharedString, filter: SharedString, formats: &[&str]| {
-        rfd::AsyncFileDialog::new()
-            .set_parent(&ui.window().window_handle())
-            .set_title(title.as_str())
-            .add_filter(filter.as_str(), formats)
-            .add_filter(text.get_all_files().as_str(), &["*"])
+    let dialog = |title, filter, formats: &[&str]| dialog(ui, title, filter, formats);
+    let with_cheats = async |file, on| {
+        let title = text.get_cheats_game_title();
+        let (game, patch) = choose_patchable(ui, desktop, title).await?;
+        let add_on = AddOn::Cheats { file, on, patch };
+        Some(Selection::With { game, add_on })
     };
-    let mut source = None;
     let mut add_on = None;
     let title = match mode {
         Launch::Play => text.get_open_title(),
@@ -191,14 +241,16 @@ async fn choose(
             )
             .pick_file()
             .await?;
-            let desktop = desktop.upgrade()?;
-            let desktop = desktop.borrow();
-            if desktop.closing {
-                return None;
-            }
             let file = cheats.path().to_owned();
             // On Auto the game decides, so its start checks the codes again.
-            let expansion_pak = desktop.view.requested_expansion != Some(false);
+            let expansion_pak = {
+                let desktop = desktop.upgrade()?;
+                let desktop = desktop.borrow();
+                if desktop.closing {
+                    return None;
+                }
+                desktop.view.requested_expansion != Some(false)
+            };
             match pinch64_player::cheat_file(&file, expansion_pak) {
                 Err(problem) => return Some(Selection::Unusable(problem)),
                 Ok(cheats) if !cheats.cheats().is_empty() => {
@@ -206,12 +258,11 @@ async fn choose(
                 }
                 Ok(_) => {}
             }
-            add_on = Some(AddOn::Cheats { file, on: None });
-            text.get_cheats_game_title()
+            return with_cheats(file, None).await;
         }
         Launch::CheatGame => {
-            add_on = Some(desktop.upgrade()?.borrow().setup.chosen_cheats()?);
-            text.get_cheats_game_title()
+            let (file, on) = desktop.upgrade()?.borrow().setup.chosen_cheats()?;
+            return with_cheats(file, Some(on)).await;
         }
         Launch::Import => {
             let save = dialog(
@@ -224,42 +275,15 @@ async fn choose(
             if desktop.upgrade()?.borrow().closing {
                 return None;
             }
-            source = Some(save.path().to_owned());
-            text.get_match_title()
-        }
-    };
-    let games = ["z64", "n64", "v64", "zip"];
-    if let Some(source) = source {
-        // A patched game has a save of its own, so its patch names it.
-        let chosen = dialog(
-            title,
-            text.get_match_filter(),
-            &[&games[..], &PATCHES[..]].concat(),
-        )
-        .pick_file()
-        .await?
-        .path()
-        .to_owned();
-        if !is_patch(&chosen) {
+            let (game, patch) = choose_patchable(ui, desktop, text.get_match_title()).await?;
             return Some(Selection::Import {
-                game: chosen,
-                patch: None,
-                source,
+                game,
+                patch,
+                source: save.path().to_owned(),
             });
         }
-        if desktop.upgrade()?.borrow().closing {
-            return None;
-        }
-        let game = dialog(text.get_patch_game_title(), text.get_game_filter(), &games)
-            .pick_file()
-            .await?;
-        return Some(Selection::Import {
-            game: game.path().to_owned(),
-            patch: Some(chosen),
-            source,
-        });
-    }
-    let game = dialog(title, text.get_game_filter(), &games)
+    };
+    let game = dialog(title, text.get_game_filter(), &GAMES)
         .pick_file()
         .await?
         .path()
@@ -270,13 +294,6 @@ async fn choose(
     })
 }
 
-const PATCHES: [&str; 2] = ["bps", "BPS"];
-
-fn is_patch(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("bps"))
-}
-
 fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or_default()
@@ -284,22 +301,31 @@ fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
-/// What the window calls a game, which also names its patch or cheat file.
+/// What the window calls a game, which also names its patch and cheat file.
 pub(super) fn game_name(ui: &AppWindow, game: &str, add_on: Option<&AddOn>) -> SharedString {
-    let add_on = add_on.map(|add_on| file_name(add_on.path()));
-    ui.global::<PlayerMessages>()
-        .invoke_game_name(game.into(), add_on.unwrap_or_default().into())
+    let name = |file: fn(&AddOn) -> Option<&Path>| {
+        let file = add_on.and_then(file).map(file_name);
+        file.unwrap_or_default().into()
+    };
+    ui.global::<PlayerMessages>().invoke_game_name(
+        game.into(),
+        name(AddOn::patch),
+        name(AddOn::cheats),
+    )
 }
 
 impl Desktop {
     /// A launcher names no cheats, so it gets the player's last choice.
     fn last_cheats(&self, game: &Path, add_on: &mut Option<AddOn>) {
-        if let Some(AddOn::Cheats { file, on }) = add_on {
-            *on = self.recents.cheats_on(file, Some(game));
+        let last = add_on
+            .as_ref()
+            .and_then(|files| self.recents.cheats_of(game, files));
+        if let Some(AddOn::Cheats { on, .. }) = add_on {
+            *on = last;
         }
     }
 
-    /// Open a game, with a patch or cheats if it has any.
+    /// Open a game, with a patch and cheats if it has any.
     pub(super) fn open(
         &mut self,
         ui: &AppWindow,
@@ -416,7 +442,7 @@ impl Desktop {
                     return;
                 }
                 Ok(Some(Selection::Cheats(file, cheats))) => {
-                    let on = self.recents.cheats_on(&file, None);
+                    let on = self.recents.cheats_on(&file);
                     self.setup.choose_cheats(&self.view, file, &cheats, on);
                 }
                 Ok(Some(Selection::Unusable(problem))) => {
@@ -598,10 +624,7 @@ fn cheats_are_chosen_from_their_file_before_the_game() {
         let cheats = pinch64_player::cheat_file(file, true).unwrap();
         Some(Selection::Cheats(file.to_owned(), cheats))
     };
-    let on = || match app.borrow().setup.chosen_cheats() {
-        Some(AddOn::Cheats { on, .. }) => on,
-        _ => None,
-    };
+    let on = || Some(app.borrow().setup.chosen_cheats()?.1);
     row("Game setup…").invoke_accessible_default_action();
     settle();
     pick(SetupAction::OpenCheats, Launch::Cheats, listed(&file));
@@ -648,6 +671,7 @@ fn cheats_are_chosen_from_their_file_before_the_game() {
         add_on: Some(AddOn::Cheats {
             file: file.clone(),
             on: Some(vec!["Broken".into(), "Health".into()]),
+            patch: None,
         }),
     };
     app.borrow_mut().recents.remember(played);
@@ -726,18 +750,21 @@ fn cheats_are_chosen_from_their_file_before_the_game() {
     assert_eq!(app.borrow().message, reason);
 
     // A launcher gets the choice last played with the game, and no other.
-    for (game, on) in [
-        (game, Some(vec!["Broken".into(), "Health".into()])),
-        (root.path().join("new.z64"), None),
+    let patch = || Some(root.path().join("new.bps"));
+    for (game, patch, on) in [
+        (&game, None, Some(vec!["Broken".into(), "Health".into()])),
+        (&game, patch(), None),
+        (&root.path().join("new.z64"), None, None),
     ] {
         let cheats = |on| {
             Some(AddOn::Cheats {
                 file: file.clone(),
                 on,
+                patch: patch.clone(),
             })
         };
         let mut add_on = cheats(None);
-        app.borrow().last_cheats(&game, &mut add_on);
+        app.borrow().last_cheats(game, &mut add_on);
         assert_eq!(add_on, cheats(on));
     }
     Desktop::finish(app).unwrap();

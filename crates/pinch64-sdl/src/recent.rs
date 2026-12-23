@@ -16,7 +16,7 @@ use std::{
 const SETTINGS: SettingsFile = SettingsFile {
     name: "recent.bin",
     kind: "recent games",
-    header: *b"P64RCT\x05",
+    header: *b"P64RCT\x06",
 };
 
 /// This version held paths only.
@@ -27,6 +27,8 @@ const SECOND: [u8; 7] = *b"P64RCT\x02";
 const THIRD: [u8; 7] = *b"P64RCT\x03";
 /// This one had cheat files, but no choice among their cheats.
 const FOURTH: [u8; 7] = *b"P64RCT\x04";
+/// This one had patches or cheats, but not both for one game.
+const FIFTH: [u8; 7] = *b"P64RCT\x05";
 
 /// The list keeps at most this many games.
 pub const LIMIT: usize = 8;
@@ -36,7 +38,7 @@ pub const CHEATS_LIMIT: usize = 4 << 20;
 /// Those names, repaired to UTF-8 and made unique, and the length before each.
 const LONGEST_CHOICE: usize = 4 + 5 * CHEATS_LIMIT;
 
-/// A file that changes how a game plays.
+/// The files that change how a game plays.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AddOn {
     /// A BPS patch, applied to the game before it starts.
@@ -46,19 +48,33 @@ pub enum AddOn {
         file: PathBuf,
         /// The names of the cheats that are on, or as the file has them.
         on: Option<Vec<String>>,
+        /// A BPS patch the cheats are for, applied to the game first.
+        patch: Option<PathBuf>,
     },
 }
 
 impl AddOn {
-    pub fn path(&self) -> &Path {
+    pub fn patch(&self) -> Option<&Path> {
         match self {
-            Self::Patch(path) | Self::Cheats { file: path, .. } => path,
+            Self::Patch(patch) => Some(patch),
+            Self::Cheats { patch, .. } => patch.as_deref(),
         }
     }
 
-    /// Whether it is the same file, whatever is chosen from it.
-    pub fn same_file(&self, other: &Self) -> bool {
-        std::mem::discriminant(self) == std::mem::discriminant(other) && self.path() == other.path()
+    pub fn cheats(&self) -> Option<&Path> {
+        match self {
+            Self::Patch(_) => None,
+            Self::Cheats { file, .. } => Some(file),
+        }
+    }
+
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        self.patch().into_iter().chain(self.cheats())
+    }
+
+    /// Whether these are the same files, whatever is chosen from them.
+    pub fn same_files(&self, other: &Self) -> bool {
+        self.patch() == other.patch() && self.cheats() == other.cheats()
     }
 }
 
@@ -70,8 +86,8 @@ pub struct Played {
     /// Unknown for a ZIP with several games and in a list from before it
     /// was kept.
     pub digest: Option<[u8; 32]>,
-    /// What it was played with. The same game without it, or with another
-    /// file, is another entry. Another choice from the same file is not.
+    /// What it was played with. The same game without it, or with other
+    /// files, is another entry. Another choice from the same files is not.
     pub add_on: Option<AddOn>,
 }
 
@@ -82,7 +98,7 @@ impl Played {
 
     fn same_add_on(&self, other: &Self) -> bool {
         match (&self.add_on, &other.add_on) {
-            (Some(add_on), Some(other)) => add_on.same_file(other),
+            (Some(add_on), Some(other)) => add_on.same_files(other),
             (None, None) => true,
             _ => false,
         }
@@ -93,7 +109,7 @@ impl Played {
             && self
                 .add_on
                 .as_ref()
-                .is_none_or(|add_on| encode(add_on.path()).is_some())
+                .is_none_or(|add_on| add_on.files().all(|file| encode(file).is_some()))
     }
 }
 
@@ -124,10 +140,10 @@ impl Recent {
         let mut bytes = Vec::new();
         // Never trust the length of a damaged file.
         let limit =
-            (SETTINGS.header.len() + 2 + LIMIT * (2 * (2 + 2 * LONGEST) + 35 + LONGEST_CHOICE) + 1)
+            (SETTINGS.header.len() + 2 + LIMIT * (3 * (2 + 2 * LONGEST) + 35 + LONGEST_CHOICE) + 1)
                 as u64;
         file.by_ref().take(limit).read_to_end(&mut bytes)?;
-        let (payload, version) = [FIRST, SECOND, THIRD, FOURTH, SETTINGS.header]
+        let (payload, version) = [FIRST, SECOND, THIRD, FOURTH, FIFTH, SETTINGS.header]
             .iter()
             .zip(1..)
             .find_map(|(header, version)| Some((bytes.strip_prefix(&header[..])?, version)))
@@ -156,7 +172,7 @@ impl Recent {
             let (add_on, tail) = match tail {
                 _ if version < 3 => (None, tail),
                 [0, tail @ ..] => (None, tail),
-                [kind @ 1..=2, tail @ ..] if *kind == 1 || version > 3 => {
+                [kind @ 1..=3, tail @ ..] if version >= [3, 4, 6][usize::from(*kind) - 1] => {
                     native_path::split(tail, platform)
                         .map(|(path, tail)| (Some((*kind, path)), tail))
                         .ok_or_else(|| SETTINGS.invalid())?
@@ -164,14 +180,20 @@ impl Recent {
                 _ => return Err(SETTINGS.invalid()),
             };
             let (on, tail) = match tail {
-                _ if version < 5 || !matches!(add_on, Some((2, _))) => (None, tail),
+                _ if version < 5 || !matches!(add_on, Some((2 | 3, _))) => (None, tail),
                 [0, tail @ ..] => (None, tail),
                 [1, tail @ ..] => names(tail)
                     .map(|(on, tail)| (Some(on), tail))
                     .ok_or_else(|| SETTINGS.invalid())?,
                 _ => return Err(SETTINGS.invalid()),
             };
-            games.push((encoded, digest, add_on, on));
+            let (patch, tail) = match add_on {
+                Some((3, _)) => native_path::split(tail, platform)
+                    .map(|(path, tail)| (Some(path), tail))
+                    .ok_or_else(|| SETTINGS.invalid())?,
+                _ => (None, tail),
+            };
+            games.push((encoded, digest, add_on, on, patch));
             rest = tail;
         }
         if !rest.is_empty() || platform > 1 {
@@ -182,7 +204,7 @@ impl Recent {
         }
         let games = games
             .into_iter()
-            .map(|(path, digest, add_on, on)| Played {
+            .map(|(path, digest, add_on, on, patch)| Played {
                 path: native_path::decode(path),
                 digest,
                 add_on: add_on.map(|(kind, path)| {
@@ -190,7 +212,11 @@ impl Recent {
                     if kind == 1 {
                         AddOn::Patch(path)
                     } else {
-                        AddOn::Cheats { file: path, on }
+                        AddOn::Cheats {
+                            file: path,
+                            on,
+                            patch: patch.map(native_path::decode),
+                        }
                     }
                 }),
             })
@@ -281,13 +307,13 @@ impl Recent {
                     payload.push(match game.add_on {
                         None => 0,
                         Some(AddOn::Patch(_)) => 1,
-                        Some(AddOn::Cheats { .. }) => 2,
+                        Some(AddOn::Cheats { patch: None, .. }) => 2,
+                        Some(AddOn::Cheats { patch: Some(_), .. }) => 3,
                     });
-                    if let Some(add_on) = &game.add_on {
-                        payload
-                            .extend(encode(add_on.path()).expect("only encodable paths are added"));
+                    if let Some(AddOn::Patch(file) | AddOn::Cheats { file, .. }) = &game.add_on {
+                        payload.extend(encode(file).expect("only encodable paths are added"));
                     }
-                    if let Some(AddOn::Cheats { on, .. }) = &game.add_on {
+                    if let Some(AddOn::Cheats { on, patch, .. }) = &game.add_on {
                         payload.push(on.is_some().into());
                         if let Some(on) = on {
                             payload.extend((on.len() as u32).to_le_bytes());
@@ -295,6 +321,9 @@ impl Recent {
                         for name in on.iter().flatten() {
                             payload.extend((name.len() as u32).to_le_bytes());
                             payload.extend(name.as_bytes());
+                        }
+                        if let Some(patch) = patch {
+                            payload.extend(encode(patch).expect("only encodable paths are added"));
                         }
                     }
                 }
@@ -373,12 +402,12 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(
             fs::read(profile.join("recent.bin")).unwrap(),
-            b"P64RCT\x05\x00\x02\x07\x00/\xc3\xa9.v64\x00\x00\x06\x00/a.z64\x01********************************\x01\x06\x00/b.bps"
+            b"P64RCT\x06\x00\x02\x07\x00/\xc3\xa9.v64\x00\x00\x06\x00/a.z64\x01********************************\x01\x06\x00/b.bps"
         );
         #[cfg(windows)]
         assert_eq!(
             fs::read(profile.join("recent.bin")).unwrap(),
-            b"P64RCT\x05\x01\x02\x06\x00/\0\xe9\0.\0v\x006\x004\0\x00\x00\x06\x00/\0a\0.\0z\x006\x004\0\x01********************************\x01\x06\x00/\0b\0.\0b\0p\0s\0"
+            b"P64RCT\x06\x01\x02\x06\x00/\0\xe9\0.\0v\x006\x004\0\x00\x00\x06\x00/\0a\0.\0z\x006\x004\0\x01********************************\x01\x06\x00/\0b\0.\0b\0p\0s\0"
         );
     }
 
@@ -412,7 +441,11 @@ mod tests {
         let TestProfile(profile) = &TestProfile::new();
         let path = profile.join("recent.bin");
         for bytes in [
-            &b"P64RCT\x06\x00\x00"[..],
+            &b"P64RCT\x07\x00\x00"[..],
+            b"P64RCT\x06\x00\x01\x02\x00/a\x00\x03\x02\x00/c\x00",
+            b"P64RCT\x06\x00\x01\x02\x00/a\x00\x03\x02\x00/c\x00\x00\x00",
+            b"P64RCT\x06\x00\x01\x02\x00/a\x00\x04\x02\x00/c\x00\x02\x00/p",
+            b"P64RCT\x05\x00\x01\x02\x00/a\x00\x03\x02\x00/c\x00\x02\x00/p",
             b"P64RCT\x05\x00\x01\x02\x00/a\x00\x02\x02\x00/c",
             b"P64RCT\x05\x00\x01\x02\x00/a\x00\x02\x02\x00/c\x02",
             b"P64RCT\x05\x00\x01\x02\x00/a\x00\x02\x02\x00/c\x01\xff\xff\xff\xff",
@@ -489,7 +522,7 @@ mod tests {
             ..at(Path::new("/b"))
         };
         assert_eq!(Recent::add(profile, &known).unwrap().games(), [known, a]);
-        assert!(fs::read(&path).unwrap().starts_with(b"P64RCT\x05"));
+        assert!(fs::read(&path).unwrap().starts_with(b"P64RCT\x06"));
     }
 
     #[test]
@@ -557,11 +590,12 @@ mod tests {
         let cheating = game(AddOn::Cheats {
             file: "/x".into(),
             on: None,
+            patch: None,
         });
         Recent::add(profile, &cheating).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64RCT\x05\x00\x02\x02\x00/a\x00\x02\x02\x00/x\x00\x02\x00/a\x00\x01\x02\x00/x"
+            b"P64RCT\x06\x00\x02\x02\x00/a\x00\x02\x02\x00/x\x00\x02\x00/a\x00\x01\x02\x00/x"
         );
         assert_eq!(Recent::load(profile).unwrap().games(), [cheating, patched]);
     }
@@ -575,6 +609,7 @@ mod tests {
             add_on: Some(AddOn::Cheats {
                 file: file.into(),
                 on: on.map(|on| on.iter().map(|&name| name.to_owned()).collect()),
+                patch: None,
             }),
             ..at(Path::new("/a"))
         };
@@ -587,9 +622,51 @@ mod tests {
         Recent::add(profile, &chosen).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64RCT\x05\x00\x02\x02\x00/a\x00\x02\x02\x00/x\x01\x02\0\0\0\x05\0\0\0Lives\x02\0\0\0\xc3\xa9\x02\x00/a\x00\x02\x02\x00/y\x01\0\0\0\0"
+            b"P64RCT\x06\x00\x02\x02\x00/a\x00\x02\x02\x00/x\x01\x02\0\0\0\x05\0\0\0Lives\x02\0\0\0\xc3\xa9\x02\x00/a\x00\x02\x02\x00/y\x01\0\0\0\0"
         );
         assert_eq!(Recent::load(profile).unwrap().games(), [chosen, other]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_patched_game_with_cheats_joins_a_list_from_before_both() {
+        let TestProfile(profile) = &TestProfile::new();
+        let path = profile.join("recent.bin");
+        let game = |add_on| Played {
+            add_on: Some(add_on),
+            ..at(Path::new("/a"))
+        };
+        let cheats = |on: Option<&str>, patch: Option<&str>| {
+            game(AddOn::Cheats {
+                file: "/c".into(),
+                on: on.map(|name| vec![name.to_owned()]),
+                patch: patch.map(PathBuf::from),
+            })
+        };
+        fs::write(
+            &path,
+            b"P64RCT\x05\x00\x02\x02\x00/a\x00\x01\x02\x00/p\x02\x00/a\x00\x02\x02\x00/c\x01\x01\0\0\0\x01\0\0\0L",
+        )
+        .unwrap();
+        let patched = game(AddOn::Patch("/p".into()));
+        let old = [patched.clone(), cheats(Some("L"), None)];
+        assert_eq!(Recent::load(profile).unwrap().games(), old);
+        // The same cheats with one patch, another and none are three entries.
+        let [first, other] = ["/p", "/q"].map(|patch| cheats(None, Some(patch)));
+        Recent::add(profile, &other).unwrap();
+        Recent::add(profile, &first).unwrap();
+        let chosen = cheats(Some("L"), Some("/p"));
+        Recent::add(profile, &chosen).unwrap();
+        let [_, plain] = old;
+        let list = [chosen, other, patched, plain];
+        assert_eq!(Recent::load(profile).unwrap().games(), list);
+        let bytes = fs::read(&path).unwrap();
+        let start = b"P64RCT\x06\x00\x04\x02\x00/a\x00\x03\x02\x00/c\x01\x01\0\0\0\x01\0\0\0L\x02\x00/p\x02\x00/a\x00\x03\x02\x00/c\x00\x02\x00/q\x02\x00/a";
+        assert!(bytes.starts_with(start), "{bytes:?}");
+        // A patch path that can't be kept keeps the entry out.
+        let long = "/".repeat(LONGEST + 1);
+        let kept = Recent::add(profile, &cheats(None, Some(&long))).unwrap();
+        assert_eq!(kept.games(), list);
     }
 
     #[test]
