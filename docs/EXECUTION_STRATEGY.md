@@ -9,14 +9,10 @@ owns qualification, and the [implementation plan](IMPLEMENTATION_PLAN.md#general
 and existing issues own delivery. This assessment does not establish new game,
 host or performance support.
 
-The December 20 owner-approved priority is the
-[prepared-native gameplay and transfer proof](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
-under #3/#4 (E20). Earlier experiments below retain their measured scope and
-dispositions; their reopening criteria do not gate this distinct runtime proof.
-The owner's decision recorded on December 23 closed the E20 checkpoints as
-superseded, not as passed, and approved a per-game factory test as headless research
-([D33](DECISIONS.md#d33-delivery-boundaries)). Text below that names E20 as
-the current work is kept as the record of December 20 to 22.
+The [December 23 status](IMPLEMENTATION_PLAN.md#december-23-status) sets the
+current work under [D33](DECISIONS.md#d33-delivery-boundaries). E21 and the parallel
+base runtime gate are headless research only. E20's December 20–22 checkpoints
+closed as superseded, not as passed. Its comparisons below retain their original scope.
 
 ## Feasibility and intended outcome
 
@@ -28,7 +24,7 @@ symbols or manual annotations, or manage separately maintained native ports.
 Validated imported, shipped and learned facts may assist preparation; record
 their manual cost and separate them from behavioral patches. Improve execution
 while preserving the intended game experience under the declared contract.
-Bounded preparation is part of E20 now; library-wide closure and standalone
+Bounded preparation was part of E20; library-wide closure and standalone
 exports remain later capabilities. None adds a PC beta requirement.
 
 **Generalized mixed execution is a credible engineering direction. Automatic,
@@ -86,7 +82,7 @@ and Pinch64 experiments, including rejected optimizations that remain relevant.
 
 ### Reuse inputs for the prepared-runtime proof
 
-The December 20 ecosystem review broadens the candidate set for E20 without
+The December 20 ecosystem review broadened the candidate set for E20 without
 selecting another production stack. [N64Recomp](https://github.com/N64Recomp/N64Recomp)
 and [N64ModernRuntime](https://github.com/N64Recomp/N64ModernRuntime) are translator
 and native-service integration candidates. [N64Recomp-X's analyzer](https://github.com/TechProGabe/N64Recomp-X/blob/main/docs/analyzer.md)
@@ -114,9 +110,9 @@ a separate engine. CPU and RSP semantic operations remain distinct.
 | --- | --- | --- |
 | Reference interpretation | Correctness diagnosis, cold/uncovered instructions, restricted hosts, fallback | Permanent capability; continue independent conformance and ordinary performance work. |
 | Cached or optimized IR interpretation | Reduce decode/dispatch without executable memory | Compare only against a measured decode/dispatch cost. Reuse semantic facts and honor fetch visibility; retain existing negative experiments. |
-| Dynamic recompilation / DBT | Discover actual code and compile under current mapping/mode | Retain the qualified ordinary-machine path and exact exits. Its CPU speed campaign is [parked](#native-cpu-speed-parked); broader coverage alone did not pay for entry. A changed runtime is evaluated separately in E20. |
-| Static/AOT recompilation | Prepare justified executable candidates before demand | M3-09 produces ordinary-machine guarded translations; E20 may use an established translator under a declared runtime contract. Count preparation and manual facts, and qualify unprepared targets. Source recovery is not a player prerequisite. |
-| Hybrid static/dynamic execution | Combine static candidates, runtime discovery and fallback | Priority composition for E20. Share knowledge and suitable product services; qualify native/interpreted transitions within the selected runtime without requiring the existing machine's live layout. |
+| Dynamic recompilation / DBT | Discover actual code and compile under current mapping/mode | Retain the qualified ordinary-machine path and exact exits. Its CPU speed campaign is [parked](#native-cpu-speed-parked); broader coverage alone did not pay for entry. A changed runtime was evaluated separately in E20. |
+| Static/AOT recompilation | Prepare justified executable candidates before demand | M3-09 produces ordinary-machine guarded translations; E20 allowed an established translator under a declared runtime contract. Count preparation and manual facts, and qualify unprepared targets. Source recovery is not a player prerequisite. |
+| Hybrid static/dynamic execution | Combine static candidates, runtime discovery and fallback | Historical E20 composition. Share knowledge and suitable product services; qualify native/interpreted transitions within the selected runtime without requiring the existing machine's live layout. |
 | Persistent compiled-code reuse | Avoid repeated compilation across launches | E12 experiment after relevant lifetime qualification; adopt only with worthwhile cold/warm or frame-tail benefit and bounded storage/trust costs. |
 | Tiered compilation | Cheap first execution, deeper optimization of repeatedly costly code | Prototype when a profile shows enough reusable hot work. Keep publication/cancellation safe; no general tier scheduler before a consumer. |
 | Guest profile-guided optimization | Select hot regions, likely paths and preparation order | Profiles guide effort and guarded speculation; they never prove unseen paths impossible. Keep host Rust PGO, already documented in the benchmark guide, a separate measurement. |
@@ -125,7 +121,7 @@ a separate engine. CPU and RSP semantic operations remain distinct.
 | Functions / interprocedural optimization | Inline or optimize proved compatible calls and memory effects | Optional knowledge. Guest calls need not be well-nested host calls; interior entries, exceptions and indirect returns remain valid. |
 | Whole-program optimization | Offline optimization when code and effects are sufficiently constrained | Later scoped experiment; large code coverage alone does not prove call targets, aliasing, effects or closed discovery. |
 | RSP recompilation | Accelerate measured scalar/vector microcode costs | Block compiler under #32, default in x86-64 player builds ([RSP block compilation](#rsp-block-compilation)). Keep accumulators/flags, DMA, IMEM lifetime, status and CPU/RSP clocks exact. Unknown/custom microcode keeps generic low-level execution. |
-| Native routine/service replacement | Remove emulated work with independently qualified effects | D30/E17/E18 retain their scope; E20 tests a reusable prepared runtime independently. Recognition alone cannot authorize replacement, and prior authored experiments do not prove full runtime benefit. |
+| Native routine/service replacement | Remove emulated work with independently qualified effects | D30/E17/E18 retain their scope; E20 tested a reusable prepared runtime independently. Recognition alone cannot authorize replacement, and prior authored experiments do not prove full runtime benefit. |
 | Decompilation-assisted analysis | Improve symbols, control-flow hypotheses, relocation and diagnostics | Optional, revision-scoped evidence. Do not require source recovery or port build systems during normal play. |
 | Copy-and-patch, alternate IR/backend, bounded proof | Resolve demonstrated compiler latency, footprint or transformation uncertainty | Keep D11/D12/D15 experiments conditional; reject a permanent second stack without net benefit. |
 
@@ -166,8 +162,8 @@ and contention within predeclared player budgets. Qualify Steam Deck separately.
 
 ### Compiler choice
 
-E20 may reuse an established translator/runtime integration to test its changed
-execution premise. This is a bounded research candidate, not adoption of another
+E20 allowed reuse of an established translator/runtime integration to test its changed
+execution premise. This was a bounded research candidate, not adoption of another
 permanent production compiler. The following comparisons concern improving
 ordinary-machine code generation under the same effects and helpers.
 
@@ -361,8 +357,8 @@ memory accesses saves more than validation and state reconstruction cost.
 A changed instruction view, unknown target, exception or deadline must
 return the exact completed prefix. Include first-use compilation, code
 size and invalidation in the [transfer trial](#decisions-unresolved-questions-and-next-result).
-CPU region speed work is [parked](#native-cpu-speed-parked) until its
-reopen condition is met.
+[D33](DECISIONS.md#d33-delivery-boundaries) freezes the native CPU path.
+The [campaign results](#native-cpu-speed-parked) remain on record.
 
 **RSP regions.** [Ready blocks already chain](../crates/pinch64-core/src/rsp/blocks.rs).
 If returning to the host between them is expensive, test compiling a hot
@@ -745,8 +741,8 @@ live guards and returns exact continuation to the same machine. Hardware, memory
 translation, events and debugging retain their existing owners. CPU and RSP
 can share compiler utilities where useful while retaining different operations.
 
-E20 instead declares a [prepared runtime](ARCHITECTURE.md#prepared-native-runtime)
-and evaluates useful existing components. Shared content identity, validated
+E20 instead declared a [prepared runtime](ARCHITECTURE.md#prepared-native-runtime)
+and evaluated useful existing components. Shared content identity, validated
 knowledge, diagnostics, tests, saves and suitable host services do not require
 one live execution layout or scheduler. The long-term target is one original-ROM
 application with reusable preparation and product services. Discovery method,
@@ -819,9 +815,9 @@ rejected. Default-player performance, compatibility and beta delivery continue.
 ### Preparation across scene changes
 
 This is the ordinary-machine E14/E15 protocol. Its local-observation-first
-comparison and same-machine demand baseline are not entry gates for E20, whose
+comparison and same-machine demand baseline were not entry gates for E20, whose
 [gameplay and transfer evidence](TESTING.md#prepared-native-gameplay-and-transfer)
-compares a declared runtime with the default player on equivalent routes.
+compared a declared runtime with the default player on equivalent routes.
 
 The [compiler-stop experiment](https://github.com/boburning/pinch64/issues/3#issuecomment-7734702598)
 lost all 17,492,296 generated retirements in the suffix after request 12
@@ -882,7 +878,7 @@ cannot justify a new preparation path.
 ## Technical challenges and research exits
 
 Exact-state, instruction-visibility and continuation requirements below apply
-to machine-equivalence claims. E20 must declare how its runtime handles these
+to machine-equivalence claims. A separate runtime must declare how it handles these
 challenges, unsupported content and external effects; it inherits no feature
 qualification from the ordinary machine.
 
@@ -980,7 +976,7 @@ paragraph still apply.
 Until December 23 the native work was **E20 prepared gameplay and transfer**, owned by
 [#3](https://github.com/boburning/pinch64/issues/3) and
 [#4](https://github.com/boburning/pinch64/issues/4), with #10 measurement.
-Follow the [delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer):
+The superseded [delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer) called for this sequence:
 select a reusable component integration and declare its contract; demonstrate
 useful gameplay, preparation and internal fallback; prove bounded native
 continuation; freeze for a materially different workload; then decide adoption
@@ -1053,13 +1049,13 @@ cheaper RSP execution as well as CPU work. An [earlier
 test](https://github.com/boburning/pinch64/issues/10#issuecomment-7920270826) of
 looser RSP and DMA timing alone made the ordinary machine's emulation thread
 about 1.13 times as fast in headless runs, and wall time about 1.07 times. The
-[next test](IMPLEMENTATION_PLAN.md#december-22-status) uses looser timing to
+[December 22 plan](IMPLEMENTATION_PLAN.md#december-22-status) proposed looser timing to
 allow cheaper RSP code. Wider compiled coverage under the present contract does
 not reopen the question.
 
 ### Native CPU speed (parked)
 
-The stop/reopen rules in this section govern the measured block, trace,
+These historical rules governed the measured block, trace,
 prepared-unit and resident-unit campaigns, including their tested relaxed
 variants. They are not feasibility bounds or entry criteria for E20's prepared
 runtimes, whether they replace services or keep the game's own kernel. Each has
@@ -1132,15 +1128,15 @@ tooling and its regression coverage remain.
   better prepared code earning its cost, and its earlier compile-cache bound
   was 0.1–0.5%.
 
-**Reopen** after a premise changes: stop-word support, removal of data-guard
+**Earlier reopening rule (superseded).** The premise had to change through stop-word support, removal of data-guard
 refusals, or COP1 arithmetic compiled inline. Then measure, at default
 settings and at the ceiling settings above, the non-idle native share, the
 share of exits that land on compiled code weighted by the resident time that
 follows them, glue per entry, callback share, and retail per-instruction
 cost of compiled and resident code. The landing classifier is the scratch
-diagnostic described in the linked records. Reopen when those inputs
+diagnostic described in the linked records. The rule required those inputs to
 project a warm native/reference ratio at or below 0.85 on Ocarina of Time,
-with Banjo-Kazooie not slower than reference. Paper Mario (USA) stays
+with Banjo-Kazooie not slower than reference. Paper Mario (USA) was
 withheld for that evaluation.
 Increased capacity, short blocks, compiler settings and lookup changes are
 measured or bounded negative results. The long-term objective under
@@ -1285,13 +1281,14 @@ parked.
   about a quarter. Even with CPU time near zero, the CPU-side ceiling is
   roughly 2–2.5 times faster. That figure is arithmetic, not a measurement.
 
-**Reopen these campaigns** under either measured contract when a prototype's compiled path costs at most
+**Historical reopening criteria.** [D33](DECISIONS.md#d33-delivery-boundaries) freezes the native CPU path and retains its tooling and tests.
+The earlier rule allowed reopening under either measured contract when a prototype's compiled path costs at most
 5 ns per guest instruction including entry, on Ocarina of Time warm play,
 with Cranelift at `opt_level=speed`, the project's setting. The earlier
 reopen premises above (stop-word support, removal of data-guard refusals,
-inline COP1 without helper calls) still apply. Adopting another production
+inline COP1 without helper calls) applied. Adopting another production
 runtime needs its applicable evidence and a product decision. These figures do
-not gate E20. [D22](DECISIONS.md#d22-delivery-boundaries) cannot select a runtime;
+not gate E21. [D22](DECISIONS.md#d22-delivery-boundaries) cannot select a runtime;
 any future automatic launch policy needs a separate product decision.
 
 #### Compiled units inside resident windows (measured, stopped)
@@ -1354,8 +1351,7 @@ resident-unit experiments, no native CPU design under the exact or the
 relaxed contract has shown a clear gain over the reference interpreter on
 retail play. In this design, the per-entry lookup and check cost more than
 the resident work they replaced, because units were short. Native CPU speed
-stays parked under the reopen rules above, and the 5 ns bar set aside for
-this milestone applies again within that campaign. Another exact-model attempt
-must first show, with a measured account, a large removable share of the
-emulation thread. E20 separately tests a prepared runtime and must earn its own
-gameplay, transfer and adoption evidence; it does not revise these measurements.
+was parked under the earlier 5 ns rule. That campaign required evidence of
+a large removable share of emulation-thread time before another exact-model
+attempt. [D33](DECISIONS.md#d33-delivery-boundaries) now freezes the path.
+E20's separate runtime results do not revise these measurements.

@@ -55,15 +55,11 @@ defines feasibility and distinct capability claims; the
 runnable slices. Whole-game preparation is not a beta gate. Expanding hardware
 coverage follows the [peripheral inventory](PERIPHERALS.md).
 
-The December 20 owner-approved priority is E20
-[prepared-native gameplay and transfer](#prepared-native-gameplay-and-transfer)
-under M6-01/02. Evaluate reusable translator/runtime components, useful gameplay
-and preparation, then a frozen different-workload test before product adoption.
-On December 22 a second candidate [passed the transfer test declared for
-it](#december-22-status), with little gain from native code. That is not a pass
-of the E20 checkpoints. The owner's decision recorded on December 23 closed
-those checkpoints as superseded and approved the [factory test](#december-23-status) as headless
-research ([D33](DECISIONS.md#d33-delivery-boundaries)).
+Under [D33](DECISIONS.md#d33-delivery-boundaries), M6-01/02 own the
+[factory test (E21) and parallel base runtime gate](#december-23-status).
+These are headless research only. The December 20 [E20 checkpoints](#prepared-native-gameplay-and-transfer)
+closed as superseded on December 23. The [candidate results](#december-22-status)
+remain evidence within their original scope.
 Ordinary-player delivery continues alongside this bounded research.
 
 ## 2. Product scope
@@ -261,14 +257,13 @@ Distinguish three capabilities:
 | --- | --- | --- |
 | Persistent compiled-code cache | Reuse compatible translations of previously observed and qualified blocks across launches. | M3-08 / E12, after M3-03 |
 | Preparation of known code | Compile previously observed or reliably identified blocks before they are needed, without requiring complete static discovery. | M3-09 / E14, after relevant safe lifetime; in-memory preparation can proceed independently of persistence |
-| Broader static recompilation | Investigate additional code discovery or larger translated regions without first observing every path execute. | M6-01 / E15; consume the chosen contract's decoding/loading/lifetime behavior. E20 separately evaluates preparation for a declared native runtime; later delivery needs its own qualification |
+| Broader static recompilation | Investigate additional code discovery or larger translated regions without first observing every path execute. | M6-01 / E15; consume the chosen contract's decoding/loading/lifetime behavior. E20 separately evaluated preparation for a declared native runtime; later delivery needs its own qualification |
 
 M3-08/09 and the validity/lowering requirements below retain their existing
-machine scope. E20's initial preparation and runtime artifacts belong to #3/#4;
+machine scope. E20's initial preparation and runtime artifacts belonged to #3/#4;
 extend a shared facility only for a demonstrated consumer and an explicit scope
-decision. Neither optional cache adoption nor a faster production CPU JIT gates
-that proof. A known-information integration control may precede its automatic
-discovery comparison.
+decision. The E20 plan required neither cache adoption nor a faster CPU JIT.
+Its integration control did not establish automatic discovery.
 
 ROM identity namespaces artifacts; it does not establish execution validity. Validate actual instruction contents visible to the guest, addresses/mappings, relevant CPU mode, code-changing patches, target architecture/features, compiler inputs/version, and Pinch64's execution contract. Cover overlays, CPU/DMA writes, guest cache operations, mapping changes, and direct compiled links according to the guest visibility model. A RAM write must neither leave stale code executable when visibility changes nor prematurely replace instructions the guest still sees through its cache.
 
@@ -298,10 +293,10 @@ one native routine under E17 before expanding; E18 separately tests timer/messag
 translated callbacks and an ordinary authored guest baseline.
 
 Use the [D30 boundaries](DECISIONS.md#d30-delivery-boundaries) to classify the
-result. E20 independently evaluates qualified compiler/runtime components
+result. The December 20 E20 plan called for evaluating qualified compiler/runtime components
 integrated into Pinch64, consuming E17/E18 findings without requiring their
-completion. Declare ownership, internal fallback, feature limits and early
-state/resumption design; demonstrate useful gameplay and then transfer on a
+completion. It called for ownership, internal fallback, feature limits and early
+state/resumption design, useful gameplay and transfer on a
 different game using the frozen shared implementation. Track imported and learned
 facts, manual descriptions and behavioral patches separately. Ordinary saves
 and machine checkpoints are distinct compatibility claims.
@@ -799,8 +794,8 @@ The tracked expansion packages are:
 
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
-| [M6-01](https://github.com/boburning/pinch64/issues/3) | Advance reusable program understanding, preparation and execution generalization | A runnable consumer and the chosen contract's decoding/loading/lifetime behavior; E15 and E20, and from December 23 E21 under [D33](DECISIONS.md#d33-delivery-boundaries) in place of E20's checkpoints. Product claims need applicable runtime/host qualification. | Own E20 preparation and frozen transfer with #4: distinguish ROM analysis, learned/imported facts, manual descriptions and behavioral patches. Known exact-revision inputs may bootstrap integration without establishing automation. Freeze shared implementation before a different engine/service workload; test relevant indirect targets, loaded/changed code and rejected knowledge. Ordinary play remains independent of complete discovery, player-supplied source and per-game projects. No production JIT speedup, old E18 success, optional cache or whole-M5 gate. |
-| [M6-02](https://github.com/boburning/pinch64/issues/4) | Qualify reusable native runtimes, services and game delivery | E17/E18 consume their selected semantics and fixtures. E20 independently consumes a real route and declared runtime boundaries, with #3 preparation and #10 measurement. From December 23, E21 under [D33](DECISIONS.md#d33-delivery-boundaries) replaces E20's checkpoints, and this issue also owns the base runtime's gate. Product adoption needs its own decision and qualification. | Preserve scoped E17/E18 findings. E20 selects reusable components, runs useful gameplay with preparation, internal fallback, input/audio/save/relaunch, then freezes for a different-engine/service workload. Record actual state/effect ownership, full cost and per-game work. Prove ordinary continuation for shared-machine claims or declare a separate contract. Qualify an adopted optional Slint path and advanced features through existing owners; no beta expansion or automatic runtime switch. |
+| [M6-01](https://github.com/boburning/pinch64/issues/3) | Advance reusable program understanding, preparation and execution generalization | A runnable consumer and the chosen contract's decoding/loading/lifetime behavior; E15 and E20, and from December 23 E21 under [D33](DECISIONS.md#d33-delivery-boundaries) in place of E20's checkpoints. Product claims need applicable runtime/host qualification. | Own E21’s code map and preparation with #4 as runtime owner. The earlier E20 transfer plan required distinguishing ROM analysis, learned/imported facts, manual descriptions and behavioral patches. Known exact-revision inputs may bootstrap integration without establishing automation. E20 called for freezing shared implementation before a different engine/service workload and testing relevant indirect targets, loaded/changed code and rejected knowledge. Ordinary play remains independent of complete discovery, player-supplied source and per-game projects. No production JIT speedup, old E18 success, optional cache or whole-M5 gate. |
+| [M6-02](https://github.com/boburning/pinch64/issues/4) | Qualify reusable native runtimes, services and game delivery | E17/E18 consume their selected semantics and fixtures. E20 independently consumed a real route and declared runtime boundaries, with #3 preparation and #10 measurement. From December 23, E21 under [D33](DECISIONS.md#d33-delivery-boundaries) replaces E20's checkpoints, and this issue also owns the base runtime's gate. Product adoption needs its own decision and qualification. | Preserve scoped E17/E18 findings. E20 called for component selection and useful gameplay with preparation, internal fallback, input/audio/save/relaunch, then a freeze for a different-engine/service workload. Record actual state/effect ownership, full cost and per-game work. Prove ordinary continuation for shared-machine claims or declare a separate contract. Qualify an adopted optional Slint path and advanced features through existing owners; no beta expansion or automatic runtime switch. |
 | M6-03 | Qualify standalone deterministic input sync and rollback | Relevant M2 restore, M3 renderer/engine and M4 port behavior | Compare independent delay-only and bounded rollback runs, including confirmed effects, hashes, measured resource cost and reproducible first divergence. Evaluate GGRS and record the supported envelope and fallback. |
 | M6-04 | Deliver standalone LAN and direct multiplayer | Qualified M6-03 behavior and local player assignment | Authenticate two- to four-player sessions with mixed seats, joint pause/reset, bounded disconnect behavior, save protection and accessible room UX. Compare direct connectivity/topologies and qualify the actual transport on the declared hosts. |
 | M6-05 | Qualify private internet rooms, adaptive latency and recovery | Relevant M6-04 behavior and measured operating costs | Compare traversal/relay with self-host options, qualify connection failures, recovery and negotiated delay, and record prerequisites for advanced features. No hosted service commitment. |
@@ -879,10 +874,9 @@ challenges and rejected approaches; [Testing](TESTING.md#whole-game-execution-qu
 owns the evidence. Keep the existing milestones and issues below. Capability
 levels describe verified scope, not a new release calendar or parallel board.
 
-The ordinary-machine progression below remains available. E20's
-[prepared-runtime proof](#prepared-native-gameplay-and-transfer) is independently
-claimable and does not need to traverse these levels or finish E17/E18 first.
-Same-machine preparation comparisons are not universal entry gates for it.
+The ordinary-machine levels describe capabilities. [D33](DECISIONS.md#d33-delivery-boundaries)
+freezes the native CPU path with its tooling and regression coverage. The
+[December 23 status](#december-23-status) governs current research.
 
 | Outcome | Existing owners and prerequisites | Measurable exit or disposition |
 | --- | --- | --- |
@@ -894,8 +888,8 @@ Same-machine preparation comparisons are not universal entry gates for it.
 | Closed compiled execution and optional local packages, G5 | #3 owns closure research; #4 owns later native delivery, with #41 packaging/provenance and consumed application services | An exact-revision closure argument and admitted dynamic-code assumptions are stronger than traces. Package only the supported capability, identify fallback/runtime and rights boundaries, and show second-game reuse without maintaining independent ports. Defer when benefits do not repay complexity. |
 
 All stages preserve ordinary original-image launch and the existing Windows/Linux
-beta priorities. Native services and prepared runtimes remain D30/E17/E18/E20 experiments alongside these
-stages; the delivered authored receive-window proof is a starting input, not a
+beta priorities. The D30/E17/E18 findings and E20 record remain available.
+The delivered authored receive-window proof is a starting input, not a
 reason to repeat the same prototype. Qualification must distinguish full-game
 compatibility, observed native coverage, complete discovery and package delivery.
 Deeper static analysis, persisted artifacts, a second compiler, compiled-only
@@ -921,14 +915,14 @@ player, its defaults or its timing.
 | Prepared code with native services (N1, [#1771](https://github.com/boburning/pinch64/pull/1771)) | [Deferred](https://github.com/boburning/pinch64/issues/4#issuecomment-7917014279). It played one game and failed its frozen transfer on a boot-entry error. An unscored follow-up then stopped where unrecognized library code reached a device. |
 | Hybrid with the game's own kernel ([#1832](https://github.com/boburning/pinch64/pull/1832)) | [Passed its own declared transfer test](https://github.com/boburning/pinch64/issues/4#issuecomment-7939309313) on one untouched game with nothing recognized or configured. Its simpler CPU contract cut emulation cost; prepared code added little. The [strategy record](EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel) has the scope and limits. |
 
-The next step is a speed test of the second candidate, owned by #4 with #10
-measurement. It uses a looser declared timing contract, cheaper compiled RSP
+The December 22 plan called for a speed test of the second candidate, owned by #4 with #10
+measurement. It proposed a looser declared timing contract, cheaper compiled RSP
 code and larger native regions, isolated from the player. The owner's pass mark
-is 1.5 times the ordinary player on several games, including one it was not
-tuned on. The games, contract, measurement and budget will be declared on #4 and
-independently reviewed before tuning. A pass leads to shared preparation
-knowledge and then the adoption checkpoint below. A clear miss ends this native
-speed goal and keeps the finding. [D29's](DECISIONS.md#d29-delivery-boundaries)
+was 1.5 times the ordinary player on several games, including one it was not
+tuned on. The games, contract, measurement and budget were to be declared on #4 and
+independently reviewed before tuning. A pass would have led to shared preparation
+knowledge and then the adoption checkpoint below. A clear miss would have ended this native
+speed goal and kept the finding. [D29's](DECISIONS.md#d29-delivery-boundaries)
 long-term objective changes only by a separate recorded decision. Using looser
 timing in anything the owner plays needs a separate product decision.
 
@@ -951,6 +945,15 @@ do not change.
   the separate decision that [D33](DECISIONS.md#d33-delivery-boundaries) describes.
 - **Stopped:** further recognizers and compiled CPU units in the ordinary machine
   under #10. The native CPU path stays frozen with its coverage.
+
+The [five games and their order](https://github.com/boburning/pinch64/issues/4#issuecomment-7991280994)
+were fixed on December 23. Discovery waits for all five scoring routes to be
+frozen. Keep scoring routes and answer keys out of discovery.
+
+Beyond phase A, the owner confirmed graphics before compiled CPU work after
+the hardware GPU time split. The publishing wait was measured and one setting
+passed the experiment's rule. The owner parked it. [D33](DECISIONS.md#d33-delivery-boundaries)
+authorizes no further graphics work and adopts nothing.
 
 The checkpoint table below stays as the record of what E20 asked. It is no longer
 the delivery sequence. Closing the checkpoints does not remove
@@ -1009,10 +1012,10 @@ runtime with manual preparation is only its demonstrated partial result.
 
 The December 10, 2026 revision integrates the approved shared execution plan
 under D29/D30. The December 13 [whole-game progression](#generalized-whole-game-progression)
-and December 20 [E20 priority](#prepared-native-gameplay-and-transfer)
-extend that objective without adding beta gates. Existing package IDs, claims and implementation status remain
-authoritative. The following slices can be claimed independently when their
-consumed behavior exists; their order is a dependency guide, not a second board.
+and December 20 [E20 plan](#prepared-native-gameplay-and-transfer)
+extended that objective without adding beta gates. Existing package IDs, claims and implementation status remain
+authoritative. Read the slices below subject to the [December 23 status](#december-23-status),
+including the native CPU freeze.
 
 | Slice and outcome | Existing owner | Entry and decision |
 | --- | --- | --- |
@@ -1022,8 +1025,8 @@ consumed behavior exists; their order is a dependency guide, not a second board.
 | Persistent reuse and known-code preparation | M3-08/09 #6/#7, E12/E14 | Relevant code-lifetime qualification. Evaluate persistence and bounded in-memory preparation on their actual dependencies; include adopted reuse in comparisons. Compare local observation before metadata; count unused work, first-use cost and contention. |
 | Broader discovery and cross-game recognition | M6-01 #3, E15 | Offline analysis can begin early; executing larger regions consumes relevant compiler/lifetime behavior. Freeze before a withheld workload, reject near matches, and measure incremental benefit and new manual work. |
 | One equivalent native routine | M6-02 #4, E17 | A useful measured routine and applicable machine contract. Compare ordinary compilation, improved compilation and a native equivalent; qualify guards, faults, observers, time and reference continuation. |
-| Authored native services | M6-02 #4, E18 | Consume the delivered authored baseline, generated callbacks, receive-window proof and retail benefit findings. Add missing timer/queue/yield/lifecycle cases only for a changed useful premise; retain scoped dispositions. E20 does not wait for E18 completion. |
-| Prepared-native gameplay and reuse | M6-01/02 #3/#4, E20 | Independently select components and declare a runtime; demonstrate useful gameplay, preparation and internal fallback, then freeze for a different engine/service workload. Measure manual facts and behavior patches. Decide adoption before product qualification and return useful findings to shared analysis/tests. |
+| Authored native services | M6-02 #4, E18 | Consume the delivered authored baseline, generated callbacks, receive-window proof and retail benefit findings. Add missing timer/queue/yield/lifecycle cases only for a changed useful premise; retain scoped dispositions. |
+| Factory test and parallel base runtime gate | M6-01/02 #3/#4, E21 | #3 owns the code map and preparation. #4 owns the native build, runtime and parallel gate. Follow the [December 23 status](#december-23-status). E20’s checkpoints are historical. |
 | RSP and game-aware presentation | M3-01 #32, graphics owners, M6-20/25 #420/#499 | Measured workload or presentation need. Preserve distinct RSP semantics and native framebuffer/hidden-state feedback. Verified object/camera information may drive a scoped enhancement; simulation changes retain opt-in ownership. |
 | Player delivery and cumulative reuse | Existing M4/M5 owners | Usable production session slices. Coordinate parallel work on the Slint player, controls, saves, audio, pacing, libretro and packages. Qualify exact features and measure maintenance across game revisions, modified code and compiler/timing changes. |
 
@@ -1040,8 +1043,7 @@ E20 proof on December 23, and the base runtime's gate, alongside current-cost
 and product/renderer delivery. Reuse completed native/lifetime/diagnostic work; keep existing RSP and
 player claims active. If an execution dependency is missing, name and implement
 the smallest needed slice with its current owner. Preserve one integration owner
-for changes to shared state and scheduling, and do not restart the parked CPU
-campaign merely to satisfy E20's entry.
+for changes to shared state and scheduling. Keep the native CPU path frozen.
 
 Track whether each addition improves more than its first workload. Report
 common implementation, title-specific data/adapters, false acceptance, rejected
@@ -1219,7 +1221,7 @@ This creates no separate work package, contribution quota or recurring scan.
 | **Reuse the executed comparisons** | M5-03 [#40](https://github.com/boburning/pinch64/issues/40) | The [RDPQ placement check](https://github.com/boburning/pinch64/issues/40#issuecomment-7634745472) and [fixed-work comparison](https://github.com/boburning/pinch64/issues/40#issuecomment-7648484397) answer different questions. Reuse each within its scope. Related RSP and renderer implementations cannot independently establish hardware behavior. |
 | **First: qualify delivered performance options at their real product boundary** | M3-07/M3-05 [#10](https://github.com/boburning/pinch64/issues/10)/[#9](https://github.com/boburning/pinch64/issues/9), then M4-04 [#11](https://github.com/boburning/pinch64/issues/11) and the Slint migration owner (#370). Consume the delivered public-training PGO recipe and opt-in #614 host Load Block experiment. Potentially useful beta work; native device time is the main cost. | Preserve the existing headless results and limitations. Before any default/release promotion, qualify the affected executable and sustained paced workload, complete guest outputs, audio underruns/queue behavior, presentation and recovery. Keep stock fallback and disclose actual memory-mode coverage. The audit does not claim these existing deliveries as its own. |
 | **Next: evaluate an original RSP SIMD candidate only if code evidence selects one** | M3-01 [#32](https://github.com/boburning/pinch64/issues/32), coordinated with #10. Gopher64's native vector/accumulator design makes this a plausible CPU-cost question; it does not establish an available win. Medium engineering cost and material flag/accumulator/portability risk. | Reuse the existing opcode and linked-loop censuses; fill only missing selector, emitted-SIMD or conversion-cost evidence. Reuse independent lane/flag/accumulator expectations and arbitrary-microcode continuations. Compare complete execution cost on representative workloads with the portable path available. Keep out of production if the gain exists only in a kernel, and preserve the prior scalar/specialization/copy failures. |
-| **Retain native infrastructure; scope each expansion** | M3-02/03/08/09 [#2](https://github.com/boburning/pinch64/issues/2)/[#5](https://github.com/boburning/pinch64/issues/5)/[#6](https://github.com/boburning/pinch64/issues/6)/[#7](https://github.com/boburning/pinch64/issues/7) retain ordinary-machine scope. M6-01/02 [#3](https://github.com/boburning/pinch64/issues/3)/[#4](https://github.com/boburning/pinch64/issues/4) own E20 under a declared runtime. | Current SSA exits already avoid per-instruction full-state stores. Keep the measured CPU campaign parked unless its premise changes. E20 may use a different live layout/compiler/service path and has its own gameplay and transfer gates. Both paths must qualify their actual publication, invalidation, active-reference and cancellation behavior. Reuse infrastructure only where its contract fits. |
+| **Retain native infrastructure; scope each expansion** | M3-02/03/08/09 [#2](https://github.com/boburning/pinch64/issues/2)/[#5](https://github.com/boburning/pinch64/issues/5)/[#6](https://github.com/boburning/pinch64/issues/6)/[#7](https://github.com/boburning/pinch64/issues/7) retain ordinary-machine scope. M6-01/02 [#3](https://github.com/boburning/pinch64/issues/3)/[#4](https://github.com/boburning/pinch64/issues/4) own [E21](#december-23-status). | Current SSA exits already avoid per-instruction full-state stores. Retain the frozen native CPU path and its tests. E20’s gameplay and transfer gates are historical. Both paths must qualify their actual publication, invalidation, active-reference and cancellation behavior. Reuse infrastructure only where its contract fits. |
 | **Evaluate a bounded generated native comparison** | M3-02 [#2](https://github.com/boburning/pinch64/issues/2) and M5-01 [#38](https://github.com/boburning/pinch64/issues/38), consuming M3-03 [#5](https://github.com/boburning/pinch64/issues/5) where applicable. Start with one already-supported native-region family and reuse existing cases/reports. | Vary meaningful operands, aliases, branch outcomes and exits; prove generated code executes and preserve replayable inputs and relevant intermediate observations. Distinguish backend agreement from independent expectations. Evaluate added defect-finding coverage and maintenance cost; retain useful compact regressions. [Pilot qualification](TESTING.md#bounded-generated-native-comparison). Retain, narrow, defer or reject without a general CPU/RSP fuzzer or revival of deferred native prototypes. |
 | **Measure persistence stalls before adding a worker** | M4-03 [#36](https://github.com/boburning/pinch64/issues/36), M4-04 [#11](https://github.com/boburning/pinch64/issues/11) and the standalone player [#370](https://github.com/boburning/pinch64/issues/370). Consume existing save/durability and audio observations; preserve active implementation ownership. | Separate ordinary cartridge/Pak commits from snapshots and attribute capture/materialization, encoding and storage costs at the actual paced adapter. Evaluate bounded off-thread host work only for a demonstrated bottleneck, preserving coherent capture, ordered durable completion, recovery and session/timeline identity. [Persistence qualification](TESTING.md#persistence-stall-evaluation). Retaining the current path is a valid result; libretro keeps its frontend persistence and serialization contract. |
 | **Retain current graphics; defer tested broader alternatives** | M3-05/E05/E09 [#9](https://github.com/boburning/pinch64/issues/9), with timing calibration under M2-04 [#29](https://github.com/boburning/pinch64/issues/29)/[#497](https://github.com/boburning/pinch64/issues/497). Avoiding duplicate experiments has immediate value. | Account for the [negative ledger](ECOSYSTEM.md#graphics-publication-and-historical-source-bytes) before reopening TMEM omission, broader cache/COP1 admission, source staging/epochs, AI/VI windows, co-submit, pass retention or extra queues. Require a materially changed mechanism, condition or independently supported missing premise. Fewer waits/publications alone do not pass. DPC timing changes separately require hardware evidence, exact observers and preserved source versions. |
@@ -1262,13 +1264,13 @@ are optional investigations within existing packages, with no new beta gates.
 
 The [five-project comparison](ECOSYSTEM.md#execution-references-beyond-fn64)
 extends the fn64 work above. Use existing issues. These experiments add no
-Windows/Linux beta requirement or change of defaults. The December 20 priority is
-[E20](#prepared-native-gameplay-and-transfer); the ordinary-machine comparisons
-below retain their narrower scope and do not impose E20 entry gates.
+Windows/Linux beta requirement or change of defaults. The [December 23 status](#december-23-status)
+supersedes the December 20 priority. Ordinary-machine comparisons below
+do not reopen the frozen native CPU path.
 
 | When | Work and owners | Decision |
 | --- | --- | --- |
-| Next native research result | M6-01/02 [#3](https://github.com/boburning/pinch64/issues/3)/[#4](https://github.com/boburning/pinch64/issues/4), with #10 measurement | Run the [factory test and the base runtime's gate](#december-23-status) under [D33](DECISIONS.md#d33-delivery-boundaries). The hybrid's [speed test](https://github.com/boburning/pinch64/issues/4#issuecomment-7956803824) is recorded on #4. Keep normal player work parallel and advanced feature implementation conditional on adoption. |
+| Next native research result | M6-01/02 [#3](https://github.com/boburning/pinch64/issues/3)/[#4](https://github.com/boburning/pinch64/issues/4) | Run the [factory test and the base runtime's gate](#december-23-status) under [D33](DECISIONS.md#d33-delivery-boundaries). The hybrid's [speed test](https://github.com/boburning/pinch64/issues/4#issuecomment-7956803824) is recorded on #4. Keep normal player work parallel and advanced feature implementation conditional on adoption. |
 | Next measured transition | M3-07 [#10](https://github.com/boburning/pinch64/issues/10), M3-02 [#2](https://github.com/boburning/pinch64/issues/2) and M3-03 [#5](https://github.com/boburning/pinch64/issues/5) | Distinguish work in generated code from setup, helpers and exits. Revisit [E19](EXECUTION_STRATEGY.md#compiler-scheduling-and-promotion) if compilation repeatedly delays play or hot work can repay promotion. Test cheaper synchronous options first. Stop when fallback, contention or wasted work consumes the gain. |
 | Alongside native work | M3-01 [#32](https://github.com/boburning/pinch64/issues/32), #5 and M5-01 [#38](https://github.com/boburning/pinch64/issues/38) | Exercise [partial RSP replacement and CPU invalidation](TESTING.md#compiled-code-replacement-cases) with authored guests. Test existing boundaries now and linked or pending code as those paths land. |
 | Next recurring failure | M2-07 [#454](https://github.com/boburning/pinch64/issues/454), #38 and M5-02 [#39](https://github.com/boburning/pinch64/issues/39) | [Regroup and replay](AGENT_TESTING.md#reclassifying-a-failure) existing evidence. Retain only fields needed to reproduce or distinguish causes. |
@@ -1318,7 +1320,7 @@ Each experiment starts with a written question, comparison workload, correctness
 | E12 | Persistent compiled-block reuse (M3-08) | Qualified in-memory demand JIT from M3-02/M3-03 | Reduced repeated compilation or gameplay stalls justifies versioning, validation, storage, loading, and lifetime costs. Existing Cranelift facilities are evaluated first; cold/warm results include actual native execution and unchanged guest observations. |
 | E13 | paraLLEl-RSP integration fit | Our reference state, scheduling, and observation contracts | Existing execution can preserve required exits, DMA/status interactions, state, invalidation, and debugging with a practical adaptation. Otherwise retain it as a comparator. |
 | E14 | Optional preparation of known code (M3-09) | Qualified demand JIT with any adopted persistent reuse, then preparation from local observations | Compare first usable output and compile-related stalls with equal budgets. Metadata must add useful prepared coverage beyond local history and repay validation, latency, memory and maintenance costs. Missing coverage and foreground pressure preserve ordinary execution. |
-| E15 | Generalized discovery, adaptive regions and AOT (M6-01) | A runnable consumer and relevant decoding, mapping/loading, execution and lifetime behavior for its declared contract | Separate discovery, optimization and scheduling hypotheses. Same-machine work uses M3-03 where applicable; E20 declares its corresponding boundaries and needs no production JIT speedup or persistent-cache adoption. Demonstrate frozen-workload benefit and record CPU/RSP scope, manual work and per-content costs. No-runtime-compilation and compiled-only closure retain separate [qualification](TESTING.md#whole-game-execution-qualification). |
+| E15 | Generalized discovery, adaptive regions and AOT (M6-01) | A runnable consumer and relevant decoding, mapping/loading, execution and lifetime behavior for its declared contract | Separate discovery, optimization and scheduling hypotheses. Same-machine work uses M3-03 where applicable; E20 declared its corresponding boundaries and needed no production JIT speedup or persistent-cache adoption. Demonstrate frozen-workload benefit and record CPU/RSP scope, manual work and per-content costs. No-runtime-compilation and compiled-only closure retain separate [qualification](TESTING.md#whole-game-execution-qualification). |
 | E16 | Safe adaptive controls and live scale transitions (M3-04/M3-05, M6-27) | Fixed qualified renderer/settings; paced fixed-quality sessions after M4-04 exists | Native/hidden/TMEM state, pending effects, and visual history survive transitions; change and rollback costs are bounded. Comparable paced trials improve sustained output health or usable quality without guest divergence, latency regression, or oscillation. Record supported controls/hosts and live versus startup-only findings; a defer/reject result does not block baseline rendering or require a replacement. |
 | E17 | One shared-machine native specialization (M6-02) | Best qualified ordinary compiled form and an improved compiled form | A bounded native equivalent preserves all claimed intermediate effects, faults, time and continuation. Include guards/state-transfer cost, two independently linked programs, a withheld example and rejected near matches. Retain useful analysis/IR results if substitution is declined. |
 | E18 | Homegrown native-service ownership (M6-02) | Authored guest timer/message/yield service with independent expected behavior and compiled callbacks | Exercise pending operations, callback return, a dynamic-code/indirect boundary and a second fixture. Establish reference/IR continuation with substitutions disabled at every exposed boundary or define a separate runtime contract. Measure work reduction, host cost, determinism, lifecycle and shared implementation. A positive result permits later game/reuse qualification; an isolated stub cannot close it. |
