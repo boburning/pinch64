@@ -727,7 +727,7 @@ fn a_host_opens_with_the_longest_terms_that_a_guest_reads() {
         let guest = Guest::join(&invite, SOON).unwrap();
         guest.accept(&contract).unwrap()
     });
-    joined(&mut host);
+    let _ours = joined(&mut host);
     guest.join().unwrap();
     // The link could make this delay longer.
     for delay in [2, MAX_DELAY] {
