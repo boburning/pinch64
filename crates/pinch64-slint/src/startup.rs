@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use clap::Parser;
 use pinch64_player::AddOn;
 
-/// Play a Nintendo 64 game from a local cartridge image or ZIP.
+/// Play a Nintendo 64 game from a local cartridge image, ZIP or 7z file.
 #[derive(Parser)]
 #[command(name = "pinch64")]
 pub struct Options {
@@ -39,7 +39,7 @@ pub struct Options {
     #[arg(long, value_name = "FILE", requires = "game")]
     cheats: Option<PathBuf>,
 
-    /// Open a cartridge image or ZIP.
+    /// Open a cartridge image, ZIP or 7z file.
     #[arg(value_name = "GAME")]
     game: Option<PathBuf>,
 }

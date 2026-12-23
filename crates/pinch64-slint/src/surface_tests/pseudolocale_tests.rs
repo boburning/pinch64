@@ -533,7 +533,7 @@ fn check_import(ui: &AppWindow, height: f32, cancel: &str, label: &dyn Fn(&str, 
         .unwrap();
     let list = ElementHandle::find_by_accessible_label(
         ui,
-        &label("Games in this ZIP", "Gåméš·· îñ· thîš·· ŽÎP·"),
+        &label("Games in this archive", "Gåméš·· îñ· thîš·· årçhîvé···"),
     )
     .next()
     .unwrap();
@@ -542,7 +542,7 @@ fn check_import(ui: &AppWindow, height: f32, cancel: &str, label: &dyn Fn(&str, 
     for control in [button(ui, cancel), action] {
         let y = control.absolute_position().y;
         assert!(list.absolute_position().y + list.size().height <= y);
-        // The ZIP panel has at least 12 logical pixels of outer margin.
+        // The panel has at least 12 logical pixels of outer margin.
         assert!(y + control.size().height <= height - 11.);
     }
 }

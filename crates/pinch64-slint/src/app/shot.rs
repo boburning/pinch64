@@ -30,7 +30,7 @@ impl Drop for Pending {
 
 /// A file name such as `game.z64` names the game without its extension.
 fn game_name(label: &str) -> &str {
-    const EXTENSIONS: [&str; 5] = [".z64", ".n64", ".v64", ".bin", ".zip"];
+    const EXTENSIONS: [&str; 6] = [".z64", ".n64", ".v64", ".bin", ".zip", ".7z"];
     EXTENSIONS
         .iter()
         .find_map(|extension| {
@@ -111,6 +111,7 @@ mod tests {
         assert_eq!(game_name("Game (USA).Z64"), "Game (USA)");
         assert_eq!(game_name("Game (E) [v1.1]"), "Game (E) [v1.1]");
         assert_eq!(game_name("Game.zip"), "Game");
+        assert_eq!(game_name("Game (USA).7z"), "Game (USA)");
         assert_eq!(game_name("é.n64"), "é");
         assert_eq!(game_name(".z64"), "");
     }

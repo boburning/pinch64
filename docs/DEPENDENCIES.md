@@ -115,6 +115,19 @@ The headless diagnostic, libretro core and Android shell keep their
 existing delivery contracts. No native compression library or process is needed.
 See the [loading contract](ARCHITECTURE.md#local-cartridge-content-preparation).
 
+### Standalone 7z loading
+
+The same feature uses the Apache-2.0 licensed `lzma-rust2`
+([source](https://github.com/hasenbanck/lzma-rust2)) for raw LZMA and LZMA2
+decoding only. Without its `optimization`, `encoder` and `xz` features it is
+safe Rust with no further dependencies. `pinch64-host` reads the 7z container
+itself, from the format description in the public domain
+[LZMA SDK](https://www.7-zip.org/sdk.html). The container crates that were
+evaluated under [#590](https://github.com/boburning/pinch64/issues/590)
+(`sevenz-rust2` through 0.30.0 and `sevenz-turbo` through 0.31.5) do not let
+a caller require the exact end of an LZMA2 stream for data and headers.
+Reconsider one of them if it adds that together with one total memory limit.
+
 ### Standalone player
 
 `pinch64-player` owns the session, controller, progress and audio services.

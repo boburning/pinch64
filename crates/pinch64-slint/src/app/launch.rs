@@ -138,7 +138,7 @@ fn dialog(
         .add_filter(all.as_str(), &["*"])
 }
 
-const GAMES: [&str; 4] = ["z64", "n64", "v64", "zip"];
+const GAMES: [&str; 5] = ["z64", "n64", "v64", "zip", "7z"];
 const PATCHES: [&str; 2] = ["bps", "BPS"];
 
 fn is_patch(path: &Path) -> bool {

@@ -31,7 +31,7 @@ export global PlayerMessages {
     out property <string> buffered-title: @tr("Open homebrew with buffered EEPROM");
     out property <string> report-title: @tr("Save diagnostics");
     out property <string> report-filter: @tr("JSON files");
-    out property <string> game-filter: @tr("Cartridge images and ZIP files");
+    out property <string> game-filter: @tr("Cartridge images, ZIP and 7z files");
     out property <string> all-files: @tr("All files");
     out property <string> import-title: @tr("Select a cartridge save or a previous version");
     out property <string> match-title: @tr("Choose the matching game, or its patch, to import the save");
@@ -59,7 +59,7 @@ export global PlayerMessages {
     out property <string> open-failed: @tr("Couldn’t start opening this game.");
     out property <string> picker-failed: @tr("Couldn’t open the file chooser. You can open a game from the command line.");
     out property <string> read-game: @tr("Couldn’t read this game. Check the file and try again.");
-    out property <string> boot: @tr("Couldn’t start this cartridge. Try a supported N64 cartridge image or ZIP.");
+    out property <string> boot: @tr("Couldn’t start this cartridge. Try a supported N64 cartridge image, ZIP or 7z file.");
     out property <string> renderer: @tr("The game renderer could not start. Check Vulkan support and your graphics driver.");
     out property <string> game-stopped: @tr("The game stopped unexpectedly.");
     out property <string> read-save: @tr("Couldn’t read this game’s save or open its folder. Check the profile folder before trying again.");
@@ -72,9 +72,9 @@ export global PlayerMessages {
     out property <string> worker: @tr("The session stopped unexpectedly. Progress may be incomplete. Close Pinch64 and check your saves before starting again.");
     out property <string> read-controller-pak: @tr("Couldn’t read the Controller Pak. Check the profile folder or choose No accessory in Game setup.");
     out property <string> controller-pak-in-use: @tr("Another window is using this Controller Pak. End that session or choose No accessory in Game setup.");
-    out property <string> read-archive: @tr("Couldn’t open this ZIP. Check the archive and try again.");
-    out property <string> unsupported-archive: @tr("Choose a ZIP using Store or Deflate without a password.");
-    out property <string> archive-limit: @tr("The file exceeds the loading limits. Try the original cartridge image or a smaller ZIP.");
+    out property <string> read-archive: @tr("Couldn’t open this archive. It may be damaged or incomplete.");
+    out property <string> unsupported-archive: @tr("Pinch64 can’t unpack this archive. Choose an ordinary ZIP or 7z file without a password, or unpack it first.");
+    out property <string> archive-limit: @tr("The file exceeds the loading limits. Try the original cartridge image or a smaller archive.");
     out property <string> read-patch: @tr("Couldn’t read this patch. Check that the file is there and is a complete BPS patch.");
     out property <string> other-patch: @tr("This patch is for a different game or version. Choose the game file it was made for.");
     out property <string> read-cheats: @tr("Couldn’t read cheats from this file. Choose a text file with one GameShark code on each line, or a RetroArch .cht file.");
@@ -83,8 +83,8 @@ export global PlayerMessages {
     out property <string> other-cheats: @tr("These cheats are for a different game or version. Choose the game they were made for.");
     out property <string> cheat-copy: @tr("Couldn’t copy this game’s saves for play with cheats. Open the game without cheats to see what is wrong.");
     out property <string> cheat-saves: @tr("Couldn’t use the separate saves this game keeps for play with cheats. Your ordinary saves are safe. Check its folder in cheats in the profile, or move that folder away to start again from your ordinary saves.");
-    out property <string> archive-no-game: @tr("This ZIP contains no supported N64 cartridge image.");
-    out property <string> archive-changed: @tr("The ZIP or its selection changed. Choose the ZIP again.");
+    out property <string> archive-no-game: @tr("This archive contains no supported N64 cartridge image.");
+    out property <string> archive-changed: @tr("The archive or its selection changed. Choose the archive again.");
     out property <string> optional-expansion-renderer: @tr("Graphics couldn’t start. Try Standard (4 MB) in Game setup or check your Vulkan graphics driver.");
     out property <string> unmatched-save: @tr("A save already exists, but no cartridge save hardware was detected. Keep the file and try the version that saved it.");
     out property <string> save-size: @tr("The cartridge save has the wrong size. If it’s short, leave it in place and use Game setup → Import cartridge save… with a verified copy. Keep an oversized file safe outside the profile before importing.");
@@ -736,7 +736,7 @@ export component AppWindow inherits Window {
                                 }
                                 if root.screen.home && !root.busy && !root.screen.failed : Text {
                                     horizontal-alignment: Theme.reading;
-                                    text: @tr("Choose a cartridge image or ZIP, or drop it here.");
+                                    text: @tr("Choose a cartridge image, ZIP or 7z file, or drop it here.");
                                     color: Theme.secondary;
                                     wrap: word-wrap;
                                 }

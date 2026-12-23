@@ -101,7 +101,7 @@ pub(super) struct Recents {
     /// Whether a missing game is worth one look through the games folder.
     search: bool,
     /// The game of the last accepted ordinary open, until it plays or ends,
-    /// and whether it was picked from several in a ZIP. Its digest comes
+    /// and whether it was picked from several in an archive. Its digest comes
     /// with its session.
     starting: Option<(Played, bool)>,
     /// The game in play, if it is one to come back to.
@@ -554,7 +554,7 @@ mod tests {
         recents.opening(Some(at(&game)));
         assert!(!recents.observe(profile, &seen(Phase::Home, Pending::Choosing)));
         assert!(recents.observe(profile, &seen(Phase::Paused, Pending::None)));
-        // A ZIP with several games has no single content.
+        // An archive with several games has no single content.
         assert_eq!(recents.games(), [at(&game)]);
         assert_eq!(rows(&recents), [("game.z64".into(), true)]);
         // A restart in the same session adds nothing new.

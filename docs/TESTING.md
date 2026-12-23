@@ -4940,10 +4940,15 @@ and directory range and entry-count validation. The decoder uses the checked
 ZIP footer bytes throughout parsing. ZIP64 end records, split volumes and
 encrypted entries are outside the supported ZIP envelope.
 
-For the conditional 7-Zip target, also qualify compressed headers, solid and
-non-solid layouts, and preflight limits on aggregate decoder memory and solid
-prefix work before any file is mounted. A dictionary limit applied separately to
-each codec is insufficient evidence. Repeat comparable cold launch and cancellation
+For 7z, also qualify compressed headers, solid and non-solid layouts, and
+preflight limits on aggregate decoder memory and solid prefix work before any
+file is mounted. A dictionary limit applied separately to each codec is
+insufficient evidence. The reader runs one decoder at a time, with at most
+256 MiB of dictionary and never more than its block holds. A header takes at
+most 2 MiB as stored and again as decoded. All decoded data counts against the
+two apertures, also what is skipped. A game needs a matching checksum, and its
+whole block must end exactly where the header says. Fixtures come from 7-Zip
+itself, and damaged headers are resealed so that their checksums are right. Repeat comparable cold launch and cancellation
 measurements. Android document providers and real libretro frontends qualify delivery
 and progress ownership in their existing M4-05/M4-06 scopes.
 
