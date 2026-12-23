@@ -501,6 +501,14 @@ and the owner then confirmed the order. The owner also agreed to one more measur
 branch: what the emulation thread waits for while it publishes drawn output. The same section
 records that measurement. Neither the confirmation nor the measurement authorizes graphics work.
 
+On December 23 the owner authorized one experiment that follows from that measurement, as headless
+research on a throwaway branch with no player change and no product code. It hands the renderer its
+commands when the machine produces them, lets the guest run, and waits where the host publishes
+today. Guest output must be byte-identical to the unchanged build's in every game; any difference
+fails it. It is dropped if it recovers less than about a third of the measured wait. A result worth
+keeping returns to the owner as a proposal, and adopting it needs its own decision. No other
+graphics work is authorized.
+
 ## Graphics portability
 
 D07–D09 and D13–D14 remain the PC direction. D15/D16 and E04 remain bounded
