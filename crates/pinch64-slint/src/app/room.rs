@@ -4,14 +4,14 @@
 //! The player service owns the room. This keeps what its panel shows.
 
 use std::cell::RefCell;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, Asked, Departure, Pending, Phase, Problem, RoomCode, RoomPlan, RoomProblem, RoomSearch,
-    RoomSeat,
+    RoomSeat, own_addresses,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -158,11 +158,11 @@ fn spoken(code: RoomCode) -> SharedString {
     code.into()
 }
 
-/// How this player hosts a game at `ip`, with `more` players besides the
+/// How this player hosts a game at these addresses, with `more` players besides the
 /// first on this computer and on the other one. This one's come first.
-fn host_plan(ip: IpAddr, [here, there]: [usize; 2]) -> RoomPlan {
+fn host_plan(addresses: Vec<IpAddr>, [here, there]: [usize; 2]) -> RoomPlan {
     RoomPlan::Host {
-        address: SocketAddr::new(ip, 0),
+        addresses,
         ports: std::array::from_fn(|port| {
             if port <= here {
                 RoomSeat::Host
@@ -176,28 +176,6 @@ fn host_plan(ip: IpAddr, [here, there]: [usize; 2]) -> RoomPlan {
         fit_delay: true,
         nearby: true,
     }
-}
-
-/// The address of this computer on its network. Connecting a UDP socket
-/// sends nothing. It only picks the address that the system would send from,
-/// here to addresses that are reserved for documentation.
-fn own_address() -> Option<IpAddr> {
-    let from = |own: IpAddr, other: IpAddr| {
-        let socket = UdpSocket::bind((own, 0)).ok()?;
-        socket.connect((other, 9)).ok()?;
-        let ip = socket.local_addr().ok()?.ip();
-        (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
-    };
-    from(
-        Ipv4Addr::UNSPECIFIED.into(),
-        Ipv4Addr::new(192, 0, 2, 1).into(),
-    )
-    .or_else(|| {
-        from(
-            Ipv6Addr::UNSPECIFIED.into(),
-            Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).into(),
-        )
-    })
 }
 
 /// Who plays on this computer.
@@ -301,8 +279,9 @@ impl Desktop {
             RoomAction::Host if choosing => {
                 desktop.rooms.view.note = SharedString::default();
                 desktop.rooms.view.invitation = SharedString::default();
-                if let Some(ip) = own_address() {
-                    desktop.rooms.plan = Some(host_plan(ip, desktop.rooms.more));
+                let addresses = own_addresses();
+                if !addresses.is_empty() {
+                    desktop.rooms.plan = Some(host_plan(addresses, desktop.rooms.more));
                     drop(desktop);
                     Self::pick(state, ui, launch::Pick::Room(Launch::HostRoom));
                     return;
@@ -528,6 +507,8 @@ impl Desktop {
 
 #[cfg(all(test, slint_inspection))]
 mod tests {
+    use std::net::Ipv4Addr;
+
     use i_slint_backend_testing::ElementHandle;
     use pinch64_player::{MenuCommand, RoomView};
     use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -535,7 +516,7 @@ mod tests {
     use super::*;
 
     const INVITE: &str = concat!(
-        "pinch64-room/1/192.168.1.20:50000/",
+        "pinch64-room/2/192.168.1.20:50000,[2001:db8::7]:50000/",
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/",
         "00112233445566778899aabbccddeeff"
     );
@@ -648,7 +629,7 @@ mod tests {
         let join = rig.find("Join a game…").unwrap();
         assert_eq!(join.accessible_enabled(), Some(false));
         let field = rig.find("Invitation").unwrap();
-        field.set_accessible_value("pinch64-room/1/half");
+        field.set_accessible_value("pinch64-room/2/half");
         settle();
         let told = || {
             let note = rig.ui.get_room().note;
@@ -666,7 +647,7 @@ mod tests {
         rig.press("Back to Home");
         rig.press("Play with another player…");
         let field = rig.find("Invitation").unwrap();
-        field.set_accessible_value("pinch64-room/1/half");
+        field.set_accessible_value("pinch64-room/2/half");
         settle();
         for _ in 0..4 {
             rig.tap(Key::Tab);
@@ -683,7 +664,7 @@ mod tests {
             .set_size(slint::LogicalSize::new(420., 400.));
         rig.press("Play with another player…");
         let field = rig.find("Invitation").unwrap();
-        field.set_accessible_value("pinch64-room/1/half");
+        field.set_accessible_value("pinch64-room/2/half");
         settle();
         for _ in 0..4 {
             rig.tap(Key::Tab);
@@ -1234,7 +1215,8 @@ mod tests {
         };
         let seats = |rig: &Rig| {
             let more = rig.app.borrow().rooms.more;
-            let RoomPlan::Host { ports, .. } = host_plan(Ipv4Addr::LOCALHOST.into(), more) else {
+            let RoomPlan::Host { ports, .. } = host_plan(vec![Ipv4Addr::LOCALHOST.into()], more)
+            else {
                 panic!("not a host");
             };
             ports
@@ -1338,14 +1320,18 @@ mod tests {
         };
         let step = |rig: &Rig| rig.ui.get_room().step;
         let offer = |game| {
-            choose(&host, host_plan(Ipv4Addr::LOCALHOST.into(), [0, 1]), game);
+            choose(
+                &host,
+                host_plan(vec![Ipv4Addr::LOCALHOST.into(); 2], [0, 1]),
+                game,
+            );
         };
         let invited =
             || step(&host) != RoomStep::Hosting || !host.ui.get_room().invitation.is_empty();
 
         // Loopback is too quick to show it.
         assert!(matches!(
-            host_plan(Ipv4Addr::LOCALHOST.into(), [0, 0]),
+            host_plan(vec![Ipv4Addr::LOCALHOST.into()], [0, 0]),
             RoomPlan::Host {
                 fit_delay: true,
                 ..
@@ -1389,7 +1375,13 @@ mod tests {
         // Now without the invitation. Both see the same code, and the host's
         // player answers.
         let at = invitation.parse::<pinch64_player::Invite>().unwrap();
-        let knock = || choose(&guest, RoomPlan::Knock(at.address), Some(scene.clone()));
+        let knock = || {
+            choose(
+                &guest,
+                RoomPlan::Knock(at.addresses[0]),
+                Some(scene.clone()),
+            )
+        };
         let answer = |label: &str| {
             until(&|| !host.ui.get_room().code.is_empty() && !guest.ui.get_room().code.is_empty());
             // An answer to an earlier code does nothing.

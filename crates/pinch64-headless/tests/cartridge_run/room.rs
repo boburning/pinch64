@@ -318,7 +318,7 @@ fn a_player_needs_its_own_controllers_and_somebody_to_play_with() {
     let stderr = host("0.0.0.0:0", &script, "2");
     assert!(stderr.contains("one of this computer's"), "{stderr}");
     // An invitation to nobody.
-    let text = "pinch64-room/1/127.0.0.1:9/";
+    let text = "pinch64-room/2/127.0.0.1:9/";
     let bad = scratch.file("bad.invite", text.as_bytes());
     let output = pinch64(&[
         "cartridge",

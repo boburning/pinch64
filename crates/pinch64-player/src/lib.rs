@@ -36,7 +36,7 @@ pub use pinch64_host::{PakNote, PakSpace, save_migration::Profile as Export};
 pub use pinch64_host::{WriteStateError, library};
 pub use pinch64_room::{
     Asked, Code as RoomCode, Invite, MAX_DELAY, NotAnInvite, Reason as Departure,
-    Search as RoomSearch,
+    Search as RoomSearch, own_addresses,
 };
 pub use pinch64_sdl::display::{Settings as DisplaySettings, Size as PictureSize};
 pub use pinch64_sdl::favorites::Favorites;
