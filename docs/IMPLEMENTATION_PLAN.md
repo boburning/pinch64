@@ -61,7 +61,9 @@ under M6-01/02. Evaluate reusable translator/runtime components, useful gameplay
 and preparation, then a frozen different-workload test before product adoption.
 On December 22 a second candidate [passed the transfer test declared for
 it](#december-22-status), with little gain from native code. That is not a pass
-of the E20 checkpoints. Its speed test comes next.
+of the E20 checkpoints. On December 23 the owner closed those checkpoints as
+superseded and approved the [factory test](#december-23-status) as headless
+research ([D33](DECISIONS.md#d33-delivery-boundaries)).
 Ordinary-player delivery continues alongside this bounded research.
 
 ## 2. Product scope
@@ -930,8 +932,32 @@ speed goal and keeps the finding. [D29's](DECISIONS.md#d29-delivery-boundaries)
 long-term objective changes only by a separate recorded decision. Using looser
 timing in anything the owner plays needs a separate product decision.
 
-The table below describes the whole progression. Its first-game, continuation
-and transfer checks apply to each candidate that asks for adoption.
+#### December 23 status
+
+The owner closed the E20 checkpoints as superseded, not as passed, and approved a
+per-game factory as headless research ([D33](DECISIONS.md#d33-delivery-boundaries)).
+Neither candidate above is adopted, and the player, its defaults and its timing
+do not change.
+
+- **Next native research result:** [phase A, the factory test](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test),
+  owned by #3 for the code map and preparation and by #4 for the native build and
+  its runtime. It asks whether agents can derive a game's code map without a
+  decompilation, build working native code from it, carry a gain a player sees,
+  and do so at a bounded cost per game. Its gate and outcome table are frozen in
+  that record.
+- **Alongside it:** the [base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime),
+  owned by #4. Whether it replaces the adoption proposal that the speed-test
+  plan named as its next step is not answered yet. Using coarse timing in anything the owner plays still needs
+  the separate decision that [D33](DECISIONS.md#d33-delivery-boundaries) describes.
+- **Stopped:** further recognizers and compiled CPU units in the ordinary machine
+  under #10. The native CPU path stays frozen with its coverage.
+
+The checkpoint table below stays as the record of what E20 asked. It is no longer
+the delivery sequence. Phases after phase A are not authorized; each needs phase
+A's result and its own decision.
+
+The table below describes the whole E20 progression as it was approved on
+December 20.
 
 | Checkpoint | Entry and owners | Acceptance and next decision |
 | --- | --- | --- |
@@ -1238,7 +1264,7 @@ below retain their narrower scope and do not impose E20 entry gates.
 
 | When | Work and owners | Decision |
 | --- | --- | --- |
-| Next native research result | M6-01/02 [#3](https://github.com/boburning/pinch64/issues/3)/[#4](https://github.com/boburning/pinch64/issues/4), with #10 measurement | Declare and run the [speed test](#december-22-status) of the hybrid with the game's own kernel, then decide whether to continue to the E20 adoption checkpoint. Keep normal player work parallel and advanced feature implementation conditional on adoption. |
+| Next native research result | M6-01/02 [#3](https://github.com/boburning/pinch64/issues/3)/[#4](https://github.com/boburning/pinch64/issues/4), with #10 measurement | Run the [factory test and the base runtime's gate](#december-23-status) under [D33](DECISIONS.md#d33-delivery-boundaries). The hybrid's [speed test](https://github.com/boburning/pinch64/issues/4#issuecomment-7956803824) is recorded on #4. Keep normal player work parallel and advanced feature implementation conditional on adoption. |
 | Next measured transition | M3-07 [#10](https://github.com/boburning/pinch64/issues/10), M3-02 [#2](https://github.com/boburning/pinch64/issues/2) and M3-03 [#5](https://github.com/boburning/pinch64/issues/5) | Distinguish work in generated code from setup, helpers and exits. Revisit [E19](EXECUTION_STRATEGY.md#compiler-scheduling-and-promotion) if compilation repeatedly delays play or hot work can repay promotion. Test cheaper synchronous options first. Stop when fallback, contention or wasted work consumes the gain. |
 | Alongside native work | M3-01 [#32](https://github.com/boburning/pinch64/issues/32), #5 and M5-01 [#38](https://github.com/boburning/pinch64/issues/38) | Exercise [partial RSP replacement and CPU invalidation](TESTING.md#compiled-code-replacement-cases) with authored guests. Test existing boundaries now and linked or pending code as those paths land. |
 | Next recurring failure | M2-07 [#454](https://github.com/boburning/pinch64/issues/454), #38 and M5-02 [#39](https://github.com/boburning/pinch64/issues/39) | [Regroup and replay](AGENT_TESTING.md#reclassifying-a-failure) existing evidence. Retain only fields needed to reproduce or distinguish causes. |
@@ -1293,7 +1319,8 @@ Each experiment starts with a written question, comparison workload, correctness
 | E17 | One shared-machine native specialization (M6-02) | Best qualified ordinary compiled form and an improved compiled form | A bounded native equivalent preserves all claimed intermediate effects, faults, time and continuation. Include guards/state-transfer cost, two independently linked programs, a withheld example and rejected near matches. Retain useful analysis/IR results if substitution is declined. |
 | E18 | Homegrown native-service ownership (M6-02) | Authored guest timer/message/yield service with independent expected behavior and compiled callbacks | Exercise pending operations, callback return, a dynamic-code/indirect boundary and a second fixture. Establish reference/IR continuation with substitutions disabled at every exposed boundary or define a separate runtime contract. Measure work reduction, host cost, determinism, lifecycle and shared implementation. A positive result permits later game/reuse qualification; an isolated stub cannot close it. |
 | E19 | [Compilation scheduling and tiered promotion](EXECUTION_STRATEGY.md#compiler-scheduling-and-promotion) (M3-02/03/07) | Current synchronous demand execution with the same guest work | Trial only for measured compilation stalls or repeated hot work. Require equivalent guest continuation, reproducible player benefit and bounded contention, memory and wasted work. |
-| E20 | [Prepared native runtime and transfer](#prepared-native-gameplay-and-transfer) (M6-01/02) | Default-player route and scoped reusable component candidate; independent of old E17/E18 success, faster CPU JIT or cache adoption | Declare the runtime and finite budget with numerical route-level gates, demonstrate useful gameplay/preparation/internal fallback, then freeze shared runtime/translator/bridge/recognizers/preparation for a different workload. Account for manual facts, behavioral patches and total cost; decide reuse, adapt, narrow or reject before separate product adoption. [Evidence](TESTING.md#prepared-native-gameplay-and-transfer). |
+| E20 | [Prepared native runtime and transfer](#prepared-native-gameplay-and-transfer) (M6-01/02) | Default-player route and scoped reusable component candidate; independent of old E17/E18 success, faster CPU JIT or cache adoption | Declare the runtime and finite budget with numerical route-level gates, demonstrate useful gameplay/preparation/internal fallback, then freeze shared runtime/translator/bridge/recognizers/preparation for a different workload. Account for manual facts, behavioral patches and total cost; decide reuse, adapt, narrow or reject before separate product adoption. [Evidence](TESTING.md#prepared-native-gameplay-and-transfer). Its checkpoints were closed on December 23 as superseded, not as passed; E21 replaces them. |
+| E21 | [Per-game factory test](#december-23-status) (M6-01/02, [D33](DECISIONS.md#d33-delivery-boundaries)) | The interpreted base runtime on each game's frozen scoring route, and the exact machine for named actions, audio and saves | All four parts of the [frozen gate](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) pass on five games: a code map without a decompilation, a working native build from it, a gain a player sees, and a bounded cost per game. Otherwise follow the first matching row of its outcome table. Headless research only; a pass authorizes no product work by itself. |
 
 E01 measures the approved initial CPU backend and E13 resolves the approved RSP reuse question early. E02–E11 are triggered by concrete evidence or product readiness. E12 and E14 are staged optional late-M3 evaluations. E15/E17/E18 retain M6 ownership and the early research entry points above, separately from later execution/product qualification. A defer or reject decision remains valid when the measured benefit does not justify implementation. E16 begins with renderer capability/state/cost evidence in M3 and validates policy outcomes under actual pacing in M4; it can narrow live control to existing safe effects or startup-only scale selection. Neither a second compiler comparison, E04 shader migration, persistent caching, broader AOT, native-service experiments, nor live internal-resolution switching is an initial delivery gate.
 

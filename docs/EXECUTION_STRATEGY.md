@@ -13,6 +13,10 @@ The December 20 owner-approved priority is the
 [prepared-native gameplay and transfer proof](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
 under #3/#4 (E20). Earlier experiments below retain their measured scope and
 dispositions; their reopening criteria do not gate this distinct runtime proof.
+On December 23 the owner closed the E20 checkpoints as superseded, not as
+passed, and approved a per-game factory test as headless research
+([D33](DECISIONS.md#d33-delivery-boundaries)). Text below that names E20 as
+the current work is kept as the record of December 20 to 22.
 
 ## Feasibility and intended outcome
 
@@ -924,7 +928,10 @@ provenance/reproduction and application services. State whether its payload
 includes interpretation, prepared artifacts, game-derived bytes or a distinct
 runtime. Keep owner-provided ROMs/assets and copyrighted generated output private;
 review incorporated licenses and distribution requirements before publishing any
-package. No automatic distribution or per-game port factory is authorized here.
+package. No automatic distribution is authorized here. A per-game factory is
+authorized only as the headless research test of
+[D33](DECISIONS.md#d33-delivery-boundaries), which publishes no code map, patch
+or route derived from a commercial ROM.
 
 ## Validation corpus
 
@@ -962,7 +969,14 @@ RSP, audio and graphics work. The CPU block/unit speed campaign remains
 [parked](#native-cpu-speed-parked); optional caching and scheduling need a useful
 consumer and a changed measured premise.
 
-The current native work is **E20 prepared gameplay and transfer**, owned by
+From December 23 the current native work is the **per-game factory test** and
+the base runtime's gate, under [D33](DECISIONS.md#d33-delivery-boundaries) and
+the [plan's status](IMPLEMENTATION_PLAN.md#december-23-status). No further
+recognizers or compiled CPU units are added to the ordinary machine under #10,
+and the native CPU path stays frozen with its coverage. The rest of this
+section records the work it replaced.
+
+Until December 23 the native work was **E20 prepared gameplay and transfer**, owned by
 [#3](https://github.com/boburning/pinch64/issues/3) and
 [#4](https://github.com/boburning/pinch64/issues/4), with #10 measurement.
 Follow the [delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer):

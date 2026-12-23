@@ -1,13 +1,15 @@
 # Native builds proposal — December 22, 2026
 
-**Proposal for the owner. Nothing here is accepted.** This record changes no
+**Proposal for the owner, accepted in part.** [D33](../DECISIONS.md#d33-delivery-boundaries)
+accepts phase A and work on the base runtime's gate as headless research, and
+records the owner's other answers. Everything else here is still a proposal:
+this record itself changes no
 [decision](../DECISIONS.md), contract or issue scope. The
 [implementation plan](../IMPLEMENTATION_PLAN.md), the linked subsystem guides,
 [#3](https://github.com/boburning/pinch64/issues/3),
 [#4](https://github.com/boburning/pinch64/issues/4) and
 [Project #3](https://github.com/users/boburning/projects/3) keep ownership of
-accepted work until the owner records the decisions in
-[section 9](#9-decisions-for-the-owner). It was written against
+accepted work. It was written against
 [`668570e0`](https://github.com/boburning/pinch64/tree/668570e0) after the owner
 stated the end goal: something like
 [Peanuts Native](https://github.com/igawa6/peanuts-native), for N64 games and
@@ -288,7 +290,7 @@ These are decisions, not gates: each is a yes or no on an issue, and none needs 
 
 ### Owner's answers so far
 
-The owner gave these answers in the planning session on 2026-12-22. They take effect when they are recorded on the issues, which the owner asked for once this proposal merges. Merging this file alone changes no decision. Rows not listed here are still open.
+The owner gave these answers in the planning session on 2026-12-22. They take effect when they are recorded on the issues, which the owner asked for once this proposal merges. Merging this file alone changes no decision. [D33](../DECISIONS.md#d33-delivery-boundaries) now records them in the decision register. Rows not listed here are still open.
 
 | Decision | Answer |
 |---|---|
