@@ -12,7 +12,7 @@
 //!
 //! The declared contract (C2) differs from the reference one:
 //! * no guest cache is modeled, so memory is coherent and CACHE does nothing;
-//! * each engine instruction takes [`Contract::cpu_half_ticks`];
+//! * each engine instruction takes [`Contract::cpu_quarter_ticks`];
 //! * the FPU Inexact flag is not maintained by the engine;
 //! * the CPU runs a slice of up to [`Contract::slice`] ticks, then the RSP
 //!   runs to the same time, then the devices due by then act. A slice ends
@@ -47,16 +47,16 @@ use super::*;
 pub struct Contract {
     /// Longest time in CPU ticks that the CPU runs ahead of the RSP. At least 1.
     pub slice: u32,
-    /// Cost of an engine instruction in half CPU ticks. At least 2, so that
+    /// Cost of an engine instruction in quarter CPU ticks. At least 4, so that
     /// a resumed delay slot always ends the slice that its branch ended.
-    pub cpu_half_ticks: u32,
+    pub cpu_quarter_ticks: u32,
     /// Cost of an RSP word in half CPU ticks. At least 1.
     pub rsp_half_ticks: u32,
 }
 
 impl Contract {
     fn valid(self) -> bool {
-        self.slice != 0 && self.cpu_half_ticks >= 2 && self.rsp_half_ticks != 0
+        self.slice != 0 && self.cpu_quarter_ticks >= 4 && self.rsp_half_ticks != 0
     }
 }
 
@@ -64,7 +64,7 @@ impl Default for Contract {
     fn default() -> Self {
         Self {
             slice: 3072,
-            cpu_half_ticks: 3,
+            cpu_quarter_ticks: 7,
             rsp_half_ticks: 3,
         }
     }
@@ -224,8 +224,8 @@ pub(crate) struct FlatMode {
     slice_end: u64,
     /// Time the running RSP has reached, in half ticks.
     rsp_time: u64,
-    /// Half ticks of engine instructions that guest time does not show yet.
-    cpu_half: u64,
+    /// Quarter ticks of engine instructions that guest time does not show yet.
+    cpu_carry: u64,
 }
 
 impl FlatMode {
@@ -235,7 +235,7 @@ impl FlatMode {
 
     /// Whether a restored contract and carry are in range.
     pub(crate) fn valid(&self) -> bool {
-        !self.engaged || self.contract.valid() && self.cpu_half < 2
+        !self.engaged || self.contract.valid() && self.cpu_carry < 4
     }
 
     /// The earliest time at which the guest can next observe the DPC. The
@@ -253,11 +253,11 @@ impl FlatMode {
         if self.engaged {
             hash.update(b"FLAT\0");
             hash.update(self.contract.slice.to_be_bytes());
-            hash.update(self.contract.cpu_half_ticks.to_be_bytes());
+            hash.update(self.contract.cpu_quarter_ticks.to_be_bytes());
             hash.update(self.contract.rsp_half_ticks.to_be_bytes());
             hash.update(self.slice_end.to_be_bytes());
             hash.update(self.rsp_time.to_be_bytes());
-            hash.update(self.cpu_half.to_be_bytes());
+            hash.update(self.cpu_carry.to_be_bytes());
         }
     }
 }
@@ -496,7 +496,7 @@ impl Machine {
             engaged: true,
             slice_end: 0,
             rsp_time: 2 * now,
-            cpu_half: 0,
+            cpu_carry: 0,
         };
         if let Some(flat) = self.flat.as_mut() {
             flat.stats.engaged_at = Some(now);
@@ -888,8 +888,9 @@ impl Machine {
             return None;
         }
         let now = self.cpu.time.ticks();
-        let cost = u64::from(self.flat_mode.contract.cpu_half_ticks);
-        let slice = (2 * (self.flat_mode.slice_end - now) - self.flat_mode.cpu_half).div_ceil(cost);
+        let cost = u64::from(self.flat_mode.contract.cpu_quarter_ticks);
+        let slice =
+            (4 * (self.flat_mode.slice_end - now) - self.flat_mode.cpu_carry).div_ceil(cost);
         // A burst can end one instruction late, after a delay slot.
         let budget = request.instruction_budget - retired;
         let left = if request.stop_at.is_some() {
@@ -965,9 +966,9 @@ impl Machine {
         if count != 0 {
             self.cop0.as_mut().expect("checked").tlb.advance_by(count);
             self.cpu_stall.as_mut().expect("checked").cop1_result = None;
-            let halves = self.flat_mode.cpu_half + count * cost;
-            self.flat_mode.cpu_half = halves % 2;
-            self.pass_flat_time(now + halves / 2);
+            let quarters = self.flat_mode.cpu_carry + count * cost;
+            self.flat_mode.cpu_carry = quarters % 4;
+            self.pass_flat_time(now + quarters / 4);
         }
         match exit {
             FlatExit::Publish { physical, store } => {

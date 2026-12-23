@@ -404,14 +404,14 @@ fn wait_both_ways(rsp: &[u32], lap: u64, passes: bool, rsp_half_ticks: u32, comp
     assert_eq!(stepped.rsp_words - passed.rsp_words, (lap - 1) * laps);
 }
 
-/// At half a tick an instruction, a delay slot resumed after a drawing pause
+/// Below one tick an instruction, a delay slot resumed after a drawing pause
 /// would not end the slice that its branch ended.
 #[test]
-#[should_panic(expected = "cpu_half_ticks: 1")]
+#[should_panic(expected = "cpu_quarter_ticks: 3")]
 fn an_instruction_costs_at_least_a_tick() {
     machine(Options {
         contract: Contract {
-            cpu_half_ticks: 1,
+            cpu_quarter_ticks: 3,
             ..Contract::default()
         },
         ..Options::default()

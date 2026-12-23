@@ -896,7 +896,7 @@ fn steps_within_a_slice_do_not_depend_on_the_host() {
 }
 
 fn compare_hosts(name: &str, guest: fn() -> Vec<u32>) {
-    for cpu_half_ticks in 2..=4 {
+    for cpu_quarter_ticks in [4, 7, 8] {
         let digests = |defer, request, restore_every| {
             let mut run = Run::new(Host {
                 guest,
@@ -905,7 +905,7 @@ fn compare_hosts(name: &str, guest: fn() -> Vec<u32>) {
                 restore_every,
                 options: Options {
                     contract: Contract {
-                        cpu_half_ticks,
+                        cpu_quarter_ticks,
                         ..Contract::default()
                     },
                     ..Options::default()
@@ -932,7 +932,7 @@ fn compare_hosts(name: &str, guest: fn() -> Vec<u32>) {
             let differ = actual.iter().zip(&expected).filter(|(a, b)| a != b).count();
             assert_eq!(
                 first, None,
-                "{name}: {differ} differ at cost {cpu_half_ticks}, deferral {defer}, \
+                "{name}: {differ} differ at cost {cpu_quarter_ticks}, deferral {defer}, \
                      request {request:?}, restore {restore_every:?}"
             );
         }
@@ -951,10 +951,10 @@ fn an_interrupt_comes_before_the_device_access_that_finds_it() {
     assert_eq!(missed, 0, "of {interrupts}");
 }
 
-/// An odd half tick is carried, so that code costs the same however slices,
+/// Parts of a tick are carried, so that code costs the same however slices,
 /// requests and snapshots divide it.
 #[test]
-fn instructions_cost_one_and_a_half_ticks() {
+fn instructions_cost_one_and_three_quarter_ticks() {
     for request in [None, Some(1), Some(7)] {
         let mut run = Run::new(Host {
             guest: list_guest,
@@ -965,10 +965,11 @@ fn instructions_cost_one_and_a_half_ticks() {
         let start = (run.machine.observe_cpu().time, run.register(S1));
         run.run_until(GuestTime::from_ticks(5_000_000));
         let ticks = run.machine.observe_cpu().time.ticks() - start.0.ticks();
-        // A pass is six instructions, and each end can be within a pass.
+        // A pass is six instructions, 42 quarter ticks, and each end can be
+        // within a pass.
         let passes = run.register(S1) - start.1;
         assert!(
-            ticks.abs_diff(9 * passes) <= 9,
+            (4 * ticks).abs_diff(42 * passes) <= 44,
             "{ticks} in {passes} passes"
         );
     }
