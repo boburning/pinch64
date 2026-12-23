@@ -290,7 +290,7 @@ These are decisions, not gates: each is a yes or no on an issue, and none needs 
 
 ### Owner's answers so far
 
-The owner gave these answers in the planning session on 2026-12-22. They take effect when they are recorded on the issues, which the owner asked for once this proposal merges. Merging this file alone changes no decision. [D33](../DECISIONS.md#d33-delivery-boundaries) now records them in the decision register. Rows not listed here are still open.
+The owner gave these answers in the planning session on 2026-12-22 and 2026-12-23. They take effect when they are recorded on the issues, which the owner asked for once this proposal merges. Merging this file alone changes no decision. [D33](../DECISIONS.md#d33-delivery-boundaries) now records them in the decision register. Rows not listed here are still open.
 
 | Decision | Answer |
 |---|---|
@@ -303,6 +303,7 @@ The owner gave these answers in the planning session on 2026-12-22. They take ef
 | The wait-loop change in [#1856](https://github.com/boburning/pinch64/pull/1856) | Accept into the research branch after a review of its final head. Done: a third reviewer read the review fixes, the one sentence it required was changed, and the change was merged as `e97f7495` |
 | Paired base-runtime against ordinary run on a real GPU | Wanted before the order of graphics work and CPU work is treated as settled. It is not a gate: the order in [section 5](#5-phase-a--the-factory-test) stands as provisional until then. An agent session on the owner's Steam Deck runs it, so it needs no action by the owner. That session has given totals. The split inside the emulation thread is still open there |
 | Order of the base runtime's gate | Work on it alongside phase A, not after. See [section 7](#7-the-base-runtime) |
+| The base runtime's work | Accepted: [section 7](#7-the-base-runtime) replaces the speed-test plan's next step, and a run on the owner's devices is a confirmation and not a gate |
 | Community codes | Lean: re-derive effects, do not copy Project64's files. Decide before any is shipped |
 | Review of kit-only changes | Full review for now. Revisit when several kits exist; the number is not set |
 

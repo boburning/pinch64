@@ -946,8 +946,8 @@ do not change.
   and do so at a bounded cost per game. Its gate and outcome table are frozen in
   that record.
 - **Alongside it:** the [base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime),
-  owned by #4. Whether it replaces the adoption proposal that the speed-test
-  plan named as its next step is not answered yet. Using coarse timing in anything the owner plays still needs
+  owned by #4. It replaces the adoption proposal that the speed-test plan named
+  as its next step. Using coarse timing in anything the owner plays still needs
   the separate decision that [D33](DECISIONS.md#d33-delivery-boundaries) describes.
 - **Stopped:** further recognizers and compiled CPU units in the ordinary machine
   under #10. The native CPU path stays frozen with its coverage.

@@ -457,9 +457,9 @@ Authorized, as headless research with no player change and no product code:
   its games, routes, measures, gate and outcome table as written. Its [gate rules](audits/2026-12-22-native-builds-proposal.md#3-how-gates-work)
   apply: an agent can run every check, and each is frozen before its scored run.
 - **The base runtime's gate.** Work on the gate in the proposal's [section 7](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)
-  runs alongside phase A, not after it. The proposal also recommends that this gate replace the
-  adoption proposal that the earlier speed-test plan named as its next step. The owner has not
-  answered that separately.
+  runs alongside phase A, not after it. It replaces the adoption proposal, starting with a check on
+  the owner's Steam Deck, that the earlier speed-test plan named as its next step. A run on the
+  owner's devices is a confirmation and not a gate.
 
 Closed or stopped:
 
