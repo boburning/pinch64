@@ -5,11 +5,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::{
     EditResult,
     settings::{Change, SettingsWrite},
+    states::{Mounted, STATE_SLOTS, Saved, State, StateFiles, Unkept, saved_at},
 };
 use pinch64_core::{CartridgeImage, ControllerState, EepromActivity, EepromMode, SaveBoard};
 pub use pinch64_host::PortPresence as Presence;
@@ -17,9 +18,9 @@ use pinch64_host::cheats::{CheatFile, Cheats, LineError};
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::save_migration::Profile;
 use pinch64_host::{
-    ButtonLatch, CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, LaunchPlan,
-    PaceDecision, Pacer, PakNote, PakSpace, RdpDevice, RdpError, RenderScale, Renderer, WorkBudget,
-    pace_for, pak_directory,
+    ButtonLatch, CartridgeField, CartridgeSession, LaunchHardware, LaunchPlan, PaceDecision, Pacer,
+    PakNote, PakSpace, RdpDevice, RdpError, RenderScale, Renderer, WorkBudget, pace_for,
+    pak_directory,
 };
 use pinch64_sdl::display::Settings as DisplaySettings;
 use pinch64_sdl::game_ports::GamePorts;
@@ -143,6 +144,12 @@ pub enum StateResult {
     Recovered,
     ProtectControllerPak,
     DifferentPaks,
+    /// The kept state is from another build of the emulation core.
+    OtherVersion,
+    /// The kept state was saved with other launch hardware.
+    OtherMemory,
+    /// The kept state's file can't be read, or is damaged.
+    Unreadable,
     Restarted,
     RestartFailed,
 }
@@ -232,6 +239,9 @@ pub enum MenuCommand {
     /// Back with the screenshot shortcut, by default the top face button
     /// (Y on Xbox-style pads).
     Screenshot,
+    /// Back with the state slot shortcut, by default the left face button
+    /// (X on Xbox-style pads).
+    NextSlot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -386,6 +396,13 @@ pub struct Observation {
     /// The cheats of a game opened with a cheat file. It keeps its progress
     /// apart, even with all of them off.
     pub cheats: Option<Arc<GameCheats>>,
+    /// How the frontend should draw the picture: the game's own settings, or
+    /// else the shared ones. The service, its frames and screenshots don't
+    /// use it.
+    pub display: DisplaySettings,
+    /// Whether the open game has display settings of its own. None without a
+    /// game, or if its file can't be read, so it uses the shared ones.
+    pub own_display: Option<bool>,
     pub audio_unavailable: bool,
     pub audio_health: AudioHealth,
     pub pacing_health: PacingHealth,
@@ -434,7 +451,19 @@ pub struct Observation {
     pub moving_gamepad_sticks: u32,
     pub missing_gamepads: u32,
     pub reconnect_port: Option<usize>,
+    /// The slot that saving and loading a state use, from 0.
+    pub state_slot: usize,
+    /// Whether that slot has a state, from this session or an earlier one.
     pub has_state: bool,
+    /// When it was saved, as a local date and time, or empty.
+    pub state_saved: Arc<str>,
+    /// Not zero when the newest state of a slot could not be written to the
+    /// profile, so that it ends with the session. Each failed write has a
+    /// higher number. It stays on Home after a session that ended with a
+    /// failure.
+    pub state_unkept: u32,
+    /// Whether that is so for the current slot.
+    pub slot_unkept: bool,
     pub state_result: StateResult,
     pub pak_result: PakResult,
     pub recovery: Recovery,
@@ -518,7 +547,7 @@ impl PakChoice {
         }
     }
 
-    fn installed(session: &CartridgeSession) -> [Self; gamepad::PORTS] {
+    pub(crate) fn installed(session: &CartridgeSession) -> [Self; gamepad::PORTS] {
         std::array::from_fn(|port| {
             if card_bytes(session, port).is_some() {
                 Self::Controller
@@ -876,6 +905,7 @@ struct Output {
     active_presence: [Presence; gamepad::PORTS],
     game_ports: Option<GamePorts>,
     game_ports_uncertain: bool,
+    pub(crate) game_display: GameDisplay,
     game_card_available: bool,
     card_risk: CardRisk,
     cards: [u8; gamepad::PORTS],
@@ -884,7 +914,10 @@ struct Output {
     installed_paks: [PakChoice; gamepad::PORTS],
     game_boy_saves: [Option<Arc<str>>; gamepad::PORTS],
     rumble_motors: [bool; gamepad::PORTS],
-    has_state: bool,
+    state_slot: usize,
+    states: Saved,
+    /// Set by the state writer, beside the worker.
+    state_unkept: Arc<Unkept>,
     state_result: StateResult,
     pak_result: PakResult,
     recovery: Recovery,
@@ -1440,6 +1473,12 @@ impl Player {
         self.exchange.input.lock().unwrap().set_toggles(toggles);
     }
 
+    /// How the open game overrides the display settings, and its digest.
+    pub(crate) fn game_display(&self) -> (GameDisplay, [u8; 32]) {
+        let output = self.exchange.observation();
+        (output.game_display, output.save_digest)
+    }
+
     pub(crate) fn can_edit_bindings(&self) -> bool {
         let output = self.exchange.observation();
         output.phase == Phase::Paused && output.pending == Pending::None
@@ -1449,7 +1488,6 @@ impl Player {
         &mut self,
         game: PathBuf,
         profile: PathBuf,
-        recovery: Option<PathBuf>,
         start_paused: bool,
         buffered: bool,
     ) -> bool {
@@ -1458,7 +1496,20 @@ impl Player {
         } else {
             Start::Play
         };
-        self.launch(game, None, profile, recovery, start, buffered)
+        self.launch(game, None, profile, None, start, buffered)
+    }
+
+    /// Put a copy of a cartridge save in the profile, without playing. With
+    /// a patch it becomes the patched game's save, not the game's own.
+    pub fn import_save(
+        &mut self,
+        source: PathBuf,
+        game: PathBuf,
+        patch: Option<PathBuf>,
+        profile: PathBuf,
+    ) -> bool {
+        let add_on = patch.map(AddOn::Patch);
+        self.launch(game, add_on, profile, Some(source), Start::Play, false)
     }
 
     /// Play what a BPS patch makes of the game, or play it with cheats.
@@ -1613,7 +1664,7 @@ impl Player {
                 next.paks[port] = GamePorts::card_code(card);
             }
         }
-        // The worker is paused. Preserve active topology and temporary state.
+        // The worker is paused. Preserve active topology and the save state.
         let mounted = if let GameChoice::MountedCard(card) = choice {
             Some(card)
         } else {
@@ -1857,7 +1908,9 @@ impl Player {
             {
                 Pending::CapturingState
             }
-            (Action::LoadState, Phase::Paused, Pending::None) if output.has_state => {
+            (Action::LoadState, Phase::Paused, Pending::None)
+                if output.states[output.state_slot].is_some() =>
+            {
                 Pending::LoadingState
             }
             (Action::LoadState, Phase::Interrupted, Pending::None)
@@ -2082,6 +2135,22 @@ impl Player {
         true
     }
 
+    /// Use the game's next state slot, and the first after the last. The
+    /// states themselves stay. Refused while a request is pending, so that
+    /// a capture or load keeps its slot.
+    pub fn next_state_slot(&mut self) -> bool {
+        let mut output = self.exchange.observation();
+        if !matches!(output.phase, Phase::Playing | Phase::Paused)
+            || output.pending != Pending::None
+        {
+            return false;
+        }
+        output.state_slot = (output.state_slot + 1) % STATE_SLOTS;
+        // The last result was the other slot's.
+        output.state_result = StateResult::Idle;
+        true
+    }
+
     fn publish_holds(&self) {
         let pad = if self.input_active {
             self.pad_holds
@@ -2144,6 +2213,7 @@ impl Player {
                         }
                         Change::Speed { next, .. } => *self.exchange.speed.lock().unwrap() = next,
                         Change::Display { next, .. } => self.display = next,
+                        Change::GameDisplay { next, .. } => output.game_display.own = next,
                     }
                 }
                 result
@@ -2211,6 +2281,11 @@ impl Player {
                     save_digest: output.save_digest,
                     source_digest: output.source_digest,
                     cheats: output.cheats.clone(),
+                    display: output.game_display.own.unwrap_or(self.display),
+                    own_display: output
+                        .game_display
+                        .readable
+                        .then_some(output.game_display.own.is_some()),
                     audio_unavailable: false,
                     audio_health: output.audio_health,
                     pacing_health: output.pacing_health,
@@ -2253,7 +2328,17 @@ impl Player {
                     moving_gamepad_sticks: 0,
                     missing_gamepads: 0,
                     reconnect_port: None,
-                    has_state: output.has_state,
+                    state_slot: output.state_slot,
+                    has_state: output.states[output.state_slot].is_some(),
+                    state_saved: output.states[output.state_slot].clone().unwrap_or_default(),
+                    state_unkept: output
+                        .state_unkept
+                        .iter()
+                        .map(|failed| failed.load(Ordering::Relaxed))
+                        .max()
+                        .unwrap_or(0),
+                    slot_unkept: output.state_unkept[output.state_slot].load(Ordering::Relaxed)
+                        != 0,
                     state_result: output.state_result,
                     pak_result: output.pak_result,
                     recovery: output.recovery,
@@ -2496,6 +2581,7 @@ impl Chords {
             Shortcut::QuickSave => Some(MenuCommand::QuickSave),
             Shortcut::QuickLoad => Some(MenuCommand::QuickLoad),
             Shortcut::Screenshot => Some(MenuCommand::Screenshot),
+            Shortcut::NextSlot => Some(MenuCommand::NextSlot),
         })
     }
 
@@ -3090,19 +3176,48 @@ fn mask_menu_buttons(held: &mut u16, reserve_buttons: bool, pad: &mut Option<Con
     pad.buttons &= !*held;
 }
 
-struct TemporaryState {
-    snapshot: CartridgeSnapshot,
-    paks: [PakChoice; gamepad::PORTS],
-    cards: [u8; gamepad::PORTS],
-    /// The cheats it was saved with.
-    cheats: Option<Cheats>,
-}
-
 /// A game ready to play, with what its open publishes.
 struct Opened {
     active: Active,
     game_ports: Option<GamePorts>,
+    game_display: GameDisplay,
     cheats: Option<Arc<GameCheats>>,
+}
+
+impl Opened {
+    fn publish(self, output: &mut Output) -> Active {
+        output.game_ports = self.game_ports;
+        output.game_ports_uncertain = false;
+        output.game_display = self.game_display;
+        output.cheats = self.cheats;
+        output.states = self.active.state_files.found.clone();
+        output.state_slot = self.active.state_files.newest;
+        output.state_unkept = self.active.state_files.failed();
+        self.active
+    }
+}
+
+/// How the open game overrides the shared display settings.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct GameDisplay {
+    /// False without a game, or if its file can't be read.
+    pub(crate) readable: bool,
+    pub(crate) own: Option<DisplaySettings>,
+}
+
+impl GameDisplay {
+    fn load(profile: &Path, digest: [u8; 32]) -> Self {
+        match DisplaySettings::load_game(profile, digest) {
+            Ok(own) => Self {
+                readable: true,
+                own,
+            },
+            Err(error) => {
+                report_error!("read the game's display settings: {error}");
+                Self::default()
+            }
+        }
+    }
 }
 
 struct Active {
@@ -3111,7 +3226,9 @@ struct Active {
     #[cfg(feature = "native-cpu")]
     native: pinch64_core::NativeCpu,
     progress: Progress,
-    state: Option<TemporaryState>,
+    /// Each slot's state of this session, or its kept one once it was read.
+    states: [Option<Arc<State>>; STATE_SLOTS],
+    state_files: StateFiles,
     pacer: Pacer,
     fast: Option<FastRun>,
     slow: bool,
@@ -3224,6 +3341,7 @@ impl Active {
             return Err(Problem::BufferedEepromUnavailable);
         }
         let game_ports = GamePorts::load(&request.profile, image.sha256()).ok();
+        let game_display = GameDisplay::load(&request.profile, image.sha256());
         let LaunchPorts {
             presence,
             paks,
@@ -3275,6 +3393,7 @@ impl Active {
                 requested.contract,
             );
         }
+        let state_files = StateFiles::new(&progress, &session);
         Ok(Opened {
             active: Self {
                 presence,
@@ -3282,7 +3401,8 @@ impl Active {
                 #[cfg(feature = "native-cpu")]
                 native: pinch64_core::NativeCpu::default(),
                 progress,
-                state: None,
+                states: Default::default(),
+                state_files,
                 pacer: Pacer::new(60.0),
                 fast: None,
                 slow: false,
@@ -3296,6 +3416,7 @@ impl Active {
                 measure: crate::measure::Measure::from_environment(),
             },
             game_ports,
+            game_display,
             cheats,
         })
     }
@@ -3415,20 +3536,30 @@ impl Active {
         self.mixer.clear(&exchange.audio);
     }
 
-    fn capture_state(&mut self) -> StateResult {
+    /// Finish the last states before Home says whether they were kept.
+    fn end(active: Option<Self>) -> Arc<Unkept> {
+        active.map_or_else(Arc::default, |mut active| {
+            active.state_files.finish();
+            active.state_files.failed()
+        })
+    }
+
+    fn capture_state(&mut self, slot: usize) -> StateResult {
         let Some(state) = self.session.snapshot() else {
             return StateResult::CaptureUnavailable;
         };
-        self.state = Some(TemporaryState {
+        let state = Arc::new(State {
             snapshot: state,
-            paks: PakChoice::installed(&self.session),
-            cards: self.progress.cards(),
+            mounted: Mounted::new(&self.session, &self.progress),
             cheats: self.session.cheats().cloned(),
+            earlier: false,
         });
+        self.state_files.write(slot, state.clone());
+        self.states[slot] = Some(state);
         StateResult::Captured
     }
 
-    fn load_state(&mut self) -> StateResult {
+    fn load_state(&mut self, slot: usize) -> StateResult {
         if self.session.renderer_recovery_pending() {
             return match self.session.recover_renderer() {
                 Ok(true) => StateResult::Recovered,
@@ -3439,21 +3570,27 @@ impl Active {
                 }
             };
         }
-        let Some(TemporaryState {
-            snapshot: state,
-            paks,
-            cards,
-            cheats,
-        }) = &self.state
-        else {
-            return StateResult::LoadFailed;
-        };
         if self.save_blocked {
             return StateResult::SavePending;
         }
+        let now = Mounted::new(&self.session, &self.progress);
+        let state = match &self.states[slot] {
+            Some(state) => state.clone(),
+            None => match self.state_files.read(slot, &self.session, now) {
+                Ok(state) => self.states[slot].insert(Arc::new(state)).clone(),
+                Err(refused) => return refused,
+            },
+        };
+        let State {
+            snapshot: state,
+            mounted,
+            cheats,
+            earlier,
+        } = &*state;
         // A cartridge clock's control and block 1 are progress. Its time
-        // goes back with the state, and the file keeps that time when the
-        // session ends; libretro's save protection refuses any difference.
+        // goes back with a state of this session, and the file keeps that
+        // time when the session ends; libretro's save protection refuses any
+        // difference. After an earlier session's state the clock goes on.
         let steady = |clock: Option<pinch64_core::CartridgeClock>| {
             clock.map(|clock| (clock.control, clock.block1))
         };
@@ -3462,7 +3599,7 @@ impl Active {
         {
             return StateResult::ProtectProgress;
         }
-        if *paks != PakChoice::installed(&self.session) || *cards != self.progress.cards() {
+        if *mounted != now {
             return StateResult::DifferentPaks;
         }
         // A Game Boy cartridge's RAM is progress, and so is its timer,
@@ -3476,18 +3613,22 @@ impl Active {
         // A state goes back into a session with the cheats it was saved
         // with. Play then goes on with those chosen since, as if they had
         // changed right after the load.
+        let clock = self.session.cartridge_clock().filter(|_| *earlier);
         let chosen = self.session.cheats().cloned();
         self.session.set_cheats(cheats.clone());
         let restored = self.session.restore(state);
         self.session.set_cheats(chosen);
         match restored {
             Ok(()) => {
+                if let Some(clock) = clock {
+                    self.session.set_cartridge_clock(clock);
+                }
                 #[cfg(feature = "native-cpu")]
                 self.native.restart();
                 StateResult::Loaded
             }
             Err(error) => {
-                report_error!("load temporary state: {error}");
+                report_error!("load save state: {error}");
                 if self.session.renderer_recovery_pending() {
                     StateResult::RecoverRenderer
                 } else {
@@ -3800,14 +3941,18 @@ impl RecoveryChoice {
             }
             RecoveryMedia::Cartridge { request, row } => (request, row),
         };
-        // Reopen the same member and bind confirmation to its canonical game.
-        let image = match (content::open(&request.game, cancel), row) {
+        // Reopen the same member, patch it again and bind confirmation to
+        // the canonical game.
+        let mut image = match (content::open(&request.game, cancel), row) {
             (Ok(Content::Ready(image)), None) => image,
             (Ok(Content::Choose(archive)), Some(row)) => archive
                 .select(row, cancel)
                 .map_err(|_| RecoveryError::Changed)?,
             _ => return Err(RecoveryError::Changed),
         };
+        if let Some(AddOn::Patch(patch)) = &request.add_on {
+            image = content::patched(&image, patch, cancel).map_err(|_| RecoveryError::Changed)?;
+        }
         if image.sha256() != self.digest {
             return Err(RecoveryError::Changed);
         }
@@ -4011,6 +4156,15 @@ fn run(
                     }
                     _ => unreachable!(),
                 };
+                let mut source = [0; 32];
+                let prepared = prepared.and_then(|(request, mut image)| {
+                    source = image.sha256();
+                    if let Some(AddOn::Patch(patch)) = &request.add_on {
+                        image = content::patched(&image, patch, &exchange.cancel_open)
+                            .map_err(content_problem)?;
+                    }
+                    Ok((request, image))
+                });
                 if prepared
                     .as_ref()
                     .is_ok_and(|(request, _)| request.recovery.is_some())
@@ -4047,14 +4201,8 @@ fn run(
                     continue;
                 }
                 let mut digest = [0; 32];
-                let mut source = [0; 32];
                 let mut board = None;
-                let result = prepared.and_then(|(request, mut image)| {
-                    source = image.sha256();
-                    if let Some(AddOn::Patch(patch)) = &request.add_on {
-                        image = content::patched(&image, patch, &exchange.cancel_open)
-                            .map_err(content_problem)?;
-                    }
+                let result = prepared.and_then(|(request, image)| {
                     if exchange.cancel_open.load(Ordering::Relaxed) {
                         return Err(Problem::None);
                     }
@@ -4086,25 +4234,18 @@ fn run(
                 output.source_digest = source;
                 match result {
                     Ok((opened, usage, start)) => {
-                        let Opened {
-                            active: mut session,
-                            game_ports,
-                            cheats,
-                        } = opened;
+                        let mut session = opened.publish(&mut output);
                         if std::env::var_os("PINCH64_INPUT_DIGEST").is_some_and(|v| v == "1") {
                             output.input_digest = Some(pinch64_host::InputDigest::default());
                         }
                         output.vulkan = VulkanDevice::attached(&session.session);
                         output.native_rsp = Some(session.session.native_rsp());
                         output.active_presence = session.presence;
-                        output.game_ports = game_ports;
-                        output.game_ports_uncertain = false;
                         output.expansion_active = session.session.hardware().expansion_pak;
                         output.buffered_eeprom =
                             session.session.hardware().eeprom_mode == EepromMode::Buffered;
                         output.expansion_conflict = usage.required() && !output.expansion_active;
                         output.save_digest = session.session.cartridge_sha256();
-                        output.cheats = cheats;
                         output.save_board = board;
                         output.installed_paks = PakChoice::installed(&session.session);
                         output.game_card_available = session.progress.game_card_available();
@@ -4251,8 +4392,9 @@ fn run(
                 // Only this request's fresh, complete copy can release the
                 // stopped session. Never retry or acknowledge a profile write.
                 if end_after_copy && result.is_ok() {
-                    drop(active.take());
+                    let state_unkept = Active::end(active.take());
                     *exchange.output.lock().unwrap() = Output {
+                        state_unkept,
                         save_copy: Some(result),
                         copy_target,
                         ..Output::default()
@@ -4333,16 +4475,18 @@ fn run(
                 if let Some(active) = &mut active {
                     // A step can halt the game after a capture was admitted
                     // in play. Keep the previous state then.
-                    let stopped = {
+                    // The slot can't change while the request is pending.
+                    let (stopped, slot) = {
                         let output = exchange.output.lock().unwrap();
-                        !matches!(output.phase, Phase::Playing | Phase::Paused)
+                        let live = matches!(output.phase, Phase::Playing | Phase::Paused);
+                        (!live, output.state_slot)
                     };
                     let result = match action {
                         Action::CaptureState if stopped || active.session.halted().is_some() => {
                             StateResult::CaptureUnavailable
                         }
-                        Action::CaptureState => active.capture_state(),
-                        _ => active.load_state(),
+                        Action::CaptureState => active.capture_state(slot),
+                        _ => active.load_state(slot),
                     };
                     if result == StateResult::Loaded {
                         active.mixer.clear(&exchange.audio);
@@ -4361,7 +4505,10 @@ fn run(
                         }
                     }
                     output.vulkan = VulkanDevice::attached(&active.session);
-                    output.has_state = active.state.is_some();
+                    // Saving can only add one. A refused file stays.
+                    if result == StateResult::Captured {
+                        output.states[slot] = Some(saved_at(SystemTime::now()));
+                    }
                     output.finish_state_action(result, active.session.halted().is_some());
                     if result == StateResult::Loaded {
                         output.retire_frame(&active.session);
@@ -4378,8 +4525,11 @@ fn run(
                     active.prepare_return(discard_programming)
                 });
                 if finished {
-                    drop(active.take());
-                    *exchange.output.lock().unwrap() = Output::default();
+                    let state_unkept = Active::end(active.take());
+                    *exchange.output.lock().unwrap() = Output {
+                        state_unkept,
+                        ..Output::default()
+                    };
                 } else {
                     let mut output = exchange.output.lock().unwrap();
                     if output.phase == Phase::Playing {
@@ -4904,7 +5054,7 @@ mod tests {
 
         player.exchange.output.lock().unwrap().pending = Pending::None;
         let game = PathBuf::from("/games/game.z64");
-        assert!(player.open(game, PathBuf::from("/profile"), None, true, false));
+        assert!(player.open(game, PathBuf::from("/profile"), true, false));
         let Ok(Action::Open(open)) = requests.try_recv() else {
             panic!("expected an open request");
         };
@@ -5471,7 +5621,7 @@ mod tests {
         // Rebound shortcuts follow their sources: the top face button saves,
         // the right bumper takes a screenshot and the left bumper holds
         // fast-forward until released.
-        io.set_shortcuts([8, 2, 15, 16, 9, 14]);
+        io.set_shortcuts([8, 2, 15, 16, 9, 14, 1]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         pad.set_virtual_button(Y, true).unwrap();
@@ -5496,7 +5646,7 @@ mod tests {
 
         // The GameShark button is held like a speed, here on the top face
         // button, and lets go with its own button or with Back.
-        io.set_shortcuts([16, 2, 9, 8, 14, 15]);
+        io.set_shortcuts([16, 2, 9, 8, 14, 15, 1]);
         let gameshark = PadHolds {
             gameshark: true,
             ..PadHolds::default()
@@ -5516,6 +5666,19 @@ mod tests {
             pad.set_virtual_button(BACK, false).unwrap();
             assert_eq!(play(io), (0, vec![]));
         }
+        // The state slot shortcut gives its command once for each press.
+        io.set_shortcuts([16, 2, 9, 8, 14, 1, 15]);
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        for _ in 0..2 {
+            pad.set_virtual_button(Y, true).unwrap();
+            assert_eq!(play_y(io), (0, vec![MenuCommand::NextSlot]));
+            assert_eq!(play_y(io), (0, vec![]));
+            pad.set_virtual_button(Y, false).unwrap();
+            assert_eq!(play_y(io), (0, vec![]));
+        }
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![]));
         io.set_shortcuts(Shortcut::DEFAULTS);
 
         // A shortcut's button stays out of the game when its gamepad moves
@@ -5702,7 +5865,7 @@ mod tests {
         // Rebound to commands and to the other trigger, triggers act once
         // per press: a held trigger that moves does not repeat, and one
         // held before Back, even if it moves, stays a game control.
-        io.set_shortcuts([2, 9, 16, 8, 15, 14]);
+        io.set_shortcuts([2, 9, 16, 8, 15, 14, 1]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();

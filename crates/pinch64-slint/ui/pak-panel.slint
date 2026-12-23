@@ -130,7 +130,7 @@ export component PakPanel inherits FocusScope {
                     clicked(token) => { root.action(SetupAction.wait-idle, 0, SetupChoice.auto, token); }
                 }
                 if root.has-state : Detail {
-                    text: @tr("To load the temporary state, use the same Paks on the same controllers as when you saved it.");
+                    text: @tr("To load the state, use the same Paks on the same controllers as when you saved it.");
                 }
                 for port[i] in root.detail ? [] : root.setup.ports : Setting {
                     text: root.controller(i, port);

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 export enum Intent { open-game, cancel-open, pause, resume, review-card, end-game, fullscreen, retry, quit,
-    progress, save-details, back, capture, load, restart, gamepads, keyboard, controls, setup, paks, cheats,
+    progress, save-details, back, state-slot, capture, load, restart, gamepads, keyboard, controls, setup, paks, cheats,
     copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed, fast-audio,
-    picture-size, picture-scaling,
-    quick-save, quick-load, screenshot }
+    picture-scope, picture-size, picture-crop, picture-scaling,
+    quick-save, quick-load, next-slot, screenshot }
+// Which games the picture settings in the menu are for.
+export enum PictureScope { every-game, this-game, unreadable }
 // The largest 4:3 picture, the largest one that is a whole multiple of the
 // game's lines, or the full window.
 export enum PictureSize { fit, whole, stretch }
@@ -12,6 +14,7 @@ export enum Question { none, restart, replace, end, copy-end, card }
 export enum PointStatus {
     idle, capturing, loading, restarting, captured, loaded, unavailable, save-pending,
     protect-progress, failed, recover, recovered, protect-pak, different-paks, restarted, restart-failed, restart-stopped,
+    captured-unkept, other-version, other-memory, unreadable,
 }
 export enum CopyStatus {
     idle, copying, copied, exported, copy-failed, export-failed,
@@ -28,11 +31,25 @@ export struct CardWarning {
     game-card: bool,
     note: bool,
 }
+// How a state slot reads in Game progress and in notices.
+export global StateSlotText {
+    pure public function label(slot: int, slots: int, saved: string, unkept: bool) -> string {
+        return saved == "" ? @tr("State slot {} of {} · Empty", slot, slots)
+            : unkept ? @tr("State slot {} of {} · Saved {}, only until you end the game", slot, slots, saved)
+            : @tr("State slot {} of {} · Saved {}", slot, slots, saved);
+    }
+}
 export struct ProgressView {
     warning: CardWarning,
     details: string,
     showing: bool,
     focus: Intent,
+    // The current state slot, from 1, of how many, and when its state was saved.
+    slot: int,
+    slots: int,
+    saved: string,
+    // Whether that state could not be written, so it ends with the game.
+    unkept: bool,
     has-state: bool,
     programming: bool,
     copies: bool,
@@ -112,9 +129,11 @@ export struct Screen {
     /// The game was opened with a file of cheats to turn on and off.
     cheats: bool,
     speed-editable: bool,
-    // How the window draws the picture: its size, and whether enlarging
-    // keeps hard pixel edges.
+    // How the window draws the picture: its size, the percentage left out
+    // at each edge, and whether enlarging keeps hard pixel edges.
     picture-size: PictureSize,
+    picture-scope: PictureScope,
+    crop: int,
     sharp: bool,
     display-editable: bool,
     status: string,

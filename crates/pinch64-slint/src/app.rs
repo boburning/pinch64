@@ -20,7 +20,7 @@ use slint::{
 
 use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
-use crate::{AppWindow, Intent, PictureSize, Question, Screen, video};
+use crate::{AppWindow, Intent, PictureScope, PictureSize, Question, Screen, video};
 
 mod artwork;
 pub(crate) mod brand;
@@ -113,6 +113,8 @@ pub struct Desktop {
     picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
     /// A screenshot being written.
     screenshot: Option<shot::Pending>,
+    /// The last failed state write that was reported.
+    state_unkept: u32,
     /// The hotkeys last given to the window.
     hotkeys: Option<[u8; pinch64_player::speed::HOTKEYS]>,
     setup: setup::Editor,
@@ -221,6 +223,7 @@ impl Desktop {
             told: (SharedString::default(), false),
             picture: None,
             screenshot: None,
+            state_unkept: 0,
             hotkeys: None,
             setup: setup::Editor::new(settings.hardware),
             diagnostics: diagnostics::Diagnostics::default(),
@@ -733,7 +736,11 @@ impl Desktop {
             || self.progress.page == progress::Page::Progress
                 && !matches!(
                     intent,
-                    Intent::Back | Intent::Capture | Intent::Load | Intent::Restart
+                    Intent::Back
+                        | Intent::StateSlot
+                        | Intent::Capture
+                        | Intent::Load
+                        | Intent::Restart
                 )
         {
             return;
@@ -768,14 +775,20 @@ impl Desktop {
                 let accepted = self.player.change_speed(&self.profile, next);
                 self.save_row(intent, accepted)
             }
-            Intent::PictureSize | Intent::PictureScaling
-                if self.display_readable && self.row_saving.is_none() =>
+            Intent::PictureScope
+                if self.view.own_display.is_some() && self.row_saving.is_none() =>
+            {
+                let accepted = self.player.toggle_own_display(&self.profile);
+                self.save_row(intent, accepted)
+            }
+            Intent::PictureSize | Intent::PictureCrop | Intent::PictureScaling
+                if self.display_editable() =>
             {
                 let display = self.player.display();
-                let next = if intent == Intent::PictureSize {
-                    display.next_size()
-                } else {
-                    display.toggle_sharp()
+                let next = match intent {
+                    Intent::PictureSize => display.next_size(),
+                    Intent::PictureCrop => display.next_crop(),
+                    _ => display.toggle_sharp(),
                 };
                 let accepted = self.player.change_display(&self.profile, next);
                 self.save_row(intent, accepted)
@@ -804,6 +817,10 @@ impl Desktop {
             Intent::Back if stopped => {
                 self.progress.back() || self.can_resume() && self.player.request(Action::Resume)
             }
+            Intent::StateSlot if stopped && self.progress.page == progress::Page::Progress => {
+                self.progress.focus = Intent::StateSlot;
+                self.player.next_state_slot()
+            }
             Intent::Capture if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.focus = Intent::Capture;
                 if self.view.has_state {
@@ -823,6 +840,7 @@ impl Desktop {
                 self.player.request(Action::LoadState)
             }
             Intent::QuickSave | Intent::QuickLoad => self.start_quick(ui, intent),
+            Intent::NextSlot => self.next_slot(ui),
             Intent::Screenshot => self.take_screenshot(ui),
             Intent::Fullscreen if self.view.phase != Phase::Home => {
                 ui.window().set_fullscreen(!ui.window().is_fullscreen());
@@ -1003,7 +1021,13 @@ impl Desktop {
             && let Some(row) = self.row_saving.take()
         {
             let messages = ui.global::<crate::PlayerMessages>();
-            let picture = matches!(row, Intent::PictureSize | Intent::PictureScaling);
+            let picture = matches!(
+                row,
+                Intent::PictureScope
+                    | Intent::PictureSize
+                    | Intent::PictureCrop
+                    | Intent::PictureScaling
+            );
             match next.edit_result {
                 Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
                     self.message = if picture {
@@ -1063,6 +1087,7 @@ impl Desktop {
             ui.window().set_fullscreen(true);
         }
         self.advance_quick(ui);
+        self.warn_unkept(ui);
         self.finish_screenshot(ui);
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {
@@ -1114,6 +1139,13 @@ impl Desktop {
         }
     }
 
+    /// Whether the picture size, crop and scaling can change: no row is
+    /// being saved, and their file could be read. That is the game's own if
+    /// it has one, or else the shared one.
+    fn display_editable(&self) -> bool {
+        (self.display_readable || self.view.own_display == Some(true)) && self.row_saving.is_none()
+    }
+
     fn project(&mut self, ui: &AppWindow) {
         // A canceled picker or menu can return us to the same Home screen.
         // It cannot make an earlier drag current again.
@@ -1142,7 +1174,7 @@ impl Desktop {
         } else {
             problem_message(ui, view.problem)
         };
-        let (speed, display) = (self.player.speed(), self.player.display());
+        let (speed, display) = (self.player.speed(), view.display);
         let screen = Screen {
             home: view.phase == Phase::Home,
             copied_folder: if view.phase == Phase::Home && view.problem == Problem::None {
@@ -1193,13 +1225,19 @@ impl Desktop {
                 .as_ref()
                 .is_some_and(|cheats| !cheats.list.cheats().is_empty()),
             speed_editable: self.speed_readable && self.row_saving.is_none(),
+            picture_scope: match view.own_display {
+                Some(true) => PictureScope::ThisGame,
+                Some(false) => PictureScope::EveryGame,
+                None => PictureScope::Unreadable,
+            },
             picture_size: match display.size {
                 pinch64_player::PictureSize::Fit => PictureSize::Fit,
                 pinch64_player::PictureSize::Whole => PictureSize::Whole,
                 pinch64_player::PictureSize::Stretch => PictureSize::Stretch,
             },
+            crop: display.crop.into(),
             sharp: display.sharp,
-            display_editable: self.display_readable && self.row_saving.is_none(),
+            display_editable: self.display_editable(),
             speed: view
                 .fast_forward
                 .and_then(|fast| fast.speed)
@@ -1250,4 +1288,115 @@ impl Desktop {
         // After the check above has shown what it found.
         self.find_moved();
     }
+}
+
+#[cfg(slint_inspection)]
+#[test]
+fn each_state_that_could_not_be_kept_is_reported_once() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let ui = AppWindow::new().unwrap();
+    let startup = crate::startup::Startup {
+        profile: root.path().to_owned(),
+        brand: None,
+        game: None,
+        exit_after_game: false,
+        fullscreen: false,
+        add_on: None,
+    };
+    let app = Desktop::connect(&ui, startup).unwrap();
+    const UNKEPT: &str = "State saved until you end the game. Check the profile folder.";
+    const LOST: &str = "Couldn’t keep a state of that game. Check the profile folder.";
+    for (phase, pending, blocked, failure, told) in [
+        (Phase::Playing, Pending::None, false, 0, ""),
+        (Phase::Playing, Pending::CapturingState, false, 1, ""),
+        (Phase::Playing, Pending::None, false, 1, UNKEPT),
+        (Phase::Playing, Pending::None, false, 1, ""),
+        (Phase::Paused, Pending::None, false, 2, UNKEPT),
+        (Phase::Playing, Pending::None, false, 0, ""),
+        // A reason that needs an action is not covered.
+        (Phase::Paused, Pending::None, true, 3, ""),
+        (Phase::Interrupted, Pending::None, false, 3, ""),
+        (Phase::Home, Pending::None, false, 3, LOST),
+        (Phase::Home, Pending::None, false, 3, ""),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.view.phase = phase;
+        desktop.view.pending = pending;
+        desktop.view.save_blocked = blocked;
+        desktop.view.state_unkept = failure;
+        desktop.told.0 = SharedString::default();
+        desktop.warn_unkept(&ui);
+        assert_eq!(desktop.told.0, told, "{phase:?} {pending:?} {failure}");
+    }
+    app.borrow_mut().view.phase = Phase::Home;
+    Desktop::finish(app).unwrap();
+}
+
+#[test]
+fn picture_rows_follow_the_file_in_use() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().to_owned();
+    let ui = AppWindow::new().unwrap();
+    let startup = crate::startup::Startup {
+        profile,
+        brand: None,
+        game: None,
+        exit_after_game: false,
+        fullscreen: false,
+        add_on: None,
+    };
+    let app = Desktop::connect(&ui, startup).unwrap();
+    for (own, readable, scope, editable) in [
+        (Some(true), true, PictureScope::ThisGame, true),
+        (Some(false), true, PictureScope::EveryGame, true),
+        (None, true, PictureScope::Unreadable, true),
+        // The shared file can't be read, which a game's own doesn't need.
+        (Some(true), false, PictureScope::ThisGame, true),
+        (Some(false), false, PictureScope::EveryGame, false),
+        (None, false, PictureScope::Unreadable, false),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.display_readable = readable;
+        desktop.view.own_display = own;
+        desktop.view.display = pinch64_player::DisplaySettings::default().next_crop();
+        desktop.project(&ui);
+        let screen = ui.get_screen();
+        assert_eq!((screen.picture_scope, screen.crop), (scope, 2), "{own:?}");
+        assert_eq!(screen.display_editable, editable, "{own:?} {readable}");
+    }
+    Desktop::finish(app).unwrap();
+}
+
+#[test]
+fn game_progress_accepts_the_slot_row() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let ui = AppWindow::new().unwrap();
+    let startup = crate::startup::Startup {
+        profile: root.path().to_owned(),
+        brand: None,
+        game: None,
+        exit_after_game: false,
+        fullscreen: false,
+        add_on: None,
+    };
+    let app = Desktop::connect(&ui, startup).unwrap();
+    for (page, reaches) in [
+        (progress::Page::Progress, true),
+        (progress::Page::SaveDetails, false),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.view.phase = Phase::Paused;
+        desktop.progress.page = page;
+        desktop.progress.focus = Intent::Back;
+        desktop.request(&ui, Intent::StateSlot);
+        // Only a request that is taken looks at the player again, which
+        // has no game and returns to the first page.
+        let taken = desktop.progress.page == progress::Page::Menu;
+        assert_eq!(taken, reaches, "{page:?}");
+    }
+    app.borrow_mut().view.phase = Phase::Home;
+    Desktop::finish(app).unwrap();
 }

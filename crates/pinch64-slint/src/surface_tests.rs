@@ -199,7 +199,7 @@ fn keyboard_controls(ui: &AppWindow) {
             "<>v^TGFHXCASZIKJL\r"
                 .chars()
                 .map(|k| k.to_string())
-                .chain(["Tab", "F8", "F2", "F1", "F9", "F10", "F11", "F7"].map(String::from))
+                .chain(["Tab", "F8", "F2", "F1", "F9", "F10", "F11", "F7", "F3"].map(String::from))
                 .map(slint::SharedString::from)
                 .collect::<Vec<_>>(),
         )),
@@ -349,8 +349,6 @@ fn speed_controls(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
         display_editable: true,
         ..original.clone()
     });
-    button(ui, "Picture size · Fit").invoke_accessible_default_action();
-    assert_eq!(requested.get(), Intent::PictureSize);
     button(ui, "Fast-forward limit · Unlimited").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::FastLimit);
     button(ui, "Slow-motion speed · 50%").invoke_accessible_default_action();
@@ -362,11 +360,9 @@ fn speed_controls(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
         slow_speed: 25,
         fast_audio: true,
         speed_editable: false,
-        picture_size: crate::PictureSize::Whole,
         ..original.clone()
     });
     for label in [
-        "Picture size · Whole multiple",
         "Fast-forward limit · 300%",
         "Slow-motion speed · 25%",
         "Fast-forward sound · On",
@@ -641,7 +637,11 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
             "its own cartridge save",
         ),
         ("Restore previous card…", Act::RestoreCard, "whole card"),
-        ("Import cartridge save…", Act::ImportSave, "immediately"),
+        (
+            "Import cartridge save…",
+            Act::ImportSave,
+            "choose its patch",
+        ),
     ] {
         tap(Key::Backtab);
         within_scroll(ui, "SetupPanel", label);
@@ -1167,7 +1167,7 @@ fn gamepad_shortcuts(ui: &AppWindow) {
     ]
     .into();
     let mut sources = (0..14).collect::<Vec<i32>>();
-    sources.extend([16, 2, 9, 8, 15, 14]);
+    sources.extend([16, 2, 9, 8, 15, 14, 1]);
     let controls = GamepadView {
         showing: true,
         key: key.clone(),
@@ -1190,6 +1190,11 @@ fn gamepad_shortcuts(ui: &AppWindow) {
         ..controls.clone()
     });
     button(ui, "GameShark button · Back + Right face button");
+    ui.set_gamepads(GamepadView {
+        commands: commands(GamepadAction::Choose, &[20]),
+        ..controls.clone()
+    });
+    button(ui, "Next state slot · Back + Left face button");
     let mut used = vec![-1; 17];
     used[16] = 14;
     used[15] = 18;
@@ -1610,22 +1615,22 @@ fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     assert_eq!(requested.get(), Intent::Progress);
 
     menu.project(ui, page);
-    inside(ui, "Restart game…");
+    inside(ui, "State slot 0 of 0 · Empty");
     sample(&mut menu, true, plain, vec![Activate]);
     assert_eq!(requested.get(), Intent::Progress);
     sample(
         &mut menu,
         true,
         plain,
-        vec![Previous, Activate, Next, Activate],
+        vec![Next, Activate, Previous, Activate],
     );
-    assert_eq!(requested.get(), Intent::Restart);
+    assert_eq!(requested.get(), Intent::StateSlot);
     // The same physical Down and Up that scroll a confirmation must
-    // still navigate between Restart and Back in the ordinary menu.
-    sample(&mut menu, true, plain, vec![ScrollDown, Activate]);
-    assert_eq!(requested.get(), Intent::Back);
+    // still navigate between the first row and Back in the ordinary menu.
     sample(&mut menu, true, plain, vec![ScrollUp, Activate]);
-    assert_eq!(requested.get(), Intent::Restart);
+    assert_eq!(requested.get(), Intent::Back);
+    sample(&mut menu, true, plain, vec![ScrollDown, Activate]);
+    assert_eq!(requested.get(), Intent::StateSlot);
     menu.project(
         ui,
         ProgressView {
@@ -1638,7 +1643,7 @@ fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     );
     inside(ui, "Cancel");
     sample(&mut menu, true, plain, vec![Activate]);
-    assert_eq!(requested.get(), Intent::Restart);
+    assert_eq!(requested.get(), Intent::StateSlot);
     sample(&mut menu, true, plain, vec![Activate]);
     assert_eq!(requested.get(), Intent::Back);
     ui.set_progress(ProgressView::default());
@@ -2356,16 +2361,19 @@ fn quick_state_keys_and_notice() {
     settle();
     assert_eq!(tap(Key::F2), [], "a busy game takes no quick keys");
     assert_eq!(tap(Key::F10), [], "a busy game takes no screenshot key");
+    assert_eq!(tap(Key::F3), [], "a busy game keeps its state slot");
     ui.set_screen(playing.clone());
     ui.invoke_focus_game();
     settle();
     assert_eq!(tap(Key::F2), [Intent::QuickSave]);
     assert_eq!(tap(Key::F1), [Intent::QuickLoad]);
     assert_eq!(tap(Key::F10), [Intent::Screenshot]);
+    assert_eq!(tap(Key::F3), [Intent::NextSlot]);
     for (command, intent) in [
         (MenuCommand::QuickSave, Intent::QuickSave),
         (MenuCommand::QuickLoad, Intent::QuickLoad),
         (MenuCommand::Screenshot, Intent::Screenshot),
+        (MenuCommand::NextSlot, Intent::NextSlot),
     ] {
         app::menu::navigate(&ui, Phase::Playing, Pending::None, vec![command]);
         assert_eq!(seen.take(), [intent]);
@@ -2386,6 +2394,7 @@ fn quick_state_keys_and_notice() {
     assert!(shown(&ui, "Resume"));
     assert_eq!(tap(Key::F2), [Intent::QuickSave]);
     assert_eq!(tap(Key::F10), [Intent::Screenshot]);
+    assert_eq!(tap(Key::F3), [Intent::NextSlot]);
     // The pause before a quick load shows no menu.
     ui.set_screen(Screen {
         quick: true,
@@ -2405,7 +2414,7 @@ fn quick_state_keys_and_notice() {
     guide.controls = true;
     guide.keys = slint::ModelRc::new(slint::VecModel::from(
         std::iter::repeat_n("", 20)
-            .chain(["F2", "F1", "F9", "F10", "F11", "F7"])
+            .chain(["F2", "F1", "F9", "F10", "F11", "F7", "F3"])
             .map(slint::SharedString::from)
             .collect::<Vec<_>>(),
     ));
@@ -2414,7 +2423,7 @@ fn quick_state_keys_and_notice() {
     assert!(ui.get_showing_controls());
     assert!(shown(
         &ui,
-        "Press F2 to quick save or F1 to quick load. A quick save replaces this session’s temporary state without asking."
+        "Press F2 to quick save or F1 to quick load. A quick save replaces the state in the current slot without asking. F3 changes the slot."
     ));
     assert!(shown(
         &ui,
@@ -2435,6 +2444,7 @@ fn quick_state_keys_and_notice() {
             MenuCommand::QuickSave,
             MenuCommand::QuickLoad,
             MenuCommand::Screenshot,
+            MenuCommand::NextSlot,
         ],
     );
     assert_eq!(seen.take(), []);
@@ -2447,15 +2457,24 @@ fn quick_state_keys_and_notice() {
     // Rebound hotkeys follow the window's bound keys, from the keyboard and
     // from the gamepad chords. The old keys do nothing.
     ui.set_hotkeys(slint::ModelRc::new(slint::VecModel::from(
-        [Key::F5, Key::F6, Key::F7, Key::F3, Key::F4]
-            .map(slint::SharedString::from)
-            .to_vec(),
+        [
+            Key::F5,
+            Key::F6,
+            Key::F7,
+            Key::F3,
+            Key::F4,
+            Key::F8,
+            Key::F12,
+        ]
+        .map(slint::SharedString::from)
+        .to_vec(),
     )));
     settle();
     assert_eq!(tap(Key::F5), [Intent::QuickSave]);
     assert_eq!(tap(Key::F6), [Intent::QuickLoad]);
     assert_eq!(tap(Key::F3), [Intent::Screenshot]);
     assert_eq!(tap(Key::F4), [Intent::Fullscreen]);
+    assert_eq!(tap(Key::F12), [Intent::NextSlot]);
     for old in [Key::F1, Key::F2, Key::F10, Key::F11] {
         assert_eq!(tap(old), []);
     }
@@ -2758,7 +2777,7 @@ fn desktop_controls_on_the_semantic_backend() {
     inside(&ui, "End game");
     inside(&ui, "Game progress…");
     assert!(
-        ElementHandle::find_by_accessible_label(&ui, "Save temporary state")
+        ElementHandle::find_by_accessible_label(&ui, "Save state")
             .next()
             .is_none()
     );
@@ -2810,11 +2829,8 @@ fn desktop_controls_on_the_semantic_backend() {
     );
     // A long export list leaves the pause menu scrolled. On entry the
     // first action must be readable even though Back has initial focus.
-    within_scroll(&ui, "SessionPanel", "Save temporary state");
-    assert_eq!(
-        button(&ui, "Load temporary state").accessible_enabled(),
-        Some(false)
-    );
+    within_scroll(&ui, "SessionPanel", "Save state");
+    assert_eq!(button(&ui, "Load state").accessible_enabled(), Some(false));
     let tap = |key: Key| {
         ui.window()
             .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
@@ -2825,11 +2841,11 @@ fn desktop_controls_on_the_semantic_backend() {
     // wrap to a usable control without landing on the shortcut scope.
     tap(Key::Tab);
     tap(Key::Return);
-    assert_eq!(requested.get(), Intent::Capture);
+    assert_eq!(requested.get(), Intent::StateSlot);
     tap(Key::Backtab);
     tap(Key::Return);
     assert_eq!(requested.get(), Intent::Back);
-    button(&ui, "Save temporary state").invoke_accessible_default_action();
+    button(&ui, "Save state").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::Capture);
     let key = "9007199254740999";
     let answered = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
@@ -2838,22 +2854,28 @@ fn desktop_controls_on_the_semantic_backend() {
     let mut progress = ProgressView {
         showing: true,
         focus: Intent::Capture,
+        slot: 2,
+        slots: 5,
+        saved: "2026-12-22 17:05".into(),
         has_state: true,
         status: PointStatus::Captured,
         ..ProgressView::default()
     };
     ui.set_progress(progress.clone());
-    assert_eq!(
-        button(&ui, "Load temporary state").accessible_enabled(),
-        Some(true)
-    );
-    button(&ui, "Replace temporary state…").invoke_accessible_default_action();
+    assert_eq!(button(&ui, "Load state").accessible_enabled(), Some(true));
+    button(&ui, "Replace state…").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::Capture);
+    let slot = button(&ui, "State slot 2 of 5 · Saved 2026-12-22 17:05");
+    slot.invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::StateSlot);
     progress.question = Question::Replace;
     progress.key = key.into();
     ui.set_progress(progress.clone());
     inside(&ui, "Cancel");
     inside(&ui, "Replace state");
+    assert!(shown(
+        "You’ll lose the state saved 2026-12-22 17:05 in slot 2. You can’t undo this."
+    ));
     assert_eq!(
         button(&ui, "Replace state").accessible_enabled(),
         Some(false)
@@ -2896,13 +2918,38 @@ fn desktop_controls_on_the_semantic_backend() {
     // Settle the change handlers before checking placement and focus.
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1));
     inside(&ui, "Back to pause menu");
+    requested.set(Intent::Quit);
+    tap(Key::Return);
+    assert_eq!(requested.get(), Intent::Back);
+    // Restart is below the fold of the small window.
+    let size = ui.window().size();
+    ui.window().set_size(LogicalSize::new(1040., 780.));
     assert_eq!(
         button(&ui, "Restart game…").accessible_enabled(),
         Some(false)
     );
-    requested.set(Intent::Quit);
-    tap(Key::Return);
-    assert_eq!(requested.get(), Intent::Back);
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Screen::default()
+    });
+    button(&ui, "Restart game…").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::Restart);
+    let progress = ui.get_progress();
+    ui.set_progress(ProgressView {
+        slot: 1,
+        slots: 5,
+        saved: "2026-12-22 17:05".into(),
+        has_state: true,
+        unkept: true,
+        ..progress.clone()
+    });
+    button(
+        &ui,
+        "State slot 1 of 5 · Saved 2026-12-22 17:05, only until you end the game",
+    );
+    ui.set_progress(progress);
+    ui.window().set_size(size);
     ui.set_screen(Screen {
         interrupted: true,
         status: "Progress still needs attention. The game is open.".into(),
@@ -3118,7 +3165,11 @@ fn mounted_card_controls() {
     let enabled = |name| button(&ui, name).accessible_enabled().unwrap();
     inside(&ui, "Back to pause menu");
     let reminder = || {
-        ElementHandle::find_by_accessible_label(&ui, "To load the temporary state, use the same Paks on the same controllers as when you saved it.").count()
+        ElementHandle::find_by_accessible_label(
+            &ui,
+            "To load the state, use the same Paks on the same controllers as when you saved it.",
+        )
+        .count()
     };
     assert_eq!(reminder(), 0);
     ui.set_progress(ProgressView {
@@ -3386,8 +3437,28 @@ fn a_refused_quick_load_reason_is_on_the_focused_back_row() {
     let back = button(&ui, "Back to pause menu");
     assert_eq!(
         back.accessible_description().unwrap(),
-        "Loading would replace your cartridge progress. Save a new temporary state to keep your current progress."
+        "Loading would replace your cartridge progress. Save a new state to keep your current progress."
     );
+    // A kept state can also come from another session.
+    for (status, reason) in [
+        (PointStatus::OtherVersion, "Another version of Pinch64"),
+        (
+            PointStatus::OtherMemory,
+            "This state needs the console memory",
+        ),
+        (PointStatus::Unreadable, "The state file is damaged"),
+        (
+            PointStatus::CapturedUnkept,
+            "State saved until you end the game.",
+        ),
+    ] {
+        ui.set_progress(ProgressView {
+            status,
+            ..ui.get_progress()
+        });
+        let description = back.accessible_description().unwrap();
+        assert!(description.starts_with(reason), "{description}");
+    }
     ui.set_progress(ProgressView {
         status: PointStatus::Idle,
         ..ui.get_progress()

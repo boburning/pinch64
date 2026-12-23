@@ -80,6 +80,7 @@ fn save_details_distinguish_the_clock_from_blocking_progress() {
         Intent::Resume,
         Intent::EndGame,
         Intent::Progress,
+        Intent::StateSlot,
         Intent::Capture,
     ] {
         ui.invoke_request(stale);

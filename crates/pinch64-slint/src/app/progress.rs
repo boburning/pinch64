@@ -17,7 +17,7 @@ pub(super) enum Page {
     SaveDetails,
 }
 
-/// Local navigation never owns the guest, its temporary state or the outcome
+/// Local navigation never owns the guest, its save state or the outcome
 /// of an operation. A confirmation applies only to the observed paused point.
 pub(super) struct Progress {
     pub page: Page,
@@ -268,7 +268,9 @@ impl Progress {
             | Intent::FastLimit
             | Intent::SlowSpeed
             | Intent::FastAudio
+            | Intent::PictureScope
             | Intent::PictureSize
+            | Intent::PictureCrop
             | Intent::PictureScaling
                 if view.phase == Phase::Interrupted && view.save_failures().next().is_some() =>
             {
@@ -280,7 +282,9 @@ impl Progress {
             | Intent::FastLimit
             | Intent::SlowSpeed
             | Intent::FastAudio
+            | Intent::PictureScope
             | Intent::PictureSize
+            | Intent::PictureCrop
             | Intent::PictureScaling
                 if view.phase == Phase::Interrupted =>
             {
@@ -290,7 +294,7 @@ impl Progress {
                 Intent::Progress
             }
             Intent::Restart if view.phase != Phase::Paused || view.save_blocked => Intent::Back,
-            Intent::Capture if view.phase != Phase::Paused => Intent::Back,
+            Intent::Capture | Intent::StateSlot if view.phase != Phase::Paused => Intent::Back,
             Intent::Load
                 if (view.phase != Phase::Paused || !view.has_state)
                     && view.state_result != StateResult::RecoverRenderer =>
@@ -305,6 +309,10 @@ impl Progress {
             warning: card_warning(view).unwrap_or_default(),
             focus,
             has_state: view.has_state,
+            unkept: view.slot_unkept,
+            slot: view.state_slot as i32 + 1,
+            slots: pinch64_player::STATE_SLOTS as i32,
+            saved: view.state_saved.as_ref().into(),
             programming: view.save_programming,
             copies: self.page == Page::Progress
                 && (copies::available(view) || view.pending == Pending::CopyingSaves),
@@ -322,6 +330,7 @@ impl Progress {
                 Pending::LoadingState => PointStatus::Loading,
                 Pending::None => match view.state_result {
                     StateResult::Idle => PointStatus::Idle,
+                    StateResult::Captured if view.slot_unkept => PointStatus::CapturedUnkept,
                     StateResult::Captured => PointStatus::Captured,
                     StateResult::Loaded => PointStatus::Loaded,
                     StateResult::CaptureUnavailable => PointStatus::Unavailable,
@@ -332,6 +341,9 @@ impl Progress {
                     StateResult::Recovered => PointStatus::Recovered,
                     StateResult::ProtectControllerPak => PointStatus::ProtectPak,
                     StateResult::DifferentPaks => PointStatus::DifferentPaks,
+                    StateResult::OtherVersion => PointStatus::OtherVersion,
+                    StateResult::OtherMemory => PointStatus::OtherMemory,
+                    StateResult::Unreadable => PointStatus::Unreadable,
                     StateResult::Restarted => PointStatus::Restarted,
                     StateResult::RestartFailed if view.phase == Phase::Interrupted => {
                         PointStatus::RestartStopped
@@ -423,6 +435,18 @@ mod tests {
     }
 
     #[test]
+    fn a_state_that_could_not_be_kept_says_so_where_it_was_saved() {
+        let mut view = paused();
+        let status = |view: &Observation| Progress::default().project(view).status;
+        view.state_result = StateResult::Captured;
+        assert_eq!(status(&view), PointStatus::Captured);
+        view.slot_unkept = true;
+        assert_eq!(status(&view), PointStatus::CapturedUnkept);
+        view.state_result = StateResult::Loaded;
+        assert_eq!(status(&view), PointStatus::Loaded);
+    }
+
+    #[test]
     fn restart_refusal_and_interruption_leave_distinct_actions() {
         let mut view = paused();
         let progress = Progress {
@@ -455,7 +479,9 @@ mod tests {
             Intent::FastLimit,
             Intent::SlowSpeed,
             Intent::FastAudio,
+            Intent::PictureScope,
             Intent::PictureSize,
+            Intent::PictureCrop,
             Intent::PictureScaling,
         ] {
             let progress = Progress {
@@ -472,6 +498,23 @@ mod tests {
             view.conflicts = 0;
             assert_eq!(progress.project(&view).focus, Intent::Progress);
         }
+    }
+
+    #[test]
+    fn the_slot_row_keeps_focus_until_the_game_stops() {
+        let mut view = paused();
+        view.slot_unkept = true;
+        let progress = Progress {
+            focus: Intent::StateSlot,
+            page: Page::Progress,
+            ..Progress::default()
+        };
+        let shown = progress.project(&view);
+        assert_eq!(shown.focus, Intent::StateSlot);
+        assert!(shown.unkept);
+        assert_eq!((shown.slot, shown.slots), (1, 5));
+        view.phase = Phase::Interrupted;
+        assert_eq!(progress.project(&view).focus, Intent::Back);
     }
 
     #[test]

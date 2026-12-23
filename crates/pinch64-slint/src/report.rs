@@ -211,6 +211,9 @@ fn active_session(session: &mut Value, view: &Observation) {
         StateResult::Recovered => "Recovered",
         StateResult::ProtectControllerPak => "ProtectControllerPak",
         StateResult::DifferentPaks => "DifferentPaks",
+        StateResult::OtherVersion => "OtherVersion",
+        StateResult::OtherMemory => "OtherMemory",
+        StateResult::Unreadable => "Unreadable",
         StateResult::Restarted => "Restarted",
         StateResult::RestartFailed => "RestartFailed",
     });

@@ -8,18 +8,25 @@ use std::path::Path;
 const SETTINGS: SettingsFile = SettingsFile {
     name: "speed.bin",
     kind: "speed",
-    header: *b"P64SPD\x05",
+    header: *b"P64SPD\x06",
 };
 /// The versions that load, each with how many speed settings, hotkeys and
 /// shortcuts it holds. Version 1 held only the limit and slow-motion speed.
 /// Version 2 added fast-forward sound and the speed keys, version 3 the
-/// hotkeys, version 4 the shortcuts and version 5 the GameShark button.
-const VERSIONS: [(u8, [usize; 3]); 5] = [
+/// hotkeys, version 4 the shortcuts, version 5 the GameShark button and
+/// version 6 the next state slot.
+const VERSIONS: [(u8, [usize; 3]); 6] = [
     (1, [3, 0, 0]),
     (2, [SPEEDS, 0, 0]),
     (3, [SPEEDS, 5, 0]),
     (4, [SPEEDS, 5, 5]),
-    (5, [SPEEDS, HOTKEYS, SHORTCUTS]),
+    (5, [SPEEDS, 6, 6]),
+    (6, [SPEEDS, HOTKEYS, SHORTCUTS]),
+];
+/// The controls that versions 5 and 6 added to both devices, in that order.
+const ADDED: [(Hotkey, Shortcut); 2] = [
+    (Hotkey::GameShark, Shortcut::GameShark),
+    (Hotkey::NextSlot, Shortcut::NextSlot),
 ];
 /// Bytes before the hotkeys.
 const SPEEDS: usize = 6;
@@ -34,6 +41,7 @@ pub mod key {
     /// F1 to F12 are 0xF1 to 0xFC.
     pub const F1: u8 = 0xF1;
     pub const F2: u8 = 0xF2;
+    pub const F3: u8 = 0xF3;
     pub const F7: u8 = 0xF7;
     pub const F8: u8 = 0xF8;
     pub const F9: u8 = 0xF9;
@@ -64,10 +72,11 @@ pub enum Hotkey {
     Fullscreen,
     /// Held as the GameShark button, which some cheats wait for.
     GameShark,
+    NextSlot,
 }
 
 /// Number of [`Hotkey`]s.
-pub const HOTKEYS: usize = 6;
+pub const HOTKEYS: usize = 7;
 
 impl Hotkey {
     pub const ALL: [Self; HOTKEYS] = [
@@ -77,10 +86,19 @@ impl Hotkey {
         Self::Screenshot,
         Self::Fullscreen,
         Self::GameShark,
+        Self::NextSlot,
     ];
     /// F2 and F1 as in DuckStation, F9 frame advance, F10 screenshot, F11
-    /// fullscreen and F7 the GameShark button.
-    pub const DEFAULTS: [u8; HOTKEYS] = [key::F2, key::F1, key::F9, key::F10, key::F11, key::F7];
+    /// fullscreen, F7 the GameShark button and F3 the next state slot.
+    pub const DEFAULTS: [u8; HOTKEYS] = [
+        key::F2,
+        key::F1,
+        key::F9,
+        key::F10,
+        key::F11,
+        key::F7,
+        key::F3,
+    ];
 }
 
 /// The primary gamepad's shortcuts: Back held with another control, in
@@ -94,10 +112,11 @@ pub enum Shortcut {
     Screenshot,
     /// As [`Hotkey::GameShark`].
     GameShark,
+    NextSlot,
 }
 
 /// Number of [`Shortcut`]s.
-pub const SHORTCUTS: usize = 6;
+pub const SHORTCUTS: usize = 7;
 
 impl Shortcut {
     pub const ALL: [Self; SHORTCUTS] = [
@@ -107,11 +126,12 @@ impl Shortcut {
         Self::QuickLoad,
         Self::Screenshot,
         Self::GameShark,
+        Self::NextSlot,
     ];
     /// Gamepad sources, as in [`crate::pad_bindings`]: the right and left
-    /// triggers, the right and left bumpers and the top and right face
+    /// triggers, the right and left bumpers and the top, right and left face
     /// buttons.
-    pub const DEFAULTS: [u8; SHORTCUTS] = [16, 2, 9, 8, 15, 14];
+    pub const DEFAULTS: [u8; SHORTCUTS] = [16, 2, 9, 8, 15, 14, 1];
 
     /// Whether a gamepad source can complete a shortcut: a button or a
     /// trigger, but not a right-stick direction.
@@ -220,8 +240,9 @@ impl Settings {
             shortcuts: record[SPEEDS + HOTKEYS..].try_into().unwrap(),
         };
         let settings = match version {
-            2 => settings.release_hotkeys().place_gameshark(),
-            1 | 3 | 4 => settings.place_gameshark(),
+            2 => settings.release_hotkeys().place(&ADDED),
+            1 | 3 | 4 => settings.place(&ADDED),
+            5 => settings.place(&ADDED[1..]),
             _ => settings,
         };
         settings
@@ -254,21 +275,33 @@ impl Settings {
         self
     }
 
-    /// Records before version 5 lack the GameShark button. It takes its
-    /// defaults, or the first key and gamepad source that nothing uses.
-    fn place_gameshark(mut self) -> Self {
-        let button = Control::Hotkey(Hotkey::GameShark);
-        let used = |key| Self::controls().any(|other| other != button && self.key(other) == key);
-        let key = std::iter::once(self.key(button))
-            .chain(key::F1..=key::F12)
-            .find(|&key| !used(key));
-        let (source, others) = self.shortcuts.split_last().expect("there are shortcuts");
-        let source = std::iter::once(*source)
-            .chain(0..=16)
-            .find(|source| Shortcut::accepts(*source) && !others.contains(source));
-        // There are more of both than there are controls.
-        self.hotkeys[Hotkey::GameShark as usize] = key.expect("a function key is free");
-        self.shortcuts[Shortcut::GameShark as usize] = source.expect("a source is free");
+    /// Older records lack these controls. Each in turn takes its defaults,
+    /// or the first key and gamepad source that nothing uses.
+    fn place(mut self, mut added: &[(Hotkey, Shortcut)]) -> Self {
+        while let [(hotkey, shortcut), later @ ..] = added {
+            // Those not placed yet only have their defaults.
+            let key = std::iter::once(self.key(Control::Hotkey(*hotkey)))
+                .chain(key::F1..=key::F12)
+                .find(|&key| {
+                    !Self::controls().any(|other| {
+                        let placed = !added.iter().any(|new| other == Control::Hotkey(new.0));
+                        placed && self.key(other) == key
+                    })
+                });
+            let source = std::iter::once(self.shortcuts[*shortcut as usize])
+                .chain(0..=16)
+                .find(|&source| {
+                    Shortcut::accepts(source)
+                        && !Shortcut::ALL.into_iter().any(|other| {
+                            let placed = !added.iter().any(|new| other == new.1);
+                            placed && self.shortcuts[other as usize] == source
+                        })
+                });
+            // There are more of both than there are controls.
+            self.hotkeys[*hotkey as usize] = key.expect("a function key is free");
+            self.shortcuts[*shortcut as usize] = source.expect("a source is free");
+            added = later;
+        }
         self
     }
 
@@ -443,7 +476,7 @@ mod tests {
         changed.save(profile, defaults).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64SPD\x05\xc8\x00\x4b\x00\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\x10\x02\x09\x08\x0f\x0e"
+            b"P64SPD\x06\xc8\x00\x4b\x00\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3\x10\x02\x09\x08\x0f\x0e\x01"
                 .to_vec()
         );
         assert_eq!(Settings::load(profile).unwrap(), changed);
@@ -482,11 +515,11 @@ mod tests {
         let mut hotkeys_same = bytes.clone();
         hotkeys_same[17] = hotkeys_same[13];
         let mut stick = bytes.clone();
-        stick[19] = 10;
+        stick[20] = 10;
         let mut shortcuts_same = bytes.clone();
-        shortcuts_same[24] = shortcuts_same[19];
+        shortcuts_same[26] = shortcuts_same[20];
         let mut version = bytes.clone();
-        version[6] = 6;
+        version[6] = 7;
         let mut trailing = bytes.clone();
         trailing.push(0);
         for invalid in [
@@ -532,7 +565,7 @@ mod tests {
         next.save(profile, loaded).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64SPD\x05\x96\x00\x19\x01\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\x10\x02\x09\x08\x0f\x0e"
+            b"P64SPD\x06\x96\x00\x19\x01\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3\x10\x02\x09\x08\x0f\x0e\x01"
                 .to_vec()
         );
         // Version 3 records load with the default gamepad shortcuts.
@@ -572,6 +605,33 @@ mod tests {
             assert_eq!(loaded.shortcuts[..5], record[7..]);
             assert_eq!((loaded.hotkeys[5], loaded.shortcuts[5]), (hotkey, source));
         }
+        // Version 5 records lack only the next state slot, which moves the
+        // same way, and never moves the GameShark button.
+        for (record, hotkey, source) in [
+            (
+                b"\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\x10\x02\x09\x08\x0f\x0e",
+                0xF3,
+                1,
+            ),
+            (
+                b"\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf3\x10\x02\x09\x08\x0f\x01",
+                0xF4,
+                0,
+            ),
+            (
+                b"\xf3\xf4\xf2\xf1\xf9\xfa\xfb\xf5\x00\x01\x02\x03\x04\x05",
+                0xF6,
+                6,
+            ),
+        ] {
+            let file = [b"P64SPD\x05\x96\x00\x19\x01", &record[..]].concat();
+            fs::write(&path, &file).unwrap();
+            let loaded = Settings::load(profile).unwrap();
+            assert_eq!([loaded.fast_key, loaded.slow_key], record[..2]);
+            assert_eq!(loaded.hotkeys[..6], record[2..8]);
+            assert_eq!(loaded.shortcuts[..6], record[8..]);
+            assert_eq!((loaded.hotkeys[6], loaded.shortcuts[6]), (hotkey, source));
+        }
         // One with equal keys, or as long as another version, stays invalid.
         for record in [
             &b"P64SPD\x04\x96\x00\x19\x01\x09\xf8\xf2\xf2\xf9\xfa\xfb\x10\x02\x09\x08\x0f"[..],
@@ -580,11 +640,13 @@ mod tests {
             fs::write(&path, record).unwrap();
             assert!(Settings::load(profile).is_err());
         }
-        // Version 2 records load with the default hotkeys.
+        // Version 2 records load with the default hotkeys, except one that
+        // a speed key has.
         fs::write(&path, b"P64SPD\x02\x96\x00\x19\x01\x60\xf3").unwrap();
         let loaded = Settings::load(profile).unwrap();
         assert_eq!((loaded.fast_key, loaded.slow_key), (b'`', 0xF3));
-        assert_eq!(loaded.hotkeys, Hotkey::DEFAULTS);
+        assert_eq!(loaded.hotkeys[..6], Hotkey::DEFAULTS[..6]);
+        assert_eq!(loaded.hotkeys[6], 0xF4);
         // The GameShark button leaves F7 to a speed key, whichever key F1
         // gave way to.
         fs::write(&path, b"P64SPD\x02\x96\x00\x19\x01\xf1\xf7").unwrap();
@@ -685,9 +747,9 @@ mod tests {
         // Gamepad shortcuts swap among themselves and keep off the right
         // stick. Resetting the keys leaves them alone.
         let shortcuts = defaults.bind_shortcut(Shortcut::QuickSave, 15).unwrap();
-        assert_eq!(shortcuts.shortcuts, [16, 2, 15, 8, 9, 14]);
+        assert_eq!(shortcuts.shortcuts, [16, 2, 15, 8, 9, 14, 1]);
         let face = shortcuts.bind_shortcut(Shortcut::FastForward, 0).unwrap();
-        assert_eq!(face.shortcuts, [0, 2, 15, 8, 9, 14]);
+        assert_eq!(face.shortcuts, [0, 2, 15, 8, 9, 14, 1]);
         assert_eq!(face.bind_shortcut(Shortcut::FastForward, 0), Some(face));
         for refused in [10, 11, 12, 13, 17, 0xFF] {
             assert_eq!(defaults.bind_shortcut(Shortcut::Screenshot, refused), None);

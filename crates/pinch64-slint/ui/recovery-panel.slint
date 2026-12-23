@@ -47,8 +47,8 @@ export global RecoveryText {
                 : @tr("RecoveryFeedback" => "Cartridge save imported. Open the game to continue. Controller Paks are separate."))
             : data.status == RecoveryStatus.invalid
             ? (card ? @tr("RecoveryFeedback" => "Select a verified .mpk with complete.sha256 or a .raw from this profile’s .mpk.previous folder. Game cards need their original binding.")
-                : data.media == RecoveryMedia.foreign ? @tr("RecoveryFeedback" => "This save doesn’t fit the game. Check the game and the save type.")
-                : @tr("RecoveryFeedback" => "Choose the matching game. Keep the .sav with complete.sha256 or complete, or use a .raw from the original .sav.previous folder."))
+                : data.media == RecoveryMedia.foreign ? @tr("RecoveryFeedback" => "This save doesn’t fit the game. Check the game, or its patch, and the save type.")
+                : @tr("RecoveryFeedback" => "Choose the matching game, or its patch. Keep the .sav with complete.sha256 or complete, or use a .raw from the original .sav.previous folder."))
             : data.status == RecoveryStatus.occupied
             ? (card ? @tr("RecoveryFeedback" => "An item blocks this card. Back it up outside the profile before moving it and restoring the card.")
                 : @tr("RecoveryFeedback" => "If the cartridge save is incomplete, leave it in place. Choose a copy with complete.sha256 or a retained .raw from its .sav.previous folder. Back up any other blocking item before moving it."))

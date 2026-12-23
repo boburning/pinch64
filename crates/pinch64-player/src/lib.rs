@@ -27,6 +27,7 @@ mod player;
 mod progress;
 pub mod screenshot;
 mod settings;
+mod states;
 
 use std::path::Path;
 
@@ -55,6 +56,7 @@ pub use progress::{
     game_card_title,
 };
 pub use settings::{EditResult, SettingsStatus};
+pub use states::STATE_SLOTS;
 
 // Card identifiers identify newly formatted media, independently of the guest.
 fn new_serial() -> Result<u64, ImportError> {

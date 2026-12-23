@@ -279,6 +279,7 @@ These are the defaults.
 | Pause | Escape |
 | Quick save | F2 |
 | Quick load | F1 |
+| Next state slot | F3 |
 | Screenshot | F10 |
 | Fullscreen | F11 or Alt+Enter |
 | Frame advance | F9 |
@@ -289,26 +290,26 @@ These are the defaults.
 | Slow motion on or off | Shift+F8 |
 | Move between menu controls | Tab or Shift+Tab |
 
-On the first gamepad, hold Back and then press the right trigger to
-fast-forward, or the left trigger for slow motion. Hold Back and press the
-right bumper to quick save, the left bumper to quick load, or the top face
-button (Y on Xbox-style pads) for a screenshot. Hold Back, then hold the right
-face button (B on Xbox-style pads) as the GameShark button. While paused,
-**Gamepads…** › **Controller 1 controls** can move these six shortcuts to
-other buttons or triggers, but not the right stick; choosing one that
-another shortcut uses swaps them. During play Back pauses when you release
-it, unless a shortcut acted while you held it. A button or trigger you were
-already holding, such as Z, stays in the game, so you can still pause
-while holding Z. A shortcut's button or trigger stays out of the game
-until you release it. Only Shift toggles a speed; Tab or F8 with
-Ctrl, Alt or another modifier does nothing during play. The Keyboard panel
-can move fast-forward and slow motion to other keys, and quick save, quick
-load, frame advance, screenshot, fullscreen and the GameShark button to
-other function keys.
-Escape and Alt+Enter stay fixed. Choosing a key another control has swaps
-them, unless that control can't use the other key: a hotkey can only be
-F1 to F12, because the pause menu uses Tab, \` and punctuation for
-navigation or typing. The keys named in this guide are the defaults.
+On the first gamepad, hold Back during play and then press the right trigger
+to fast-forward, or the left trigger for slow motion. Hold Back and press the
+right bumper to quick save, the left bumper to quick load, the left face
+button (X on Xbox-style pads) for the next state slot, or the top face button
+(Y) for a screenshot. Hold Back, then hold the right face button (B) as the
+GameShark button. While paused, **Gamepads…** › **Controller 1 controls** can
+move these seven shortcuts to other buttons or triggers, but not the right
+stick; choosing one that another shortcut uses swaps them. During play Back
+pauses when you release it, unless a shortcut acted while you held it. A
+button or trigger you were already holding, such as Z, stays in the game, so
+you can still pause while holding Z. A shortcut's button or trigger stays out
+of the game until you release it. Only Shift toggles a speed; Tab or F8 with
+Ctrl, Alt or another modifier does nothing during play. The Keyboard panel can
+move fast-forward and slow motion to other keys, and quick save, quick load,
+the next state slot, frame advance, screenshot, fullscreen and the GameShark
+button to other function keys. Escape and Alt+Enter stay fixed. Choosing a key
+another control has swaps them, unless that control can't use the other key: a
+hotkey can only be F1 to F12, because the pause menu uses Tab, \` and
+punctuation for navigation or typing. The keys named in this guide are the
+defaults.
 
 Press F10 during play or on the pause menu's first page to save the game
 picture as a PNG in the profile's `screenshots` folder, named after the
@@ -362,7 +363,7 @@ a hotkey would get Tab, \` or punctuation, and **Reset all keys** restores
 Tab, F8 and the hotkeys as well. A
 trigger that changes speed stays out of the game until you release it.
 
-Two more choices in the pause menu change how the window draws the picture.
+More choices in the pause menu change how the window draws the picture.
 You can see the effect behind the menu.
 
 - **Picture size.** **Fit** (the default) is the largest 4:3 picture that
@@ -371,6 +372,14 @@ You can see the effect behind the menu.
   1080-line screen, with a wider border. A window too small for one
   multiple uses Fit. **Stretch** fills the window and changes the
   proportions; it does not show more of the game.
+- **Crop edges.** Many games leave black or unfinished pixels at the edges,
+  which a television hid. **2%** to **8%** leaves out that much of the
+  picture at every edge and enlarges the rest to the chosen size, in the same
+  proportions. It cuts anything a game draws there, such as a score, so it is
+  **Off** by default. With Whole multiple the lines that are left decide the
+  multiple, so the picture can also get smaller: 880 instead of 960 for a
+  240-line game at 4% on a 1080-line screen. With Smooth, a trace of the
+  nearest cut pixels can blend into the outermost line.
 - **Picture scaling.** **Smooth** (the default) blends neighboring pixels.
   **Sharp** keeps hard pixel edges. Together with Whole multiple every line
   is equally tall, except in an interlaced picture at an odd multiple.
@@ -378,8 +387,16 @@ You can see the effect behind the menu.
   Without a usable graphics card, or with `SLINT_BACKEND=winit-software`,
   the window always draws hard edges and some lines can be a pixel taller.
 
-Both are saved in the profile at once and apply to every game. They do not
-change the game, its internal resolution, its own filtering or screenshots.
+They are saved in the profile at once and apply to every game. To keep other
+choices for one game, set **Picture settings** to **This game** first. It starts
+from what you see, and the rows below it then change only that game. A changed
+or patched copy counts as another game. **Every game** discards the game's own
+choices and returns to the shared ones. If the row says it couldn't read this
+game's settings, the rows below change every game. To repair that, delete the
+game's `display-….bin` in the profile, which is named by its SHA-256,
+and open the game again.
+
+None of these change the game, its internal resolution, its own filtering or screenshots.
 
 Open **Keyboard…** while paused to see all current bindings. Game controls,
 Tab and punctuation use physical US keyboard positions. For F1 to F12,
@@ -445,9 +462,9 @@ not for a moved patch.
 
 Only BPS patches work, one at a time. Accessories on Auto stay empty for a
 patched game that would need a known recommendation, so choose them in Game
-setup. **Import cartridge save…** can't take a save into a patched game yet.
-Pinch64 can't tell whether a patch is a good one, and it neither finds nor
-downloads patches.
+setup. To bring a save into a patched game, see [Manage
+progress](#manage-progress). Pinch64 can't tell whether a patch is a good
+one, and it neither finds nor downloads patches.
 
 ## Play a game with cheats
 
@@ -500,7 +517,7 @@ To change cheats during a game, pause it and choose **Cheats…**. The change
 starts when you resume, and **Recent games** remembers it. Turning a cheat off
 stops its codes, but what they already changed stays changed. Codes that start
 with F0 or F1 act only as a game starts, so they wait for **Restart game…**, as
-their cheat says in the list. You can load a temporary state whichever cheats
+their cheat says in the list. You can load a state whichever cheats
 were on when you saved it; the game goes on with those you have on now. The
 menu has no **Cheats…** if the file names none. To play without the file or
 with another one, end the game and open it again. Each game's name shows its
@@ -603,28 +620,51 @@ prepared to lose those saves.
 
 ## Manage progress
 
-Open **Game progress…** while paused. A temporary state belongs to the
-current session. Press F2 to quick save it during play or on the pause
-menu's first page, and F1 to quick load it, as in DuckStation. A quick
-save replaces the state without asking, and the game keeps running. A
-quick load from play pauses briefly, loads and continues. With
-**Pause on disconnect** on, if gamepad 1 disconnects during that load,
-the game stays paused instead. "State saved" or "State loaded" shows
-over the game. With Orca on Linux, each quick save, quick load and
-screenshot result is spoken once, and a quick save or load from the pause
-menu keeps focus on the same row. If a load is refused, the game stays
-paused on **Game progress…** with the reason, which a screen reader
-also hears on the focused **Back to pause menu**. During frame advance, or
-while the game runs only until a Pak change, pause first: the quick keys
-show "Couldn’t save a state now" or "Couldn’t load a state now". The
-game's controls, speed and rumble stay live during a quick save, and a
-Back tap or Esc during the brief capture is not taken. On the gamepad, a
-quick save while holding Back with a trigger keeps that speed.
-Save in the game for progress you want to keep. To load
-the temporary state, use the same cards and Paks on the same controllers.
-A load can be refused if it would overwrite newer progress. For games
-with a cartridge clock, loading a state rewinds the clock too. The player
-tries to save that clock time when you end the session.
+Open **Game progress…** while paused. **Save state** keeps the exact point you
+are at, and **Load state** returns to it, also after you ended the game or
+closed Pinch64. Each game has five slots for states. **State slot** shows the
+current one and when its state was saved, and choosing it goes on to the next
+slot. F3 does that during play and on the pause menu's first page, and a
+notice names the slot. Saving and loading use the current slot. A game opens
+at the slot saved last, going by the dates of the files. If a state couldn't
+be written, the row says that it lasts only until you end the game.
+
+Press F2 to quick save during play or on the pause menu's first page, and F1
+to quick load, as in DuckStation. A quick save replaces the state in the
+current slot without asking, and the game keeps running. A quick load from
+play pauses briefly, loads and continues. With **Pause on disconnect** on, if
+gamepad 1 disconnects during that load, the game stays paused instead. "State
+saved in slot 1" or "State loaded from slot 1", with the slot used, shows over
+the game. With Orca on Linux, each quick save, quick load and screenshot
+result is spoken once, and a quick save or load from the pause menu keeps
+focus on the same row. If a load is refused, the game stays paused on **Game
+progress…** with the reason, which a screen reader also hears on the focused
+**Back to pause menu**. During frame advance, or while the game runs only
+until a Pak change, pause first: the quick keys show "Couldn’t save a state
+now" or "Couldn’t load a state now". The game's controls, speed and rumble
+stay live during a quick save, and a Back tap or Esc during the brief capture
+is not taken. On the gamepad, a quick save while holding Back with a trigger
+keeps that speed.
+
+Save in the game too for progress you want to keep. A state works only in the
+Pinch64 version that saved it, or one with the same emulation core, and
+updates usually change that. A load can also be refused if it would overwrite
+newer progress, so after you save in the game, save a new state. To load a
+state, use the same cards, Paks and Game Boy cartridges on the same
+controllers, the same console memory, and **Open buffered…** if you used it. A
+refused state stays until you save another one in that slot. A game opened
+with a cheat file has its own states. For games with a cartridge clock,
+loading a state from this session rewinds the clock too, and the player tries
+to save that clock time when you end the session. After a state from an
+earlier session the clock keeps its current time.
+
+States are files of about 6 to 13 MB in the profile's `states` folder, or in
+the game's folder in `cheats`, named by the SHA-256 of the game, with the slot
+number after it from slot 2 on. You can delete them while the game isn't open.
+Do not load one from somebody else: a changed file can crash Pinch64. If a
+state can't be written, Pinch64 says so and it lasts until you end the game.
+Closing the window in the first moment after saving leaves no time to say so,
+and neither does ending a game started with `--exit-after-game`.
 
 If the pause menu says **Check saves**, choose **Review save problem…**.
 Read the file names and advice for each problem. Use Up and Down to
@@ -669,7 +709,9 @@ To bring progress into the profile, open **Game setup…** on Home.
 - **Import cartridge save…** asks for the save, then the matching game.
   Choosing the game or ZIP entry **creates a missing save immediately**.
   If a save exists, review the selected copy and destination before replacing
-  it. Cancel if either is wrong.
+  it. Cancel if either is wrong. For a game you play with a patch, choose its
+  `.bps` patch instead of the game, then the game the patch is for. The save
+  goes to the patched game, and the original's save stays as it was.
 - **Controller Pak files…** lets you create a blank numbered card or import
   a 32 KiB card, Mupen64Plus `.mpk` or RetroArch `.srm` into free slots.
   Check the receipt for the destination of each card. If a card is missing,

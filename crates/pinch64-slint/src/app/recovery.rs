@@ -149,32 +149,42 @@ impl Import {
 }
 
 impl Desktop {
-    pub(super) fn recover(&mut self, ui: &AppWindow, source: PathBuf, game: Option<PathBuf>) {
-        let (mode, media, accepted) = if let Some(game) = game {
-            let media = if pinch64_player::foreign_profile(&source).is_some() {
-                Media::Foreign
-            } else {
-                Media::Cartridge
-            };
-            let name = display(Path::new(game.file_name().unwrap_or_default()));
-            let accepted = self
-                .player
-                .open(game, self.profile.clone(), Some(source), false, false);
-            if accepted {
-                self.recents.opening(None);
-                ui.set_game_name(name);
-            }
-            (Launch::Import, media, accepted)
+    /// Import a cartridge save for a game, or for what a patch makes of it.
+    pub(super) fn import_save(
+        &mut self,
+        ui: &AppWindow,
+        source: PathBuf,
+        game: PathBuf,
+        patch: Option<PathBuf>,
+    ) {
+        let media = if pinch64_player::foreign_profile(&source).is_some() {
+            Media::Foreign
         } else {
-            (
-                Launch::Restore,
-                Media::Card,
-                self.player.request(Action::RecoverCard {
-                    profile: self.profile.clone(),
-                    source,
-                }),
-            )
+            Media::Cartridge
         };
+        let file = |path: &Path| display(Path::new(path.file_name().unwrap_or_default()));
+        let name = ui
+            .global::<PlayerMessages>()
+            .invoke_game_name(file(&game), patch.as_deref().map(file).unwrap_or_default());
+        let accepted = self
+            .player
+            .import_save(source, game, patch, self.profile.clone());
+        if accepted {
+            self.recents.opening(None);
+            ui.set_game_name(name);
+        }
+        self.recovering(ui, Launch::Import, media, accepted);
+    }
+
+    pub(super) fn restore_card(&mut self, ui: &AppWindow, source: PathBuf) {
+        let accepted = self.player.request(Action::RecoverCard {
+            profile: self.profile.clone(),
+            source,
+        });
+        self.recovering(ui, Launch::Restore, Media::Card, accepted);
+    }
+
+    fn recovering(&mut self, ui: &AppWindow, mode: Launch, media: Media, accepted: bool) {
         if accepted {
             self.recovery = Some(Import::new(media));
             self.setup.launched(mode);

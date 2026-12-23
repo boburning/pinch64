@@ -6,7 +6,7 @@ import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, Recover
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
-import { CardWarning, CopyResult, CopyStatus, Intent, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen } from "screen.slint";
+import { CardWarning, CopyResult, CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, StateSlotText } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
@@ -22,7 +22,7 @@ import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel
 export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
 import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
 export { ReportAction, ReportStep, ReportView }
-export { CardWarning, CopyResult, CopyStatus, Intent, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, SystemColors, Theme }
+export { CardWarning, CopyResult, CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, StateSlotText, SystemColors, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
@@ -34,7 +34,8 @@ export global PlayerMessages {
     out property <string> game-filter: @tr("Cartridge images and ZIP files");
     out property <string> all-files: @tr("All files");
     out property <string> import-title: @tr("Select a cartridge save or a previous version");
-    out property <string> match-title: @tr("Choose the matching game to import the save");
+    out property <string> match-title: @tr("Choose the matching game, or its patch, to import the save");
+    out property <string> match-filter: @tr("Games and BPS patches");
     out property <string> patch-title: @tr("Choose a BPS patch");
     out property <string> patch-game-title: @tr("Choose the game this patch is for");
     out property <string> patch-filter: @tr("BPS patches");
@@ -110,9 +111,11 @@ export global PlayerMessages {
     out property <string> speed-not-saved: @tr("Couldn’t save the speed setting. Check the profile folder. The previous setting is unchanged.");
     out property <string> display-unsynced: @tr("Picture updated. Storage could not confirm the save. Check your settings next time.");
     out property <string> display-not-saved: @tr("Couldn’t save the picture setting. Check the profile folder. The previous setting is unchanged.");
-    out property <string> state-saved: @tr("State saved");
-    out property <string> state-loaded: @tr("State loaded");
-    out property <string> no-state: @tr("No saved state yet");
+    pure public function state-saved(slot: int) -> string { return @tr("State saved in slot {}", slot); }
+    out property <string> state-unkept: @tr("State saved until you end the game. Check the profile folder.");
+    out property <string> state-lost: @tr("Couldn’t keep a state of that game. Check the profile folder.");
+    pure public function state-loaded(slot: int) -> string { return @tr("State loaded from slot {}", slot); }
+    pure public function no-state(slot: int) -> string { return @tr("No state in slot {}", slot); }
     out property <string> state-not-saved: @tr("Couldn’t save a state now");
     out property <string> state-not-loaded: @tr("Couldn’t load a state now");
     out property <string> screenshot-saved: @tr("Screenshot saved");
@@ -131,9 +134,10 @@ export component AppWindow inherits Window {
     in property <length> text-size <=> root.default-font-size;
     in property <Screen> screen;
     // Bound player hotkeys: quick save, quick load, frame advance,
-    // screenshot, fullscreen and the GameShark button, which the app reads
-    // itself. The Keyboard panel changes them. The defaults match `speed::Hotkey::DEFAULTS`.
-    in property <[string]> hotkeys: [Key.F2, Key.F1, Key.F9, Key.F10, Key.F11, Key.F7];
+    // screenshot, fullscreen, the GameShark button, which the app reads
+    // itself, and the next state slot. The Keyboard panel changes them. The
+    // defaults match `speed::Hotkey::DEFAULTS`.
+    in property <[string]> hotkeys: [Key.F2, Key.F1, Key.F9, Key.F10, Key.F11, Key.F7, Key.F3];
     // How the bound frame-advance key reads in notices.
     in property <string> advance-key: "F9";
     in property <ProgressView> progress;
@@ -299,9 +303,13 @@ export component AppWindow inherits Window {
                 root.request(Intent.advance);
                 return accept;
             }
-            // Quick save and load the temporary state, as in DuckStation.
+            // Quick save and load the game’s state, as in DuckStation.
             if ((event.text == root.hotkeys[0] || event.text == root.hotkeys[1]) && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
                 root.request(event.text == root.hotkeys[0] ? Intent.quick-save : Intent.quick-load);
+                return accept;
+            }
+            if (event.text == root.hotkeys[6] && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
+                root.request(Intent.next-slot);
                 return accept;
             }
             // Save the game picture, as in DuckStation.
@@ -424,10 +432,20 @@ export component AppWindow inherits Window {
                 clip: true;
 
                 if !root.screen.home : picture := Image {
-                    property <length> fit: min(stage.width * 3 / 4, stage.height);
                     // An interlaced picture has the lines of two fields. Use
                     // one field, so the size stays when a game switches.
-                    property <length> lines: 1phx * (self.source.height > 300 ? self.source.height / 2 : self.source.height);
+                    property <int> fields: self.source.height > 300 ? 2 : 1;
+                    property <int> cut-lines: round(self.source.height / self.fields * root.screen.crop / 100);
+                    property <int> cut-columns: round(self.source.width * root.screen.crop / 100);
+                    source-clip-x: self.cut-columns;
+                    source-clip-y: self.cut-lines * self.fields;
+                    source-clip-width: self.source.width - 2 * self.source-clip-x;
+                    source-clip-height: self.source.height - 2 * self.source-clip-y;
+                    // Whole pixels are cut, so the rest is not quite 4:3.
+                    property <float> aspect: root.screen.crop == 0 || self.source.width == 0 || self.source.height == 0 ? 4 / 3
+                        : 4 / 3 * (self.source-clip-width / self.source.width) / (self.source-clip-height / self.source.height);
+                    property <length> fit: min(stage.width / self.aspect, stage.height);
+                    property <length> lines: 1phx * self.source-clip-height / self.fields;
                     // Display scales such as 180% turn an exact multiple into
                     // slightly less, so allow for that before rounding down.
                     property <int> multiple: root.screen.picture-size == PictureSize.whole && self.lines > 0px
@@ -436,7 +454,7 @@ export component AppWindow inherits Window {
                     property <bool> stretch: root.screen.picture-size == PictureSize.stretch;
                     height: self.stretch ? stage.height
                         : self.whole ? self.multiple * self.lines : self.fit;
-                    width: self.stretch ? stage.width : self.height * 4 / 3;
+                    width: self.stretch ? stage.width : self.height * self.aspect;
                     // Start on a whole pixel of the stage, for clean edges.
                     pure function centered(space: length) -> length {
                         return self.whole ? floor(space / 2 / 1phx + 0.01) * 1phx : space / 2;

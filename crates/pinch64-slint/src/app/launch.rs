@@ -115,6 +115,8 @@ enum Selection {
     Unusable(Problem),
     Import {
         game: PathBuf,
+        /// Imports into the game this patch makes, not the game itself.
+        patch: Option<PathBuf>,
         source: PathBuf,
     },
     Restore(PathBuf),
@@ -172,13 +174,9 @@ async fn choose(
             return Some(Selection::Restore(card.path().to_owned()));
         }
         Launch::Patched => {
-            let patch = dialog(
-                text.get_patch_title(),
-                text.get_patch_filter(),
-                &["bps", "BPS"],
-            )
-            .pick_file()
-            .await?;
+            let patch = dialog(text.get_patch_title(), text.get_patch_filter(), &PATCHES)
+                .pick_file()
+                .await?;
             if desktop.upgrade()?.borrow().closing {
                 return None;
             }
@@ -230,16 +228,53 @@ async fn choose(
             text.get_match_title()
         }
     };
-    let game = dialog(title, text.get_game_filter(), &["z64", "n64", "v64", "zip"])
+    let games = ["z64", "n64", "v64", "zip"];
+    if let Some(source) = source {
+        // A patched game has a save of its own, so its patch names it.
+        let chosen = dialog(
+            title,
+            text.get_match_filter(),
+            &[&games[..], &PATCHES[..]].concat(),
+        )
         .pick_file()
         .await?
         .path()
         .to_owned();
-    Some(match (add_on, source) {
-        (Some(add_on), _) => Selection::With { game, add_on },
-        (None, Some(source)) => Selection::Import { game, source },
-        (None, None) => Selection::Game(game),
+        if !is_patch(&chosen) {
+            return Some(Selection::Import {
+                game: chosen,
+                patch: None,
+                source,
+            });
+        }
+        if desktop.upgrade()?.borrow().closing {
+            return None;
+        }
+        let game = dialog(text.get_patch_game_title(), text.get_game_filter(), &games)
+            .pick_file()
+            .await?;
+        return Some(Selection::Import {
+            game: game.path().to_owned(),
+            patch: Some(chosen),
+            source,
+        });
+    }
+    let game = dialog(title, text.get_game_filter(), &games)
+        .pick_file()
+        .await?
+        .path()
+        .to_owned();
+    Some(match add_on {
+        Some(add_on) => Selection::With { game, add_on },
+        None => Selection::Game(game),
     })
+}
+
+const PATCHES: [&str; 2] = ["bps", "BPS"];
+
+fn is_patch(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("bps"))
 }
 
 fn file_name(path: &Path) -> String {
@@ -296,7 +331,6 @@ impl Desktop {
             self.player.open(
                 path,
                 self.profile.clone(),
-                None,
                 !launch.ordinary(),
                 launch == Launch::Buffered,
             )
@@ -389,12 +423,16 @@ impl Desktop {
                     self.setup.return_home();
                     self.message = super::problem_message(ui, problem);
                 }
-                Ok(Some(Selection::Import { game, source })) if self.idle() => {
-                    self.recover(ui, source, Some(game));
+                Ok(Some(Selection::Import {
+                    game,
+                    patch,
+                    source,
+                })) if self.idle() => {
+                    self.import_save(ui, source, game, patch);
                     return;
                 }
                 Ok(Some(Selection::Restore(source))) if self.idle() => {
-                    self.recover(ui, source, None);
+                    self.restore_card(ui, source);
                     return;
                 }
                 Err(()) if mode == Launch::Play => {
@@ -404,6 +442,16 @@ impl Desktop {
             }
         }
         self.observe(ui, false);
+    }
+}
+
+#[test]
+fn only_a_bps_file_names_the_patched_game() {
+    for name in ["dir/translation.bps", "A.BPS", "game.z64.Bps"] {
+        assert!(is_patch(Path::new(name)), "{name}");
+    }
+    for name in ["game.z64", "bps", "game.bps.zip", "patch.ips", ""] {
+        assert!(!is_patch(Path::new(name)), "{name}");
     }
 }
 

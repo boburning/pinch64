@@ -286,7 +286,7 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
         key: "2".into(),
         keys: ModelRc::new(VecModel::from(
             std::iter::repeat_n("A", 18)
-                .chain(["Tab", "F8", "F2", "F1", "F9", "F10", "F11", "F7"])
+                .chain(["Tab", "F8", "F2", "F1", "F9", "F10", "F11", "F7", "F3"])
                 .map(slint::SharedString::from)
                 .collect::<Vec<_>>(),
         )),

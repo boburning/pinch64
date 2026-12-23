@@ -387,9 +387,9 @@ fn rapid_menu_navigation_keeps_diagnostics_in_view_after_a_full_lap() {
     use MenuCommand::{Next, Previous};
 
     testing_backend();
-    // The tenth step wraps to Resume. Give the two groups the same time
+    // The eleventh step wraps to Resume. Give the two groups the same time
     // regardless of how many strokes arrive between updates.
-    for (command, first, second) in [(Next, 9, 10), (Next, 10, 9), (Previous, 1, 10)] {
+    for (command, first, second) in [(Next, 10, 11), (Next, 11, 10), (Previous, 1, 11)] {
         let ui = AppWindow::new().unwrap();
         ui.window().set_size(LogicalSize::new(1060., 690.));
         ui.set_screen(Screen {
@@ -1616,7 +1616,9 @@ fn repeated_speed_changes_stay_on_their_row() {
         Intent::FastLimit,
         Intent::SlowSpeed,
         Intent::FastAudio,
+        Intent::PictureScope,
         Intent::PictureSize,
+        Intent::PictureCrop,
         Intent::PictureScaling,
     ] {
         keystroke(&ui, Key::Tab);
@@ -1639,23 +1641,60 @@ fn repeated_speed_changes_stay_on_their_row() {
             draw(&ui);
         }
     }
-    // The last row in view says each choice.
-    for (sharp, label) in [
-        (true, "Picture scaling · Sharp"),
-        (false, "Picture scaling · Smooth"),
-    ] {
+    // The last rows in view say each choice.
+    use crate::{PictureScope as Scope, PictureSize as Size};
+    let choices = [
+        (
+            (true, 4, Size::Whole, Scope::ThisGame),
+            ["Sharp", "4%", "Whole multiple", "This game"],
+        ),
+        (
+            (false, 0, Size::Fit, Scope::EveryGame),
+            ["Smooth", "Off", "Fit", "Every game"],
+        ),
+        (
+            (false, 0, Size::Stretch, Scope::Unreadable),
+            ["Smooth", "Off", "Stretch", "Couldn’t read this game’s"],
+        ),
+    ];
+    for ((sharp, crop, picture_size, picture_scope), values) in choices {
         ui.set_screen(Screen {
             sharp,
+            crop,
+            picture_size,
+            picture_scope,
             ..paused.clone()
         });
         draw(&ui);
-        assert!(
-            ElementHandle::find_by_accessible_label(&ui, label)
-                .next()
-                .is_some(),
-            "{label}"
-        );
+        let rows = [
+            "Picture scaling",
+            "Crop edges",
+            "Picture size",
+            "Picture settings",
+        ];
+        for (row, value) in rows.into_iter().zip(values) {
+            let label = format!("{row} · {value}");
+            let row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+            let row = row.unwrap_or_else(|| panic!("no {label}"));
+            let usable = !label.contains("Couldn’t");
+            assert_eq!(row.accessible_enabled(), Some(usable), "{label}");
+        }
     }
+    // Without a readable shared file a game can still get its own settings.
+    ui.set_screen(Screen {
+        display_editable: false,
+        ..paused.clone()
+    });
+    draw(&ui);
+    for (label, usable) in [
+        ("Picture settings · Every game", true),
+        ("Picture size · Fit", false),
+    ] {
+        let row = ElementHandle::find_by_accessible_label(&ui, label).next();
+        assert_eq!(row.unwrap().accessible_enabled(), Some(usable), "{label}");
+    }
+    ui.set_screen(paused.clone());
+    draw(&ui);
     // A failed save explains itself at the top of the list, in view.
     keystroke(&ui, Key::Space);
     assert_eq!(requests.take(), [Intent::PictureScaling]);
@@ -1753,7 +1792,7 @@ fn picture_size_follows_the_choice_and_the_source_lines() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
     ui.show().unwrap();
-    let shown = |size, scale: f32, window: (f32, f32), source: (u32, u32)| {
+    let cropped = |size, crop, scale: f32, window: (f32, f32), source: (u32, u32)| {
         ui.window()
             .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
                 scale_factor: scale,
@@ -1767,6 +1806,7 @@ fn picture_size_follows_the_choice_and_the_source_lines() {
             playing: true,
             full: true,
             picture_size: size,
+            crop,
             ..Default::default()
         });
         i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(80));
@@ -1776,6 +1816,7 @@ fn picture_size_follows_the_choice_and_the_source_lines() {
         let (at, size) = (picture.absolute_position(), picture.size());
         [at.x, at.y, size.width, size.height].map(|v| (v * scale).round() as i32)
     };
+    let shown = |size, scale, window, source| cropped(size, 0, scale, window, source);
     for (choice, window, source, expected) in [
         (Fit, (1920., 1080.), (640, 240), [240, 0, 1440, 1080]),
         (Fit, (900., 1000.), (640, 240), [0, 163, 900, 675]),
@@ -1812,5 +1853,69 @@ fn picture_size_follows_the_choice_and_the_source_lines() {
             expected,
             "{scale} {window:?} {lines}"
         );
+    }
+    // The cut picture fills the same space in its own shape. 4% of 240 lines
+    // is 10 and of 640 columns 26, so 588 of 640 and 220 of 240 are left.
+    for (choice, crop, window, source, expected) in [
+        (Fit, 4, (1920., 1080.), (640, 240), [238, 0, 1443, 1080]),
+        (Fit, 4, (900., 1000.), (640, 240), [0, 163, 900, 673]),
+        (Stretch, 8, (1920., 1080.), (640, 240), [0, 0, 1920, 1080]),
+        // Four times 220 lines, also with two fields.
+        (Whole, 4, (1920., 1080.), (640, 240), [372, 100, 1176, 880]),
+        (Whole, 4, (1920., 1080.), (640, 480), [372, 100, 1176, 880]),
+        (Whole, 4, (1920., 1080.), (640, 474), [379, 102, 1161, 876]),
+    ] {
+        assert_eq!(
+            cropped(choice, crop, 1., window, source),
+            expected,
+            "{choice:?} {crop}% {window:?} {source:?}"
+        );
+    }
+}
+
+#[test]
+fn a_crop_leaves_out_exactly_the_edges() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.show().unwrap();
+    ui.window().set_size(LogicalSize::new(900., 700.));
+    let [cut, edge, inside] = [[255, 0, 0], [0, 255, 0], [0, 0, 255]]
+        .map(|[r, g, b]| slint::Rgba8Pixel::new(r, g, b, 255));
+    // 8% of 640 columns is 51, and of 240 lines 19.
+    for fields in [1, 2] {
+        let (width, height) = (640, 240 * fields);
+        let mut picture = slint::SharedPixelBuffer::new(width, height);
+        for (at, pixel) in (0..).zip(picture.make_mut_slice()) {
+            let (x, y) = (at % width, at / width);
+            let column = x.min(width - 1 - x);
+            let line = y.min(height - 1 - y) / fields;
+            *pixel = if column < 51 || line < 19 {
+                cut
+            } else if column == 51 || line == 19 {
+                edge
+            } else {
+                inside
+            };
+        }
+        ui.set_game_image(slint::Image::from_rgba8(picture));
+        for (crop, exact) in [(8, true), (6, false)] {
+            ui.set_screen(Screen {
+                playing: true,
+                full: true,
+                picture_size: crate::PictureSize::Stretch,
+                crop,
+                ..Default::default()
+            });
+            draw(&ui);
+            let shown = ui.window().take_snapshot().unwrap();
+            let pixels = shown.as_slice();
+            assert_eq!(pixels.contains(&cut), !exact, "{crop}% {fields}");
+            let row = shown.width() as usize;
+            let end = pixels.len();
+            for corner in [0, row - 1, end - row, end - 1] {
+                let expected = if exact { edge } else { cut };
+                assert_eq!(pixels[corner], expected, "{crop}% {fields} {corner}");
+            }
+        }
     }
 }
