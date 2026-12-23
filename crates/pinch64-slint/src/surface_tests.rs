@@ -3722,8 +3722,12 @@ fn recent_games_on_home() {
 
     // A patched game says so, and which of its files is missing.
     let patched = |found: bool| RecentGame {
-        add_on: "English.bps".into(),
-        add_on_missing: !found,
+        patch: "English.bps".into(),
+        missing: if found {
+            MissingFile::None
+        } else {
+            MissingFile::Patch
+        },
         ..game("Alpha.z64", "/games", found)
     };
     ui.set_recent_games(games(vec![patched(true), patched(false)]));
@@ -3732,15 +3736,19 @@ fn recent_games_on_home() {
     let missing = button(&ui, "Alpha.z64 with English.bps (not found)");
     let description = missing.accessible_description().unwrap();
     assert!(description.starts_with("Its patch was not found in /games."));
-    ui.set_recent_games(games(vec![RecentGame {
-        add_on: "Lives.txt".into(),
-        cheats: true,
-        ..patched(false)
-    }]));
+    let cheating = |patch: &str| RecentGame {
+        patch: patch.into(),
+        cheats: "Lives.txt".into(),
+        missing: MissingFile::Cheats,
+        ..game("Alpha.z64", "/games", false)
+    };
+    ui.set_recent_games(games(vec![cheating(""), cheating("English.bps")]));
     settle();
-    let missing = button(&ui, "Alpha.z64 with Lives.txt (not found)");
-    let description = missing.accessible_description().unwrap();
-    assert!(description.starts_with("Its cheat file was not found in /games."));
+    for name in ["Lives.txt", "English.bps and Lives.txt"] {
+        let missing = button(&ui, &format!("Alpha.z64 with {name} (not found)"));
+        let description = missing.accessible_description().unwrap();
+        assert!(description.starts_with("Its cheat file was not found in /games."));
+    }
 
     // Nothing starts while another action is under way.
     ui.set_recent_games(games(vec![game("Alpha.z64", "/games", true)]));
@@ -3892,11 +3900,22 @@ fn recent_games_on_home() {
     std::fs::write(&cheats, "# Lives\n80001000 0163").unwrap();
     let cheating = pinch64_player::Played {
         add_on: Some(pinch64_player::AddOn::Cheats {
-            file: cheats,
+            file: cheats.clone(),
             on: None,
+            patch: None,
         }),
         ..played(&ready)
     };
+    // The patch is applied first, so its problem is the one shown.
+    let both = pinch64_player::Played {
+        add_on: Some(pinch64_player::AddOn::Cheats {
+            file: cheats,
+            on: None,
+            patch: Some(ready.clone()),
+        }),
+        ..played(&ready)
+    };
+    pinch64_player::Recent::add(&profile, &both).unwrap();
     pinch64_player::Recent::add(&profile, &cheating).unwrap();
     pinch64_player::Recent::add(&profile, &zipped).unwrap();
     pinch64_player::Recent::add(&profile, &entry).unwrap();
@@ -3930,6 +3949,8 @@ fn recent_games_on_home() {
     refused(0, name, "Couldn’t read this patch");
     let name = "overlay.z64 with Lives.txt";
     refused(2, name, "can’t use line 2 of this cheat file");
+    let name = "overlay.z64 with overlay.z64 and Lives.txt";
+    refused(3, name, "Couldn’t read this patch");
     // The game chosen from a ZIP is still named with its patch.
     ui.invoke_open_recent(1);
     assert_eq!(ui.get_game_name(), "Two.zip with overlay.z64");

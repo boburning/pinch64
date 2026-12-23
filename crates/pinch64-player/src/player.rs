@@ -1512,8 +1512,8 @@ impl Player {
         self.launch(game, add_on, profile, Some(source), Start::Play, false)
     }
 
-    /// Play what a BPS patch makes of the game, or play it with cheats.
-    /// Either has its own progress, and neither file changes.
+    /// Play what a BPS patch makes of the game, with cheats, or both. Each
+    /// has its own progress, and none of the files change.
     pub fn open_with(&mut self, game: PathBuf, add_on: AddOn, profile: PathBuf) -> bool {
         self.launch(game, Some(add_on), profile, None, Start::Play, false)
     }
@@ -3416,7 +3416,7 @@ impl Active {
         assigned: [Option<usize>; gamepad::PORTS],
     ) -> Result<(CartridgeSession, Progress, Option<Arc<GameCheats>>), Problem> {
         let cheats = match &request.add_on {
-            Some(AddOn::Cheats { file, on }) => {
+            Some(AddOn::Cheats { file, on, .. }) => {
                 Some(read_cheats(file, on.as_deref(), &image, hardware)?)
             }
             _ => None,
@@ -3912,7 +3912,7 @@ impl RecoveryChoice {
                 .map_err(|_| RecoveryError::Changed)?,
             _ => return Err(RecoveryError::Changed),
         };
-        if let Some(AddOn::Patch(patch)) = &request.add_on {
+        if let Some(patch) = request.add_on.as_ref().and_then(AddOn::patch) {
             image = content::patched(&image, patch, cancel).map_err(|_| RecoveryError::Changed)?;
         }
         if image.sha256() != self.digest {
@@ -4121,7 +4121,7 @@ fn run(
                 let mut source = [0; 32];
                 let prepared = prepared.and_then(|(request, mut image)| {
                     source = image.sha256();
-                    if let Some(AddOn::Patch(patch)) = &request.add_on {
+                    if let Some(patch) = request.add_on.as_ref().and_then(AddOn::patch) {
                         image = content::patched(&image, patch, &exchange.cancel_open)
                             .map_err(content_problem)?;
                     }

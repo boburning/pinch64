@@ -184,7 +184,7 @@ export component SetupPanel inherits FocusScope {
     private property <string> import-hint: @tr("Choose a save, then the matching game. For a patched game, choose its patch, then the game. Review any replacement before writing.");
     private property <string> restore-hint: @tr("Choose a .raw from this profile’s .mpk.previous folder or a .mpk with complete.sha256. Review the original slot and both paths before restoring the whole card.");
     private property <string> patched-hint: @tr("Play a translation or other change that comes as a BPS patch. Your game file stays as it is, and the patched game keeps its own cartridge save.");
-    private property <string> cheats-hint: @tr("Play with GameShark codes from a text file or a RetroArch .cht file. The game then uses its own copy of your saves, so cheats can’t change the ordinary ones.");
+    private property <string> cheats-hint: @tr("Play with GameShark codes from a text file or a RetroArch .cht file. The game then uses its own copy of your saves, so cheats can’t change the ordinary ones. For a patched game, choose its patch, then the game.");
     private property <string> paused-hint: @tr("Start paused to copy saves before the game runs.");
     private property <string> buffered-hint: @tr("For homebrew that needs consecutive EEPROM writes. Start paused and skip the programming delay for this session only.");
     private property <string> cards-hint: @tr("A copy may use a different free slot. A set can fill several slots. To keep the original slot, choose Restore previous card…");

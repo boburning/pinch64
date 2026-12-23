@@ -62,17 +62,18 @@ export struct ProgressView {
     status: PointStatus,
 }
 
-// A game that recently started a session. `found` is false while its
-// file is missing, such as on an unplugged drive.
+export enum MissingFile { none, game, patch, cheats }
+
+// A game that recently started a session. `found` is false while one of its
+// files is missing, such as on an unplugged drive.
 export struct RecentGame {
     label: string,
+    // Where the game is, or where the missing file was.
     folder: string,
-    // The patch or cheat file it is played with, if any.
-    add-on: string,
-    // Whether that is a cheat file.
-    cheats: bool,
-    // `folder` is then where the patch or cheat file was.
-    add-on-missing: bool,
+    // The patch and the cheat file it is played with, if any.
+    patch: string,
+    cheats: string,
+    missing: MissingFile,
     found: bool,
 }
 

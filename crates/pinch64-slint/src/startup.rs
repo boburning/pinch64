@@ -35,7 +35,8 @@ pub struct Options {
 
     /// Play GAME with the GameShark codes in this text file. The game then
     /// keeps its progress apart, starting from a copy of the ordinary saves.
-    #[arg(long, value_name = "FILE", requires = "game", conflicts_with = "patch")]
+    /// With a patch, the codes are for the patched game.
+    #[arg(long, value_name = "FILE", requires = "game")]
     cheats: Option<PathBuf>,
 
     /// Open a cartridge image or ZIP.
@@ -79,10 +80,11 @@ impl Options {
             brand: self.brand_dir.as_deref().map(absolute).transpose()?,
             game: self.game.as_deref().map(absolute).transpose()?,
             add_on: match (&self.patch, &self.cheats) {
-                (Some(patch), _) => Some(AddOn::Patch(absolute(patch)?)),
-                (None, Some(cheats)) => Some(AddOn::Cheats {
+                (Some(patch), None) => Some(AddOn::Patch(absolute(patch)?)),
+                (patch, Some(cheats)) => Some(AddOn::Cheats {
                     file: absolute(cheats)?,
                     on: None,
+                    patch: patch.as_deref().map(absolute).transpose()?,
                 }),
                 (None, None) => None,
             },
@@ -126,8 +128,6 @@ mod tests {
         ] {
             assert!(Options::try_parse_from(args).is_err());
         }
-        let both = ["pinch64", "--patch=x.bps", "--cheats=x.txt", "game.z64"];
-        assert!(Options::try_parse_from(both).is_err());
     }
 
     #[test]
@@ -150,17 +150,26 @@ mod tests {
         assert_eq!(paths.brand, Some(here.join("brand")));
         assert_eq!(paths.game, Some(here.join("game.zip")));
         assert_eq!(paths.add_on, Some(AddOn::Patch(here.join("new.bps"))));
-        let paths = Options::try_parse_from(["pinch64", "--cheats=c.txt", "game.zip"])
-            .unwrap()
-            .resolve_with(|| Some(std::env::temp_dir()))
-            .unwrap();
-        assert_eq!(
-            paths.add_on,
-            Some(AddOn::Cheats {
-                file: here.join("c.txt"),
-                on: None,
-            })
-        );
+        for (patch, args) in [
+            (None, &["pinch64", "--cheats=c.txt", "game.zip"][..]),
+            (
+                Some("p.bps"),
+                &["pinch64", "--cheats=c.txt", "--patch=p.bps", "game.zip"],
+            ),
+        ] {
+            let paths = Options::try_parse_from(args)
+                .unwrap()
+                .resolve_with(|| Some(std::env::temp_dir()))
+                .unwrap();
+            assert_eq!(
+                paths.add_on,
+                Some(AddOn::Cheats {
+                    file: here.join("c.txt"),
+                    on: None,
+                    patch: patch.map(|patch| here.join(patch)),
+                })
+            );
+        }
     }
 
     #[test]

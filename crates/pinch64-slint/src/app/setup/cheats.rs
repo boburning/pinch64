@@ -5,7 +5,7 @@
 
 use super::{Action, Editor, Page, Status};
 use crate::SetupCheat;
-use pinch64_player::{AddOn, CheatFile, Observation, Phase};
+use pinch64_player::{CheatFile, Observation, Phase};
 use slint::{Model, VecModel};
 use std::{
     collections::{HashMap, HashSet},
@@ -213,11 +213,9 @@ impl Editor {
     }
 
     /// The file on this page with what is turned on.
-    pub fn chosen_cheats(&self) -> Option<AddOn> {
-        self.can_start_cheats().then(|| AddOn::Cheats {
-            file: self.cheats.file.clone(),
-            on: Some(self.cheats_on()),
-        })
+    pub fn chosen_cheats(&self) -> Option<(PathBuf, Vec<String>)> {
+        self.can_start_cheats()
+            .then(|| (self.cheats.file.clone(), self.cheats_on()))
     }
 }
 

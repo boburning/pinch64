@@ -163,9 +163,11 @@ impl Desktop {
             Media::Cartridge
         };
         let file = |path: &Path| display(Path::new(path.file_name().unwrap_or_default()));
-        let name = ui
-            .global::<PlayerMessages>()
-            .invoke_game_name(file(&game), patch.as_deref().map(file).unwrap_or_default());
+        let name = ui.global::<PlayerMessages>().invoke_game_name(
+            file(&game),
+            patch.as_deref().map(file).unwrap_or_default(),
+            SharedString::default(),
+        );
         let accepted = self
             .player
             .import_save(source, game, patch, self.profile.clone());
