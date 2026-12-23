@@ -7,13 +7,13 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use zip::write::SimpleFileOptions;
 
-const FIXTURE: &[u8] =
+pub(super) const FIXTURE: &[u8] =
     include_bytes!("../../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
 
-struct Scratch(PathBuf);
+pub(super) struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
             "pinch64-content-{}-{}",
@@ -24,7 +24,7 @@ impl Scratch {
         Self(path)
     }
 
-    fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+    pub(super) fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
         let path = self.0.join(name);
         fs::write(&path, bytes).unwrap();
         path
@@ -55,7 +55,7 @@ fn game() -> Vec<u8> {
     bytes
 }
 
-fn ready(path: &Path) -> CartridgeImage {
+pub(super) fn ready(path: &Path) -> CartridgeImage {
     match open(path, &AtomicBool::new(false)).unwrap() {
         Content::Ready(image) => image,
         Content::Choose(_) => panic!("a single game should be selected automatically"),
@@ -301,7 +301,7 @@ fn fails_closed_for_corrupt_or_unsupported_archives_and_bounds_file_size() {
     ));
     assert!(matches!(
         load(b"7z\xbc\xaf\x27\x1c"),
-        Err(Error::Unsupported(_))
+        Err(Error::Archive(_))
     ));
     assert!(matches!(
         load(b"\x1f\x8b\x08\0\0\0"),
@@ -570,6 +570,13 @@ fn a_game_boy_rom_opens_raw_or_as_the_one_cartridge_in_a_zip() {
     assert!(matches!(
         open(&scratch.file("none.zip", &none)),
         Err(Error::Unsupported(reason)) if reason.contains("no supported Game Boy")
+    ));
+
+    // Never the archive itself as a cartridge.
+    let packed = include_bytes!("fixtures/stored.7z");
+    assert!(matches!(
+        open(&scratch.file("rom.gb", packed)),
+        Err(Error::Unsupported(reason)) if reason.contains("7z")
     ));
 
     // A damaged member is refused, not passed over.

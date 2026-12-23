@@ -118,6 +118,24 @@ fn one_game_in_any_byte_order_or_zip_is_one_entry_and_revisions_are_not() {
 }
 
 #[test]
+fn a_7z_is_read_as_a_zip_is() {
+    let scratch = Scratch::new();
+    let one = include_bytes!("../content/fixtures/separate.7z");
+    scratch.put("one.7Z", one);
+    scratch.put("two.7z", include_bytes!("../content/fixtures/solid.7z"));
+    scratch.put("damaged.7z", &one[..100]);
+    let mut index = scratch.index();
+    let (summary, read) = scan(&mut index);
+    assert_eq!((summary, read), (Summary::default(), 3));
+    assert_eq!(names(&index), ["one.7Z", "two.7z"]);
+    let kinds: Vec<_> = index.games().iter().map(|game| game.kind).collect();
+    assert!(matches!(
+        kinds[..],
+        [Kind::Game { version: 1, .. }, Kind::Several]
+    ));
+}
+
+#[test]
 fn only_new_and_changed_files_are_read_again_even_after_a_restart() {
     let scratch = Scratch::new();
     let profile = scratch.0.join("profile");
@@ -322,7 +340,7 @@ fn a_damaged_or_foreign_index_is_empty_and_rebuilt() {
         assert!(Index::decode(&good[..length]).is_none(), "{length}");
     }
     let mut newer = good.clone();
-    newer[6] = 2;
+    newer[6] += 1;
     let mut foreign = good.clone();
     foreign[7] ^= 1;
     let mut outside = Index::load(&profile, &scratch.games());

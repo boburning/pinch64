@@ -264,7 +264,7 @@ export component LibraryPanel inherits Rectangle {
                         private property <bool> shown: root.library.picture == PictureState.shown;
                         caption: self.shown ? @tr("Remove picture")
                             : root.library.picture == PictureState.adding ? @tr("Adding picture…") : @tr("Add picture…");
-                        description: root.library.several ? @tr("A ZIP with several games can’t have a picture.")
+                        description: root.library.several ? @tr("An archive with several games can’t have a picture.")
                             : self.shown ? "" : @tr("Pinch64 keeps its own copy of the file you choose.");
                         enabled: root.enabled && list.current-item >= 0 && !root.library.several;
                         revision: "\{scope.revision}/\{self.caption}";
@@ -344,7 +344,7 @@ export component LibraryPanel inherits Rectangle {
                         x: parent.row-x(done.width + parent.gap + choose.width + parent.gap + again.width + parent.gap, self.width);
                         y: parent.stacked ? again.y + again.height + parent.gap : 0px;
                         caption: root.library.favorite ? remove.text : add.text;
-                        description: root.library.several ? @tr("A ZIP with several games can’t be a favorite.") : "";
+                        description: root.library.several ? @tr("An archive with several games can’t be a favorite.") : "";
                         enabled: root.enabled && list.current-item >= 0 && !root.library.several;
                         revision: scope.revision;
                         clicked => { root.action(LibraryAction.favorite, list.current-item, root.key); }

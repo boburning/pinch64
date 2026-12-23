@@ -137,7 +137,7 @@ fn read_an_oversized_name_before_moving_in_either_direction() {
             .next()
             .unwrap_or_else(|| panic!("missing {label}"))
     };
-    let list = pick("Games in this ZIP");
+    let list = pick("Games in this archive");
     assert_eq!(list.accessible_item_count(), Some(5));
     let height = list.size().height;
     let position = || {
@@ -221,7 +221,7 @@ fn distant_rows_are_lazy_and_belong_to_one_request() {
     let row = last();
     assert_eq!(row.accessible_item_index(), Some(4095));
     assert_eq!(row.accessible_item_selected(), Some(true));
-    let list = ElementHandle::find_by_accessible_label(&ui, "Games in this ZIP")
+    let list = ElementHandle::find_by_accessible_label(&ui, "Games in this archive")
         .next()
         .unwrap();
     let bottom = list.absolute_position().y + list.size().height;
@@ -346,7 +346,7 @@ fn wheel_away(over_bar: bool) {
     let mut games = (1..=100).map(|n| format!("Game {n}")).collect::<Vec<_>>();
     games[50] = "W".repeat(220);
     let ui = chooser(&games);
-    let list = ElementHandle::find_by_accessible_label(&ui, "Games in this ZIP")
+    let list = ElementHandle::find_by_accessible_label(&ui, "Games in this archive")
         .next()
         .unwrap();
     let row = |index: usize| {
@@ -464,7 +464,7 @@ fn scrolling_to_the_same_offset_can_show_different_rows() {
     games[1] = "W".repeat(220);
     let ui = chooser(&games);
     let item = |name: &str| ElementHandle::find_by_accessible_label(&ui, name).next();
-    let list = item("Games in this ZIP").unwrap();
+    let list = item("Games in this archive").unwrap();
     let regular = item("1 of 100. Game 1").unwrap().size().height;
     let tall = format!("2 of 100. {}", games[1]);
     key(&ui, Key::DownArrow);
@@ -517,7 +517,7 @@ fn scroll_estimates_can_repeat_after_the_selected_row_is_evicted() {
     let ui = chooser(&games);
     ui.set_text_size(22.3);
     draw(&ui);
-    let list = ElementHandle::find_by_accessible_label(&ui, "Games in this ZIP")
+    let list = ElementHandle::find_by_accessible_label(&ui, "Games in this archive")
         .next()
         .unwrap();
     let row = |i: usize| {

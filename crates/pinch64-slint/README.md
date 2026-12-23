@@ -73,9 +73,9 @@ where available and uses a square focus outline.
    and X11 (including XWayland), you can also drop one local file on Home.
    The file manager must allow Copy. Pinch64 leaves the file in place.
    Native Wayland windows do not support file drops.
-2. If a ZIP contains several games, use Up or Down to highlight one. Press
-   Enter to open it. Escape cancels. A ZIP containing a single game opens
-   directly.
+2. If a ZIP or 7z archive contains several games, use Up or Down to
+   highlight one. Press Enter to open it. Escape cancels. An archive
+   containing a single game opens directly.
 3. Use the controls below. Press Escape to pause and choose **Resume** to
    continue. F11 or Alt+Enter toggles fullscreen during a session.
 4. Save inside the game. Wait for any pending writes. Choose **End game**
@@ -86,7 +86,7 @@ list once its session starts, whether it plays or opens paused to show a
 warning. An open that fails or is cancelled adds nothing, and neither do
 the Game setup options to open paused, with buffered EEPROM or with an
 imported save. Choose a game to open it as if you had picked its file
-again. A ZIP with several games asks again which one to play. When two
+again. An archive with several games asks again which one to play. When two
 games share a file name, the list adds the folder name. A game whose
 file is missing, for example on an unplugged drive, stays listed as not
 found. Choose it again once the drive is back, or choose **Forget**
@@ -106,14 +106,14 @@ that folder, or keep another copy there, the recent game points to that
 file and keeps its place in the list. Home looks once when it starts, when
 you return from a game and when a listed game fails to open or is
 cancelled. This works for games played since Pinch64 began to store their
-SHA-256, and not for a ZIP with several games. Saves follow the game's
+SHA-256, and not for an archive with several games. Saves follow the game's
 content, so they do not depend on where its file is.
 
 **Games folder…** on Home lists the games in one folder that you choose,
-and in the folders below it. It reads `.z64`, `.n64`, `.v64` and `.zip`
-files, by content, and never changes them. Copies of the same game are one
-entry, whatever their byte order or ZIP. Highlight a game with Up or Down
-and press Enter to open it, as if you had picked its file. A ZIP with
+and in the folders below it. It reads `.z64`, `.n64`, `.v64`, `.zip` and
+`.7z` files, by content, and never changes them. Copies of the same game are one
+entry, whatever their byte order or archive. Highlight a game with Up or Down
+and press Enter to open it, as if you had picked its file. An archive with
 several games is one entry and asks which one to play.
 
 Type in **Search games** to filter the list by file and folder name. Every
@@ -124,7 +124,7 @@ search, and pressed again leaves the panel. Ctrl+F returns to the search.
 
 **Add favorite** puts the selected game at the top of the list. Pinch64
 remembers favorites by content, so one stays a favorite when you rename or
-move its file, choose another folder or delete the list. A ZIP with several
+move its file, choose another folder or delete the list. An archive with several
 games can't be a favorite. Favorites are `favorites.bin` in the profile.
 
 **Add picture…** gives the selected game a picture from a PNG or JPEG file
@@ -135,7 +135,7 @@ only reads that file and keeps its own copy, at most 512 pixels a side, in
 the profile's `artwork` folder. The picture shows beside the list when the
 window is wide enough for your text size. **Remove picture** deletes that
 copy and never your file. To use another picture, remove the first one. Like
-a favorite, a picture follows the game's content, and a ZIP with several
+a favorite, a picture follows the game's content, and an archive with several
 games can't have one. Pinch64 downloads and includes no game pictures.
 
 Pinch64 checks the folder in the background each time you open this
@@ -158,8 +158,13 @@ the window opens. Play normally starts once the window requests its
 first redraw, so you can see more of the opening sequence. If the window
 stays minimized, play can start in the background after a short wait.
 
-Use a standard single-volume ZIP with Store or Deflate. Split, ZIP64 and
-password-protected archives are unsupported. You can leave the ZIP intact.
+Use a standard single-volume ZIP with Store or Deflate, or a 7z file with
+LZMA2, LZMA or Copy, as 7-Zip makes them for a game unless told otherwise.
+Split, ZIP64 and password-protected archives are unsupported. You can leave
+the archive intact. A large game in a 7z file takes a few seconds to unpack
+each time, and opening stops after 15 seconds. A game that shares a solid
+7z block with many others has to unpack those before it, up to 504 MiB in
+all. Put such games in files of their own.
 An entry and the same game in a raw cartridge file share progress.
 
 If a game can't open, Home shows the reason and focus returns to
@@ -193,7 +198,7 @@ When the game ends after running cleanly, by **End game** (or **End
 anyway**, which you confirm), or by closing the window during play,
 Pinch64 exits with status 0. When the game stopped with a problem and
 you end it, Pinch64 exits at once with status 3. If the game cannot be
-opened or a ZIP choice is cancelled, or you copy its saves elsewhere
+opened or an archive choice is cancelled, or you copy its saves elsewhere
 because they could not be written, Pinch64 stays on Home with the
 message and exits with status 3 when you close the window or press the
 bottom face button on a gamepad, even if you play another game first. If
@@ -207,7 +212,7 @@ usual.
 Add `--fullscreen`, which also needs the game, to play it in fullscreen
 from the start. F11, Alt+Enter or **Exit fullscreen** in the pause menu
 return to a window, and ending the game leaves fullscreen as usual. If the
-game cannot be opened or a ZIP choice is cancelled, the window stays as it
+game cannot be opened or an archive choice is cancelled, the window stays as it
 is, also for the next game.
 
 ### ES-DE
@@ -242,7 +247,7 @@ In `es_systems.xml`, give the Nintendo 64 system a Pinch64 command:
         <name>n64</name>
         <fullname>Nintendo 64</fullname>
         <path>%ROMPATH%/n64</path>
-        <extension>.n64 .N64 .v64 .V64 .z64 .Z64 .zip .ZIP</extension>
+        <extension>.n64 .N64 .v64 .V64 .z64 .Z64 .zip .ZIP .7z .7Z</extension>
         <command label="Pinch64 (Standalone)">%EMULATOR_PINCH64% --exit-after-game --fullscreen %ROM%</command>
         <platform>n64</platform>
         <theme>n64</theme>
@@ -255,7 +260,7 @@ copy that entry from `resources/systems/linux/es_systems.xml` in the ES-DE
 3.5 source, since the installed copy is inside the AppImage, and put the
 Pinch64 `<command>` line first: ES-DE uses the first command unless you
 choose another under **Other settings › Alternative emulators**. Leave
-out the extensions Pinch64 does not open, such as `.7z` and `.ndd`.
+out the extensions Pinch64 does not open, such as `.ndd`.
 
 On Linux, ES-DE waits for Pinch64 to close but does not see its exit
 status, because it runs the command as a shell background job. When a
@@ -730,7 +735,7 @@ half: restore the copy's cartridge save to keep the transfer whole.
 To bring progress into the profile, open **Game setup…** on Home.
 
 - **Import cartridge save…** asks for the save, then the matching game.
-  Choosing the game or ZIP entry **creates a missing save immediately**.
+  Choosing the game or archive entry **creates a missing save immediately**.
   If a save exists, review the selected copy and destination before replacing
   it. Cancel if either is wrong. For a game you play with a patch, choose its
   `.bps` patch instead of the game, then the game the patch is for. The save

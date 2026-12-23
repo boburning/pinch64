@@ -189,9 +189,8 @@ works offline directly from the original file.
 [M4-01 / #34](https://github.com/boburning/pinch64/issues/34) owns content
 preparation and identity. [M4-09 / #370](https://github.com/boburning/pinch64/issues/370)
 owns the player journey. [#591](https://github.com/boburning/pinch64/issues/591)
-tracks ZIP and M5-05 repeats it from the shipped package. Keep [7-Zip / #590](https://github.com/boburning/pinch64/issues/590)
-conditional on decoder integrity, solid-archive cost, cancellation, dependency
-quality and resource limits. ZIP qualification can proceed independently.
+tracks ZIP and M5-05 repeats it from the shipped package. [7-Zip / #590](https://github.com/boburning/pinch64/issues/590)
+follows the same journey and adds no gate to ZIP qualification.
 GZIP remains a secondary candidate. Nested, encrypted and RAR archives are deferred. M6-19 owns optional archive discovery
 and indexing. [Loading qualification](TESTING.md#compressed-cartridge-qualification)
 

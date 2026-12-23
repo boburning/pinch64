@@ -22,6 +22,8 @@ use zip::unstable::format::blocks::Zip32CentralDirectoryEnd;
 use zip::unstable::read::{ZipIterable, ZipIterableFiles};
 use zip::{CompressionMethod, HasZipMetadata};
 
+mod seven_zip;
+
 const ROM_LIMIT: u64 = CARTRIDGE_ROM_MAX_BYTES as u64;
 // Enough for two aperture-sized images plus headers or incompressible DEFLATE overhead.
 const ARCHIVE_LIMIT: u64 = 2 * ROM_LIMIT + 8 * 1024 * 1024;
@@ -40,9 +42,18 @@ pub enum Content {
 pub struct ArchiveChoices {
     source: File,
     len: u64,
+    format: Format,
     members: Vec<Member>,
 }
 
+#[derive(Clone, Copy)]
+enum Format {
+    Zip,
+    SevenZip,
+}
+
+/// `ordinal` counts the entries of the archive in their order: from one in
+/// a ZIP and from zero in a 7z.
 struct Member {
     ordinal: usize,
     label: String,
@@ -55,7 +66,8 @@ pub enum Error {
     Read(io::Error),
     Image(CartridgeImageError),
     Boot(Ipl3BootError),
-    Archive(ZipError),
+    /// The archive is damaged.
+    Archive(String),
     Unsupported(&'static str),
     Limit(&'static str),
     NoGame,
@@ -74,9 +86,9 @@ impl fmt::Display for Error {
             Self::Read(err) => write!(f, "read game: {err}"),
             Self::Image(err) => write!(f, "recognize cartridge: {err}"),
             Self::Boot(err) => write!(f, "authenticate cartridge: {err}"),
-            Self::Archive(err) => write!(f, "read ZIP: {err}"),
+            Self::Archive(err) => write!(f, "read archive: {err}"),
             Self::Unsupported(reason) | Self::Limit(reason) => f.write_str(reason),
-            Self::NoGame => f.write_str("the ZIP has no supported cartridge images"),
+            Self::NoGame => f.write_str("the archive has no supported cartridge images"),
             Self::Changed => f.write_str("the archive changed while opening; open it again"),
             Self::UnknownSelection => f.write_str("choose one of the listed archive entries"),
             Self::Patch(reason) => write!(f, "read patch: {reason}"),
@@ -90,24 +102,15 @@ impl std::error::Error for Error {}
 
 const TIMED_OUT: &str = "opening the game exceeded the time limit";
 const NO_MEMORY: &str = "not enough memory for the cartridge";
+const OVER_APERTURE: &str = "an archived cartridge exceeds the cartridge ROM aperture";
 
 impl Error {
     /// Whether another try with the same bytes could end differently.
     pub(crate) fn is_transient(&self) -> bool {
-        match self {
-            Self::Read(_)
-            | Self::Changed
-            | Self::Cancelled
-            | Self::Limit(TIMED_OUT | NO_MEMORY) => true,
-            // A damaged stream also ends in a read error.
-            Self::Archive(ZipError::Io(error)) => !matches!(
-                error.kind(),
-                io::ErrorKind::InvalidData
-                    | io::ErrorKind::InvalidInput
-                    | io::ErrorKind::UnexpectedEof
-            ),
-            _ => false,
-        }
+        matches!(
+            self,
+            Self::Read(_) | Self::Changed | Self::Cancelled | Self::Limit(TIMED_OUT | NO_MEMORY)
+        )
     }
 }
 
@@ -127,8 +130,8 @@ impl From<io::Error> for Error {
 impl From<ZipError> for Error {
     fn from(err: ZipError) -> Self {
         match err {
-            ZipError::Io(err) if err.get_ref().is_some_and(|err| err.is::<Stop>()) => err.into(),
-            other => Self::Archive(other),
+            ZipError::Io(err) => decoded(err),
+            other => Self::Archive(other.to_string()),
         }
     }
 }
@@ -223,7 +226,7 @@ impl Seek for Source<'_> {
     }
 }
 
-/// Open raw dumps by signature or inspect a ZIP in central-directory order.
+/// Open raw dumps by signature or inspect an archive in its own order.
 /// All reads are local. Only a prepared canonical image can enter a session.
 pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
     let control = Control::new(cancel);
@@ -243,7 +246,8 @@ pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
         b"PK\x03\x04" | b"PK\x05\x06" => {}
         b"PK\x07\x08" => return Err(Error::Unsupported("split ZIP archives are unsupported")),
         b"7z\xbc\xaf" if magic[4..] == [0x27, 0x1c] => {
-            return Err(Error::Unsupported("7-Zip games are not supported yet"));
+            within_limit(len)?;
+            return seven_zip::open(source, len, control);
         }
         [0x1f, 0x8b, ..] => return Err(Error::Unsupported("GZIP games are unsupported")),
         b"Rar!" => return Err(Error::Unsupported("RAR games are unsupported")),
@@ -262,9 +266,7 @@ pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
             return canonical(bytes, control).map(Content::Ready);
         }
     }
-    if len > ARCHIVE_LIMIT {
-        return Err(Error::Limit("ZIP file exceeds the supported size"));
-    }
+    within_limit(len)?;
 
     let mut members = Vec::new();
     let mut expansion_left = EXPANSION_LIMIT;
@@ -292,19 +294,17 @@ pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
         let mut game = member_reader(&entry, reader, data)?;
         let mut prefix = [0; CARTRIDGE_ROM_MIN_BYTES];
         let signature = prefix.first_chunk_mut::<4>().unwrap();
-        game.read_exact(signature).map_err(zip_read)?;
+        game.read_exact(signature).map_err(decoded)?;
         charge(&mut expansion_left, 4)?;
         let layout_len = size.min(ROM_LIMIT) as usize;
         if CartridgeImage::check_layout(*signature, layout_len).is_err() {
             continue;
         }
         if size > ROM_LIMIT {
-            return Err(Error::Limit(
-                "a ZIP cartridge exceeds the cartridge ROM aperture",
-            ));
+            return Err(Error::Limit(OVER_APERTURE));
         }
         charge(&mut expansion_left, (CARTRIDGE_ROM_MIN_BYTES - 4) as u64)?;
-        game.read_exact(&mut prefix[4..]).map_err(zip_read)?;
+        game.read_exact(&mut prefix[4..]).map_err(decoded)?;
         let boot_area = CartridgeImage::from_bytes(prefix.to_vec()).map_err(Error::Image)?;
         if CartridgeCic::identify(&boot_area).is_none() {
             continue;
@@ -320,7 +320,7 @@ pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
         });
     }
     if cursor != directory.end {
-        return Err(invalid_zip(
+        return Err(invalid(
             "ZIP directory record count does not match its size",
         ));
     }
@@ -331,6 +331,7 @@ pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
     let choices = ArchiveChoices {
         source,
         len,
+        format: Format::Zip,
         members,
     };
     match choices.members.len() {
@@ -368,11 +369,16 @@ pub fn open_game_boy(path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>, Error>
         if &magic == b"PK\x07\x08" {
             return Err(Error::Unsupported("split ZIP archives are unsupported"));
         }
+        if &magic == b"7z\xbc\xaf" {
+            return Err(Error::Unsupported(
+                "a Game Boy cartridge cannot be read from a 7z archive",
+            ));
+        }
         if path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
         {
-            return Err(invalid_zip("missing ZIP signature"));
+            return Err(invalid("missing ZIP signature"));
         }
         if len > GAME_BOY_ROM_LIMIT as u64 {
             return Err(Error::Limit("the Game Boy ROM exceeds 8 MiB"));
@@ -388,9 +394,7 @@ pub fn open_game_boy(path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>, Error>
         }
         return Ok(bytes);
     }
-    if len > ARCHIVE_LIMIT {
-        return Err(Error::Limit("ZIP file exceeds the supported size"));
-    }
+    within_limit(len)?;
     let mut expansion_left = EXPANSION_LIMIT;
     let (mut archive, directory) = zip(&mut source, len, control)?;
     let entries = archive.files()?;
@@ -419,7 +423,7 @@ pub fn open_game_boy(path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>, Error>
         let mut member = member_reader(&entry, reader, data)?;
         let mut header = [0; GAME_BOY_HEADER_END];
         charge(&mut expansion_left, header.len() as u64)?;
-        member.read_exact(&mut header).map_err(zip_read)?;
+        member.read_exact(&mut header).map_err(decoded)?;
         if !game_boy_header_checks(&header) {
             continue;
         }
@@ -430,7 +434,7 @@ pub fn open_game_boy(path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>, Error>
         crc.update(&header);
         for chunk in bytes[header.len()..].chunks_mut(CHUNK) {
             control.check()?;
-            member.read_exact(chunk).map_err(zip_read)?;
+            member.read_exact(chunk).map_err(decoded)?;
             crc.update(chunk);
         }
         check_member_end(&mut member, crc, entry.crc32())?;
@@ -445,7 +449,7 @@ pub fn open_game_boy(path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>, Error>
         found = Some(bytes);
     }
     if cursor != directory.end {
-        return Err(invalid_zip(
+        return Err(invalid(
             "ZIP directory record count does not match its size",
         ));
     }
@@ -480,6 +484,9 @@ impl ArchiveChoices {
         if self.source.metadata()?.len() != self.len {
             return Err(Error::Changed);
         }
+        if let Format::SevenZip = self.format {
+            return seven_zip::load(&mut self.source, self.len, member, control);
+        }
         let (mut archive, directory) = zip(&mut self.source, self.len, control)?;
         let entries = archive.files()?;
         let mut cursor = directory.start;
@@ -495,37 +502,48 @@ impl ArchiveChoices {
         let source = entries.reader_mut();
         let (data, _) = member_range(&entry, source, directory.start)?;
         let mut reader = member_reader(&entry, source, data)?;
-        let mut bytes = allocate(len)?;
-        let mut source_hash = Some(Sha256::new());
-        let mut crc = crc32fast::Hasher::new();
-        for (index, chunk) in bytes.chunks_mut(CHUNK).enumerate() {
-            control.check()?;
-            reader.read_exact(chunk).map_err(zip_read)?;
-            // Only the selected bytes determine whether normalization is a no-op.
-            // A swapped dump needs its own digest before the in-place swap.
-            if index == 0 && chunk.starts_with(&CartridgeImage::Z64_SIGNATURE) {
-                source_hash = None;
-            }
-            if let Some(hash) = &mut source_hash {
-                hash.update(&*chunk);
-            }
-            crc.update(chunk);
-        }
-        check_member_end(&mut reader, crc, entry.crc32())?;
-        control.check()?;
-        if let Some(hash) = source_hash {
-            if hash.finalize().as_slice() != member.digest {
-                return Err(Error::Changed);
-            }
-            return canonical(bytes, control);
-        }
+        read_member(&mut reader, len, entry.crc32(), member, control)
+    }
+}
 
-        let image = CartridgeImage::from_bytes(bytes).map_err(|_| Error::Changed)?;
-        if image.sha256() != member.digest {
+/// Read the chosen member again, and refuse it unless it is the one listed.
+fn read_member(
+    reader: &mut impl Read,
+    len: usize,
+    expected_crc: u32,
+    member: &Member,
+    control: Control<'_>,
+) -> Result<CartridgeImage, Error> {
+    let mut bytes = allocate(len)?;
+    let mut source_hash = Some(Sha256::new());
+    let mut crc = crc32fast::Hasher::new();
+    for (index, chunk) in bytes.chunks_mut(CHUNK).enumerate() {
+        control.check()?;
+        reader.read_exact(chunk).map_err(decoded)?;
+        // Only the selected bytes determine whether normalization is a no-op.
+        // A swapped dump needs its own digest before the in-place swap.
+        if index == 0 && chunk.starts_with(&CartridgeImage::Z64_SIGNATURE) {
+            source_hash = None;
+        }
+        if let Some(hash) = &mut source_hash {
+            hash.update(&*chunk);
+        }
+        crc.update(chunk);
+    }
+    check_member_end(reader, crc, expected_crc)?;
+    control.check()?;
+    if let Some(hash) = source_hash {
+        if hash.finalize().as_slice() != member.digest {
             return Err(Error::Changed);
         }
-        authenticate(image, control)
+        return canonical(bytes, control);
     }
+
+    let image = CartridgeImage::from_bytes(bytes).map_err(|_| Error::Changed)?;
+    if image.sha256() != member.digest {
+        return Err(Error::Changed);
+    }
+    authenticate(image, control)
 }
 
 fn zip<'a>(
@@ -550,7 +568,7 @@ fn zip<'a>(
         },
     )?;
     if archive.len() != count {
-        return Err(invalid_zip("ZIP directory records disagree"));
+        return Err(invalid("ZIP directory records disagree"));
     }
     Ok((archive.enforce_header_consistency(true), directory))
 }
@@ -589,10 +607,10 @@ fn read_footer(source: &mut Source<'_>) -> Result<(Vec<u8>, Range<u64>, usize), 
             }
         }
         if complete && found.replace(start).is_some() {
-            return Err(invalid_zip("ambiguous ZIP directory end records"));
+            return Err(invalid("ambiguous ZIP directory end records"));
         }
     }
-    let start = found.ok_or_else(|| invalid_zip("missing or incomplete ZIP directory"))?;
+    let start = found.ok_or_else(|| invalid("missing or incomplete ZIP directory"))?;
     let end = Zip32CentralDirectoryEnd::parse(&mut &tail[start..])?;
     if end.may_be_zip64() {
         return Err(Error::Unsupported("ZIP64 directories are unsupported"));
@@ -610,7 +628,7 @@ fn read_footer(source: &mut Source<'_>) -> Result<(Vec<u8>, Range<u64>, usize), 
     let directory_start = u64::from(end.central_directory_offset);
     let directory_end = directory_start + u64::from(end.central_directory_size);
     if directory_end != source.len - tail.len() as u64 + start as u64 {
-        return Err(invalid_zip("ZIP directory does not end at its footer"));
+        return Err(invalid("ZIP directory does not end at its footer"));
     }
     // The upstream EOCD search sees the same bytes that passed this check,
     // even if another process rewrites the original during preparation.
@@ -627,9 +645,7 @@ fn next_entry(
     };
     let end = entries.reader_mut().stream_position()?;
     if entry.central_header_start() != *cursor || end <= *cursor || end > directory_end {
-        return Err(invalid_zip(
-            "ZIP record crosses the central directory boundary",
-        ));
+        return Err(invalid("ZIP record crosses the central directory boundary"));
     }
     *cursor = end;
     Ok(Some(entry))
@@ -646,7 +662,7 @@ fn member_range(
     let end = data
         .checked_add(entry.compressed_size())
         .filter(|end| *end <= directory)
-        .ok_or_else(|| invalid_zip("ZIP member extends into the central directory"))?;
+        .ok_or_else(|| invalid("ZIP member extends into the central directory"))?;
     let end = check_descriptor(entry, source, end, directory)?;
     Ok((data, start..end))
 }
@@ -661,7 +677,7 @@ fn member_reader<'a>(
     let input = source.take(compressed);
     let reader: Box<dyn Read> = match entry.compression() {
         CompressionMethod::Stored if compressed == entry.size() => Box::new(input),
-        CompressionMethod::Stored => return Err(invalid_zip("stored ZIP member sizes disagree")),
+        CompressionMethod::Stored => return Err(invalid("stored ZIP member sizes disagree")),
         CompressionMethod::Deflated => Box::new(ExactDeflate {
             input: BufReader::new(input),
             decoder: Decompress::new(false),
@@ -737,7 +753,7 @@ fn check_descriptor(
     let mut bytes = [0; 24];
     let count = (directory - end).min(bytes.len() as u64) as usize;
     source.seek(SeekFrom::Start(end))?;
-    source.read_exact(&mut bytes[..count]).map_err(zip_read)?;
+    source.read_exact(&mut bytes[..count]).map_err(decoded)?;
     // ZIP descriptors permit an optional signature and either size width.
     // Check both signature interpretations because a raw CRC can equal the signature.
     for start in [0, 4] {
@@ -768,7 +784,7 @@ fn check_descriptor(
             }
         }
     }
-    Err(invalid_zip(
+    Err(invalid(
         "ZIP data descriptor disagrees with the central directory",
     ))
 }
@@ -776,15 +792,22 @@ fn check_descriptor(
 fn check_overlaps(ranges: &mut [Range<u64>]) -> Result<(), Error> {
     ranges.sort_unstable_by_key(|range| range.start);
     if ranges.windows(2).any(|pair| pair[0].end > pair[1].start) {
-        return Err(invalid_zip("ZIP cartridge entries overlap"));
+        return Err(invalid("ZIP cartridge entries overlap"));
     }
     Ok(())
 }
 
 fn charge(left: &mut u64, bytes: u64) -> Result<(), Error> {
     *left = left.checked_sub(bytes).ok_or(Error::Limit(
-        "ZIP exceeds the cumulative cartridge expansion limit",
+        "the archive exceeds the cumulative expansion limit",
     ))?;
+    Ok(())
+}
+
+fn within_limit(len: u64) -> Result<(), Error> {
+    if len > ARCHIVE_LIMIT {
+        return Err(Error::Limit("the archive exceeds the supported size"));
+    }
     Ok(())
 }
 
@@ -869,7 +892,7 @@ fn hash_member(
     while left != 0 {
         control.check()?;
         let chunk = &mut buffer[..left.min(CHUNK as u64) as usize];
-        reader.read_exact(chunk).map_err(zip_read)?;
+        reader.read_exact(chunk).map_err(decoded)?;
         digest.update(&*chunk);
         crc.update(chunk);
         left -= chunk.len() as u64;
@@ -883,24 +906,29 @@ fn check_member_end(
     crc: crc32fast::Hasher,
     expected: u32,
 ) -> Result<(), Error> {
-    if reader.read(&mut [0]).map_err(zip_read)? != 0 {
-        return Err(invalid_zip("ZIP member exceeds its declared size"));
+    if reader.read(&mut [0]).map_err(decoded)? != 0 {
+        return Err(invalid("archive member exceeds its declared size"));
     }
     if crc.finalize() != expected {
-        return Err(invalid_zip("ZIP cartridge CRC does not match"));
+        return Err(invalid("archived cartridge CRC does not match"));
     }
     Ok(())
 }
 
-fn zip_read(err: io::Error) -> Error {
-    if err.get_ref().is_some_and(|err| err.is::<Stop>()) {
+/// What an error while reading archive data means. Only the system reports
+/// a failure with its own code. Every other one is about the data.
+fn decoded(err: io::Error) -> Error {
+    if err.raw_os_error().is_some() || err.get_ref().is_some_and(|err| err.is::<Stop>()) {
         return err.into();
     }
-    Error::Archive(ZipError::Io(err))
+    if err.kind() == io::ErrorKind::OutOfMemory {
+        return Error::Limit(NO_MEMORY);
+    }
+    Error::Archive(err.to_string())
 }
 
-fn invalid_zip(reason: &'static str) -> Error {
-    Error::Archive(ZipError::InvalidArchive(reason.into()))
+fn invalid(reason: &str) -> Error {
+    Error::Archive(reason.into())
 }
 
 // Compare the final display strings, including collisions caused by elision
