@@ -2044,6 +2044,11 @@ The comparison passes only when all of these hold:
   reported and fails only through its actions;
 - the alignment action matched in both runs and at least one action is
   judged;
+- neither run matched the alignment action at its armed request
+  (`alignment_at_arming`). That request says when the action was armed
+  and not when its picture appeared, so the offset and what a named
+  alignment leaves out would rest on no measurement. Arm the alignment
+  action before its picture can show, or align on another action;
 - no judged action is `outside`, `not_reached` or `reference_missing`.
 
 The rest is reported and never judged, because the gate this serves is
@@ -2091,10 +2096,10 @@ and its difference is [no measurement](../../docs/TESTING.md#routes) of
 the machines. The comparison does not fail on it. `matched at arming`
 counts these among the alignment action and the `within` and `outside`
 actions, the ones whose requests the verdict uses. A pass with a count
-above 0 rests partly on arming times, most of all when the alignment
-action has the note. Change the route to arm that action before the
-earliest request at which its picture can show, and run both machines
-again.
+above 0 rests partly on arming times. On the alignment action the note
+fails the comparison, as above. Change the route to arm that action
+before the earliest request at which its picture can show, and run both
+machines again.
 
 The exit status is 0 for a pass and 1 for a failed comparison. It is 2
 for a usage error or files that cannot be compared: a file that is not a
@@ -2129,9 +2134,12 @@ route on the public question guest and on the same guest with a cheat
 that makes it ask eight fields later, and runs this tool on the files in
 each mode. Its expected counts follow from that difference of eight: the
 actions after the question are eight requests apart, so a window of 8
-passes and a window of 7 fails. Aligned at the question, the mark above
-it in the file that the reference matched at the same request is judged,
-and the cheat is the one launch setting that differs. It needs `python3` on the path. Without
+is within and a window of 7 is not. The route's first mark shows from the
+request it is armed at, so the default alignment on it fails by that
+rule with those counts, and the same route without that mark passes.
+Aligned at the question, the mark above it in the file that the
+reference matched at the same request is judged, and the cheat is the
+one launch setting that differs. It needs `python3` on the path. Without
 one it prints `SKIPPED` and compares nothing, except in CI, where it
 fails.
 

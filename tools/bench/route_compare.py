@@ -13,7 +13,8 @@ request. Each other action must then be within `--window` requests of the
 reference. `--align` leaves out the actions that the reference matched at
 an earlier request than the alignment action, wherever they are in the
 file. Nothing else is left out. A run that stopped before its route's end
-fails.
+fails, and so does an alignment action that either run matched at its armed
+request, whose request is no time to align at.
 
 Reported and never judged: the aligned difference in ticks, pairs of
 actions that changed order, launch settings that differ between the runs,
@@ -356,6 +357,8 @@ def compare(reference, candidate, align, window):
         ("reference_not_completed", reference["status"] != "completed"),
         (f"candidate_{candidate['status']}", candidate["status"] in STOPPED),
         ("alignment_unmatched", not aligned),
+        # Its request is when it was armed there: no time to take an offset from.
+        ("alignment_at_arming", at < len(pairs) and rows[at]["at_arming"] is not None),
         ("outside_window", counts["outside"]),
         ("not_reached", counts["not_reached"]),
         ("reference_missing", counts["reference_missing"]),

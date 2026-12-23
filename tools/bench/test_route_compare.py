@@ -329,6 +329,17 @@ class RouteCompare(unittest.TestCase):
             self.assertEqual(self.verdicts(result)["answered"][1], "not_judged")
             self.assertEqual(result["verdict"], "pass")
             self.counts(result, judged=1, within=1, not_judged=1)
+        # Below the alignment action in the file and before it in the reference:
+        # left out too, whatever the candidate did. 140 - 8 - 100 would be outside.
+        late_logo = run(logo=500)
+        for title in (108, 140):
+            result = self.judge(late_logo, run(logo=508, title=title, star=908, door=1208,
+                                               flag=1508), "--align", "logo")
+            self.assertEqual(self.verdicts(result), {
+                "logo": (0, "aligned"), "title": (title - 108, "not_judged"), "star": (0, "within"),
+                "door": (0, "within"), "flag": (0, "within")})
+            self.assertEqual(result["verdict"], "pass")
+            self.counts(result, judged=3, within=3, not_judged=1)
         # An action the reference never matched cannot be placed, so it is judged.
         result = self.judge(never, reference, "--align", "question")
         self.assertEqual(self.verdicts(result)["answered"], (None, "reference_missing"))
@@ -444,10 +455,9 @@ class RouteCompare(unittest.TestCase):
         self.assertEqual(result["verdict"], "pass")
         self.counts(result, judged=4, within=4, at_arming=3)
         self.assertEqual(result["actions"][3]["reference"]["armed_request"], 1200)
-        # The alignment action is counted: its offset rests on that request.
+        # The alignment action is counted too, and there it fails: see below.
         result = self.judge(run(armed={"logo": 40}), run())
         self.assertEqual((notes(result)["logo"], result["counts"]["at_arming"]), ("reference", 1))
-        self.assertEqual(result["verdict"], "pass")
         # Left out by a named alignment action, it is noted and not counted.
         result = self.judge(run(armed={"logo": 40}), run(), "--align", "title")
         self.assertEqual((notes(result)["logo"], result["counts"]["at_arming"]), ("reference", 0))
@@ -467,6 +477,59 @@ class RouteCompare(unittest.TestCase):
         self.assertEqual(unarmed["route"]["actions"][4]["armed_request"], None)
         for reference, candidate in ((run(), unarmed), (unarmed, run()), (unarmed, unarmed)):
             self.assertEqual(notes(self.judge(reference, candidate))["flag"], None)
+
+    def test_an_alignment_action_matched_at_arming_fails(self):
+        # Its request is when it was armed, so no offset can be taken from it.
+        early = {"logo": 40}
+        for reference, candidate, note in ((run(armed=early), run(), "reference"),
+                                           (run(), run(armed=early), "candidate"),
+                                           (run(armed=early), run(armed=early), "both")):
+            with self.subTest(note=note):
+                # The earliest action that both matched, without a name.
+                result = self.judge(reference, candidate)
+                self.assertEqual(result["alignment"]["name"], "logo")
+                self.assertEqual(result["actions"][0]["at_arming"], note)
+                self.assertEqual(result["failures"], ["alignment_at_arming"])
+                # The table and the counts are as without the failure.
+                self.assertEqual(self.verdicts(result), self.verdicts(self.judge(run(), run())))
+                self.counts(result, judged=4, within=4, at_arming=1)
+                code, out, err = self.call(reference, candidate, "--counts-only")
+                self.assertEqual((code, err), (1, ""))
+                self.assertTrue(out.startswith("Route comparison fail (alignment_at_arming): "), out)
+                # Named elsewhere, the logo is left out and the comparison passes.
+                result = self.judge(reference, candidate, "--align", "title")
+                self.assertEqual((result["verdict"], result["actions"][0]["at_arming"]),
+                                 ("pass", note))
+        # A named alignment action whose picture was showing when it was armed
+        # leaves out what the reference saw before that arming: a wrong pass.
+        door = {"door": 1200}
+        for reference, candidate, note in (
+            (run(armed=door), run("mark_missed", star=None), "reference"),
+            (run(), run("mark_missed", star=None, armed=door), "candidate"),
+            (run(armed=door), run("mark_missed", star=None, armed=door), "both"),
+        ):
+            with self.subTest(named=note):
+                result = self.judge(reference, candidate, "--align", "door")
+                self.assertEqual(self.verdicts(result), {
+                    "logo": (0, "not_judged"), "title": (0, "not_judged"),
+                    "star": (None, "not_judged"), "door": (0, "aligned"), "flag": (0, "within")})
+                self.assertEqual(result["actions"][3]["at_arming"], note)
+                self.assertEqual(result["failures"], ["alignment_at_arming"])
+                self.counts(result, judged=1, within=1, not_judged=3, at_arming=1)
+                self.assertEqual(self.call(reference, candidate, "--align", "door")[0], 1)
+        # The same alignment armed one request before its picture passes.
+        result = self.judge(run(armed={"door": 1199}), run("mark_missed", star=None),
+                            "--align", "door")
+        self.assertEqual(result["verdict"], "pass")
+        # With the other failures, after the alignment's own.
+        result = self.judge(run(armed=early), run("halted", star=931, flag=None,
+                                                  unmatched={"flag": "pending"}))
+        self.assertEqual(result["failures"], ["candidate_halted", "alignment_at_arming",
+                                              "outside_window", "not_reached"])
+        # An alignment action that only one run matched, at arming: both reasons.
+        result = self.judge(run(armed={"star": 900}), run("mark_missed", star=None),
+                            "--align", "star")
+        self.assertEqual(result["failures"], ["alignment_unmatched", "alignment_at_arming"])
 
     def test_the_last_request_of_a_held_row_changes_no_verdict(self):
         # The next segment starts after the row, so its actions are armed later.
@@ -824,7 +887,8 @@ class RouteCompare(unittest.TestCase):
                             "--align", "title")
         self.assertEqual(result, {
             "format": "pinch64-route-comparison", "version": 1,
-            "verdict": "fail", "failures": ["outside_window", "not_reached"],
+            "verdict": "fail",
+            "failures": ["alignment_at_arming", "outside_window", "not_reached"],
             "window": 30,
             "counts": {"judged": 3, "within": 1, "outside": 1, "not_reached": 1,
                        "reference_missing": 0, "not_judged": 1, "at_arming": 1,
@@ -888,8 +952,8 @@ class RouteCompare(unittest.TestCase):
             "star   mark  900        939        +31         +30500  outside",
             "door   wait  1200       1207       -1          -1500   within",
             "flag   mark  1500       missed     -           -       not_reached",
-            ("Route comparison fail (outside_window, not_reached): reference completed, "
-             "candidate mark_missed, judged 3, within 1, outside 1, not reached 1, "
+            ("Route comparison fail (alignment_at_arming, outside_window, not_reached): "
+             "reference completed, candidate mark_missed, judged 3, within 1, outside 1, not reached 1, "
              "reference missing 0, not judged 1, largest difference 31, matched at arming 1, "
              "order inversions 0, setup differences 0, window 30"),
         ])

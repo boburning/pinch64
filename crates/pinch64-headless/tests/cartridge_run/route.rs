@@ -977,8 +977,16 @@ mod rendered {
         // is armed, `asked` and the wait `question`, and `answered`.
         let text = question_route(&image, "");
         let route = scratch.file("question.route", text.as_bytes());
+        // The same route without `counting`: its first action is `asked`,
+        // armed at request 2, before either machine asks.
+        let unmarked: String = text
+            .split_inclusive('\n')
+            .filter(|line| !line.contains(" mark counting "))
+            .collect();
+        assert_eq!(unmarked.lines().count() + 1, text.lines().count());
+        let unmarked = scratch.file("unmarked.route", unmarked.as_bytes());
         // The report as the command prints it, saved as its user would.
-        let report = |name: &str, budget: &str, machine: &[&str]| {
+        let report = |name: &str, route: &Path, budget: &str, machine: &[&str]| {
             let arguments = [
                 &["--fields", budget, "--render"],
                 &["--route", route.to_str().unwrap()][..],
@@ -988,14 +996,18 @@ mod rendered {
             let (output, _) = run_json(&rom, &arguments);
             (output.status.code(), scratch.file(name, &output.stdout))
         };
-        let (status, soon) = report("soon.json", "40", &[]);
+        let (status, soon) = report("soon.json", &route, "40", &[]);
         assert_eq!(status, Some(0));
-        let (status, late) = report("later.json", "40", &later);
+        let (status, late) = report("later.json", &route, "40", &later);
         assert_eq!(status, Some(0));
         // The later machine with too few requests for its question, which
         // it asks after request 6: `counting` alone is matched.
-        let (status, short) = report("short.json", "6", &later);
+        let (status, short) = report("short.json", &route, "6", &later);
         assert_eq!(status, Some(1));
+        let (status, soon_unmarked) = report("soon-unmarked.json", &unmarked, "40", &[]);
+        assert_eq!(status, Some(0));
+        let (status, late_unmarked) = report("later-unmarked.json", &unmarked, "40", &later);
+        assert_eq!(status, Some(0));
 
         let Some((status, printed)) = compare(&soon, &late, &[]) else {
             // Not a pass: nothing was compared.
@@ -1008,15 +1020,18 @@ mod rendered {
         };
         // The machines differ by the eight more fields the later one
         // counts before it asks. `counting` is the earliest action that
-        // both matched, at request 0 on both, where it was armed. The
-        // other three are eight requests later on the later machine, in
-        // the same order. The later machine is the same image with a
+        // both matched, at request 0 on both, where it was armed: that
+        // is no time to align at, and the comparison fails for it alone.
+        // The other three are eight requests later on the later machine,
+        // in the same order. The later machine is the same image with a
         // cheat file, which is the one launch setting that differs.
         const COMPLETED: [&str; 2] = ["completed"; 2];
+        const AT_ARMING: &str = "fail (alignment_at_arming)";
         let noted = [0, 1, 0, 1];
-        let passed = counts("pass", COMPLETED, [3, 3, 0, 0, 0], Some(LATE_BY), noted, 30);
-        assert_eq!(status, 0, "{printed}");
-        assert!(printed.ends_with(&passed), "{printed}");
+        let within = [3, 3, 0, 0, 0];
+        let armed = counts(AT_ARMING, COMPLETED, within, Some(LATE_BY), noted, 30);
+        assert_eq!(status, 1, "{printed}");
+        assert!(printed.ends_with(&armed), "{printed}");
         assert!(
             printed.contains("\nSetup differs, not judged: cheats\n"),
             "{printed}"
@@ -1028,14 +1043,15 @@ mod rendered {
         }
         // The counts alone name no action and no digest.
         let (status, printed) = compare(&soon, &late, &["--counts-only"]).unwrap();
-        assert_eq!((status, printed.as_str()), (0, passed.as_str()));
-        // A window of the difference passes, and one request less fails.
+        assert_eq!((status, printed.as_str()), (1, armed.as_str()));
+        // A window of the difference holds the three, and one request
+        // less does not.
         let (status, printed) = compare(&soon, &late, &["--counts-only", "--window", "8"]).unwrap();
-        let expected = counts("pass", COMPLETED, [3, 3, 0, 0, 0], Some(LATE_BY), noted, 8);
-        assert_eq!((status, printed), (0, expected));
+        let expected = counts(AT_ARMING, COMPLETED, within, Some(LATE_BY), noted, 8);
+        assert_eq!((status, printed), (1, expected));
         let (status, printed) = compare(&soon, &late, &["--counts-only", "--window", "7"]).unwrap();
         let expected = counts(
-            "fail (outside_window)",
+            "fail (alignment_at_arming, outside_window)",
             COMPLETED,
             [3, 0, 3, 0, 0],
             Some(LATE_BY),
@@ -1055,7 +1071,18 @@ mod rendered {
         assert_eq!((status, printed), (0, expected));
         // The later machine as the reference: the same, eight earlier.
         let (status, printed) = compare(&late, &soon, &["--counts-only"]).unwrap();
-        assert_eq!((status, printed), (0, passed));
+        assert_eq!((status, printed), (1, armed));
+        // Without `counting`, `asked` is the earliest action that both
+        // matched, and the first in the file of the two at that request.
+        // Neither machine had asked when it was armed, so the default
+        // alignment on it passes: the question and the answer are at the
+        // same request after it on both machines.
+        let exact = ["--counts-only", "--window", "0"];
+        let expected = counts("pass", COMPLETED, [2, 2, 0, 0, 0], Some(0), [0, 0, 0, 1], 0);
+        let (status, printed) = compare(&soon_unmarked, &late_unmarked, &exact).unwrap();
+        assert_eq!((status, printed), (0, expected.clone()));
+        let (status, printed) = compare(&late_unmarked, &soon_unmarked, &exact).unwrap();
+        assert_eq!((status, printed), (0, expected));
 
         // The same facts as JSON.
         let (status, printed) = compare(&soon, &late, &["--json", "--align", "question"]).unwrap();
@@ -1100,10 +1127,10 @@ mod rendered {
         );
 
         // A candidate that ran out of requests fails, with the three
-        // actions it did not match.
+        // actions it did not match. `counting` is still the alignment.
         let (status, printed) = compare(&soon, &short, &["--counts-only"]).unwrap();
         let expected = counts(
-            "fail (candidate_budget_exhausted, not_reached)",
+            "fail (candidate_budget_exhausted, alignment_at_arming, not_reached)",
             ["completed", "budget_exhausted"],
             [3, 0, 0, 3, 0],
             None,
@@ -1114,7 +1141,7 @@ mod rendered {
         // As the reference it is no scoring run.
         let (status, printed) = compare(&short, &soon, &["--counts-only"]).unwrap();
         let expected = counts(
-            "fail (reference_not_completed, reference_missing)",
+            "fail (reference_not_completed, alignment_at_arming, reference_missing)",
             ["budget_exhausted", "completed"],
             [3, 0, 0, 0, 3],
             None,
