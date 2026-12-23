@@ -45,6 +45,10 @@ typedef struct Ctx {
   u32 *fetched;
   u64 fills;
   s64 fill_cost;
+  // The same for its data cache.
+  u32 *data;
+  u64 data_fills;
+  s64 data_fill_cost;
   u32 slot, cop1, fast_fp, full;
   u32 (*fill)(void *, u32);
   void *fill_with;
@@ -101,13 +105,34 @@ AI void fetched(Ctx *c, u32 va, u32 pa) {
   }
 }
 
-// Instructions completed, up to a constant.
-AI u64 completed(const Ctx *c) { return 0 - (u64)c->left - c->fills * (u64)c->fill_cost; }
+// The same for the data of a load or store. It must complete.
+AI void accessed(Ctx *c, u32 va, u32 pa) {
+  u32 *held = &c->data[va >> 4 & 511];
+  const u32 line = (pa >> 4) + 1;
+  if (UNLIKELY(*held != line)) {
+    *held = line;
+    c->left -= c->data_fill_cost;
+    c->data_fills++;
+  }
+}
 
-AI int load_at(Ctx *c, u64 va, u32 *pa) {
+// Instructions completed, up to a constant.
+AI u64 completed(const Ctx *c) {
+  return 0 - (u64)c->left - c->fills * (u64)c->fill_cost -
+         c->data_fills * (u64)c->data_fill_cost;
+}
+
+AI int readable(Ctx *c, u64 va, u32 *pa) {
   u32 e = page(c, va, NO_READ);
   *pa = (e & ~0xfffu) | ((u32)va & 0xfff);
   return !UNLIKELY(e & NO_READ);
+}
+
+// The last thing that can refuse a load, as `store_at` is for a store.
+AI int load_at(Ctx *c, u64 va, u32 *pa) {
+  if (!readable(c, va, pa)) return 0;
+  accessed(c, (u32)va, *pa);
+  return 1;
 }
 
 // A store to a line that holds prepared code leaves generated code, so that
@@ -120,6 +145,7 @@ AI int store_at(Ctx *c, u64 va, u32 *pa, int interpreter) {
     if (!interpreter) return 0;
     c->code_store(c->engine, *pa, 8);
   }
+  accessed(c, (u32)va, *pa);
   return 1;
 }
 
@@ -725,10 +751,21 @@ AI int op_2e(FIELDS) {
 }
 AI int op_2f(FIELDS) {
   DECODE
-  // CACHE: memory is coherent under this contract, so only a bad address acts.
+  // CACHE: memory is coherent under this contract, so apart from a bad
+  // address only the records of lines held can change.
   const u64 va = a + imm;
-  const int direct = sx((u32)va) == va && ((u32)va >> 30) == 2;
-  return !(va & 3) && (direct || load_at(c, va, &pa));
+  if (va & 3) return 0;
+  if (sx((u32)va) == va && ((u32)va >> 30) == 2) pa = (u32)va & 0x1fffffff;
+  else if (!readable(c, va, &pa)) return 0;
+  u32 *const code = &c->fetched[(u32)va >> 5 & 511], *const data = &c->data[(u32)va >> 4 & 511];
+  switch (rt) {
+    case 0x00: case 0x08: *code = 0; break;  // Index Invalidate, Index Store Tag
+    case 0x10: if (*code == (pa >> 5) + 1) *code = 0; break;  // Hit Invalidate
+    case 0x01: case 0x09: *data = 0; break;
+    case 0x11: case 0x15: if (*data == (pa >> 4) + 1) *data = 0; break;
+    case 0x0d: *data = (pa >> 4) + 1; break;  // Create Dirty Exclusive
+  }
+  return 1;
 }
 AI int op_31(FIELDS) {
   DECODE

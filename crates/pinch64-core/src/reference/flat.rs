@@ -11,12 +11,17 @@
 //! below.
 //!
 //! The declared contract (C2) differs from the reference one:
-//! * no guest cache holds data, so memory is coherent and CACHE does nothing;
+//! * no guest cache holds data, so memory is coherent;
 //! * each engine instruction takes [`Contract::cpu_quarter_ticks`]. One whose
 //!   line is not among those that the VR4300's instruction cache would hold
-//!   ([`FETCH_LINES`]) also takes the time of [`Contract::fill_instructions`].
-//!   Uncached code counts as cached. Reference steps and CACHE neither read nor change that record. Loads,
-//!   stores, multiplies and floating point have no cost of their own;
+//!   ([`FETCH_LINES`]) also takes the time of [`Contract::fill_instructions`],
+//!   and a load or store whose line is not among those that its data cache
+//!   would hold ([`DATA_LINES`]) that of [`Contract::data_fill_instructions`].
+//!   Uncached code and data count as cached, and a line written back costs
+//!   nothing more. CACHE drops lines from the two records, or adds one for
+//!   Create Dirty Exclusive, and does nothing else. Reference steps neither
+//!   read nor change them. Multiplies and floating point have no cost of
+//!   their own;
 //! * the FPU Inexact flag is not maintained by the engine;
 //! * the CPU runs a slice of up to [`Contract::slice`] ticks, then the RSP
 //!   runs to the same time, then the devices due by then act. A slice ends
@@ -58,6 +63,8 @@ pub struct Contract {
     /// Cost of an instruction line fill, in engine instructions. At most
     /// 65,536, so that a burst's time cannot overflow.
     pub fill_instructions: u32,
+    /// The same for a data line.
+    pub data_fill_instructions: u32,
     /// Cost of an RSP word in half CPU ticks. At least 1.
     pub rsp_half_ticks: u32,
 }
@@ -67,6 +74,7 @@ impl Contract {
         self.slice != 0
             && (4..=1 << 16).contains(&self.cpu_quarter_ticks)
             && self.fill_instructions <= 1 << 16
+            && self.data_fill_instructions <= 1 << 16
             && self.rsp_half_ticks != 0
     }
 }
@@ -77,6 +85,7 @@ impl Default for Contract {
             slice: 3072,
             cpu_quarter_ticks: 6,
             fill_instructions: 29,
+            data_fill_instructions: 27,
             rsp_half_ticks: 3,
         }
     }
@@ -101,6 +110,10 @@ pub const GUARD_WRITE: u32 = NO_WRITE << 3;
 pub const FETCH_LINES: usize = 512;
 /// Bytes in each.
 pub const FETCH_LINE: usize = 32;
+/// Lines in its direct-mapped data cache.
+pub const DATA_LINES: usize = 512;
+/// Bytes in each.
+pub const DATA_LINE: usize = 16;
 
 /// One burst's view of the machine. Every field is guest state except the
 /// page map, which holds host translations.
@@ -135,6 +148,11 @@ pub struct FlatBurst<'a> {
     pub fill_instructions: u32,
     /// Replacements made.
     pub fills: u64,
+    /// The same three for the data cache and the loads and stores that
+    /// complete.
+    pub data: &'a mut [u32; DATA_LINES],
+    pub data_fill_instructions: u32,
+    pub data_fills: u64,
     pub cop1: bool,
     /// Nearest rounding with Inexact not enabled.
     pub fast_fp: bool,
@@ -207,6 +225,7 @@ pub struct FlatStats {
     pub burst_instructions: u64,
     /// Instruction lines filled.
     pub fills: u64,
+    pub data_fills: u64,
     pub steps: u64,
     /// Reference steps by primary opcode.
     pub step_opcodes: [u64; 64],
@@ -228,6 +247,7 @@ impl Default for FlatStats {
             bursts: 0,
             burst_instructions: 0,
             fills: 0,
+            data_fills: 0,
             steps: 0,
             step_opcodes: [0; 64],
             idle_ticks: 0,
@@ -256,6 +276,8 @@ pub(crate) struct FlatMode {
     cpu_carry: u64,
     /// [`FlatBurst::fetched`]. Empty until the runtime takes over.
     fetched: Vec<u32>,
+    /// [`FlatBurst::data`], likewise.
+    data: Vec<u32>,
 }
 
 impl FlatMode {
@@ -263,10 +285,13 @@ impl FlatMode {
         self.engaged
     }
 
-    /// Whether a restored contract, carry and line record are in range.
+    /// Whether a restored contract, carry and line records are in range.
     pub(crate) fn valid(&self) -> bool {
         !self.engaged
-            || self.contract.valid() && self.cpu_carry < 4 && self.fetched.len() == FETCH_LINES
+            || self.contract.valid()
+                && self.cpu_carry < 4
+                && self.fetched.len() == FETCH_LINES
+                && self.data.len() == DATA_LINES
     }
 
     /// The earliest time at which the guest can next observe the DPC. The
@@ -286,6 +311,7 @@ impl FlatMode {
             hash.update(self.contract.slice.to_be_bytes());
             hash.update(self.contract.cpu_quarter_ticks.to_be_bytes());
             hash.update(self.contract.fill_instructions.to_be_bytes());
+            hash.update(self.contract.data_fill_instructions.to_be_bytes());
             hash.update(self.contract.rsp_half_ticks.to_be_bytes());
             // Where a slice that is over ended does not matter, and a drawing
             // pause can move it.
@@ -293,7 +319,7 @@ impl FlatMode {
             hash.update(rest.to_be_bytes());
             hash.update(self.rsp_time.to_be_bytes());
             hash.update(self.cpu_carry.to_be_bytes());
-            for line in &self.fetched {
+            for line in self.fetched.iter().chain(&self.data) {
                 hash.update(line.to_be_bytes());
             }
         }
@@ -536,6 +562,7 @@ impl Machine {
             rsp_time: 2 * now,
             cpu_carry: 0,
             fetched: vec![0; FETCH_LINES],
+            data: vec![0; DATA_LINES],
         };
         if let Some(flat) = self.flat.as_mut() {
             flat.stats.engaged_at = Some(now);
@@ -996,16 +1023,26 @@ impl Machine {
                 .expect("engaged"),
             fill_instructions: self.flat_mode.contract.fill_instructions,
             fills: 0,
+            data: self
+                .flat_mode
+                .data
+                .as_mut_slice()
+                .try_into()
+                .expect("engaged"),
+            data_fill_instructions: self.flat_mode.contract.data_fill_instructions,
+            data_fills: 0,
             cop1,
             fast_fp: cop1 && *fcsr & (3 | 1 << 7) == 0,
             full_fpr: cop0.full_fpr_width(),
             fcsr,
         };
         let exit = engine.burst(&mut burst);
-        let fills = burst.fills;
+        let (fills, data_fills) = (burst.fills, burst.data_fills);
         // Fills take time, but only instructions count as retired.
         let time = (left - burst.left).cast_unsigned();
-        let count = time - fills * u64::from(burst.fill_instructions);
+        let count = time
+            - fills * u64::from(burst.fill_instructions)
+            - data_fills * u64::from(burst.data_fill_instructions);
         self.cpu.pc = VirtualAddress(burst.pc);
         self.cpu.delay_slot = burst.slot.map(|(branch, resume)| DelaySlot {
             branch_pc: VirtualAddress(branch),
@@ -1014,6 +1051,7 @@ impl Machine {
         flat.stats.bursts += 1;
         flat.stats.burst_instructions += count;
         flat.stats.fills += fills;
+        flat.stats.data_fills += data_fills;
         flat.engine = Some(engine);
         self.flat = Some(flat);
         if count != 0 {
@@ -1064,7 +1102,10 @@ impl Machine {
                     .max(now + 1);
                 self.flat.as_mut().expect("restored").stats.idle_ticks += end - now;
                 self.pass_flat_time(end);
-                Some(0)
+                // Waiting uses up the request as it does in the reference
+                // loop, at an instruction a tick, or a request for a field
+                // would not end while the video output is off.
+                Some((end - now).min(budget))
             }
             FlatExit::Step if count == 0 => {
                 let local = self

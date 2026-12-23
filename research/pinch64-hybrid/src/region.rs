@@ -13,6 +13,17 @@ fn fetched(pc: u32) -> String {
     format!("fetched(c, {pc:#x}u, {:#x}u);", pc & 0x1fff_ffff)
 }
 
+/// Whether a word is a load or store that `sem.h` can complete.
+fn accesses(word: u32) -> bool {
+    matches!(
+        word >> 26,
+        0x20..=0x2b | 0x2e | 0x31 | 0x35 | 0x37 | 0x39 | 0x3d | 0x3f
+    )
+}
+
+/// CACHE can drop the line that it is in from the record.
+const CACHE: u32 = 0x2f;
+
 const MAX_WORDS: usize = 2048;
 const MAX_BLOCK: usize = 64;
 const JUMP_REACH: u32 = 0x2000;
@@ -285,10 +296,14 @@ impl Region {
             writeln!(out, "L{start:x}: {}", leave(start)).unwrap();
             return;
         }
+        let slot = transfer.map(|(_, slot, _)| slot);
+        let words = body.iter().map(|&(_, word)| word).chain(slot);
         writeln!(
             out,
-            "L{start:x}: if (UNLIKELY(c->left < {length} + {} * c->fill_cost)) {}",
-            (start as usize % LINE / 4 + length).div_ceil(LINE / 4),
+            "L{start:x}: if (UNLIKELY(c->left < {length} + {} * c->fill_cost + {} * c->data_fill_cost)) {}",
+            (start as usize % LINE / 4 + length).div_ceil(LINE / 4)
+                + words.clone().filter(|word| word >> 26 == CACHE).count(),
+            words.filter(|&word| accesses(word)).count(),
             leave(start)
         )
         .unwrap();
@@ -303,7 +318,7 @@ impl Region {
             .unwrap();
             // The rest of a line is then held, as only a completed
             // instruction of another line replaces it.
-            if index == 0 || (*pc as usize).is_multiple_of(LINE) {
+            if index == 0 || (*pc as usize).is_multiple_of(LINE) || word >> 26 == CACHE {
                 writeln!(out, "  {}", fetched(*pc)).unwrap();
             }
         }

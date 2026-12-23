@@ -6,8 +6,8 @@
 
 use pinch64_core::ExecutionExit;
 use pinch64_core::flat::{
-    FETCH_LINE, FETCH_LINES, FlatBurst, FlatEngine, FlatExit, FlatProbe, GUARD_READ, NO_READ,
-    NO_WRITE,
+    DATA_LINE, DATA_LINES, FETCH_LINE, FETCH_LINES, FlatBurst, FlatEngine, FlatExit, FlatProbe,
+    GUARD_READ, NO_READ, NO_WRITE,
 };
 use pinch64_hybrid::{Hybrid, Options};
 use std::path::PathBuf;
@@ -18,6 +18,8 @@ const CODE: u32 = 0x8001_0000;
 const DATA: u32 = 0x8000_4000;
 /// Instructions that a line fill costs in these tests.
 const FILL: u32 = 2;
+/// The same for a data line.
+const DATA_FILL: u32 = 3;
 const CU1: u32 = 1 << 29;
 const FR: u32 = 1 << 26;
 /// Inexact cause and flag, which the contract leaves unmaintained.
@@ -95,6 +97,11 @@ impl Rng {
         }
     }
 }
+
+/// CACHE operations that can change which lines are held, and two that cannot.
+const CACHE_OPERATIONS: [u32; 11] = [
+    0x00, 0x01, 0x08, 0x09, 0x0d, 0x10, 0x11, 0x15, 0x01, 0x19, 0x05,
+];
 
 fn i(op: u32, rs: u32, rt: u32, immediate: u32) -> u32 {
     op << 26 | rs << 21 | rt << 16 | immediate & 0xffff
@@ -200,15 +207,18 @@ fn plain(rng: &mut Rng, floats: bool) -> u32 {
                 (0x35, 8),
                 (0x39, 4),
                 (0x3d, 8),
+                (0x2f, 4),
+                (0x2f, 4),
             ]);
             let mut at = (rng.below(0x400) as i32 - 0x200) & -size;
-            if rng.below(40) == 0 {
+            if op != 0x2f && rng.below(40) == 0 {
                 at += 1;
             }
             // Data near the first two bases holds singles, the rest doubles.
             let (base, rt) = match op {
                 0x31 | 0x39 => (1 + rng.below(2), rng.below(8)),
                 0x35 | 0x3d => (3 + rng.below(2), 8 + rng.below(8)),
+                0x2f => (1 + rng.below(4), rng.pick(&CACHE_OPERATIONS)),
                 _ => (1 + rng.below(4), target),
             };
             i(op, base, rt, at as u32)
@@ -250,6 +260,7 @@ struct Bench {
     written: Vec<u64>,
     map: Vec<u32>,
     fetched: [u32; FETCH_LINES],
+    data: [u32; DATA_LINES],
 }
 
 impl Drop for Bench {
@@ -284,6 +295,7 @@ impl Bench {
             written: vec![0; 1],
             map,
             fetched: [0; FETCH_LINES],
+            data: [0; DATA_LINES],
         }
     }
 
@@ -311,12 +323,16 @@ impl Bench {
             fetched: &mut self.fetched,
             fill_instructions: FILL,
             fills: 0,
+            data: &mut self.data,
+            data_fill_instructions: DATA_FILL,
+            data_fills: 0,
             cop1: self.status & CU1 != 0,
             fast_fp,
             full_fpr: self.status & FR != 0,
         };
         let exit = self.engine.burst(&mut burst);
-        let count = left - burst.left - (burst.fills * u64::from(FILL)).cast_signed();
+        let waited = burst.fills * u64::from(FILL) + burst.data_fills * u64::from(DATA_FILL);
+        let count = left - burst.left - waited.cast_signed();
         let left = burst.left;
         (probe.pc, probe.slot) = (burst.pc, burst.slot);
         (exit, count, left)
@@ -382,7 +398,12 @@ fn compare(bench: &mut Bench, rng: &mut Rng, first: &FlatProbe, words: &[u32]) -
         bench.fetched[line as usize % FETCH_LINES] =
             rng.pick(&[0, line + 1, line + 1 + FETCH_LINES as u32]);
     }
-    let before = bench.fetched;
+    let data = (DATA & 0x1fff_ffff) / DATA_LINE as u32;
+    for line in data - 0x20..data + 0xe0 {
+        bench.data[line as usize % DATA_LINES] =
+            rng.pick(&[0, line + 1, line + 1 + DATA_LINES as u32]);
+    }
+    let before = (bench.fetched, bench.data);
     let mut bursts = Vec::new();
     let finished = loop {
         let left = 1 + i64::from(rng.below(40));
@@ -409,8 +430,11 @@ fn compare(bench: &mut Bench, rng: &mut Rng, first: &FlatProbe, words: &[u32]) -
         assert!(retired < 200, "the program ends");
     };
     let mut expected = first.clone();
+    let entry = first.pc as usize & 0x1fff_ffff;
+    write(&mut expected.ram, entry as u32, &without_cache(words));
     // An exception ends both runs at the same instruction.
     expected.run_reference(bench.status, retired + u64::from(!finished));
+    write(&mut expected.ram, entry as u32, words);
     for probe in [&mut hybrid, &mut expected] {
         probe.fcsr &= !INEXACT;
     }
@@ -430,7 +454,7 @@ fn compare(bench: &mut Bench, rng: &mut Rng, first: &FlatProbe, words: &[u32]) -
             }
         );
     }
-    check_time(bench, first, before, &bursts);
+    check_time(bench, first, words, before, &bursts);
     finished
 }
 
@@ -441,16 +465,69 @@ struct Burst {
     exit: FlatExit,
 }
 
+/// The bare reference CPU refuses CACHE, which here changes no register and no
+/// memory, so it runs a NOP there.
+fn without_cache(words: &[u32]) -> Vec<u32> {
+    let cache = |word: u32| word >> 26 == 0x2f;
+    words
+        .iter()
+        .map(|&word| if cache(word) { 0 } else { word })
+        .collect()
+}
+
+/// The CACHE operation, if any, and address of a load, store or CACHE.
+fn address(word: u32, probe: &FlatProbe) -> Option<(Option<u32>, u32)> {
+    let (op, base, rt) = (word >> 26, word >> 21 & 31, word >> 16 & 31);
+    let address = (probe.gpr[base as usize] as u32).wrapping_add(word as i16 as u32) & 0x1fff_ffff;
+    // LB to SWR but for the two reserved ones, LWC1, LDC1, LD, SWC1, SDC1, SD.
+    let accesses =
+        (0x20..=0x2f).contains(&op) || [0x31, 0x35, 0x37, 0x39, 0x3d, 0x3f].contains(&op);
+    (accesses || matches!(op, 0x1a | 0x1b)).then(|| ((op == 0x2f).then_some(rt), address))
+}
+
 /// Follow the program one instruction at a time through the reference CPU and
-/// a written-out direct-mapped cache of 512 lines of 32 bytes. Each burst must
-/// end where, and with the time and lines that, this gives.
-fn check_time(bench: &Bench, first: &FlatProbe, mut lines: [u32; FETCH_LINES], bursts: &[Burst]) {
+/// two written-out direct-mapped caches of 512 lines, of 32 bytes for code and
+/// 16 for data. Each burst must end where, and with the time and lines that,
+/// this gives.
+fn check_time(
+    bench: &Bench,
+    first: &FlatProbe,
+    words: &[u32],
+    (mut lines, mut data): ([u32; FETCH_LINES], [u32; DATA_LINES]),
+    bursts: &[Burst],
+) {
     let mut probe = first.clone();
+    write(&mut probe.ram, first.pc as u32, &without_cache(words));
     for burst in bursts {
         let mut left = burst.before;
         for index in 0..burst.count {
             // Time can run out before a slot only if it starts the burst.
             assert!(left > 0 || index > 0 && probe.slot.is_some());
+            match address(words[(probe.pc - first.pc) as usize / 4], &probe) {
+                None => {}
+                Some((None, at)) => {
+                    let line = at / 16;
+                    if data[line as usize % 512] != line + 1 {
+                        data[line as usize % 512] = line + 1;
+                        left -= i64::from(DATA_FILL);
+                    }
+                }
+                Some((Some(operation), at)) => {
+                    let code = &mut lines[at as usize / 32 % 512];
+                    let data = &mut data[at as usize / 16 % 512];
+                    match operation {
+                        // Index Invalidate and Index Store Tag.
+                        0x00 | 0x08 => *code = 0,
+                        0x01 | 0x09 => *data = 0,
+                        // Hit Invalidate, for data also with Writeback.
+                        0x10 if *code == at / 32 + 1 => *code = 0,
+                        0x11 | 0x15 if *data == at / 16 + 1 => *data = 0,
+                        // Create Dirty Exclusive.
+                        0x0d => *data = at / 16 + 1,
+                        _ => {}
+                    }
+                }
+            }
             let line = (probe.pc as u32 & 0x1fff_ffff) / 32;
             if lines[line as usize % 512] != line + 1 {
                 lines[line as usize % 512] = line + 1;
@@ -469,6 +546,7 @@ fn check_time(bench: &Bench, first: &FlatProbe, mut lines: [u32; FETCH_LINES], b
         }
     }
     assert_eq!(lines, bench.fetched);
+    assert_eq!(data, bench.data);
 }
 
 fn against_reference(prepare: bool, floats: bool, programs: u32, runs: u32) {
@@ -681,6 +759,49 @@ fn mapped_code_is_indexed_by_its_virtual_address() {
     let mut expected = [0; FETCH_LINES];
     expected[0x3000 / FETCH_LINE] = (CODE & 0x1fff_ffff) / FETCH_LINE as u32 + 1;
     assert_eq!(bench.fetched, expected);
+}
+
+/// Time that code takes with every line held at first, by hand. The program
+/// loads a word, runs one CACHE operation and loads the word again.
+#[test]
+fn cache_operations_make_the_next_use_of_a_line_pay() {
+    // The operation, what it names, and the fills of code and data it causes.
+    for (operation, code, fills, data_fills) in [
+        (0x01, false, 0, 1), // Index Writeback Invalidate
+        (0x11, false, 0, 1), // Hit Invalidate
+        (0x15, false, 0, 1), // Hit Writeback Invalidate
+        (0x19, false, 0, 0), // Hit Writeback
+        (0x0d, false, 0, 0), // Create Dirty Exclusive
+        (0x00, true, 1, 0),  // Index Invalidate
+        (0x10, true, 1, 0),  // Hit Invalidate
+        (0x10, false, 0, 0), // of a line not held
+    ] {
+        for prepare in [false, true] {
+            let mut bench = Bench::new(prepare, None);
+            let mut probe = blank(CODE);
+            // CACHE names its own line, which only its own completion holds.
+            let words = [
+                i(0x23, 1, 6, 4),
+                i(0x2f, if code { 2 } else { 1 }, operation, 0),
+                i(0x23, 1, 7, 8),
+                0x1000_ffff,
+                0,
+            ];
+            write(&mut probe.ram, CODE, &words);
+            probe.gpr[1] = (DATA + 0x100) as i32 as u64;
+            probe.gpr[2] = CODE as i32 as u64;
+            if prepare {
+                bench.prepare(&probe, &[CODE]);
+            }
+            bench.burst(&mut probe.clone(), 100);
+            let native = bench.engine.counters().native;
+            let (exit, count, left) = bench.burst(&mut probe, 100);
+            assert_eq!((exit, count), (FlatExit::Idle, 3));
+            assert_eq!(bench.engine.counters().native > native, prepare);
+            let waited = fills * i64::from(FILL) + data_fills * i64::from(DATA_FILL);
+            assert_eq!(left, 100 - 3 - waited, "operation {operation:#x}");
+        }
+    }
 }
 
 #[test]

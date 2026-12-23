@@ -577,6 +577,30 @@ fn calling_guest(distance: usize) -> Vec<u32> {
     words
 }
 
+/// Loads a word and stores another `distance` bytes past it, over and over. It
+/// can also invalidate the line of the first each pass.
+fn loading_guest(distance: u32, invalidates: bool) -> Vec<u32> {
+    let mut words = vec![
+        mtc0(ZERO, STATUS),
+        immediate(ADDIU, 0, S1, 0),
+        immediate(LUI, 0, T0, 0x8010),
+    ];
+    let pass = words.len();
+    words.extend([
+        immediate(LW, T0, T1, 0),
+        immediate(SW, T0, 0, distance),
+        // CACHE, Hit Invalidate D
+        if invalidates {
+            immediate(0x2f, T0, 0x11, 0)
+        } else {
+            0
+        },
+        immediate(ADDIU, S1, S1, 1),
+    ]);
+    again(&mut words, pass);
+    words
+}
+
 /// Each pass submits a fill of 0x200000 to the RDP, waits a varying time, and
 /// reads and writes the filled memory, once in a jump's delay slot. A timer
 /// interrupt counts in S4. S2 sums Count, so any change of guest time shows.
@@ -1064,6 +1088,69 @@ fn a_call_that_shares_a_cache_line_index_pays_for_two_fills() {
             "{shared} at request {request:?}"
         );
     }
+}
+
+/// The data cache is direct mapped, with 8 KiB in lines of 16 bytes.
+#[test]
+fn data_that_shares_a_cache_line_index_pays_for_its_fills() {
+    let pass_quarters = |distance, invalidates| {
+        let mut run = Run::new(Host {
+            guest: match (distance, invalidates) {
+                (0x2000, _) => || loading_guest(0x2000, false),
+                (_, false) => || loading_guest(0x2010, false),
+                (_, true) => || loading_guest(0x2010, true),
+            },
+            request: Some(7),
+            ..Host::default()
+        });
+        run.run_until(GuestTime::from_ticks(8_000_000));
+        let start = (run.machine.observe_cpu().time, run.register(S1));
+        run.run_until(GuestTime::from_ticks(9_000_000));
+        let ticks = run.machine.observe_cpu().time.ticks() - start.0.ticks();
+        4.0 * ticks as f64 / (run.register(S1) - start.1) as f64
+    };
+    // Six instructions a pass.
+    let contract = Contract::default();
+    let pass = 6.0 * f64::from(contract.cpu_quarter_ticks);
+    let fill = f64::from(contract.data_fill_instructions * contract.cpu_quarter_ticks);
+    for (distance, invalidates, fills) in [
+        (0x2010, false, 0.0),
+        (0x2000, false, 2.0),
+        (0x2010, true, 1.0),
+    ] {
+        let quarters = pass_quarters(distance, invalidates);
+        assert!(
+            (quarters - pass - fills * fill).abs() < 0.5,
+            "{quarters} at {distance:#x}, {invalidates}"
+        );
+    }
+}
+
+/// With the video output off no field ever starts, so only the budget ends a
+/// request for one. A guest that waits for an interrupt must use it up too.
+#[test]
+fn a_field_request_ends_while_the_guest_waits_with_the_video_output_off() {
+    let mut run = Run::new(Host {
+        guest: || {
+            vec![
+                mtc0(ZERO, STATUS),
+                // VI_CTRL: no picture.
+                immediate(LUI, 0, T0, 0xa440),
+                immediate(SW, T0, 0, 0),
+                immediate(BEQ, 0, 0, 0xffff),
+                0,
+            ]
+        },
+        ..Host::default()
+    });
+    run.run_until(GuestTime::from_ticks(4_000_000));
+    let before = run.machine.observe_cpu().time.ticks();
+    let report = run.machine.run_to_field(2_000_000).unwrap();
+    assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(report.retired, 2_000_000);
+    // The wait can go on to the end of a video line.
+    let ticks = run.machine.observe_cpu().time.ticks() - before;
+    assert!((2_000_000..2_010_000).contains(&ticks), "{ticks} ticks");
 }
 
 /// JustFire measures five cycles for a SYSCALL and six for a load fault, one

@@ -53,6 +53,9 @@ struct Ctx {
     fetched: *mut u32,
     fills: u64,
     fill_cost: i64,
+    data: *mut u32,
+    data_fills: u64,
+    data_fill_cost: i64,
     slot: u32,
     cop1: u32,
     fast_fp: u32,
@@ -121,7 +124,8 @@ impl Options {
     /// `PINCH64_HYBRID_FIXED=1`, `PINCH64_HYBRID_COMPILER=clang|cranelift`,
     /// `PINCH64_HYBRID_WITHHOLD=N`, `PINCH64_HYBRID_SLICE=TICKS`,
     /// `PINCH64_HYBRID_CPU=QUARTER_TICKS` (4 or more),
-    /// `PINCH64_HYBRID_FILL=INSTRUCTIONS`, `PINCH64_HYBRID_RSP=HALF_TICKS`
+    /// `PINCH64_HYBRID_FILL=INSTRUCTIONS`,
+    /// `PINCH64_HYBRID_DATA_FILL=INSTRUCTIONS`, `PINCH64_HYBRID_RSP=HALF_TICKS`
     /// and `PINCH64_HYBRID_EVERY_LAP=1`.
     /// `None` when the runtime is not requested.
     pub fn from_environment() -> Option<Self> {
@@ -145,6 +149,9 @@ impl Options {
         }
         if let Some(cost) = number("PINCH64_HYBRID_FILL") {
             contract.fill_instructions = cost;
+        }
+        if let Some(cost) = number("PINCH64_HYBRID_DATA_FILL") {
+            contract.data_fill_instructions = cost;
         }
         if let Some(cost) = number("PINCH64_HYBRID_RSP") {
             contract.rsp_half_ticks = cost;
@@ -709,6 +716,9 @@ impl FlatEngine for Hybrid {
             fetched: burst.fetched.as_mut_ptr(),
             fills: 0,
             fill_cost: burst.fill_instructions.into(),
+            data: burst.data.as_mut_ptr(),
+            data_fills: 0,
+            data_fill_cost: burst.data_fill_instructions.into(),
             slot: burst.slot.is_some().into(),
             cop1: burst.cop1.into(),
             fast_fp: burst.fast_fp.into(),
@@ -744,6 +754,7 @@ impl FlatEngine for Hybrid {
         burst.pc = context.pc;
         burst.left = context.left;
         burst.fills = context.fills;
+        burst.data_fills = context.data_fills;
         burst.slot = (context.slot != 0).then_some((context.branch_pc, context.resume_pc));
         let counters = &mut self.code.as_mut().expect("created above").counters;
         counters.interpreted += context.interpreted;

@@ -8,7 +8,7 @@ typedef int (*Region)(Ctx *);
 
 AI const u8 *fetch(Ctx *c, u64 pc) {
   u32 pa;
-  if (UNLIKELY(pc & 3) || !load_at(c, pc, &pa)) return 0;
+  if (UNLIKELY(pc & 3) || !readable(c, pc, &pa)) return 0;
   return c->ram + pa;
 }
 
