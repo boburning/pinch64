@@ -230,6 +230,8 @@ pub struct Machine {
     pub(crate) stall_ticks_skipped: u64,
     /// Host policy, not guest state: see [`Self::set_rdp_deferral`].
     pub(crate) rdp_deferral: bool,
+    /// Experiment only, host policy: see [`Self::set_rdp_early`]. 0 is off.
+    pub(crate) rdp_early: usize,
     /// Whether the running request may defer RDP output.
     pub(crate) rdp_defer_active: bool,
     /// Host scheduling, not guest state: an RSP clocked ahead of the CPU
@@ -320,6 +322,7 @@ impl Machine {
             idle_ticks_skipped: 0,
             stall_ticks_skipped: 0,
             rdp_deferral: false,
+            rdp_early: 0,
             rdp_defer_active: false,
             rsp_lead: Default::default(),
             rsp_blocks: Default::default(),

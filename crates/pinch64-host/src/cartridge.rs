@@ -984,7 +984,8 @@ pub(crate) fn profile_both_now() -> (u64, u64) {
 #[cfg(not(feature = "flat-runtime"))]
 pub(crate) fn profile_both_add(_cpu: usize, _wall: usize, _since: (u64, u64)) {}
 /// Measurement only: which host step calls the renderer. 0 is a draw the
-/// machine waits for, 1 a publication of deferred output, 2 a scan-out.
+/// machine waits for, 1 a publication of deferred output, 2 a scan-out, 3 an
+/// early hand-off of deferred commands.
 #[cfg(feature = "rdp")]
 pub(crate) static RENDER_SITE: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
@@ -1771,6 +1772,13 @@ impl CartridgeSession {
         let defer = self.renderer.as_ref().is_some_and(Renderer::defers);
         #[cfg(feature = "rdp")]
         self.machine.set_rdp_deferral(defer);
+        #[cfg(feature = "rdp")]
+        self.machine.set_rdp_early(
+            self.renderer
+                .as_ref()
+                .filter(|_| defer)
+                .map_or(0, Renderer::early_least),
+        );
         #[cfg(feature = "native-rsp")]
         self.machine.set_native_rsp(self.native_rsp);
         #[cfg(feature = "flat-runtime")]
@@ -1839,6 +1847,21 @@ impl CartridgeSession {
                         stalled_at = Some(digest);
                     } else {
                         stalled_at = None;
+                    }
+                }
+                // Experiment only: the machine ended the request so that the
+                // host can hand deferred commands to the renderer now. The
+                // guest then keeps running.
+                #[cfg(all(feature = "flat-runtime", feature = "rdp"))]
+                ExecutionExit::BudgetExhausted
+                    if remaining > 0
+                        && self.machine.rdp_early_wanted()
+                        && self.renderer.is_some() =>
+                {
+                    let renderer = self.renderer.as_mut().expect("checked above");
+                    RENDER_SITE.store(3, std::sync::atomic::Ordering::Relaxed);
+                    if let Err(error) = renderer.submit_early(&mut self.machine) {
+                        return self.halt(Halt::Render(error));
                     }
                 }
                 #[cfg(feature = "flat-runtime")]

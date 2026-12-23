@@ -62,3 +62,19 @@ Read the phases from this build and the shares above from the build before it:
 the phase timers add cost that the script's correction does not remove, so
 this build's shares are slightly off. "Extend" runs guest code inside a draw,
 so its time is machine time counted under the draw.
+
+## Early hand-off experiment
+
+`PINCH64_RDP_EARLY=N` turns on the experiment that [D33](../../../docs/DECISIONS.md#d33-delivery-boundaries)
+bounds. While the machine defers drawing output, it ends the request once N
+commands are captured. The host hands them to the renderer, starts its work
+without waiting, and the guest runs on. The wait falls where the host
+publishes, as before. Without the variable nothing changes.
+
+`PINCH64_RDP_EARLY_SYNC=always` syncs guest memory to the renderer at every
+hand-off. By default a hand-off syncs only when the deferred commands touch a
+page the guest changed, because the sync waits for work already handed over.
+
+Guest output must be byte-identical with and without the variable. The script
+prints the hand-offs as a fourth step, with the count that needed no sync.
+

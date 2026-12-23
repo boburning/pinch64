@@ -1639,6 +1639,36 @@ impl crate::Machine {
         self.rdp_deferral = enabled;
     }
 
+    /// Experiment only, host policy: end a request under the coarse contract
+    /// with [`crate::ExecutionExit::BudgetExhausted`] once deferred output
+    /// holds at least `least` captured commands, so that the host can take
+    /// them early. 0 turns it off. Guest behavior is the same either way.
+    pub fn set_rdp_early(&mut self, least: usize) {
+        self.rdp_early = least;
+    }
+
+    /// Experiment only: whether the host asked for the deferred commands
+    /// captured so far.
+    pub fn rdp_early_wanted(&self) -> bool {
+        self.rdp_early != 0
+            && self.dp.as_ref().is_some_and(|dp| {
+                dp.stage == OutputStage::Deferred && dp.capture.commands.len() >= self.rdp_early
+            })
+    }
+
+    /// Experiment only: how many captured commands the host has not taken.
+    pub fn rdp_captured_commands(&self) -> usize {
+        self.dp.as_ref().map_or(0, |dp| dp.capture.commands.len())
+    }
+
+    /// Experiment only: whether deferred commands may read or write a page
+    /// of the RAM bytes `range`.
+    pub fn rdp_deferred_touches(&self, range: std::ops::Range<usize>) -> bool {
+        self.dp.as_ref().is_some_and(|dp| {
+            dp.stage == OutputStage::Deferred && dp.footprint.touches_pages(&range)
+        })
+    }
+
     /// Whether submitted RDP output awaits publication while the guest runs.
     pub fn rdp_output_deferred(&self) -> bool {
         self.dp.as_ref().is_some_and(Dpc::output_deferred)

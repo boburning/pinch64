@@ -232,6 +232,21 @@ impl RdpFootprint {
 
     /// A read or write of a draw plane must wait. Writes also have to
     /// wait for every texture load on the same page.
+    /// Experiment only: whether any page of `range` is one the commands may
+    /// read or write, without the tighter bound inside write pages.
+    pub(crate) fn touches_pages(&self, range: &Range<usize>) -> bool {
+        let end = range.end.min(self.ram_bytes);
+        if range.start >= end {
+            return false;
+        }
+        let first = range.start / WRITTEN_PAGE_BYTES;
+        let last = (end - 1) / WRITTEN_PAGE_BYTES;
+        (first..=last).any(|page| {
+            let (word, bit) = (page / 64, 1u64 << (page % 64));
+            (self.read[word] | self.write[word]) & bit != 0
+        })
+    }
+
     pub(crate) fn blocks(&self, range: &Range<usize>, access: Access) -> bool {
         if range.is_empty() {
             return false;

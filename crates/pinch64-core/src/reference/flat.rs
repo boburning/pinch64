@@ -68,8 +68,8 @@ pub static RDP_WORDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 /// [burst_flat, engine.burst, engine.rsp, step, sync_flat, run_flat], then
 /// the counts of bursts and steps.
 pub static PROFILE_CLOCK: std::sync::OnceLock<fn() -> u64> = std::sync::OnceLock::new();
-pub static PROFILE: [std::sync::atomic::AtomicU64; 128] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 128];
+pub static PROFILE: [std::sync::atomic::AtomicU64; 160] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 160];
 /// The kind of the RSP task that started last: 1 graphics, 2 audio, 0 other.
 pub static TASK_KIND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn kind_offset() -> usize {
@@ -765,6 +765,10 @@ impl Machine {
             // same for every host.
             if let Some(exit) = within_slice.boundary(&self.cpu, retired) {
                 break exit;
+            }
+            // Experiment only: let the host take deferred commands early.
+            if self.rdp_early_wanted() {
+                break ExecutionExit::BudgetExhausted;
             }
             if ended {
                 if let Some(exit) = self.sample_flat_events() {

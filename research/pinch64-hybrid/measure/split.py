@@ -125,7 +125,7 @@ def split(directory, key):
         f"  whole field {per_field(off_field)}"
     )
     print(f"  loop runs {slot[26] / timed['fields']:.1f} a field")
-    if len(slot) > 112:
+    if len(slot) > 154:
         inside(slot, ns, per_field, timed["fields"])
 
 
@@ -144,14 +144,14 @@ PHASES = [
     "publish: read TMEM",
     "publish: give the machine the result",
 ]
-SITES = ["draw", "publish", "scan-out"]
+SITES = ["draw", "publish", "scan-out", "early hand-off"]
 
 
 def inside(slot, ns, per_field, fields):
     """Print where each host step that calls the renderer spends its time."""
     print("inside the renderer calls, ms per field in the timed run, as CPU and off the CPU:")
     for site, name in enumerate(SITES):
-        print(f"  {name}: {slot[110 + site] / fields:.1f} calls a field")
+        print(f"  {name}: {slot[150 + site] / fields:.1f} calls a field")
         cpu_sum = wall_sum = 0
         for at, label in enumerate(PHASES):
             base = 32 + 2 * (site * len(PHASES) + at)
@@ -164,6 +164,7 @@ def inside(slot, ns, per_field, fields):
         if name == "scan-out":
             cpu, wall = slot[27], ns(28)
             print(f"    {'whole scan-out, with the phases above':<52} {per_field(cpu)} {per_field(wall - cpu)}")
+    print(f"  early hand-offs that needed no memory sync: {slot[154] / fields:.1f} a field")
 
 
 def main():

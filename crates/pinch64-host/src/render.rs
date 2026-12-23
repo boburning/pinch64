@@ -33,8 +33,9 @@ use pinch64_rdp::{
 };
 
 // Measurement only: see `pinch64_core::flat::PROFILE`. Thirteen phases for
-// each of three calling steps, as a CPU ns slot and then a tick slot, from
-// slot 32. Slots 110 to 112 count the calls of each step.
+// each of four calling steps, as a CPU ns slot and then a tick slot, from
+// slot 32. Slots 150 to 153 count the calls of each step, and slot 154 the
+// early hand-offs that needed no memory sync.
 const PHASES: usize = 13;
 fn phase(at: usize, since: (u64, u64)) -> (u64, u64) {
     let site = crate::cartridge::RENDER_SITE.load(std::sync::atomic::Ordering::Relaxed);
@@ -47,7 +48,7 @@ fn count_site() {
     // A zero-length region adds nothing, so count through the tick slot of an
     // unused pair instead: one tick per call would not be a count.
     #[cfg(feature = "flat-runtime")]
-    pinch64_core::flat::PROFILE[110 + site].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    pinch64_core::flat::PROFILE[150 + site].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     #[cfg(not(feature = "flat-runtime"))]
     let _ = site;
 }
@@ -149,6 +150,19 @@ pub struct Renderer {
     delivered: bool,
     /// Host resource lifetime only. Independent of optional draw diagnostics.
     publications_in_context: usize,
+    /// Experiment only: the least number of deferred commands to hand the
+    /// renderer before their publication (`PINCH64_RDP_EARLY`), if any.
+    early: Option<usize>,
+    /// Experiment only: sync memory at every early hand-off, not only when
+    /// the deferred commands touch a changed page (`PINCH64_RDP_EARLY_SYNC=always`).
+    #[cfg_attr(not(feature = "flat-runtime"), allow(dead_code))]
+    early_sync_always: bool,
+    /// Experiment only: early commands are with the renderer and unpublished.
+    in_flight: bool,
+    /// Experiment only: what an early sync returned, for the publication.
+    early_filtered: bool,
+    /// Experiment only: written pages an early hand-off left unsynced.
+    carry: Vec<Range<u32>>,
     /// Let submissions stay unpublished until the guest could observe them
     /// ([`Machine::set_rdp_deferral`]). `PINCH64_RDP_DEFER=0` publishes each
     /// submission at once, for comparison.
@@ -221,6 +235,14 @@ impl Renderer {
             image: None,
             delivered: false,
             publications_in_context: 0,
+            early: std::env::var("PINCH64_RDP_EARLY")
+                .ok()
+                .and_then(|value| value.parse().ok()),
+            early_sync_always: std::env::var_os("PINCH64_RDP_EARLY_SYNC")
+                .is_some_and(|value| value == "always"),
+            in_flight: false,
+            early_filtered: false,
+            carry: Vec::new(),
             defer: std::env::var_os("PINCH64_RDP_DEFER").is_none_or(|value| value != "0"),
         }
     }
@@ -398,7 +420,24 @@ impl Renderer {
         compare: impl FnOnce(&[u8], &[u8]),
     ) -> Result<bool, RenderError> {
         let mut at = crate::cartridge::profile_both_now();
-        let written = machine.take_rdram_writes_for_rdp();
+        let mut written = machine.take_rdram_writes_for_rdp();
+        match &mut written {
+            // Pages an early hand-off left for later come first here.
+            Some(ranges) if !self.carry.is_empty() => {
+                ranges.append(&mut self.carry);
+                ranges.sort_by_key(|range| range.start);
+                ranges.dedup_by(|next, kept| {
+                    let joins = next.start <= kept.end;
+                    if joins {
+                        kept.end = kept.end.max(next.end);
+                    }
+                    joins
+                });
+            }
+            Some(_) => {}
+            // Everything is sent below.
+            None => self.carry.clear(),
+        }
         let check_storage = written.is_none();
         let full = 0..self.rdram.len() as u32;
         let ranges = match written {
@@ -446,10 +485,19 @@ impl Renderer {
         for range in &ranges {
             let bytes = range.start as usize..range.end as usize;
             let start = bytes.start;
-            runs.extend(
-                upload_spans(&self.rdram[bytes.clone()], &self.scratch[bytes.clone()])
-                    .map(|run| start + run.start..start + run.end),
-            );
+            if self.in_flight {
+                // The renderer holds unpublished output in these pages: send
+                // only the bytes the guest changed.
+                runs.extend(
+                    changed_runs(&self.rdram[bytes.clone()], &self.scratch[bytes.clone()])
+                        .map(|run| start + run.start..start + run.end),
+                );
+            } else {
+                runs.extend(
+                    upload_spans(&self.rdram[bytes.clone()], &self.scratch[bytes.clone()])
+                        .map(|run| start + run.start..start + run.end),
+                );
+            }
         }
         at = phase(2, at);
         if !runs.is_empty() {
@@ -469,10 +517,22 @@ impl Renderer {
         // range so the gaps between them do not reach the renderer.
         for range in &ranges {
             let values = hidden_range(&(range.start as usize..range.end as usize));
-            if let Some(span) = changed_span(
-                &self.hidden[values.clone()],
-                &self.hidden_scratch[values.clone()],
-            ) {
+            let spans: Vec<Range<usize>> = if self.in_flight {
+                // As for the data bytes: only what the guest changed.
+                changed_runs(
+                    &self.hidden[values.clone()],
+                    &self.hidden_scratch[values.clone()],
+                )
+                .collect()
+            } else {
+                changed_span(
+                    &self.hidden[values.clone()],
+                    &self.hidden_scratch[values.clone()],
+                )
+                .into_iter()
+                .collect()
+            };
+            for span in spans {
                 let span = values.start + span.start..values.start + span.end;
                 self.rdp
                     .write_hidden_rdram(span.start, &self.hidden_scratch[span.clone()])
@@ -529,7 +589,9 @@ impl Renderer {
         // the new submission pending. This never advances the VI.
         count_site();
         let mut at = crate::cartridge::profile_both_now();
-        if self.publications_in_context == PUBLICATIONS_PER_CONTEXT {
+        // An early hand-off already rotated if it was due, and its work is
+        // not retired yet.
+        if !self.in_flight && self.publications_in_context >= PUBLICATIONS_PER_CONTEXT {
             self.rotate_frame_context()?;
         }
         at = phase(0, at);
@@ -540,7 +602,7 @@ impl Renderer {
         });
         phase(1, at);
         // The sync times its own phases 2 to 4.
-        let filtered = self.sync(machine)?;
+        let filtered = self.sync(machine)? | std::mem::take(&mut self.early_filtered);
         let at = crate::cartridge::profile_both_now();
         let mut targets = self.enqueue_capture(&capture)?;
         let at = phase(5, at);
@@ -564,11 +626,70 @@ impl Renderer {
         // Unrelated DMA pages stay recorded for the next ordinary sync.
         // The publication times its own phases 7 to 12.
         self.publish(machine, targets, filtered)?;
+        self.in_flight = false;
         self.publications_in_context += 1;
         if let Some(draws) = &mut self.draws {
             draws.publications += 1;
         }
         Ok(progress)
+    }
+
+    /// Experiment only: the least number of deferred commands the host wants
+    /// early, or 0 for none.
+    pub(crate) fn early_least(&self) -> usize {
+        self.early.unwrap_or(0)
+    }
+
+    /// Experiment only: give the renderer the deferred commands captured so
+    /// far and start its work without waiting for it. The machine stays
+    /// deferred, so the guest neither reads what these commands write nor
+    /// changes what they touch until [`Self::complete`] publishes them.
+    #[cfg_attr(not(feature = "flat-runtime"), allow(dead_code))]
+    pub(crate) fn submit_early(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
+        count_site();
+        let mut at = crate::cartridge::profile_both_now();
+        if !self.in_flight && self.publications_in_context >= PUBLICATIONS_PER_CONTEXT {
+            self.rotate_frame_context()?;
+        }
+        at = phase(0, at);
+        let capture = Self::take_capture(machine)?;
+        phase(1, at);
+        // The sync times its own phases 2 to 4.
+        self.early_filtered |= self.sync_early(machine)?;
+        let at = crate::cartridge::profile_both_now();
+        let targets = self.enqueue_capture(&capture)?;
+        self.targets.pending.extend(targets);
+        // The mirrors still hold what the renderer held before these
+        // commands, and so does the machine: a later sync sends only what the
+        // guest changed since, which lies outside what the commands touch.
+        self.synced = true;
+        self.in_flight = true;
+        self.rdp.flush_commands().map_err(RenderError::Renderer)?;
+        phase(5, at);
+        Ok(())
+    }
+
+    /// Experiment only: sync before an early hand-off. Unless told to sync
+    /// always, leave the written pages for the next sync when the deferred
+    /// commands touch none of them: getting memory access from the renderer
+    /// would wait for the work already handed over.
+    #[cfg_attr(not(feature = "flat-runtime"), allow(dead_code))]
+    fn sync_early(&mut self, machine: &mut Machine) -> Result<bool, RenderError> {
+        if !self.early_sync_always
+            && self.synced
+            && let Some(written) = machine.take_rdram_writes_for_rdp()
+        {
+            self.carry.extend(written);
+            let touched = self.carry.iter().any(|range| {
+                machine.rdp_deferred_touches(range.start as usize..range.end as usize)
+            });
+            if !touched {
+                #[cfg(feature = "flat-runtime")]
+                pinch64_core::flat::PROFILE[154].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return Ok(false);
+            }
+        }
+        self.sync(machine)
     }
 
     fn take_capture(machine: &mut Machine) -> Result<RdpCapture, RenderError> {
