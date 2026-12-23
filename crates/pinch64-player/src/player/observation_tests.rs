@@ -239,7 +239,7 @@ fn ordinary_and_paused_starts_need_no_window() {
             Ok(())
         })
         .unwrap();
-        assert!(player.open("game".into(), "profile".into(), None, paused, false));
+        assert!(player.open("game".into(), "profile".into(), paused, false));
         player.finish().unwrap();
     }
 }
@@ -259,7 +259,7 @@ fn unreadable_startup_game_finishes_before_window_ready() {
     assert_eq!(failed.problem, Problem::ReadGame);
     assert_eq!(failed.pending, Pending::None);
     // Another open remains independent, even before the late redraw.
-    assert!(player.open(PathBuf::new(), PathBuf::new(), None, false, false));
+    assert!(player.open(PathBuf::new(), PathBuf::new(), false, false));
     player.window_ready();
     wakes.recv_timeout(Duration::from_secs(5)).unwrap();
     let next = player.observe(false);
@@ -318,6 +318,124 @@ fn a_patch_that_can_not_be_used_starts_nothing() {
     assert_eq!(view.problem, Problem::SaveSize);
     assert_eq!(hex(view.source_digest), ORIGINAL);
     assert_eq!(hex(view.save_digest), PATCHED);
+    player.finish().unwrap();
+}
+
+#[test]
+fn a_save_imported_with_a_patch_belongs_to_the_patched_game() {
+    use std::fs;
+    use std::io::Write as _;
+
+    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../pinch64-headless/tests/fixtures");
+    let game = fixtures.join("libdragon-overlay/overlay.z64");
+    let other = fixtures.join("libdragon-crash/crash.z64");
+    let good = fs::read(fixtures.join("libdragon-overlay/patched.bps")).unwrap();
+    // For the same game, but it makes a different image.
+    let different = fs::read(fixtures.join("libdragon-overlay/flips.bps")).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let patch = directory.path().join("translation.bps");
+    fs::write(&patch, &good).unwrap();
+    // The patched game has a 512-byte EEPROM and the original has no save.
+    let source = directory.path().join("played elsewhere.eep");
+    let played = |byte| {
+        fs::write(&source, [byte; 512]).unwrap();
+        vec![byte; 512]
+    };
+    let mut writer =
+        zip::ZipWriter::new(fs::File::create(directory.path().join("two.zip")).unwrap());
+    for (name, file) in [("a.z64", &other), ("b.z64", &game)] {
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(&fs::read(file).unwrap()).unwrap();
+    }
+    writer.finish().unwrap();
+    let archive = directory.path().join("two.zip");
+
+    let (send, wakes) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = send.send(());
+    })
+    .unwrap();
+    let complete = |player: &mut Player| {
+        wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+        player.observe(false)
+    };
+    let import = |player: &mut Player, game: &Path, patch: Option<&Path>| {
+        assert!(player.import_save(
+            source.clone(),
+            game.to_owned(),
+            patch.map(Path::to_owned),
+            profile.clone(),
+        ));
+        complete(player)
+    };
+
+    let first = played(0x11);
+    let gone = directory.path().join("gone.bps");
+    for (game, patch, problem) in [
+        (&other, &patch, Problem::OtherPatch),
+        (&game, &game, Problem::ReadPatch),
+        (&game, &gone, Problem::ReadPatch),
+    ] {
+        let view = import(&mut player, game, Some(patch));
+        assert_eq!((view.phase, view.pending), (Phase::Home, Pending::None));
+        assert_eq!((view.problem, view.recovery), (problem, Recovery::None));
+    }
+    // The save fits only what the patch makes of the game.
+    assert_eq!(import(&mut player, &game, None).recovery, Recovery::Invalid);
+    assert!(!profile.exists());
+
+    let view = import(&mut player, &game, Some(&patch));
+    assert_eq!(view.recovery, Recovery::Imported);
+    assert_eq!((view.phase, view.pending), (Phase::Home, Pending::None));
+    let saves = profile.join("saves");
+    let own = saves.join("a527865b0c2ef69f5c83890067ff77821ac9266354f570730bd915a753efd8fe.sav");
+    let original =
+        saves.join("bdb794689cbcd3bd1b7767745ddd1195167eab708e82260595f18dde954d87a7.sav");
+    assert_eq!(fs::read(&own).unwrap(), first);
+    assert!(!original.exists());
+    fs::write(&original, b"the original's").unwrap();
+
+    // Another save waits for a review, and the patch has to make the same
+    // game again when it is confirmed.
+    let second = played(0x22);
+    let review = |player: &mut Player| {
+        let view = import(player, &archive, Some(&patch));
+        assert_eq!(view.pending, Pending::Choosing);
+        assert!(player.request(Action::Select {
+            request: view.revision.request,
+            index: 1,
+        }));
+        let view = complete(player);
+        assert_eq!(view.pending, Pending::ConfirmingRecovery);
+        assert_eq!(
+            view.recovery_paths.unwrap().destination,
+            fs::canonicalize(&own).unwrap()
+        );
+        view.revision.request
+    };
+    let request = review(&mut player);
+    fs::write(&patch, &different).unwrap();
+    assert!(player.request(Action::ConfirmRecovery { request }));
+    assert_eq!(complete(&mut player).recovery, Recovery::Changed);
+    assert_eq!(fs::read(&own).unwrap(), first);
+
+    fs::write(&patch, &good).unwrap();
+    let request = review(&mut player);
+    fs::remove_file(&patch).unwrap();
+    assert!(player.request(Action::ConfirmRecovery { request }));
+    assert_eq!(complete(&mut player).recovery, Recovery::Changed);
+    assert_eq!(fs::read(&own).unwrap(), first);
+
+    fs::write(&patch, &good).unwrap();
+    let request = review(&mut player);
+    assert!(player.request(Action::ConfirmRecovery { request }));
+    assert_eq!(complete(&mut player).recovery, Recovery::Imported);
+    assert_eq!(fs::read(&own).unwrap(), second);
+    assert_eq!(fs::read(&original).unwrap(), b"the original's");
     player.finish().unwrap();
 }
 

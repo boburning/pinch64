@@ -88,7 +88,6 @@ pub(super) fn check_launch_presence(io: DesktopIo) -> DesktopIo {
     assert!(player.open(
         PathBuf::from("game.z64"),
         PathBuf::from("profile"),
-        None,
         false,
         false,
     ));

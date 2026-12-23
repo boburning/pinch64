@@ -1488,7 +1488,6 @@ impl Player {
         &mut self,
         game: PathBuf,
         profile: PathBuf,
-        recovery: Option<PathBuf>,
         start_paused: bool,
         buffered: bool,
     ) -> bool {
@@ -1497,7 +1496,20 @@ impl Player {
         } else {
             Start::Play
         };
-        self.launch(game, None, profile, recovery, start, buffered)
+        self.launch(game, None, profile, None, start, buffered)
+    }
+
+    /// Put a copy of a cartridge save in the profile, without playing. With
+    /// a patch it becomes the patched game's save, not the game's own.
+    pub fn import_save(
+        &mut self,
+        source: PathBuf,
+        game: PathBuf,
+        patch: Option<PathBuf>,
+        profile: PathBuf,
+    ) -> bool {
+        let add_on = patch.map(AddOn::Patch);
+        self.launch(game, add_on, profile, Some(source), Start::Play, false)
     }
 
     /// Play what a BPS patch makes of the game, or play it with cheats.
@@ -3891,14 +3903,18 @@ impl RecoveryChoice {
             }
             RecoveryMedia::Cartridge { request, row } => (request, row),
         };
-        // Reopen the same member and bind confirmation to its canonical game.
-        let image = match (content::open(&request.game, cancel), row) {
+        // Reopen the same member, patch it again and bind confirmation to
+        // the canonical game.
+        let mut image = match (content::open(&request.game, cancel), row) {
             (Ok(Content::Ready(image)), None) => image,
             (Ok(Content::Choose(archive)), Some(row)) => archive
                 .select(row, cancel)
                 .map_err(|_| RecoveryError::Changed)?,
             _ => return Err(RecoveryError::Changed),
         };
+        if let Some(AddOn::Patch(patch)) = &request.add_on {
+            image = content::patched(&image, patch, cancel).map_err(|_| RecoveryError::Changed)?;
+        }
         if image.sha256() != self.digest {
             return Err(RecoveryError::Changed);
         }
@@ -4102,6 +4118,15 @@ fn run(
                     }
                     _ => unreachable!(),
                 };
+                let mut source = [0; 32];
+                let prepared = prepared.and_then(|(request, mut image)| {
+                    source = image.sha256();
+                    if let Some(AddOn::Patch(patch)) = &request.add_on {
+                        image = content::patched(&image, patch, &exchange.cancel_open)
+                            .map_err(content_problem)?;
+                    }
+                    Ok((request, image))
+                });
                 if prepared
                     .as_ref()
                     .is_ok_and(|(request, _)| request.recovery.is_some())
@@ -4138,14 +4163,8 @@ fn run(
                     continue;
                 }
                 let mut digest = [0; 32];
-                let mut source = [0; 32];
                 let mut board = None;
-                let result = prepared.and_then(|(request, mut image)| {
-                    source = image.sha256();
-                    if let Some(AddOn::Patch(patch)) = &request.add_on {
-                        image = content::patched(&image, patch, &exchange.cancel_open)
-                            .map_err(content_problem)?;
-                    }
+                let result = prepared.and_then(|(request, image)| {
                     if exchange.cancel_open.load(Ordering::Relaxed) {
                         return Err(Problem::None);
                     }
@@ -4997,7 +5016,7 @@ mod tests {
 
         player.exchange.output.lock().unwrap().pending = Pending::None;
         let game = PathBuf::from("/games/game.z64");
-        assert!(player.open(game, PathBuf::from("/profile"), None, true, false));
+        assert!(player.open(game, PathBuf::from("/profile"), true, false));
         let Ok(Action::Open(open)) = requests.try_recv() else {
             panic!("expected an open request");
         };

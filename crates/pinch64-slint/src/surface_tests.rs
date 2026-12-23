@@ -637,7 +637,11 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
             "its own cartridge save",
         ),
         ("Restore previous card…", Act::RestoreCard, "whole card"),
-        ("Import cartridge save…", Act::ImportSave, "immediately"),
+        (
+            "Import cartridge save…",
+            Act::ImportSave,
+            "choose its patch",
+        ),
     ] {
         tap(Key::Backtab);
         within_scroll(ui, "SetupPanel", label);

@@ -462,9 +462,9 @@ not for a moved patch.
 
 Only BPS patches work, one at a time. Accessories on Auto stay empty for a
 patched game that would need a known recommendation, so choose them in Game
-setup. **Import cartridge save…** can't take a save into a patched game yet.
-Pinch64 can't tell whether a patch is a good one, and it neither finds nor
-downloads patches.
+setup. To bring a save into a patched game, see [Manage
+progress](#manage-progress). Pinch64 can't tell whether a patch is a good
+one, and it neither finds nor downloads patches.
 
 ## Play a game with cheats
 
@@ -709,7 +709,9 @@ To bring progress into the profile, open **Game setup…** on Home.
 - **Import cartridge save…** asks for the save, then the matching game.
   Choosing the game or ZIP entry **creates a missing save immediately**.
   If a save exists, review the selected copy and destination before replacing
-  it. Cancel if either is wrong.
+  it. Cancel if either is wrong. For a game you play with a patch, choose its
+  `.bps` patch instead of the game, then the game the patch is for. The save
+  goes to the patched game, and the original's save stays as it was.
 - **Controller Pak files…** lets you create a blank numbered card or import
   a 32 KiB card, Mupen64Plus `.mpk` or RetroArch `.srm` into free slots.
   Check the receipt for the destination of each card. If a card is missing,
