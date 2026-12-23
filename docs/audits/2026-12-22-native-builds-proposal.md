@@ -96,6 +96,29 @@ Four rules hold the design together:
 - **Two kinds of check.** Compiled code against interpreted code is exact: same log, same RAM and registers at every checkpoint. Everything that changes timing, the kernel, the picture or the game is a route comparison with a tolerance. The replay log cannot be recorded from the exact machine, whose modelled caches make its RAM lag its own stores, and it cannot check a build that replaces the kernel.
 - **A kit never contains game code or data.** Prepared code, caches, logs and learned facts are made on the player's device or in private sessions and stay there. Shipping patches or routes needs an owner decision first, because the current [publication rule](../TESTING.md#compatibility-evidence-levels) does not cover them.
 
+### Curated data and a finite catalogue
+
+The N64 has about 388 official releases across all regions ([list](https://en.wikipedia.org/wiki/List_of_Nintendo_64_games)), and a released game does not change. Regions and revisions make more ROM images than titles; that number was not counted here. Both facts make per-game data cheaper to keep than on a platform that still grows:
+
+- A checked fact about a ROM image stays true. It needs a new check only when this project's own runtime changes, and agents can rerun those checks.
+- The work is bounded, and the most-played games can come first.
+
+So per-game data is a complement to automatic preparation and not a rival to it. The three kinds differ in what curation adds and what it costs to keep:
+
+| Kind | Automatic preparation gives | Curation adds | Cost to keep |
+|---|---|---|---|
+| Settings: timing, renderer | Safe defaults, and a sweep that finds a game's setting | The stored, checked result, so that no player repeats the sweep | Low. Data only, rechecked by a route |
+| Code map | What analysis and observation find on the player's device | Entries that an agent or a person has validated: overlays, indirect targets, names | Medium. One map per ROM image; how much carries over between revisions is not measured. Publishing one needs the decision in [section 9](#9-decisions-for-the-owner). [Zelda64RecompSyms](https://github.com/Zelda64Recomp/Zelda64RecompSyms) publishes such files, generated from a decompilation |
+| Patches | Nothing | Frame rate, widescreen and similar gains | Highest. Work per game and per revision |
+
+Three rules keep the cost manageable:
+
+- Curated data may improve a game. It is never needed to run one, which is the fallback rule above.
+- Each entry records what checked it. An entry that fails its check is dropped, not worked around.
+- Curate where a measurement shows a gain. Phase A reports each game's A1 and A2 measures twice: with the automatic map alone, and after the manual facts that A4 counts. The difference, set against the cost per fact, says whether curated maps are worth shipping. It is reported and is not a gate.
+
+This is an option to explore. Nothing else in this proposal waits for it.
+
 ## 5. Phase A — the factory test
 
 It comes first because everything in [section 6](#6-if-the-test-passes) depends on its result. It needs no player change and no product code. It runs on the research branch's runtime.
@@ -118,9 +141,9 @@ They decide three things:
 
 - **The CPU switch is worth testing and is not the main speed lever.** If compiled CPU code cost nothing, the gain in emulation-thread CPU time on this host would be at most 1.23 to 1.53 times.
 - **More of the thread goes to the graphics path than to the CPU interpreter,** in six of the seven games over the whole window, and slightly less in the seventh. That holds with and without the timer correction. So work on the graphics path goes ahead of the code generator comparison. This ranks where time goes; it is not a saving. A display-list renderer replaces that time with its own display-list parsing, transforms, texture handling and draw submission, and it leaves display-list building in the CPU interpreter, scan-out and frame-buffer write-back.
-- **There is a cheaper first target for some games.** In two of the seven, compiled RSP code returns to the core about 45,000 times per field, and 85–90% of those returns are reads of `DPC_CURRENT` in a short loop that waits for the RDP. The exact machine already recognises that loop. A scratch prototype reused its pattern recogniser on the research path, without its repeated-lap check and with a guard for a read in a taken branch's delay slot. It cut emulation-thread CPU time by about a third in one game and a fifth in the other, over three rounds, with identical state digests at 30 sampled fields per game and identical per-field guest counters. The other five games skipped nothing and moved by less than 4%, which is the noise of the comparison. A differently shaped wait loop that the recogniser does not match holds most of a third game's returns and most of what remains in one of the two.
+- **There is a cheaper first target for some games.** In two of the seven, compiled RSP code returns to the core about 45,000 times per field, and 85–90% of those returns are reads of `DPC_CURRENT` in a short loop that waits for the RDP. A second loop shape holds most of a third game's returns. [#1856](https://github.com/boburning/pinch64/pull/1856) passes the idle laps of such waits at once on the research path. It looks for no loop shape: after the read, the core's own step runs the next words ahead, and the lap is idle if they return to the read with nothing changed. In all seven games, every field's guest time, picture hash, audio hash and state hash over 3,000 fields is the same as when every lap runs. Emulation-thread CPU time fell by 31–39% in one game, 20–32% in a second and between −1% and 12% in a third, over three rounds on a host that other work shared. A fourth game passes few laps, and three pass none; those four moved between −9% and +5%, which is the noise of the comparison.
 
-  That loop was part of the graphics path above. Without it, the graphics path in those two games would be about 44% of the thread, not 56–62%, by arithmetic and not by a new measurement. It still exceeds the interpreter's share.
+  Those waits were part of the graphics path above. Without them, the graphics path in the first two games would be about 44% of the thread, not 56–62%, by arithmetic and not by a new measurement. It still exceeds the interpreter's share.
 
 A third, smaller measurement counted frames against the exact machine. **Slowdown removal is real but narrow in attract sequences.** The coarse contract drew up to 1.1% more frames in five games, and half the CPU cost brought that to 0.2–2.7%. Two of the seven are known to follow frame time. One drew 13% more frames under the coarse contract and 15% more at half the CPU cost; one stretch went from about 300 frames per 600 fields to about 590. The other drew 0.0% and 1.2% more. Heavy scenes in play were not measured.
 
@@ -135,7 +158,7 @@ Native builds are still tested, because they are the goal and because some hosts
 | A1. Can agents derive the code map without a decompilation? | Static analysis of the ROM, plus what the machine observed on discovery routes and machine play | On the scoring route, run on the interpreted base runtime, after the first action in play: the share of retired instructions that lie inside mapped functions. A function counts only if its range holds no other call target retired on that route. Against each key: reported function starts that are absent from it, and library names right, wrong and unknown |
 | A2. Does the map make a working native build? | Generate code from the map and the ROM before the run. Run it with the game's own kernel on the base runtime, with the interpreter covering the rest | Replay of the scoring route's bus log, with a checkpoint at every field: RAM and registers against the interpreter. The share of retired instructions that ran inside a compiled mapped function. The final state of a live run of the scoring route |
 | A3. Can a kit carry a gain that a player sees, checked on that game? | Find the highest slowdown-removal setting that passes the game's route. Or raise the frame rate by a method from a written catalogue, with no decompilation | Distinct game-drawn frames per guest second, in guest time. A frame is a flip to a picture that differs from the one before. The span lies between two named actions in play, chosen before the run |
-| A4. What does a game cost? | Record agent session hours, machine hours, CI minutes, and every manual fact and patch, per game. An agent session hour is an hour of wall time in which an agent session works on that game. Count work on shared tools separately | Median over the five, and the fifth against the first in the fixed order |
+| A4. What does a game cost? | Record agent session hours, machine hours, CI minutes, and every manual fact and patch, per game. An agent session hour is an hour of wall time in which an agent session works on that game. Count work on shared tools separately. Keep the A1 and A2 measures from before the first manual fact, so that both can be reported | Median over the five, and the fifth against the first in the fixed order |
 
 **Gate.** All of:
 
@@ -253,6 +276,25 @@ These are decisions, not gates: each is a yes or no on an issue, and none needs 
 | [#10](https://github.com/boburning/pinch64/issues/10): compiled CPU units in the ordinary machine | Stop further recognizers and units there. Keep the measured results |
 | Removing the native CPU path | A separate decision from the row above. The [reuse audit](2026-12-22-reuse-audit.md#5-remove-if-the-owner-decides-so) recommends it and lists what it touches. It reverses the record that the path and its regression coverage remain |
 
+### Owner's answers so far
+
+The owner gave these answers in the planning session on 2026-12-22. They take effect when this proposal merges or when the owner records them on the issues, whichever comes first. Rows not listed here are still open.
+
+| Decision | Answer |
+|---|---|
+| A per-game factory | Authorized as headless research. Phase A may start |
+| E20 checkpoints on #3 and #4 | Close as superseded, not as passed |
+| [#10](https://github.com/boburning/pinch64/issues/10): compiled CPU units in the ordinary machine | Stop further recognizers and units. Keep the measured results |
+| Kits and the publication rule | No published code maps for now. Maps stay in private sessions and the Build step derives them on the player's device. Revisit if that proves too slow, or if phase A shows that [curated entries](#curated-data-and-a-finite-catalogue) improve builds enough to be worth shipping |
+| D23 and D30: coarse timing in the player | Allowed only as a named, opt-in mode after its gate. Whether the beta ships it stays open. Exact stays the default |
+| Removing the native CPU path | Not yet. Freeze it, and decide after the code generator comparison |
+| The wait-loop change in [#1856](https://github.com/boburning/pinch64/pull/1856) | Accept into the research branch after a review of its final head |
+| Paired base-runtime against ordinary run on a real GPU | Wanted before graphics work is ranked against CPU work, not optional. It still needs the owner's machine once |
+| Community codes | Lean: re-derive effects, do not copy Project64's files. Decide before any is shipped |
+| Review of kit-only changes | Full review until several kits exist |
+
+The new goal statement, a second renderer, the adopted recompilation stack and enhancements for built games wait for their evidence, as the table above says.
+
 ### Owner confirmations
 
 Optional. Each adds evidence that agents cannot produce. None is a gate.
@@ -288,7 +330,7 @@ The [reuse audit](2026-12-22-reuse-audit.md) sorts the whole repository into reu
 ## 12. First issues to open
 
 1. Record the two decisions that phase A needs.
-2. Skip steady `DPC_CURRENT` wait loops on the base runtime, starting from the exact machine's recogniser and its repeated-lap check, and cover the second loop shape. A scratch prototype measured the gain in [section 5](#5-phase-a--the-factory-test), and [#1856](https://github.com/boburning/pinch64/pull/1856) proposes the first loop shape to the research branch with tests. Repeat the time split on a hardware GPU and in play when a host allows.
+2. Pass idle `DPC_CURRENT` waits on the base runtime. [#1856](https://github.com/boburning/pinch64/pull/1856) proposes this to the research branch with tests and the measurements in [section 5](#5-phase-a--the-factory-test). Repeat the time split on a hardware GPU and in play when a host allows.
 3. Make CPU cost a setting and sweep it in heavy scenes in play; the attract-sequence sweep is done.
 4. Choose and freeze the five games, their scoring routes and the measures.
 5. Bus log and checkpointed replay under the coarse contract, with a running instruction counter and a bus-read hook.
@@ -307,7 +349,7 @@ The [reuse audit](2026-12-22-reuse-audit.md) sorts the whole repository into reu
 - **Slowdown removal was measured in attract sequences only,** by counting flips to another frame buffer, in one run per game at two ticks and at one. Windows were not aligned in guest time, and pictures were not compared. Heavy scenes in play are unmeasured. The contract's CPU cost is a constant today; the sweep changed it in a scratch copy. The core charges no time per triangle, so only CPU-bound slowdown remains to remove.
 - **The rate rises above the original target only where game logic follows frame time.** That was confirmed for two games from outside sources: GoldenEye 007, for which Project64 ships an overclock as a default enhancement, and Perfect Dark, whose decompilation scales its update by frame time. Most games have a fixed step.
 - The time shares in section 5 are of emulation-thread CPU only, on one cloud host with a software rasterizer, in attract sequences. They are not wall time: wall time was 2.7 to 4.5 times the thread's CPU time, and the host-drawing shares may not transfer to a hardware GPU. Each figure is one run per game; two runs with the timers off differed by up to 7%. The timer correction is uneven, which is why both corrected and uncorrected graphics-path figures are given. The ranking of graphics path over interpreter holds over the whole window and not in every part of it. The timers were read by the reviewing agent and are not in Git.
-- The wait-loop prototype in section 5 is scratch code that is not in Git. A reviewing agent read it and recomputed its result. Sampled digests would not catch a difference that reconverges between samples, and only the two games that skip exercise the change. It was not run in play, with other microcode or in a build with overflow checks.
+- The wait change in section 5 was compared in attract sequences only, on one cloud host with a software rasterizer. Four of the seven games exercise it. It was not run in play or with other microcode. Its timing rounds shared the host with other work, so its ranges are wide. The research crate's tests, which cover it, are not part of CI.
 - The replay design was reviewed against the core and not built. Its log must also carry Count, Random and Cause reads, and floating-point Inexact must be masked.
 - 2× rendering has limits above native scale that are separate from D32: host Block and Tile uploads are off, interlaced fields keep native height, and scaled samples are lost on restore.
 - The thresholds in section 5 are proposals. No project result yet shows what share of play a map covers on a route it never saw.
