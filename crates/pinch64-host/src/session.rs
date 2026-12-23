@@ -286,6 +286,14 @@ impl Contract {
         }
     }
 
+    /// The SHA-256 in hex of the cartridge save that the session starts
+    /// with, if any. [`Contract::parse`] does not check it.
+    pub fn save(&self) -> Option<&str> {
+        let mut words = self.value("start").split(' ');
+        words.find(|&word| word == "save")?;
+        words.next()
+    }
+
     /// The controllers connected for the session, or `None` if the line,
     /// which [`Contract::parse`] does not check, is not one this crate
     /// writes.
@@ -412,6 +420,23 @@ mod tests {
         assert_eq!(Contract::parse(&bare).unwrap().cheats(), "");
         let none = contract(&start, &[], [false; 4]).to_text();
         assert!(none.contains("\npatches none\n") && none.contains("\nports none\n"));
+    }
+
+    #[test]
+    fn a_contract_names_only_the_cartridge_save_as_its_save() {
+        let transfer = Pak::Transfer {
+            rom: "01".repeat(32),
+            save: Some("02".repeat(32)),
+        };
+        let mut start = start(true, Some(transfer));
+        assert_eq!(contract(&start, &[], [true; 4]).save(), None);
+        let Start::Boot { save, .. } = &mut start else {
+            unreachable!()
+        };
+        *save = Some("03".repeat(32));
+        let text = contract(&start, &[], [true; 4]).to_text();
+        let read = Contract::parse(&text).unwrap();
+        assert_eq!(read.save(), Some(&*"03".repeat(32)));
     }
 
     #[test]

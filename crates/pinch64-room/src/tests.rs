@@ -615,7 +615,12 @@ fn a_guest_can_give_up_on_a_mute_host() {
         looks.set(looks.get() + 1);
         looks.get() > 3
     };
-    assert!(guest.accept_unless(&agreed(2), stop).unwrap().is_none());
+    assert!(
+        guest
+            .accept_unless(&agreed(2), |_| false, stop)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(looks.get(), 4);
     mute.join().unwrap();
 }
@@ -733,6 +738,93 @@ fn a_host_opens_with_the_longest_terms_that_a_guest_reads() {
     for delay in [2, MAX_DELAY] {
         assert!(matches!(open(delay, longest + 1), Err(Error::Terms(_))));
     }
+}
+
+const SAVE: &[u8] = &[7; 0x2_0000];
+
+fn saved() -> Contract {
+    let named = format!("start boot save {}", pinch64_host::sha256_hex(SAVE));
+    Contract::parse(&agreed(2).to_text().replace("start boot", &named)).unwrap()
+}
+
+#[test]
+fn a_guest_that_agrees_gets_the_save_that_the_contract_names() {
+    let offer = |contract| Offer::new(contract, GUEST).unwrap();
+    for (contract, save) in [(agreed(2), SAVE), (saved(), &SAVE[1..])] {
+        let refused = offer(contract).with_save(save);
+        assert!(matches!(refused, Err(Error::Terms(_))));
+    }
+    let given = || offer(saved()).with_save(SAVE).unwrap();
+    // The host's measured delay keeps it.
+    let mut host = Host::open(&[HERE], 0, given().fitting(), Door::Invited).unwrap();
+    let invite = host.invite();
+    let guest = Guest::join(&invite, SOON).unwrap();
+    assert_eq!(refusal(guest.accept(&agreed(2))), {
+        let Arrival::Refused(Error::Differs(differences)) = host.wait(SOON).unwrap() else {
+            panic!("not refused");
+        };
+        assert_eq!(differences.len(), 1);
+        Error::Differs(agreed(2).differences(&saved()))
+    });
+    let guest = Guest::join(&invite, SOON).unwrap();
+    let contract = guest.offer().contract().clone();
+    let (loads, loading) = std::sync::mpsc::channel();
+    let (go, gone_on) = std::sync::mpsc::channel();
+    let theirs = std::thread::spawn(move || {
+        let insert = |save: Box<[u8]>| {
+            loads.send(save).unwrap();
+            gone_on.recv().unwrap()
+        };
+        guest.accept_unless(&contract, insert, || false).unwrap()
+    });
+    assert_eq!(*loading.recv_timeout(SOON).unwrap(), *SAVE);
+    // The host does not start before the guest can.
+    let early = host.wait(Duration::from_millis(300)).unwrap();
+    assert!(matches!(early, Arrival::Nobody));
+    go.send(true).unwrap();
+    let _ours = joined(&mut host);
+    assert!(theirs.join().unwrap().is_some());
+
+    // One that can't load it leaves, and the host waits on.
+    let mut host = Host::open(&[HERE], 0, given(), Door::Invited).unwrap();
+    let guest = Guest::join(&host.invite(), SOON).unwrap();
+    let left = guest.accept_unless(&saved(), |_| false, || false);
+    assert!(left.unwrap().is_none());
+    let refused = host.wait(SOON).unwrap();
+    assert!(matches!(
+        refused,
+        Arrival::Refused(Error::Gone(Reason::Left))
+    ));
+    let guest = Guest::join(&host.invite(), SOON).unwrap();
+    let theirs = std::thread::spawn(|| guest.accept_unless(&saved(), |_| true, || false));
+    let _ours = joined(&mut host);
+    assert!(theirs.join().unwrap().unwrap().is_some());
+
+    // Other bytes than it names break the protocol.
+    let mut other = given();
+    other.save = Some(SAVE[1..].into());
+    let host = Host::open(&[HERE], 0, other, Door::Invited).unwrap();
+    let guest = Guest::join(&host.invite(), SOON).unwrap();
+    let error = refusal(guest.accept(&saved()));
+    assert_eq!(error, Error::Gone(Reason::Broken));
+}
+
+/// As told apart by a guest that does not close the connection itself.
+#[test]
+fn a_guest_that_differs_gets_no_byte_of_the_save() {
+    let offer = Offer::new(saved(), GUEST).unwrap();
+    let offer = offer.with_save(SAVE).unwrap();
+    let host = Host::open(&[HERE], 0, offer, Door::Invited).unwrap();
+    let invite = host.invite();
+    let differs = alone(async move || {
+        let (_connection, mut stream) = meddle(invite.addresses[0]).await;
+        say(&mut stream, &invite.secret).await;
+        let proposal = hear(&mut stream).await.unwrap();
+        assert_eq!(proposal[1..], *saved().to_text().as_bytes());
+        say(&mut stream, agreed(2).to_text().as_bytes()).await;
+        assert!(stream.1.read(&mut [0]).await.is_err());
+    });
+    differs.join().unwrap();
 }
 
 /// A player that follows the setup but speaks out of turn in the room.

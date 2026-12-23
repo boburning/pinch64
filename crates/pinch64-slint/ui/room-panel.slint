@@ -5,7 +5,7 @@ import { ActionList, WrappedButton } from "button.slint";
 import { SearchField } from "search-field.slint";
 import { Theme } from "theme.slint";
 
-export enum RoomAction { show, back, host, here, there, cheats, find, knock, join, let-in, turn-away, resume, restart, gamepads, end }
+export enum RoomAction { show, back, host, here, there, cheats, save, find, knock, join, let-in, turn-away, resume, restart, gamepads, end }
 export enum RoomStep { closed, choose, finding, hosting, joining }
 export struct RoomPanelView {
     step: RoomStep,
@@ -17,6 +17,10 @@ export struct RoomPanelView {
     cheats: string,
     // The player comes back to their row.
     cheats-focus: bool,
+    // This player hosts from a copy of their save.
+    save: bool,
+    // Joining is what the player tried last.
+    join-focus: bool,
     // The host's, once a guest can use it.
     invitation: string,
     // The game nearby that just went off the list.
@@ -59,6 +63,7 @@ export global RoomMessages {
     out property <string> setup: @tr("Couldn’t open a connection on this computer. Check your network and try again.");
     out property <string> too-many: @tr("There are too many cheat codes for a game with another player. Remove the cheats, then add fewer.");
     out property <string> no-cheats: @tr("None of the cheats that you turned on is still in this file. Remove the cheats, then add them again.");
+    out property <string> no-save: @tr("This game has no save on this computer to start from. Turn off “Start from your save”, or play the game alone first. Saves on a Controller Pak can’t be used.");
     out property <string> no-answer: @tr("The other player’s computer didn’t answer. Check that both computers are on the same network and that a firewall isn’t blocking Pinch64 on the other one.");
     out property <string> closed: @tr("This invitation is no longer open. Ask the other player for a new one.");
     out property <string> other-version: @tr("The other player has a different version of Pinch64. Install the same version on both computers.");
@@ -79,6 +84,7 @@ export global RoomMessages {
             : count == 2 ? @tr("On this computer, you are players {} and {}.", first, second)
             : @tr("On this computer, you are players {}, {} and {}.", first, second, third)
     }
+    out property <string> from-save: @tr("The game started from the host’s save.");
     out property <string> cheats-on: @tr("Cheats are on for everyone.");
     // Two sentences.
     pure public function both(first: string, second: string) -> string { @tr("{} {}", first, second) }
@@ -190,8 +196,7 @@ export component RoomPanel inherits Frame {
         // The panel gives way while a game is chosen from an archive.
         if (root.room.step == RoomStep.joining || root.choosing) {
             root.typed = root.room.invitation;
-            // With cheats, hosting comes next.
-            root.joined = root.typed != "" && root.room.cheats == "" && !root.room.cheats-focus;
+            root.joined = root.room.join-focus;
         }
     }
 
@@ -267,6 +272,20 @@ export component RoomPanel inherits Frame {
                 description: @tr("For a game that you host. Up to four can play in all.");
                 enabled: root.enabled;
                 clicked => { root.action(RoomAction.there, ""); }
+            }
+            if root.choosing : Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                private property <length> place: self.y;
+                changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
+                caption: root.room.save ? @tr("Start from your save · On") : @tr("Start from your save · Off");
+                description: @tr("For a game that you host. The other computer gets a copy of your save for this game. Your own save stays as it is.");
+                enabled: root.enabled;
+                clicked => { root.action(RoomAction.save, ""); }
+            }
+            if root.choosing && root.room.save : Line {
+                text: @tr("The other computer gets a copy of your save for this game. Your own save stays as it is.");
+                color: Theme.secondary;
             }
             if root.choosing : Action {
                 viewport: scroll.bounds;
@@ -360,7 +379,7 @@ export component RoomPanel inherits Frame {
                 }
             }
             if root.choosing : Line {
-                text: @tr("For two computers on the same network, with the same game file, patch and Pinch64 download. Up to four can play, and the host sets how many on each computer. The first on each can use the keyboard, and everyone else needs a gamepad. The game starts from the beginning. Nothing from it is saved, and your own saves stay as they are.");
+                text: @tr("For two computers on the same network, with the same game file, patch and Pinch64 download. Up to four can play, and the host sets how many on each computer. The first on each can use the keyboard, and everyone else needs a gamepad. The game starts from the beginning, unless the host starts from their save. Nothing from it is saved, and your own saves stay as they are.");
                 color: Theme.secondary;
             }
             if root.ready && !root.asked && root.room.nearby : Line {

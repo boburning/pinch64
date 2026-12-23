@@ -100,9 +100,12 @@ difference between the players.
 With `fit_delay`, the host measures the link to the guest first and takes a
 longer `delay` if the link needs one. `RoomView::delay` has it in play.
 
-A room starts the game without a save or Paks, and with the memory and
-clock that every computer gives it. It never opens the profile, so ordinary
-progress stays as it was, and progress made in a room ends with it. In play
+A room starts the game without Paks, and with the memory and clock that
+every computer gives it. It starts without a save too, unless the host names a
+profile in `save_from`: both games then start from a copy of the cartridge
+save that ordinary play alone has there, and `RoomView::save` says so. A room
+writes no progress, so ordinary progress stays as it was, and progress made in
+a room ends with it. In play
 only `Action::Return`, `Pause`, `Resume` and `Restart` are accepted. Frame
 advance, save states, cheats and Pak changes would part the two machines
 and are refused. Fast-forward, slow motion and the GameShark button do

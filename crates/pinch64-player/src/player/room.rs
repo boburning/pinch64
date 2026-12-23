@@ -3,7 +3,8 @@
 //! A game played with another player through [`pinch64_room`], on the worker
 //! thread in place of an ordinary session. Both machines start alike and get
 //! the same controllers for every request, so nothing here may depend on the
-//! profile, the time of day or what this player does outside the game.
+//! profile, the time of day or what this player does outside the game. Only a
+//! copy of the host's save can come in, for both.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -52,6 +53,10 @@ pub enum RoomPlan {
         /// Tell the local network about the room, and ask about whoever
         /// wants to join from there.
         nearby: bool,
+        /// Start both games from a copy of the cartridge save in this
+        /// profile, of ordinary play alone. The guest gets it once both
+        /// players agree on everything else.
+        save_from: Option<PathBuf>,
     },
     Join(Invite),
     /// Ask the host at this address to let this player in. Only ever on this
@@ -66,6 +71,10 @@ pub enum RoomProblem {
     Setup,
     /// So many cheat codes make no room, or these ports or this delay.
     Terms,
+    /// None of the cheats to host with is in their file any more.
+    NoCheats,
+    /// The game has no cartridge save to start from.
+    NoSave,
     /// Nothing answered at the invitation's addresses.
     NoAnswer,
     /// The invitation is not for a room that is open there now.
@@ -140,6 +149,8 @@ pub struct RoomView {
     /// The host's cheats act in the game, for both players. Known once a
     /// guest has the host's terms.
     pub cheats: bool,
+    /// The game starts from a copy of the host's save. Known as early.
+    pub save: bool,
     /// The other player is gone. Its controllers rest and the game goes on.
     pub departed: Option<Reason>,
     /// Who paused the game, while it is paused. Either player can resume it.
@@ -165,6 +176,8 @@ struct Machine {
     cartridge: Cartridge,
     /// The SHA-256 of the patch that made the game.
     patch: Option<[u8; 32]>,
+    /// The SHA-256 of the save it starts with, in hex.
+    save: Option<String>,
     hardware: LaunchHardware,
     rendered: bool,
 }
@@ -182,18 +195,32 @@ impl Machine {
     fn boot(
         (image, patch): (CartridgeImage, Option<[u8; 32]>),
         cheats: Option<&AddOn>,
+        save_from: Option<&Path>,
         rendered: bool,
     ) -> Result<Self, Problem> {
         let cartridge = Cartridge::of(&image);
         let hardware = LaunchHardware::for_play(&image, None, false).hardware;
         let cheats = match cheats {
             Some(AddOn::Cheats { file, on, .. }) => {
-                Some(read_cheats(file, on.as_deref(), &image, hardware)?.1)
+                let read = read_cheats(file, on.as_deref(), &image, hardware);
+                let read = read.map_err(|problem| match problem {
+                    // The usual advice leads to play alone.
+                    Problem::NoCheats => Problem::Room(RoomProblem::NoCheats),
+                    problem => problem,
+                })?;
+                Some(read.1)
             }
             _ => None,
         };
+        let bytes = save_from
+            .map(|profile| {
+                crate::progress::cartridge_copy(profile, &image)?
+                    .ok_or(Problem::Room(RoomProblem::NoSave))
+            })
+            .transpose()?;
+        let save = bytes.as_deref().map(pinch64_host::sha256_hex);
         let mut session =
-            CartridgeSession::boot_with_accessory(image.bytes().to_vec(), None, hardware, None)
+            CartridgeSession::boot_with_accessory(image.bytes().to_vec(), bytes, hardware, None)
                 .map_err(|error| {
                     report_error!("open game: {error}");
                     Problem::Boot
@@ -217,6 +244,7 @@ impl Machine {
             native: pinch64_core::NativeCpu::default(),
             cartridge,
             patch,
+            save,
             hardware,
             rendered,
         })
@@ -227,7 +255,7 @@ impl Machine {
         let start = Boot::Boot {
             expansion_pak: self.hardware.expansion_pak,
             eeprom_mode: self.hardware.eeprom_mode,
-            save: None,
+            save: self.save.clone(),
             clock: self
                 .session
                 .cartridge_clock()
@@ -254,6 +282,24 @@ impl Machine {
             connected,
             timeline: Timeline::Delay(delay),
         })
+    }
+
+    /// Start from the host's save, before the first request.
+    fn insert_save(&mut self, bytes: Box<[u8]>) -> Result<(), Problem> {
+        self.session
+            .reset_with_media(Some(bytes), None)
+            .map_err(|error| {
+                report_error!("room: the host's save: {error}");
+                Problem::Boot
+            })?;
+        // The renderer's device can go away.
+        match self.session.halted() {
+            Some(halt) => {
+                report_error!("room: start from the host's save: {halt:?}");
+                Err(Problem::Renderer)
+            }
+            None => Ok(()),
+        }
     }
 
     /// Start again as after a console reset. `false` if it can't go on.
@@ -300,12 +346,17 @@ fn meet(
             delay,
             fit_delay,
             nearby,
+            save_from: _,
         } => {
             let guest = ports.map(|seat| seat == RoomSeat::Guest);
             let connected = ports.map(|seat| seat != RoomSeat::Empty);
             let contract = machine.contract(connected, delay);
             let door = if nearby { Door::Nearby } else { Door::Invited };
             let mut host = Offer::new(contract, guest)
+                .and_then(|offer| match machine.session.save() {
+                    Some(save) if machine.save.is_some() => offer.with_save(save),
+                    _ => Ok(offer),
+                })
                 .map(|offer| if fit_delay { offer.fitting() } else { offer })
                 .and_then(|offer| Host::open(&addresses, 0, offer, door))
                 .map_err(|error| problem(&error))?;
@@ -325,6 +376,7 @@ fn meet(
                 delay,
                 nearby: announced.is_some(),
                 cheats: machine.session.cheats().is_some(),
+                save: machine.save.is_some(),
                 ..RoomView::default()
             };
             show(&view);
@@ -411,15 +463,31 @@ fn meet(
             view.delay = offer.delay();
             machine.take_cheats(&offer.contract().cheats());
             view.cheats = machine.session.cheats().is_some();
+            machine.save = offer.contract().save().map(String::from);
+            view.save = machine.save.is_some();
             if let Some(knock) = &mut view.knock {
                 knock.admitted = true;
             }
             let contract = machine.contract(offer.connected(), offer.delay());
+            let mut inserted = None;
+            let insert = |bytes| {
+                let result = machine.insert_save(bytes);
+                let ready = result.is_ok();
+                inserted = Some(result);
+                ready
+            };
             let room = guest
-                .accept_unless(&contract, stopped)
-                .map_err(|error| problem(&error))?
-                .ok_or(Problem::None)?;
-            Ok((room, view))
+                .accept_unless(&contract, insert, stopped)
+                .map_err(|error| problem(&error))?;
+            match inserted {
+                Some(result) => result?,
+                None if view.save && room.is_some() => {
+                    report_error!("room: the host named a save and gave none");
+                    return Err(Problem::Room(RoomProblem::Gone));
+                }
+                None => {}
+            }
+            Ok((room.ok_or(Problem::None)?, view))
         }
     }
 }
@@ -449,8 +517,11 @@ pub(super) fn play(
         return Err(Problem::None);
     }
     // A guest gets the host's cheats, so its own are not even read.
-    let own = add_on.filter(|_| matches!(request.plan, RoomPlan::Host { .. }));
-    let mut machine = Machine::boot(game, own, request.rendered)?;
+    let (own, save_from) = match &request.plan {
+        RoomPlan::Host { save_from, .. } => (add_on, save_from.as_deref()),
+        RoomPlan::Join(_) | RoomPlan::Knock(_) => (None, None),
+    };
+    let mut machine = Machine::boot(game, own, save_from, request.rendered)?;
     let (mut room, view) = meet(exchange, wake, &mut machine, request.plan)?;
     let ours = view.ports;
     {
@@ -836,7 +907,7 @@ mod tests {
     #[test]
     fn a_guest_takes_only_cheats_that_it_can_use() {
         let image = CartridgeImage::from_bytes(crate::guest::rom(vec![0x1000_ffff, 0])).unwrap();
-        let mut machine = Machine::boot((image, None), None, false).unwrap();
+        let mut machine = Machine::boot((image, None), None, None, false).unwrap();
         let mut taken = |codes: &str| {
             machine.take_cheats(codes);
             machine.contract([true; gamepad::PORTS], 0).cheats()
@@ -857,7 +928,7 @@ mod tests {
     fn a_pause_asked_for_again_is_over_once() {
         let code = vec![0x1000_ffff, 0];
         let image = CartridgeImage::from_bytes(crate::guest::rom(code)).unwrap();
-        let machine = Machine::boot((image, None), None, false).unwrap();
+        let machine = Machine::boot((image, None), None, None, false).unwrap();
         let contract = machine.contract([true, true, false, false], 0);
         let offer = Offer::new(contract.clone(), [false, true, false, false]).unwrap();
         let here = [Ipv4Addr::LOCALHOST.into()];

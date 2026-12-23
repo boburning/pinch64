@@ -138,6 +138,7 @@ fn host(game: &Path, ports: [RoomSeat; 4], delay: u32) -> (Player, Invite) {
             delay,
             fit_delay: false,
             nearby: false,
+            save_from: None,
         },
     );
     let invite = invitation(&mut player);
@@ -182,16 +183,17 @@ fn restarts(player: &Player) -> Vec<usize> {
 
 /// Run a machine of its own with the traced controllers.
 fn assert_plain_run_matches(game: &Path, trace: &[(Ports, Option<[u8; 32]>)]) {
-    assert_plain_runs_match(game, trace, &[], "");
+    assert_plain_runs_match(game, trace, &[], "", None);
 }
 
 /// The same with a new machine for each run that `restarts` begins, and with
-/// cheats.
+/// cheats and a save.
 fn assert_plain_runs_match(
     game: &Path,
     trace: &[(Ports, Option<[u8; 32]>)],
     restarts: &[usize],
     cheats: &str,
+    save: Option<&[u8]>,
 ) {
     let hardware = LaunchHardware {
         expansion_pak: true, // What an unlisted game gets.
@@ -200,7 +202,8 @@ fn assert_plain_runs_match(
     let bytes = std::fs::read(game).unwrap();
     let boot = || {
         let bytes = bytes.clone();
-        let mut plain = CartridgeSession::boot_with_accessory(bytes, None, hardware, None).unwrap();
+        let save = save.map(Box::from);
+        let mut plain = CartridgeSession::boot_with_accessory(bytes, save, hardware, None).unwrap();
         plain.set_cheats(Some(Cheats::parse(cheats, 8 << 20).unwrap()));
         plain
     };
@@ -297,6 +300,7 @@ fn both_players_see_the_delay_that_was_fitted_to_the_link() {
             delay: 0,
             fit_delay: true,
             nearby: false,
+            save_from: None,
         },
     );
     let invite = invitation(&mut host);
@@ -537,7 +541,7 @@ fn either_player_restarts_the_game_for_both() {
     let ours = trace(&host);
     assert!(theirs.len() > 120);
     assert_eq!(ours[..theirs.len()], theirs);
-    assert_plain_runs_match(&game, &ours, &restarts(&host), "");
+    assert_plain_runs_match(&game, &ours, &restarts(&host), "", None);
     end(&mut host);
 }
 
@@ -658,6 +662,7 @@ fn both_players_patch_the_game_they_play() {
         delay: 1,
         fit_delay: false,
         nearby: false,
+        save_from: None,
     };
     let mut host = Player::new(|| {}).unwrap();
     assert!(enter_patched(&mut host, &game, Some(&patch), plan));
@@ -718,6 +723,7 @@ fn the_cheats_of_the_host_act_for_both_players() {
         delay: 1,
         fit_delay: false,
         nearby: false,
+        save_from: None,
     };
     let mut host = Player::new(|| {}).unwrap();
     // One that can't be used makes no room.
@@ -750,10 +756,76 @@ fn the_cheats_of_the_host_act_for_both_players() {
         until_ran(player, ran + 40);
     }
     for player in [&host, &guest] {
-        assert_plain_runs_match(&game, &trace(player), &restarts(player), CODES);
+        assert_plain_runs_match(&game, &trace(player), &restarts(player), CODES, None);
     }
     end(&mut guest);
     end(&mut host);
+}
+
+#[test]
+fn both_games_start_from_a_copy_of_the_hosts_save() {
+    let table = Table::new();
+    let game = table.game(0);
+    let mut rom = std::fs::read(&game).unwrap();
+    rom[0x3c..0x40].copy_from_slice(b"ED\0\x30"); // 32 KiB of SRAM
+    std::fs::write(&game, &rom).unwrap();
+    let digest = CartridgeImage::from_bytes(rom).unwrap().sha256();
+    let profile = table.folder.path().join("profile");
+    let name = digest.map(|byte| format!("{byte:02x}")).concat();
+    let file = profile.join("saves").join(name).with_extension("sav");
+    let save: Vec<u8> = (0..0x8000).map(|at| (at % 251) as u8).collect();
+
+    let plan = || RoomPlan::Host {
+        addresses: vec![Ipv4Addr::LOCALHOST.into()],
+        ports: ONE_EACH,
+        delay: 1,
+        fit_delay: false,
+        nearby: false,
+        save_from: Some(profile.clone()),
+    };
+    let mut host = Player::new(|| {}).unwrap();
+    let refused = |host: &mut Player| {
+        assert!(enter(host, &game, plan()));
+        until(host, |view| view.pending == Pending::None).problem
+    };
+    assert_eq!(refused(&mut host), Problem::Room(RoomProblem::NoSave));
+    assert!(!profile.exists());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    // As in play alone, a lost save with a history isn't passed over.
+    let history = file.with_added_extension("previous");
+    std::fs::create_dir(&history).unwrap();
+    assert_eq!(refused(&mut host), Problem::MissingSaveWithHistory);
+    std::fs::remove_dir(&history).unwrap();
+    std::fs::write(&file, &save[1..]).unwrap();
+    assert_eq!(refused(&mut host), Problem::SaveSize);
+
+    std::fs::write(&file, &save).unwrap();
+    assert!(enter(&mut host, &game, plan()));
+    let invite = invitation(&mut host);
+    assert!(host.observe(false).room.unwrap().save);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    for player in [&mut host, &mut guest] {
+        let view = until(player, |view| view.phase == Phase::Playing);
+        assert!(view.room.unwrap().save);
+    }
+    hold(&mut host, A, 20);
+    hold(&mut guest, START, 20);
+    assert!(guest.request(Action::Restart));
+    for player in [&mut host, &mut guest] {
+        until(player, |view| {
+            view.room.as_ref().is_some_and(|room| room.restarts == 1)
+        });
+        let ran = requests(player);
+        until_ran(player, ran + 40);
+    }
+    // The traced states hold the save's bytes.
+    for player in [&host, &guest] {
+        assert_plain_runs_match(&game, &trace(player), &restarts(player), "", Some(&save));
+    }
+    end(&mut guest);
+    end(&mut host);
+    assert_eq!(std::fs::read(&file).unwrap(), save);
+    assert!(!history.exists());
 }
 
 #[test]
@@ -768,6 +840,7 @@ fn a_player_without_an_invitation_is_let_in_or_turned_away() {
             delay: 1,
             fit_delay: false,
             nearby: true,
+            save_from: None,
         },
     );
     let at = invitation(&mut host).addresses[0];
@@ -844,6 +917,7 @@ fn a_host_takes_only_so_many_knocks() {
             delay: 1,
             fit_delay: false,
             nearby: true,
+            save_from: None,
         },
     );
     let invite = invitation(&mut host);
@@ -912,6 +986,7 @@ fn either_side_can_give_up_before_the_room_opens() {
         delay: 1,
         fit_delay: false,
         nearby: false,
+        save_from: None,
     };
     // Nor can an invitation name every address at once.
     let everywhere = RoomPlan::Host {
@@ -920,6 +995,7 @@ fn either_side_can_give_up_before_the_room_opens() {
         delay: 1,
         fit_delay: false,
         nearby: false,
+        save_from: None,
     };
     for (refused, problem) in [
         (plan(ports), RoomProblem::Terms),
