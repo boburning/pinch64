@@ -262,6 +262,17 @@ mod tests {
     }
 
     #[test]
+    fn luma_is_rounded_down_for_each_pixel_before_the_mean() {
+        // (77 * 3) >> 8 = 0 and (150 * 2) >> 8 = 1, whose mean rounds down
+        // to 0. The mean of the weighted sums, shifted afterwards, would be
+        // ((231 + 300) / 2) >> 8 = 1.
+        let grid = Grid::new(1, 1).unwrap();
+        let rgb = picture(2, 1, 1, |x, _| if x == 0 { [3, 0, 0] } else { [0, 2, 0] });
+        let signature = Signature::of_rgb(grid, 2, 1, &rgb).unwrap();
+        assert_eq!(*signature.cells, [0]);
+    }
+
+    #[test]
     fn a_picture_smaller_than_the_grid_samples_its_nearest_pixel() {
         let grid = Grid::new(4, 1).unwrap();
         let rgb = picture(2, 1, 1, |x, _| [x as u8 * 255; 3]);

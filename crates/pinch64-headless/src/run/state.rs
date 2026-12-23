@@ -3,20 +3,27 @@
 //! State files of `cartridge run`: `--state-out REQUEST=FILE` writes the
 //! session's state before a request, and `--state FILE` starts a run there.
 //!
-//! A file is two lines of text and then the bytes of
+//! A file is four lines of text and then the bytes of
 //! [`CartridgeSnapshot::to_bytes`]:
 //!
 //! ```text
 //! pinch64-cartridge-state 1
+//! sha256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
 //! request 180
+//! render-scale 1
 //! ```
 //!
-//! `request` is the request the state was taken before, counted from the
-//! first request of the run that wrote it. The snapshot bytes name the
-//! cartridge and bind the core build, the launch hardware, the cheats and
-//! whether a renderer was attached, so the header repeats none of that.
-//! Values inside the machine state are trusted to come from this build's
-//! encoder: load only files this build wrote.
+//! `sha256` covers every byte after its own line, so the two lines below it
+//! cannot be changed apart from the machine state they describe. `request`
+//! is the request the state was taken before, counted from the first
+//! request of the run that wrote it. `render-scale` is the `--render-scale`
+//! of that run, or `none` without `--render`: the snapshot bytes say only
+//! whether a renderer was attached. They also name the cartridge and bind
+//! the core build, the launch hardware, the port accessories and the
+//! cheats, so the header repeats none of that. The digest guards against
+//! accidents, not against an author who recomputes it, and the values
+//! inside the machine state are trusted to come from this build's encoder:
+//! load only files this build wrote.
 
 use pinch64_host::{CartridgeSession, CartridgeSnapshot, RestoreError, sha256_hex};
 use std::path::{Path, PathBuf};
@@ -42,7 +49,8 @@ pub struct StateOptions {
     /// covers only the requests this run performs. Load only your own
     /// files: the state is trusted, and bound to this build. Excludes
     /// options that describe a run from its first request or keep their
-    /// own place in it.
+    /// own place in it. --roundtrip-after and --cpu-interval must name a
+    /// request this run performs.
     #[arg(long, value_name = "FILE", conflicts_with_all = [
         "movie", "movie_out", "poll_input", "verify_trace", "input_digest", "voice_unit",
         "snap_station", "pak_change", "disk_change", "code_record",
@@ -53,8 +61,11 @@ pub struct StateOptions {
     /// Repeatable, once per request; REQUEST must be less than --fields.
     /// The file holds all of guest memory, so keep one made from a private
     /// game private. A state that cannot be taken or written, or whose
-    /// request the run does not reach, fails the run.
-    #[arg(long, value_name = "REQUEST=FILE", value_parser = planned_state)]
+    /// request the run does not reach, fails the run. Excludes what no
+    /// --state run can go on with: a Voice Recognition Unit, the Snap
+    /// Station and --poll-input.
+    #[arg(long, value_name = "REQUEST=FILE", value_parser = planned_state,
+          conflicts_with_all = ["voice_unit", "snap_station", "poll_input"])]
     state_out: Vec<(u32, PathBuf)>,
 }
 
@@ -87,32 +98,49 @@ impl StateOptions {
             .map(|(_, path)| ("--state-out", path.as_path()))
     }
 
-    /// Refuse an output that exists: a state file is always a new file.
+    /// Refuse an output that exists, or whose directory does not: a state
+    /// file is always a new file, and the run should not find out in its
+    /// middle that it cannot be created.
     pub fn check_outputs(&self) -> Result<(), String> {
-        match self
-            .state_out
-            .iter()
-            .find(|(_, path)| path.symlink_metadata().is_ok())
-        {
-            Some((_, path)) => Err(format!(
-                "--state-out: {} already exists; name a new file",
-                path.display()
-            )),
-            None => Ok(()),
+        for (_, path) in &self.state_out {
+            if path.symlink_metadata().is_ok() {
+                return Err(format!(
+                    "--state-out: {} already exists; name a new file",
+                    path.display()
+                ));
+            }
+            let parent = match path.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent,
+                _ => Path::new("."),
+            };
+            if !parent.is_dir() {
+                return Err(format!(
+                    "--state-out {}: {} is not an existing directory",
+                    path.display(),
+                    parent.display()
+                ));
+            }
         }
+        Ok(())
     }
 
-    /// Read the `--state` file, if any, for a run of `requests` requests.
-    /// Nothing is restored yet.
-    pub fn read(&self, requests: u32) -> Result<Option<Resume>, String> {
+    /// Read the `--state` file, if any, for a run of `requests` requests
+    /// that renders at `scale`, or not at all. Nothing is restored yet.
+    pub fn read(&self, requests: u32, scale: Option<u32>) -> Result<Option<Resume>, String> {
         self.state
             .as_deref()
-            .map(|path| Resume::read(path, requests))
+            .map(|path| Resume::read(path, requests, scale))
             .transpose()
     }
 
-    /// The states to write in a run of requests `first..requests`.
-    pub fn plan(&self, first: u32, requests: u32) -> Result<StateOuts<'_>, String> {
+    /// The states to write in a run of requests `first..requests` that
+    /// renders at `scale`, or not at all.
+    pub fn plan(
+        &self,
+        first: u32,
+        requests: u32,
+        scale: Option<u32>,
+    ) -> Result<StateOuts<'_>, String> {
         let mut planned: Vec<_> = self
             .state_out
             .iter()
@@ -134,6 +162,7 @@ impl StateOptions {
             ));
         }
         Ok(StateOuts {
+            scale,
             entries: planned
                 .into_iter()
                 .map(|(before_request, path)| Entry {
@@ -146,19 +175,36 @@ impl StateOptions {
     }
 }
 
-/// The two header lines of a state taken before `request`.
-fn header(request: u32) -> String {
-    format!("{TAG} {VERSION}\nrequest {request}\n")
+/// What a state file says before its snapshot bytes.
+#[derive(Debug, Eq, PartialEq)]
+struct Header {
+    /// The request the state was taken before.
+    request: u32,
+    /// The `--render-scale` of the run that wrote it, if it rendered.
+    scale: Option<u32>,
 }
 
-/// Split a state file into the request it was taken before and its
-/// snapshot bytes.
-fn parse(bytes: &[u8]) -> Result<(u32, &[u8]), String> {
-    let invalid = || String::from("not a Pinch64 cartridge state file");
+/// A whole state file: the header of `header` and then `snapshot`.
+fn encode(header: &Header, snapshot: &[u8]) -> Vec<u8> {
+    let scale = header
+        .scale
+        .map_or_else(|| String::from("none"), |scale| scale.to_string());
+    let mut covered = format!("request {}\nrender-scale {scale}\n", header.request).into_bytes();
+    covered.extend_from_slice(snapshot);
+    let mut file = format!("{TAG} {VERSION}\nsha256 {}\n", sha256_hex(&covered)).into_bytes();
+    file.append(&mut covered);
+    file
+}
+
+/// Split a state file into its header and its snapshot bytes.
+fn parse(bytes: &[u8]) -> Result<(Header, &[u8]), String> {
     fn line(bytes: &[u8]) -> Option<(&str, &[u8])> {
         let end = bytes.iter().position(|&byte| byte == b'\n')?;
         Some((std::str::from_utf8(&bytes[..end]).ok()?, &bytes[end + 1..]))
     }
+    let invalid = || String::from("not a Pinch64 cartridge state file");
+    // A first line that is cut short is no state file either: nothing of it
+    // can be told from another file that starts the same way.
     let (version, rest) = line(bytes)
         .and_then(|(first, rest)| Some((first.strip_prefix(TAG)?.strip_prefix(' ')?, rest)))
         .ok_or_else(invalid)?;
@@ -171,9 +217,28 @@ fn parse(bytes: &[u8]) -> Result<(u32, &[u8]), String> {
         }
         None => return Err(invalid()),
     }
-    line(rest)
-        .and_then(|(second, rest)| Some((decimal(second.strip_prefix("request ")?)?, rest)))
-        .ok_or_else(invalid)
+    let damaged = || String::from("the state file is damaged or was cut short");
+    let (sha256, covered) = line(rest)
+        .and_then(|(second, rest)| Some((second.strip_prefix("sha256 ")?, rest)))
+        .ok_or_else(damaged)?;
+    if sha256 != sha256_hex(covered) {
+        return Err(damaged());
+    }
+    // This build's encoder wrote what the digest covers, or someone who
+    // recomputed it did.
+    let (request, rest) = line(covered)
+        .and_then(|(third, rest)| Some((decimal(third.strip_prefix("request ")?)?, rest)))
+        .ok_or_else(damaged)?;
+    let (scale, snapshot) = line(rest)
+        .and_then(|(fourth, rest)| {
+            let scale = match fourth.strip_prefix("render-scale ")? {
+                "none" => None,
+                scale => Some(decimal(scale)?),
+            };
+            Some((scale, rest))
+        })
+        .ok_or_else(damaged)?;
+    Ok((Header { request, scale }, snapshot))
 }
 
 /// What the report says of one state file.
@@ -202,14 +267,24 @@ pub struct Resume {
 }
 
 impl Resume {
-    fn read(path: &Path, requests: u32) -> Result<Self, String> {
+    fn read(path: &Path, requests: u32, scale: Option<u32>) -> Result<Self, String> {
         let label = format!("--state {}", path.display());
         let file = crate::case::read_bounded(path, STATE_LIMIT, "--state")
             .map_err(|error| error.to_string())?;
-        let (before_request, _) = parse(&file).map_err(|error| format!("{label}: {error}"))?;
+        let (header, _) = parse(&file).map_err(|error| format!("{label}: {error}"))?;
+        let before_request = header.request;
         if before_request >= requests {
             return Err(format!(
-                "{label}: the state is of a run before its request {before_request}, so --fields must be greater than {before_request}"
+                "{label}: the state was written before request {before_request}, which a run of {requests} requests does not reach; give the --fields of the run that wrote it, or more"
+            ));
+        }
+        // Whether both render at all is the snapshot's to refuse, at the
+        // restore.
+        if let (Some(written), Some(scale)) = (header.scale, scale)
+            && written != scale
+        {
+            return Err(format!(
+                "{label}: the state was written with --render-scale {written}, so use it"
             ));
         }
         let report = StateFile {
@@ -248,6 +323,9 @@ impl Resume {
                     RestoreError::OtherHardware => {
                         ": use the --expansion-pak, --buffered-eeprom, --is-viewer, --sd-card and 64DD choices it was written with"
                     }
+                    RestoreError::OtherAccessories => {
+                        ": that includes a mouse and any other accessory in a controller port"
+                    }
                     _ => "",
                 };
                 format!("{}: {error}{hint}", self.label)
@@ -266,6 +344,8 @@ struct Entry<'a> {
 
 /// The `--state-out` files of a run, in request order.
 pub struct StateOuts<'a> {
+    /// The run's `--render-scale`, if it renders, for each file's header.
+    scale: Option<u32>,
     entries: Vec<Entry<'a>>,
 }
 
@@ -281,7 +361,11 @@ impl StateOuts<'_> {
         else {
             return true;
         };
-        let outcome = write(session, request, entry.path);
+        let header = Header {
+            request,
+            scale: self.scale,
+        };
+        let outcome = write(session, &header, entry.path);
         let written = outcome.is_ok();
         entry.outcome = Some(outcome);
         written
@@ -345,17 +429,16 @@ impl StateOuts<'_> {
     }
 }
 
-/// Write the state of `session`, which is before `request`, to the new
-/// private file `path`.
-fn write(session: &CartridgeSession, request: u32, path: &Path) -> Result<StateFile, String> {
+/// Write the state of `session`, with `header`, to the new private file
+/// `path`.
+fn write(session: &CartridgeSession, header: &Header, path: &Path) -> Result<StateFile, String> {
     // Not expected between the requests of a run: a halt ends the run, and
     // a renderer publishes a request's output within it. If it happens, the
     // run fails here instead of taking the state at another request.
     let snapshot = session
         .snapshot()
         .ok_or("no state can be taken here: RDP output is pending or the renderer stopped")?;
-    let mut file = header(request).into_bytes();
-    file.extend(snapshot.to_bytes());
+    let file = encode(header, &snapshot.to_bytes());
     drop(snapshot);
     if file.len() as u64 > STATE_LIMIT {
         return Err(format!(
@@ -365,7 +448,7 @@ fn write(session: &CartridgeSession, request: u32, path: &Path) -> Result<StateF
     }
     super::write_new_private(path, &file).map_err(|error| error.to_string())?;
     Ok(StateFile {
-        before_request: request,
+        before_request: header.request,
         bytes: file.len(),
         sha256: sha256_hex(&file),
     })
@@ -375,14 +458,83 @@ fn write(session: &CartridgeSession, request: u32, path: &Path) -> Result<StateF
 mod tests {
     use super::*;
 
+    /// SHA-256 of `request 180\nrender-scale 2\nsnapshot\nbytes\0`, from
+    /// `printf 'request 180\nrender-scale 2\nsnapshot\nbytes\0' | sha256sum`.
+    const DIGEST: &str = "2e313ffb63e326e6a5dd3d5c129545efbf20e60133060bb5983040918564091d";
+
+    fn rendered(request: u32) -> Header {
+        Header {
+            request,
+            scale: Some(2),
+        }
+    }
+
     #[test]
-    fn a_header_names_the_request_before_the_snapshot_bytes() {
-        let mut file = header(180).into_bytes();
-        assert_eq!(file, b"pinch64-cartridge-state 1\nrequest 180\n");
-        file.extend(b"snapshot\nbytes\0");
-        assert_eq!(parse(&file), Ok((180, &b"snapshot\nbytes\0"[..])));
-        assert_eq!(parse(header(0).as_bytes()), Ok((0, &[][..])));
-        assert_eq!(parse(header(u32::MAX).as_bytes()), Ok((u32::MAX, &[][..])));
+    fn a_header_binds_the_request_and_scale_to_the_snapshot_bytes() {
+        let file = encode(&rendered(180), b"snapshot\nbytes\0");
+        let expected = format!(
+            "pinch64-cartridge-state 1\nsha256 {DIGEST}\nrequest 180\nrender-scale 2\nsnapshot\nbytes\0"
+        );
+        assert_eq!(file, expected.as_bytes());
+        assert_eq!(parse(&file), Ok((rendered(180), &b"snapshot\nbytes\0"[..])));
+        for header in [
+            Header {
+                request: 0,
+                scale: None,
+            },
+            Header {
+                request: u32::MAX,
+                scale: Some(1),
+            },
+        ] {
+            let file = encode(&header, b"");
+            assert_eq!(parse(&file), Ok((header, &[][..])));
+        }
+    }
+
+    #[test]
+    fn a_changed_or_cut_file_is_refused() {
+        let damaged = Err(String::from("the state file is damaged or was cut short"));
+        let file = encode(&rendered(2), b"snapshot bytes");
+        let text = String::from_utf8(file.clone()).unwrap();
+        // Another request or scale for the same machine state.
+        for (from, to) in [
+            ("request 2\n", "request 5\n"),
+            ("render-scale 2\n", "render-scale 1\n"),
+            ("render-scale 2\n", "render-scale none\n"),
+            ("snapshot bytes", "snapshot bytez"),
+            ("snapshot bytes", "snapshot bytes\0"),
+            ("render-scale 2\n", "render-scale 2\n\n"),
+        ] {
+            assert!(text.contains(from));
+            assert_eq!(parse(text.replace(from, to).as_bytes()), damaged, "{to:?}");
+        }
+        // Every proper prefix that keeps the first line.
+        let first = text.find('\n').unwrap() + 1;
+        for length in first..file.len() {
+            assert_eq!(parse(&file[..length]), damaged, "{length} bytes");
+        }
+        // A digest that holds, over lines this build does not write.
+        for covered in [
+            &b""[..],
+            b"request 2\n",
+            b"request 2\nrender-scale\n",
+            b"request 2\nrender-scale 0x2\n",
+            b"request -2\nrender-scale 2\n",
+            b"request 4294967296\nrender-scale 2\n",
+            b"requests 2\nrender-scale 2\n",
+            b"render-scale 2\nrequest 2\n",
+            b"request 2\r\nrender-scale 2\n",
+        ] {
+            let mut file = format!("{TAG} 1\nsha256 {}\n", sha256_hex(covered)).into_bytes();
+            file.extend_from_slice(covered);
+            assert_eq!(
+                parse(&file),
+                damaged,
+                "{:?}",
+                String::from_utf8_lossy(covered)
+            );
+        }
     }
 
     #[test]
@@ -391,16 +543,10 @@ mod tests {
         for file in [
             &b""[..],
             b"pinch64-cartridge-state 1",
-            b"pinch64-cartridge-state 1\n",
-            b"pinch64-cartridge-state 1\nrequest 3",
-            b"pinch64-cartridge-state 1\nrequest\n",
-            b"pinch64-cartridge-state 1\nrequest -3\n",
-            b"pinch64-cartridge-state 1\nrequest +3\n",
-            b"pinch64-cartridge-state 1\nrequest 4294967296\n",
-            b"pinch64-cartridge-state 1\nrequests 3\n",
-            b"pinch64-cartridge-state 1\r\nrequest 3\n",
+            b"pinch64-cartridge-state 1\r\nsha256 0\n",
             b"pinch64-cartridge-state\nrequest 3\n",
             b"pinch64-cartridge-state one\nrequest 3\n",
+            b"pinch64-cartridge-state +1\nrequest 3\n",
             b"pinch64-cartridge-states 1\nrequest 3\n",
             b"pinch64-session-recovery 1\nrequests 3\n",
             b"pinch64/cartridge-snapshot/v5\0",
@@ -413,8 +559,9 @@ mod tests {
                 String::from_utf8_lossy(file)
             );
         }
+        // The version is read before anything it may have changed.
         assert_eq!(
-            parse(b"pinch64-cartridge-state 2\nrequest 3\n"),
+            parse(b"pinch64-cartridge-state 2\nanything"),
             Err(String::from(
                 "state file version 2, but this build reads version 1"
             ))

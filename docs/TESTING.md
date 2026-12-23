@@ -1195,6 +1195,10 @@ the run does not perform, or that scans out no picture (`no_field`,
 `DIR` must exist when the run starts. Files are always new, with mode 0600
 on Unix subject to umask. If one exists or cannot be written, the run
 stops after that request and fails; use a new directory for each run.
+No other output of the run may name a file in `DIR`, however the
+directory is spelled: `--scanout`, `--save-out` and the Pak exports
+replace their file, and a replaced picture would still be listed with
+the signature of the one first written. That is refused before boot.
 JSON `shots[]` lists each written picture's `request`, `file` name
 (without the directory) and `signature`. Text prints `Shot request N FILE
 SIGNATURE`.
@@ -1649,12 +1653,11 @@ To go on from the middle of a run in another process, write a state file
 and start from it. `--state-out REQUEST=FILE` (repeatable, one per
 request, `REQUEST` less than `--fields`) writes the session's state
 before that request, counted from 0 like script fields, to a new file.
-`--state FILE` boots the same image with the same memory choices, save,
-Paks, other media, cheats and `--render` choice, restores the state and
-goes on at that request. `--fields`, `--input` fields and every request
-number in the report still count from the first request of the run that
-wrote the file, so the same `--input` and `--fields` give the fields an
-uninterrupted run gives.
+`--state FILE` boots the same image with the same launch choices, restores
+the state and goes on at that request. `--fields`, `--input` fields and
+every request number in the report still count from the first request of
+the run that wrote the file, so the same `--input` and `--fields` give the
+fields an uninterrupted run gives.
 
 ```sh
 pinch64 cartridge run --fields 600 --input route.script --render \
@@ -1664,28 +1667,63 @@ pinch64 cartridge run --fields 900 --input route.script --render \
 ```
 
 The second run performs requests 480 to 899 only. Its `fields[]` starts at
-`index` 481 and its trace rows at 480. Its `audio` totals, `save` and
-`paks` initial digests, native and RSP counters, `--until-*` objectives,
-IS-Viewer text and the first `picture.delta` describe this process: the
-requests it ran and the media it booted with before the restore. Its
-`state_digest` and later fields equal the uninterrupted run's. A request
-number below the state's is never reached: a `--state-out` there is refused,
-a `--shot-fields` selection or `--gameshark-press` there does nothing, and
-a `--roundtrip-after` or `--cpu-interval` there fails as not reached.
+`index` 481 and its trace rows at 480. Its `state_digest` and its fields
+equal the uninterrupted run's, with three exceptions: the first
+`picture.delta` is `null`, with `--ai-activity` the buffers that were
+queued at the restore count as unpaired, as after `--roundtrip-after`,
+and per-request `execution` counters start from engines that have
+compiled nothing yet. Every other member that is a total, a counter, a
+digest of what the run put out or a first occurrence covers only the
+requests this process performed, and so differs from the uninterrupted
+run's: the `audio` totals, `cheats.stores`, `eeprom_activity`, Rumble
+motor counts, IS-Viewer and SC64 USB text, the native and RSP `execution`
+counters, the `--symbols` first exception and the `--until-*` objectives.
+The `save` and `paks` initial digests are of the media this process booted
+with, before the restore replaced their contents. `--scanout` writes the
+last picture this process scanned out. If none of its requests scans one
+out, it fails with `no field was scanned out`, where the uninterrupted
+run would have written an older picture.
 
-A file is the line `pinch64-cartridge-state 1`, the line `request N` and
-then the session's encoded checkpoint, the same bytes `--roundtrip-after`
-exercises. It holds all of guest memory, so a file made from a private
-game is private: keep it out of Git and out of shared reports. It names
-the cartridge by digest and restores only in a build of the same core
-sources, with the same launch hardware, Pak types, Game Boy ROMs, SD card
-and 64DD media, cheats and renderer choice. It holds the save, Controller
-Pak and Game Boy RAM contents of its moment, which replace what the
-second run booted with. The values inside it are trusted to come from
-this build's encoder, and only a checksum guards them: load only files
-you wrote yourself, and write them again after a rebuild. The file is
-created with mode 0600 on Unix subject to umask, is never a replacement
-for an existing file, and is refused above 64 MiB.
+A request number below the state's is never reached. A `--state-out`,
+`--roundtrip-after` or `--cpu-interval` there is refused before boot. A
+`--shot-fields` selection or `--gameshark-press` there does nothing.
+
+A file is four lines of text and then the session's encoded checkpoint,
+the same bytes `--roundtrip-after` exercises:
+
+```text
+pinch64-cartridge-state 1
+sha256 SHA-256 of every byte after this line
+request 480
+render-scale 1
+```
+
+`render-scale` is `none` for a run without `--render`. The digest binds
+the request and the scale to the machine state, so a file with an edited
+header or cut short is refused. It guards against accidents only: anyone
+can compute it again. The values inside the checkpoint are trusted to
+come from this build's encoder. Load only files you wrote yourself, and
+write them again after a rebuild.
+
+A state is refused unless the second run has:
+
+- the same cartridge image, PIF ROM and build of the core sources;
+- the same `--expansion-pak`, `--is-viewer` and `--buffered-eeprom`
+  choices, SC64 board, `--sd-card` image and 64DD drive, IPL and disk;
+- the same accessory in each controller port: Pak type, Game Boy ROM,
+  mouse or other device;
+- the same cheat codes, or none;
+- `--render` if the first run had it, and then the same `--render-scale`.
+
+It is not bound to the execution engine, the Vulkan device, the input or
+the contents of the `--save` and Pak files. The state holds the save,
+Controller Pak and Game Boy RAM contents of its moment, which replace
+what the second run booted with. It also holds all of guest memory, so a
+file made from a private game is private: keep it out of Git and out of
+shared reports. The file is created with mode 0600 on Unix subject to
+umask and is never a replacement for an existing file. Its directory must
+exist when the run starts. A state above 64 MiB is neither written nor
+read.
 
 JSON `states[]` lists each `--state-out` in request order with
 `before_request` and `status`: `written`, with the file's `bytes` and
@@ -1706,11 +1744,14 @@ restored before request N …`).
 `--state` excludes what describes a run from its first request or keeps
 its own place in it: `--movie`, `--movie-out`, `--poll-input`,
 `--verify-trace`, `--input-digest`, `--voice-unit`, `--snap-station`,
-`--pak-change`, `--disk-change` and `--code-record`. A state written
-after a Pak or disk change restores only into a run that boots with the
-Paks and disk it held then. `--state-out` has no exclusions. Neither
-changes the shared script format, and a state is not a movie: it carries
-no input, so keep the script with it.
+`--pak-change`, `--disk-change` and `--code-record`. `--state-out`
+excludes what no `--state` run could go on with: `--voice-unit` and a
+movie that plugs the unit in, `--snap-station`, and `--poll-input`, whose
+place in the input is not in the file. The others can write a state. One
+written after a Pak or disk change restores only into a run that boots
+with the Paks and disk it held then. Neither option changes the shared
+script format, and a state is not a movie: it carries no input, so keep
+the script with it.
 
 Use `--input-digest` to compare the controller states delivered to the
 worker across runs. Text reports `Input SHA-256` and JSON adds
@@ -1893,16 +1934,19 @@ For example, when the build lacks the requested renderer, the result is
 
 Check `format` before interpreting a report. Startup stages are
 `output_paths` (destination checks, including an existing
-`--sd-card-out`, `--disk-out`, `--code-record`, `--movie-out` or `--state-out` file and a `--shots` directory that does not exist), `read_image` (also the `--sd-card` image and 64DD IPL and disk images), `read_save`,
+`--sd-card-out`, `--disk-out`, `--code-record`, `--movie-out` or `--state-out` file, a `--state-out` or `--shots` directory that does not exist, and another output inside the `--shots` directory), `read_image` (also the `--sd-card` image and 64DD IPL and disk images), `read_save`,
 `read_pak` (Pak files or conflicting assignments), `boot`
 (including image or save rejection), `input` (script or movie loading or validation, a movie whose request
 count differs from `--fields`, a roundtrip boundary outside the request budget,
-or a `--state-out` request given twice or outside the requests the run performs),
+a `--state-out` request given twice, a `--state-out`, `--roundtrip-after` or
+`--cpu-interval` request outside the requests the run performs,
+or `--state-out` with a movie that plugs in a Voice Recognition Unit),
 `contract` (`cartridge rollback` writing its session contract or refusing
 another peer's), `resume` (a `--state` file that cannot be read, is not a
-state file of this version, does not precede the last request, or that the
+state file of this version, is damaged or cut short, does not precede the
+last request, was written at another `--render-scale`, or that the
 booted session refuses: another image, build, memory size or other launch
-hardware, Paks, cheats or `--render` choice, or damaged bytes; also
+hardware, port accessories, cheats or `--render` choice; also
 `cartridge rollback --resume`), `room` (`cartridge room` not meeting the other player or its
 terms) and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
 Other startup failures, including Vulkan initialization failures, give
@@ -2059,9 +2103,14 @@ The state-file tests take the uninterrupted run as the expectation: a
 second process that starts from a state must report the same later fields,
 trace rows, pictures and final state digest. Their guests fold every poll
 reply into RDRAM, sound and the picture, so the result depends on the
-whole input history. They also check each refusal above. The picture tests
-recompute each signature, `luma` and `delta` from the written PPM pixels by
-the rule above; the pixels themselves are the renderer's.
+whole input history. They also check each refusal above, a state with a
+save, a Controller Pak, cheats, the Expansion Pak and the native engine,
+and, on Unix, a write that fails under a file size limit. A state above
+64 MiB is not reached by a public guest, so only the read limit is
+tested. The picture tests recompute each signature, `luma` and `delta`
+from the written PPM pixels by the rule above, and compare the middle of
+one signature with a literal derived by hand from the guest's rectangle;
+the pixels themselves are the renderer's.
 A third guest plays one 64-frame AI buffer from its own payload at the
 slowest rate, so it spans field requests. The test expects those exact
 frames, in order, at the programmed rate, from the field digests and the run

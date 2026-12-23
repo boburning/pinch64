@@ -46,6 +46,60 @@ fn fields(report: &Value) -> &[Value] {
     report["fields"].as_array().unwrap()
 }
 
+/// The `request` and `render-scale` lines of a state file, after checking
+/// its `sha256` line by the documented rule: it covers every later byte.
+fn header_lines(file: &[u8]) -> [String; 2] {
+    let rest = file
+        .strip_prefix(b"pinch64-cartridge-state 1\nsha256 ")
+        .expect("a state file's first lines");
+    let (digest, covered) = rest.split_at(64);
+    let covered = covered.strip_prefix(b"\n").unwrap();
+    assert_eq!(std::str::from_utf8(digest).unwrap(), sha256_hex(covered));
+    let mut lines = covered.splitn(3, |&byte| byte == b'\n');
+    [(); 2].map(|()| String::from_utf8(lines.next().unwrap().to_vec()).unwrap())
+}
+
+/// The text report of a run, whatever its exit status.
+fn run_text(rom: &Path, arguments: &[&str]) -> (Output, String) {
+    let output = pinch64(&[&["cartridge", "run"], arguments, &[rom.to_str().unwrap()]].concat());
+    let text = String::from_utf8(output.stdout.clone()).unwrap();
+    (output, text)
+}
+
+/// Write the state before `request` of the run `common` to a new file
+/// `name`, expecting the report of the same run without it, `plain`.
+fn write_state(
+    scratch: &Scratch,
+    rom: &Path,
+    common: &[&str],
+    request: u32,
+    name: &str,
+    plain: &Value,
+) -> PathBuf {
+    let state = scratch.0.join(name);
+    let planned = format!("{request}={}", state.display());
+    let (output, writing) = run_json(rom, &[common, &["--state-out", &planned]].concat());
+    assert!(output.status.success(), "{name}: {writing}");
+    assert_eq!(writing["states"][0]["status"], "written", "{name}");
+    assert_eq!(&without(writing, &["states"]), plain, "{name}");
+    state
+}
+
+/// Go on from `state`, written before `request`, with the run `common`,
+/// and expect the later fields and the final machine of `plain`.
+fn assert_continues(rom: &Path, common: &[&str], state: &Path, request: usize, plain: &Value) {
+    let resume = ["--state", state.to_str().unwrap()];
+    let (output, resumed) = run_json(rom, &[common, &resume].concat());
+    assert!(output.status.success(), "{common:?}: {resumed}");
+    assert_eq!(resumed["state"]["before_request"], request, "{common:?}");
+    assert_eq!(
+        fields(&resumed),
+        &fields(plain)[request..],
+        "{common:?}: fields"
+    );
+    assert_eq!(resumed["state_digest"], plain["state_digest"], "{common:?}");
+}
+
 #[test]
 fn a_run_from_a_state_file_continues_as_the_uninterrupted_run() {
     let scratch = Scratch::new("state");
@@ -79,8 +133,7 @@ fn a_run_from_a_state_file_continues_as_the_uninterrupted_run() {
     let (output, writing) = run_json(&rom, &[&common[..], &["--state-out", &planned]].concat());
     assert!(output.status.success(), "{writing}");
     let file = std::fs::read(&state).unwrap();
-    let header = b"pinch64-cartridge-state 1\nrequest 3\n";
-    assert!(file.starts_with(header));
+    assert_eq!(header_lines(&file), ["request 3", "render-scale none"]);
     // A whole 4 MiB of RDRAM follows the header.
     assert!(file.len() > 4 << 20, "{}", file.len());
     let written = serde_json::json!({
@@ -147,24 +200,37 @@ fn a_run_from_a_state_file_continues_as_the_uninterrupted_run() {
     assert_eq!(fields(&resumed), &fields(&plain)[3..6]);
     assert_eq!(resumed["state_digest"], plain_short["state_digest"]);
 
-    // The text report numbers its fields the same way.
-    let output = pinch64(
-        &[
-            &["cartridge", "run"],
-            &common[..],
-            &resume,
-            &[rom.to_str().unwrap()],
-        ]
-        .concat(),
+    // The text report numbers its fields the same way and names both files.
+    let again = scratch.0.join("before-5-again.state");
+    let planned = format!("5={}", again.display());
+    let (output, text) = run_text(
+        &rom,
+        &[&common[..], &resume, &["--state-out", &planned]].concat(),
     );
-    assert!(output.status.success());
-    let text = String::from_utf8(output.stdout).unwrap();
-    let restored = format!(
-        "State file restored before request 3 {} bytes SHA-256 {}",
-        file.len(),
-        sha256_hex(&file)
+    assert!(output.status.success(), "{text}");
+    // The same state as the JSON run's, so the same bytes.
+    let again = std::fs::read(&again).unwrap();
+    assert!(again == std::fs::read(&later).unwrap());
+    let state_lines: Vec<_> = text
+        .lines()
+        .filter(|line| line.starts_with("State file "))
+        .collect();
+    assert_eq!(
+        state_lines,
+        [
+            format!(
+                "State file restored before request 3 {} bytes SHA-256 {}",
+                file.len(),
+                sha256_hex(&file)
+            ),
+            format!(
+                "State file written before request 5 {} bytes SHA-256 {}",
+                again.len(),
+                sha256_hex(&again)
+            ),
+        ],
+        "{text}"
     );
-    assert!(text.lines().any(|line| line == restored), "{text}");
     let field_lines: Vec<_> = text
         .lines()
         .filter(|line| line.starts_with("Field "))
@@ -239,27 +305,60 @@ fn a_state_file_for_another_run_is_refused_before_the_first_request() {
         "resume",
         "the state was saved with other console hardware: use the --expansion-pak",
     );
-    // A file cut short in its machine state, in its header, and to nothing.
+    // A file cut short in its machine state, after its header, in its
+    // header, in its first line, and to nothing.
+    let cut_short = "the state file is damaged or was cut short";
+    let header = file.len() - {
+        let mut lines = file.splitn(5, |&byte| byte == b'\n');
+        lines.nth(4).unwrap().len()
+    };
+    assert!(file[..header].ends_with(b"\nrender-scale none\n"));
     for (keep, text) in [
-        (file.len() - 100, "the state is damaged"),
-        (file.len() / 2, "the state is damaged"),
-        (40, "the state"),
-        (30, "not a Pinch64 cartridge state file"),
+        (file.len() - 100, cut_short),
+        (file.len() / 2, cut_short),
+        (header, cut_short),
+        (header - 8, cut_short),
+        (26, cut_short),
+        (20, "not a Pinch64 cartridge state file"),
         (0, "not a Pinch64 cartridge state file"),
     ] {
         let cut = scratch.file("cut.state", &file[..keep]);
         refuse(&rom, with(&resume(&cut)), "resume", text);
     }
-    // A flipped bit in guest memory.
+    // A blank line after the header, and a flipped bit in guest memory.
+    let mut padded = file.clone();
+    padded.insert(header, b'\n');
+    let padded = scratch.file("padded.state", &padded);
+    refuse(&rom, with(&resume(&padded)), "resume", cut_short);
     let mut damaged = file.clone();
     let middle = damaged.len() / 2;
     damaged[middle] ^= 1;
     let damaged = scratch.file("damaged.state", &damaged);
+    refuse(&rom, with(&resume(&damaged)), "resume", cut_short);
+    // The header's request belongs to its machine state: the state before
+    // request 3 does not pass for the one before request 5, or 2.
+    for request in *b"52" {
+        let mut moved = file.clone();
+        let at = header - "3\nrender-scale none\n".len();
+        assert_eq!(moved[at], b'3');
+        moved[at] = request;
+        assert_eq!(
+            &moved[at - 8..header],
+            format!("request {}\nrender-scale none\n", request as char).as_bytes()
+        );
+        let moved = scratch.file("moved.state", &moved);
+        refuse(&rom, with(&resume(&moved)), "resume", cut_short);
+    }
+    // A file past the size this command reads, without reading it all.
+    let large = scratch.0.join("large.state");
+    let sparse = std::fs::File::create(&large).unwrap();
+    sparse.set_len((64 << 20) + 1).unwrap();
+    drop(sparse);
     refuse(
         &rom,
-        with(&resume(&damaged)),
+        with(&resume(&large)),
         "resume",
-        "the state is damaged",
+        "exceeds this command's 67108864-byte read limit",
     );
     // Another version of the file's layout, and a file that is no state.
     let mut newer = file.clone();
@@ -289,7 +388,7 @@ fn a_state_file_for_another_run_is_refused_before_the_first_request() {
         &rom,
         [vec!["--fields".to_owned(), "3".to_owned()], resume(&state)].concat(),
         "resume",
-        "--fields must be greater than 3",
+        "the state was written before request 3, which a run of 3 requests does not reach",
     );
     // Nothing above changed the file.
     assert_eq!(std::fs::read(&state).unwrap(), file);
@@ -348,7 +447,15 @@ fn a_state_file_is_a_new_file_at_a_request_the_run_reaches() {
         "input",
         "--state-out request numbers must be less than the request count",
     );
-    assert!(!new.exists() && !other.exists());
+    // Its directory exists before the run starts.
+    let nowhere = scratch.0.join("missing").join("new.state");
+    refused(
+        &rom,
+        &[&common[..], &["--state-out", &out(3, &nowhere)]].concat(),
+        "output_paths",
+        "is not an existing directory",
+    );
+    assert!(!new.exists() && !other.exists() && !nowhere.exists());
 
     // A run from a state cannot write an earlier one, or its own file.
     let state = scratch.0.join("before-3.state");
@@ -370,6 +477,32 @@ fn a_state_file_is_a_new_file_at_a_request_the_run_reaches() {
         "output_paths",
         "--state and --state-out both name",
     );
+    // Nor reach an earlier boundary of another option.
+    refused(
+        &rom,
+        &[&common[..], &resume, &["--roundtrip-after", "2"]].concat(),
+        "input",
+        "--roundtrip-after: request 2 is before request 3, where --state starts this run",
+    );
+    #[cfg(feature = "native-cpu")]
+    refused(
+        &rom,
+        &[
+            &common[..],
+            &resume,
+            &["--engine", "native", "--cpu-interval", "demand:2"],
+        ]
+        .concat(),
+        "input",
+        "--cpu-interval: request 2 is before request 3, where --state starts this run",
+    );
+    // A boundary at the state's own request is the first thing the run does.
+    let (output, json) = run_json(
+        &rom,
+        &[&common[..], &resume, &["--roundtrip-after", "3"]].concat(),
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["roundtrip"]["status"], "restored");
     assert!(!new.exists());
 
     // What cannot go on in the middle of a run is a usage error.
@@ -383,6 +516,7 @@ fn a_state_file_is_a_new_file_at_a_request_the_run_reaches() {
         &["--voice-unit", "4"],
         &["--snap-station"],
         &["--pak-change", "5:1=rumble"],
+        &["--disk-change", "5:none"],
         &["--code-record", movie.to_str().unwrap()],
     ] {
         let arguments = [
@@ -396,10 +530,58 @@ fn a_state_file_is_a_new_file_at_a_request_the_run_reaches() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{extra:?}: {stderr}");
         assert!(
-            stderr.contains("cannot be used with"),
+            stderr.contains("'--state <FILE>' cannot be used with"),
             "{extra:?}: {stderr}"
         );
     }
+    // So is a state that no later run could go on from.
+    let planned = out(3, &new);
+    for extra in [
+        &["--voice-unit", "4"][..],
+        &["--snap-station"],
+        &["--poll-input", input.to_str().unwrap()],
+    ] {
+        let arguments = [
+            &["cartridge", "run", "--fields", "8", "--state-out"],
+            &[planned.as_str()][..],
+            extra,
+            &[rom.to_str().unwrap()],
+        ]
+        .concat();
+        let output = pinch64(&arguments);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{extra:?}: {stderr}");
+        assert!(
+            stderr.contains("'--state-out <REQUEST=FILE>' cannot be used with"),
+            "{extra:?}: {stderr}"
+        );
+    }
+    // A movie's unit is found when the movie is read.
+    let voiced = scratch.0.join("voiced.movie");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "4",
+            "--voice-unit",
+            "4",
+            "--movie-out",
+            voiced.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    refused(
+        &rom,
+        &[
+            "--movie",
+            voiced.to_str().unwrap(),
+            "--state-out",
+            &out(2, &new),
+        ],
+        "input",
+        "--state-out: the movie plugs in a Voice Recognition Unit",
+    );
+    assert!(!new.exists());
     for bad in ["new.state", "=new.state", "-1=new.state", "three=new.state"] {
         let output = pinch64(&[
             "cartridge",
@@ -439,7 +621,7 @@ fn a_state_the_run_does_not_reach_fails_the_run() {
     assert_eq!(fields(&json)[0]["outcome"], "halted");
     // The state before the first request is the booted machine.
     let file = std::fs::read(&first).unwrap();
-    assert!(file.starts_with(b"pinch64-cartridge-state 1\nrequest 0\n"));
+    assert_eq!(header_lines(&file), ["request 0", "render-scale none"]);
     assert_eq!(
         json["states"],
         serde_json::json!([
@@ -459,6 +641,255 @@ fn a_state_the_run_does_not_reach_fails_the_run() {
         second.display()
     );
     assert!(stderr.contains(&problem), "{stderr}");
+}
+
+/// The command run with a file size limit of 64 KiB at most, below any
+/// state, and with the signal for exceeding it ignored, so that the write
+/// fails instead of ending the process. Standard output is a pipe, which
+/// the limit does not concern.
+#[cfg(unix)]
+fn with_small_files() -> Command {
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", r#"trap '' XFSZ; ulimit -f 64; exec "$0" "$@""#])
+        .arg(env!("CARGO_BIN_EXE_pinch64"));
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn a_state_that_cannot_be_written_stops_the_run_before_its_request() {
+    let scratch = Scratch::new("state-failed");
+    let rom = scratch.file("history.z64", &history_image(false));
+    let input = scratch.file("history.script", history_script(8).as_bytes());
+    let common = ["--fields", "8", "--input", input.to_str().unwrap()];
+    let (output, plain) = run_json(&rom, &common);
+    assert!(output.status.success(), "{plain}");
+    // The limit changes nothing of a run that writes no file.
+    let (output, limited) = run_json_with(&mut with_small_files(), &rom, &common);
+    assert!(output.status.success(), "{limited}");
+    assert_eq!(limited, plain);
+
+    let (first, last) = (
+        scratch.0.join("before-4.state"),
+        scratch.0.join("before-6.state"),
+    );
+    let planned = [
+        "--state-out",
+        &format!("6={}", last.display()),
+        "--state-out",
+        &format!("4={}", first.display()),
+    ];
+    let (output, json) = run_json_with(
+        &mut with_small_files(),
+        &rom,
+        &[&common[..], &planned].concat(),
+    );
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    // Requests 0 to 3 ran, as in the plain run, and request 4 did not.
+    assert_eq!(fields(&json), &fields(&plain)[..4]);
+    assert_eq!(
+        json["states"],
+        serde_json::json!([
+            {"before_request": 4, "status": "failed"},
+            {"before_request": 6, "status": "not_reached"},
+        ])
+    );
+    // The part that was written is not left behind.
+    assert!(!first.exists() && !last.exists());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("--state-out 4={}: ", first.display())),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!(
+            "--state-out 6={}: the run stopped before request 6",
+            last.display()
+        )),
+        "{stderr}"
+    );
+
+    // The text report says the same of each file.
+    let output = with_small_files()
+        .args(["cartridge", "run"])
+        .args(common)
+        .args(planned)
+        .arg(&rom)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<_> = text
+        .lines()
+        .filter(|line| line.starts_with("State file "))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "State file not written before request 4",
+            "State file not reached before request 6",
+        ],
+        "{text}"
+    );
+    let ran = text.lines().filter(|line| line.starts_with("Field "));
+    assert_eq!(ran.count(), 4, "{text}");
+}
+
+#[test]
+fn a_state_keeps_the_save_and_needs_the_same_launch_choices() {
+    let scratch = Scratch::new("state-launch");
+    let input = scratch.file("history.script", history_script(8).as_bytes());
+    let input = input.to_str().unwrap();
+    let base = ["--fields", "8", "--input", input, "--replay-trace"];
+    let refused_with = |rom: &Path, arguments: &[&str], state: &Path, text: &str| {
+        let resume = ["--state", state.to_str().unwrap()];
+        refused(rom, &[arguments, &resume].concat(), "resume", text);
+    };
+
+    // The save board: the state holds its bytes, whatever file the second
+    // run boots with.
+    let rom = scratch.file("saving.z64", &history_image(true));
+    let seed = scratch.0.join("seed.sav");
+    let (output, json) = run_json(
+        &rom,
+        &["--fields", "2", "--save-out", seed.to_str().unwrap()],
+    );
+    assert!(output.status.success(), "{json}");
+    let seed_bytes = std::fs::read(&seed).unwrap();
+    let blank = scratch.file("blank.sav", &vec![0; seed_bytes.len()]);
+    assert_ne!(seed_bytes, std::fs::read(&blank).unwrap());
+    let saved = [&base[..], &["--save", seed.to_str().unwrap()]].concat();
+    let plain_save = scratch.0.join("plain.sav");
+    let (output, plain) = run_json(
+        &rom,
+        &[&saved[..], &["--save-out", plain_save.to_str().unwrap()]].concat(),
+    );
+    assert!(output.status.success(), "{plain}");
+    assert_eq!(plain["save"]["changed"], true, "{plain}");
+    let mut plain = plain;
+    plain["save_written"] = false.into();
+    let state = write_state(&scratch, &rom, &saved, 3, "save.state", &plain);
+    for (name, booted) in [("seed", &seed), ("blank", &blank)] {
+        let out = scratch.0.join(format!("{name}-resumed.sav"));
+        let (output, resumed) = run_json(
+            &rom,
+            &[
+                &base[..],
+                &["--save", booted.to_str().unwrap()],
+                &["--state", state.to_str().unwrap()],
+                &["--save-out", out.to_str().unwrap()],
+            ]
+            .concat(),
+        );
+        assert!(output.status.success(), "{name}: {resumed}");
+        assert_eq!(fields(&resumed), &fields(&plain)[3..], "{name}");
+        assert_eq!(resumed["state_digest"], plain["state_digest"], "{name}");
+        assert_eq!(
+            resumed["save"]["final_sha256"], plain["save"]["final_sha256"],
+            "{name}"
+        );
+        assert!(std::fs::read(&out).unwrap() == std::fs::read(&plain_save).unwrap());
+    }
+
+    let rom = scratch.file("history.z64", &history_image(false));
+    let (output, plain) = run_json(&rom, &base);
+    assert!(output.status.success(), "{plain}");
+    let bare = write_state(&scratch, &rom, &base, 3, "bare.state", &plain);
+
+    // A Controller Pak: the same port accessories on both sides.
+    let pak = scratch.file("card.pak", &vec![0x49; PAK_BYTES]);
+    let carded = [&base[..], &["--controller-pak", pak.to_str().unwrap()]].concat();
+    let (output, with_pak) = run_json(&rom, &carded);
+    assert!(output.status.success(), "{with_pak}");
+    let state = write_state(&scratch, &rom, &carded, 3, "pak.state", &with_pak);
+    assert_continues(&rom, &carded, &state, 3, &with_pak);
+    let accessories = "the state requires the same Paks and Game Boy cartridges on each port: \
+                       that includes a mouse and any other accessory in a controller port";
+    refused_with(&rom, &base, &state, accessories);
+    refused_with(&rom, &carded, &bare, accessories);
+    refused_with(
+        &rom,
+        &[&base[..], &["--mouse", "1"]].concat(),
+        &bare,
+        accessories,
+    );
+
+    // Cheats: the same codes on both sides.
+    let codes = scratch.file("codes.txt", b"80003003 0063\n");
+    let other = scratch.file("other.txt", b"80003003 0064\n");
+    let cheated = [&base[..], &["--cheats", codes.to_str().unwrap()]].concat();
+    let (output, with_cheats) = run_json(&rom, &cheated);
+    assert!(output.status.success(), "{with_cheats}");
+    assert!(with_cheats["cheats"]["stores"].as_u64().unwrap() > 3);
+    assert_ne!(with_cheats["state_digest"], plain["state_digest"]);
+    let state = write_state(&scratch, &rom, &cheated, 3, "cheats.state", &with_cheats);
+    assert_continues(&rom, &cheated, &state, 3, &with_cheats);
+    refused_with(&rom, &base, &state, "the state was saved with cheats");
+    refused_with(
+        &rom,
+        &[&base[..], &["--cheats", other.to_str().unwrap()]].concat(),
+        &state,
+        "the state was saved with other cheats",
+    );
+    refused_with(&rom, &cheated, &bare, "the state was saved without cheats");
+
+    // The Expansion Pak: 8 MiB of RDRAM on both sides.
+    let expanded = [&base[..], &["--expansion-pak"]].concat();
+    let (output, with_expansion) = run_json(&rom, &expanded);
+    assert!(output.status.success(), "{with_expansion}");
+    let state = write_state(
+        &scratch,
+        &rom,
+        &expanded,
+        3,
+        "expansion.state",
+        &with_expansion,
+    );
+    assert!(std::fs::metadata(&state).unwrap().len() > 8 << 20);
+    assert_continues(&rom, &expanded, &state, 3, &with_expansion);
+    refused_with(
+        &rom,
+        &base,
+        &state,
+        "the state was saved with other console hardware: use the --expansion-pak",
+    );
+
+    // The engine is no part of a state: either goes on from the other's.
+    // A counting loop is code the native engine still runs after a restore.
+    #[cfg(feature = "native-cpu")]
+    {
+        let mut code = video();
+        code.extend([
+            0x2409_ffff, // t1 = -1
+            0x2529_ffff, // loop: addiu t1, t1, -1
+            0x1520_fffe, // bne t1, zero, loop
+            0x254a_0001, // addiu t2, t2, 1
+        ]);
+        let rom = scratch.file("loop.z64", &image(&code, &[]));
+        let counted = ["--fields", "6", "--replay-trace"];
+        let native = [
+            &counted[..],
+            &["--engine", "native", "--require-native-retirement"],
+        ]
+        .concat();
+        let (output, plain) = run_json(&rom, &counted);
+        assert!(output.status.success(), "{plain}");
+        let state = write_state(&scratch, &rom, &counted, 3, "reference.state", &plain);
+        let resume = ["--state", state.to_str().unwrap()];
+        let (output, resumed) = run_json(&rom, &[&native[..], &resume].concat());
+        assert!(output.status.success(), "{resumed}");
+        assert!(resumed["execution"]["native_retired"].as_u64().unwrap() > 0);
+        assert_eq!(fields(&resumed), &fields(&plain)[3..]);
+        assert_eq!(resumed["state_digest"], plain["state_digest"]);
+
+        let state = scratch.0.join("native.state");
+        let planned = format!("3={}", state.display());
+        let (output, writing) = run_json(&rom, &[&native[..], &["--state-out", &planned]].concat());
+        assert!(output.status.success(), "{writing}");
+        assert_eq!(fields(&writing), fields(&plain));
+        assert_continues(&rom, &counted, &state, 3, &plain);
+    }
 }
 
 #[test]
@@ -593,6 +1024,8 @@ mod rendered {
             run_json(&rom, &[&rendered[..], &["--state-out", &planned]].concat());
         assert!(output.status.success(), "{writing}");
         assert_eq!(without(writing, &["states"]), plain);
+        let file = std::fs::read(&state).unwrap();
+        assert_eq!(header_lines(&file), ["request 4", "render-scale 1"]);
 
         let resume = ["--state", state.to_str().unwrap()];
         let (output, resumed) = run_json(&rom, &[&rendered[..], &resume].concat());
@@ -600,6 +1033,48 @@ mod rendered {
         assert_eq!(fields(&resumed), &fields(&plain)[4..]);
         assert_eq!(rgb_digests(&resumed), digests[4..]);
         assert_eq!(resumed["state_digest"], plain["state_digest"]);
+
+        // Picture statistics go on too, but the first picture of this
+        // process has none before it to compare with.
+        let stats = [&rendered[..], &["--picture-stats"]].concat();
+        let (output, plain_stats) = run_json(&rom, &stats);
+        assert!(output.status.success(), "{plain_stats}");
+        let (output, resumed) = run_json(&rom, &[&stats[..], &resume].concat());
+        assert!(output.status.success(), "{resumed}");
+        let expected = &fields(&plain_stats)[4..];
+        assert!(expected[0]["picture"]["delta"].as_u64().unwrap() > 0);
+        let first = &fields(&resumed)[0];
+        assert_eq!(first["picture"]["delta"], Value::Null);
+        assert_eq!(first["picture"]["luma"], expected[0]["picture"]["luma"]);
+        assert_eq!(first["scanout"], expected[0]["scanout"]);
+        assert_eq!(fields(&resumed)[1..], expected[1..]);
+
+        // The render scale is a launch choice the state is bound to: at
+        // another scale the pictures would be of another size.
+        let doubled = [&rendered[..], &["--render-scale", "2"]].concat();
+        refused(
+            &rom,
+            &[&doubled[..], &resume].concat(),
+            "resume",
+            "the state was written with --render-scale 1, so use it",
+        );
+        let (output, plain_doubled) = run_json(&rom, &doubled);
+        assert!(output.status.success(), "{plain_doubled}");
+        assert_eq!(
+            fields(&plain_doubled)[4]["scanout"]["width"],
+            2 * fields(&plain)[4]["scanout"]["width"].as_u64().unwrap()
+        );
+        let state_doubled =
+            write_state(&scratch, &rom, &doubled, 4, "doubled.state", &plain_doubled);
+        let file = std::fs::read(&state_doubled).unwrap();
+        assert_eq!(header_lines(&file), ["request 4", "render-scale 2"]);
+        assert_continues(&rom, &doubled, &state_doubled, 4, &plain_doubled);
+        refused(
+            &rom,
+            &[&rendered[..], &["--state", state_doubled.to_str().unwrap()]].concat(),
+            "resume",
+            "the state was written with --render-scale 2, so use it",
+        );
 
         // The renderer is part of the state: both sides must agree on it.
         refused(
@@ -729,6 +1204,113 @@ mod rendered {
             std::fs::read(dir.join("field-000008.ppm")).unwrap()
         );
 
+        // The text report lists the same pictures. Another output of the
+        // run can be anywhere but in their directory.
+        let text_dir = scratch.0.join("text");
+        std::fs::create_dir(&text_dir).unwrap();
+        let last = scratch.0.join("last.ppm");
+        let (output, text) = run_text(
+            &rom,
+            &[
+                &common[..],
+                &["--shots", text_dir.to_str().unwrap()],
+                &["--shot-fields", "2,8", "--scanout", last.to_str().unwrap()],
+            ]
+            .concat(),
+        );
+        assert!(output.status.success(), "{text}");
+        let shot_lines: Vec<_> = text
+            .lines()
+            .filter(|line| line.starts_with("Shot "))
+            .collect();
+        let line = |shot: &Value| {
+            format!(
+                "Shot request {} {} {}",
+                shot["request"],
+                shot["file"].as_str().unwrap(),
+                shot["signature"].as_str().unwrap()
+            )
+        };
+        assert_eq!(shot_lines, [line(&listed[2]), line(&listed[5])], "{text}");
+        assert!(last.exists());
+
+        // An output that replaces its file could replace a picture that the
+        // report still lists, so none may name a file in the directory,
+        // however the directory is spelled.
+        let empty = scratch.0.join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        let own = "pictures need a directory of their own";
+        let inside = [
+            ("--scanout", empty.join("field-000003.ppm")),
+            ("--scanout", empty.join("other.ppm")),
+            (
+                "--scanout",
+                later.join("..").join("empty").join("other.ppm"),
+            ),
+            ("--save-out", empty.join("game.sav")),
+            ("--movie-out", empty.join("run.movie")),
+        ];
+        for (flag, path) in &inside {
+            refused(
+                &rom,
+                &[
+                    &common[..],
+                    &["--shots", empty.to_str().unwrap(), "--shot-fields", "3"],
+                    &[flag, path.to_str().unwrap()],
+                ]
+                .concat(),
+                "output_paths",
+                own,
+            );
+        }
+        let planned = format!("3={}", empty.join("before-3.state").display());
+        refused(
+            &rom,
+            &[
+                &common[..],
+                &["--shots", empty.to_str().unwrap(), "--shot-fields", "3"],
+                &["--state-out", &planned],
+            ]
+            .concat(),
+            "output_paths",
+            own,
+        );
+        #[cfg(unix)]
+        {
+            // A link to a file in the directory, from outside it.
+            let target = empty.join("target.ppm");
+            std::fs::write(&target, b"").unwrap();
+            let file_link = scratch.0.join("file-link.ppm");
+            std::os::unix::fs::symlink(&target, &file_link).unwrap();
+            refused(
+                &rom,
+                &[
+                    &common[..],
+                    &["--shots", empty.to_str().unwrap(), "--shot-fields", "3"],
+                    &["--scanout", file_link.to_str().unwrap()],
+                ]
+                .concat(),
+                "output_paths",
+                own,
+            );
+            std::fs::remove_file(&target).unwrap();
+            // A link to the directory itself.
+            let link = scratch.0.join("link");
+            std::os::unix::fs::symlink(&empty, &link).unwrap();
+            refused(
+                &rom,
+                &[
+                    &common[..],
+                    &["--shots", link.to_str().unwrap(), "--shot-fields", "3"],
+                    &["--scanout", empty.join("other.ppm").to_str().unwrap()],
+                ]
+                .concat(),
+                "output_paths",
+                own,
+            );
+        }
+        assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+
         // The directory must exist before the run.
         refused(
             &rom,
@@ -789,9 +1371,38 @@ mod rendered {
         assert!(output.status.success(), "{report}");
         let deltas = check_statistics(&report, &dir);
         assert_eq!(deltas, [None, Some(0), Some(0), Some(0)]);
-        // Green with a red rectangle is neither black nor white.
+        // The signature of the middle of this picture, derived by hand from
+        // the guest. The picture is 640 by 240, so a cell is 20 pixels by
+        // 10. This renderer shows the guest's 5-bit green and red as 248,
+        // with the low three bits clear, so a green cell is
+        // (150 * 248) >> 8 = 145 = 0x91 and a red one (77 * 248) >> 8 = 74 =
+        // 0x4a. The rectangle covers x 64 to 255, so its edge columns 3 and
+        // 12 hold 16 red and 4 green pixels of each 20:
+        // (16 * 74 + 4 * 145) / 20 = 88 = 0x58, and columns 4 to 11 are red.
+        // It covers framebuffer lines 32 to 127, shown one line lower, so
+        // rows 4 to 11 are inside it from top to bottom. The outermost
+        // columns and rows hold blanked pixels and are not derived here.
+        let bytes = std::fs::read(dir.join("field-000000.ppm")).unwrap();
+        let (width, height, rgb) = ppm(&bytes);
+        assert_eq!((width, height), (640, 240));
+        let pixel = |x: usize, y: usize| &rgb[3 * (y * 640 + x)..][..3];
+        assert_eq!(pixel(160, 80), [248, 0, 0], "derive the rows below again");
+        assert_eq!(pixel(400, 80), [0, 248, 0], "derive the rows below again");
+        let signature = report["shots"][0]["signature"].as_str().unwrap();
+        let rows = signature.strip_prefix("32x24:").unwrap();
+        assert_eq!(rows.len(), 2 * 32 * 24);
+        let middle = format!("9191{}{}{}{}", "58", "4a".repeat(8), "58", "91".repeat(18));
+        for row in 4..=11 {
+            let row_cells = &rows[64 * row..64 * (row + 1)];
+            assert_eq!(&row_cells[2..62], middle, "row {row}");
+        }
+        // No cell is brighter than green, and the 64 above are red: at most
+        // (704 * 145 + 64 * 74) / 768 = 139. At least: the 560 cells that
+        // are neither in the outermost columns and rows nor touched by the
+        // rectangle are green, and its 100 are red or brighter:
+        // (560 * 145 + 100 * 74) / 768 = 115.
         let luma = report["fields"][0]["picture"]["luma"].as_u64().unwrap();
-        assert!((20..200).contains(&luma), "{luma}");
+        assert!((115..=139).contains(&luma), "{luma}");
         for field in report["fields"].as_array_mut().unwrap() {
             field.as_object_mut().unwrap().remove("picture").unwrap();
         }

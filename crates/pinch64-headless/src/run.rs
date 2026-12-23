@@ -543,7 +543,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     options
         .states
         .check_outputs()
-        .and_then(|()| options.pictures.check_outputs())
+        .and_then(|()| options.pictures.check_outputs(&outputs))
         .inspect_err(|_| options.format.startup_failure(StartupStage::OutputPaths))?;
     for (flag, out) in [
         ("--sd-card-out", options.sd_card_out),
@@ -652,15 +652,33 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         return Err("--roundtrip-after must be less than the request count".into());
     }
     // Read before boot: a state names the request this run starts at.
+    let scale = options.render.then_some(options.render_scale);
     let resume = options
         .states
-        .read(requests)
+        .read(requests, scale)
         .inspect_err(|_| options.format.startup_failure(StartupStage::Resume))?;
     let first_request = resume.as_ref().map_or(0, state::Resume::request);
     let mut state_outs = options
         .states
-        .plan(first_request, requests)
+        .plan(first_request, requests, scale)
         .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
+    // A boundary below the state's request is never reached: say so now
+    // instead of after the run.
+    #[cfg(feature = "native-cpu")]
+    let interval_request = options.cpu_interval.map(|interval| interval.after_request);
+    #[cfg(not(feature = "native-cpu"))]
+    let interval_request = None;
+    for (flag, request) in [
+        ("--roundtrip-after", options.roundtrip_after),
+        ("--cpu-interval", interval_request),
+    ] {
+        if let Some(request) = request.filter(|&request| request < first_request) {
+            options.format.startup_failure(StartupStage::Input);
+            return Err(format!(
+                "{flag}: request {request} is before request {first_request}, where --state starts this run"
+            ));
+        }
+    }
     let (mut verifier, movie, movie_voice, movie_paks) = match (options.verify_trace, movie) {
         (Some(path), None) => (
             Some(
@@ -680,6 +698,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         (None, None) => (None, None, None, None),
         (Some(_), Some(_)) => unreachable!("clap refuses --verify-trace with --movie"),
     };
+    // As clap refuses --state-out with --voice-unit: --state takes no unit.
+    if movie_voice.is_some() && !state_outs.is_empty() {
+        options.format.startup_failure(StartupStage::Input);
+        return Err(
+            "--state-out: the movie plugs in a Voice Recognition Unit, and no --state run can go on with one"
+                .into(),
+        );
+    }
     let sd_card = match options.sd_card {
         Some(path) => Some(
             crate::sd_card::read(path)
@@ -1136,7 +1162,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     // A console booted from the drive alone is named by its boot disk, even
     // after a --disk-change.
     let boot_sha256 = lower_hex(&session.cartridge_sha256());
-    for index in 0..requests {
+    // A run from --state goes on at the request its state was taken before.
+    // Earlier requests are neither run nor reported.
+    for index in first_request..requests {
         // The kiosk resets the console between requests, as the game asked
         // during the previous one. Its replacement starts a new timeline.
         if let Some(kiosk) = &mut kiosk
@@ -1150,11 +1178,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if options.rdp_draws {
                 session.enable_rdp_draws();
             }
-        }
-        // A run from --state goes on at the request its state was taken
-        // before. Earlier requests are neither run nor reported.
-        if index < first_request {
-            continue;
         }
         // Only restore if the run actually continues past this boundary.
         // Do not consume input or count a request on a restore failure.

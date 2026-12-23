@@ -33,15 +33,29 @@ pub struct PictureOptions {
 }
 
 impl PictureOptions {
-    /// Check before the run that pictures can be written.
-    pub fn check_outputs(&self) -> Result<(), String> {
-        match &self.shots {
-            Some(dir) if !dir.is_dir() => Err(format!(
-                "--shots {}: not an existing directory",
-                dir.display()
-            )),
-            _ => Ok(()),
+    /// Check before the run that pictures can be written, and that none of
+    /// the run's other `outputs` is a file in their directory: several of
+    /// those writers replace a file, and a replaced picture would still be
+    /// listed with the signature of the one first written.
+    pub fn check_outputs(&self, outputs: &[(&str, &Path)]) -> Result<(), String> {
+        let Some(dir) = &self.shots else {
+            return Ok(());
+        };
+        let refused = || format!("--shots {}: not an existing directory", dir.display());
+        if !dir.is_dir() {
+            return Err(refused());
         }
+        let shots = dir.canonicalize().map_err(|_| refused())?;
+        for &(flag, path) in outputs {
+            if directories_of(path).any(|directory| directory == shots) {
+                return Err(format!(
+                    "--shots {}: {flag} names {} in that directory; pictures need a directory of their own",
+                    dir.display(),
+                    path.display()
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The run's picture observer.
@@ -54,6 +68,23 @@ impl PictureOptions {
             problem: None,
         }
     }
+}
+
+/// The resolved directories that hold the file `output` names: of the name
+/// itself, and of the file a link there leads to. A directory that does
+/// not exist holds nothing that could be replaced.
+fn directories_of(output: &Path) -> impl Iterator<Item = PathBuf> {
+    let named = match output.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let linked = output.canonicalize().ok();
+    [
+        named.canonicalize().ok(),
+        linked.and_then(|file| Some(file.parent()?.to_owned())),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// Part of a `--shot-fields` list.
