@@ -124,6 +124,10 @@ enum Selection {
         game: PathBuf,
         add_on: AddOn,
     },
+    Room {
+        game: PathBuf,
+        patch: Option<PathBuf>,
+    },
     /// A file with named cheats to choose from first.
     Cheats(PathBuf, CheatFile),
     /// A cheat file that no choice makes usable.
@@ -208,8 +212,15 @@ async fn choose(
         Launch::Play => text.get_open_title(),
         Launch::Paused => text.get_paused_title(),
         Launch::Buffered => text.get_buffered_title(),
-        Launch::HostRoom => ui.global::<RoomMessages>().get_host_title(),
-        Launch::JoinRoom => ui.global::<RoomMessages>().get_join_title(),
+        Launch::HostRoom | Launch::JoinRoom => {
+            let text = ui.global::<RoomMessages>();
+            let title = match mode {
+                Launch::HostRoom => text.get_host_title(),
+                _ => text.get_join_title(),
+            };
+            let (game, patch) = choose_patchable(ui, desktop, title).await?;
+            return Some(Selection::Room { game, patch });
+        }
         Launch::Cards => {
             let file = dialog(
                 text.get_cards_title(),
@@ -446,7 +457,7 @@ impl Desktop {
         if mode.room() {
             if !self.closing {
                 let game = file.map(|file| match file {
-                    Some(Selection::Game(path)) => Some(path),
+                    Some(Selection::Room { game, patch }) => Some((game, patch)),
                     _ => None,
                 });
                 self.finish_room_pick(ui, game);

@@ -684,7 +684,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   If only one does and no earlier check differed, the other player goes on
   alone. The comparison finds faults and not cheating.
 - **Progress.** The player service starts every room without a save or Paks
-  and keeps nothing of it. Save states, cheats and the speed controls do not
+  and keeps nothing of it. A BPS patch is applied on each computer from its
+  own file, and the terms name the result and the patch. Save states, cheats and the speed controls do not
   work in a room.
 - **Pace.** Each player runs at the game's own pace and repays a wait for
   the other's entry like any other lag. The one who is ahead waits, so both

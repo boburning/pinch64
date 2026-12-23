@@ -91,11 +91,16 @@ fn open(game: &Path, plan: RoomPlan) -> Player {
 
 /// As [`Player::open_room`], without a renderer.
 fn enter(player: &mut Player, game: &Path, plan: RoomPlan) -> bool {
+    enter_patched(player, game, None, plan)
+}
+
+fn enter_patched(player: &mut Player, game: &Path, patch: Option<&Path>, plan: RoomPlan) -> bool {
     player.request(Action::Open(OpenGame {
         room: Some(Box::new(Request {
             plan,
             rendered: false,
         })),
+        add_on: patch.map(|patch| AddOn::Patch(patch.to_owned())),
         ..OpenGame::for_room(game.to_owned())
     }))
 }
@@ -584,6 +589,82 @@ fn a_guest_with_another_game_is_told_and_the_host_waits_on() {
         until(&mut third, refused).problem,
         Problem::Room(RoomProblem::Busy)
     );
+    end(&mut guest);
+    end(&mut host);
+}
+
+/// A BPS patch that makes `target` of `source` and copies nothing.
+fn bps(source: &[u8], target: &[u8]) -> Vec<u8> {
+    let crc = |bytes: &[u8]| {
+        let rest = bytes.iter().fold(!0, |rest, &byte| {
+            (0..8).fold(rest ^ u32::from(byte), |rest, _| {
+                (rest >> 1) ^ (0xedb8_8320 & (rest & 1).wrapping_neg())
+            })
+        });
+        (!rest).to_le_bytes()
+    };
+    let number = |mut value: usize| {
+        let mut bytes = Vec::new();
+        while value >= 0x80 {
+            bytes.push(value as u8 & 0x7f);
+            value = (value >> 7) - 1;
+        }
+        bytes.push(value as u8 | 0x80);
+        bytes
+    };
+    let mut patch = b"BPS1".to_vec();
+    patch.extend([source.len(), target.len(), 0].map(number).concat());
+    patch.extend(number((target.len() - 1) << 2 | 1));
+    patch.extend(target);
+    patch.extend(crc(source));
+    patch.extend(crc(target));
+    let own = crc(&patch);
+    patch.extend(own);
+    patch
+}
+
+#[test]
+fn both_players_patch_the_game_they_play() {
+    let table = Table::new();
+    let (game, other) = (table.game(0), table.game(1));
+    let [original, patched] = [&game, &other].map(|game| std::fs::read(game).unwrap());
+    let patch = table.folder.path().join("change.bps");
+    std::fs::write(&patch, bps(&original, &patched)).unwrap();
+
+    let plan = RoomPlan::Host {
+        addresses: vec![Ipv4Addr::LOCALHOST.into()],
+        ports: ONE_EACH,
+        delay: 1,
+        fit_delay: false,
+        nearby: false,
+    };
+    let mut host = Player::new(|| {}).unwrap();
+    assert!(enter_patched(&mut host, &game, Some(&patch), plan));
+    let invite = invitation(&mut host);
+    let mut guest = Player::new(|| {}).unwrap();
+    for (game, patch, problem) in [
+        (&game, None, Problem::Room(RoomProblem::Differs)),
+        // The same game, but nobody can tell how it was made.
+        (&other, None, Problem::Room(RoomProblem::Differs)),
+        (&other, Some(&*patch), Problem::OtherPatch),
+        (&game, Some(&*game), Problem::ReadPatch),
+    ] {
+        let join = RoomPlan::Join(invite.clone());
+        assert!(enter_patched(&mut guest, game, patch, join));
+        let view = until(&mut guest, |view| view.pending == Pending::None);
+        assert_eq!((view.phase, view.problem), (Phase::Home, problem));
+    }
+    let join = RoomPlan::Join(invite);
+    assert!(enter_patched(&mut guest, &game, Some(&patch), join));
+    for player in [&mut host, &mut guest] {
+        until(player, |view| view.phase == Phase::Playing);
+    }
+    hold(&mut host, A, 20);
+    hold(&mut guest, START, 20);
+    // It is the patched game that they play.
+    for player in [&host, &guest] {
+        assert_plain_run_matches(&other, &trace(player));
+    }
     end(&mut guest);
     end(&mut host);
 }

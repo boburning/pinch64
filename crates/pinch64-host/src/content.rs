@@ -824,12 +824,13 @@ fn allocate(len: usize) -> Result<Vec<u8>, Error> {
 }
 
 /// The game that this BPS patch makes from `image`. Its identity, and so its
-/// progress, is that of its own bytes. The patch file is only read.
+/// progress, is that of its own bytes. The patch file is only read, and its
+/// SHA-256 comes with the game.
 pub fn patched(
     image: &CartridgeImage,
     patch: &Path,
     cancel: &AtomicBool,
-) -> Result<CartridgeImage, Error> {
+) -> Result<(CartridgeImage, [u8; 32]), Error> {
     let control = Control::new(cancel);
     let read = || -> Result<Vec<u8>, Error> {
         control.check()?;
@@ -851,16 +852,18 @@ pub fn patched(
         Error::Read(error) => Error::Patch(error.to_string()),
         other => other,
     })?;
+    let digest = Sha256::digest(&bytes).into();
     let patch = Bps::parse(bytes).map_err(Error::Patch)?;
     control.check()?;
     let bytes = patch::apply_to_image(image, &patch).map_err(|refusal| match refusal {
         Refusal::OtherImage => Error::OtherPatch,
         Refusal::Damaged(reason) => Error::Patch(reason),
     })?;
-    canonical(bytes, control).map_err(|error| match error {
+    let image = canonical(bytes, control).map_err(|error| match error {
         Error::Image(_) | Error::Boot(_) => Error::Patch(format!("its result: {error}")),
         other => other,
-    })
+    })?;
+    Ok((image, digest))
 }
 
 fn canonical(bytes: Vec<u8>, control: Control<'_>) -> Result<CartridgeImage, Error> {

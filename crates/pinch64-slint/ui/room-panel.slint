@@ -45,8 +45,8 @@ export struct RoomPanelView {
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global RoomMessages {
-    out property <string> host-title: @tr("Choose the game to play together");
-    out property <string> join-title: @tr("Choose the same game as the other player");
+    out property <string> host-title: @tr("Choose the game to play together, or its patch");
+    out property <string> join-title: @tr("Choose the same game or patch as the other player");
     out property <string> not-an-invitation: @tr("That isn’t a complete invitation. Copy all of it from the other player’s message.");
     out property <string> no-network: @tr("Couldn’t find this computer’s network address. Connect it to a network and try again.");
     out property <string> no-search: @tr("Couldn’t look for games on this network. Ask the other player for an invitation instead.");
@@ -57,11 +57,11 @@ export global RoomMessages {
     out property <string> closed: @tr("This invitation is no longer open. Ask the other player for a new one.");
     out property <string> other-version: @tr("The other player has a different version of Pinch64. Install the same version on both computers.");
     out property <string> busy: @tr("Someone else is already joining this game. Try again in a moment.");
-    out property <string> differs: @tr("The two computers don’t have the same game file or the same Pinch64 download. Use the same of both.");
+    out property <string> differs: @tr("The two computers don’t have the same game file, patch or Pinch64 download. Use the same on both.");
     out property <string> gone: @tr("The other player went away before the game started. Try again.");
     out property <string> parted: @tr("The two games no longer matched, so the game stopped on both computers. Host it again to go on playing together.");
     out property <string> refused-version: @tr("Someone tried to join with a different version of Pinch64. Install the same version on both computers.");
-    out property <string> refused-differs: @tr("Someone tried to join, but with a different game file or Pinch64 download. Use the same of both.");
+    out property <string> refused-differs: @tr("Someone tried to join, but with a different game file, patch or Pinch64 download. Use the same on both.");
     out property <string> refused: @tr("Someone tried to join and couldn’t. Check that they have this invitation.");
     // In the game, where the guest can still compare it.
     pure public function joined-with(code: string) -> string {
