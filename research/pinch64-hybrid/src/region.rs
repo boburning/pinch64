@@ -303,7 +303,7 @@ impl Region {
             .unwrap();
             // The rest of a line is then held, as only a completed
             // instruction of another line replaces it.
-            if index == 0 || *pc as usize % LINE == 0 {
+            if index == 0 || (*pc as usize).is_multiple_of(LINE) {
                 writeln!(out, "  {}", fetched(*pc)).unwrap();
             }
         }
@@ -353,7 +353,7 @@ impl Region {
             )
             .unwrap();
         }
-        if body.is_empty() || pc as usize % LINE == 0 {
+        if body.is_empty() || (pc as usize).is_multiple_of(LINE) {
             writeln!(out, "  {}", fetched(pc)).unwrap();
         }
         match transfer {

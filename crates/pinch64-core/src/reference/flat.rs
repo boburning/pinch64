@@ -259,9 +259,8 @@ impl FlatMode {
 
     /// Whether a restored contract, carry and line record are in range.
     pub(crate) fn valid(&self) -> bool {
-        !self.engaged || self.contract.valid()
-                && self.cpu_carry < 4
-                && self.fetched.len() == FETCH_LINES
+        !self.engaged
+            || self.contract.valid() && self.cpu_carry < 4 && self.fetched.len() == FETCH_LINES
     }
 
     /// The earliest time at which the guest can next observe the DPC. The
