@@ -388,7 +388,8 @@ change to phase A.
 
 **Order of work.** The supplied review's packages are not a schedule. D33
 authorizes two things, as headless research: the factory test and the base
-runtime's gate. Against that:
+runtime's gate. It also bounds one experiment on the publishing wait, in row E
+below. Against that:
 
 | Package in the supplied review | Standing |
 | --- | --- |
