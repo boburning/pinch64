@@ -23,7 +23,7 @@
 //! Command fetch runs to END within the register write that allows it;
 //! only the address DPC_CURRENT reports trails it.
 //! Commands issue in sequence. PipeSync, ordinary fill-cycle rectangles
-//! ([`fill`]) and 16-bit texture uploads take additional time. SyncFull
+//! ([`fill`]), other draws ([`raster`]) and 16-bit texture uploads take additional time. SyncFull
 //! raises MI.DP after its own time and a fixed drain (see [`texture`]). PIPE_BUSY and
 //! START_GCLK span from the start of a transfer, even an empty one, until
 //! SyncFull completes. TMEM_BUSY and DPC_TMEM follow a window around each
@@ -96,6 +96,7 @@ mod command;
 mod fill;
 mod freeze;
 mod intake;
+mod raster;
 pub(crate) use intake::CurrentView;
 mod texture;
 mod tmem;
