@@ -62,4 +62,3 @@ Read the phases from this build and the shares above from the build before it:
 the phase timers add cost that the script's correction does not remove, so
 this build's shares are slightly off. "Extend" runs guest code inside a draw,
 so its time is machine time counted under the draw.
-
