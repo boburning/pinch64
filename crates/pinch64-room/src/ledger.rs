@@ -12,7 +12,8 @@
 //! 0..4  held (u32): the sender holds every entry of the receiver's before this
 //! 4..8  first (u32): index of the first entry carried
 //! then, per entry:
-//!       pause (u8): 1 if the sender asks for a pause here, otherwise 0
+//!       asks (u8): 1 if the sender asks for a pause here, plus 2 if it asks
+//!             for a restart
 //!       check (u32): what the sender's machine did before this request
 //!       for each of the sender's ports in order:
 //!             buttons (u16), stick x (i8), stick y (i8)
@@ -26,6 +27,12 @@
 //! that entry tells the other to go on. Entries up to the paused request
 //! were taken before their player could know of the pause, so a pause asked
 //! for in one of them is the same pause, and is not made again.
+//!
+//! # Restarts
+//!
+//! A restart travels and counts in the same way. After the request that its
+//! entry applies at, both sides start their machine again and go on with the
+//! next request. The entries on the way then are for the new start.
 //!
 //! # Checks
 //!
@@ -63,6 +70,7 @@ type Pads = [ControllerState; 4];
 struct Entry {
     pads: Pads,
     pause: bool,
+    restart: bool,
     check: u32,
 }
 
@@ -86,6 +94,10 @@ pub struct Ledger {
     pub pause: bool,
     /// The last request the players paused after, and who asked.
     paused: Option<(u32, Asked)>,
+    /// The next entry asks for a restart.
+    pub restart: bool,
+    /// The last request the machines started again after, and who asked.
+    restarted: Option<(u32, Asked)>,
     /// How many requests they paused after.
     pub pauses: u32,
     /// Entries arrived since the last datagram told what is held.
@@ -112,6 +124,8 @@ impl Ledger {
             remote: VecDeque::new(),
             pause: false,
             paused: None,
+            restart: false,
+            restarted: None,
             pauses: 0,
             ack_owed: false,
             gone: None,
@@ -145,6 +159,7 @@ impl Ledger {
         let entry = Entry {
             pads,
             pause: std::mem::take(&mut self.pause),
+            restart: std::mem::take(&mut self.restart),
             check,
         };
         self.local.push_back(entry);
@@ -159,6 +174,13 @@ impl Ledger {
         let (request, asked) = self.paused?;
         let next = request + 1;
         (self.taken == next && self.submitted == next && self.held() <= next).then_some(asked)
+    }
+
+    /// Who asked for the machines to start again after the last request that
+    /// was taken, if anybody.
+    pub fn restarted(&self) -> Option<Asked> {
+        let (request, asked) = self.restarted?;
+        (self.taken == request + 1).then_some(asked)
     }
 
     /// The controllers of the next request, or `None` until the other
@@ -189,20 +211,29 @@ impl Ledger {
             if remote.is_some_and(|remote| remote.check != local.check) {
                 self.parted.get_or_insert(entry);
             }
-            let asked = if local.pause {
-                Some(Asked::Here)
-            } else if remote.is_some_and(|remote| remote.pause) {
-                Some(Asked::There)
-            } else {
-                None
+            // An entry up to the last time one came asked for that one.
+            let comes = |asks: fn(&Entry) -> bool, last: Option<(u32, Asked)>| {
+                let asked = if asks(&local) {
+                    Asked::Here
+                } else if remote.as_ref().is_some_and(asks) {
+                    Asked::There
+                } else {
+                    return None;
+                };
+                last.is_none_or(|(request, _)| entry > request)
+                    .then_some((self.taken, asked))
             };
-            if let Some(asked) = asked
-                && self.paused.is_none_or(|(request, _)| entry > request)
-            {
-                self.paused = Some((self.taken, asked));
+            let pause = comes(|entry| entry.pause, self.paused);
+            let restart = comes(|entry| entry.restart, self.restarted);
+            // Each is also the one that was still to be asked for.
+            if pause.is_some() {
+                self.paused = pause;
                 self.pauses += 1;
-                // This is also the one that was still to be asked for.
                 self.pause = false;
+            }
+            if restart.is_some() {
+                self.restarted = restart;
+                self.restart = false;
             }
         }
         self.taken += 1;
@@ -225,7 +256,7 @@ impl Ledger {
         datagram.extend(self.held().to_le_bytes());
         datagram.extend((self.submitted - self.unacked.len() as u32).to_le_bytes());
         for entry in &self.unacked {
-            datagram.push(entry.pause.into());
+            datagram.push(u8::from(entry.pause) | u8::from(entry.restart) << 1);
             datagram.extend(entry.check.to_le_bytes());
             for (port, pad) in entry.pads.iter().enumerate() {
                 if self.ours(port) {
@@ -261,8 +292,8 @@ impl Ledger {
         if first > held {
             return Err("a gap between entries");
         }
-        if entries.iter().step_by(entry).any(|&pause| pause > 1) {
-            return Err("an entry that neither pauses nor plays");
+        if entries.iter().step_by(entry).any(|&asks| asks > 3) {
+            return Err("an entry that asks for something unknown");
         }
         // `first` is at most `held` and `count` at most `WINDOW`.
         let end = first.saturating_add(count as u32);
@@ -291,7 +322,8 @@ impl Ledger {
             });
             self.remote.push_back(Entry {
                 pads,
-                pause: entries[at] == 1,
+                pause: entries[at] & 1 != 0,
+                restart: entries[at] & 2 != 0,
                 check: u32::from_le_bytes(*check),
             });
         }
@@ -549,6 +581,70 @@ mod tests {
         }
     }
 
+    /// Both ask often and out of step. Each player's restarts come after the
+    /// requests worked out from the entries that asked.
+    #[test]
+    fn both_players_restart_after_the_same_requests() {
+        for delay in [0, 2, MAX_DELAY] {
+            let asks = |me: usize, entry: u32| {
+                mix(u64::from(entry) << 8 | me as u64).is_multiple_of([7, 11][me])
+            };
+            let mut comes: Vec<(u32, [Asked; 2])> = Vec::new();
+            for entry in 0..200 {
+                let asked = match (asks(0, entry), asks(1, entry)) {
+                    (true, true) => [Asked::Here; 2],
+                    (true, false) => [Asked::Here, Asked::There],
+                    (false, true) => [Asked::There, Asked::Here],
+                    (false, false) => continue,
+                };
+                if comes.last().is_none_or(|&(last, _)| entry > last) {
+                    comes.push((entry + delay, asked));
+                }
+            }
+            assert!(comes.len() > 5);
+            let mut players = pair(delay);
+            for request in 0..200 {
+                for (me, player) in players.iter_mut().enumerate() {
+                    // A pause goes its own way.
+                    player.pause = request == 50;
+                    player.restart = asks(me, request);
+                    player.submit(pads(me as u16, request), request);
+                }
+                for me in 0..2 {
+                    let datagram = players[me].datagram();
+                    players[1 - me].receive(&datagram).unwrap();
+                }
+                let now = comes.iter().find(|&&(at, _)| at == request);
+                for (me, player) in players.iter_mut().enumerate() {
+                    assert_eq!(player.take(), Some(expected(request, delay)));
+                    assert_eq!(player.restarted(), now.map(|(_, asked)| asked[me]));
+                    let paused = (request == 50 + delay).then_some(Asked::Here);
+                    assert_eq!(player.paused(), paused);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_restart_asked_for_as_one_comes_is_that_one() {
+        let mut players = pair(1);
+        for request in 0..6 {
+            for me in 0..2 {
+                players[me].restart |= (me, request) == (0, 1);
+                players[me].submit(pads(me as u16, request), request);
+                let datagram = players[me].datagram();
+                players[1 - me].receive(&datagram).unwrap();
+            }
+            // Not sent yet, and before this player can see the one that comes.
+            players[1].restart |= request == 2;
+            for (me, player) in players.iter_mut().enumerate() {
+                player.take().unwrap();
+                let asked = [Asked::Here, Asked::There][me];
+                assert_eq!(player.restarted(), (request == 2).then_some(asked));
+            }
+        }
+    }
+
     #[test]
     fn a_player_can_get_a_whole_window_ahead() {
         // The bound the receiver enforces is one an honest player reaches.
@@ -656,8 +752,8 @@ mod tests {
             (good[..good.len() - 1].to_vec(), "within an entry"),
             // One port's state where the guest has two ports.
             (good[..HEADER + HEAD + PAD].to_vec(), "within an entry"),
-            (with(HEADER, 2), "neither pauses"),
-            (with(HEADER + HEAD + 2 * PAD, 0xff), "neither pauses"),
+            (with(HEADER, 4), "something unknown"),
+            (with(HEADER + HEAD + 2 * PAD, 0xff), "something unknown"),
             (with(0, 2), "never sent"),
             (with(0, u32::MAX), "never sent"),
             (with(4, 1), "a gap"),

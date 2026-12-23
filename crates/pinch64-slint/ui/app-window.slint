@@ -161,6 +161,8 @@ export component AppWindow inherits Window {
     // The panel that sets a room up. An archive's game list covers it.
     private property <bool> setting-room: root.room.step != RoomStep.closed && !root.screen.choosing;
     callback room-action(RoomAction, string);
+    // The menu of a room asks whether to restart the game.
+    private property <bool> asking-restart;
     in property <SetupView> setup;
     private property <bool> configuring: root.setup.page != SetupPage.closed;
     private property <bool> live-paks: root.setup.page == SetupPage.paks || root.setup.page == SetupPage.slot;
@@ -315,7 +317,11 @@ export component AppWindow inherits Window {
                 return reject;
             }
             if (root.room.menu && event.text == Key.Escape) {
-                root.room-action(RoomAction.resume, "");
+                if (root.asking-restart) {
+                    root.asking-restart = false;
+                } else {
+                    root.room-action(RoomAction.resume, "");
+                }
                 return accept;
             }
             if (event.modifiers.control && (event.text == "q" || event.text == "Q") && root.screen.home && !root.busy) {
@@ -591,7 +597,7 @@ export component AppWindow inherits Window {
                             : root.screen.save-blocked ? @tr("Saving needs attention. Pause for recovery steps.")
                             : @tr("Audio unavailable");
                         property <string> reconnect: root.screen.pad-missing
-                            ? (root.room.playing ? root.reconnect-hint : @tr("{} Press Esc for Gamepads.", root.reconnect-hint)) : "";
+                            ? @tr("{} Press Esc for Gamepads.", root.reconnect-hint) : "";
                         // Leave room for picture above the padded notices.
                         property <bool> compact: !root.screen.full
                             && messages.preferred-height + 16px > stage.height - 24px;
@@ -659,6 +665,7 @@ export component AppWindow inherits Window {
                     width: min(stage.width - 32px, 580px);
                     height: min(stage.height - 24px, 610px);
                     gamepads: root.gamepads;
+                    in-room: root.room.playing;
                     command(cmd) => { root.gamepad-command(cmd); }
                 }
                 if root.library.showing : LibraryPanel {
@@ -688,7 +695,7 @@ export component AppWindow inherits Window {
                     enabled: !root.screen.modal;
                     action(kind, text) => { root.room-action(kind, text); }
                 }
-                if root.room.menu : Rectangle {
+                if root.room.menu && !root.gamepads.showing : Rectangle {
                     background: #100d159e;
                     // A click beside the menu stays out of the game.
                     TouchArea { }
@@ -696,6 +703,8 @@ export component AppWindow inherits Window {
                         width: min(stage.width - 32px, 500px);
                         height: min(stage.height - 24px, self.content-height);
                         room: root.room;
+                        asking <=> root.asking-restart;
+                        return-to-gamepads: root.gamepads.return-focus;
                         stopped: root.screen.interrupted;
                         status: root.screen.status;
                         notice: root.screen.paused ? root.screen.notice : "";

@@ -41,7 +41,7 @@
 //! early NoOp list's +16, and the active control's held gain 58.
 //!
 //! Not qualified, and extrapolated or stopped: the hold point of PipeSync,
-//! fill-cycle and SyncFull drain service other than TFR1's NoOp list (they
+//! draw and SyncFull drain service other than TFR1's NoOp list (they
 //! stand still at the write as that drain does); FREEZE set in the window's
 //! 89-tick fall after the service ended (it stalls, as TMEM_BUSY reads set);
 //! START_GCLK during a stall's hold (TFR1 reads it only after the thaw); a

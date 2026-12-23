@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Incremental guest time to raw MI.DP: issue, PipeSync, fill rectangles,
+//! Incremental guest time to raw MI.DP: issue, PipeSync, draws,
 //! ordinary 16-bit texture uploads and the SyncFull drain. Command fetch
 //! and RDRAM publication still happen at the submitting write.
 //! Keep this estimate separate from both host work and DPC_TMEM, which
 //! measures a different interval on hardware.
 
 use super::{
-    Dpc, GuestTime, OutputStage, SYNC_FULL, accesses_rdram, fill, framed_commands, intake,
+    Dpc, GuestTime, OutputStage, SYNC_FULL, accesses_rdram, fill, framed_commands, intake, raster,
     rcp_counter_clock,
 };
 
@@ -27,7 +27,7 @@ const MAX_PENDING_SYNCS: usize = (1 << 24) / 8;
 /// the SyncFull brackets below, that allows 3.71..4.08 ticks per command,
 /// and 4 is the only whole value. In LBI1 the no-upload LBC1 and LBL1
 /// masks refill past 240 bytes at +58..98 Count, as 30 commands at 4
-/// ticks would. For unmodeled draws this is only a lower bound.
+/// ticks would. Draws add their own service.
 pub(super) const COMMAND_TICKS: u64 = 4;
 
 /// N64Research ac4def44, rdp_timing_005 cases 405 and 418. For both
@@ -153,23 +153,44 @@ impl Dpc {
         let mut color = self.state.register(0x3f).unwrap_or_default();
         let mut modes = self.state.register(0x2f).unwrap_or_default();
         let mut scissor = self.state.register(0x2d).unwrap_or_default();
+        // Only the first command can have begun in an earlier transfer.
+        let mut earlier = self.partial.as_slice();
         for (header, words) in framed_commands(&self.partial, data) {
             let opcode = header[0] >> 24 & 63;
+            let begun = std::mem::take(&mut earlier).as_chunks::<2>().0;
             plan.rdram_access |= accesses_rdram(opcode);
             // Each command waits for the work before it, then takes its own
             // issue cost and any additional service.
             plan.through = plan.through.max(time.ticks());
-            for word in words {
+            for word in words.iter_mut() {
                 word.consumed = Some(plan.through);
             }
             plan.through = plan.through.checked_add(COMMAND_TICKS)?;
             plan.cmd_through = plan.through;
             match opcode {
                 0x27 => plan.through = plan.through.checked_add(PIPE_SYNC_EXTRA)?,
+                0x08..=0x0f | 0x24 | 0x25 => {
+                    let mut edges = [[0; 2]; 4];
+                    let command = begun.iter().chain(words.iter().map(|word| &word.words));
+                    for (edge, word) in edges.iter_mut().zip(command) {
+                        *edge = *word;
+                    }
+                    let cost = raster::extra_ticks(&edges, color, modes, scissor);
+                    plan.through = plan.through.checked_add(cost)?;
+                }
                 0x2d => scissor = header,
                 0x2f => modes = header,
                 0x36 => {
-                    let cost = fill::extra_ticks(header, color, modes, scissor);
+                    let cost = if modes[0] >> 20 & 3 == 3 {
+                        fill::extra_ticks(header, color, modes, scissor)
+                    } else {
+                        raster::extra_ticks(
+                            &[header, [0; 2], [0; 2], [0; 2]],
+                            color,
+                            modes,
+                            scissor,
+                        )
+                    };
                     plan.through = plan.through.checked_add(cost)?;
                 }
                 0x3f => color = header,

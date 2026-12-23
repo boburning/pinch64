@@ -18,6 +18,7 @@
 //!
 //! On a difference the host closes the connection instead of the last one.
 
+use std::cell::RefCell;
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::Ordering;
@@ -45,6 +46,10 @@ const MESSAGE_LIMIT: usize = 64 * 1024;
 /// after it answered.
 const ADMISSION: Duration = Duration::from_secs(5);
 const STRANGERS: usize = 8;
+/// How long a guest waits for one address of its host before it also tries
+/// the next, and for the others once one was no way in.
+const HEAD_START: Duration = Duration::from_millis(250);
+const SECOND_OPINION: Duration = Duration::from_secs(3);
 /// How long a guest may take to compare the offer and answer, a host that
 /// began to measure to send it, and the host's player to let one in who
 /// knocked.
@@ -159,12 +164,21 @@ impl Link {
         door: Door,
     ) -> Result<(Self, SocketAddr, [u8; 32]), Error> {
         let (config, pin) = tls::server().map_err(Error::Setup)?;
+        #[cfg(not(test))]
+        let near = crate::nearby::is_near;
+        #[cfg(test)]
+        let near = crate::tests::NEAR.get();
         let (sender, opened) = mpsc::channel();
         let link = Self::spawn(move |shared, answers, _, mut decided| async move {
-            let endpoint = Endpoint::server(config, address)
+            // Unlike a server, a client at every IPv6 address is also at
+            // every IPv4 address on all systems.
+            let endpoint = Endpoint::client(address)
                 .and_then(|endpoint| Ok((endpoint.local_addr()?, endpoint)));
             let (at, endpoint) = match endpoint {
-                Ok(open) => open,
+                Ok((at, endpoint)) => {
+                    endpoint.set_server_config(Some(config));
+                    (at, endpoint)
+                }
                 Err(error) => {
                     let _ = sender.send(Err(Error::Setup(format!("{address}: {error}"))));
                     return;
@@ -175,6 +189,7 @@ impl Link {
                 offer: &offer,
                 secret,
                 door,
+                near,
                 pin,
                 answers: &answers,
             };
@@ -192,51 +207,25 @@ impl Link {
                     }
                 }
             }
-            farewell(&endpoint).await;
+            farewell(&[endpoint]).await;
         })?;
         let at = opened.recv().map_err(|_| stopped())??;
         Ok((link, at, pin))
     }
 
     pub fn guest(way: Way, wait: Duration) -> Result<Self, Error> {
-        let (address, pin) = match &way {
-            Way::Invited(invite) => (invite.address, Some(invite.pin)),
-            Way::Nearby(address) => (*address, None),
+        let (addresses, pin) = match &way {
+            Way::Invited(invite) => (invite.addresses.clone(), Some(invite.pin)),
+            Way::Nearby(address) => (vec![*address], None),
         };
-        let (config, other_host) = tls::client(pin).map_err(Error::Setup)?;
         let nonce = tls::random().map_err(Error::Setup)?;
         Self::spawn(move |shared, answers, contract, _| async move {
             let deadline = tokio::time::Instant::now() + wait;
-            let endpoint = match Endpoint::client(client_address(address)) {
-                Ok(endpoint) => endpoint,
-                Err(error) => {
-                    let _ = answers.send(Answer::Refused(Error::Setup(error.to_string())));
-                    return;
-                }
-            };
-            let answered = std::cell::Cell::new(false);
+            // Each address is tried from a socket of its own.
+            let endpoints = RefCell::new(Vec::new());
             let joined = async {
+                let connection = reach(&addresses, pin, &endpoints, deadline).await?;
                 let door = async {
-                    let connection = loop {
-                        let error = match endpoint
-                            .connect_with(config.clone(), address, "pinch64-room")
-                            .map_err(|error| Error::Setup(error.to_string()))?
-                            .await
-                        {
-                            Ok(connection) => break connection,
-                            Err(error) => error,
-                        };
-                        if other_host.load(Ordering::Relaxed) {
-                            return Err(Error::OtherHost);
-                        } else if no_common_version(&error) {
-                            return Err(Error::OtherVersion);
-                        } else if turned_away(&error) {
-                            return Err(Error::Busy);
-                        } else if error != ConnectionError::TimedOut {
-                            return Err(Error::NoAnswer);
-                        }
-                    };
-                    answered.set(true);
                     let greeted = match &way {
                         Way::Invited(invite) => {
                             show(&connection, invite.secret).await.map(|it| (it, None))
@@ -246,15 +235,11 @@ impl Link {
                             knocked.map(|(stream, code)| (stream, Some(code)))
                         }
                     };
-                    let (stream, code) = not_reached(&connection, greeted)?;
-                    Ok::<_, Error>((connection, stream, code))
+                    not_reached(&connection, greeted)
                 };
-                let (connection, stream, code) = tokio::time::timeout_at(deadline, door)
+                let (stream, code) = tokio::time::timeout_at(deadline, door)
                     .await
-                    .map_err(|_| match answered.get() {
-                    true => Error::Busy,
-                    false => Error::NoAnswer,
-                })??;
+                    .map_err(|_| Error::Busy)??;
                 let (deadline, late) = match code {
                     None => (deadline, Error::Busy),
                     Some(code) => {
@@ -299,7 +284,7 @@ impl Link {
                     }
                 }
             }
-            farewell(&endpoint).await;
+            farewell(&endpoints.into_inner()).await;
         })
     }
 
@@ -418,10 +403,99 @@ fn open(shared: &Shared, answers: &mpsc::Sender<Answer>, ledger: Ledger) {
 }
 
 /// Say goodbye, for a bounded time.
-async fn farewell(endpoint: &Endpoint) {
-    // Connections closed for another reason keep it.
-    endpoint.close(LEFT.into(), b"");
-    let _ = tokio::time::timeout(CLOSING, endpoint.wait_idle()).await;
+async fn farewell(endpoints: &[Endpoint]) {
+    for endpoint in endpoints {
+        // Connections closed for another reason keep it.
+        endpoint.close(LEFT.into(), b"");
+    }
+    let idle = async {
+        for endpoint in endpoints {
+            endpoint.wait_idle().await;
+        }
+    };
+    let _ = tokio::time::timeout(CLOSING, idle).await;
+}
+
+/// Connect to a host at whichever of its addresses answers first. They get
+/// their turns shortly after each other, so that the host seldom sees more
+/// than one connection.
+async fn reach(
+    addresses: &[SocketAddr],
+    pin: Option<[u8; 32]>,
+    endpoints: &RefCell<Vec<Endpoint>>,
+    mut deadline: tokio::time::Instant,
+) -> Result<Connection, Error> {
+    let mut rest = addresses.iter();
+    let mut turn = tokio::time::Instant::now();
+    let mut tries = JoinSet::new();
+    let mut refused = None;
+    // An address that this computer has no way to.
+    let mut unusable = None;
+    while rest.len() > 0 || !tries.is_empty() {
+        let tried = tokio::select! {
+            () = tokio::time::sleep_until(deadline) => break,
+            () = tokio::time::sleep_until(turn), if rest.len() > 0 => {
+                let address = *rest.next().expect("the condition");
+                turn = tokio::time::Instant::now() + HEAD_START;
+                match Endpoint::client(client_address(address)) {
+                    Ok(endpoint) => {
+                        endpoints.borrow_mut().push(endpoint.clone());
+                        tries.spawn(connect(endpoint, address, pin));
+                        continue;
+                    }
+                    Err(error) => Err(Error::Setup(error.to_string())),
+                }
+            }
+            Some(tried) = tries.join_next() => {
+                tried.unwrap_or_else(|error| Err(Error::Setup(error.to_string())))
+            }
+        };
+        match tried {
+            Ok(connection) => return Ok(connection),
+            Err(Error::NoAnswer) => {}
+            Err(error @ Error::Setup(_)) => unusable = Some(error),
+            // Another network can have another computer at the same address,
+            // so this is no answer yet for the other addresses.
+            Err(error) => {
+                deadline = deadline.min(tokio::time::Instant::now() + SECOND_OPINION);
+                if refused.is_none() || refused == Some(Error::OtherHost) {
+                    refused = Some(error);
+                }
+            }
+        }
+        turn = tokio::time::Instant::now();
+    }
+    // That the others did not answer says more than one that can't be used.
+    let unusable = unusable.filter(|_| endpoints.borrow().is_empty() || addresses.len() == 1);
+    Err(refused.or(unusable).unwrap_or(Error::NoAnswer))
+}
+
+/// Connect to a host at one address, for as long as nothing answers there.
+async fn connect(
+    endpoint: Endpoint,
+    address: SocketAddr,
+    pin: Option<[u8; 32]>,
+) -> Result<Connection, Error> {
+    let (config, other_host) = tls::client(pin).map_err(Error::Setup)?;
+    loop {
+        let error = match endpoint
+            .connect_with(config.clone(), address, "pinch64-room")
+            .map_err(|error| Error::Setup(error.to_string()))?
+            .await
+        {
+            Ok(connection) => return Ok(connection),
+            Err(error) => error,
+        };
+        if other_host.load(Ordering::Relaxed) {
+            return Err(Error::OtherHost);
+        } else if no_common_version(&error) {
+            return Err(Error::OtherVersion);
+        } else if turned_away(&error) {
+            return Err(Error::Busy);
+        } else if error != ConnectionError::TimedOut {
+            return Err(Error::NoAnswer);
+        }
+    }
 }
 
 /// Where a guest sends from: any interface, unless the host is on this
@@ -449,6 +523,9 @@ struct Post<'a> {
     offer: &'a Offer,
     secret: [u8; 16],
     door: Door,
+    /// Whether a guest from there can knock. The port can also be open to
+    /// the internet.
+    near: fn(SocketAddr) -> bool,
     pin: [u8; 32],
     answers: &'a mpsc::Sender<Answer>,
 }
@@ -475,7 +552,7 @@ impl Post<'_> {
                         incoming.refuse();
                         continue;
                     }
-                    let greeted = greet(incoming, self.secret, self.door);
+                    let greeted = greet(incoming, self.secret, self.door, self.near);
                     strangers.spawn(tokio::time::timeout(ADMISSION, greeted));
                     continue;
                 }
@@ -567,14 +644,18 @@ async fn greet(
     incoming: quinn::Incoming,
     secret: [u8; 16],
     door: Door,
+    near: fn(SocketAddr) -> bool,
 ) -> Option<(Connection, Stream, Option<(Nonce, Nonce)>)> {
+    // The handshake proves this address. Later the guest can say that it has
+    // moved to another one, and is believed before it proves that.
+    let near = near(incoming.remote_address());
     let connection = incoming.await.ok()?;
     let mut stream = connection.accept_bi().await.ok()?;
     let shown = read(&mut stream.1).await?;
     if same_secret(&secret, &shown) {
         return Some((connection, stream, None));
     }
-    if door != Door::Nearby || !shown.is_empty() {
+    if door != Door::Nearby || !near || !shown.is_empty() {
         connection.close(NOT_INVITED.into(), b"");
         return None;
     }
@@ -958,6 +1039,7 @@ mod tests {
                 offer: &crate::tests::offer(),
                 secret: [0; 16],
                 door: Door::Nearby,
+                near: |_| true,
                 pin,
                 answers: &answers,
             };

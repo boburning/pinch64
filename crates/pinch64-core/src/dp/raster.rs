@@ -1,0 +1,441 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Service of triangles and of rectangles outside fill cycle, in guest CPU
+//! clocks. Like [`fill`](super::fill), only the completion estimate uses it.
+
+/// A row's cost in sixteenths of a guest CPU tick: fixed, then per pixel.
+type Row = (u64, u64);
+
+/// N64Research ac4def44 rdp_timing_005, NTSC, VI off, RDRAM lists: the
+/// `rect` cases less case 0's empty list and the command's issue, at widths
+/// 8 to 320. Each pair is the line with the least squared relative error,
+/// which stays within 12% of all of them. The depth pairs use `zpass`
+/// cases, so each test passes. Indexed by
+/// `[two-cycle][32-bit][depth][image read]`.
+const ROWS: [[[[Row; 2]; 2]; 2]; 2] = [
+    [
+        [[(322, 24), (686, 47)], [(860, 65), (1_283, 83)]],
+        [[(330, 42), (957, 110)], [(681, 102), (1_431, 187)]],
+    ],
+    [
+        [[(167, 50), (782, 49)], [(930, 63), (1_369, 80)]],
+        [[(408, 48), (636, 95)], [(674, 100), (1_062, 152)]],
+    ],
+];
+
+/// The `copy` cases in the same way, at 16 bits. Within 18%.
+const COPY: Row = (320, 13);
+
+/// Time after issue for a triangle or rectangle. `edges` holds a triangle's
+/// first four doublewords and only the first is used for a rectangle.
+pub(super) fn extra_ticks(
+    edges: &[[u32; 2]; 4],
+    color: [u32; 2],
+    modes: [u32; 2],
+    scissor: [u32; 2],
+) -> u64 {
+    let depth = usize::from(modes[1] & 0x30 != 0);
+    let read = usize::from(modes[1] & 0x40 != 0);
+    // Smaller color images were not measured. Charge them as 16-bit.
+    let wide = usize::from(color[0] >> 19 & 3 == 3);
+    let cost = match modes[0] >> 20 & 3 {
+        cycle @ 0..=1 => ROWS[cycle as usize][wide][depth][read],
+        2 => COPY,
+        _ => return 0,
+    };
+    let clip = Clip::new(scissor);
+    let (rows, pixels) = if edges[0][0] >> 24 & 0x30 == 0 {
+        triangle(edges, &clip)
+    } else {
+        rectangle(edges[0], modes[0] >> 20 & 3 == 2, &clip)
+    };
+    (rows * cost.0 + pixels * cost.1 + 8) / 16
+}
+
+/// The scissor in whole pixels, ends exclusive.
+struct Clip {
+    x: [i64; 2],
+    y: [i64; 2],
+    /// With interlace, the parity of the lines that are drawn.
+    parity: Option<i64>,
+}
+
+impl Clip {
+    fn new([start, end]: [u32; 2]) -> Self {
+        let first = |shift: u32| i64::from(start >> shift & 0xfff) >> 2;
+        let limit = |shift: u32| (i64::from(end >> shift & 0xfff) + 3) >> 2;
+        Self {
+            x: [first(12), limit(12)],
+            y: [first(0), limit(0)],
+            parity: (end & 1 << 25 != 0).then_some(i64::from(end >> 24 & 1)),
+        }
+    }
+
+    fn rows(&self, first: i64, limit: i64) -> impl Iterator<Item = i64> {
+        let parity = self.parity;
+        (first.max(self.y[0])..limit.min(self.y[1]))
+            .filter(move |row| parity.is_none_or(|parity| row & 1 == parity))
+    }
+}
+
+/// Rows drawn and the pixels in them.
+fn rectangle([far, near]: [u32; 2], inclusive: bool, clip: &Clip) -> (u64, u64) {
+    let first = |shift: u32| i64::from(near >> shift & 0xfff) >> 2;
+    // Copy cycle includes the far edge, as fill does.
+    let limit = |shift: u32| {
+        let edge = i64::from(far >> shift & 0xfff);
+        if inclusive {
+            (edge >> 2) + 1
+        } else {
+            (edge + 3) >> 2
+        }
+    };
+    let width = limit(12).min(clip.x[1]) - first(12).max(clip.x[0]);
+    if width <= 0 {
+        return (0, 0);
+    }
+    let rows = clip.rows(first(0), limit(0)).count() as u64;
+    (rows, rows * width as u64)
+}
+
+/// The same for a triangle, from its edges at the middle of each line, or
+/// at the nearest quarter line that a partial first or last line covers.
+/// XH and XM hold at the top of YH's line, XL at YM (Commands rev. 5947).
+fn triangle(edges: &[[u32; 2]; 4], clip: &Clip) -> (u64, u64) {
+    // Signed fields: 14-bit lines in quarters, 28-bit columns with 16
+    // fraction bits and 30-bit changes of those per line.
+    let line = |word: u32| i64::from((word << 18) as i32 >> 18);
+    let (low, middle, high) = (
+        line(edges[0][0]),
+        line(edges[0][1] >> 16),
+        line(edges[0][1]),
+    );
+    let at = |[x, slope]: [u32; 2], origin: i64, y: i64| {
+        let (x, slope) = ((x << 4) as i32 >> 4, (slope << 2) as i32 >> 2);
+        i64::from(x) + ((i64::from(slope) * (y - origin)) >> 2)
+    };
+    let top = high & !3;
+    let bounds = [clip.x[0] << 16, clip.x[1] << 16];
+    let mut total = (0, 0);
+    if high >= low || clip.x[0] >= clip.x[1] {
+        return total;
+    }
+    for row in clip.rows(high >> 2, (low + 3) >> 2) {
+        let y = (row * 4 + 2).clamp(high, low - 1);
+        let major = at(edges[2], top, y);
+        let minor = if y < middle {
+            at(edges[3], top, y)
+        } else {
+            at(edges[1], middle, y)
+        };
+        let (left, right) = if edges[0][0] & 1 << 23 != 0 {
+            (major, minor)
+        } else {
+            (minor, major)
+        };
+        // Accu64 101949ce ZWE1: a line whose edges coincide still takes the
+        // cost of a line. Edges that cross, or leave the scissor, were not
+        // measured and take none. As in paraLLEl-RDP, edges compare in
+        // whole quarter pixels and the scissor's left limit is inclusive.
+        if left >> 14 <= right >> 14 && right >= bounds[0] && left < bounds[1] {
+            let width = right.min(bounds[1]) - left.max(bounds[0]);
+            total.0 += 1;
+            total.1 += ((width + 0x8000) >> 16).max(0) as u64;
+        }
+    }
+    total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extra_ticks;
+    use crate::dp::texture::COMMAND_TICKS;
+    use crate::dp::{Dpc, GuestTime, OutputStage, RdpOutput, Submitter};
+
+    const RGBA16: [u32; 2] = [0xff10_013f, 0];
+    const SCREEN: [u32; 2] = [0xed00_0000, 0x0050_03c0];
+    const OPAQUE: [u32; 2] = [0xef00_0000, 0];
+    const COPY: [u32; 2] = [0xef20_0000, 0];
+    const DEPTH: [u32; 2] = [0xef00_0000, 0x30];
+
+    /// N64Research's right triangle: legs of `size` pixels from the origin.
+    fn right_triangle(size: u32) -> [[u32; 2]; 4] {
+        [
+            [0x0880_0000 | (size * 4), 0],
+            [size << 16, 0xffff_0000],
+            [0, 0],
+            [size << 16, 0],
+        ]
+    }
+
+    fn rectangle(x: [u32; 2], y: [u32; 2]) -> [[u32; 2]; 4] {
+        let point = |x: u32, y: u32| (x << 14) | (y << 2);
+        let far = 0xf600_0000 | point(x[1], y[1]);
+        [[far, point(x[0], y[0])], [0; 2], [0; 2], [0; 2]]
+    }
+
+    /// Compares a measurement that includes the command's issue.
+    fn within(service: u64, measured: u64, percent: u64) {
+        let ticks = service + COMMAND_TICKS;
+        assert!(
+            ticks.abs_diff(measured) * 100 <= measured * percent,
+            "{ticks} ticks is over {percent}% from {measured}"
+        );
+    }
+
+    /// When `list` ends if its transfer is extended at each of `cuts`,
+    /// less the time those extensions wait.
+    fn finish(list: &[[u32; 2]], cuts: &[usize]) -> u64 {
+        let mut dp = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        let mut write = |register, value, tick| {
+            let fetch = |at: u32, _| {
+                let [high, low] = list[at as usize / 8];
+                Some(((u64::from(high) << 32) | u64::from(low)).to_be_bytes())
+            };
+            let time = GuestTime::from_ticks(tick);
+            let from = Submitter::Cpu.into();
+            assert!(dp.write(register, value, time, fetch, from, None));
+            dp.stage = OutputStage::Idle;
+            dp.advance(time);
+        };
+        write(0, 0, 0);
+        for (i, &cut) in cuts.iter().chain([&list.len()]).enumerate() {
+            write(4, cut as u32 * 8, 1 + 1_000 * i as u64);
+        }
+        dp.next_due().unwrap() - 1_000 * cuts.len() as u64
+    }
+
+    #[test]
+    fn each_rate_is_near_its_console_rectangles() {
+        // Ticks for the 32x32 and 320x240 cases of every mode: (median
+        // clocks less case 0) * 3 / 2 / draws.
+        for (two_cycle, wide, other, square, screen) in [
+            (0_u32, 0_u32, 0x00_u32, 2_128, 120_114),
+            (0, 0, 0x40, 4_367, 242_352),
+            (0, 0, 0x30, 5_729, 345_654),
+            (0, 0, 0x70, 7_750, 442_872),
+            (0, 1, 0x00, 3_168, 207_342),
+            (0, 1, 0x40, 8_974, 539_586),
+            (0, 1, 0x30, 8_028, 540_936),
+            (0, 1, 0x70, 14_506, 1_020_564),
+            (1, 0, 0x00, 3_691, 236_394),
+            (1, 0, 0x40, 5_296, 242_406),
+            (1, 0, 0x30, 6_689, 329_688),
+            (1, 0, 0x70, 8_684, 424_764),
+            (1, 1, 0x00, 3_710, 237_402),
+            (1, 1, 0x40, 7_477, 469_260),
+            (1, 1, 0x30, 7_684, 538_866),
+            (1, 1, 0x70, 11_791, 818_226),
+        ] {
+            let color = [RGBA16[0] | wide << 19, 0];
+            let modes = [OPAQUE[0] | two_cycle << 20, other];
+            let cost = |x, y| extra_ticks(&rectangle([0, x], [0, y]), color, modes, SCREEN);
+            within(cost(32, 32), square, 12);
+            within(cost(320, 240), screen, 12);
+        }
+        let copy =
+            |x: u32, y: u32| extra_ticks(&rectangle([0, x - 1], [0, y - 1]), RGBA16, COPY, SCREEN);
+        within(copy(32, 32), 1_272, 18);
+        within(copy(320, 240), 73_584, 18);
+        // Cases 447 and 450, not used for the rates: two-cycle, image read.
+        let read = [OPAQUE[0] | 1 << 20, 0x40];
+        let span = |x| extra_ticks(&rectangle([0, x], [0, 16]), RGBA16, read, SCREEN);
+        within(span(320), 16_182, 3);
+        within(span(280), 14_130, 3);
+    }
+
+    #[test]
+    fn rectangle_rates_carry_over_to_console_triangles() {
+        // N64Research rdp_timing_005 cases 366-369 and 378-381, none of
+        // them used for the rates. Median clocks less case 0, for `k` draws.
+        for (modes, size, k, clocks) in [
+            (OPAQUE, 8, 32, 4_909 - 97),
+            (OPAQUE, 32, 32, 26_785 - 97),
+            (OPAQUE, 128, 7, 63_601 - 97),
+            (OPAQUE, 240, 2, 60_961 - 97),
+            (DEPTH, 8, 32, 15_505 - 97),
+            (DEPTH, 32, 32, 78_181 - 97),
+            (DEPTH, 128, 7, 182_269 - 97),
+            (DEPTH, 240, 2, 174_265 - 97),
+        ] {
+            let ticks = extra_ticks(&right_triangle(size), RGBA16, modes, SCREEN);
+            within(ticks, clocks * 3 / 2 / k, 20);
+        }
+    }
+
+    #[test]
+    fn blended_depth_triangles_are_near_a_second_console_source() {
+        // Accu64 101949ce #1131 and #1132: 64 shaded, textured triangles,
+        // each nearer than the last, 64 pixels wide at the top. The
+        // contrasts in Count remove the clears and the rest of the list.
+        let draws = |rows: u32, modes: u32| {
+            let end = (16 + rows) * 4;
+            let triangle = [
+                [0x0f80_0000 | end, (end << 16) | (16 * 4)],
+                [8 << 16, 0],
+                [8 << 16, 0],
+                [72 << 16, 0u32.wrapping_sub((64 << 16) / rows)],
+            ];
+            let scissor = [0xed00_0000, 0x0040_01c0];
+            64 * extra_ticks(&triangle, RGBA16, [0xef88_2c3f, modes], scissor)
+        };
+        let tall = draws(16, 0x0055_2078);
+        within(tall - draws(4, 0x0055_2078), 2 * 122_649, 25);
+        within(tall - draws(16, 0x0055_2038), 2 * 42_843, 26);
+    }
+
+    #[test]
+    fn a_line_with_coincident_edges_takes_the_cost_of_a_line() {
+        // Accu64 101949ce ZWE1, VI closed: raw MI.DP for 24 triangles of 64
+        // lines less the same with 16, blended with depth compare.
+        let cost = |rows: u32| {
+            let end = (8 + rows) * 4;
+            let edge = [40 << 16, 0];
+            let first = [0x0f80_0000 | end, (end << 16) | (8 * 4)];
+            24 * extra_ticks(
+                &[first, edge, edge, edge],
+                RGBA16,
+                [OPAQUE[0], 0x50],
+                SCREEN,
+            )
+        };
+        within(cost(64) - cost(16), 2 * 44_740, 5);
+    }
+
+    #[test]
+    fn only_lines_and_pixels_inside_the_scissor_cost_time() {
+        let clip = [0xed00_0000 | (32 << 14) | (16 << 2), (64 << 14) | (48 << 2)];
+        let cost = |edges, modes, scissor| extra_ticks(&edges, RGBA16, modes, scissor);
+        let whole = rectangle([0, 320], [0, 240]);
+        let inside = rectangle([32, 64], [16, 48]);
+        let expected = cost(inside, OPAQUE, SCREEN);
+        assert!(expected > 0);
+        assert_eq!(cost(whole, OPAQUE, clip), expected);
+        // Copy cycle includes the last column and line.
+        let copied = rectangle([32, 63], [16, 47]);
+        assert_eq!(cost(whole, COPY, clip), cost(copied, COPY, SCREEN));
+        // This triangle covers the clip rectangle completely.
+        assert_eq!(cost(right_triangle(240), OPAQUE, clip), expected);
+        let empty = [0xed00_0000 | (32 << 14), (32 << 14) | (48 << 2)];
+        assert_eq!(cost(right_triangle(240), OPAQUE, empty), 0);
+        // Interlace draws every other line.
+        for odd in 0..2 {
+            let field = [clip[0], clip[1] | (1 << 25) | (odd << 24)];
+            assert_eq!(cost(whole, OPAQUE, field) * 2, expected);
+        }
+        // 32 pixels wide, on the same lines as the clip rectangle.
+        let bar = |x: u32| {
+            let first = [0x0880_0000 | (48 * 4), ((48 * 4) << 16) | (16 * 4)];
+            [first, [0; 2], [x << 16, 0], [(x + 32) << 16, 0]]
+        };
+        assert_eq!(cost(bar(32), OPAQUE, clip), expected);
+        // Its right edge is the scissor's left limit: lines without pixels.
+        let touching = cost(bar(0), OPAQUE, clip);
+        assert!(0 < touching && touching < expected);
+        for outside in [
+            rectangle([64, 90], [16, 48]),
+            rectangle([32, 64], [48, 60]),
+            rectangle([40, 32], [16, 48]),
+            right_triangle(30),
+            // Its left edge is the scissor's right limit.
+            bar(64),
+        ] {
+            assert_eq!(cost(outside, OPAQUE, clip), 0);
+        }
+    }
+
+    #[test]
+    fn mirrored_and_split_edges_cover_the_same_pixels() {
+        let cost = |edges| extra_ticks(&edges, RGBA16, OPAQUE, SCREEN);
+        // Major edge on the right, its other side widening to the left.
+        let right_major = [
+            [0x0800_0000 | (64 * 4), (64 * 4) << 16],
+            [0, 0],
+            [100 << 16, 0],
+            [100 << 16, 0xffff_0000],
+        ];
+        // The same picture mirrored, with the same slope below YM = 32.
+        let left_major = [
+            [0x0880_0000 | (64 * 4), (32 * 4) << 16],
+            [132 << 16, 0x0001_0000],
+            [100 << 16, 0],
+            [100 << 16, 0x0001_0000],
+        ];
+        assert!(cost(right_major) > 0);
+        assert_eq!(cost(right_major), cost(left_major));
+        // Unused high bits of the edge words are ignored.
+        let mut marked = left_major;
+        for edge in &mut marked[1..] {
+            edge[0] ^= 0xf000_0000;
+            edge[1] ^= 0xc000_0000;
+        }
+        assert_eq!(cost(marked), cost(left_major));
+        // Starting above the screen, only the visible lines count. Partial
+        // first and last lines count as lines.
+        let bar = |high: i32, low: i32| {
+            let word = |y: i32| y as u32 & 0x3fff;
+            let first = [0x0880_0000 | word(low), (word(low) << 16) | word(high)];
+            cost([first, [0; 2], [0; 2], [320 << 16, 0]])
+        };
+        assert_eq!(bar(-40, 40), bar(0, 40));
+        assert_eq!(bar(40, 42), bar(40, 44));
+        assert_eq!(bar(43, 46), bar(40, 48));
+        assert_eq!(bar(44, 40), 0);
+        // Edges may cross by a fraction of a quarter pixel, as at an apex.
+        let crossed = |by: u32| {
+            let first = [0x0880_0000 | (64 * 4), (64 * 4) << 16];
+            cost([first, [0; 2], [(100 << 16) + by, 0], [100 << 16, 0]])
+        };
+        assert!(crossed(0) > 0);
+        assert_eq!(crossed(1), crossed(0));
+        assert_eq!(crossed(0x4000), 0);
+        // With the direction bit reversed no span is open.
+        let mut closed = left_major;
+        closed[0][0] ^= 1 << 23;
+        assert_eq!(cost(closed), 0);
+    }
+
+    #[test]
+    fn texture_rectangles_take_their_drawing_time() {
+        let finish = |draw: &[[u32; 2]], modes| {
+            let mut list = vec![modes, SCREEN, RGBA16];
+            list.extend(draw);
+            list.push([0xe900_0000, 0]);
+            finish(&list, &[])
+        };
+        let [far, near] = rectangle([10, 74], [20, 52])[0];
+        for modes in [OPAQUE, COPY] {
+            let time = extra_ticks(
+                &[[far, near], [0; 2], [0; 2], [0; 2]],
+                RGBA16,
+                modes,
+                SCREEN,
+            );
+            assert!(time > 1_000);
+            let empty = finish(&[[0; 2]], modes);
+            for opcode in [0x24, 0x25] {
+                let draw = [[(opcode << 24) | (far & 0xff_ffff), near], [0, 0x0400_0400]];
+                assert_eq!(finish(&draw, modes), empty + time);
+            }
+        }
+    }
+
+    #[test]
+    fn a_triangle_split_between_transfers_costs_the_same() {
+        let modes = [OPAQUE, SCREEN, RGBA16];
+        let list: Vec<[u32; 2]> = modes
+            .into_iter()
+            .chain(right_triangle(240))
+            .chain([[0xe900_0000, 0]])
+            .collect();
+        let whole = finish(&list, &[]);
+        assert!(whole > 45_000);
+        for cut in 4..7 {
+            // Only when the last words arrive can differ.
+            assert!(finish(&list, &[cut]).abs_diff(whole) < 100, "cut at {cut}");
+        }
+    }
+}

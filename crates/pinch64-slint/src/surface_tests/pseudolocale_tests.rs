@@ -314,6 +314,14 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
         });
         draw(ui);
         inside(ui, &label(action, long));
+        if step == RoomStep::Choose && !note {
+            // The list before it was scrolled.
+            let long = "Plåý·· wîth·· åñöthér··· plåýér··";
+            let heading = label("Play with another player", long);
+            let heading = ElementHandle::find_by_accessible_label(ui, &heading).next();
+            let top = heading.unwrap().absolute_position().y;
+            assert!(top > 0., "{top}");
+        }
     }
     // The question comes into sight, though the focus stays on a button
     // further down.

@@ -230,13 +230,18 @@ fn meet(args: &RoomArgs, booted: &Booted) -> Result<(Room, Offer, [bool; 4]), St
     check_ports(args, &booted.script, ours)?;
     let contract = (booted.parts)(connected, args.delay.expect("--host requires --delay"));
     let offer = Offer::new(contract, theirs).map_err(|error| error.to_string())?;
-    let mut host = Host::open(address, offer.clone(), Door::Invited)
-        .map_err(|error| format!("--host: {error}"))?;
+    let mut host = Host::open(
+        &[address.ip()],
+        address.port(),
+        offer.clone(),
+        Door::Invited,
+    )
+    .map_err(|error| format!("--host: {error}"))?;
     let path = args
         .invite_out
         .as_deref()
         .expect("--host requires --invite-out");
-    super::write_new_private(path, format!("{}\n", host.invite(address.ip())).as_bytes())
+    super::write_new_private(path, format!("{}\n", host.invite()).as_bytes())
         .map_err(|error| format!("--invite-out {}: {error}", path.display()))?;
     match host.wait(wait).map_err(|error| error.to_string())? {
         Arrival::Joined(room) => Ok((room, offer, ours)),
@@ -303,6 +308,9 @@ pub fn run(args: &RoomArgs) -> Result<ExitCode, String> {
         }));
         if halt.is_some() {
             break;
+        }
+        if room.restarting().is_some() {
+            session.reset();
         }
     }
     let elapsed = begun.elapsed();

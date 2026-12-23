@@ -4063,7 +4063,7 @@ status words of a started transfer and of one finished by SYNC_FULL. XBUS
 selects SP DMEM, with wrapping offsets, instead of RDRAM; RDRAM reads use
 the RI chip map. Command fetch runs to END in the register write that
 allows it. Each framed command takes four guest CPU ticks to issue after
-the preceding work finishes. PipeSync, fill-cycle rectangles and texture
+the preceding work finishes. PipeSync, triangles, rectangles and texture
 uploads can add service. SYNC_FULL drains for 116 more ticks and raises
 MI source 5 when that ends, never at the END store itself. Later commands
 wait for the drain. PIPE_BUSY and START_GCLK span from the start of a
@@ -4128,8 +4128,8 @@ the clock origin or starting a transfer. The pinned
 writes an earlier value and accepts a 24-bit clock delta from 0 to 100.
 It uses the CPU bus. RSP COP0 writes to CLOCK remain unsupported.
 Counter state survives restore and depends only on guest time.
-General memory contention, raster timing and counter accuracy during unqualified
-fetch progress remain outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
+General memory contention, depth-dependent raster timing and counter accuracy
+during unqualified fetch progress remain outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
 **Texture uploads and completion.** On a 16-bit Set Texture Image, LoadBlock
 and LoadTile add guest CPU clocks after their own command time. The CPU
@@ -4280,9 +4280,10 @@ Estimate the service of whole-pixel RGBA16 and RGBA32 fills without
 interlace, depth access or image reads, using the state at the command.
 Intersect the [inclusive rectangle](https://ultra64.ca/files/documentation/online-manuals/man/n64man/gdp/gDPFillRectangle.html)
 with the [exclusive scissor limit](https://ultra64.ca/files/documentation/online-manuals/man/n64man/gdp/gDPSetScissor.html).
-Empty or reversed spans and other draws retain only issue time. This
-changes completion and work queued behind the command. The renderer
-still receives the original list and publishes at the submitting write.
+Empty or reversed spans and fills outside these conditions retain only
+issue time. This changes completion and work queued behind the command.
+The renderer still receives the original list and publishes at the
+submitting write.
 
 - The [peak fill rate](https://ultra64.ca/files/documentation/online-manuals/man/n64man/gdp/gDPSetCycleType.html)
   is one doubleword per RCP clock. For an unloaded 320×240 RGBA16
@@ -4315,6 +4316,46 @@ has scissor and additivity contrasts consistent with zero at closed
 scanout, but changing OtherModes adds 58–136 Count to the train and
 visible scanout costs about 10,000 more. Neither delay is included.
 
+**Triangles and other rectangles.** Outside fill cycle, a triangle or
+rectangle adds a fixed cost per line drawn and a cost per pixel. The pair
+depends on the cycle type, a 32-bit color image, depth compare or update,
+and image read, all taken from the state at the command.
+
+- Each pair is the least squared relative error fit to the
+  [`rect` and `copy` cases](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/1_parallel_fix/4_rdp_timing_v3/hardware/rdp_timing_005.txt)
+  8 to 320 pixels wide that pass any depth test, NTSC with VI off, less
+  the empty list and four ticks of issue. One- and two-cycle rates stay
+  within 12% of every such case, copy within 18%. The one-pixel-wide
+  cases do not follow the line: the model gives 46% less to 27% more.
+- Shade, texture and filter commands add under 3% there. The triangle
+  cases were not fitted. Opaque ones are within 16%, and those passing a
+  depth test within 7%, or 20% less at 8 pixels.
+- Accu64 [#1131](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#repeated-opaque-triangles)
+  and [#1132](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#framebuffer-reads-and-z-traffic)
+  are a second source of blended depth triangles. The model gives 23%
+  less than the console for their 16-line minus 4-line contrast, and 25%
+  and 31% less for image read at 16 and 4 lines. Small triangles of this
+  kind are therefore charged too little. Their own placements differ by
+  about 11%.
+- Lines and widths are clipped to the scissor, including its interlace
+  field. A triangle's span is taken at the middle of each line, or the
+  nearest quarter line covered. A line whose edges coincide costs the
+  fixed part. In raw MI.DP that is within 5% with depth compare, and about
+  9% too much without it in
+  [pilot values](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/src/rdp/rdp_zero_width.inc),
+  of Accu64's
+  [zero-width edges](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#zero-width-edge-service-by-height).
+
+Without the pixels, the model cannot tell which depth tests fail and
+charges each as a pass. Of the modeled time, the cases that fail all of
+them mostly take 0.46 to 0.7 on hardware, and up to 0.86 in two cycles
+at 16 bits. Scenes with much hidden overdraw are charged too much.
+Compare-only and update-only depth are charged as both, and 4- and 8-bit
+color images as 16-bit. Lines outside the scissor, or whose edges cross by
+a quarter pixel or more, are charged nothing, which was not measured. In fill cycle, triangles and
+texture rectangles still take only issue time. Active VI and other RDRAM
+traffic, which slow the console further, are not included.
+
 **Status and command intake.** DMA_BUSY is set while fetched doublewords
 have not reached DPC_CURRENT, also while their fetch waits for the
 command buffer (intake below).
@@ -4344,10 +4385,10 @@ does. Not modeled: START_GCLK, which follows PIPE_BUSY while the
 console's differs with read order (`170` or `178` at one cut); the
 PipeSync arm's `1F8`; CBUF_READY clear with no fetch pending (#1023's
 `068`, #1035's `060` and `068`), which this definition cannot produce and
-which suggests the console bit tracks buffer occupancy. General draw
-timing (#1023's and #1035's CMD_BUSY at END) is still missing,
-as is #1124's list that settles with CMD_BUSY
-and DMA_BUSY held after a FullSync, where the model runs on to END.
+which suggests the console bit tracks buffer occupancy. #1023's and
+#1035's CMD_BUSY at END follows draws and has not been compared with
+their modeled time (above). #1124's list that settles with CMD_BUSY and
+DMA_BUSY held after a FullSync is missing, as the model runs on to END.
 
 DPC_CURRENT reports the command intake in guest time, while fetch, framing
 and RDRAM publication stay at the write. The DPC takes up to 30 doublewords

@@ -5,7 +5,7 @@
 //! the same controllers for every request, so nothing here may depend on the
 //! profile, the time of day or what this player does outside the game.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use pinch64_host::movie::{Cartridge, Render};
 use pinch64_host::script::Start as Boot;
@@ -39,9 +39,9 @@ pub enum RoomSeat {
 /// first on, play that player's ports in order.
 pub enum RoomPlan {
     Host {
-        /// An address of this computer that the guest can reach. Port 0
-        /// takes any free one.
-        address: SocketAddr,
+        /// The addresses of this computer that a guest may reach: see
+        /// [`own_addresses`](pinch64_room::own_addresses).
+        addresses: Vec<IpAddr>,
         ports: [RoomSeat; gamepad::PORTS],
         /// Both players' controllers apply this many requests late, at most
         /// [`MAX_DELAY`](pinch64_room::MAX_DELAY).
@@ -62,10 +62,10 @@ pub enum RoomPlan {
 /// Why no room was opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomProblem {
-    /// This computer refused the address, or these ports or this delay make
+    /// This computer refused the addresses, or these ports or this delay make
     /// no room.
     Setup,
-    /// Nothing answered at the invitation's address.
+    /// Nothing answered at the invitation's addresses.
     NoAnswer,
     /// The invitation is not for a room that is open there now.
     Closed,
@@ -76,8 +76,8 @@ pub enum RoomProblem {
     /// The host's player did not let this one in, or takes nobody without an
     /// invitation any more.
     TurnedAway,
-    /// The players have different games or Pinch64 builds. The error log
-    /// names every difference.
+    /// The players have different games, patches or Pinch64 builds. The
+    /// error log names every difference.
     Differs,
     /// The other player went away, or took too long.
     Gone,
@@ -140,6 +140,9 @@ pub struct RoomView {
     pub paused: Option<Asked>,
     /// How many pauses are over. One can be before this player got to it.
     pub pauses: u32,
+    /// How many times the game started again, and who asked the last time.
+    pub restarts: u32,
+    pub restarted: Option<Asked>,
 }
 
 pub(super) struct Request {
@@ -154,12 +157,17 @@ struct Machine {
     #[cfg(feature = "native-cpu")]
     native: pinch64_core::NativeCpu,
     cartridge: Cartridge,
+    /// The SHA-256 of the patch that made the game.
+    patch: Option<[u8; 32]>,
     hardware: LaunchHardware,
     rendered: bool,
 }
 
 impl Machine {
-    fn boot(image: CartridgeImage, rendered: bool) -> Result<Self, Problem> {
+    fn boot(
+        (image, patch): (CartridgeImage, Option<[u8; 32]>),
+        rendered: bool,
+    ) -> Result<Self, Problem> {
         let cartridge = Cartridge::of(&image);
         let hardware = LaunchHardware::for_play(&image, None, false).hardware;
         let mut session =
@@ -185,18 +193,14 @@ impl Machine {
             #[cfg(feature = "native-cpu")]
             native: pinch64_core::NativeCpu::default(),
             cartridge,
+            patch,
             hardware,
             rendered,
         })
     }
 
     fn contract(&self, connected: [bool; gamepad::PORTS], delay: u32) -> Contract {
-        let program: String = self
-            .session
-            .cartridge_sha256()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let hex = |digest: [u8; 32]| digest.map(|byte| format!("{byte:02x}")).concat();
         let start = Boot::Boot {
             expansion_pak: self.hardware.expansion_pak,
             eeprom_mode: self.hardware.eeprom_mode,
@@ -220,12 +224,26 @@ impl Machine {
             native_cpu: cfg!(feature = "native-cpu"),
             native_rsp: self.session.native_rsp(),
             cartridge: self.cartridge,
-            program: &program,
-            patches: &[],
+            program: &hex(self.session.cartridge_sha256()),
+            patches: self.patch.map(hex).as_slice(),
             start: &start,
             connected,
             timeline: Timeline::Delay(delay),
         })
+    }
+
+    /// Start again as after a console reset. `false` if it can't go on.
+    fn restart(&mut self) -> bool {
+        self.session.reset();
+        #[cfg(feature = "native-cpu")]
+        self.native.restart();
+        match self.session.halted() {
+            Some(halt) => {
+                report_error!("restart game: {halt:?}");
+                false
+            }
+            None => true,
+        }
     }
 
     fn run(&mut self, ports: Ports) -> CartridgeField {
@@ -252,23 +270,19 @@ fn meet(
     };
     match plan {
         RoomPlan::Host {
-            address,
+            addresses,
             ports,
             delay,
             fit_delay,
             nearby,
         } => {
-            if address.ip().is_unspecified() {
-                report_error!("room: the invitation must name an address of this computer");
-                return Err(Problem::Room(RoomProblem::Setup));
-            }
             let guest = ports.map(|seat| seat == RoomSeat::Guest);
             let connected = ports.map(|seat| seat != RoomSeat::Empty);
             let contract = machine.contract(connected, delay);
             let door = if nearby { Door::Nearby } else { Door::Invited };
             let mut host = Offer::new(contract, guest)
                 .map(|offer| if fit_delay { offer.fitting() } else { offer })
-                .and_then(|offer| Host::open(address, offer, door))
+                .and_then(|offer| Host::open(&addresses, 0, offer, door))
                 .map_err(|error| problem(&error))?;
             // The invitation works without it.
             let mut announced =
@@ -281,7 +295,7 @@ fn meet(
                     });
             let mut knocks = 0;
             let mut view = RoomView {
-                invite: Some(host.invite(address.ip())),
+                invite: Some(host.invite()),
                 ports: ports.map(|seat| seat == RoomSeat::Host),
                 delay,
                 nearby: announced.is_some(),
@@ -399,13 +413,13 @@ pub(super) fn play(
     exchange: &Exchange,
     requests: &Receiver<Action>,
     wake: &Wake,
-    image: CartridgeImage,
+    game: (CartridgeImage, Option<[u8; 32]>),
     request: Request,
 ) -> Result<(), Problem> {
     if exchange.cancel_open.load(Ordering::Relaxed) {
         return Err(Problem::None);
     }
-    let mut machine = Machine::boot(image, request.rendered)?;
+    let mut machine = Machine::boot(game, request.rendered)?;
     let (mut room, view) = meet(exchange, wake, &machine, request.plan)?;
     let ours = view.ports;
     {
@@ -422,11 +436,15 @@ pub(super) fn play(
             vulkan: VulkanDevice::attached(session),
             native_rsp: Some(session.native_rsp()),
             expansion_active: session.hardware().expansion_pak,
+            // All of them stay connected in the game. Only the first can
+            // play without a gamepad.
             active_presence: std::array::from_fn(|controller| {
-                if controller < seats {
+                if controller >= seats {
+                    Presence::Empty
+                } else if controller == 0 {
                     Presence::Connected
                 } else {
-                    Presence::Empty
+                    Presence::Auto
                 }
             }),
             input_digest: wanted_input_digest(),
@@ -444,7 +462,7 @@ pub(super) fn play(
     };
     let mut deadline = Instant::now();
     loop {
-        match run.stand(exchange, requests, wake, &room) {
+        match run.stand(exchange, requests, wake, &mut room) {
             Stand::No => {}
             Stand::Over => deadline = Instant::now(),
             Stand::Ended => break,
@@ -457,7 +475,14 @@ pub(super) fn play(
             },
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        match run.step(exchange, requests, wake, &mut machine, &mut room, ours) {
+        let step = run.step(exchange, requests, wake, &mut machine, &mut room, ours);
+        let step = match room.restarting() {
+            Some(asked) if matches!(step, Step::Next(_)) => {
+                run.restart(exchange, wake, &mut machine, asked)
+            }
+            _ => step,
+        };
+        match step {
             Step::Next(at) => deadline = at,
             Step::Ended => break,
             Step::Stopped => {
@@ -469,7 +494,7 @@ pub(super) fn play(
                 }
                 // The picture stays until this player ends the game. A
                 // pause can have been asked for before the player saw this.
-                while let Ok(Action::Pause | Action::Resume) = requests.recv() {}
+                while let Ok(Action::Pause | Action::Resume | Action::Restart) = requests.recv() {}
                 if let Some(room) = room {
                     room.leave();
                 }
@@ -513,6 +538,11 @@ impl Run {
         self.hold = match action {
             Action::Pause => true,
             Action::Resume => false,
+            // It also goes on, for both players.
+            Action::Restart => {
+                room.ask_restart();
+                false
+            }
             _ => return false,
         };
         // The pause it already stands in is enough.
@@ -527,9 +557,9 @@ impl Run {
         exchange: &Exchange,
         requests: &Receiver<Action>,
         wake: &Wake,
-        room: &Room,
+        room: &mut Room,
     ) -> Stand {
-        let over = |output: &mut Output| {
+        let over = |output: &mut Output, room: &Room| {
             if let Some(view) = &mut output.room {
                 view.paused = None;
                 view.pauses = room.pauses();
@@ -537,7 +567,7 @@ impl Run {
         };
         let asked = match room.paused() {
             None => {
-                over(&mut exchange.output.lock().unwrap());
+                over(&mut exchange.output.lock().unwrap(), room);
                 return Stand::No;
             }
             // Taken back too late, and not over before the next request:
@@ -563,6 +593,10 @@ impl Run {
             match requests.recv_timeout(PAUSED_LOOK) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(Action::Resume) => break,
+                Ok(Action::Restart) => {
+                    room.ask_restart();
+                    break;
+                }
                 // Asked for before this player saw the pause.
                 Ok(Action::Pause) => {}
                 Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => return Stand::Ended,
@@ -576,13 +610,52 @@ impl Run {
             let mut output = exchange.output.lock().unwrap();
             output.phase = Phase::Playing;
             output.reset_worker_run();
-            over(&mut output);
+            over(&mut output, room);
         }
         wake();
         self.hold = false;
         self.pacer = Pacer::new(60.0);
         self.repaying = false;
         Stand::Over
+    }
+
+    /// Start the game again, as the other player does after this request.
+    fn restart(
+        &mut self,
+        exchange: &Exchange,
+        wake: &Wake,
+        machine: &mut Machine,
+        asked: Asked,
+    ) -> Step {
+        // The renderer's device can go away.
+        exchange.output.lock().unwrap().vulkan = None;
+        self.mixer.clear(&exchange.audio);
+        let ready = machine.restart();
+        self.pacer = Pacer::new(60.0);
+        self.repaying = false;
+        let mut output = exchange.output.lock().unwrap();
+        output.vulkan = VulkanDevice::attached(&machine.session);
+        output.retire_frame(&machine.session);
+        if let Some(view) = &mut output.room {
+            view.restarts += 1;
+            view.restarted = Some(asked);
+        }
+        #[cfg(test)]
+        {
+            let ran = output.room_trace.len();
+            output.room_restarts.push(ran);
+        }
+        if !ready {
+            output.phase = Phase::Interrupted;
+            output.problem = Problem::Renderer;
+        }
+        drop(output);
+        wake();
+        if ready {
+            Step::Next(Instant::now())
+        } else {
+            Step::Stopped
+        }
     }
 
     /// Run one request in real time.
@@ -735,12 +808,12 @@ mod tests {
     fn a_pause_asked_for_again_is_over_once() {
         let code = vec![0x1000_ffff, 0];
         let image = CartridgeImage::from_bytes(crate::guest::rom(code)).unwrap();
-        let machine = Machine::boot(image, false).unwrap();
+        let machine = Machine::boot((image, None), false).unwrap();
         let contract = machine.contract([true, true, false, false], 0);
         let offer = Offer::new(contract.clone(), [false, true, false, false]).unwrap();
-        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-        let mut host = Host::open(at, offer, Door::Invited).unwrap();
-        let invite = host.invite(at.ip());
+        let here = [Ipv4Addr::LOCALHOST.into()];
+        let mut host = Host::open(&here, 0, offer, Door::Invited).unwrap();
+        let invite = host.invite();
         let guest = thread::spawn(move || {
             let guest = Guest::join(&invite, JOIN_WAIT).unwrap();
             guest.accept(&contract).unwrap()
@@ -776,12 +849,12 @@ mod tests {
                 .unwrap()
                 .pauses
         };
-        let stood = run.stand(&exchange, &requests, wake, &room);
+        let stood = run.stand(&exchange, &requests, wake, &mut room);
         assert!(matches!(stood, Stand::No));
         assert_eq!(pauses(), 0);
         assert!(run.asked(&Action::Pause, &mut room));
         sender.send(Action::Resume).unwrap();
-        let stood = run.stand(&exchange, &requests, wake, &room);
+        let stood = run.stand(&exchange, &requests, wake, &mut room);
         assert!(matches!(stood, Stand::Over));
         assert_eq!(pauses(), 1);
     }

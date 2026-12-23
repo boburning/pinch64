@@ -3,7 +3,7 @@
 //! Two whole players in rooms over loopback, each on its own worker and in
 //! real time, without a renderer.
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
 
 use pinch64_room::{Asked, Invite, KNOCKS, Reason};
 
@@ -91,11 +91,16 @@ fn open(game: &Path, plan: RoomPlan) -> Player {
 
 /// As [`Player::open_room`], without a renderer.
 fn enter(player: &mut Player, game: &Path, plan: RoomPlan) -> bool {
+    enter_patched(player, game, None, plan)
+}
+
+fn enter_patched(player: &mut Player, game: &Path, patch: Option<&Path>, plan: RoomPlan) -> bool {
     player.request(Action::Open(OpenGame {
         room: Some(Box::new(Request {
             plan,
             rendered: false,
         })),
+        add_on: patch.map(|patch| AddOn::Patch(patch.to_owned())),
         ..OpenGame::for_room(game.to_owned())
     }))
 }
@@ -123,7 +128,7 @@ fn host(game: &Path, ports: [RoomSeat; 4], delay: u32) -> (Player, Invite) {
     let mut player = open(
         game,
         RoomPlan::Host {
-            address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            addresses: vec![Ipv4Addr::LOCALHOST.into()],
             ports,
             delay,
             fit_delay: false,
@@ -165,15 +170,30 @@ fn trace(player: &Player) -> Vec<(Ports, Option<[u8; 32]>)> {
     player.exchange.output.lock().unwrap().room_trace.clone()
 }
 
+fn restarts(player: &Player) -> Vec<usize> {
+    let output = player.exchange.output.lock().unwrap();
+    output.room_restarts.clone()
+}
+
 /// Run a machine of its own with the traced controllers.
 fn assert_plain_run_matches(game: &Path, trace: &[(Ports, Option<[u8; 32]>)]) {
+    assert_plain_runs_match(game, trace, &[]);
+}
+
+/// The same with a new machine for each run that `restarts` begins.
+fn assert_plain_runs_match(game: &Path, trace: &[(Ports, Option<[u8; 32]>)], restarts: &[usize]) {
     let hardware = LaunchHardware {
         expansion_pak: true, // What an unlisted game gets.
         ..LaunchHardware::default()
     };
     let bytes = std::fs::read(game).unwrap();
-    let mut plain = CartridgeSession::boot_with_accessory(bytes, None, hardware, None).unwrap();
+    let boot =
+        || CartridgeSession::boot_with_accessory(bytes.clone(), None, hardware, None).unwrap();
+    let mut plain = boot();
     for (request, (ports, state)) in trace.iter().enumerate() {
+        if restarts.contains(&request) {
+            plain = boot();
+        }
         plain.run_field_with_ports(*ports);
         if let Some(state) = state {
             assert_eq!(
@@ -256,7 +276,7 @@ fn both_players_see_the_delay_that_was_fitted_to_the_link() {
     let mut host = open(
         &game,
         RoomPlan::Host {
-            address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            addresses: vec![Ipv4Addr::LOCALHOST.into()],
             ports: ONE_EACH,
             delay: 0,
             fit_delay: true,
@@ -318,7 +338,6 @@ fn nothing_but_the_controllers_moves_a_room() {
         player.set_gameshark(true);
         for action in [
             Action::ResumeForPaks,
-            Action::Restart,
             Action::CaptureState,
             Action::LoadState,
             Action::UndoLoad,
@@ -332,6 +351,20 @@ fn nothing_but_the_controllers_moves_a_room() {
         assert!(!player.next_state_slot());
     }
     let begun = (Instant::now(), requests(&host));
+    // The second gamepad here plays this player's second port.
+    let second = ControllerState {
+        buttons: 0x4000,
+        ..ControllerState::default()
+    };
+    let view = host.observe(false);
+    let seats = [
+        Presence::Connected,
+        Presence::Auto,
+        Presence::Empty,
+        Presence::Empty,
+    ];
+    assert_eq!(view.presence, seats);
+    host.exchange.input.lock().unwrap().gamepads[1] = Some(second);
     hold(&mut host, A, 30);
     let rate = (requests(&host) - begun.1) as f64 / begun.0.elapsed().as_secs_f64();
     assert!(rate < 75.0, "{rate} requests per second");
@@ -348,8 +381,9 @@ fn nothing_but_the_controllers_moves_a_room() {
     assert!(ours.iter().all(|(ports, _)| {
         ports[0] == Some(ControllerState::default())
             && ports[1].is_none()
-            && ports[3] == Some(ControllerState::default())
+            && [Some(second), Some(ControllerState::default())].contains(&ports[3])
     }));
+    assert!(ours.iter().any(|(ports, _)| ports[3] == Some(second)));
     let view = host.observe(false);
     assert!(view.fast_forward.is_none() && !view.slow_motion);
     // Nothing was written beside the game.
@@ -370,7 +404,6 @@ fn either_player_pauses_and_resumes_the_game_for_both() {
     let playing = |view: &Observation| view.phase == Phase::Playing;
     for player in [&mut host, &mut guest] {
         until(player, playing);
-        assert!(!player.request(Action::Restart));
     }
     for (host_asks, host_resumes) in [(true, false), (false, false), (false, true)] {
         hold(&mut host, A, 5);
@@ -431,6 +464,64 @@ fn either_player_pauses_and_resumes_the_game_for_both() {
     assert!(theirs.len() > 30);
     assert_eq!(ours[..theirs.len()], theirs);
     assert_plain_run_matches(&game, &ours);
+    end(&mut host);
+}
+
+#[test]
+fn either_player_restarts_the_game_for_both() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 2);
+    assert!(!host.request(Action::Restart), "no game yet");
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    let playing = |view: &Observation| view.phase == Phase::Playing;
+    let paused = |view: &Observation| view.phase == Phase::Paused;
+    until(&mut host, playing);
+    until(&mut guest, playing);
+    for (times, (host_asks, stands)) in (1..).zip([(true, false), (false, true), (true, true)]) {
+        hold(&mut host, A, 5);
+        hold(&mut guest, START, 20);
+        let before = requests(&host);
+        let timelines =
+            [host.observe(false), guest.observe(false)].map(|view| view.revision.timeline);
+        let asks = if host_asks { &mut host } else { &mut guest };
+        if stands {
+            assert!(asks.request(Action::Pause));
+            until(&mut host, paused);
+            until(&mut guest, paused);
+        }
+        let asks = if host_asks { &mut host } else { &mut guest };
+        assert!(asks.request(Action::Restart));
+        for (player, asked, timeline) in [
+            (&mut host, host_asks, timelines[0]),
+            (&mut guest, !host_asks, timelines[1]),
+        ] {
+            let asked = if asked { Asked::Here } else { Asked::There };
+            let view = until(player, |view| view.room.as_ref().unwrap().restarts == times);
+            assert_eq!(view.room.as_ref().unwrap().restarted, Some(asked));
+            assert_eq!((view.phase, view.pending), (Phase::Playing, Pending::None));
+            assert_eq!(view.revision.timeline, timeline + 1);
+        }
+        assert_eq!(restarts(&host), restarts(&guest));
+        assert!(*restarts(&host).last().unwrap() >= before);
+        until_ran(&host, before + 40);
+        until_ran(&guest, before + 40);
+    }
+
+    // It works alone too.
+    let theirs = trace(&guest);
+    end(&mut guest);
+    until(&mut host, |view| {
+        view.room.as_ref().unwrap().departed.is_some()
+    });
+    assert!(host.request(Action::Restart));
+    until(&mut host, |view| view.room.as_ref().unwrap().restarts == 4);
+    let ran = requests(&host);
+    until_ran(&host, ran + 40);
+    let ours = trace(&host);
+    assert!(theirs.len() > 120);
+    assert_eq!(ours[..theirs.len()], theirs);
+    assert_plain_runs_match(&game, &ours, &restarts(&host));
     end(&mut host);
 }
 
@@ -502,6 +593,91 @@ fn a_guest_with_another_game_is_told_and_the_host_waits_on() {
     end(&mut host);
 }
 
+/// A BPS patch that makes `target` of `source` and copies nothing. `note` is
+/// its metadata, which changes nothing in the game.
+fn bps(source: &[u8], target: &[u8], note: &str) -> Vec<u8> {
+    let crc = |bytes: &[u8]| {
+        let rest = bytes.iter().fold(!0, |rest, &byte| {
+            (0..8).fold(rest ^ u32::from(byte), |rest, _| {
+                (rest >> 1) ^ (0xedb8_8320 & (rest & 1).wrapping_neg())
+            })
+        });
+        (!rest).to_le_bytes()
+    };
+    let number = |mut value: usize| {
+        let mut bytes = Vec::new();
+        while value >= 0x80 {
+            bytes.push(value as u8 & 0x7f);
+            value = (value >> 7) - 1;
+        }
+        bytes.push(value as u8 | 0x80);
+        bytes
+    };
+    let mut patch = b"BPS1".to_vec();
+    let lengths = [source.len(), target.len(), note.len()];
+    patch.extend(lengths.map(number).concat());
+    patch.extend(note.as_bytes());
+    patch.extend(number((target.len() - 1) << 2 | 1));
+    patch.extend(target);
+    patch.extend(crc(source));
+    patch.extend(crc(target));
+    let own = crc(&patch);
+    patch.extend(own);
+    patch
+}
+
+#[test]
+fn both_players_patch_the_game_they_play() {
+    let table = Table::new();
+    let (game, other) = (table.game(0), table.game(1));
+    let [original, patched] = [&game, &other].map(|game| std::fs::read(game).unwrap());
+    let patch = table.folder.path().join("change.bps");
+    std::fs::write(&patch, bps(&original, &patched, "")).unwrap();
+    let twin = table.folder.path().join("twin.bps");
+    std::fs::write(&twin, bps(&original, &patched, "twin")).unwrap();
+
+    let plan = RoomPlan::Host {
+        addresses: vec![Ipv4Addr::LOCALHOST.into()],
+        ports: ONE_EACH,
+        delay: 1,
+        fit_delay: false,
+        nearby: false,
+    };
+    let mut host = Player::new(|| {}).unwrap();
+    assert!(enter_patched(&mut host, &game, Some(&patch), plan));
+    let invite = invitation(&mut host);
+    let mut guest = Player::new(|| {}).unwrap();
+    for (game, patch, problem) in [
+        (&game, None, Problem::Room(RoomProblem::Differs)),
+        // The same game, but nobody can tell how it was made.
+        (&other, None, Problem::Room(RoomProblem::Differs)),
+        // Another file that makes the same game.
+        (&game, Some(&*twin), Problem::Room(RoomProblem::Differs)),
+        (&other, Some(&*patch), Problem::OtherPatch),
+        (&game, Some(&*game), Problem::ReadPatch),
+    ] {
+        let join = RoomPlan::Join(invite.clone());
+        assert!(enter_patched(&mut guest, game, patch, join));
+        let view = until(&mut guest, |view| view.pending == Pending::None);
+        assert_eq!((view.phase, view.problem), (Phase::Home, problem));
+    }
+    let refused = host.observe(false).room.unwrap().refused;
+    assert_eq!(refused, Some(RoomProblem::Differs));
+    let join = RoomPlan::Join(invite);
+    assert!(enter_patched(&mut guest, &game, Some(&patch), join));
+    for player in [&mut host, &mut guest] {
+        until(player, |view| view.phase == Phase::Playing);
+    }
+    hold(&mut host, A, 20);
+    hold(&mut guest, START, 20);
+    // It is the patched game that they play.
+    for player in [&host, &guest] {
+        assert_plain_run_matches(&other, &trace(player));
+    }
+    end(&mut guest);
+    end(&mut host);
+}
+
 #[test]
 fn a_player_without_an_invitation_is_let_in_or_turned_away() {
     let table = Table::new();
@@ -509,14 +685,14 @@ fn a_player_without_an_invitation_is_let_in_or_turned_away() {
     let mut host = open(
         &game,
         RoomPlan::Host {
-            address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            addresses: vec![Ipv4Addr::LOCALHOST.into()],
             ports: ONE_EACH,
             delay: 1,
             fit_delay: false,
             nearby: true,
         },
     );
-    let at = invitation(&mut host).address;
+    let at = invitation(&mut host).addresses[0];
     let knock = |view: &Observation| view.room.as_ref().and_then(|room| room.knock);
     // Both see the same code. The host's player answers.
     let meets = |host: &mut Player, guest: &mut Player| {
@@ -585,7 +761,7 @@ fn a_host_takes_only_so_many_knocks() {
     let mut host = open(
         &game,
         RoomPlan::Host {
-            address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            addresses: vec![Ipv4Addr::LOCALHOST.into()],
             ports: ONE_EACH,
             delay: 1,
             fit_delay: false,
@@ -598,7 +774,11 @@ fn a_host_takes_only_so_many_knocks() {
     let turned_away = Problem::Room(RoomProblem::TurnedAway);
     for _ in 0..KNOCKS {
         assert_eq!(host.observe(false).room.unwrap().nearby, found);
-        assert!(enter(&mut guest, &game, RoomPlan::Knock(invite.address)));
+        assert!(enter(
+            &mut guest,
+            &game,
+            RoomPlan::Knock(invite.addresses[0])
+        ));
         let waits = |view: &Observation| view.room.as_ref().unwrap().knock.is_some();
         let knock = until(&mut host, waits).room.unwrap().knock.unwrap();
         host.answer_knock(knock.code, false);
@@ -607,7 +787,11 @@ fn a_host_takes_only_so_many_knocks() {
         until(&mut host, |view| !waits(view));
     }
     until(&mut host, |view| !view.room.as_ref().unwrap().nearby);
-    assert!(enter(&mut guest, &game, RoomPlan::Knock(invite.address)));
+    assert!(enter(
+        &mut guest,
+        &game,
+        RoomPlan::Knock(invite.addresses[0])
+    ));
     let view = until(&mut guest, |view| view.pending == Pending::None);
     assert_eq!(view.problem, turned_away);
     // The invitation still opens the room.
@@ -642,11 +826,10 @@ fn either_side_can_give_up_before_the_room_opens() {
     assert!(asked.elapsed() < Duration::from_secs(5));
 
     // No room without a guest's port, and closing the player closes one.
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let mut ports = ONE_EACH;
     ports[1] = RoomSeat::Empty;
     let plan = |ports| RoomPlan::Host {
-        address,
+        addresses: vec![Ipv4Addr::LOCALHOST.into()],
         ports,
         delay: 1,
         fit_delay: false,
@@ -654,7 +837,7 @@ fn either_side_can_give_up_before_the_room_opens() {
     };
     // Nor can an invitation name every address at once.
     let everywhere = RoomPlan::Host {
-        address: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+        addresses: vec![Ipv4Addr::UNSPECIFIED.into()],
         ports: ONE_EACH,
         delay: 1,
         fit_delay: false,

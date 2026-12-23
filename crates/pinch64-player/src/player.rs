@@ -415,6 +415,7 @@ pub struct Observation {
     pub writes: WriteStatus,
     pub save_digest: [u8; 32],
     /// The game's file, which `save_digest` differs from under a patch.
+    /// In a room, both name the patched game.
     pub source_digest: [u8; 32],
     /// The cheats of a game opened with a cheat file. It keeps its progress
     /// apart, even with all of them off.
@@ -1026,6 +1027,9 @@ struct Output {
     /// sixteenth, the machine.
     #[cfg(test)]
     room_trace: Vec<(Ports, Option<[u8; 32]>)>,
+    /// The lengths that it had when the game started again.
+    #[cfg(test)]
+    room_restarts: Vec<usize>,
 }
 
 /// Whether the current run has started a picture.
@@ -1676,12 +1680,13 @@ impl Player {
     ///
     /// While the host waits, [`Observation::room`] has the invitation and
     /// the open stays pending. [`Self::cancel_open`] gives up either side.
-    pub fn open_room(&mut self, game: PathBuf, plan: RoomPlan) -> bool {
+    pub fn open_room(&mut self, game: PathBuf, patch: Option<PathBuf>, plan: RoomPlan) -> bool {
         self.request(Action::Open(OpenGame {
             room: Some(Box::new(room::Request {
                 plan,
                 rendered: true,
             })),
+            add_on: patch.map(AddOn::Patch),
             ..OpenGame::for_room(game)
         }))
     }
@@ -1919,7 +1924,10 @@ impl Player {
             let asked = match action {
                 Action::Pause => output.phase == Phase::Playing,
                 // Also takes back a pause that has not come yet.
-                Action::Resume => matches!(output.phase, Phase::Playing | Phase::Paused),
+                // A restart comes a moment later, for both.
+                Action::Resume | Action::Restart => {
+                    matches!(output.phase, Phase::Playing | Phase::Paused)
+                }
                 _ => false,
             };
             return asked
@@ -4209,7 +4217,9 @@ impl RecoveryChoice {
             _ => return Err(RecoveryError::Changed),
         };
         if let Some(patch) = request.add_on.as_ref().and_then(AddOn::patch) {
-            image = content::patched(&image, patch, cancel).map_err(|_| RecoveryError::Changed)?;
+            image = content::patched(&image, patch, cancel)
+                .map_err(|_| RecoveryError::Changed)?
+                .0;
         }
         if image.sha256() != self.digest {
             return Err(RecoveryError::Changed);
@@ -4421,11 +4431,15 @@ fn run(
                     _ => unreachable!(),
                 };
                 let mut source = [0; 32];
+                let mut patch_digest = None;
                 let prepared = prepared.and_then(|(request, mut image)| {
                     source = image.sha256();
                     if let Some(patch) = request.add_on.as_ref().and_then(AddOn::patch) {
-                        image = content::patched(&image, patch, &exchange.cancel_open)
-                            .map_err(content_problem)?;
+                        let (patched, digest) =
+                            content::patched(&image, patch, &exchange.cancel_open)
+                                .map_err(content_problem)?;
+                        image = patched;
+                        patch_digest = Some(digest);
                     }
                     Ok((request, image))
                 });
@@ -4472,7 +4486,8 @@ fn run(
                         },
                         image,
                     )) => {
-                        let ended = room::play(exchange, requests, wake, image, *request);
+                        let ended =
+                            room::play(exchange, requests, wake, (image, patch_digest), *request);
                         *exchange.output.lock().unwrap() = Output {
                             problem: ended.err().unwrap_or_default(),
                             ..Output::default()

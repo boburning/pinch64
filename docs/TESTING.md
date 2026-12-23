@@ -1700,7 +1700,8 @@ render-scale 1
 
 `render-scale` is `none` for a run without `--render`. The digest binds
 the request and the scale to the machine state, so a file with an edited
-header or cut short is refused. It guards against accidents only: anyone
+header or cut short is refused. A file whose digest holds but whose header
+has a further line, such as a second `render-scale`, is refused as that. It guards against accidents only: anyone
 can compute it again. The values inside the checkpoint are trusted to
 come from this build's encoder. Load only files you wrote yourself, and
 write them again after a rebuild.
@@ -1920,9 +1921,13 @@ was not written, because the image has no save board or the write failed
 written (`code_record.written` is `false`), or a `--code-replay-out` file
 that was not written because the replay was not clean or the write failed
 (`code_replay.out` is absent), a `--state-out` file that was not written
-(its `states[]` `status` is `failed` or `not_reached`), or a `--shots`
+(its `states[]` `status` is `failed` or `not_reached`), a `--shots`
 picture that could not be written, which also ends the run after its
-request; the reason is also written to stderr.
+request, a `--route` whose `status` is not `completed` (a wait that timed
+out, a missed mark, or a run that ended before the route did), or a
+`--route-script-out` file that was not written
+(`route.script_out.written` is `false`); the reason is also written to
+stderr.
 
 A failure before the first request also exits 1. Text mode writes only to
 stderr. With `--format json`, stdout contains a separate startup result.
@@ -1934,16 +1939,23 @@ For example, when the build lacks the requested renderer, the result is
 
 Check `format` before interpreting a report. Startup stages are
 `output_paths` (destination checks, including an existing
-`--sd-card-out`, `--disk-out`, `--code-record`, `--movie-out` or `--state-out` file, a `--state-out` or `--shots` directory that does not exist, and another output inside the `--shots` directory), `read_image` (also the `--sd-card` image and 64DD IPL and disk images), `read_save`,
+`--sd-card-out`, `--disk-out`, `--code-record`, `--movie-out`, `--state-out` or `--route-script-out` file, a `--state-out` or `--shots` directory that does not exist, and another output inside the `--shots` directory), `read_image` (also the `--sd-card` image and 64DD IPL and disk images), `read_save`,
 `read_pak` (Pak files or conflicting assignments), `boot`
 (including image or save rejection), `input` (script or movie loading or validation, a movie whose request
 count differs from `--fields`, a roundtrip boundary outside the request budget,
 a `--state-out` request given twice, a `--state-out`, `--roundtrip-after` or
 `--cpu-interval` request outside the requests the run performs,
-or `--state-out` with a movie that plugs in a Voice Recognition Unit),
+`--state-out` with a movie that plugs in a Voice Recognition Unit,
+a `--route` file that cannot be read, is not a route of this version, has
+a malformed line (the message names it by number and never repeats it),
+a picture of another grid than
+the route's, a name given twice, a line out of field order such as a
+script line after its segment's wait field, or names another program,
+or `--route-script-out` with hardware that a declared start excludes),
 `contract` (`cartridge rollback` writing its session contract or refusing
 another peer's), `resume` (a `--state` file that cannot be read, is not a
-state file of this version, is damaged or cut short, does not precede the
+state file of this version, is damaged or cut short, has a header line
+this build does not read, does not precede the
 last request, was written at another `--render-scale`, or that the
 booted session refuses: another image, build, memory size or other launch
 hardware, port accessories, cheats or `--render` choice; also
@@ -1974,7 +1986,7 @@ The JSON form is `{"format": "pinch64-cartridge-run", "version": 2, ...}` with
 `requested_fields`, `input` (`source`: `script` with `--input`, plus
 `script_sha256`, the SHA-256 of the script file's bytes including comments
 and `program`/`start`/`end` lines; `movie` with `--movie`, plus
-`movie_sha256`; or `default` for controller 1 connected
+`movie_sha256`; `route` with `--route`, plus `route_sha256`; or `default` for controller 1 connected
 with nothing held and ports 2–4 empty. `input_sha256` (`--input-digest`)
 instead hashes the states delivered; more `source` values may be added),
 `fields[]` (`index`, counted from 1 at the first request of the whole run
@@ -2004,7 +2016,9 @@ drive with them applied, and `written` when export was requested) with
 and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, `code_replay_out` after a written `--code-replay-out`, and `code_verify` with `--code-verify`.
 `--state` adds `state` (`before_request`, `bytes`, `sha256`), `--state-out`
 adds `states[]` (`before_request`, `status`, and `bytes` and `sha256` once
-written) and `--shots` adds `shots[]` (`request`, `file`, `signature`).
+written), `--shots` adds `shots[]` (`request`, `file`, `signature`) and
+`--route` adds [`route`](#routes) (`sha256`, `grid`, `status`,
+`actions[]`, and `script_out` with `--route-script-out`).
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). With `--cpu-requests`, each field
 also has [per-request `execution`](#measure-a-native-cpu-interval). Consumers ignore
@@ -2117,6 +2131,250 @@ frames, in order, at the programmed rate, from the field digests and the run
 digest. A fourth plays its buffer at
 DACRATE 1522, waits for AI_LEN 0 and plays it again at DACRATE 2207 within
 one request; the test expects all 128 frames and both segments.
+
+### Routes
+
+A fixed-field script fails on a machine whose guest timing differs: a
+press that answers a dialogue on one comes hundreds of fields early or
+late on another. `--route FILE` (with `--render`) takes the controllers
+from a route instead of a script. A route waits for the picture before it
+goes on, and records the request at which each named picture is first
+seen, so that the same route can run on two machines and
+[`route_compare.py`](../tools/bench/README.md#compare-one-route-on-two-machines)
+can compare when each action happened.
+
+A wait retimes input to follow the picture, which the rule in
+[Agent control](#agent-control-and-reproduction-qualification) forbids
+for a recording. So a route's results are evidence within its tolerances
+only: that these pictures appeared in this order under this input, and
+when. They are never exact evidence, and never evidence that either
+machine is accurate. A difference in an action's `request` or `ticks`
+between two machines says that they differ, not which is right. What
+reproduces a route run exactly is its resolved script
+(`--route-script-out`), on the same machine. A wait compares renderer
+pixels, so where it resolves can depend on the Vulkan device and
+paraLLEl-RDP revision, as signatures do. A route file made for a private
+game, its signatures, its resolved script and the reports of its runs are
+private: keep them out of Git and out of shared reports. The report has
+the route file's SHA-256 and the names of its actions, never its path or
+lines.
+
+A route is a headless-only file. It does not change the shared script
+format, whose parser reads its script lines:
+
+```text
+pinch64-route 1
+program SHA-256 of the cartridge image
+grid 32x24
+40 0x1000 0 0
+41 0x0000 0 0
+60 wait title picture 32x24:HEX tol 6.00 hold 2 max 900
+0 0x8000 0 0
+2 0x0000 0 0
+30 mark star picture 32x24:HEX region 2,1,10,4 tol 8.00 max 3000
+end 200
+```
+
+- The first line names the grammar and is exactly `pinch64-route 1`.
+  `program` is required and must name
+  the booted image. `grid COLUMNSxROWS` is optional and defaults to
+  `32x24`; each side is from 1 to 64. Every picture in the file is a
+  [signature](#headless-cartridge-field-runs) of that grid, as `--shots`
+  reports them at 32 by 24. `#` starts a comment. A route has no `start`
+  line.
+- The remaining lines form segments. A segment is a script of its own:
+  its lines are script lines for ports 1–4, their fields count from the
+  segment's first request, and it starts as a script does, with
+  controller 1 at rest and ports 2–4 empty, whatever the segment before
+  held. The first segment starts at request 0. The lines of a segment
+  come in field order. To keep a button held across a wait, give it again
+  at the next segment's field 0, which is the very next request.
+- `F wait NAME picture SIG [region X0,Y0,X1,Y1] tol T [hold K] [loop L]
+  max N` is the last line of its segment, with its parts in this order.
+  The wait is armed at the segment's field `F`. From that request on, the
+  segment's input holds and each request's picture is compared with
+  `SIG`. The wait is satisfied by the `K`th request in a row that matches
+  (`hold`, 1 if omitted). The next segment's field 0 is the request after
+  that one. If the `N` requests from the armed one on do not satisfy it,
+  the run stops after the last of them with `wait_timed_out`, and no
+  later input is used. `K` is at most `N`.
+- `loop L`, with `0 <= L < F`, repeats input while the wait is pending,
+  so that "tap A until the picture shows" needs no picture of each page
+  in between. The segment's fields `L` to `F - 1` then go round: the
+  request `j` after the wait's field (`j` from 0) has the input the
+  segment's script gives for field `L + j mod (F - L)`, on every
+  controller. For example, `0 0x8000 0 0`, `1 0x0000 0 0` and `2 wait …
+  loop 0 …` hold A on the segment's even fields and nothing on its odd
+  ones, counted from the segment's first request, which is request 0
+  only in the first segment. Everything in the looped fields repeats
+  each round, a line that plugs a controller in or takes it out
+  included: a pad plugged in at a field inside the loop and absent
+  before it is absent again at the start of each round and plugged in
+  again at that field. A route's lines change no accessory: a Pak stays
+  as the run mounted it, and `--pak-change` does not go with a route.
+  When the wait is satisfied the loop stops wherever it is, and the next
+  segment starts at rest as after any wait. A script line at field `F`
+  itself would never apply and is refused. A mark takes no `loop`.
+  A looped tap answers at the first round that lands, so the moment
+  depends on the loop's period: two machines that differ by one field
+  can come to differ by up to one period at each such wait, and the
+  difference carries into every later request. Keep loops short, and use
+  a wait without a loop where the exact moment matters.
+- `F mark NAME picture ...`, with the same parts, steers nothing. It is
+  armed at its segment's field `F` and stays armed through later
+  segments, until `K` requests in a row match or `N` requests have
+  passed. Several marks can be armed at once. A mark that is not matched
+  within its `N` requests, or before the route ends, is `missed`: the run
+  goes on to the route's end, and then fails with `mark_missed`.
+- `end F` is the last line. The run performs the requests before the
+  last segment's field `F` and stops there, as a script's `end` names the
+  first field it does not cover. `end 0` after a wait stops with the
+  wait.
+- A picture matches when its distance from `SIG` is at most the
+  tolerance. `tol` is a decimal with two places from `0.00` to `255.00`,
+  in units of mean cell difference: `tol 6.00` allows a distance of 600.
+  `region` compares only the cells with `X0 <= x < X1` and `Y0 <= y <
+  Y1`, counted from the top left, and the distance is then the mean over
+  those cells alone, so a picture that differs only outside the region
+  matches. A request without a picture matches nothing and ends a row of
+  matches.
+- A name is 1 to 32 of the characters `a-z`, `0-9`, `_` and `-`, and
+  names an action once in the file.
+- A number of the route has one spelling: decimal digits with no sign
+  and no leading zero, so `0` and `10` and neither `00` nor `010`. That
+  holds for the field that starts any line, `end`, `hold`, `loop`,
+  `max`, the corners of a `region`, the sides of the `grid` and the whole
+  part of `tol`. The buttons and stick values of a script line are the
+  shared script format's.
+- One field gives a controller once: a second line for the same
+  controller at the same field is refused at that line.
+
+`--fields` is the most requests the run may take, as with
+`--until-memory`, and the report has the requests performed. The route
+reads each request's scan-out after the request and chooses only the next
+request's controllers. It reads nothing of the guest and advances no
+time. Take signatures for a route from `--shots` of a run on the machine
+you author on, and tolerances from `--picture-stats` and from the `best`
+distances of a failed run.
+
+An action sees only the requests from its armed one on. If its picture
+already shows when it is armed, it matches at once and its `request`
+equals its `armed_request`. That says "already showing", not when the
+picture appeared: two machines on which it appeared at different
+requests both report the armed request. To record when a picture
+appears, arm its action before the earliest request at which it can
+show, and treat a match at the armed request as no measurement.
+
+What else an author runs into:
+
+- A route is one line of segments. It has no branch, no choice between
+  two pictures and no wait for a picture to go away: an action waits for
+  one picture to show.
+- A wait's match is known after its last matching request, so the first
+  input that follows it is on the next request. Nothing reacts within
+  the request that shows the picture.
+- The requests of `--state-out`, `--shot-fields` and `--cpu-interval`
+  are counted from the run's first request, as without a route, and not
+  from a segment's. After a wait, the request they name is not the same
+  moment of the game on two machines.
+- A side of the grid is at most 64 cells, a route file at most 16 MiB
+  and a field or count at most 4294967295.
+- A refusal names the line by its number and what was expected there.
+  It never repeats the line or a signature.
+
+JSON `route` has the file's `sha256`, the `grid`, a `status` and
+`actions[]` in file order. Each action has `name`, `kind` (`wait` or
+`mark`), `status`, `armed_request` (`null` if the run stopped before its
+field) and `best`: the `request` and `distance` of the closest picture it
+was compared with, the first such, or `null` if it saw none. A `matched`
+action also has `request`, the first request of its matching row,
+`ticks`, that request's `fields[].ticks`, its `distance`, and
+`last_request`, the last request of the row: `request + K - 1`, and
+`request` itself without a `hold`. A wait's next segment starts at its
+`last_request + 1`. Requests
+count from 0 like script fields, so request 12 is the `fields[]` entry
+with `index` 13. An action's `status` is `matched`, `timed_out` (a wait),
+`missed` (a mark), `pending` (armed when the run stopped short of the
+route's end) or `not_armed`. The route's `status` is `completed`,
+`wait_timed_out`, `mark_missed`, `budget_exhausted` (`--fields` ended
+first), `halted` (the machine halted, even in the route's last request)
+or `interrupted` (something else stopped the run, such
+as a state or picture that could not be written). Only `completed`
+succeeds. JSON `input` is `{"source": "route", "route_sha256": …}`. Text
+prints `Route STATUS grid G SHA-256 …`, then one line per action:
+`Action NAME KIND request N ticks T distance D` for a match, `Action NAME
+KIND STATUS armed N best request N distance D` (or `best none`)
+otherwise, and `Action NAME KIND not_armed`. `last_request` is in JSON
+only.
+
+`--route-script-out FILE` writes the controllers the route applied as a
+script for `--input`, to a new file with mode 0600 on Unix subject to
+umask: `program`, the `start boot` line of this run, one line per change
+at its request and `end` at the number of requests performed. The
+changes are those applied, a loop's rounds included. It is
+written however the run ended. An `--input` run of that many `--fields`
+with the same image and options performs the same requests and ends in
+the same state on the same machine:
+
+```sh
+pinch64 cartridge run --fields 9000 --route play.route --render \
+  --route-script-out play.script --format json IMAGE.z64
+pinch64 cartridge run --fields 4312 --input play.script --render \
+  --format json IMAGE.z64
+```
+
+where 4312 is the first run's `route.script_out.requests`. JSON
+`route.script_out` has `requests`, `written` and the file's `sha256`;
+text prints `Route script written N requests SHA-256 …` or `Route script
+not written`. Because the script declares its start, the option is
+refused with what a declared start excludes, such as `--is-viewer` and
+`--sd-card`.
+
+`--route` excludes what fixes the input or the request count before the
+run: `--input`, `--poll-input`, `--movie`, `--movie-out`,
+`--verify-trace` and `--roundtrip-after`. It excludes the other stop
+rules, `--until-memory` and `--until-output`. It excludes `--state`: a
+state file does not say where in a route it was taken. It excludes
+`--pak-change`, `--disk-change`, `--say` and `--gameshark-press`, which
+change the machine before a request named by its number: after a wait
+that number is another moment of the game, and the resolved script
+would not carry the change. `--route-script-out` excludes the same
+options. `--state-out`,
+`--shots`, `--picture-stats` and `--input-digest` work with a route, and
+a state written under a route goes on with `--state` and the resolved
+script as `--input`.
+
+The route tests use a guest that asks a question: black while it counts
+fields, white for six fields in which it takes the A button, then green
+over blue if A came in time and red if not. A one-line cheat file changes
+the count, so one image runs as two machines that ask eight requests
+apart. A fixed script written for the first answers it there and is too
+early on the second. One route file answers on both, and its wait reports
+requests eight apart. The tests read what each request shows from the
+pixels of its `--shots` file and derive the expected requests from that
+and the route's lines. The route's pictures are written by hand from the
+guest's colours, compared inside the scan-out's border, so no expected
+picture or request comes from the route code. They also check a mark
+with `hold`, a region whose picture differs outside it, a wait that
+times out, missed marks, too few `--fields`, a resolved script that
+cannot be written, each refusal above, that no refusal repeats a
+signature, that
+the resolved script repeats the run's fields and final state digest on
+both machines, and
+that a state written under a route goes on with that script. A route
+that taps A in a loop until the answer shows answers on both machines,
+and its resolved script, whose taps the test writes out from the loop's
+rule, repeats each run. A route with two waits that hold, input on
+controllers 2 to 4, tabs and carriage returns resolves to a script the
+test writes out by hand. The reports of one
+route on both machines are also saved and given to
+[`route_compare.py`](../tools/bench/README.md#compare-one-route-on-two-machines), whose counts the test
+derives from the eight requests between the machines. The route
+state machine and parser have unit tests on hand-written signatures. Not
+covered: a route on two different Vulkan devices, a request without a
+picture in a rendered run, a halt under a route (unit tests only for
+both) and pictures that are close
+but not equal to their signature, since the public guest's are exact.
 
 ## nemu64-test baseline
 
@@ -4218,19 +4476,24 @@ player who knocks without an invitation, is let in, turned away, gives up or
 is overtaken by the invited one, a computer between two players that passes
 on their numbers, one that tries for a code that fits, and rooms that are
 announced, found and gone again over the loopback interface, and the delay
-that a host takes over a way that is 0, 30 or 250 ms long. They do not
-cover two computers, a real network's multicast, IPv6, a save or Pak, or a halt.
+that a host takes over a way that is 0, 30 or 250 ms long. An invitation
+with silent, unusable and other computers' addresses leads to the host all
+the same, and a host for both kinds of address takes guests over each; the
+IPv6 part needs `::1` and must run in Linux CI. They do not cover two
+computers, a real network's multicast or IPv6, a save or Pak, or a halt.
 
 The [player service's room
 tests](../crates/pinch64-player/src/player/room_tests.rs) run two whole
 players in real time over loopback, without a renderer. Both must record the
-same controllers for every request and the same machine after every
-sixteenth, and a separate machine given those controllers must match. One
+same controllers for every request, also from a second gamepad on one of
+them, and the same machine after every sixteenth, and a separate machine given those controllers must match. One
 test changes the buttons that a single machine sees, and both players must
-stop at the same request. They also cover refused actions, another game, giving up on either side, a player
-who asks to come in without an invitation, a host that was asked ten times,
-a stalled player, pauses that either side starts and ends, one who leaves and
-a game that halts. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,
+stop at the same request. Restarts by either player, in play, from a pause and
+alone, must match a new machine for each start. They also cover refused
+actions, another game, a patched game with the same, another or no patch, giving up on either side, a player who asks to come in
+without an invitation, a host that was asked ten times, a stalled player,
+pauses that either side starts and ends, one who leaves and a game that
+halts. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,
 release build), two players of the authored guest kept 59.8 requests a
 second at delays 0, 1 and 3, and two of a private commercial game rendered
 on lavapipe matched for 1,107 requests at 24 a second, all that the

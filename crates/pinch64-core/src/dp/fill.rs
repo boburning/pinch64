@@ -299,12 +299,11 @@ mod tests {
             assert_eq!(cost(COLOR, clip, modes, Some(inset)), short);
             assert_eq!(cost(COLOR, clip, modes, Some(full)), short);
         }
-        // Remove all rows, or use a different cycle type.
+        // Remove all rows.
         assert_eq!(cost(COLOR, clip, FILL, Some(0xf64f_c01c_0000_0000)), noop);
-        assert_eq!(
-            cost(COLOR, SCISSOR, 0xef00_0000_0000_0000, Some(full)),
-            noop
-        );
+        // Other cycle types have their own rates (see `raster`).
+        let one_cycle = cost(COLOR, SCISSOR, 0xef00_0000_0000_0000, Some(full));
+        assert!(one_cycle > base + rgba16);
     }
 
     #[test]

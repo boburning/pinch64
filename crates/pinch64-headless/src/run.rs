@@ -20,6 +20,7 @@ mod poll_input;
 pub mod rollback;
 #[cfg(feature = "room")]
 pub mod room;
+mod route;
 #[cfg(feature = "native-rsp")]
 mod rsp_spans;
 mod shots;
@@ -30,6 +31,7 @@ mod voice;
 pub use mouse::MouseOptions;
 pub use paks::PakOptions;
 pub(crate) use paks::{extra_port_file, port_file};
+pub use route::RouteOptions;
 pub use shots::PictureOptions;
 pub use state::StateOptions;
 pub use voice::VoiceOptions;
@@ -150,6 +152,8 @@ pub struct RunOptions<'a> {
     pub states: &'a StateOptions,
     /// Pictures of chosen requests and per-field picture statistics.
     pub pictures: &'a PictureOptions,
+    /// A route that supplies the controllers and waits for pictures.
+    pub routes: &'a RouteOptions,
     /// The save board's committed bytes at boot.
     pub save: Option<&'a Path>,
     /// Where to write the save board's committed bytes after the run.
@@ -526,6 +530,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     .into_iter()
     .flatten()
     .chain(options.states.input())
+    .chain(options.routes.input())
     .chain(rsp_prepare_inputs(options))
     .chain(options.patches.iter().map(|p| ("--patch", p.as_path())))
     .chain(options.paks.files())
@@ -546,12 +551,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     .flatten()
     .chain(options.paks.outputs())
     .chain(options.states.outputs())
+    .chain(options.routes.output())
     .collect();
     pinch64_host::check_output_paths(&inputs, &outputs)
         .inspect_err(|_| options.format.startup_failure(StartupStage::OutputPaths))?;
     options
         .states
         .check_outputs()
+        .and_then(|()| options.routes.check_output())
         .and_then(|()| options.pictures.check_outputs(&outputs))
         .inspect_err(|_| options.format.startup_failure(StartupStage::OutputPaths))?;
     for (flag, out) in [
@@ -660,6 +667,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.format.startup_failure(StartupStage::Input);
         return Err("--roundtrip-after must be less than the request count".into());
     }
+    // Parsed before boot. Its program is checked once the image is loaded.
+    let route = options
+        .routes
+        .read()
+        .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
     // Read before boot: a state names the request this run starts at.
     let scale = options.render.then_some(options.render_scale);
     let resume = options
@@ -1045,6 +1057,31 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         ),
         (None, None) => None,
     };
+    // Attached media that a script's declared start excludes: what each is
+    // and its option.
+    let attached: Vec<_> = [
+        options.sd_card.map(|_| ("a SummerCart64", "--sd-card")),
+        options
+            .paks
+            .has_bio_sensor()
+            .then_some(("a Bio Sensor", "--bio-sensor")),
+        options
+            .paks
+            .has_snap_station()
+            .then_some(("a Snap Station", "--snap-station")),
+        options
+            .paks
+            .empty_transfer_pak()
+            .map(|_| ("an empty Transfer Pak", "--transfer-pak PORT=none")),
+        // A movie names its drive, checked before boot.
+        options
+            .disk_drive_ipl
+            .filter(|_| movie_drive.is_none())
+            .map(|_| ("a 64DD", "--disk-drive-ipl")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let script = match script {
         Some((label, script, sha256)) => {
             let (script, clock) = check_script(
@@ -1054,29 +1091,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 &mut start,
                 (!by_poll).then_some(requests),
                 options.hardware,
-                &[
-                    options.sd_card.map(|_| ("a SummerCart64", "--sd-card")),
-                    options
-                        .paks
-                        .has_bio_sensor()
-                        .then_some(("a Bio Sensor", "--bio-sensor")),
-                    options
-                        .paks
-                        .has_snap_station()
-                        .then_some(("a Snap Station", "--snap-station")),
-                    options
-                        .paks
-                        .empty_transfer_pak()
-                        .map(|_| ("an empty Transfer Pak", "--transfer-pak PORT=none")),
-                    // A movie names its drive, checked before boot.
-                    options
-                        .disk_drive_ipl
-                        .filter(|_| movie_drive.is_none())
-                        .map(|_| ("a 64DD", "--disk-drive-ipl")),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>(),
+                &attached,
             )
             .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
             // A recorded clock replaces the default before any field.
@@ -1091,6 +1106,19 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         None => None,
     };
     let (script, script_sha256) = script.unzip();
+    // A route's resolved script declares this start, like a movie's.
+    let mut route = route
+        .map(|route| {
+            let excluded = options
+                .hardware
+                .is_viewer
+                .then_some(("IS-Viewer", "--is-viewer"))
+                .or(attached.first().copied());
+            let program = lower_hex(&session.cartridge_sha256());
+            options.routes.start(route, &program, &start, excluded)
+        })
+        .transpose()
+        .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
     // The start now names any recorded clock, so the movie repeats it.
     let mut recorder = options
         .movie_out
@@ -1257,6 +1285,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             || [Some(ControllerState::default()), None, None, None],
             |script| script.ports_at(if by_poll { cursor } else { u64::from(index) }),
         );
+        if let Some(route) = &mut route {
+            ports = route.ports(index);
+        }
         if let Some(voice) = &mut voice {
             if ports[voice.port].is_some() {
                 poll_error = Some(format!(
@@ -1380,6 +1411,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         };
         // Only this request's own picture: `last` may be an older one.
         let picture = pictures.observe(index, digest.as_ref().and(last.as_ref()));
+        if let Some(route) = &mut route {
+            route.observe(index, ticks, digest.as_ref().and(last.as_ref()));
+        }
         let polls = options.controller_polls.then(|| {
             Box::new(std::array::from_fn(|port| {
                 let polls = session.machine().cartridge_polls(port)?;
@@ -1475,6 +1509,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             || diverged
             || poll_error.is_some()
             || pictures.failed()
+            || route.as_ref().is_some_and(route::Run::stopped)
             || found_output
             || memory_sample
                 .as_ref()
@@ -1491,6 +1526,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     problems.extend(kiosk_error);
     problems.extend(pictures.problem());
     problems.extend(state_outs.problems());
+    let route = route.map(|route| route.finish(fields.len() as u32, requests, halt.is_some()));
+    problems.extend(route.iter().flat_map(route::Report::problems));
     if let Some(kiosk) = &mut kiosk {
         kiosk.finish();
     }
@@ -2045,6 +2082,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             for line in pictures.lines() {
                 println!("{line}");
             }
+            for line in route.iter().flat_map(route::Report::lines) {
+                println!("{line}");
+            }
             println!(
                 "Audio {audio_frames} frames {pcm_sha256}{}",
                 if audio_incomplete { " incomplete" } else { "" }
@@ -2237,7 +2277,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     }),
                     Some(sha256) if movie_core.is_some() => serde_json::json!({"source": "movie", "movie_sha256": sha256}),
                     Some(sha256) => serde_json::json!({"source": "script", "script_sha256": sha256}),
-                    None => serde_json::json!({"source": "default"}),
+                    None => match &route {
+                        Some(route) => serde_json::json!({"source": "route", "route_sha256": route.sha256()}),
+                        None => serde_json::json!({"source": "default"}),
+                    },
                 },
                 "fields": (first_request as usize..).zip(&fields).map(|(index, field)| field.json(index)).collect::<Vec<_>>(),
                 "audio": {
@@ -2288,6 +2331,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             if let Some(shots) = pictures.json() {
                 json["shots"] = shots;
+            }
+            if let Some(route) = &route {
+                json["route"] = route.json();
             }
             if let Some((record, written)) = &code_record {
                 json["code_record"] = serde_json::json!({
