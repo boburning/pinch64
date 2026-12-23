@@ -2139,7 +2139,8 @@ press that answers a dialogue on one comes hundreds of fields early or
 late on another. `--route FILE` (with `--render`) takes the controllers
 from a route instead of a script. A route waits for the picture before it
 goes on, and records the request at which each named picture is first
-seen, so that the same route can run on two machines and a later tool
+seen, so that the same route can run on two machines and
+[`route_compare.py`](../tools/bench/README.md#compare-one-route-on-two-machines)
 can compare when each action happened.
 
 A wait retimes input to follow the picture, which the rule in

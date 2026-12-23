@@ -1982,6 +1982,86 @@ independent verification, or if a checkpoint is damaged. Skips do not
 launch the programs or recheck the actual device. No wall times are reused.
 Keep stderr private because a failing child can report paths or inputs.
 
+### Compare one route on two machines
+
+A [route](../../docs/TESTING.md#routes) waits for the picture, so one route
+file can run on two machines whose guest timing differs. `route_compare.py`
+reads the JSON report of each run and compares the request at which each
+named action matched. It needs only Python and launches nothing.
+
+```sh
+pinch64 cartridge run --fields 9000 --route play.route --render \
+  --format json IMAGE.z64 > "$work/reference.json"
+python3 -I tools/bench/route_compare.py --align title --window 30 \
+  "$work/reference.json" "$work/candidate.json"
+python3 -I tools/bench/route_compare.py --align title --counts-only \
+  "$work/reference.json" "$work/candidate.json"
+```
+
+Run the same route file and image on the other machine in the same way.
+Each input is the whole report as `--format json` prints it, one JSON
+document of at most 64 MiB. A run whose route did not complete exits
+nonzero and still prints its report. The first file is the reference
+and the second the candidate. The tool takes that order from the command
+line. It reads only `format`, `version`, `cartridge_sha256`, `input` and
+`route`.
+
+`--align NAME` names the first action in play. Its offset is the
+candidate's request minus the reference's, and the tool takes it from
+every candidate request. Actions before a named alignment action are
+listed and not judged. Without `--align` the alignment action is the first
+action in file order that both runs matched. An action before it is then
+one that a run did not match, and it fails as below. What remains for
+each later action is its `difference`, positive when the candidate is
+later.
+
+| Verdict | Meaning |
+| --- | --- |
+| `aligned` | The alignment action, matched in both runs. |
+| `within` | Matched in both, and the difference is at most `--window` requests (default 30) either way. |
+| `outside` | Matched in both, and the difference is larger. |
+| `not_reached` | The reference matched it and the candidate did not. |
+| `reference_missing` | The reference did not match it. |
+| `not_judged` | Before a named alignment action, or matched in both when the alignment action was not. |
+| `alignment_unmatched` | The alignment action, not matched in both runs. |
+
+The comparison passes only when all of these hold:
+
+- the reference route's `status` is `completed`, since a run that stopped
+  short is not a scoring run;
+- the candidate's is not `wait_timed_out`, because that run stopped and
+  used no later input. Any other candidate status is reported and fails
+  only through its actions;
+- the alignment action matched in both runs and at least one action is
+  judged;
+- no judged action is `outside`, `not_reached` or `reference_missing`;
+- the actions matched in both runs, from the alignment action on, come in
+  the same order by request in both. Equal requests keep file order. A
+  failure names the first pair that changed places.
+
+The `ticks` column is the same aligned difference in guest ticks. It is
+reported and never judged. The last line has the verdict, the reasons for
+a failure, the counts and the largest absolute difference among `within`
+and `outside` actions. `--json` prints the same facts as one
+`pinch64-route-comparison` version 1 object.
+
+The exit status is 0 for a pass and 1 for a failed comparison. It is 2
+for a usage error or files that cannot be compared: a file that is not a
+version 2 report of a `--route` run, a member of the wrong type, reports
+of different route files, images or grids, different action names or
+order, or an `--align` name the route does not have. A refusal names the
+reference or candidate report and, where it applies, an action by its
+position. It prints no path, name or digest.
+
+A pass is evidence within the window and the route's own picture
+tolerances only: these actions happened in this order, this many requests
+apart after alignment. It is never exact evidence and never evidence that
+either machine is accurate. A difference says that the machines differ,
+not which is right. The reports of a private game, the table and the full
+JSON name the route's actions and digests, so keep them private. Report
+only the `--counts-only` line or object, which has no action name and no
+digest, as an authorized aggregate count.
+
 ### Check one cartridge against No-Intro
 
 Use an authorized local image when a catalog entry is missing SHA-256 or
