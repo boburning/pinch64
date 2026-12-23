@@ -98,6 +98,8 @@ impl Rng {
     }
 }
 
+/// The register that holds the program's first address throughout.
+const OWN_CODE: u32 = 20;
 /// CACHE operations that can change which lines are held, and two that cannot.
 const CACHE_OPERATIONS: [u32; 11] = [
     0x00, 0x01, 0x08, 0x09, 0x0d, 0x10, 0x11, 0x15, 0x01, 0x19, 0x05,
@@ -218,7 +220,15 @@ fn plain(rng: &mut Rng, floats: bool) -> u32 {
             let (base, rt) = match op {
                 0x31 | 0x39 => (1 + rng.below(2), rng.below(8)),
                 0x35 | 0x3d => (3 + rng.below(2), 8 + rng.below(8)),
-                0x2f => (1 + rng.below(4), rng.pick(&CACHE_OPERATIONS)),
+                0x2f => {
+                    if rng.below(2) == 0 {
+                        // The program's own code.
+                        at = 4 * rng.below(40) as i32;
+                        (OWN_CODE, rng.pick(&CACHE_OPERATIONS))
+                    } else {
+                        (1 + rng.below(4), rng.pick(&CACHE_OPERATIONS))
+                    }
+                }
                 _ => (1 + rng.below(4), target),
             };
             i(op, base, rt, at as u32)
@@ -366,6 +376,7 @@ fn start(rng: &mut Rng, ram: &[u8], entry: u32) -> FlatProbe {
     for (index, base) in gpr[1..=4].iter_mut().enumerate() {
         *base = (DATA + 0x400 * index as u32) as i32 as u64;
     }
+    gpr[OWN_CODE as usize] = entry as i32 as u64;
     FlatProbe {
         gpr,
         fpr: std::array::from_fn(|index| match index / 8 {
@@ -762,7 +773,8 @@ fn mapped_code_is_indexed_by_its_virtual_address() {
 }
 
 /// Time that code takes with every line held at first, by hand. The program
-/// loads a word, runs one CACHE operation and loads the word again.
+/// loads a word, runs one CACHE operation and loads the next word. Every line
+/// is held again at the end.
 #[test]
 fn cache_operations_make_the_next_use_of_a_line_pay() {
     // The operation, what it names, and the fills of code and data it causes.
@@ -793,15 +805,57 @@ fn cache_operations_make_the_next_use_of_a_line_pay() {
             if prepare {
                 bench.prepare(&probe, &[CODE]);
             }
-            bench.burst(&mut probe.clone(), 100);
+            let hold = |line: usize, address: u32| (address as usize & 0x1fff_ffff) / line;
+            let (code_line, data_line) = (hold(FETCH_LINE, CODE), hold(DATA_LINE, DATA + 0x100));
+            bench.fetched.fill(0);
+            bench.data.fill(0);
+            bench.fetched[code_line % FETCH_LINES] = code_line as u32 + 1;
+            bench.data[data_line % DATA_LINES] = data_line as u32 + 1;
+            let held = (bench.fetched, bench.data);
             let native = bench.engine.counters().native;
             let (exit, count, left) = bench.burst(&mut probe, 100);
             assert_eq!((exit, count), (FlatExit::Idle, 3));
             assert_eq!(bench.engine.counters().native > native, prepare);
             let waited = fills * i64::from(FILL) + data_fills * i64::from(DATA_FILL);
             assert_eq!(left, 100 - 3 - waited, "operation {operation:#x}");
+            assert!(held == (bench.fetched, bench.data), "{operation:#x}");
         }
     }
+}
+
+/// Prepared code starts a block only if its time cannot run out within it.
+/// Here six CACHE operations drop the block's own line each time, and every
+/// line is absent at first.
+#[test]
+fn prepared_code_ends_a_burst_where_the_interpreter_does() {
+    let words = [
+        i(0x2f, 2, 0x10, 0),
+        i(0x2f, 2, 0x10, 0),
+        i(0x23, 1, 6, 0),
+        i(0x2f, 2, 0x10, 0),
+        i(0x2f, 2, 0x10, 0),
+        i(0x2f, 2, 0x10, 0),
+        i(0x2f, 2, 0x10, 0),
+        2 << 26 | (CODE >> 2) & 0x03ff_ffff,
+        i(0x2b, 1, 6, 0x20),
+    ];
+    let mut benches = [false, true].map(|prepare| Bench::new(prepare, None));
+    let mut probe = blank(CODE);
+    write(&mut probe.ram, CODE, &words);
+    probe.gpr[1] = DATA as i32 as u64;
+    probe.gpr[2] = CODE as i32 as u64;
+    benches[1].prepare(&probe, &[CODE]);
+    for left in 1..120 {
+        let [interpreted, prepared] = benches.each_mut().map(|bench| {
+            bench.fetched.fill(0);
+            bench.data.fill(0);
+            let mut probe = probe.clone();
+            let end = bench.burst(&mut probe, left);
+            (probe, end, bench.fetched, bench.data)
+        });
+        assert!(interpreted == prepared, "a burst of {left}");
+    }
+    assert!(benches[1].engine.counters().native > 500);
 }
 
 #[test]

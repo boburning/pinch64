@@ -19,7 +19,8 @@
 //!   would hold ([`DATA_LINES`]) that of [`Contract::data_fill_instructions`].
 //!   Uncached code and data count as cached, and a line written back costs
 //!   nothing more. CACHE drops lines from the two records, or adds one for
-//!   Create Dirty Exclusive, and does nothing else. Reference steps neither
+//!   Create Dirty Exclusive, and does nothing else. An Index Store Tag drops
+//!   its line whatever the tag, and Fill I fills none. Reference steps neither
 //!   read nor change them. Multiplies and floating point have no cost of
 //!   their own;
 //! * the FPU Inexact flag is not maintained by the engine;
@@ -85,7 +86,7 @@ impl Default for Contract {
             slice: 3072,
             cpu_quarter_ticks: 5,
             fill_instructions: 35,
-            data_fill_instructions: 35,
+            data_fill_instructions: 29,
             rsp_half_ticks: 3,
         }
     }
@@ -933,8 +934,9 @@ impl Machine {
         None
     }
 
-    /// Run the engine toward the slice's end. Returns the retired
-    /// instructions, or `None` when the word at the PC needs a reference step.
+    /// Run the engine toward the slice's end. Returns how much of the
+    /// request's budget that used: the retired instructions, or the ticks
+    /// that the CPU waited. Or `None` when the word at the PC needs a reference step.
     fn burst_flat(&mut self, request: &RunRequest, retired: u64) -> Option<u64> {
         let pc = self.cpu.pc.0;
         self.flat.as_ref()?;

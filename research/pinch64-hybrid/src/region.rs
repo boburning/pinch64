@@ -316,8 +316,8 @@ impl Region {
                 call(*word, 0)
             )
             .unwrap();
-            // The rest of a line is then held, as only a completed
-            // instruction of another line replaces it.
+            // The rest of a line is then held, as only CACHE and a completed
+            // instruction of another line take it out.
             if index == 0 || (*pc as usize).is_multiple_of(LINE) || word >> 26 == CACHE {
                 writeln!(out, "  {}", fetched(*pc)).unwrap();
             }
