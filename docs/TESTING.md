@@ -2117,7 +2117,10 @@ player budgets to make a proposed backend pass.
 
 ### Prepared native gameplay and transfer
 
-E20 uses the [existing #3/#4 delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
+For current headless research see the [December 23 status](IMPLEMENTATION_PLAN.md#december-23-status).
+[D33](DECISIONS.md#d33-delivery-boundaries) closed E20 as superseded, not as passed.
+The following evidence rules remain relevant to adoption. E20 used the
+[original #3/#4 delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
 and [declared runtime ownership](ARCHITECTURE.md#prepared-native-runtime). Consume
 E17/E18 results where applicable; their completion, a faster production JIT,
 persistent caching and whole-M5 closure are not entry gates. This is experimental
@@ -3382,10 +3385,9 @@ preserved originals and cold game reloads in every claimed direction. Checkpoint
 replay, rewind, netplay, achievements and libretro each retain their actual feature
 contract. A matching save size or a successful export does not qualify them.
 
-The independently claimable E20 [prepared-runtime proof](#prepared-native-gameplay-and-transfer)
-may establish feasibility through real-game integration under its declared
-contract. It consumes the scoped authored results without waiting for a positive
-completion of the older E18 path.
+The historical E20 [prepared-runtime proof](#prepared-native-gameplay-and-transfer)
+used scoped authored results without requiring a positive E18 result.
+[Current research](IMPLEMENTATION_PLAN.md#december-23-status) has separate gates.
 
 ### Transfer and maintenance evidence
 

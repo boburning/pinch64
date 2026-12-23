@@ -51,7 +51,7 @@ Classify a material choice as an equivalent implementation optimization, a host 
 | Power and heat | Pace ordinary play and measure sustained behavior within the current PC scope. Warmed-up handheld qualification belongs to a later claim for that host and does not gate PC delivery. Reduce optional quality or background preparation when useful; preserve guest clocks and platform thermal protection. Do not treat a short burst as sustained capacity. |
 | Saves and restore | Data safety takes priority over speed. Capture complete modeled state and unfinished operations, test continuation, and rebuild host objects/caches. Version pre-release snapshots and clearly reject incompatible ones; perpetual pre-release snapshot compatibility is not required. Rewind/runahead remain later opt-in work after ordinary restore; runahead defaults off. |
 | Auto and enhancements | Ordinary quality preferences share the guest-fidelity contract. Start new/unqualified devices conservatively using qualified native settings; raise optional quality only within measured headroom and user bounds, with slower recovery. Native fidelity takes priority over upscale. Backend capabilities, output goals, resources and user intent set eligible scales, without a universal 2×/4× ceiling. Live scaling requires state/history/lifetime and change/rollback qualification; startup-only selection is valid. Explain an unreachable target when no safe adjustment helps. Behavior-changing enhancements need a separate decision. |
-| Acceleration and ownership | Retain Cranelift as the first native CPU backend. D21 stages ordinary-machine compilation and code lifetime ahead of its optional reuse/preparation. D29 shares useful analysis and discovery; D30/E20 permits established translator/runtime components under a separately declared contract without a production-JIT speedup prerequisite. Extra production engines or optimization tiers need measured benefit and an adoption decision. D18 keeps paraLLEl-RSP as a comparator while arbitrary-microcode execution remains supported. Capability-specific SIMD and bounded justified unsafe/FFI are allowed. Share semantics across hosts; host implementations may differ. Asynchronous host/compiler work may proceed within ownership contracts; parallel guest CPU/RSP execution remains a later measured equivalence experiment. |
+| Acceleration and ownership | Retain Cranelift as the first native CPU backend. D21 stages ordinary-machine compilation and code lifetime ahead of its optional reuse/preparation. D29 shares useful analysis and discovery; D30 permits established translator/runtime components under a separately declared contract without a production-JIT speedup prerequisite. Extra production engines or optimization tiers need measured benefit and an adoption decision. D18 keeps paraLLEl-RSP as a comparator while arbitrary-microcode execution remains supported. Capability-specific SIMD and bounded justified unsafe/FFI are allowed. Share semantics across hosts; host implementations may differ. Asynchronous host/compiler work may proceed within ownership contracts; parallel guest CPU/RSP execution remains a later measured equivalence experiment. |
 | Complexity and diagnosis | Prefer removing redundant work, improving locality, safe batching, guarded reuse/specialization, and useful host capabilities before larger mechanisms. This is a heuristic, not a mandatory checklist. Start with clear ownership and justified copies; remove measured expensive copies safely. Use concrete modules, meaningful narrow wrappers, mature dependencies, ordinary CLI diagnostics and opt-in bounded traces. A localized complex optimization can earn its cost through evidence. |
 
 The [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) defines proportional evidence and decision authority. D23 adds no work package; D21/D22 mechanism ordering and focused validation still apply within each host scope. Its [current host policy](TESTING.md#current-host-verification-scope) replaces earlier cross-host milestone gates: PC-qualified behavior can advance while other-host qualification stays pending.
@@ -6427,8 +6427,8 @@ available when optional knowledge is absent or rejected.
 
 ### Native specialization and services
 
-D30 retains the E17/E18 experiments under M6-02 alongside the independently
-claimable [prepared-runtime proof](#prepared-native-runtime). E17 qualifies a bounded native
+D30 retains the E17/E18 experiments under M6-02. The [prepared runtime](#prepared-native-runtime)
+has a separate contract. E17 qualifies a bounded native
 routine against its best ordinary compiled form. Begin with a diagnostic capability
 and qualify the declared scope before production activation. Define code identity,
 calling convention, memory/aliasing requirements, faults and flags, guest-time effects,
@@ -6473,8 +6473,9 @@ for work under [D33](DECISIONS.md#d33-delivery-boundaries). It names the
 execution contract apart from the technique that runs it, and it authorizes no
 work. The contracts in this guide still apply where the two differ.
 
-For E20, M6-01/#3 owns preparation and program knowledge; M6-02/#4 owns the
-integrated runtime and useful gameplay proof. Select established components by measured fit,
+For [E21](IMPLEMENTATION_PLAN.md#december-23-status), M6-01/#3 owns the code map
+and preparation. M6-02/#4 owns the native build, runtime and parallel base runtime
+gate. E20's delivery checkpoints closed as superseded. Select established components by measured fit,
 provenance and maintenance cost. A research use of another translator does not
 approve a permanent additional compiler or a complete external runtime stack.
 The existing E17/E18 findings and authored receive-window evidence are inputs;
@@ -6540,8 +6541,9 @@ substitutions in the default machine.
 Use a bounded real-game route, then freeze the shared runtime, translator
 modifications, integration bridge, generic recognizers, preparation and reusable
 continuation machinery before a different engine or service-pattern workload.
-Qualify runtime reuse and automatic preparation separately, following the [delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
-and [gameplay and transfer evidence](TESTING.md#prepared-native-gameplay-and-transfer).
+Qualify runtime reuse and automatic preparation separately. The historical
+[delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
+document the original [gameplay and transfer evidence](TESTING.md#prepared-native-gameplay-and-transfer).
 Longer preparation can earn adoption through measured benefit; persistence is
 independent. A successful demonstration ends in an adopt, adapt, narrow or reject
 decision before product integration, accounting for maintained runtime/compiler
