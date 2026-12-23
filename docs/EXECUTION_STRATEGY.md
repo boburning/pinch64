@@ -974,7 +974,7 @@ the base runtime's gate, under [D33](DECISIONS.md#d33-delivery-boundaries) and
 the [plan's status](IMPLEMENTATION_PLAN.md#december-23-status). No further
 recognizers or compiled CPU units are added to the ordinary machine under #10,
 and the native CPU path stays frozen with its coverage. The next two
-paragraphs record the checkpoints it replaced. The limits in the last
+paragraphs record the checkpoints it replaced. The limits in the third
 paragraph still apply.
 
 Until December 23 the native work was **E20 prepared gameplay and transfer**, owned by
