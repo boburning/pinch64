@@ -584,9 +584,11 @@ with the paced latency above, before choosing it.
 [`pinch64-room`](../crates/pinch64-room/src/lib.rs) is the first product
 slice of these rooms: two players, delay mode, one or more ports each. The
 [player service](../crates/pinch64-player/README.md#rooms) hosts, joins and
-plays a room in real time, but no screen offers it yet. `pinch64 cartridge
-room`, in headless builds with the `room` feature, hosts or joins with a
-controller script ([qualification](TESTING.md#network-rooms)).
+plays a room in real time, and the desktop player has [screens for
+it](../crates/pinch64-slint/README.md#play-with-another-player), where the
+host plays port 1, the guest port 2, and the delay is 2 requests. `pinch64
+cartridge room`, in headless builds with the `room` feature, hosts or joins
+with a controller script ([qualification](TESTING.md#network-rooms)).
 
 - **Way in.** The host listens at an address and gives out one invitation
   with that address, its certificate's SHA-256 and a random secret. The
@@ -621,12 +623,11 @@ controller script ([qualification](TESTING.md#network-rooms)).
   the host is busy.
 
 Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
-the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64 only.
-Two real machines over IPv4 and IPv6 stay open, as does building the
-provider for Android. Also left for later slices: the host and join
-screens, finding rooms on the local network, choosing the delay from the
-link, three and four players, pause, rejoin, saves and Paks, and detecting
-machines that diverge.
+the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64
+only. Two real machines over IPv4 and IPv6 stay open, as does building the
+provider for Android. Also left for later slices: finding rooms on the local
+network, choosing the delay from the link, three and four players, pause,
+rejoin, saves and Paks, and detecting machines that diverge.
 
 ### Observed envelope
 

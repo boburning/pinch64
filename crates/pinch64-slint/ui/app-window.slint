@@ -22,6 +22,8 @@ import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel
 export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
 import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
 export { ReportAction, ReportStep, ReportView }
+import { RoomAction, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomStep } from "room-panel.slint";
+export { RoomAction, RoomMessages, RoomPanelView, RoomStep }
 export { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, StateSlotText, SystemColors, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
@@ -96,8 +98,6 @@ export global PlayerMessages {
     out property <string> missing-save-with-history: @tr("The cartridge save is missing. Back up its .sav.previous folder in saves, then use Game setup → Import cartridge save… to restore a copy.");
     out property <string> read-game-boy: @tr("Pinch64 couldn’t use a Transfer Pak’s Game Boy cartridge. Check that the ROM and its save in the gameboy folder are readable and that the cartridge is supported. If the save is missing, its backups are in the .sav.previous folder beside it.");
     out property <string> game-boy-in-use: @tr("A Game Boy cartridge is in use. Choose each cartridge for one Transfer Pak, and end other sessions using its save.");
-    // No screen opens a room yet.
-    out property <string> room: @tr("The game with the other player could not start.");
     out property <string> missing-card-with-history: @tr("A card is missing. Keep its backups in the .mpk.previous folder in paks. In Game setup, choose Restore previous card… or No accessory.");
     out property <string> save-conflict: @tr("Progress changed outside Pinch64. Your game is still open.");
     out property <string> card-risk: @tr("Check the Controller Pak before resuming.");
@@ -155,6 +155,10 @@ export component AppWindow inherits Window {
     in property <ReportView> report;
     private property <bool> reporting: report.step != ReportStep.closed;
     callback report-action(ReportAction, string);
+    in property <RoomPanelView> room;
+    // The panel that sets a room up. An archive's game list covers it.
+    private property <bool> setting-room: root.room.step != RoomStep.closed && !root.screen.choosing;
+    callback room-action(RoomAction, string);
     in property <SetupView> setup;
     private property <bool> configuring: root.setup.page != SetupPage.closed;
     private property <bool> live-paks: root.setup.page == SetupPage.paks || root.setup.page == SetupPage.slot;
@@ -222,9 +226,10 @@ export component AppWindow inherits Window {
     // Home or the pause menu, without another page over it.
     private property <bool> in-menu: !root.busy && !root.configuring && !root.keyboard.showing
         && !root.gamepads.showing && !root.library.showing && !root.reporting && !root.screen.choosing
+        && !root.setting-room
         && root.recovery.key == "" && root.progress.details == ""
         && root.progress.question == Question.none
-        && (root.screen.home || root.screen.paused || root.screen.interrupted);
+        && (root.screen.home || root.screen.paused || root.screen.interrupted || root.room.menu);
     pure function no-field-text(count: int) -> string {
         return @tr("Frame advance: {n} field. Last step reached no field." | "Frame advance: {n} fields. Last step reached no field." % count) + " " + root.advance-steps;
     }
@@ -299,6 +304,17 @@ export component AppWindow inherits Window {
                     return accept;
                 }
                 return reject;
+            }
+            if (root.setting-room) {
+                if (event.text == Key.Escape) {
+                    root.room-action(RoomAction.back, "");
+                    return accept;
+                }
+                return reject;
+            }
+            if (root.room.menu && event.text == Key.Escape) {
+                root.room-action(RoomAction.keep-playing, "");
+                return accept;
             }
             if (event.modifiers.control && (event.text == "q" || event.text == "Q") && root.screen.home && !root.busy) {
                 root.request(Intent.quit);
@@ -437,13 +453,13 @@ export component AppWindow inherits Window {
                         spacing: parent.spacing;
                         horizontal-stretch: 0;
                         if root.screen.playing : Button {
-                            text: @tr("Pause");
-                            enabled: !root.busy;
+                            text: root.room.playing ? @tr("Menu") : @tr("Pause");
+                            enabled: !root.busy && !root.room.menu;
                             clicked => { root.request(Intent.pause); }
                         }
                         if root.screen.playing : Button {
                             text: root.screen.full ? @tr("Exit fullscreen") : @tr("Fullscreen");
-                            enabled: !root.screen.modal;
+                            enabled: !root.screen.modal && !root.room.menu;
                             clicked => { root.toggle-fullscreen(); }
                         }
                     }
@@ -489,7 +505,7 @@ export component AppWindow inherits Window {
                     image-rendering: root.screen.sharp ? ImageRendering.pixelated : ImageRendering.smooth;
                 }
                 game-scope := FocusScope {
-                    enabled: root.screen.playing && !root.busy;
+                    enabled: root.screen.playing && !root.busy && !root.room.menu;
                     focus-changed-event => { root.game-focus-changed(self.has-focus); }
                     if root.screen.playing : TouchArea {
                         clicked => { game-scope.focus(); }
@@ -513,7 +529,7 @@ export component AppWindow inherits Window {
                         accessible-label: self.text;
                     }
                 }
-                if (root.screen.playing || root.screen.quick) && (root.screen.fast-forward || root.screen.slow-motion || root.screen.notice != "") : Rectangle {
+                if (root.screen.playing || root.screen.quick) && (root.screen.fast-forward || root.screen.slow-motion || root.screen.notice != "" || root.room.waiting) : Rectangle {
                     x: 8px;
                     y: 8px;
                     width: min(fast.preferred-width + 16px, stage.width - 16px);
@@ -523,6 +539,7 @@ export component AppWindow inherits Window {
                         x: 8px;
                         width: parent.width - 16px;
                         text: root.screen.notice != "" ? root.screen.notice
+                            : root.room.waiting ? @tr("Waiting for the other player…")
                             : !root.screen.fast-forward ? @tr("Slow motion {}×", root.screen.slow-speed / 100)
                             : root.screen.speed == "" ? @tr("Fast forward")
                             : @tr("Fast forward {}×", root.screen.speed);
@@ -570,7 +587,7 @@ export component AppWindow inherits Window {
                             : root.screen.save-blocked ? @tr("Saving needs attention. Pause for recovery steps.")
                             : @tr("Audio unavailable");
                         property <string> reconnect: root.screen.pad-missing
-                            ? @tr("{} Press Esc for Gamepads.", root.reconnect-hint) : "";
+                            ? (root.room.playing ? root.reconnect-hint : @tr("{} Press Esc for Gamepads.", root.reconnect-hint)) : "";
                         // Leave room for picture above the padded notices.
                         property <bool> compact: !root.screen.full
                             && messages.preferred-height + 16px > stage.height - 24px;
@@ -659,7 +676,28 @@ export component AppWindow inherits Window {
                     modal: root.screen.modal;
                     request(action, preview) => { root.report-action(action, preview); }
                 }
-                if !root.configuring && !root.keyboard.showing && !root.gamepads.showing && !root.reporting && !root.screen.quick && (root.screen.paused || root.screen.interrupted) : Rectangle {
+                if root.setting-room : RoomPanel {
+                    width: min(stage.width - 32px, 540px);
+                    height: min(stage.height - 24px, self.content-height);
+                    room: root.room;
+                    enabled: !root.screen.modal;
+                    action(kind, text) => { root.room-action(kind, text); }
+                }
+                if root.room.menu : Rectangle {
+                    background: #100d159e;
+                    // A click beside the menu stays out of the game.
+                    TouchArea { }
+                    RoomMenu {
+                        width: min(stage.width - 32px, 500px);
+                        height: min(stage.height - 24px, self.content-height);
+                        room: root.room;
+                        stopped: root.screen.interrupted;
+                        status: root.screen.status;
+                        enabled: !root.busy;
+                        action(kind, text) => { root.room-action(kind, text); }
+                    }
+                }
+                if !root.configuring && !root.keyboard.showing && !root.gamepads.showing && !root.reporting && !root.room.playing && !root.screen.quick && (root.screen.paused || root.screen.interrupted) : Rectangle {
                     background: #100d159e;
                     if root.progress.details != "" : SaveDetails {
                         width: min(stage.width - 32px, 600px);
@@ -689,7 +727,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.screen.home && root.recovery.key == "" && !root.screen.choosing && !root.configuring
-                    && !root.library.showing && !root.reporting && !root.gamepads.showing && !root.keyboard.showing : Rectangle {
+                    && !root.library.showing && !root.reporting && !root.gamepads.showing && !root.keyboard.showing && !root.setting-room : Rectangle {
                     background: transparent;
                     // The illustration uses spare space beside the unchanged action panel.
                     // Keep the pointing claw facing the panel in either reading direction.
@@ -792,7 +830,8 @@ export component AppWindow inherits Window {
                                         // focus when the player actually returns to Home.
                                         enabled: root.screen.home && !root.screen.failed && !root.busy;
                                         private property <bool> preferred: !root.report.return-focus && !root.gamepads.return-focus
-                                            && !root.setup.return-focus && !root.keyboard.return-focus && !root.library.return-focus;
+                                            && !root.setup.return-focus && !root.keyboard.return-focus && !root.library.return-focus
+                                            && !root.room.return-focus;
                                         init => {
                                             if (self.enabled && self.preferred) { self.focus(); }
                                             if (root.recent-focus == -2) { root.recent-focus = -1; }
@@ -824,6 +863,14 @@ export component AppWindow inherits Window {
                                     enabled: !root.busy;
                                     init => { if (root.library.return-focus) { self.focus(); } }
                                     clicked => { root.library-action(LibraryAction.show, 0, ""); }
+                                }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
+                                    viewport: home.bounds;
+                                    reveal(position, size) => { home.reveal(position, size); }
+                                    caption: @tr("Play with another player…");
+                                    enabled: !root.busy;
+                                    init => { if (root.room.return-focus) { self.focus(); } }
+                                    clicked => { root.room-action(RoomAction.show, ""); }
                                 }
                                 if root.screen.home && !root.screen.waiting && !root.screen.failed && root.recent-games.length > 0 : Text {
                                     horizontal-alignment: Theme.reading;

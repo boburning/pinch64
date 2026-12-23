@@ -840,6 +840,7 @@ fn compact_home_reveals_each_action_including_the_return_from_reports() {
         "Open game",
         "Game setup…",
         "Games folder…",
+        "Play with another player…",
         "Gamepads…",
         "Controls…",
         "Diagnostics…",
