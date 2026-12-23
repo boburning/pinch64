@@ -515,7 +515,9 @@ and [here](https://github.com/boburning/pinch64/issues/4#issuecomment-7979494425
 A Steam Deck session ran that experiment on December 23. Guest output was byte-identical in all six
 games. The rule fixed before the run applies the bar above as at least one third in the six-game
 mean, and by it the experiment is worth a proposal at one of its two settings. The proposal's
-section 5 records the rule and the figures. Nothing is adopted.
+section 5 records the rule and the figures. Nothing is adopted. The owner then parked it, with no more work
+on it now; the proposal's [section 7](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime) and
+[#4](https://github.com/boburning/pinch64/issues/4#issuecomment-7990284919) record that.
 
 ## Graphics portability
 
