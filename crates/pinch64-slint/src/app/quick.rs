@@ -369,13 +369,14 @@ impl super::Desktop {
         }
     }
 
-    /// The current notice, dropping it once it has expired.
+    /// The current notice, dropping it once it has expired. A guest's code to
+    /// compare comes back after any other.
     pub(super) fn notice(&mut self) -> SharedString {
         match &self.notice {
             Some((text, until)) if Instant::now() < *until => text.clone(),
             _ => {
                 self.notice = None;
-                SharedString::default()
+                self.rooms.to_compare().unwrap_or_default()
             }
         }
     }

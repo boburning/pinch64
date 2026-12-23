@@ -22,6 +22,8 @@ export struct RoomPanelView {
     admitted: bool,
     // Why there is no room, or why the last guest did not get in.
     note: string,
+    // In play, what a guest without an invitation joined with.
+    joined: string,
     // A game with another player is on screen.
     playing: bool,
     // Its menu is open. The game goes on behind it until it is paused.
@@ -54,7 +56,7 @@ export global RoomMessages {
     out property <string> refused: @tr("Someone tried to join and couldn’t. Check that they have this invitation.");
     // In the game, where the guest can still compare it.
     pure public function joined-with(code: string) -> string {
-        @tr("You joined with the code {}. If the other player saw another code, end the game.", code)
+        @tr("You joined with the code {}. If the other player didn’t see this code, end the game.", code)
     }
     out property <string> other-left: @tr("The other player left. You can keep playing.");
     out property <string> other-lost: @tr("The connection to the other player ended. You can keep playing.");
@@ -126,7 +128,12 @@ export component RoomPanel inherits Frame {
     // The first or second of its buttons has the focus.
     private property <int> deciding;
     private property <string> waiting-code: root.asked ? root.room.code : "";
-    changed waiting-code => { if (self.waiting-code != "") { scroll.content-y = 0; } }
+    // The question went away, which only a screen reader has to be told.
+    private property <bool> settled;
+    changed waiting-code => {
+        self.settled = self.waiting-code == "";
+        if (!self.settled) { scroll.content-y = 0; }
+    }
     Timer {
         interval: 700ms;
         running: root.waiting-code != "" && root.seen != root.waiting-code;
@@ -156,6 +163,7 @@ export component RoomPanel inherits Frame {
     // Without taking focus from what the player is doing.
     if root.room.note != "" : Announcement { text: root.room.note; }
     if root.finding && root.found.length > 0 : Announcement { text: root.heading; }
+    if root.ready && root.settled : Announcement { text: root.heading; }
     if root.room.code != "" && !root.room.admitted : Announcement { text: root.compare + " " + root.room.code; }
     private property <string> heading: root.choosing ? @tr("Play with another player")
         : root.finding ? (root.found.length == 0 ? @tr("Looking for games on this network…")
@@ -191,11 +199,14 @@ export component RoomPanel inherits Frame {
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("Host a game…");
                 description: root.room.note != "" ? root.room.note
-                    : @tr("Choose a game, then send an invitation. You are player 1.");
+                    : @tr("Choose a game, then let the other player find it or send them an invitation. You are player 1.");
                 primary: true;
                 enabled: root.enabled;
                 init => { if (!root.joined) { self.focus(); } }
                 changed enabled => { if (self.enabled && !root.joined) { self.focus(); } }
+                // A note above it moves it.
+                private property <length> place: self.y;
+                changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
                 clicked => {
                     root.joined = false;
                     root.action(RoomAction.host, "");
@@ -333,6 +344,8 @@ export component RoomPanel inherits Frame {
                     || root.finding || (root.room.step == RoomStep.hosting && !root.ready);
                 init => { if (self.alone) { self.focus(); } }
                 changed alone => { if (self.alone) { self.focus(); } }
+                private property <RoomStep> step: root.room.step;
+                changed step => { if (self.alone) { self.focus(); } }
                 // A row that goes away takes the focus along.
                 private property <string> gone: root.room.gone;
                 changed gone => { if (self.gone != "" && self.gone == root.focused-row) { self.focus(); } }
@@ -384,6 +397,7 @@ export component RoomMenu inherits Frame {
                     : @tr("The game is paused for both players. Either of you can resume it.");
                 color: root.status != "" ? Theme.error : Theme.secondary;
             }
+            if root.room.joined != "" && !root.stopped : Line { text: root.room.joined; }
             if root.reconnect != "" : Line { text: root.reconnect; }
             if root.notice != "" : Line { text: root.notice; }
             if !root.stopped : Action {

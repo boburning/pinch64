@@ -458,9 +458,9 @@ need the same game file and the same Pinch64 download.
    else is asking or listening: choose **Turn them away**.
 
 The list shows a network address, because a waiting game does not tell the
-network who plays what. It is up to the host to check the code. The guest's
-screen keeps it for a while after the game starts; end the game if the host
-saw another one. A host can be asked ten times, then takes only an
+network who plays what. It is up to the host to check the code. The guest
+still sees it for 20 seconds after the game starts, and in the menu after
+that; end the game if the host did not see that code. A host can be asked ten times, then takes only an
 invitation.
 
 If the game does not show up, use an invitation. The host chooses **Copy

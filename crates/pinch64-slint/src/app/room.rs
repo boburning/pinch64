@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, Asked, Departure, Pending, Phase, Problem, RoomCode, RoomPlan, RoomProblem, RoomSearch,
@@ -37,6 +37,8 @@ pub(super) struct Rooms {
     found: Rc<VecModel<SharedString>>,
     /// The pauses that were over when the menu opened.
     pauses: u32,
+    /// Until when the game shows the code that this guest joined with.
+    compare: Option<Instant>,
 }
 
 impl Rooms {
@@ -47,6 +49,13 @@ impl Rooms {
 
     pub(super) fn menu(&self) -> bool {
         self.view.menu
+    }
+
+    /// The code to compare, over the game. The menu has it for longer.
+    pub(super) fn to_compare(&self) -> Option<SharedString> {
+        self.compare
+            .filter(|&until| !self.view.menu && Instant::now() < until)
+            .map(|_| self.view.joined.clone())
     }
 
     pub(super) fn clear_focus(&mut self) {
@@ -120,7 +129,8 @@ fn update(rows: &VecModel<SharedString>, now: &[SharedString]) -> SharedString {
 /// The digits in two groups, as people read them to each other.
 fn spoken(code: RoomCode) -> SharedString {
     let mut code = code.to_string();
-    code.insert(code.len() / 2, ' ');
+    // Keeps the groups together and, in a sentence from right to left, in order.
+    code.insert(code.len() / 2, '\u{a0}');
     code.into()
 }
 
@@ -378,6 +388,10 @@ impl Desktop {
             .and_then(|room| room.departed)
             .filter(|_| !self.rooms.view.departed);
         self.rooms.view.playing = playing;
+        if !playing {
+            self.rooms.view.joined = SharedString::default();
+            self.rooms.compare = None;
+        }
         self.rooms.view.waiting = waiting;
         self.rooms.view.departed = departed;
         self.rooms.view.theirs = room.is_some_and(|room| room.paused == Some(Asked::There));
@@ -395,8 +409,10 @@ impl Desktop {
         }
         if let Some(code) = joined_with {
             let text = ui.global::<RoomMessages>();
-            let told = text.invoke_joined_with(spoken(code));
-            self.tell_for(told, COMPARE);
+            let joined = text.invoke_joined_with(spoken(code));
+            self.told = (joined.clone(), !self.told.1);
+            self.rooms.view.joined = joined;
+            self.rooms.compare = Some(Instant::now() + COMPARE);
         }
         if let Some(reason) = left {
             let text = ui.global::<RoomMessages>();
@@ -681,6 +697,21 @@ mod tests {
         assert_eq!(asked.take(), [(RoomAction::Back, String::new())]);
         show(&[]);
         show(&[second]);
+        // The row takes the focus along as the game opens, and Cancel gets it.
+        rig.tap(Key::Backtab);
+        rig.tap(Key::Return);
+        assert_eq!(asked.take(), [(RoomAction::Knock, second.to_owned())]);
+        let step = |step| {
+            let rooms = &mut rig.app.borrow_mut().rooms;
+            rooms.view.step = step;
+            rooms.project(&rig.ui);
+        };
+        step(RoomStep::Joining);
+        settle();
+        rig.tap(Key::Return);
+        assert_eq!(asked.take(), [(RoomAction::Back, String::new())]);
+        step(RoomStep::Finding);
+        settle();
         // Back is one step, not two.
         let state = Rc::downgrade(&rig.app);
         let ui = rig.ui.as_weak();
@@ -748,7 +779,9 @@ mod tests {
         );
         // The focus goes back to where it came from.
         show("654 321", true);
-        assert!(rig.find("The other player is joining…").is_some());
+        // The heading, and once more for a screen reader.
+        let said = ElementHandle::find_by_accessible_label(&rig.ui, "The other player is joining…");
+        assert_eq!(said.count(), 2);
         assert!(rig.find("Let them in").is_none());
         rig.tap(Key::Tab);
         rig.tap(Key::Return);
@@ -1053,6 +1086,13 @@ mod tests {
         let knock = || choose(&guest, RoomPlan::Knock(at.address), Some(scene.clone()));
         let answer = |label: &str| {
             until(&|| !host.ui.get_room().code.is_empty() && !guest.ui.get_room().code.is_empty());
+            // An answer to an earlier code does nothing.
+            for action in [RoomAction::LetIn, RoomAction::TurnAway] {
+                host.ui.invoke_room_action(action, "000 000".into());
+            }
+            let begun = Instant::now();
+            until(&|| begun.elapsed() > Duration::from_millis(200));
+            assert!(!host.ui.get_room().code.is_empty() && !host.ui.get_room().admitted);
             assert_eq!(host.ui.get_room().code, guest.ui.get_room().code);
             assert!(host.find("Someone nearby wants to join").is_some());
             for _ in 0..3 {
@@ -1081,6 +1121,16 @@ mod tests {
                 .contains("You joined with the code")
         };
         assert!(told(&guest) && !told(&host));
+        // It comes back after another notice, and the menu has it too.
+        let shown = |rig: &Rig| rig.ui.get_screen().notice.contains("You joined with");
+        assert!(shown(&guest) && !shown(&host));
+        let quick = Intent::QuickSave;
+        guest.app.borrow_mut().room_request(&guest.ui, quick);
+        until(&|| !shown(&guest));
+        until(&|| shown(&guest));
+        let joined = guest.ui.get_room().joined;
+        assert!(joined.contains("You joined with"));
+        assert_eq!(host.ui.get_room().joined, "");
 
         // Either player pauses and resumes the game for both.
         let paused = |rig: &Rig| rig.app.borrow().view.phase == Phase::Paused;
@@ -1092,6 +1142,8 @@ mod tests {
                 assert!(rig.ui.get_room().menu && !rig.ui.get_game_focused());
                 assert_eq!(rig.ui.get_room().theirs, !std::ptr::eq(rig, asks));
             }
+            settle();
+            assert!(guest.find(&joined).is_some() && !shown(&guest));
             resumes.press("Resume");
             until(&|| playing(&host) && playing(&guest));
             for rig in [&host, &guest] {

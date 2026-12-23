@@ -501,7 +501,17 @@ fn a_player_without_an_invitation_is_let_in_or_turned_away() {
     assert!(enter(&mut guest, &game, RoomPlan::Knock(at)));
     let earlier = code;
     let code = meets(&mut host, &mut guest);
-    host.answer_knock(earlier, false);
+    // The worker looks for an answer every 50 ms.
+    for welcome in [true, false] {
+        host.answer_knock(earlier, welcome);
+        thread::sleep(Duration::from_millis(200));
+        let waits = Knock {
+            code,
+            admitted: false,
+        };
+        assert_eq!(knock(&host.observe(false)), Some(waits));
+        assert_eq!(guest.observe(false).pending, Pending::Opening);
+    }
     host.answer_knock(code, true);
     for player in [&mut host, &mut guest] {
         let view = until(player, |view| view.phase == Phase::Playing);
