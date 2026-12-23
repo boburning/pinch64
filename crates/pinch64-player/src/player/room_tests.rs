@@ -345,12 +345,18 @@ fn either_player_pauses_and_resumes_the_game_for_both() {
         }
     }
 
-    // One taken back before it came stops nobody for long.
-    assert!(host.request(Action::Pause) && host.request(Action::Resume));
-    let ran = requests(&host);
-    until_ran(&host, ran + 10);
-    until_ran(&guest, ran + 10);
-    assert!(playing(&host.observe(false)) && playing(&guest.observe(false)));
+    // One taken back before it came stops nobody for long, and one taken
+    // back at once is mostly never sent.
+    let pauses = |player: &mut Player| player.observe(false).room.unwrap().pauses;
+    let before = pauses(&mut guest);
+    for _ in 0..10 {
+        assert!(host.request(Action::Pause) && host.request(Action::Resume));
+        let ran = requests(&host);
+        until_ran(&host, ran + 10);
+        until_ran(&guest, ran + 10);
+        assert!(playing(&host.observe(false)) && playing(&guest.observe(false)));
+    }
+    assert!(pauses(&mut guest) - before < 5);
 
     // Who leaves a paused game leaves it paused for the other.
     assert!(guest.request(Action::Pause));
@@ -372,6 +378,41 @@ fn either_player_pauses_and_resumes_the_game_for_both() {
     assert!(theirs.len() > 30);
     assert_eq!(ours[..theirs.len()], theirs);
     assert_plain_run_matches(&game, &ours);
+    end(&mut host);
+}
+
+#[test]
+fn a_player_who_gets_to_a_pause_after_it_is_over_plays_on() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 5);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    let playing = |view: &Observation| view.phase == Phase::Playing;
+    let paused = |view: &Observation| view.phase == Phase::Paused;
+    until(&mut host, playing);
+    until(&mut guest, playing);
+    until_ran(&host, 10);
+    until_ran(&guest, 10);
+    // The host falls behind, so that it holds the guest's entries up to the
+    // pause. Then the guest stops, and gets there after both went on.
+    let (hosts, guests) = (host.exchange.clone(), guest.exchange.clone());
+    let slow = hosts.output.lock().unwrap();
+    let ask = host.requests.as_ref().unwrap();
+    ask.send(Action::Pause).unwrap();
+    thread::sleep(Duration::from_millis(500));
+    let stalled = guests.output.lock().unwrap();
+    drop(slow);
+    until(&mut host, paused);
+    assert!(host.request(Action::Resume));
+    until(&mut host, playing);
+    thread::sleep(Duration::from_millis(100));
+    drop(stalled);
+    let view = until(&mut guest, |view| {
+        assert!(playing(view));
+        view.room.as_ref().unwrap().pauses != 0
+    });
+    assert_eq!(view.room.unwrap().pauses, 1);
+    end(&mut guest);
     end(&mut host);
 }
 

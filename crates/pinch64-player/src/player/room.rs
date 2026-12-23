@@ -423,12 +423,15 @@ impl Run {
                 view.pauses = room.pauses();
             }
         };
-        let asked = room
-            .paused()
-            .filter(|&asked| asked == Asked::There || self.hold);
-        let Some(asked) = asked else {
-            over(&mut exchange.output.lock().unwrap());
-            return Stand::No;
+        let asked = match room.paused() {
+            None => {
+                over(&mut exchange.output.lock().unwrap());
+                return Stand::No;
+            }
+            // Taken back too late, and not over before the next request:
+            // this player can still ask for it again.
+            Some(Asked::Here) if !self.hold => return Stand::No,
+            Some(asked) => asked,
         };
         self.mixer.clear(&exchange.audio);
         let show = |departed| {

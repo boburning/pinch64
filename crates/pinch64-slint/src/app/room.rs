@@ -380,14 +380,22 @@ mod tests {
         }
 
         /// Stand in for the player service.
-        fn see(&self, phase: Phase, pending: Pending, problem: Problem, room: Option<RoomView>) {
+        /// True if the game gets the keys back.
+        fn see(
+            &self,
+            phase: Phase,
+            pending: Pending,
+            problem: Problem,
+            room: Option<RoomView>,
+        ) -> bool {
             let desktop = &mut *self.app.borrow_mut();
             desktop.view.phase = phase;
             desktop.view.pending = pending;
             desktop.view.problem = problem;
             desktop.view.room = room;
-            desktop.follow_room(&self.ui);
+            let back = desktop.follow_room(&self.ui);
             desktop.project(&self.ui);
+            back
         }
 
         fn finish(self) {
@@ -560,13 +568,14 @@ mod tests {
     fn the_menu_of_a_room_leaves_the_game_running() {
         let rig = Rig::new();
         let play = |room: &RoomView| {
-            rig.see(
+            let back = rig.see(
                 Phase::Playing,
                 Pending::None,
                 Problem::None,
                 Some(room.clone()),
             );
             settle();
+            back
         };
         let mut room = RoomView::default();
         rig.app.borrow_mut().rooms.view.step = RoomStep::Joining;
@@ -635,13 +644,14 @@ mod tests {
             });
             assert!(!rig.ui.get_room().menu);
         }
-        // One that the other player ended before this one got to it.
+        // One that the other player ended before this one got to it. The
+        // game gets the keys back.
         ask(Intent::Pause);
         room.pauses = pauses;
-        play(&room);
+        assert!(!play(&room));
         assert!(rig.ui.get_room().menu);
         room.pauses += 1;
-        play(&room);
+        assert!(play(&room));
         assert!(!rig.ui.get_room().menu);
         ask(Intent::Pause);
         settle();
@@ -677,6 +687,18 @@ mod tests {
         rig.app.borrow_mut().told.0 = SharedString::default();
         play(&room);
         assert_eq!(rig.ui.get_screen().told, "");
+        // Also while the game is paused, where the menu shows it.
+        let mut stood = room.clone();
+        for departed in [None, room.departed] {
+            rig.app.borrow_mut().told.0 = SharedString::default();
+            stood.departed = departed;
+            let room = Some(stood.clone());
+            rig.see(Phase::Paused, Pending::None, Problem::None, room);
+        }
+        assert_eq!(rig.ui.get_screen().told, told);
+        play(&room);
+        ask(Intent::Pause);
+        settle();
 
         // The menu keeps the keys from the game before it is drawn.
         {
