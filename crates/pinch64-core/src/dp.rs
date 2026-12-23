@@ -96,6 +96,7 @@ mod command;
 mod fill;
 mod freeze;
 mod intake;
+mod raster;
 pub(crate) use intake::CurrentView;
 mod texture;
 mod tmem;

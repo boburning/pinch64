@@ -299,12 +299,12 @@ mod tests {
             assert_eq!(cost(COLOR, clip, modes, Some(inset)), short);
             assert_eq!(cost(COLOR, clip, modes, Some(full)), short);
         }
-        // Remove all rows, or use a different cycle type.
+        // Remove all rows.
         assert_eq!(cost(COLOR, clip, FILL, Some(0xf64f_c01c_0000_0000)), noop);
-        assert_eq!(
-            cost(COLOR, SCISSOR, 0xef00_0000_0000_0000, Some(full)),
-            noop
-        );
+        // Case 36 is the full 16-bit rectangle in one-cycle mode.
+        let screen = 0xf650_03c0_0000_0000;
+        let one_cycle = cost(COLOR, SCISSOR, 0xef00_0000_0000_0000, Some(screen)) - base;
+        bracket(one_cycle, 60_138 - 114, 60_165 - 81);
     }
 
     #[test]

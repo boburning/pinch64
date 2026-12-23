@@ -7,7 +7,7 @@
 //! measures a different interval on hardware.
 
 use super::{
-    Dpc, GuestTime, OutputStage, SYNC_FULL, accesses_rdram, fill, framed_commands, intake,
+    Dpc, GuestTime, OutputStage, SYNC_FULL, accesses_rdram, fill, framed_commands, intake, raster,
     rcp_counter_clock,
 };
 
@@ -153,23 +153,44 @@ impl Dpc {
         let mut color = self.state.register(0x3f).unwrap_or_default();
         let mut modes = self.state.register(0x2f).unwrap_or_default();
         let mut scissor = self.state.register(0x2d).unwrap_or_default();
+        // Only the first command can have begun in an earlier transfer.
+        let mut earlier = self.partial.as_slice();
         for (header, words) in framed_commands(&self.partial, data) {
             let opcode = header[0] >> 24 & 63;
+            let begun = std::mem::take(&mut earlier).as_chunks::<2>().0;
             plan.rdram_access |= accesses_rdram(opcode);
             // Each command waits for the work before it, then takes its own
             // issue cost and any additional service.
             plan.through = plan.through.max(time.ticks());
-            for word in words {
+            for word in words.iter_mut() {
                 word.consumed = Some(plan.through);
             }
             plan.through = plan.through.checked_add(COMMAND_TICKS)?;
             plan.cmd_through = plan.through;
             match opcode {
                 0x27 => plan.through = plan.through.checked_add(PIPE_SYNC_EXTRA)?,
+                0x08..=0x0f | 0x24 | 0x25 => {
+                    let mut edges = [[0; 2]; 4];
+                    let command = begun.iter().chain(words.iter().map(|word| &word.words));
+                    for (edge, word) in edges.iter_mut().zip(command) {
+                        *edge = *word;
+                    }
+                    let cost = raster::extra_ticks(&edges, color, modes, scissor);
+                    plan.through = plan.through.checked_add(cost)?;
+                }
                 0x2d => scissor = header,
                 0x2f => modes = header,
                 0x36 => {
-                    let cost = fill::extra_ticks(header, color, modes, scissor);
+                    let cost = if modes[0] >> 20 & 3 == 3 {
+                        fill::extra_ticks(header, color, modes, scissor)
+                    } else {
+                        raster::extra_ticks(
+                            &[header, [0; 2], [0; 2], [0; 2]],
+                            color,
+                            modes,
+                            scissor,
+                        )
+                    };
                     plan.through = plan.through.checked_add(cost)?;
                 }
                 0x3f => color = header,
