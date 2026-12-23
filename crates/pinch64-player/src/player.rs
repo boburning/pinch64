@@ -1673,9 +1673,9 @@ impl Player {
     }
 
     /// Host or join a room and play the game with another player. The room
-    /// always starts the game without a save or Paks and with the memory
-    /// that the game itself asks for. It never reads or writes progress, so
-    /// it needs no profile. Only [`Action::Return`] acts on it: whatever
+    /// always starts the game without Paks and with the memory that the game
+    /// itself asks for. It never writes progress, and reads only the
+    /// cartridge save that a host asks for with [`RoomPlan::Host`]. Only [`Action::Return`] acts on it: whatever
     /// else moves a machine would part it from the other player's.
     ///
     /// Both players need the same patch, if any. Only the host's cheats

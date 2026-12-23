@@ -13,7 +13,9 @@
 //!    the session contract and which ports are the guest's.
 //! 3. The guest answers with the contract of what it would boot. Unless both
 //!    are equal, neither side gets a [`Room`], and each learns every
-//!    difference. No ROM, firmware or save travels.
+//!    difference. No ROM or firmware travels. A cartridge save does only if
+//!    the host added it to the offer ([`Offer::with_save`]), and only after
+//!    the contracts agreed ([`Room::take_save`]).
 //! 4. In the room, each player gives its controllers for every request
 //!    ([`Room::submit`]) and gets everybody's for the same request
 //!    ([`Room::take`]), which on both sides are the ones given `delay`
@@ -54,6 +56,7 @@ mod witness;
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pinch64_core::{AudioBatch, ControllerState, CpuObservation};
@@ -155,6 +158,8 @@ pub struct Offer {
     delay: u32,
     /// The link to the guest can make the delay longer.
     fitting: bool,
+    /// The save that the contract names, for a guest that agrees.
+    save: Option<Arc<[u8]>>,
 }
 
 impl Offer {
@@ -188,7 +193,26 @@ impl Offer {
             connected,
             delay,
             fitting: false,
+            save: None,
         })
+    }
+
+    /// Give the guest a copy of the cartridge save that the contract names,
+    /// once it has agreed to everything.
+    pub fn with_save(mut self, save: &[u8]) -> Result<Self, Error> {
+        if !self.names(save) {
+            return Err(Error::Terms("the contract names another save"));
+        }
+        if save.len() > link::SAVE_LIMIT {
+            return Err(Error::Terms("the save is too long"));
+        }
+        self.save = Some(save.into());
+        Ok(self)
+    }
+
+    /// Whether the session starts with this save.
+    fn names(&self, save: &[u8]) -> bool {
+        self.contract.save() == Some(&pinch64_host::sha256_hex(save))
     }
 
     /// Before a guest gets this offer, measure the link to it and offer a
@@ -341,8 +365,8 @@ impl Host {
             Some(Answer::Knock(code)) => Arrival::Knock(code),
             Some(Answer::Withdrawn) => Arrival::Withdrawn,
             Some(Answer::Refused(error)) => Arrival::Refused(error),
-            Some(Answer::Open) => {
-                Arrival::Joined(Room::new(self.link.take().expect("checked above")))
+            Some(Answer::Open(save)) => {
+                Arrival::Joined(Room::new(self.link.take().expect("checked above"), save))
             }
             Some(Answer::Offer(_)) => unreachable!("only a guest gets an offer"),
         })
@@ -412,7 +436,7 @@ impl Guest {
                 }
                 Some(Answer::Knock(code)) => show(code),
                 Some(Answer::Refused(error)) => return Err(error),
-                Some(Answer::Open | Answer::Withdrawn) => {
+                Some(Answer::Open(_) | Answer::Withdrawn) => {
                     unreachable!("a room opens after the guest accepts")
                 }
             }
@@ -444,7 +468,7 @@ impl Guest {
         while !stop() {
             match self.link.answer(Duration::from_millis(100))? {
                 None => {}
-                Some(Answer::Open) => return Ok(Some(Room::new(self.link))),
+                Some(Answer::Open(save)) => return Ok(Some(Room::new(self.link, save))),
                 Some(Answer::Refused(error)) => return Err(error),
                 Some(Answer::Offer(_) | Answer::Knock(_) | Answer::Withdrawn) => {
                     unreachable!("one offer per guest")
@@ -465,14 +489,22 @@ impl Guest {
 pub struct Room {
     link: Link,
     witness: Witness,
+    save: Option<Box<[u8]>>,
 }
 
 impl Room {
-    fn new(link: Link) -> Self {
+    fn new(link: Link, save: Option<Box<[u8]>>) -> Self {
         Self {
             link,
             witness: Witness::default(),
+            save,
         }
+    }
+
+    /// The cartridge save that this guest got from the host, once. It is the
+    /// one that the contract names, and the machine must start with it.
+    pub fn take_save(&mut self) -> Option<Box<[u8]>> {
+        self.save.take()
     }
 
     /// Give this player's controllers for the next request. Ports that are

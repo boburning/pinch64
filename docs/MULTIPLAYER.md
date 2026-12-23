@@ -683,8 +683,13 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   only once the game acts on it. A machine that halts sends no more checks.
   If only one does and no earlier check differed, the other player goes on
   alone. The comparison finds faults and not cheating.
-- **Progress.** The player service starts every room without a save or Paks
-  and keeps nothing of it. A BPS patch is applied on each computer from its
+- **Progress.** The player service starts every room without Paks and keeps
+  nothing of it. It starts without a save too, unless the host asks for a copy
+  of the one of its ordinary play alone. The terms then name the save by its
+  SHA-256, and the guest takes that line over into its own. The bytes come
+  with the message that opens the room, so only after everything else agreed,
+  and the guest checks them against the terms. It keeps them in memory for
+  that game. Nobody's own files change. A BPS patch is applied on each computer from its
   own file, and the terms name the result and the patch. Save states and the
   speed controls do not work in a room.
 - **Cheats.** The host's cheat codes are in its terms, and the guest takes
@@ -707,7 +712,8 @@ Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
 the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64
 only. Two real machines over IPv4 and IPv6 stay open, as does building the
 provider for Android. Also left for later slices: changing the delay during a
-game, more than two computers, rejoin, and saves and Paks.
+game, more than two computers, rejoin, keeping the progress of a room,
+and Paks.
 
 ### Observed envelope
 

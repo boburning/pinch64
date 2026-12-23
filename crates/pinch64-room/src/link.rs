@@ -40,6 +40,8 @@ use crate::{Door, Error, Offer, Reason, tls};
 /// The largest setup message. A contract's lines are short, but one names
 /// every patch and one every cheat code, of which this holds about 16,000.
 pub const MESSAGE_LIMIT: usize = 256 * 1024;
+/// The longest save that fits in the message that opens the room.
+pub const SAVE_LIMIT: usize = MESSAGE_LIMIT - 1;
 /// How long a stranger may take to connect and show the invitation, and how
 /// many may try at once. As many as that can keep the invited guest out for
 /// as long as they come back. A guest gives the host as long to open the room
@@ -95,7 +97,8 @@ pub enum Answer {
     Withdrawn,
     Offer(Box<Offer>),
     Refused(Error),
-    Open,
+    /// With the host's save, at a guest that got one.
+    Open(Option<Box<[u8]>>),
 }
 
 struct State {
@@ -200,7 +203,7 @@ impl Link {
                     let Some((connection, _stream, offer)) = welcomed else {
                         return;
                     };
-                    open(&shared, &answers, offer.ledger(true));
+                    open(&shared, &answers, offer.ledger(true), None);
                     tokio::select! {
                         () = play(&connection, &shared) => {}
                         never = turn_away(&endpoint) => match never {},
@@ -267,16 +270,16 @@ impl Link {
                     return std::future::pending().await;
                 };
                 let settled = settle(&connection, stream, &offer, &ours);
-                let stream = tokio::time::timeout(ADMISSION, settled)
+                let (stream, save) = tokio::time::timeout(ADMISSION, settled)
                     .await
                     .map_err(|_| Error::TooLate)??;
-                Ok::<_, Error>((connection, stream, offer))
+                Ok::<_, Error>((connection, stream, offer, save))
             };
             tokio::select! {
                 () = shared.left() => {}
                 joined = joined => match joined {
-                    Ok((connection, _stream, offer)) => {
-                        open(&shared, &answers, offer.ledger(false));
+                    Ok((connection, _stream, offer, save)) => {
+                        open(&shared, &answers, offer.ledger(false), save);
                         play(&connection, &shared).await;
                     }
                     Err(error) => {
@@ -397,9 +400,9 @@ fn stopped() -> Error {
 }
 
 /// The record exists before the player can ask for it.
-fn open(shared: &Shared, answers: &mpsc::Sender<Answer>, ledger: Ledger) {
+fn open(shared: &Shared, answers: &mpsc::Sender<Answer>, ledger: Ledger, save: Option<Box<[u8]>>) {
     shared.lock().ledger = Some(ledger);
-    let _ = answers.send(Answer::Open);
+    let _ = answers.send(Answer::Open(save));
 }
 
 /// Say goodbye, for a bounded time.
@@ -751,7 +754,9 @@ async fn propose(
         connection.close(DIFFERS.into(), b"");
         return Err(Error::Differs(differences));
     }
-    write(&mut send, &[0]).await;
+    let mut opened = vec![0];
+    opened.extend(offer.save.iter().flat_map(|save| &**save));
+    write(&mut send, &opened).await;
     Ok(((send, receive), offer))
 }
 
@@ -825,13 +830,13 @@ fn not_reached<T>(connection: &Connection, got: Option<T>) -> Result<T, Error> {
 }
 
 /// The guest's side of the terms: answer with its own contract and hear
-/// whether the room opens.
+/// whether the room opens, and with which save if the host gives one.
 async fn settle(
     connection: &Connection,
     (mut send, mut receive): Stream,
     offer: &Offer,
     ours: &str,
-) -> Result<Stream, Error> {
+) -> Result<(Stream, Option<Box<[u8]>>), Error> {
     write(&mut send, ours.as_bytes()).await;
     let opened = read(&mut receive).await;
     let ours = Contract::parse(ours).expect("a contract writes itself");
@@ -840,7 +845,8 @@ async fn settle(
         return Err(Error::Differs(differences));
     }
     match opened.as_deref() {
-        Some([0]) => Ok((send, receive)),
+        Some([0]) => Ok(((send, receive), None)),
+        Some([0, save @ ..]) if offer.names(save) => Ok(((send, receive), Some(save.into()))),
         Some(_) => {
             connection.close(BROKEN.into(), b"");
             Err(Error::Gone(Reason::Broken))

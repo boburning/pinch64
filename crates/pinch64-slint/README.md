@@ -487,8 +487,15 @@ reconnected there too. Controls can't be edited during such a game.
 The game starts once both are ready. If a game file, patch or download
 differs, both are told, and the guest can try again.
 
-The game always starts from the beginning, with no Controller Pak, and its
-progress is not kept. Your own saves are not read or changed.
+The game starts from the beginning, with no Controller Pak, and its progress
+is not kept. Your own saves are not changed.
+
+To play with what they have unlocked, the host turns on **Start from your
+save** before **Host a game…**. Both games then start from a copy of the
+host's save. The other computer gets the copy once the game, patch and
+download agree, uses it for that game only and does not store it. The copy is
+of the save from playing alone without cheats, also when the room has cheats.
+A save on a Controller Pak can't be used.
 
 To play with cheats, the host first chooses **Add cheats…** and a
 [cheat file](#play-a-game-with-cheats), turns on the ones to use, and then

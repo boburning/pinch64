@@ -735,6 +735,86 @@ fn a_host_opens_with_the_longest_terms_that_a_guest_reads() {
     }
 }
 
+const SAVE: &[u8] = &[7; 0x2_0000];
+
+fn saved() -> Contract {
+    let named = format!("start boot save {}", pinch64_host::sha256_hex(SAVE));
+    Contract::parse(&agreed(2).to_text().replace("start boot", &named)).unwrap()
+}
+
+#[test]
+fn a_guest_that_agrees_gets_the_save_that_the_contract_names() {
+    let offer = |contract| Offer::new(contract, GUEST).unwrap();
+    for (contract, save) in [(agreed(2), SAVE), (saved(), &SAVE[1..])] {
+        let refused = offer(contract).with_save(save);
+        assert!(matches!(refused, Err(Error::Terms(_))));
+    }
+    let given = || offer(saved()).with_save(SAVE).unwrap();
+    // The host's measured delay keeps it.
+    let mut host = Host::open(&[HERE], 0, given().fitting(), Door::Invited).unwrap();
+    let invite = host.invite();
+    let guest = Guest::join(&invite, SOON).unwrap();
+    assert_eq!(refusal(guest.accept(&agreed(2))), {
+        let Arrival::Refused(Error::Differs(differences)) = host.wait(SOON).unwrap() else {
+            panic!("not refused");
+        };
+        assert_eq!(differences.len(), 1);
+        Error::Differs(agreed(2).differences(&saved()))
+    });
+    let guest = Guest::join(&invite, SOON).unwrap();
+    let contract = guest.offer().contract().clone();
+    let mut theirs = guest.accept(&contract).unwrap();
+    let mut ours = joined(&mut host);
+    assert_eq!(ours.take_save(), None);
+    assert_eq!(theirs.take_save().as_deref(), Some(SAVE));
+    assert_eq!(theirs.take_save(), None);
+
+    // Other bytes than it names break the protocol.
+    let mut other = given();
+    other.save = Some(SAVE[1..].into());
+    let host = Host::open(&[HERE], 0, other, Door::Invited).unwrap();
+    let guest = Guest::join(&host.invite(), SOON).unwrap();
+    let error = refusal(guest.accept(&saved()));
+    assert_eq!(error, Error::Gone(Reason::Broken));
+}
+
+/// It could take the save for a game that it doesn't have.
+#[test]
+fn a_guest_that_differs_gets_no_byte_of_the_save() {
+    let offer = Offer::new(saved(), GUEST).unwrap();
+    let offer = offer.with_save(SAVE).unwrap();
+    let host = Host::open(&[HERE], 0, offer, Door::Invited).unwrap();
+    let invite = host.invite();
+    let (config, _) = tls::client(Some(invite.pin)).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async move {
+        let endpoint = quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        let connection = endpoint
+            .connect_with(config, invite.addresses[0], "pinch64-room")
+            .unwrap()
+            .await
+            .unwrap();
+        let (mut send, mut receive) = connection.open_bi().await.unwrap();
+        let mut say = async |message: &[u8]| {
+            let length = (message.len() as u32).to_le_bytes();
+            send.write_all(&length).await.unwrap();
+            send.write_all(message).await.unwrap();
+        };
+        say(&invite.secret).await;
+        let mut length = [0; 4];
+        receive.read_exact(&mut length).await.unwrap();
+        let mut proposal = vec![0; u32::from_le_bytes(length) as usize];
+        receive.read_exact(&mut proposal).await.unwrap();
+        assert_eq!(proposal[1..], *saved().to_text().as_bytes());
+        say(agreed(2).to_text().as_bytes()).await;
+        assert!(receive.read(&mut [0]).await.is_err());
+    });
+    drop(host);
+}
+
 /// A player that follows the setup but speaks out of turn in the room.
 #[test]
 fn a_datagram_no_player_sends_ends_the_link() {
