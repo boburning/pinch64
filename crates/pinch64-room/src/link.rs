@@ -265,19 +265,17 @@ impl Link {
                 };
                 let mut stream = stream;
                 let first = tokio::time::timeout_at(deadline, read(&mut stream.1));
-                let offered = match first.await.map_err(|_| late)? {
-                    // From here on the host is busy with this guest.
-                    Some(first) => {
-                        let offered = offered(&connection, stream, first);
-                        let offered = tokio::time::timeout(DECISION, offered).await;
-                        offered.map_err(|_| Error::TooLate)?
-                    }
-                    None => None,
+                let first = first.await.map_err(|_| late)?;
+                let first = match code {
+                    None => not_reached(&connection, first)?,
+                    Some(_) => first.map_or_else(|| refused(&connection), Ok)?,
                 };
-                let (stream, offer) = match code {
-                    None => not_reached(&connection, offered)?,
-                    Some(_) => offered.map_or_else(|| refused(&connection), Ok)?,
-                };
+                // From here on the host is busy with this guest.
+                let offered = offered(&connection, stream, first);
+                let (stream, offer) = tokio::time::timeout(DECISION, offered)
+                    .await
+                    .map_err(|_| Error::TooLate)?
+                    .map_or_else(|| refused(&connection), Ok)?;
                 let _ = answers.send(Answer::Offer(Box::new(offer.clone())));
                 // The player's answer, unless it leaves, which drops this.
                 let Ok(ours) = contract.await else {

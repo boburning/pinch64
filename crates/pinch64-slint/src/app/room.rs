@@ -900,6 +900,11 @@ mod tests {
         room.delay = 6;
         play(&room);
         assert_eq!(rig.ui.get_room().late, 100);
+        room.departed = Some(Departure::Left);
+        play(&room);
+        assert_eq!(rig.ui.get_room().late, 100);
+        room.departed = None;
+        play(&room);
 
         // These would part the two machines.
         for intent in [
@@ -1095,6 +1100,14 @@ mod tests {
         let invited =
             || step(&host) != RoomStep::Hosting || !host.ui.get_room().invitation.is_empty();
 
+        // Loopback is too quick to show it.
+        assert!(matches!(
+            host_plan(Ipv4Addr::LOCALHOST.into()),
+            RoomPlan::Host {
+                fit_delay: true,
+                ..
+            }
+        ));
         host.press("Play with another player…");
         offer(None);
         assert_eq!(step(&host), RoomStep::Choose);

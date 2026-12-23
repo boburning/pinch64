@@ -642,7 +642,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   longest of the rest in requests plus one, as in the
   [trial](#host-routed-and-direct-rooms), but no less than the delay it was
   given and at most 15. Over loopback that is 2. A link that is disturbed
-  more often while it is measured gets a longer delay than it may need. The
+  more often while it is measured gets a longer delay than it may need, and
+  one that stands still now and then can get one that is too short. The
   delay is then a term like any other and does not change in play. With 25 ms each way on loopback, a host at a fixed delay of
   2 waited at every request, and with 50 ms both ran 49 requests a second. At
   the fitted 5 and 8 neither waited in 369 requests.

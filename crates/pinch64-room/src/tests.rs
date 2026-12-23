@@ -930,6 +930,22 @@ fn a_guest_who_spoils_the_measurement_is_refused_and_the_host_waits_on() {
         let delay = guest.offer().delay();
         guest.accept(&agreed(delay)).unwrap()
     });
-    joined(&mut host);
+    let _ours = joined(&mut host);
     guest.join().unwrap();
+}
+
+/// The host's player gives up while the way to the guest is measured.
+#[test]
+fn a_guest_hears_that_the_host_left_during_the_measurement() {
+    let offer = Offer::new(agreed(2), GUEST).unwrap().fitting();
+    let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let host = Host::open(at, offer, Door::Invited).unwrap();
+    let mut invite = host.invite(at.ip());
+    // Ten round trips take five seconds, and the first ends after about one.
+    let (address, _way) = slow_way(invite.address, Duration::from_millis(250));
+    invite.address = address;
+    let guest = std::thread::spawn(move || Guest::join(&invite, SOON).err());
+    std::thread::sleep(Duration::from_secs(3));
+    drop(host);
+    assert_eq!(guest.join().unwrap(), Some(Error::Gone(Reason::Left)));
 }
