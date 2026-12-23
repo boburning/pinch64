@@ -57,10 +57,11 @@ already use one of those folders, a normal launch can update it.
 ## Play and return
 
 Choose **Open game** on Home. On Windows and X11 (including XWayland),
-you can also drop one local cartridge image or ZIP if the file manager
-allows Copy. Native Wayland windows do not support file drops.
+you can also drop one local cartridge image, ZIP or 7z file if the file
+manager allows Copy. Native Wayland windows do not support file drops.
 Supported images include .z64, .v64 and .n64. Use a standard ZIP with Store
-or Deflate. If it contains several games, choose the entry you want. Check
+or Deflate, or a 7z file with LZMA2, LZMA or Copy, without a password. If it
+contains several games, choose the entry you want. Check
 its row, revision and digest if names repeat. Escape cancels the choice.
 
 Controller 1 starts with the keyboard. Use the arrows for the stick and
@@ -68,7 +69,7 @@ X, C, Z and Enter for A, B, Z and Start. Press Escape to pause. Choose
 **Resume** to continue or **End game** to return Home.
 
 Save in the game, wait for writes to finish and close normally. Reopen
-the same game with the same profile. A ZIP entry and its equivalent raw
+the same game with the same profile. An archive entry and its equivalent raw
 image share cartridge saves.
 
 ## Keep progress safe
