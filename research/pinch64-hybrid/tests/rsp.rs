@@ -605,7 +605,6 @@ fn transfers_whose_slot_the_core_runs_match_it() {
 
 #[test]
 fn a_loop_with_device_words_mostly_runs_prepared() {
-    // Two words that lead back to an ordinary transfer, which is where code
     // Code is only learned where a run gets past a transfer, so start with
     // one. The core runs two of the 18 words of the loop, one in a slot.
     let mut program = [0x2421_0001_u32; 20];
