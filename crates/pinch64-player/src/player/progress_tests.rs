@@ -1914,8 +1914,11 @@ fn a_game_changes_its_state_slot() {
     assert!(player.request(Action::Pause));
     let view = wait_for(&mut player, &idle);
     assert_eq!((view.state_slot, view.has_state), (0, false));
-    assert!(player.request(Action::CaptureState));
+    // A real capture can finish before the next line runs.
+    player.exchange.observation().pending = Pending::CapturingState;
     assert!(!player.next_state_slot(), "still saving");
+    player.exchange.observation().pending = Pending::None;
+    assert!(player.request(Action::CaptureState));
     let failed = wait_for(&mut player, &|view| idle(view) && view.state_unkept != 0);
     assert!(failed.has_state && failed.slot_unkept);
     assert!(!failed.state_saved.is_empty());
