@@ -215,6 +215,14 @@ export component AppWindow inherits Window {
     callback observe(bool);
     private property <image> brand: Theme.dark ? root.dark-wordmark : root.light-wordmark;
     private property <bool> busy: root.screen.waiting || root.screen.modal;
+    // Go to the next or previous control, as Tab does.
+    callback move-focus(bool);
+    // Home or the pause menu, without another page over it.
+    private property <bool> in-menu: !root.busy && !root.configuring && !root.keyboard.showing
+        && !root.gamepads.showing && !root.library.showing && !root.reporting && !root.screen.choosing
+        && root.recovery.key == "" && root.progress.details == ""
+        && root.progress.question == Question.none
+        && (root.screen.home || root.screen.paused || root.screen.interrupted);
     pure function no-field-text(count: int) -> string {
         return @tr("Frame advance: {n} field. Last step reached no field." | "Frame advance: {n} fields. Last step reached no field." % count) + " " + root.advance-steps;
     }
@@ -252,6 +260,12 @@ export component AppWindow inherits Window {
         focus-on-tab-navigation: false;
         focus-on-click: false;
         key-pressed(event) => {
+            // The arrow keys that no focused control or page took.
+            if (root.in-menu && (event.text == Key.DownArrow || event.text == Key.UpArrow)
+                && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
+                root.move-focus(event.text == Key.DownArrow);
+                return accept;
+            }
             if (root.screen.modal || event.repeat) {
                 return reject;
             }

@@ -288,7 +288,7 @@ These are the defaults.
 | Fast forward on or off | Shift+Tab |
 | Slow motion while held | F8 |
 | Slow motion on or off | Shift+F8 |
-| Move between menu controls | Tab or Shift+Tab |
+| Move between menu controls | Tab or Shift+Tab, or Down or Up on Home and in the pause menu |
 
 On the first gamepad, hold Back during play and then press the right trigger
 to fast-forward, or the left trigger for slow motion. Hold Back and press the
