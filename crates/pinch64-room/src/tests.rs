@@ -827,9 +827,7 @@ fn slow_way(inside: SocketAddr, late: Duration) -> (SocketAddr, impl Drop) {
     }
     let front = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let address = front.local_addr().unwrap();
-    front
-        .set_read_timeout(Some(Duration::from_millis(1)))
-        .unwrap();
+    front.set_nonblocking(true).unwrap();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stops = stop.clone();
     std::thread::spawn(move || {
@@ -845,6 +843,8 @@ fn slow_way(inside: SocketAddr, late: Duration) -> (SocketAddr, impl Drop) {
                     inside
                 };
                 held.push_back((Instant::now() + late, to, bytes[..length].to_vec()));
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
             }
             while let Some((_, to, bytes)) = held.pop_front_if(|(due, ..)| *due <= Instant::now()) {
                 // One side can be gone.
@@ -866,7 +866,9 @@ fn a_host_fits_the_delay_to_the_way() {
         let (address, _way) = slow_way(invite.address, Duration::from_millis(late));
         invite.address = address;
         let guest = std::thread::spawn(move || {
-            let guest = Guest::join(&invite, SOON).unwrap();
+            // The slowest measurement takes longer than this. It is the
+            // time to get the host's attention.
+            let guest = Guest::join(&invite, Duration::from_secs(4)).unwrap();
             let delay = guest.offer().delay();
             assert_eq!(guest.offer().contract(), &agreed(delay));
             guest.accept(&agreed(delay)).unwrap()
@@ -882,4 +884,52 @@ fn a_host_fits_the_delay_to_the_way() {
             assert_eq!(ours.take(SOON), Some(expected(request, delay)));
         }
     }
+}
+
+/// Guests with the invitation who do not answer the measurement as every
+/// guest does.
+#[test]
+fn a_guest_who_spoils_the_measurement_is_refused_and_the_host_waits_on() {
+    let offer = Offer::new(agreed(2), GUEST).unwrap().fitting();
+    let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let mut host = Host::open(at, offer, Door::Invited).unwrap();
+    let invite = host.invite(at.ip());
+    let secret = invite.secret;
+    for (spoils, reason) in [
+        ("another answer", Reason::Broken),
+        ("no more answers", Reason::Broken),
+        ("leaves", Reason::Left),
+    ] {
+        let spoiler = alone(async move || {
+            let (connection, mut stream) = meddle(invite.address).await;
+            say(&mut stream, &secret).await;
+            assert_eq!(hear(&mut stream).await.unwrap(), b"");
+            say(&mut stream, b"").await;
+            assert_eq!(hear(&mut stream).await.unwrap(), b"");
+            match spoils {
+                "another answer" => say(&mut stream, b"?").await,
+                "no more answers" => stream.0.finish().unwrap(),
+                _ => connection.close(0u32.into(), b""),
+            }
+            connection.closed().await;
+            // What it said last has to leave its computer.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        });
+        let refused = loop {
+            match host.wait(SOON).unwrap() {
+                Arrival::Refused(error) => break error,
+                Arrival::Nobody => panic!("{spoils}: not refused"),
+                _ => {}
+            }
+        };
+        assert_eq!(refused, Error::Gone(reason), "{spoils}");
+        spoiler.join().unwrap();
+    }
+    let guest = std::thread::spawn(move || {
+        let guest = Guest::join(&invite, SOON).unwrap();
+        let delay = guest.offer().delay();
+        guest.accept(&agreed(delay)).unwrap()
+    });
+    joined(&mut host);
+    guest.join().unwrap();
 }

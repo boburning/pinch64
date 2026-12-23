@@ -410,7 +410,7 @@ export component RoomMenu inherits Frame {
             }
             if root.room.joined != "" && !root.stopped : Line { text: root.room.joined; }
             if root.room.late != 0 && !root.stopped : Line {
-                text: @tr("The connection is slow, so your controls answer about {} ms late.", root.room.late);
+                text: @tr("The connection was slow at the start, so your controls answer about {} ms late.", root.room.late);
                 color: Theme.secondary;
             }
             if root.reconnect != "" : Line { text: root.reconnect; }

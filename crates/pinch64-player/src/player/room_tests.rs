@@ -247,6 +247,34 @@ fn two_players_play_one_game_in_real_time() {
     end(&mut host);
 }
 
+/// A link needs a request for the way and one more, also on loopback, so a
+/// host that asks for no delay shows whether it was fitted.
+#[test]
+fn both_players_see_the_delay_that_was_fitted_to_the_link() {
+    let table = Table::new();
+    let game = table.game(0);
+    let mut host = open(
+        &game,
+        RoomPlan::Host {
+            address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            ports: ONE_EACH,
+            delay: 0,
+            fit_delay: true,
+            nearby: false,
+        },
+    );
+    let invite = invitation(&mut host);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    let [ours, theirs] = [&mut host, &mut guest].map(|player| {
+        let view = until(player, |view| view.phase == Phase::Playing);
+        view.room.unwrap().delay
+    });
+    assert!(ours >= 2, "{ours}");
+    assert_eq!(theirs, ours);
+    end(&mut guest);
+    end(&mut host);
+}
+
 #[test]
 fn both_players_stop_when_their_machines_differ() {
     let table = Table::new();

@@ -637,11 +637,13 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   the one that is left is the only machine that goes on. If the link is cut
   while both still run, each goes on alone.
 - **Delay.** A host can fit the delay to its guest's link. Before it sends
-  the terms it measures ten round trips, leaves out the worst, and takes
-  their length in requests plus one, as the [trial](#host-routed-and-direct-rooms)
-  did, but no less than the delay it was given and at most 15. On a local
-  network that is 2. The delay is then a term like any other and does not
-  change in play. With 25 ms each way on loopback, a host at a fixed delay of
+  the terms it measures ten round trips and leaves out the three longest,
+  because a lost packet takes far longer there than in play. The delay is the
+  longest of the rest in requests plus one, as in the
+  [trial](#host-routed-and-direct-rooms), but no less than the delay it was
+  given and at most 15. Over loopback that is 2. A link that is disturbed
+  more often while it is measured gets a longer delay than it may need. The
+  delay is then a term like any other and does not change in play. With 25 ms each way on loopback, a host at a fixed delay of
   2 waited at every request, and with 50 ms both ran 49 requests a second. At
   the fitted 5 and 8 neither waited in 369 requests.
 - **Pause.** Either player can ask for one in an entry. Both stand still

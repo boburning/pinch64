@@ -134,6 +134,18 @@ fn spoken(code: RoomCode) -> SharedString {
     code.into()
 }
 
+/// How this player hosts a game for one more at `ip`.
+fn host_plan(ip: IpAddr) -> RoomPlan {
+    use RoomSeat::{Empty, Guest, Host};
+    RoomPlan::Host {
+        address: SocketAddr::new(ip, 0),
+        ports: [Host, Guest, Empty, Empty],
+        delay: DELAY,
+        fit_delay: true,
+        nearby: true,
+    }
+}
+
 /// The address of this computer on its network. Connecting a UDP socket
 /// sends nothing. It only picks the address that the system would send from,
 /// here to addresses that are reserved for documentation.
@@ -241,14 +253,7 @@ impl Desktop {
                 desktop.rooms.view.note = SharedString::default();
                 desktop.rooms.view.invitation = SharedString::default();
                 if let Some(ip) = own_address() {
-                    use RoomSeat::{Empty, Guest, Host};
-                    desktop.rooms.plan = Some(RoomPlan::Host {
-                        address: SocketAddr::new(ip, 0),
-                        ports: [Host, Guest, Empty, Empty],
-                        delay: DELAY,
-                        fit_delay: true,
-                        nearby: true,
-                    });
+                    desktop.rooms.plan = Some(host_plan(ip));
                     drop(desktop);
                     Self::pick(state, ui, launch::Pick::Room(Launch::HostRoom));
                     return;
@@ -396,9 +401,9 @@ impl Desktop {
             self.rooms.compare = None;
         }
         self.rooms.view.waiting = waiting;
-        // Only what is more than usual, and only while there are two.
+        // Only what is more than usual. It stays when the other player leaves.
         self.rooms.view.late = room
-            .filter(|room| room.delay > DELAY && !departed)
+            .filter(|room| room.delay > DELAY)
             .map_or(0, |room| (room.delay * 1000 / 60) as i32);
         self.rooms.view.departed = departed;
         self.rooms.view.theirs = room.is_some_and(|room| room.paused == Some(Asked::There));
@@ -911,7 +916,8 @@ mod tests {
         assert_eq!(ask(Intent::Pause), (Some(true), true));
         settle();
         assert!(rig.find("Pausing for both players…").is_some());
-        let late = "The connection is slow, so your controls answer about 100 ms late.";
+        let late =
+            "The connection was slow at the start, so your controls answer about 100 ms late.";
         assert!(rig.find(late).is_some());
         // The other player can be the one who pauses, and who goes on.
         let mut pauses = 0;
@@ -1084,19 +1090,7 @@ mod tests {
         };
         let step = |rig: &Rig| rig.ui.get_room().step;
         let offer = |game| {
-            let plan = RoomPlan::Host {
-                address: (Ipv4Addr::LOCALHOST, 0).into(),
-                ports: [
-                    RoomSeat::Host,
-                    RoomSeat::Guest,
-                    RoomSeat::Empty,
-                    RoomSeat::Empty,
-                ],
-                delay: DELAY,
-                fit_delay: true,
-                nearby: true,
-            };
-            choose(&host, plan, game);
+            choose(&host, host_plan(Ipv4Addr::LOCALHOST.into()), game);
         };
         let invited =
             || step(&host) != RoomStep::Hosting || !host.ui.get_room().invitation.is_empty();

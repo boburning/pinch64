@@ -45,14 +45,18 @@ const MESSAGE_LIMIT: usize = 64 * 1024;
 /// after it answered.
 const ADMISSION: Duration = Duration::from_secs(5);
 const STRANGERS: usize = 8;
-/// How long a guest may take to compare the offer and answer, and the host's
-/// player to let one in who knocked.
+/// How long a guest may take to compare the offer and answer, a host that
+/// began to measure to send it, and the host's player to let one in who
+/// knocked.
 const DECISION: Duration = Duration::from_secs(120);
 /// How long after the last datagram an unanswered entry goes out again.
 const RESEND: Duration = Duration::from_millis(10);
-/// How often a host measures the way to its guest and back, and how long
-/// after each time, so that a short disturbance does not touch them all.
+/// How often a host measures the way to its guest and back, how many of the
+/// longest times it leaves out, and how long it waits after each time, so
+/// that a short disturbance does not touch them all. A lost packet takes far
+/// longer here than in play, where an entry goes out again after `RESEND`.
 const PROBES: usize = 10;
+const DISTURBED: usize = 3;
 const PROBE_GAP: Duration = Duration::from_millis(20);
 /// The shortest time between two requests.
 const REQUEST: Duration = Duration::from_nanos(1_000_000_000 / 60);
@@ -259,8 +263,17 @@ impl Link {
                         (tokio::time::Instant::now() + decision, Error::TooLate)
                     }
                 };
-                let offered = tokio::time::timeout_at(deadline, offered(&connection, stream));
-                let offered = offered.await.map_err(|_| late)?;
+                let mut stream = stream;
+                let first = tokio::time::timeout_at(deadline, read(&mut stream.1));
+                let offered = match first.await.map_err(|_| late)? {
+                    // From here on the host is busy with this guest.
+                    Some(first) => {
+                        let offered = offered(&connection, stream, first);
+                        let offered = tokio::time::timeout(DECISION, offered).await;
+                        offered.map_err(|_| Error::TooLate)?
+                    }
+                    None => None,
+                };
                 let (stream, offer) = match code {
                     None => not_reached(&connection, offered)?,
                     Some(_) => offered.map_or_else(|| refused(&connection), Ok)?,
@@ -599,10 +612,10 @@ fn same_secret(secret: &[u8; 16], shown: &[u8]) -> bool {
 /// it hears that the room is open, and what it does then takes as long
 /// again to come back, so an entry of its is a round trip late. One request
 /// more is for the time both players need besides, and for an entry that is
-/// lost once. The worst round trip is left out.
+/// lost once. The longest round trips are left out.
 fn fitting(mut round_trips: [Duration; PROBES], least: u32) -> u32 {
     round_trips.sort_unstable();
-    let requests = round_trips[PROBES - 2]
+    let requests = round_trips[PROBES - 1 - DISTURBED]
         .as_nanos()
         .div_ceil(REQUEST.as_nanos());
     let needed = u32::try_from(requests).unwrap_or(MAX_DELAY).min(MAX_DELAY) + 1;
@@ -693,9 +706,12 @@ async fn knock(connection: &Connection, ours: Nonce) -> Option<(Stream, Code)> {
     Some((stream, Code::new(&pin, &ours, &theirs)))
 }
 
-/// Read the offer, which comes once the host lets the guest in.
-async fn offered(connection: &Connection, mut stream: Stream) -> Option<(Stream, Offer)> {
-    let mut message = read(&mut stream.1).await?;
+/// Read the offer, given the first message after the host let the guest in.
+async fn offered(
+    connection: &Connection,
+    mut stream: Stream,
+    mut message: Vec<u8>,
+) -> Option<(Stream, Offer)> {
     // The host measures how long this takes.
     for _ in 0..PROBES {
         if message.is_empty() {
@@ -918,9 +934,13 @@ mod tests {
             (60_000, 2, MAX_DELAY),
         ] {
             let mut round_trips = [Duration::from_micros(round_trip * 100); PROBES];
-            // One disturbance does not count.
-            round_trips[3] = Duration::from_secs(3);
+            // A few disturbances do not count.
+            for disturbed in [0, 3, 8] {
+                round_trips[disturbed] = Duration::from_secs(3);
+            }
             assert_eq!(fitting(round_trips, least), delay, "{round_trip}");
+            round_trips[5] = Duration::from_secs(3);
+            assert_eq!(fitting(round_trips, least), MAX_DELAY);
         }
     }
 
