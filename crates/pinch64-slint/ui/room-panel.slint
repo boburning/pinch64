@@ -32,6 +32,9 @@ export struct RoomPanelView {
     // The other player paused it.
     theirs: bool,
     waiting: bool,
+    // Milliseconds that the controls answer late, if a slow connection needs
+    // more than usual.
+    late: int,
     departed: bool,
 }
 
@@ -406,6 +409,10 @@ export component RoomMenu inherits Frame {
                 color: root.status != "" ? Theme.error : Theme.secondary;
             }
             if root.room.joined != "" && !root.stopped : Line { text: root.room.joined; }
+            if root.room.late != 0 && !root.stopped : Line {
+                text: @tr("The connection was slow at the start, so your controls answer about {} ms late.", root.room.late);
+                color: Theme.secondary;
+            }
             if root.reconnect != "" : Line { text: root.reconnect; }
             if root.notice != "" : Line { text: root.notice; }
             if !root.stopped : Action {

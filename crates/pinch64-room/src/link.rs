@@ -10,7 +10,8 @@
 //!    message); then the host's 32-byte commitment to a number, the guest's
 //!    own 16-byte number, and the host's, and the host's player decides
 //!    ([`crate::knock`]);
-//! 2. host: a byte with the guest's ports (bit 0 is port 1), then the
+//! 2. host: if its offer fits the delay to the link, ten times nothing, each
+//!    of which the guest sends back; then a byte with the guest's ports (bit 0 is port 1), then the
 //!    contract's text;
 //! 3. guest: the text of its own contract;
 //! 4. host: one zero byte, which opens the room.
@@ -32,7 +33,7 @@ use tokio::task::JoinSet;
 
 use crate::invite::Invite;
 use crate::knock::{self, Code, KNOCKS, Nonce};
-use crate::ledger::Ledger;
+use crate::ledger::{Ledger, MAX_DELAY};
 use crate::{Door, Error, Offer, Reason, tls};
 
 /// The largest setup message. A contract's lines are short, but one names
@@ -44,11 +45,21 @@ const MESSAGE_LIMIT: usize = 64 * 1024;
 /// after it answered.
 const ADMISSION: Duration = Duration::from_secs(5);
 const STRANGERS: usize = 8;
-/// How long a guest may take to compare the offer and answer, and the host's
-/// player to let one in who knocked.
+/// How long a guest may take to compare the offer and answer, a host that
+/// began to measure to send it, and the host's player to let one in who
+/// knocked.
 const DECISION: Duration = Duration::from_secs(120);
 /// How long after the last datagram an unanswered entry goes out again.
 const RESEND: Duration = Duration::from_millis(10);
+/// How often a host measures the way to its guest and back, how many of the
+/// longest times it leaves out, and how long it waits after each time, so
+/// that a short disturbance does not touch them all. A lost packet takes far
+/// longer here than in play, where an entry goes out again after `RESEND`.
+const PROBES: usize = 10;
+const DISTURBED: usize = 3;
+const PROBE_GAP: Duration = Duration::from_millis(20);
+/// The shortest time between two requests.
+const REQUEST: Duration = Duration::from_nanos(1_000_000_000 / 60);
 /// How long a closing link waits for its last packet to leave.
 const CLOSING: Duration = Duration::from_millis(500);
 
@@ -171,7 +182,7 @@ impl Link {
                 () = shared.left() => {}
                 welcomed = post.welcome(&endpoint, &mut decided) => {
                     // Without one the socket failed. Ending says so.
-                    let Some((connection, _stream)) = welcomed else {
+                    let Some((connection, _stream, offer)) = welcomed else {
                         return;
                     };
                     open(&shared, &answers, offer.ledger(true));
@@ -252,12 +263,19 @@ impl Link {
                         (tokio::time::Instant::now() + decision, Error::TooLate)
                     }
                 };
-                let offered = tokio::time::timeout_at(deadline, offered(&connection, stream));
-                let offered = offered.await.map_err(|_| late)?;
-                let (stream, offer) = match code {
-                    None => not_reached(&connection, offered)?,
-                    Some(_) => offered.map_or_else(|| refused(&connection), Ok)?,
+                let mut stream = stream;
+                let first = tokio::time::timeout_at(deadline, read(&mut stream.1));
+                let first = first.await.map_err(|_| late)?;
+                let first = match code {
+                    None => not_reached(&connection, first)?,
+                    Some(_) => first.map_or_else(|| refused(&connection), Ok)?,
                 };
+                // From here on the host is busy with this guest.
+                let offered = offered(&connection, stream, first);
+                let (stream, offer) = tokio::time::timeout(DECISION, offered)
+                    .await
+                    .map_err(|_| Error::TooLate)?
+                    .map_or_else(|| refused(&connection), Ok)?;
                 let _ = answers.send(Answer::Offer(Box::new(offer.clone())));
                 // The player's answer, unless it leaves, which drops this.
                 let Ok(ours) = contract.await else {
@@ -442,7 +460,7 @@ impl Post<'_> {
         &self,
         endpoint: &Endpoint,
         decided: &mut UnboundedReceiver<(Code, bool)>,
-    ) -> Option<(Connection, Stream)> {
+    ) -> Option<(Connection, Stream, Offer)> {
         // Strangers connect beside each other, so that a few who stall keep
         // nobody out.
         let mut strangers = JoinSet::new();
@@ -530,7 +548,7 @@ impl Post<'_> {
                 never = turn_away(endpoint) => match never {},
             };
             match settled {
-                Ok(Ok(stream)) => return Some((connection, stream)),
+                Ok(Ok((stream, offer))) => return Some((connection, stream, offer)),
                 Ok(Err(error)) => {
                     let _ = self.answers.send(Answer::Refused(error));
                 }
@@ -588,12 +606,50 @@ fn same_secret(secret: &[u8; 16], shown: &[u8]) -> bool {
             == 0
 }
 
+/// The delay that a link with these round trips needs. The guest starts when
+/// it hears that the room is open, and what it does then takes as long
+/// again to come back, so an entry of its is a round trip late. One request
+/// more is for the time both players need besides, and for an entry that is
+/// lost once. The longest round trips are left out.
+fn fitting(mut round_trips: [Duration; PROBES], least: u32) -> u32 {
+    round_trips.sort_unstable();
+    let requests = round_trips[PROBES - 1 - DISTURBED]
+        .as_nanos()
+        .div_ceil(REQUEST.as_nanos());
+    let needed = u32::try_from(requests).unwrap_or(MAX_DELAY).min(MAX_DELAY) + 1;
+    needed.clamp(least, MAX_DELAY)
+}
+
+/// Measure the way to the guest and back, or give `None` if it doesn't
+/// play along.
+async fn probe((send, receive): &mut Stream) -> Option<[Duration; PROBES]> {
+    let mut round_trips = [Duration::ZERO; PROBES];
+    for round_trip in &mut round_trips {
+        let asked = Instant::now();
+        write(send, &[]).await;
+        if !read(receive).await?.is_empty() {
+            return None;
+        }
+        *round_trip = asked.elapsed();
+        tokio::time::sleep(PROBE_GAP).await;
+    }
+    Some(round_trips)
+}
+
 /// The host's side of the terms: send them and compare the guest's.
 async fn propose(
     connection: &Connection,
-    (mut send, mut receive): Stream,
+    mut stream: Stream,
     offer: &Offer,
-) -> Result<Stream, Error> {
+) -> Result<(Stream, Offer), Error> {
+    let mut offer = offer.clone();
+    if offer.fitting {
+        let Some(round_trips) = probe(&mut stream).await else {
+            return Err(Error::Gone(broken_or_gone(connection)));
+        };
+        offer = offer.with_delay(fitting(round_trips, offer.delay));
+    }
+    let (mut send, mut receive) = stream;
     let mut message = vec![mask(offer.guest_ports())];
     message.extend(offer.contract().to_text().bytes());
     write(&mut send, &message).await;
@@ -610,7 +666,17 @@ async fn propose(
         return Err(Error::Differs(differences));
     }
     write(&mut send, &[0]).await;
-    Ok((send, receive))
+    Ok(((send, receive), offer))
+}
+
+/// Why the guest did not answer as every guest does. One that is still there
+/// is sent away.
+fn broken_or_gone(connection: &Connection) -> Reason {
+    if connection.close_reason().is_none() {
+        connection.close(BROKEN.into(), b"");
+        return Reason::Broken;
+    }
+    gone(connection)
 }
 
 /// The guest's first step with an invitation. `None` here and in the next
@@ -638,9 +704,19 @@ async fn knock(connection: &Connection, ours: Nonce) -> Option<(Stream, Code)> {
     Some((stream, Code::new(&pin, &ours, &theirs)))
 }
 
-/// Read the offer, which comes once the host lets the guest in.
-async fn offered(connection: &Connection, mut stream: Stream) -> Option<(Stream, Offer)> {
-    let message = read(&mut stream.1).await?;
+/// Read the offer, given the first message after the host let the guest in.
+async fn offered(
+    connection: &Connection,
+    mut stream: Stream,
+    mut message: Vec<u8>,
+) -> Option<(Stream, Offer)> {
+    // The host measures how long this takes.
+    for _ in 0..PROBES {
+        if message.is_empty() {
+            write(&mut stream.0, &[]).await;
+            message = read(&mut stream.1).await?;
+        }
+    }
     let offer = message.split_first().and_then(|(&ports, text)| {
         let guest_ports = std::array::from_fn(|port| ports >> port & 1 == 1);
         Offer::new(contract(text)?, guest_ports)
@@ -841,6 +917,30 @@ async fn play(connection: &Connection, shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_delay_covers_the_round_trip_and_one_request_more() {
+        // Tenths of a millisecond. A request takes 166.7 of them.
+        for (round_trip, least, delay) in [
+            (2, 2, 2),
+            (2, 0, 2),
+            (166, 2, 2),
+            (167, 2, 3),
+            (167, 7, 7),
+            (990, 2, 7),
+            (2333, 2, MAX_DELAY),
+            (60_000, 2, MAX_DELAY),
+        ] {
+            let mut round_trips = [Duration::from_micros(round_trip * 100); PROBES];
+            // A few disturbances do not count.
+            for disturbed in [0, 3, 8] {
+                round_trips[disturbed] = Duration::from_secs(3);
+            }
+            assert_eq!(fitting(round_trips, least), delay, "{round_trip}");
+            round_trips[5] = Duration::from_secs(3);
+            assert_eq!(fitting(round_trips, least), MAX_DELAY);
+        }
+    }
 
     #[test]
     fn a_host_whose_socket_failed_stops_waiting() {

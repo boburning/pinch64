@@ -488,6 +488,11 @@ you can keep playing, and their controller rests. Both computers run the
 game themselves. Should the two games ever stop matching, both stop and say
 so; host it again to go on.
 
+Both players' controls answer about 33 ms late, so that they reach the other
+computer in time. On a slow connection, measured before the game starts, that
+is longer, and the pause menu says how much. It does not change during a
+game.
+
 The computers connect directly and nothing goes through a server. Pinch64
 looks for games only while that list is open, and can be found only while it
 waits for a guest. Some networks, often those for guests, keep computers from

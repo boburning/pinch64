@@ -134,6 +134,18 @@ fn spoken(code: RoomCode) -> SharedString {
     code.into()
 }
 
+/// How this player hosts a game for one more at `ip`.
+fn host_plan(ip: IpAddr) -> RoomPlan {
+    use RoomSeat::{Empty, Guest, Host};
+    RoomPlan::Host {
+        address: SocketAddr::new(ip, 0),
+        ports: [Host, Guest, Empty, Empty],
+        delay: DELAY,
+        fit_delay: true,
+        nearby: true,
+    }
+}
+
 /// The address of this computer on its network. Connecting a UDP socket
 /// sends nothing. It only picks the address that the system would send from,
 /// here to addresses that are reserved for documentation.
@@ -241,13 +253,7 @@ impl Desktop {
                 desktop.rooms.view.note = SharedString::default();
                 desktop.rooms.view.invitation = SharedString::default();
                 if let Some(ip) = own_address() {
-                    use RoomSeat::{Empty, Guest, Host};
-                    desktop.rooms.plan = Some(RoomPlan::Host {
-                        address: SocketAddr::new(ip, 0),
-                        ports: [Host, Guest, Empty, Empty],
-                        delay: DELAY,
-                        nearby: true,
-                    });
+                    desktop.rooms.plan = Some(host_plan(ip));
                     drop(desktop);
                     Self::pick(state, ui, launch::Pick::Room(Launch::HostRoom));
                     return;
@@ -395,6 +401,10 @@ impl Desktop {
             self.rooms.compare = None;
         }
         self.rooms.view.waiting = waiting;
+        // Only what is more than usual. It stays when the other player leaves.
+        self.rooms.view.late = room
+            .filter(|room| room.delay > DELAY)
+            .map_or(0, |room| (room.delay * 1000 / 60) as i32);
         self.rooms.view.departed = departed;
         self.rooms.view.theirs = room.is_some_and(|room| room.paused == Some(Asked::There));
         let paused = room.is_some() && self.view.phase == Phase::Paused;
@@ -884,6 +894,16 @@ mod tests {
         play(&room);
         assert!(rig.find("Waiting for the other player…").is_some());
         room.waiting = false;
+        room.delay = DELAY;
+        play(&room);
+        assert_eq!(rig.ui.get_room().late, 0);
+        room.delay = 6;
+        play(&room);
+        assert_eq!(rig.ui.get_room().late, 100);
+        room.departed = Some(Departure::Left);
+        play(&room);
+        assert_eq!(rig.ui.get_room().late, 100);
+        room.departed = None;
         play(&room);
 
         // These would part the two machines.
@@ -901,6 +921,9 @@ mod tests {
         assert_eq!(ask(Intent::Pause), (Some(true), true));
         settle();
         assert!(rig.find("Pausing for both players…").is_some());
+        let late =
+            "The connection was slow at the start, so your controls answer about 100 ms late.";
+        assert!(rig.find(late).is_some());
         // The other player can be the one who pauses, and who goes on.
         let mut pauses = 0;
         for (asked, says) in [
@@ -1072,22 +1095,19 @@ mod tests {
         };
         let step = |rig: &Rig| rig.ui.get_room().step;
         let offer = |game| {
-            let plan = RoomPlan::Host {
-                address: (Ipv4Addr::LOCALHOST, 0).into(),
-                ports: [
-                    RoomSeat::Host,
-                    RoomSeat::Guest,
-                    RoomSeat::Empty,
-                    RoomSeat::Empty,
-                ],
-                delay: DELAY,
-                nearby: true,
-            };
-            choose(&host, plan, game);
+            choose(&host, host_plan(Ipv4Addr::LOCALHOST.into()), game);
         };
         let invited =
             || step(&host) != RoomStep::Hosting || !host.ui.get_room().invitation.is_empty();
 
+        // Loopback is too quick to show it.
+        assert!(matches!(
+            host_plan(Ipv4Addr::LOCALHOST.into()),
+            RoomPlan::Host {
+                fit_delay: true,
+                ..
+            }
+        ));
         host.press("Play with another player…");
         offer(None);
         assert_eq!(step(&host), RoomStep::Choose);

@@ -126,6 +126,7 @@ fn host(game: &Path, ports: [RoomSeat; 4], delay: u32) -> (Player, Invite) {
             address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             ports,
             delay,
+            fit_delay: false,
             nearby: false,
         },
     );
@@ -243,6 +244,34 @@ fn two_players_play_one_game_in_real_time() {
     let alone = trace(&host);
     assert_eq!(alone.last().unwrap().0[1], Some(ControllerState::default()));
     assert_plain_run_matches(&game, &alone);
+    end(&mut host);
+}
+
+/// A link needs a request for the way and one more, also on loopback, so a
+/// host that asks for no delay shows whether it was fitted.
+#[test]
+fn both_players_see_the_delay_that_was_fitted_to_the_link() {
+    let table = Table::new();
+    let game = table.game(0);
+    let mut host = open(
+        &game,
+        RoomPlan::Host {
+            address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            ports: ONE_EACH,
+            delay: 0,
+            fit_delay: true,
+            nearby: false,
+        },
+    );
+    let invite = invitation(&mut host);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    let [ours, theirs] = [&mut host, &mut guest].map(|player| {
+        let view = until(player, |view| view.phase == Phase::Playing);
+        view.room.unwrap().delay
+    });
+    assert!(ours >= 2, "{ours}");
+    assert_eq!(theirs, ours);
+    end(&mut guest);
     end(&mut host);
 }
 
@@ -483,6 +512,7 @@ fn a_player_without_an_invitation_is_let_in_or_turned_away() {
             address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             ports: ONE_EACH,
             delay: 1,
+            fit_delay: false,
             nearby: true,
         },
     );
@@ -558,6 +588,7 @@ fn a_host_takes_only_so_many_knocks() {
             address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             ports: ONE_EACH,
             delay: 1,
+            fit_delay: false,
             nearby: true,
         },
     );
@@ -618,6 +649,7 @@ fn either_side_can_give_up_before_the_room_opens() {
         address,
         ports,
         delay: 1,
+        fit_delay: false,
         nearby: false,
     };
     // Nor can an invitation name every address at once.
@@ -625,6 +657,7 @@ fn either_side_can_give_up_before_the_room_opens() {
         address: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
         ports: ONE_EACH,
         delay: 1,
+        fit_delay: false,
         nearby: false,
     };
     for refused in [plan(ports), everywhere] {

@@ -46,6 +46,9 @@ pub enum RoomPlan {
         /// Both players' controllers apply this many requests late, at most
         /// [`MAX_DELAY`](pinch64_room::MAX_DELAY).
         delay: u32,
+        /// Measure the link to the guest, and take a longer delay than that
+        /// if it needs one.
+        fit_delay: bool,
         /// Tell the local network about the room, and ask about whoever
         /// wants to join from there.
         nearby: bool,
@@ -126,6 +129,8 @@ pub struct RoomView {
     pub refused: Option<RoomProblem>,
     /// This player's ports.
     pub ports: [bool; gamepad::PORTS],
+    /// How many requests late both players' controllers apply. While the
+    /// host waits, the least it can be.
     pub delay: u32,
     /// The game stands still until the other player's controllers arrive.
     pub waiting: bool,
@@ -250,6 +255,7 @@ fn meet(
             address,
             ports,
             delay,
+            fit_delay,
             nearby,
         } => {
             if address.ip().is_unspecified() {
@@ -261,6 +267,7 @@ fn meet(
             let contract = machine.contract(connected, delay);
             let door = if nearby { Door::Nearby } else { Door::Invited };
             let mut host = Offer::new(contract, guest)
+                .map(|offer| if fit_delay { offer.fitting() } else { offer })
                 .and_then(|offer| Host::open(address, offer, door))
                 .map_err(|error| problem(&error))?;
             // The invitation works without it.
@@ -331,6 +338,7 @@ fn meet(
                     }
                     Arrival::Joined(room) => {
                         view.invite = None;
+                        view.delay = room.delay();
                         view.nearby = false;
                         view.refused = None;
                         return Ok((room, view));
