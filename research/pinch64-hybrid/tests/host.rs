@@ -976,7 +976,7 @@ fn steps_within_a_slice_do_not_depend_on_the_host() {
 }
 
 fn compare_hosts(name: &str, guest: fn() -> Vec<u32>) {
-    for cpu_quarter_ticks in [4, 6, 7] {
+    for cpu_quarter_ticks in [4, 5, 7] {
         let digests = |defer, request, restore_every| {
             let mut run = Run::new(Host {
                 guest,
@@ -1034,7 +1034,7 @@ fn an_interrupt_comes_before_the_device_access_that_finds_it() {
 /// Parts of a tick are carried, so that code costs the same however slices,
 /// requests and snapshots divide it.
 #[test]
-fn instructions_cost_one_and_a_half_ticks() {
+fn instructions_cost_one_and_a_quarter_ticks() {
     for request in [None, Some(1), Some(7)] {
         let mut run = Run::new(Host {
             guest: list_guest,
@@ -1045,11 +1045,11 @@ fn instructions_cost_one_and_a_half_ticks() {
         let start = (run.machine.observe_cpu().time, run.register(S1));
         run.run_until(GuestTime::from_ticks(5_000_000));
         let ticks = run.machine.observe_cpu().time.ticks() - start.0.ticks();
-        // A pass is six instructions, 36 quarter ticks, and each end can be
+        // A pass is six instructions, 30 quarter ticks, and each end can be
         // within a pass.
         let passes = run.register(S1) - start.1;
         assert!(
-            (4 * ticks).abs_diff(36 * passes) <= 38,
+            (4 * ticks).abs_diff(30 * passes) <= 32,
             "{ticks} in {passes} passes"
         );
     }
@@ -1057,7 +1057,7 @@ fn instructions_cost_one_and_a_half_ticks() {
 
 /// The VR4300's instruction cache is direct mapped, with 16 KiB in lines of 32
 /// bytes. A call between two places 16 KiB apart fills both lines each pass,
-/// at 29 instructions of 1.5 ticks each. One line further on, it fills none.
+/// at 35 instructions of 1.25 ticks each. One line further on, it fills none.
 #[test]
 fn a_call_that_shares_a_cache_line_index_pays_for_two_fills() {
     let pass_quarters = |distance: usize, request| {
@@ -1082,9 +1082,9 @@ fn a_call_that_shares_a_cache_line_index_pays_for_two_fills() {
             pass_quarters(0x4000, request),
             pass_quarters(0x4020, request),
         );
-        assert!((apart - 36.0).abs() < 0.1, "{apart} at request {request:?}");
+        assert!((apart - 30.0).abs() < 0.1, "{apart} at request {request:?}");
         assert!(
-            (shared - 36.0 - 2.0 * 29.0 * 6.0).abs() < 0.5,
+            (shared - 30.0 - 2.0 * 35.0 * 5.0).abs() < 0.5,
             "{shared} at request {request:?}"
         );
     }

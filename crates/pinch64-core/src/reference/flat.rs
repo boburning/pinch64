@@ -83,9 +83,9 @@ impl Default for Contract {
     fn default() -> Self {
         Self {
             slice: 3072,
-            cpu_quarter_ticks: 6,
-            fill_instructions: 29,
-            data_fill_instructions: 27,
+            cpu_quarter_ticks: 5,
+            fill_instructions: 35,
+            data_fill_instructions: 35,
             rsp_half_ticks: 3,
         }
     }
