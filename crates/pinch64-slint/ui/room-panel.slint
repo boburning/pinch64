@@ -5,7 +5,7 @@ import { ActionList, WrappedButton } from "button.slint";
 import { SearchField } from "search-field.slint";
 import { Theme } from "theme.slint";
 
-export enum RoomAction { show, back, host, join, keep-playing, end }
+export enum RoomAction { show, back, host, join, resume, end }
 export enum RoomStep { closed, choose, hosting, joining }
 export struct RoomPanelView {
     step: RoomStep,
@@ -16,8 +16,11 @@ export struct RoomPanelView {
     note: string,
     // A game with another player is on screen.
     playing: bool,
-    // Its menu is open. The game goes on behind it.
+    // Its menu is open. The game goes on behind it until it is paused.
     menu: bool,
+    paused: bool,
+    // The other player paused it.
+    theirs: bool,
     waiting: bool,
     departed: bool,
 }
@@ -230,7 +233,8 @@ export component RoomPanel inherits Frame {
     }
 }
 
-// Pausing would part the two machines, so the game goes on behind this.
+// The pause comes when both players have reached it, or not at all while
+// the other one can't be heard. This is usable either way.
 export component RoomMenu inherits Frame {
     in property <RoomPanelView> room;
     in property <bool> stopped;
@@ -251,7 +255,9 @@ export component RoomMenu inherits Frame {
             padding: 16px;
             spacing: 10px;
             Line {
-                text: root.stopped ? @tr("Game stopped") : @tr("Playing with another player");
+                text: root.stopped ? @tr("Game stopped")
+                    : root.room.paused ? @tr("Paused")
+                    : @tr("Playing with another player");
                 font-size: 20px;
                 font-weight: 700;
             }
@@ -260,18 +266,20 @@ export component RoomMenu inherits Frame {
                     : root.stopped ? ""
                     : root.room.departed ? @tr("The other player is gone. You can keep playing, and their controller rests.")
                     : root.room.waiting ? @tr("Waiting for the other player…")
-                    : @tr("The game goes on while this menu is open. Nothing from it is saved.");
+                    : !root.room.paused ? @tr("Pausing for both players…")
+                    : root.room.theirs ? @tr("The other player paused the game. Either of you can resume it.")
+                    : @tr("The game is paused for both players. Either of you can resume it.");
                 color: root.status != "" ? Theme.error : Theme.secondary;
             }
             if !root.stopped : Action {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
-                caption: @tr("Keep playing");
+                caption: @tr("Resume");
                 description: reason.text;
                 primary: true;
                 enabled: root.enabled;
                 init => { self.focus(); }
-                clicked => { root.action(RoomAction.keep-playing, ""); }
+                clicked => { root.action(RoomAction.resume, ""); }
             }
             end := Action {
                 viewport: scroll.bounds;

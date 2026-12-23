@@ -320,7 +320,7 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
         ..Default::default()
     });
     draw(ui);
-    inside(ui, &label("Keep playing", "Kéép·· plåýîñg···"));
+    inside(ui, &label("Resume", "Réšümé··"));
     ui.set_room(RoomPanelView::default());
     ui.set_screen(Screen {
         paused: true,

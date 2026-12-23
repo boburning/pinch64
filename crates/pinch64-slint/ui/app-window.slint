@@ -313,7 +313,7 @@ export component AppWindow inherits Window {
                 return reject;
             }
             if (root.room.menu && event.text == Key.Escape) {
-                root.room-action(RoomAction.keep-playing, "");
+                root.room-action(RoomAction.resume, "");
                 return accept;
             }
             if (event.modifiers.control && (event.text == "q" || event.text == "Q") && root.screen.home && !root.busy) {

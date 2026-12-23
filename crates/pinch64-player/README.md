@@ -88,12 +88,18 @@ difference between the players.
 A room starts the game without a save or Paks, and with the memory and
 clock that every computer gives it. It never opens the profile, so ordinary
 progress stays as it was, and progress made in a room ends with it. In play
-`Action::Return` is the only accepted action. Pause, frame advance,
+only `Action::Return`, `Pause` and `Resume` are accepted. Frame advance,
 restart, save states, cheats and Pak changes would part the two machines
-and are refused, a pause for a lost gamepad included. Fast-forward, slow
-motion and the GameShark button do nothing. This player's controllers, from
-the first on, play its ports in order. `Player::set_room_menu` lets the
-primary gamepad move through a menu shown over the running game.
+and are refused. Fast-forward, slow motion and the GameShark button do
+nothing. This player's controllers, from the first on, play its ports in
+order. `Player::set_room_menu` lets the primary gamepad move through a menu
+shown over the running game.
+
+`Pause` and `Resume` act for both players and leave nothing pending: the
+phase becomes `Paused` for both after the same request, soon after either
+asked, and `RoomView::paused` says who did. While the other player can't be
+heard it does not come, and `Resume` takes it back. A lost gamepad pauses
+as in any game.
 
 [The worker](src/player/room.rs) runs requests at the guest's own pace. A
 wait for the other player's controllers is repaid like any other lag.

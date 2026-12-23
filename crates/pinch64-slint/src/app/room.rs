@@ -8,7 +8,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use pinch64_player::{Action, Departure, Pending, Phase, Problem, RoomPlan, RoomProblem, RoomSeat};
+use pinch64_player::{
+    Action, Asked, Departure, Pending, Phase, Problem, RoomPlan, RoomProblem, RoomSeat,
+};
 use slint::{ComponentHandle, SharedString};
 
 use super::launch::{self, Launch};
@@ -169,10 +171,14 @@ impl Desktop {
                 }
                 desktop.rooms.view.note = ui.global::<RoomMessages>().get_not_an_invitation();
             }
-            RoomAction::KeepPlaying if desktop.view.phase == Phase::Playing => {
-                desktop.show_room_menu(false);
-                desktop.observe(ui, false);
-                ui.invoke_focus_game();
+            RoomAction::Resume if desktop.rooms.menu() => {
+                desktop.player.request(Action::Resume);
+                // A paused game closes it when it goes on.
+                if desktop.view.phase == Phase::Playing {
+                    desktop.show_room_menu(false);
+                    desktop.observe(ui, false);
+                    ui.invoke_focus_game();
+                }
             }
             RoomAction::End if desktop.rooms.menu() => {
                 desktop.player.request(Action::Return {
@@ -229,7 +235,13 @@ impl Desktop {
         }
         match intent {
             Intent::Screenshot | Intent::Fullscreen => return None,
-            Intent::Pause if self.view.phase == Phase::Playing => self.show_room_menu(true),
+            Intent::Pause if self.view.phase == Phase::Playing => {
+                self.show_room_menu(true);
+                self.player.request(Action::Pause);
+            }
+            Intent::Resume if self.view.phase == Phase::Paused => {
+                self.player.request(Action::Resume);
+            }
             Intent::QuickSave | Intent::QuickLoad | Intent::NextSlot | Intent::Advance => {
                 self.tell(ui.global::<RoomMessages>().get_not_together());
             }
@@ -266,8 +278,13 @@ impl Desktop {
         self.rooms.view.playing = playing;
         self.rooms.view.waiting = waiting;
         self.rooms.view.departed = departed;
-        // A stopped game has nothing behind its menu.
-        let menu = playing && (self.rooms.menu() || self.view.phase == Phase::Interrupted);
+        self.rooms.view.theirs = room.is_some_and(|room| room.paused == Some(Asked::There));
+        let paused = room.is_some() && self.view.phase == Phase::Paused;
+        let resumed = std::mem::replace(&mut self.rooms.view.paused, paused) && !paused;
+        // Either player's pause opens the menu for both, and going on closes
+        // it. A stopped game has nothing behind its menu.
+        let menu = playing
+            && (paused || self.view.phase == Phase::Interrupted || self.rooms.menu() && !resumed);
         if menu != self.rooms.menu() {
             self.show_room_menu(menu);
         }
@@ -566,7 +583,27 @@ mod tests {
         assert_eq!(ask(Intent::Screenshot), (None, false));
         assert_eq!(ask(Intent::Pause), (Some(true), true));
         settle();
-        assert!(rig.find("Keep playing").is_some());
+        assert!(rig.find("Pausing for both players…").is_some());
+        // The other player can be the one who pauses, and who goes on.
+        for (asked, says) in [
+            (Asked::Here, "The game is paused for both players."),
+            (Asked::There, "The other player paused the game."),
+        ] {
+            let room = RoomView {
+                paused: Some(asked),
+                ..RoomView::default()
+            };
+            rig.see(Phase::Paused, Pending::None, Problem::None, Some(room));
+            settle();
+            assert!(rig.ui.get_room().menu);
+            let says = format!("{says} Either of you can resume it.");
+            assert!(rig.find(&says).is_some(), "{says}");
+            play(&RoomView::default());
+            assert!(!rig.ui.get_room().menu);
+        }
+        ask(Intent::Pause);
+        settle();
+        assert!(rig.find("Resume").is_some());
 
         // A gamepad moves through it, although nothing is paused.
         let seen = Rc::new(RefCell::new(Vec::new()));
@@ -583,11 +620,7 @@ mod tests {
         }
         assert_eq!(
             seen.take(),
-            [
-                RoomAction::KeepPlaying,
-                RoomAction::End,
-                RoomAction::KeepPlaying
-            ]
+            [RoomAction::Resume, RoomAction::End, RoomAction::Resume]
         );
 
         room.waiting = true;
@@ -619,7 +652,7 @@ mod tests {
         ask(Intent::Pause);
         settle();
         rig.tap(Key::Return);
-        assert_eq!(seen.take(), [RoomAction::KeepPlaying]);
+        assert_eq!(seen.take(), [RoomAction::Resume]);
         rig.see(
             Phase::Interrupted,
             Pending::None,
@@ -628,7 +661,7 @@ mod tests {
         );
         settle();
         assert!(rig.find("End game").is_some());
-        assert!(rig.find("Keep playing").is_none());
+        assert!(rig.find("Resume").is_none());
         rig.tap(Key::Return);
         assert_eq!(seen.take(), [RoomAction::End]);
         rig.see(Phase::Home, Pending::None, Problem::None, None);
@@ -732,23 +765,34 @@ mod tests {
             assert_eq!(step(rig), RoomStep::Closed);
         }
 
+        // Either player pauses and resumes the game for both.
+        let paused = |rig: &Rig| rig.app.borrow().view.phase == Phase::Paused;
+        for (asks, resumes) in [(&host, &guest), (&guest, &host), (&host, &host)] {
+            asks.app.borrow_mut().request(&asks.ui, Intent::Pause);
+            assert!(asks.ui.get_room().menu);
+            until(&|| paused(&host) && paused(&guest));
+            for rig in [&host, &guest] {
+                assert!(rig.ui.get_room().menu && !rig.ui.get_game_focused());
+                assert_eq!(rig.ui.get_room().theirs, !std::ptr::eq(rig, asks));
+            }
+            resumes.press("Resume");
+            until(&|| playing(&host) && playing(&guest));
+            for rig in [&host, &guest] {
+                assert!(!rig.ui.get_room().menu && rig.ui.get_game_focused());
+            }
+        }
         host.app.borrow_mut().request(&host.ui, Intent::Pause);
-        settle();
-        assert!(host.ui.get_room().menu && !host.ui.get_game_focused());
-        host.press("Keep playing");
-        assert!(!host.ui.get_room().menu && host.ui.get_game_focused());
-        assert!(playing(&host));
-        host.app.borrow_mut().request(&host.ui, Intent::Pause);
-        settle();
+        until(&|| paused(&host) && paused(&guest));
         host.press("End game");
         until(&|| guest.ui.get_room().departed && !host.ui.get_room().playing);
-        assert_eq!(
-            guest.ui.get_screen().told,
-            "The other player left. You can keep playing."
-        );
-        assert!(playing(&guest));
+        // The game stays paused for the one who is left.
+        assert!(paused(&guest) && guest.ui.get_room().menu);
+        let gone = "The other player is gone. You can keep playing, and their controller rests.";
+        assert!(guest.find(gone).is_some());
+        guest.press("Resume");
+        until(&|| playing(&guest));
         guest.app.borrow_mut().request(&guest.ui, Intent::Pause);
-        settle();
+        until(&|| paused(&guest));
         guest.press("End game");
         until(&|| !guest.ui.get_room().playing);
         for rig in [host, guest] {

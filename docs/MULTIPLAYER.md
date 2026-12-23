@@ -610,8 +610,15 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   with the controllers at rest. With two players no agreement is needed:
   the one that is left is the only machine that goes on. If the link is cut
   while both still run, each goes on alone.
+- **Pause.** Either player can ask for one in an entry. Both stand still
+  after the request where that entry applies, without another message. The
+  first further entry of either player resumes both. Every entry up to the
+  paused request was taken before its player could know of the pause, so a
+  pause asked for in one of those is the same pause. If the one who paused
+  leaves, the game stays paused until the other resumes it. This needs no
+  host's decision, unlike the [trial's](#quic-trial) pause for more players.
 - **Progress.** The player service starts every room without a save or Paks
-  and keeps nothing of it. Pause, restart, save states, cheats and the speed
+  and keeps nothing of it. Restart, save states, cheats and the speed
   controls do not work in a room.
 - **Pace.** Each player runs at the game's own pace and repays a wait for
   the other's entry like any other lag. The one who is ahead waits, so both
@@ -626,8 +633,8 @@ Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
 the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64
 only. Two real machines over IPv4 and IPv6 stay open, as does building the
 provider for Android. Also left for later slices: finding rooms on the local
-network, choosing the delay from the link, three and four players, pause,
-rejoin, saves and Paks, and detecting machines that diverge.
+network, choosing the delay from the link, three and four players, rejoin,
+saves and Paks, and detecting machines that diverge.
 
 ### Observed envelope
 
