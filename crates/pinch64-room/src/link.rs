@@ -35,7 +35,6 @@ use tokio::task::JoinSet;
 use crate::invite::Invite;
 use crate::knock::{self, Code, KNOCKS, Nonce};
 use crate::ledger::{Ledger, MAX_DELAY};
-use crate::nearby::is_near;
 use crate::{Door, Error, Offer, Reason, tls};
 
 /// The largest setup message. A contract's lines are short, but one names
@@ -165,6 +164,10 @@ impl Link {
         door: Door,
     ) -> Result<(Self, SocketAddr, [u8; 32]), Error> {
         let (config, pin) = tls::server().map_err(Error::Setup)?;
+        #[cfg(not(test))]
+        let near = crate::nearby::is_near;
+        #[cfg(test)]
+        let near = crate::tests::NEAR.get();
         let (sender, opened) = mpsc::channel();
         let link = Self::spawn(move |shared, answers, _, mut decided| async move {
             // Unlike a server, a client at every IPv6 address is also at
@@ -186,6 +189,7 @@ impl Link {
                 offer: &offer,
                 secret,
                 door,
+                near,
                 pin,
                 answers: &answers,
             };
@@ -519,6 +523,9 @@ struct Post<'a> {
     offer: &'a Offer,
     secret: [u8; 16],
     door: Door,
+    /// Whether a guest from there can knock. The port can also be open to
+    /// the internet.
+    near: fn(SocketAddr) -> bool,
     pin: [u8; 32],
     answers: &'a mpsc::Sender<Answer>,
 }
@@ -545,7 +552,7 @@ impl Post<'_> {
                         incoming.refuse();
                         continue;
                     }
-                    let greeted = greet(incoming, self.secret, self.door);
+                    let greeted = greet(incoming, self.secret, self.door, self.near);
                     strangers.spawn(tokio::time::timeout(ADMISSION, greeted));
                     continue;
                 }
@@ -637,15 +644,17 @@ async fn greet(
     incoming: quinn::Incoming,
     secret: [u8; 16],
     door: Door,
+    near: fn(SocketAddr) -> bool,
 ) -> Option<(Connection, Stream, Option<(Nonce, Nonce)>)> {
+    // The handshake proves this address. Later the guest can say that it has
+    // moved to another one, and is believed before it proves that.
+    let near = near(incoming.remote_address());
     let connection = incoming.await.ok()?;
     let mut stream = connection.accept_bi().await.ok()?;
     let shown = read(&mut stream.1).await?;
     if same_secret(&secret, &shown) {
         return Some((connection, stream, None));
     }
-    // The port can also be open to the internet.
-    let near = is_near(connection.remote_address().ip());
     if door != Door::Nearby || !near || !shown.is_empty() {
         connection.close(NOT_INVITED.into(), b"");
         return None;
@@ -1030,6 +1039,7 @@ mod tests {
                 offer: &crate::tests::offer(),
                 secret: [0; 16],
                 door: Door::Nearby,
+                near: |_| true,
                 pin,
                 answers: &answers,
             };

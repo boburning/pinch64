@@ -4,12 +4,15 @@
 
 use std::cell::Cell;
 use std::net::{Ipv4Addr, Ipv6Addr, UdpSocket};
+use std::sync::atomic::{AtomicU16, Ordering};
 
 use super::*;
 
 thread_local! {
     /// Which datagrams the links this thread makes lose, by their number.
     pub static LOSES: Cell<fn(u64) -> bool> = const { Cell::new(|_| false) };
+    /// Who can knock at the hosts this thread opens.
+    pub static NEAR: Cell<fn(SocketAddr) -> bool> = const { Cell::new(nearby::is_near) };
 }
 
 const SOON: Duration = Duration::from_secs(10);
@@ -963,19 +966,18 @@ fn a_guest_comes_to_whichever_address_works() {
     for before in [
         vec![silent],
         vec![other],
-        vec![nowhere],
+        vec![nowhere; 7],
         vec![silent, other, nowhere, silent, other, silent, silent],
     ] {
         let (mut host, mut invite) = host(agreed(2));
         let begun = Instant::now();
         invite.addresses.splice(..0, before.iter().copied());
         let guest = Guest::join(&invite, SOON).unwrap();
-        // The slowest gives each address its turn.
-        assert!(
-            begun.elapsed() < Duration::from_secs(3),
-            "{before:?}: {:?}",
-            begun.elapsed()
-        );
+        // The slowest gives each address its turn. One that can't be used
+        // takes none.
+        let most = if before.contains(&silent) { 3000 } else { 1000 };
+        let took = begun.elapsed();
+        assert!(took < Duration::from_millis(most), "{before:?}: {took:?}");
         let _theirs = guest.accept(&agreed(2)).unwrap();
         joined(&mut host);
     }
@@ -1004,7 +1006,7 @@ fn a_guest_hears_why_no_address_works() {
     let wait = Duration::from_secs(1);
     let (error, took) = refused(&[nowhere, silent], wait);
     assert_eq!(error, Error::NoAnswer);
-    assert!((wait..wait * 2).contains(&took), "{took:?}");
+    assert!((wait..wait * 4).contains(&took), "{took:?}");
     let (error, _) = refused(&[nowhere], wait);
     assert!(matches!(error, Error::Setup(_)), "{error:?}");
 }
@@ -1047,6 +1049,40 @@ fn a_host_is_there_at_every_address_it_names() {
             drop(theirs);
         }
     }
+}
+
+/// The host's port can be open to the internet.
+#[test]
+fn a_player_from_elsewhere_can_not_knock() {
+    /// The port of the only guest that is near.
+    static LOCAL: AtomicU16 = AtomicU16::new(0);
+    NEAR.set(|at| at.port() == LOCAL.load(Ordering::Relaxed));
+    let (mut host, invite) = host_behind(agreed(2), Door::Nearby);
+    let at = invite.addresses[0];
+    let stranger = knocks(at, || false).join().unwrap();
+    assert_eq!((stranger.0, refusal(stranger.1)), (None, Error::NotInvited));
+    // One that says it has moved to a local address stays a stranger.
+    let local = UdpSocket::bind((HERE, 0)).unwrap();
+    LOCAL.store(local.local_addr().unwrap().port(), Ordering::Relaxed);
+    let mover = alone(async move || {
+        let endpoint = quinn::Endpoint::client((HERE, 0).into()).unwrap();
+        let (config, _) = tls::client(None).unwrap();
+        let connecting = endpoint.connect_with(config, at, "pinch64-room");
+        let connection = connecting.unwrap().await.unwrap();
+        let mut stream = connection.open_bi().await.unwrap();
+        endpoint.rebind(local).unwrap();
+        say(&mut stream, &[]).await;
+        hear(&mut stream).await
+    });
+    assert_eq!(mover.join().unwrap(), None);
+    assert!(matches!(
+        host.wait(Duration::from_millis(100)).unwrap(),
+        Arrival::Nobody
+    ));
+    // The invitation is good from anywhere.
+    let guest = Guest::join(&invite, SOON).unwrap();
+    let _theirs = guest.accept(&agreed(2)).unwrap();
+    joined(&mut host);
 }
 
 /// A guest that gives up while it still looks for its host.

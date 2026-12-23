@@ -9,7 +9,7 @@
 //! search finds is only a place to knock.
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use mdns_sd::{IfKind, Receiver, ServiceDaemon, ServiceEvent, ServiceInfo};
 
@@ -98,7 +98,7 @@ impl Search {
             match event {
                 ServiceEvent::ServiceResolved(room) => {
                     let name = room.get_fullname();
-                    let at = room.get_addresses_v4().into_iter().min();
+                    let at = best(room.get_addresses_v4());
                     let at = at.map(|ip| SocketAddr::from((ip, room.get_port())));
                     match at.filter(is_local) {
                         None => {
@@ -130,16 +130,22 @@ impl Search {
     }
 }
 
+/// Where to knock at a host that was heard on several networks. An address
+/// that a computer gave itself is the last resort.
+fn best(ips: impl IntoIterator<Item = Ipv4Addr>) -> Option<Ipv4Addr> {
+    ips.into_iter().min_by_key(|ip| (ip.is_link_local(), *ip))
+}
+
 /// Whether a host can listen at `at` on a local network. Anybody can announce
 /// any address, and a guest should not be sent out to the internet.
 fn is_local(at: &SocketAddr) -> bool {
-    at.port() != 0 && is_near(at.ip())
+    at.port() != 0 && is_near(*at)
 }
 
 /// Whether this is an address of a local IPv4 network. A socket for both
 /// kinds of address gives IPv4 ones as IPv6.
-pub(crate) fn is_near(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
+pub(crate) fn is_near(at: SocketAddr) -> bool {
+    match at.ip().to_canonical() {
         IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
         IpAddr::V6(_) => false,
     }
@@ -172,7 +178,7 @@ mod tests {
     //! Over the loopback interface, and not at the port that other programs
     //! use.
 
-    use std::net::{Ipv4Addr, UdpSocket};
+    use std::net::UdpSocket;
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -243,6 +249,14 @@ mod tests {
             assert!(hosts.iter().all(|at| at.port() != 0));
             hosts.iter().any(|at| at.port() == 4200)
         });
+    }
+
+    #[test]
+    fn an_address_from_a_router_beats_one_a_computer_gave_itself() {
+        let ips = [[169, 254, 3, 4], [192, 168, 7, 1], [192, 168, 7, 2]].map(Ipv4Addr::from);
+        assert_eq!(best(ips), Some(ips[1]));
+        assert_eq!(best([ips[0]]), Some(ips[0]));
+        assert_eq!(best([]), None);
     }
 
     #[test]
