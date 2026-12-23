@@ -540,7 +540,9 @@ export component AppWindow inherits Window {
                     fast := Text {
                         x: 8px;
                         width: parent.width - 16px;
-                        text: root.room.waiting ? @tr("Waiting for the other player…")
+                        // Beside a notice, which can be a code to compare.
+                        text: root.room.waiting ? (root.screen.notice != "" ? root.screen.notice + "\n" : "")
+                                + @tr("Waiting for the other player…")
                             : root.screen.notice != "" ? root.screen.notice
                             : !root.screen.fast-forward ? @tr("Slow motion {}×", root.screen.slow-speed / 100)
                             : root.screen.speed == "" ? @tr("Fast forward")

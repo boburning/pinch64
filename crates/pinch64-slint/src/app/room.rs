@@ -870,6 +870,22 @@ mod tests {
             desktop.project(&rig.ui);
             (answer, desktop.rooms.menu())
         };
+        // A wait does not hide the code to compare.
+        room.waiting = true;
+        {
+            let rooms = &mut rig.app.borrow_mut().rooms;
+            rooms.view.joined = "You joined with 1".into();
+            rooms.compare = Some(Instant::now() + COMPARE);
+        }
+        play(&room);
+        let both = "You joined with 1\nWaiting for the other player…";
+        assert!(rig.find(both).is_some());
+        rig.app.borrow_mut().rooms.compare = None;
+        play(&room);
+        assert!(rig.find("Waiting for the other player…").is_some());
+        room.waiting = false;
+        play(&room);
+
         // These would part the two machines.
         for intent in [
             Intent::QuickSave,

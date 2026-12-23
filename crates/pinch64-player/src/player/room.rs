@@ -606,6 +606,9 @@ impl Run {
             let mut output = exchange.output.lock().unwrap();
             output.phase = Phase::Interrupted;
             output.problem = Problem::Room(RoomProblem::Parted);
+            if let Some(view) = &mut output.room {
+                view.waiting = false;
+            }
             drop(output);
             wake();
             return Step::Stopped;
