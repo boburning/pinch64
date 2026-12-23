@@ -163,6 +163,10 @@ export component RoomPanel inherits Frame {
     }
 
     private property <bool> choosing: root.room.step == RoomStep.choose;
+    // The first choice gets the focus, and the heading above it still fits.
+    changed choosing => {
+        if (self.choosing && !root.joined && root.room.note == "") { scroll.content-y = 0; }
+    }
     private property <bool> ready: root.room.step == RoomStep.hosting && root.room.invitation != "";
     changed ready => { if (!self.ready) { self.settled = false; } }
     private property <string> typed;

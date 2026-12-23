@@ -611,7 +611,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
     addresses. The announcement names no game, player or computer and holds
     nothing of the invitation. A guest that searches gets the addresses.
     Only private, link-local and loopback IPv4 addresses count, and nobody
-    can knock from another one.
+    can knock from another one, as the host sees it. A router that puts its
+    own address in place of the sender's can hide where a guest is.
   - *Being let in.* Anyone can announce anything, so an announcement proves
     nothing. The guest knocks over an encrypted link, both players see the
     same six digits, and the host's player lets the guest in or turns it
