@@ -29,7 +29,7 @@ fn draw(ui: &AppWindow, translated: bool) {
             x >= -1. && x + size.width <= image.width() as f32 + 1.,
             "{label} at {x} with {size:?}"
         );
-        if !matches!(label.as_str(), "Pinch64" | "Test 123") {
+        if !matches!(label.as_str(), "Pinch64" | "Test 123" | "123 456") {
             assert_eq!(label.contains('⟦'), translated, "{label}");
         }
     }
@@ -280,7 +280,11 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
     assert_eq!(center(ui, &back) < width / 2., rtl);
     ui.set_setup(SetupView::default());
 
+    ui.set_rooms_found(ModelRc::new(VecModel::from(vec![
+        "192.168.100.200:65535".into(),
+    ])));
     for (step, note, action, long) in [
+        (RoomStep::Finding, false, "Back", "Båçk··"),
         (RoomStep::Choose, false, "Host a game…", "Höšt·· å gåmé…··"),
         (RoomStep::Choose, true, "Host a game…", "Höšt·· å gåmé…··"),
         (RoomStep::Joining, false, "Cancel", "Çåñçél··"),
@@ -291,10 +295,11 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
             "Çöpý·· îñvîtåtîöñ····",
         ),
     ] {
+        let opening = matches!(step, RoomStep::Hosting | RoomStep::Joining);
         ui.set_screen(Screen {
             home: true,
-            waiting: step != RoomStep::Choose,
-            opening: step != RoomStep::Choose,
+            waiting: opening,
+            opening,
             ..Default::default()
         });
         ui.set_room(RoomPanelView {
@@ -310,6 +315,19 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
         draw(ui);
         inside(ui, &label(action, long));
     }
+    // The question comes into sight, though the focus stays on a button
+    // further down.
+    ui.set_room(RoomPanelView {
+        note: ui.global::<crate::RoomMessages>().get_refused_differs(),
+        code: "123 456".into(),
+        ..ui.get_room()
+    });
+    draw(ui);
+    let code = ElementHandle::find_by_accessible_label(ui, "123 456")
+        .next()
+        .unwrap();
+    let top = code.absolute_position().y;
+    assert!(top > 0. && top + code.size().height <= height, "{top}");
     ui.set_screen(Screen {
         playing: true,
         ..Default::default()

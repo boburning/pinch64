@@ -7,11 +7,13 @@ use std::cell::RefCell;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use pinch64_player::{
-    Action, Asked, Departure, Pending, Phase, Problem, RoomPlan, RoomProblem, RoomSeat,
+    Action, Asked, Departure, Pending, Phase, Problem, RoomCode, RoomPlan, RoomProblem, RoomSearch,
+    RoomSeat,
 };
-use slint::{ComponentHandle, SharedString};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::launch::{self, Launch};
 use super::{Desktop, problem_message};
@@ -20,12 +22,19 @@ use crate::{AppWindow, Intent, PlayerMessages, RoomAction, RoomMessages, RoomPan
 /// Requests between a button and its effect, for both players. Two leave
 /// 33 ms for a trip through a home network.
 const DELAY: u32 = 2;
+/// How long a guest without an invitation has its code in sight in the game.
+/// The players compare it by talking.
+const COMPARE: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
 pub(super) struct Rooms {
     view: RoomPanelView,
     /// The room to open once its game is chosen.
     plan: Option<RoomPlan>,
+    /// Runs while its results are on the panel.
+    search: Option<RoomSearch>,
+    /// What it found, as the panel shows it.
+    found: Rc<VecModel<SharedString>>,
     /// The pauses that were over when the menu opened.
     pauses: u32,
 }
@@ -50,6 +59,7 @@ impl Rooms {
 
     fn close(&mut self, focus: bool) {
         self.plan = None;
+        self.search = None;
         self.view = RoomPanelView {
             return_focus: focus,
             ..RoomPanelView::default()
@@ -65,14 +75,53 @@ impl Rooms {
         changed
     }
 
+    /// Show the rooms that players nearby host, or say that it can't.
+    fn look(&mut self) -> Result<(), String> {
+        let Some(search) = &mut self.search else {
+            return Ok(());
+        };
+        let found = search.hosts()?;
+        let found: Vec<_> = found.iter().map(|at| at.to_string().into()).collect();
+        self.view.gone = update(&self.found, &found);
+        Ok(())
+    }
+
     /// Back to the choice between hosting and joining, saying why.
     fn retry(&mut self, note: SharedString) {
+        self.search = None;
+        self.view.code = SharedString::default();
+        self.view.admitted = false;
+        self.view.nearby = false;
         if self.view.step == RoomStep::Hosting {
             self.view.invitation = SharedString::default();
         }
         self.view.step = RoomStep::Choose;
         self.view.note = note;
     }
+}
+
+/// Change only the rows that differ, so that another one keeps the focus.
+/// Take away one at most and give it, so that the panel can tell whether that
+/// one had the focus. Both lists are sorted alike and hold a row once.
+fn update(rows: &VecModel<SharedString>, now: &[SharedString]) -> SharedString {
+    let mut gone = rows.iter().enumerate();
+    if let Some((index, row)) = gone.find(|(_, row)| !now.contains(row)) {
+        rows.remove(index);
+        return row;
+    }
+    for (index, row) in now.iter().enumerate() {
+        if rows.row_data(index).as_ref() != Some(row) {
+            rows.insert(index, row.clone());
+        }
+    }
+    SharedString::default()
+}
+
+/// The digits in two groups, as people read them to each other.
+fn spoken(code: RoomCode) -> SharedString {
+    let mut code = code.to_string();
+    code.insert(code.len() / 2, ' ');
+    code.into()
 }
 
 /// The address of this computer on its network. Connecting a UDP socket
@@ -108,6 +157,7 @@ pub(super) fn message(ui: &AppWindow, problem: RoomProblem) -> SharedString {
         RoomProblem::Busy => text.get_busy(),
         RoomProblem::Differs => text.get_differs(),
         RoomProblem::Gone => text.get_gone(),
+        RoomProblem::TurnedAway => text.get_turned_away(),
     }
 }
 
@@ -143,6 +193,36 @@ impl Desktop {
                 };
             }
             RoomAction::Back if choosing => desktop.rooms.close(true),
+            RoomAction::Back if desktop.rooms.view.step == RoomStep::Finding => {
+                desktop.rooms.retry(SharedString::default());
+            }
+            RoomAction::Find if choosing => match RoomSearch::start() {
+                Ok(search) => {
+                    desktop.rooms.found.set_vec(Vec::new());
+                    ui.set_rooms_found(ModelRc::from(desktop.rooms.found.clone()));
+                    desktop.rooms.search = Some(search);
+                    desktop.rooms.view.note = SharedString::default();
+                    desktop.rooms.view.step = RoomStep::Finding;
+                    desktop.ensure_timer(ui);
+                }
+                Err(error) => desktop.no_search(ui, &error),
+            },
+            RoomAction::Knock if desktop.rooms.view.step == RoomStep::Finding => {
+                if let Ok(address) = text.parse() {
+                    desktop.rooms.plan = Some(RoomPlan::Knock(address));
+                    drop(desktop);
+                    Self::pick(state, ui, launch::Pick::Room(Launch::JoinRoom));
+                    return;
+                }
+            }
+            RoomAction::LetIn | RoomAction::TurnAway => {
+                // The answer is to the code that the player read.
+                let knock = desktop.view.room.as_ref().and_then(|room| room.knock);
+                if let Some(knock) = knock.filter(|knock| spoken(knock.code) == text) {
+                    let welcome = action == RoomAction::LetIn;
+                    desktop.player.answer_knock(knock.code, welcome);
+                }
+            }
             RoomAction::Back if desktop.rooms.opening() => {
                 desktop.player.cancel_open();
             }
@@ -155,6 +235,7 @@ impl Desktop {
                         address: SocketAddr::new(ip, 0),
                         ports: [Host, Guest, Empty, Empty],
                         delay: DELAY,
+                        nearby: true,
                     });
                     drop(desktop);
                     Self::pick(state, ui, launch::Pick::Room(Launch::HostRoom));
@@ -192,6 +273,12 @@ impl Desktop {
         desktop.observe(ui, false);
     }
 
+    fn no_search(&mut self, ui: &AppWindow, error: &str) {
+        eprintln!("room: can't look for games nearby: {error}");
+        let note = ui.global::<RoomMessages>().get_no_search();
+        self.rooms.retry(note);
+    }
+
     fn show_room_menu(&mut self, open: bool) {
         self.rooms.view.menu = open;
         self.rooms.pauses = self.view.room.as_ref().map_or(0, |room| room.pauses);
@@ -214,7 +301,7 @@ impl Desktop {
     fn open_room(&mut self, ui: &AppWindow, game: PathBuf, plan: RoomPlan) {
         let (step, launch) = match plan {
             RoomPlan::Host { .. } => (RoomStep::Hosting, Launch::HostRoom),
-            RoomPlan::Join(_) => (RoomStep::Joining, Launch::JoinRoom),
+            RoomPlan::Join(_) | RoomPlan::Knock(_) => (RoomStep::Joining, Launch::JoinRoom),
         };
         let name = launch::game_name(ui, &launch::file_name(&game), None);
         if self.player.open_room(game, plan) {
@@ -222,6 +309,7 @@ impl Desktop {
             self.recents.opening(None);
             self.recovery = None;
             self.setup.launched(launch);
+            self.rooms.search = None;
             self.rooms.view.step = step;
             ui.set_game_name(name);
             self.ensure_timer(ui);
@@ -257,8 +345,17 @@ impl Desktop {
     /// the keys back from its menu.
     pub(super) fn follow_room(&mut self, ui: &AppWindow) -> bool {
         let home = self.view.phase == Phase::Home;
+        if let Err(error) = self.rooms.look() {
+            self.no_search(ui, &error);
+        }
+        let mut joined_with = None;
         if self.rooms.showing() {
+            let knock = self.view.room.as_ref().and_then(|room| room.knock);
+            self.rooms.view.code = knock.map_or_else(SharedString::default, |it| spoken(it.code));
+            self.rooms.view.admitted = knock.is_some_and(|knock| knock.admitted);
             if !home || self.view.problem == Problem::Worker {
+                let guest = self.rooms.view.step == RoomStep::Joining;
+                joined_with = knock.filter(|_| guest && !home).map(|knock| knock.code);
                 self.rooms.close(false);
             } else if self.rooms.opening() && self.view.pending == Pending::None {
                 // It failed, or this player gave up.
@@ -268,6 +365,7 @@ impl Desktop {
                 let invite = room.and_then(|room| room.invite.as_ref());
                 self.rooms.view.invitation =
                     invite.map_or_else(SharedString::default, |invite| invite.to_string().into());
+                self.rooms.view.nearby = room.is_some_and(|room| room.nearby);
                 self.rooms.view.note = room
                     .and_then(|room| room.refused)
                     .map_or_else(SharedString::default, |problem| refusal(ui, problem));
@@ -294,6 +392,11 @@ impl Desktop {
         let back = self.rooms.menu() && !menu && self.view.phase == Phase::Playing;
         if menu != self.rooms.menu() {
             self.show_room_menu(menu);
+        }
+        if let Some(code) = joined_with {
+            let text = ui.global::<RoomMessages>();
+            let told = text.invoke_joined_with(spoken(code));
+            self.tell_for(told, COMPARE);
         }
         if let Some(reason) = left {
             let text = ui.global::<RoomMessages>();
@@ -442,6 +545,7 @@ mod tests {
         };
         // Return in the field joins.
         rig.tap(Key::Tab);
+        rig.tap(Key::Tab);
         rig.tap(Key::Return);
         assert!(told());
         assert_eq!(steps(), RoomStep::Choose);
@@ -452,6 +556,7 @@ mod tests {
         let field = rig.find("Invitation").unwrap();
         field.set_accessible_value("pinch64-room/1/half");
         settle();
+        rig.tap(Key::Tab);
         rig.tap(Key::Tab);
         rig.tap(Key::DownArrow);
         assert!(!told());
@@ -534,6 +639,124 @@ mod tests {
     }
 
     #[test]
+    fn games_nearby_are_listed_while_the_panel_looks_for_them() {
+        let rig = Rig::new();
+        rig.press("Play with another player…");
+        let show = |found: &[&str]| {
+            let found: Vec<_> = found.iter().map(|&at| at.into()).collect();
+            // As every look does, until nothing changes.
+            for _ in 0..3 {
+                let rooms = &mut rig.app.borrow_mut().rooms;
+                rooms.view.gone = update(&rooms.found, &found);
+                rooms.project(&rig.ui);
+                settle();
+            }
+        };
+        {
+            let rooms = &mut rig.app.borrow_mut().rooms;
+            rooms.view.step = RoomStep::Finding;
+            rig.ui.set_rooms_found(ModelRc::from(rooms.found.clone()));
+            rooms.project(&rig.ui);
+        }
+        settle();
+        let row = |at: &str| rig.find(&format!("Join the game at {at}…"));
+        let (first, second) = ("192.168.1.20:4100", "192.168.1.9:4100");
+        assert!(rig.find("Looking for games on this network…").is_some());
+        show(&[first]);
+        assert!(rig.find("1 game nearby").is_some() && row(first).is_some());
+        // One that appears before it leaves it the focus.
+        rig.tap(Key::Backtab);
+        show(&[second, first]);
+        assert!(rig.find("2 games nearby").is_some() && row(second).is_some());
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let log = asked.clone();
+        rig.ui
+            .on_room_action(move |action, at| log.borrow_mut().push((action, at.to_string())));
+        rig.tap(Key::Return);
+        assert_eq!(asked.take(), [(RoomAction::Knock, first.to_owned())]);
+        // One that goes away gives the focus to Back.
+        show(&[second]);
+        assert!(row(first).is_none() && row(second).is_some());
+        rig.tap(Key::Return);
+        assert_eq!(asked.take(), [(RoomAction::Back, String::new())]);
+        show(&[]);
+        show(&[second]);
+        // Back is one step, not two.
+        let state = Rc::downgrade(&rig.app);
+        let ui = rig.ui.as_weak();
+        rig.ui.on_room_action(move |action, text| {
+            let state = state.upgrade().unwrap();
+            Desktop::room_action(&state, &ui.unwrap(), action, &text);
+        });
+        rig.press("Join the game at 192.168.1.9:4100…");
+        let failed = rig.ui.global::<RoomMessages>().get_no_picker();
+        assert_eq!(rig.ui.get_room().note, failed);
+        rig.tap(Key::Escape);
+        assert_eq!(rig.ui.get_room().step, RoomStep::Choose);
+        rig.finish();
+    }
+
+    #[test]
+    fn the_host_answers_only_the_code_it_had_time_to_read() {
+        let rig = Rig::new();
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let log = answers.clone();
+        rig.ui
+            .on_room_action(move |action, code| log.borrow_mut().push((action, code.to_string())));
+        let show = |code: &str, admitted: bool| {
+            rig.ui.set_room(RoomPanelView {
+                step: RoomStep::Hosting,
+                invitation: INVITE.into(),
+                nearby: true,
+                code: code.into(),
+                admitted,
+                ..RoomPanelView::default()
+            });
+            settle();
+        };
+        let enabled = || rig.find("Let them in").unwrap().accessible_enabled();
+        show("", false);
+        assert!(rig.find("Let them in").is_none());
+        // The question leaves the focus where it was.
+        show("123 456", false);
+        assert!(rig.find("123 456").is_some());
+        assert_eq!(enabled(), Some(false));
+        rig.tap(Key::Return);
+        assert!(rig.find("Invitation copied").is_some() && answers.borrow().is_empty());
+        settle();
+        settle();
+        assert_eq!(enabled(), Some(true));
+        // Another one starts over.
+        show("654 321", false);
+        assert_eq!(enabled(), Some(false));
+        for _ in 0..3 {
+            settle();
+        }
+        // Past the invitation's text.
+        rig.tap(Key::Backtab);
+        for _ in 0..2 {
+            rig.tap(Key::Backtab);
+            rig.tap(Key::Return);
+        }
+        let code = String::from("654 321");
+        assert_eq!(
+            answers.take(),
+            [
+                (RoomAction::TurnAway, code.clone()),
+                (RoomAction::LetIn, code)
+            ]
+        );
+        // The focus goes back to where it came from.
+        show("654 321", true);
+        assert!(rig.find("The other player is joining…").is_some());
+        assert!(rig.find("Let them in").is_none());
+        rig.tap(Key::Tab);
+        rig.tap(Key::Return);
+        assert_eq!(answers.take(), [(RoomAction::Back, String::new())]);
+        rig.finish();
+    }
+
+    #[test]
     fn a_guest_can_try_the_same_invitation_again() {
         let rig = Rig::new();
         rig.press("Play with another player…");
@@ -553,6 +776,7 @@ mod tests {
             (RoomProblem::Busy, "already joining"),
             (RoomProblem::Differs, "same game file"),
             (RoomProblem::Gone, "went away"),
+            (RoomProblem::TurnedAway, "didn’t let you in"),
         ] {
             rig.app.borrow_mut().rooms.view.step = RoomStep::Joining;
             rig.see(Phase::Home, Pending::None, Problem::Room(problem), None);
@@ -781,6 +1005,7 @@ mod tests {
                     RoomSeat::Empty,
                 ],
                 delay: DELAY,
+                nearby: true,
             };
             choose(&host, plan, game);
         };
@@ -821,13 +1046,41 @@ mod tests {
         assert!(guest.ui.get_room().note.contains("same game file"));
         assert!(host.ui.get_room().note.contains("a different game file"));
         assert_eq!(host.ui.get_room().invitation, invitation);
-        join(scene);
+
+        // Now without the invitation. Both see the same code, and the host's
+        // player answers.
+        let at = invitation.parse::<pinch64_player::Invite>().unwrap();
+        let knock = || choose(&guest, RoomPlan::Knock(at.address), Some(scene.clone()));
+        let answer = |label: &str| {
+            until(&|| !host.ui.get_room().code.is_empty() && !guest.ui.get_room().code.is_empty());
+            assert_eq!(host.ui.get_room().code, guest.ui.get_room().code);
+            assert!(host.find("Someone nearby wants to join").is_some());
+            for _ in 0..3 {
+                settle();
+            }
+            host.press(label);
+        };
+        knock();
+        answer("Turn them away");
+        until(&|| step(&guest) == RoomStep::Choose && host.ui.get_room().code.is_empty());
+        assert!(guest.ui.get_room().note.contains("didn’t let you in"));
+        assert_eq!(guest.ui.get_room().code, "");
+        assert_eq!(step(&host), RoomStep::Hosting);
+        knock();
+        answer("Let them in");
         let playing = |rig: &Rig| rig.app.borrow().view.phase == Phase::Playing;
         until(&|| playing(&host) && playing(&guest));
         for rig in [&host, &guest] {
             assert!(rig.ui.get_room().playing);
             assert_eq!(step(rig), RoomStep::Closed);
         }
+        let told = |rig: &Rig| {
+            rig.ui
+                .get_screen()
+                .told
+                .contains("You joined with the code")
+        };
+        assert!(told(&guest) && !told(&host));
 
         // Either player pauses and resumes the game for both.
         let paused = |rig: &Rig| rig.app.borrow().view.phase == Phase::Paused;

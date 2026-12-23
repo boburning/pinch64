@@ -10,7 +10,9 @@ use std::net::SocketAddr;
 use pinch64_host::movie::{Cartridge, Render};
 use pinch64_host::script::Start as Boot;
 use pinch64_host::session::{Contract, ContractParts, Timeline, host_build, renderer_build};
-use pinch64_room::{Arrival, Asked, Door, Error, Guest, Host, Invite, Offer, Reason, Room};
+use pinch64_room::{
+    Arrival, Asked, Code, Door, Error, Guest, Host, Invite, KNOCKS, Offer, Reason, Room,
+};
 
 use super::*;
 
@@ -44,8 +46,14 @@ pub enum RoomPlan {
         /// Both players' controllers apply this many requests late, at most
         /// [`MAX_DELAY`](pinch64_room::MAX_DELAY).
         delay: u32,
+        /// Tell the local network about the room, and ask about whoever
+        /// wants to join from there.
+        nearby: bool,
     },
     Join(Invite),
+    /// Ask the host at this address to let this player in. Only ever on this
+    /// player's word: see [`Guest::knock_unless`].
+    Knock(SocketAddr),
 }
 
 /// Why no room was opened.
@@ -62,6 +70,9 @@ pub enum RoomProblem {
     OtherVersion,
     /// The host is taking nobody else right now.
     Busy,
+    /// The host's player did not let this one in, or takes nobody without an
+    /// invitation any more.
+    TurnedAway,
     /// The players have different games or Pinch64 builds. The error log
     /// names every difference.
     Differs,
@@ -74,7 +85,8 @@ impl From<&Error> for RoomProblem {
         match error {
             Error::Terms(_) | Error::Setup(_) => Self::Setup,
             Error::NoAnswer => Self::NoAnswer,
-            Error::OtherHost | Error::NotInvited | Error::TurnedAway => Self::Closed,
+            Error::OtherHost | Error::NotInvited => Self::Closed,
+            Error::TurnedAway => Self::TurnedAway,
             Error::OtherVersion => Self::OtherVersion,
             Error::Busy => Self::Busy,
             Error::Differs(_) => Self::Differs,
@@ -88,11 +100,25 @@ fn problem(error: &Error) -> Problem {
     Problem::Room(error.into())
 }
 
+/// A guest without an invitation, as both players see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Knock {
+    /// The same on both screens, unless somebody is between them.
+    pub code: Code,
+    /// The host's player let the guest in.
+    pub admitted: bool,
+}
+
 /// A room as this player sees it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomView {
     /// The host's invitation, until a guest has joined.
     pub invite: Option<Invite>,
+    /// Players on the host's network can find the room.
+    pub nearby: bool,
+    /// Who waits for the host's player at the door, which is this player
+    /// itself at a guest. In play, how the guest got in.
+    pub knock: Option<Knock>,
     /// Why the last guest who tried did not get in. The host still waits.
     pub refused: Option<RoomProblem>,
     /// This player's ports.
@@ -221,6 +247,7 @@ fn meet(
             address,
             ports,
             delay,
+            nearby,
         } => {
             if address.ip().is_unspecified() {
                 report_error!("room: the invitation must name an address of this computer");
@@ -229,13 +256,25 @@ fn meet(
             let guest = ports.map(|seat| seat == RoomSeat::Guest);
             let connected = ports.map(|seat| seat != RoomSeat::Empty);
             let contract = machine.contract(connected, delay);
+            let door = if nearby { Door::Nearby } else { Door::Invited };
             let mut host = Offer::new(contract, guest)
-                .and_then(|offer| Host::open(address, offer, Door::Invited))
+                .and_then(|offer| Host::open(address, offer, door))
                 .map_err(|error| problem(&error))?;
+            // The invitation works without it.
+            let mut announced =
+                nearby
+                    .then(|| host.announce())
+                    .transpose()
+                    .unwrap_or_else(|error| {
+                        report_error!("room: players nearby can't find it: {error}");
+                        None
+                    });
+            let mut knocks = 0;
             let mut view = RoomView {
                 invite: Some(host.invite(address.ip())),
                 ports: ports.map(|seat| seat == RoomSeat::Host),
                 delay,
+                nearby: announced.is_some(),
                 ..RoomView::default()
             };
             show(&view);
@@ -243,32 +282,85 @@ fn meet(
                 if stopped() {
                     return Err(Problem::None);
                 }
+                let answer = exchange.knock.lock().unwrap().take();
+                if let Some((code, welcome)) = answer
+                    && view.knock
+                        == Some(Knock {
+                            code,
+                            admitted: false,
+                        })
+                {
+                    view.knock = welcome.then_some(Knock {
+                        code,
+                        admitted: true,
+                    });
+                    if welcome {
+                        host.let_in(code);
+                    } else {
+                        host.turn_away(code);
+                    }
+                    show(&view);
+                }
+                // Nobody else can knock.
+                if knocks == KNOCKS && view.knock.is_none() && announced.take().is_some() {
+                    view.nearby = false;
+                    show(&view);
+                }
                 match host.wait(LOOK).map_err(|error| problem(&error))? {
-                    Arrival::Nobody | Arrival::Knock(_) | Arrival::Withdrawn => {}
+                    Arrival::Nobody => {}
+                    Arrival::Knock(code) => {
+                        knocks += 1;
+                        view.knock = Some(Knock {
+                            code,
+                            admitted: false,
+                        });
+                        show(&view);
+                    }
+                    Arrival::Withdrawn => {
+                        view.knock = None;
+                        show(&view);
+                    }
                     Arrival::Refused(error) => {
                         report_error!("room: {error}");
+                        view.knock = None;
                         view.refused = Some((&error).into());
                         show(&view);
                     }
                     Arrival::Joined(room) => {
                         view.invite = None;
+                        view.nearby = false;
                         view.refused = None;
                         return Ok((room, view));
                     }
                 }
             }
         }
-        RoomPlan::Join(invite) => {
-            show(&RoomView::default());
-            let guest = Guest::join_unless(&invite, JOIN_WAIT, stopped)
+        plan @ (RoomPlan::Join(_) | RoomPlan::Knock(_)) => {
+            let mut view = RoomView::default();
+            show(&view);
+            let guest = match plan {
+                RoomPlan::Knock(address) => {
+                    let ask = |code| {
+                        view.knock = Some(Knock {
+                            code,
+                            admitted: false,
+                        });
+                        show(&view);
+                    };
+                    Guest::knock_unless(address, JOIN_WAIT, ask, stopped)
+                }
+                RoomPlan::Join(invite) => Guest::join_unless(&invite, JOIN_WAIT, stopped),
+                RoomPlan::Host { .. } => unreachable!("matched above"),
+            };
+            let guest = guest
                 .map_err(|error| problem(&error))?
                 .ok_or(Problem::None)?;
             let offer = guest.offer();
-            let view = RoomView {
-                ports: offer.guest_ports(),
-                delay: offer.delay(),
-                ..RoomView::default()
-            };
+            view.ports = offer.guest_ports();
+            view.delay = offer.delay();
+            if let Some(knock) = &mut view.knock {
+                knock.admitted = true;
+            }
             let contract = machine.contract(offer.connected(), offer.delay());
             let room = guest
                 .accept_unless(&contract, stopped)

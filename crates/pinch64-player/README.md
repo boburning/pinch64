@@ -82,6 +82,17 @@ The open stays in
 `Observation::room` has the host's invitation, which admits its bearer, so
 keep it out of reports and logs, and the reason why the last guest was
 turned away. `cancel_open` gives up either side.
+
+With `RoomPlan::Host { nearby: true, .. }`, players on the local network
+can find the room with `RoomSearch` and ask to come in with
+`RoomPlan::Knock`. `RoomView::knock` then has the same code on both sides.
+Show it to both players, and pass the host's answer to
+`Player::answer_knock` with the code that its player saw; an answer to
+another code does nothing. A guest can be let in at once, so keep its code
+in sight in play, and never knock again without its player asking.
+`RoomView::nearby` turns false once the host takes no more of them. The
+invitation works all along.
+
 `Problem::Room` says why there was no room, and the error log names every
 difference between the players.
 
