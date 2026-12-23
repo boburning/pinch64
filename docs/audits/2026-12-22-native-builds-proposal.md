@@ -145,8 +145,8 @@ They decide three things:
 
   The idle waits were part of the graphics path above, so its share is smaller in those games with the waits passed. The split has not been measured again with them passed.
 
-- **A hardware GPU gives the same picture in totals.** A separate session ran three of the games on a Steam Deck OLED at commit `92135ae7` of #1856, in two rounds with one process at a time. Its raw logs were not read here.
-  - With idle waits passed, the research runtime took 11.7–15.1 ms of wall time per field. The ordinary machine took 26.8–33.2 ms, which is 2.1 to 2.7 times as much, and 2.5 to 3.4 times as much emulation-thread CPU time. A field lasts 16.7 ms.
+- **A hardware GPU gives the same picture in totals.** A separate session ran three of the games on a Steam Deck OLED at commit `92135ae7` of #1856, in two rounds with one process at a time. Times here are means of the two rounds. Its raw logs were not read here.
+  - With idle waits passed, the research runtime took 11.7–15.1 ms of wall time per field. The ordinary machine took 26.8–33.1 ms, which is 2.1 to 2.7 times as much, and 2.5 to 3.4 times as much emulation-thread CPU time. A field lasts 16.7 ms.
   - With every lap run, the research runtime took 12.8–20.7 ms per field, over a field's time in two of the three games. The ordinary machine took 1.6 to 2.1 times as much wall time and 1.7 to 2.4 times as much thread time.
   - Passing idle waits took 37%, 33% and 9% off the thread, against cloud medians of 37%, 25% and 8%; the second is above its cloud range. Reports were byte-identical with laps passed and with every lap run.
   - With laps passed, the emulation thread used 66–71% of wall time and all other threads under 1 ms per field. For 3.7–4.4 ms per field the thread was not on a CPU; how much of that is a wait for the GPU was not measured.
@@ -298,7 +298,7 @@ The owner gave these answers in the planning session on 2026-12-22. They take ef
 | Kits and the publication rule | No published code maps for now. Maps stay in private sessions and the Build step derives them on the player's device. Revisit if that proves too slow, or if phase A shows that [curated entries](#curated-data-and-a-finite-catalogue) improve builds enough to be worth shipping. Guarded patches and routes are not answered yet |
 | D23 and D30: coarse timing in the player | Intended: allowed only as a named, opt-in mode after its gate. Approval is recorded after the gate's result, as [reconsidering a choice](../DECISIONS.md#reconsidering-a-choice) requires. Whether the beta ships it stays open. Exact stays the default |
 | Removing the native CPU path | Not yet. Freeze it, and decide after the code generator comparison |
-| The wait-loop change in [#1856](https://github.com/boburning/pinch64/pull/1856) | Accept into the research branch after a review of its final head |
+| The wait-loop change in [#1856](https://github.com/boburning/pinch64/pull/1856) | Accept into the research branch after a review of its final head. Done: a third reviewer read the review fixes, the one sentence it required was changed, and the change was merged as `e97f7495` |
 | Paired base-runtime against ordinary run on a real GPU | Wanted before the order of graphics work and CPU work is treated as settled. It is not a gate: the order in [section 5](#5-phase-a--the-factory-test) stands as provisional until then. An agent session on the owner's Steam Deck runs it, so it needs no action by the owner. That session has given totals. The split inside the emulation thread is still open there |
 | Order of the base runtime's gate | Work on it alongside phase A, not after. See [section 7](#7-the-base-runtime) |
 | Community codes | Lean: re-derive effects, do not copy Project64's files. Decide before any is shipped |
@@ -308,7 +308,7 @@ The new goal statement, a second renderer, the adopted recompilation stack and e
 
 ### Owner confirmations
 
-Optional. Each adds evidence that agents cannot produce. None is a gate.
+Optional. Each adds evidence that a cloud agent cannot produce. None is a gate.
 
 | Confirmation | What it adds |
 |---|---|
@@ -341,7 +341,7 @@ The [reuse audit](2026-12-22-reuse-audit.md) sorts the whole repository into reu
 ## 12. First issues to open
 
 1. Record the two decisions that phase A needs.
-2. Pass idle `DPC_CURRENT` waits on the base runtime. [#1856](https://github.com/boburning/pinch64/pull/1856) proposes this to the research branch with tests and the measurements in [section 5](#5-phase-a--the-factory-test). A Steam Deck run has given totals on a hardware GPU. Repeat the time split there, and in play, when a host allows.
+2. Pass idle `DPC_CURRENT` waits on the base runtime. [#1856](https://github.com/boburning/pinch64/pull/1856) added this to the research branch with tests and the measurements in [section 5](#5-phase-a--the-factory-test). A Steam Deck run has given totals on a hardware GPU. Repeat the time split there, and in play, when a host allows.
 3. Make CPU cost a setting and sweep it in heavy scenes in play; the attract-sequence sweep is done.
 4. Choose and freeze the five games, their scoring routes and the measures.
 5. Bus log and checkpointed replay under the coarse contract, with a running instruction counter and a bus-read hook.
