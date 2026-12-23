@@ -45,10 +45,11 @@ result; they are not an obligation to ship every candidate.
 | D26 | Player-owned progress, effective content identity and staged product integration | Approved architecture and roadmap | Keep direct open, one save owner and one deterministic machine. Qualify host trust boundaries and integrations in the existing stages. [Product roadmap](PRODUCT_ROADMAP.md) |
 | D27 | Evidence-based automatic player decisions | Approved product principle and staged roadmap | Keep normal play approachable and offline. Derive and explain effective settings from the applicable owner, capability, user intent and qualified evidence. Protect progress through failure and expose meaningful override and recovery. Reuse D22 and D24–D26, preserve beta scope, and qualify claims at the affected adapter. [Automation contract](ARCHITECTURE.md#automatic-player-decisions) |
 | D28 | Common enhancements through qualified presentation and opt-in game changes | Approved staged roadmap; implementation unqualified | Reuse existing resolution, pacing, input and progress owners. M6-20 owns visual enhancements; M6-25 owns scoped game changes and cheats, using M6-19 when content is patched. Preserve native defaults, frontend ownership and beta gates. [Scope and acceptance](ENHANCEMENTS.md) |
-| D29 | Generalized whole-game recompilation, native execution and program understanding | Approved long-term objective; December 20 preparation/runtime priority | Original-ROM play should benefit from increasingly automatic preparation and qualified mixed execution without player-supplied symbols, source or per-game port projects. Validated imported, shipped, inferred and learned facts may assist it. Prioritize reusable native gameplay and frozen transfer under #3/#4; account separately for manual facts and behavioral patches. Complete compiled-only conversion remains unproved and is not a beta gate. [Delivery boundaries](#d29-delivery-boundaries) |
-| D30 | Qualified native specialization, services and prepared runtime feasibility | Approved experiments; December 20 reuse-first proof; no production runtime adoption claimed | Preserve E17/E18 evidence and independently evaluate E20: reuse components, run useful prepared-native gameplay, freeze for a different workload, then decide adoption. By December 22 one candidate had failed its frozen transfer, and [a second had passed its own separately declared one with little gain from native code](EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel); neither has passed the E20 checkpoints. Shared-machine classification still requires ordinary guest continuation at every exposed boundary with substitutions disabled; a separate runtime declares and qualifies its own contract. [Delivery boundaries](#d30-delivery-boundaries) |
+| D29 | Generalized whole-game recompilation, native execution and program understanding | Approved long-term objective; December 20 preparation/runtime priority; December 23 factory test (D33) | Original-ROM play should benefit from increasingly automatic preparation and qualified mixed execution without player-supplied symbols, source or per-game port projects. Validated imported, shipped, inferred and learned facts may assist it. Prioritize reusable native gameplay and frozen transfer under #3/#4. From December 23 the #3/#4 result is the [factory test](#d33-delivery-boundaries); a transfer claim still needs the frozen test. Account separately for manual facts and behavioral patches. Complete compiled-only conversion remains unproved and is not a beta gate. [Delivery boundaries](#d29-delivery-boundaries) |
+| D30 | Qualified native specialization, services and prepared runtime feasibility | Approved experiments; December 20 reuse-first proof; no production runtime adoption claimed | Preserve E17/E18 evidence and independently evaluate E20: reuse components, run useful prepared-native gameplay, freeze for a different workload, then decide adoption. By December 22 one candidate had failed its frozen transfer, and [a second had passed its own separately declared one with little gain from native code](EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel); neither has passed the E20 checkpoints. The owner's decision recorded on December 23 closed those checkpoints as superseded, not as passed; [D33](#d33-delivery-boundaries) replaces them. Shared-machine classification still requires ordinary guest continuation at every exposed boundary with substitutions disabled; a separate runtime declares and qualifies its own contract. [Delivery boundaries](#d30-delivery-boundaries) |
 | D31 | Persistent machine snapshots in the core, bound to one core build | Approved; first use libretro cartridge states ([#13](https://github.com/boburning/pinch64/issues/13)), then the desktop player's kept state ([#1853](https://github.com/boburning/pinch64/issues/1853)) | The core owns snapshot contents, so it owns their bytes: Serde derives on the snapshot types and Postcard (`alloc` only) encode every field, so new state is persisted without hand-written codecs. The layout follows the Rust types, so a fingerprint of the core sources and features rejects states from any other build instead of claiming cross-version compatibility; this is the stated exception to the explicit-encoding rule in [Architecture](ARCHITECTURE.md). Cartridge, PIF and Game Boy ROMs are named by digest, not copied. Decoding checks parts and sizes against the restoring machine and trusts values inside them to come from this build's encoder. Revisit with a versioned schema when states must survive core updates or come from untrusted peers. |
 | D32 | The first PC beta renders at fixed native 1× without automatic quality | Approved by the owner, December 18, 2026 | Native 1× is the only qualified scale, so Auto has no eligible control. The beta reports the effective setting and when no setting can help ([#1425](https://github.com/boburning/pinch64/pull/1425)). The automatic controller and its Auto versus fixed comparison move to M6-27 ([#1520](https://github.com/boburning/pinch64/issues/1520)). Revisit when a higher scale or live control qualifies. [Boundaries](#d32-delivery-boundaries) |
+| D33 | A per-game factory for native builds, tested before any product work | Approved by the owner, December 23, 2026, as headless research; no production runtime, default, timing or publication change | Run [phase A of the native builds proposal](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) under #3/#4 in place of the E20 checkpoints, and work on the [base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime) alongside it. An agent can run every check in these two gates; neither needs the owner or owner hardware. Later phases need phase A's result and their own decision. [Boundaries](#d33-delivery-boundaries) |
 
 The project does not commit to shipping Cranelift, LLVM, a custom optimizing
 emitter and copy-and-patch simultaneously. A small direct-emission kernel can
@@ -439,6 +440,62 @@ The D22 and D23 decisions are unchanged and govern the later controller. M6-27
 ([#1520](https://github.com/boburning/pinch64/issues/1520)) owns that controller, its hints and bounds
 and the Auto versus fixed comparison, with no beta gate. A 2× or higher scale is not a beta gate under
 D28. Enabling Auto in a later release restores the matching M5-04 comparison for that release.
+
+## D33 delivery boundaries
+
+The owner gave these answers in the planning session for the
+[native builds proposal](audits/2026-12-22-native-builds-proposal.md) on December 22 and 23, 2026. They are
+recorded on [#3](https://github.com/boburning/pinch64/issues/3#issuecomment-7975484688),
+[#4](https://github.com/boburning/pinch64/issues/4#issuecomment-7975484935) and
+[#10](https://github.com/boburning/pinch64/issues/10#issuecomment-7975485236), and in the proposal's
+[section 9](audits/2026-12-22-native-builds-proposal.md#owners-answers-so-far). This section is what they change. The rest of the
+proposal stays a proposal.
+
+Authorized, as headless research with no player change and no product code:
+
+- **The factory test.** [Phase A](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) runs under #3 and #4 with
+  its games, routes, measures and gate as written. Its [gate rules](audits/2026-12-22-native-builds-proposal.md#3-how-gates-work)
+  apply: an agent can run every check, and each is frozen before its scored run. Its outcome table
+  names the step to propose; a step outside phase A needs its own decision.
+- **The base runtime's gate.** Work on the gate in the proposal's [section 7](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)
+  runs alongside phase A, not after it. It replaces the adoption proposal, starting with a check on
+  the owner's Steam Deck, that the earlier speed-test plan named as its next step. A run on the
+  owner's devices is a confirmation and not a gate.
+
+Closed or stopped:
+
+- **E20's delivery checkpoints** are closed as superseded, not as passed. The
+  [candidates' results](IMPLEMENTATION_PLAN.md#december-22-status) and the checkpoint table stay as a record.
+- **Compiled CPU units in the ordinary machine** ([#10](https://github.com/boburning/pinch64/issues/10)):
+  no further recognizers or units. The measured results stay.
+- **The native CPU path** is frozen. It, its correctness tooling and its regression coverage remain,
+  as the [parked campaign](EXECUTION_STRATEGY.md#native-cpu-speed-parked) records. Whether to remove
+  it is decided after the proposal's code generator comparison.
+
+Unchanged:
+
+- **D23 and D30.** Nothing here adopts a production runtime or changes the guest-fidelity contract.
+  The owner intends coarse timing in the player only as a named, opt-in mode. Approval is recorded
+  after its gate's result, as [reconsidering a choice](#reconsidering-a-choice) requires. Exact stays
+  the default. Whether the beta may ship that mode is open.
+- **Publication.** No kit publishes a code map, a patch or a route derived from a commercial ROM.
+  Such maps stay in private sessions under the [private-input rules](../tools/bench/README.md#private-test-inputs).
+  Revisit if deriving the map on the player's device proves too slow, or if phase A shows that
+  [curated entries](audits/2026-12-22-native-builds-proposal.md#curated-data-and-a-finite-catalogue) improve builds enough to be worth
+  shipping. Whether a kit may carry guarded patches and routes is not answered.
+- **Review.** A change that adds only a kit takes the same [independent review](DEVELOPMENT.md#independent-review)
+  as any substantive change. Revisit when several kits exist.
+- **Beta scope.** This adds no beta gate, and ordinary-player delivery continues alongside it.
+
+Open until their evidence exists: a new goal statement ([D29](#d29-delivery-boundaries) changes only
+by a separate decision), a second renderer (D07, D09), an adopted recompilation stack, enhancements
+for built games (D28, [D32](#d32-delivery-boundaries)), whether kit settings count as D29's shipped
+facts, and reuse of community codes, where the owner leans to re-deriving effects and not copying
+Project64's files and decides before any is shipped. Phases B to E of the proposal
+are not authorized here.
+
+A paired run on a real GPU is a confirmation and not a gate. The proposal's order of graphics work
+before CPU work is provisional until the emulation thread's time is split on a hardware GPU.
 
 ## Graphics portability
 
