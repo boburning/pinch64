@@ -50,6 +50,71 @@ impl Grid {
     }
 }
 
+/// `COLUMNSxROWS`, such as `32x24`.
+impl fmt::Display for Grid {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}x{}", self.columns, self.rows)
+    }
+}
+
+/// Parses exactly what [`Grid`]'s `Display` writes.
+impl FromStr for Grid {
+    type Err = ParseSignatureError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        // Digits only: `parse` alone would also take a sign.
+        let side = |text: &str| -> Option<u32> {
+            let plain = !text.starts_with('0') && text.bytes().all(|byte| byte.is_ascii_digit());
+            plain.then(|| text.parse().ok()).flatten()
+        };
+        text.split_once('x')
+            .and_then(|(columns, rows)| Self::new(side(columns)?, side(rows)?))
+            .ok_or(ParseSignatureError::Grid)
+    }
+}
+
+/// A rectangle of a grid's cells: the cells `(x, y)` with `x0 <= x < x1`
+/// and `y0 <= y < y1`, counted from the top left.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Region {
+    grid: Grid,
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+}
+
+impl Region {
+    /// The cells of `grid` from column `x0` up to but not `x1` and from
+    /// row `y0` up to but not `y1`, or `None` if that is no cell or
+    /// reaches outside the grid.
+    pub fn new(grid: Grid, [x0, y0, x1, y1]: [u32; 4]) -> Option<Self> {
+        let inside = x0 < x1 && x1 <= grid.columns && y0 < y1 && y1 <= grid.rows;
+        inside.then_some(Self {
+            grid,
+            x0,
+            y0,
+            x1,
+            y1,
+        })
+    }
+
+    /// Every cell of `grid`.
+    pub fn whole(grid: Grid) -> Self {
+        Self {
+            grid,
+            x0: 0,
+            y0: 0,
+            x1: grid.columns,
+            y1: grid.rows,
+        }
+    }
+
+    fn cells(self) -> u32 {
+        (self.x1 - self.x0) * (self.y1 - self.y0)
+    }
+}
+
 /// One picture's cell values, row by row from the top left.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Signature {
@@ -103,16 +168,31 @@ impl Signature {
     /// signatures and at most 25500. `None` for signatures of different
     /// grids, which do not compare.
     pub fn distance(&self, other: &Self) -> Option<u32> {
-        if self.grid != other.grid {
+        self.distance_in(other, Region::whole(self.grid))
+    }
+
+    /// [`Self::distance`] over the cells of `region` alone: 100 times the
+    /// mean absolute difference of those cells, rounded up, whatever the
+    /// cells outside it hold. `None` unless both signatures and the region
+    /// are of one grid.
+    pub fn distance_in(&self, other: &Self, region: Region) -> Option<u32> {
+        if self.grid != other.grid || self.grid != region.grid {
             return None;
         }
-        let sum: u32 = self
-            .cells
-            .iter()
-            .zip(&other.cells)
-            .map(|(&ours, &theirs)| u32::from(ours.abs_diff(theirs)))
+        let columns = self.grid.columns as usize;
+        let sum: u32 = (region.y0 as usize..region.y1 as usize)
+            .flat_map(|row| {
+                let start = row * columns;
+                start + region.x0 as usize..start + region.x1 as usize
+            })
+            .map(|cell| u32::from(self.cells[cell].abs_diff(other.cells[cell])))
             .sum();
-        Some((100 * sum).div_ceil(self.cells.len() as u32))
+        Some((100 * sum).div_ceil(region.cells()))
+    }
+
+    /// The grid of the cells.
+    pub fn grid(&self) -> Grid {
+        self.grid
     }
 
     /// The mean of the cells, rounded down: how bright the picture is, from
@@ -140,7 +220,7 @@ fn luma(&[red, green, blue]: &[u8; 3]) -> u64 {
 /// row-major order, such as `32x24:` and 1536 digits.
 impl fmt::Display for Signature {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}x{}:", self.grid.columns, self.grid.rows)?;
+        write!(formatter, "{}:", self.grid)?;
         self.cells
             .iter()
             .try_for_each(|cell| write!(formatter, "{cell:02x}"))
@@ -174,21 +254,13 @@ impl FromStr for Signature {
     type Err = ParseSignatureError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        // Digits only: `parse` alone would also take a sign.
-        let side = |text: &str| -> Option<u32> {
-            let plain = !text.starts_with('0') && text.bytes().all(|byte| byte.is_ascii_digit());
-            plain.then(|| text.parse().ok()).flatten()
-        };
         let digit = |byte: u8| match byte {
             b'0'..=b'9' => Some(byte - b'0'),
             b'a'..=b'f' => Some(byte - b'a' + 10),
             _ => None,
         };
         let (grid, cells) = text.split_once(':').ok_or(ParseSignatureError::Grid)?;
-        let grid = grid
-            .split_once('x')
-            .and_then(|(columns, rows)| Grid::new(side(columns)?, side(rows)?))
-            .ok_or(ParseSignatureError::Grid)?;
+        let grid: Grid = grid.parse()?;
         let (pairs, rest) = cells.as_bytes().as_chunks::<2>();
         if !rest.is_empty() || pairs.len() != grid.cells() {
             return Err(ParseSignatureError::Cells);
@@ -309,6 +381,80 @@ mod tests {
         let rgb = picture(64, 48, 1, |_, _| [9; 3]);
         let coarse = Signature::of_rgb(Grid::new(8, 6).unwrap(), 64, 48, &rgb).unwrap();
         assert_eq!(flat(9).distance(&coarse), None);
+    }
+
+    #[test]
+    fn a_region_compares_only_its_cells() {
+        let grid = Grid::new(4, 2).unwrap();
+        // Rows 00 10 20 30 and 40 50 60 ff against 05 10 28 30 and
+        // 40 4e 70 00: differences 5 0 8 0 and 0 2 16 255.
+        let ours: Signature = "4x2:00102030405060ff".parse().unwrap();
+        let theirs: Signature = "4x2:05102830404e7000".parse().unwrap();
+        let distance = |corners| {
+            let region = Region::new(grid, corners).expect("a region of the grid");
+            ours.distance_in(&theirs, region)
+        };
+        // (5 + 8 + 2 + 16 + 255) * 100 / 8.
+        assert_eq!(ours.distance(&theirs), Some(3575));
+        assert_eq!(distance([0, 0, 4, 2]), Some(3575));
+        // Columns 1 and 2 of both rows: (0 + 8 + 2 + 16) * 100 / 4.
+        assert_eq!(distance([1, 0, 3, 2]), Some(650));
+        // Three cells of the top row: (5 + 0 + 8) * 100 / 3, rounded up.
+        assert_eq!(distance([0, 0, 3, 1]), Some(434));
+        // Single cells: the first, an equal one and the farthest.
+        assert_eq!(distance([0, 0, 1, 1]), Some(500));
+        assert_eq!(distance([1, 0, 2, 1]), Some(0));
+        assert_eq!(distance([3, 1, 4, 2]), Some(25_500));
+        // The order of the two pictures does not matter.
+        let region = Region::new(grid, [1, 0, 3, 2]).unwrap();
+        assert_eq!(theirs.distance_in(&ours, region), Some(650));
+    }
+
+    #[test]
+    fn a_region_lies_inside_its_grid_and_holds_a_cell() {
+        let grid = Grid::new(4, 2).unwrap();
+        assert_eq!(Region::new(grid, [0, 0, 4, 2]), Some(Region::whole(grid)));
+        for corners in [
+            [0, 0, 0, 2],
+            [2, 0, 2, 2],
+            [3, 0, 2, 2],
+            [0, 1, 4, 1],
+            [0, 2, 4, 1],
+            [0, 0, 5, 2],
+            [0, 0, 4, 3],
+            [4, 0, 5, 2],
+            [0, 0, u32::MAX, 2],
+        ] {
+            assert_eq!(Region::new(grid, corners), None, "{corners:?}");
+        }
+        // A region of another grid selects no cells of this one.
+        let ours: Signature = "4x2:0000000000000000".parse().unwrap();
+        let other = Region::new(Grid::new(2, 2).unwrap(), [0, 0, 2, 2]).unwrap();
+        assert_eq!(ours.distance_in(&ours, other), None);
+        let coarse: Signature = "2x2:00000000".parse().unwrap();
+        assert_eq!(ours.distance_in(&coarse, Region::whole(grid)), None);
+    }
+
+    #[test]
+    fn a_grid_has_one_text() {
+        assert_eq!(Grid::DEFAULT.to_string(), "32x24");
+        assert_eq!("32x24".parse(), Ok(Grid::DEFAULT));
+        assert_eq!("64x1".parse(), Ok(Grid::new(64, 1).unwrap()));
+        assert_eq!(ours_grid("1x1:00"), Grid::new(1, 1).unwrap());
+        for text in [
+            "", "32", "32x", "x24", "0x24", "65x24", "032x24", "+32x24", "32X24", "32x24:",
+            "32 x24", "32x24 ",
+        ] {
+            assert_eq!(
+                text.parse::<Grid>(),
+                Err(ParseSignatureError::Grid),
+                "{text:?}"
+            );
+        }
+    }
+
+    fn ours_grid(signature: &str) -> Grid {
+        signature.parse::<Signature>().unwrap().grid()
     }
 
     #[test]

@@ -1903,6 +1903,9 @@ mod rollback;
 #[path = "cartridge_run/state.rs"]
 mod state;
 
+#[path = "cartridge_run/route.rs"]
+mod route;
+
 #[cfg(feature = "room")]
 #[path = "cartridge_run/room.rs"]
 mod room;

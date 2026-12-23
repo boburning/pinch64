@@ -16,7 +16,9 @@ pub struct PictureOptions {
     /// pixel bytes are exactly those the field's digest covers. NNNNNN is
     /// the request number, counted from 0 like script fields. A request
     /// that scans out no picture has no file. Files are new: an existing
-    /// one stops the run after that request and fails it.
+    /// one stops the run after that request and fails it. The directory
+    /// must hold no other output of the run, such as --scanout or
+    /// --state-out: name those elsewhere.
     #[arg(long, value_name = "DIR", requires_all = ["render", "shot_fields"])]
     shots: Option<PathBuf>,
     /// The requests --shots writes: a comma list of N, A..B (from A up to

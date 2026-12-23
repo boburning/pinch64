@@ -23,7 +23,7 @@ fn startup_failure(stage: &str) -> Value {
 }
 
 /// Run and expect a startup failure at `stage` whose message has `text`.
-fn refused(rom: &Path, arguments: &[&str], stage: &str, text: &str) {
+pub(super) fn refused(rom: &Path, arguments: &[&str], stage: &str, text: &str) {
     let (output, json) = run_json(rom, arguments);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{arguments:?}: {stderr}");
@@ -42,7 +42,7 @@ fn without(mut report: Value, members: &[&str]) -> Value {
     report
 }
 
-fn fields(report: &Value) -> &[Value] {
+pub(super) fn fields(report: &Value) -> &[Value] {
     report["fields"].as_array().unwrap()
 }
 
@@ -60,7 +60,7 @@ fn header_lines(file: &[u8]) -> [String; 2] {
 }
 
 /// The text report of a run, whatever its exit status.
-fn run_text(rom: &Path, arguments: &[&str]) -> (Output, String) {
+pub(super) fn run_text(rom: &Path, arguments: &[&str]) -> (Output, String) {
     let output = pinch64(&[&["cartridge", "run"], arguments, &[rom.to_str().unwrap()]].concat());
     let text = String::from_utf8(output.stdout.clone()).unwrap();
     (output, text)
@@ -349,6 +349,23 @@ fn a_state_file_for_another_run_is_refused_before_the_first_request() {
         let moved = scratch.file("moved.state", &moved);
         refuse(&rom, with(&resume(&moved)), "resume", cut_short);
     }
+    // A second `render-scale` line, under a digest that holds, is named
+    // as the header line it is, and not as another build's machine state.
+    let lines = header - "request 3\nrender-scale none\n".len();
+    let covered = [&file[lines..header], b"render-scale 2\n", &file[header..]].concat();
+    let mut repeated = format!(
+        "pinch64-cartridge-state 1\nsha256 {}\n",
+        sha256_hex(&covered)
+    )
+    .into_bytes();
+    repeated.extend(covered);
+    let repeated = scratch.file("repeated.state", &repeated);
+    refuse(
+        &rom,
+        with(&resume(&repeated)),
+        "resume",
+        "the state file's header has a line this build does not read, `render-scale 2`, after `render-scale`",
+    );
     // A file past the size this command reads, without reading it all.
     let large = scratch.0.join("large.state");
     let sparse = std::fs::File::create(&large).unwrap();
