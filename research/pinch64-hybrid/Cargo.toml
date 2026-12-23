@@ -12,5 +12,8 @@ pinch64-native = { path = "../../crates/pinch64-native" }
 libc = { version = "0.2", default-features = false }
 sha2 = { version = "0.11.3", default-features = false }
 
+[dev-dependencies]
+pinch64-core = { path = "../../crates/pinch64-core", features = ["rdp-output-window"] }
+
 [build-dependencies]
 cc = "1.2"

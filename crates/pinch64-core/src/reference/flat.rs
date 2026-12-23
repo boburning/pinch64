@@ -803,6 +803,7 @@ impl Machine {
                     cop0.enter_address_error(&self.cpu, address, access);
                     self.cpu.pc = cop0.general_vector();
                     self.flush_cpu_pipeline();
+                    self.pay_flat_stall();
                     break ExecutionExit::AddressErrorDelivered { address, access };
                 }
             }
@@ -830,7 +831,8 @@ impl Machine {
         }
     }
 
-    /// Deliver a postponed watch or an interrupt between slices.
+    /// Deliver a postponed watch or an interrupt, between slices or before a
+    /// step that brings the devices to the CPU's time.
     fn sample_flat_events(&mut self) -> Option<ExecutionExit> {
         let displaced = self.displaced_slot();
         let deferred = self.cpu_stall.is_some_and(|stall| stall.interrupt_delay);

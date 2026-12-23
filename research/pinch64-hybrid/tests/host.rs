@@ -59,6 +59,7 @@ fn mtc0(rt: u32, rd: u32) -> u32 {
 const COUNT: u32 = 9;
 const COMPARE: u32 = 11;
 const STATUS: u32 = 12;
+const EPC: u32 = 14;
 
 /// Fill 64 by 24 pixels at 0x200000 with a color.
 const FILL: [[u32; 2]; 8] = [
@@ -492,6 +493,27 @@ fn signal_guest() -> Vec<u32> {
     words
 }
 
+/// Each pass runs `faulting`, whose handler steps over it.
+fn fault_guest(faulting: u32) -> Vec<u32> {
+    let mut words = vec![mtc0(ZERO, STATUS)];
+    let handler = [
+        mfc0(K0, EPC),
+        immediate(ADDIU, K0, K0, 4),
+        mtc0(K0, EPC),
+        0,
+        0,
+        0,
+        ERET,
+        0,
+    ];
+    put(&mut words, 0x8000, 0x180, &handler);
+    words.extend([immediate(ADDIU, 0, S1, 0), immediate(LUI, 0, T0, 0x8020)]);
+    let pass = words.len();
+    words.extend([immediate(ADDIU, S1, S1, 1), faulting, 0]);
+    again(&mut words, pass);
+    words
+}
+
 /// The RSP submits long lists and sums DPC_CURRENT and DPC_STATUS. The CPU
 /// only counts, so that it runs whole slices.
 fn list_guest() -> Vec<u32> {
@@ -701,6 +723,8 @@ impl Host {
 impl Run {
     /// Draw as the renderer would: the guest submits only fills of one area.
     fn draw(&mut self) {
+        // The window would clock the RSP beside the slices.
+        assert!(!self.machine.can_extend_pending_draw());
         let list = self.machine.take_rdp_commands().unwrap();
         assert!(!list.incomplete);
         let mut fills = Vec::new();
@@ -748,7 +772,10 @@ impl Run {
             match report.exit {
                 ExecutionExit::EventDue { .. } => break,
                 ExecutionExit::RdpOutputPending => self.draw(),
-                ExecutionExit::BudgetExhausted | ExecutionExit::InterruptDelivered => {}
+                ExecutionExit::BudgetExhausted
+                | ExecutionExit::InterruptDelivered
+                | ExecutionExit::AddressErrorDelivered { .. }
+                | ExecutionExit::SoftwareExceptionDelivered { .. } => {}
                 exit => panic!("{exit:?} at {:x?}", self.machine.observe_cpu().pc),
             }
         }
@@ -973,6 +1000,31 @@ fn instructions_cost_one_and_three_quarter_ticks() {
             "{ticks} in {passes} passes"
         );
     }
+}
+
+/// JustFire measures five cycles for a SYSCALL and six for a load fault, one
+/// of them outside what is owed. A misaligned store owes nothing here.
+#[test]
+fn a_delivered_exception_pays_the_time_it_owes() {
+    let pass_ticks = |guest: fn() -> Vec<u32>| {
+        let mut run = Run::new(Host {
+            guest,
+            ..Host::default()
+        });
+        run.run_until(GuestTime::from_ticks(4_000_000));
+        let start = (run.machine.observe_cpu().time, run.register(S1));
+        run.run_until(GuestTime::from_ticks(5_000_000));
+        let ticks = run.machine.observe_cpu().time.ticks() - start.0.ticks();
+        ticks as f64 / (run.register(S1) - start.1) as f64
+    };
+    let store = pass_ticks(|| fault_guest(immediate(SW, T0, 0, 1)));
+    let load = pass_ticks(|| fault_guest(immediate(LW, T0, T1, 1)));
+    let syscall = pass_ticks(|| fault_guest(0x0c));
+    assert!((load - store - 5.0).abs() < 0.1, "{load} against {store}");
+    assert!(
+        (syscall - store - 4.0).abs() < 0.1,
+        "{syscall} against {store}"
+    );
 }
 
 #[test]
