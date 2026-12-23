@@ -509,6 +509,11 @@ fn refused<T>(connection: &Connection) -> Result<T, Error> {
     };
     Err(if closed_with(NOT_INVITED) {
         Error::NotInvited
+    } else if connection
+        .close_reason()
+        .is_some_and(|error| turned_away(&error))
+    {
+        Error::Busy
     } else if closed_with(TOO_LATE) {
         Error::TooLate
     } else {
@@ -527,11 +532,16 @@ fn no_common_version(error: &ConnectionError) -> bool {
     }
 }
 
-/// Whether the host refused the connection: its room is taken, or too many
-/// are at the door.
+/// Whether the host refused the connection, or dropped it before the
+/// handshake was over, when QUIC cannot say more: its room is taken, or too
+/// many are at the door.
 fn turned_away(error: &ConnectionError) -> bool {
     matches!(error, ConnectionError::ConnectionClosed(close)
-        if close.error_code == quinn::TransportErrorCode::CONNECTION_REFUSED)
+    if matches!(
+        close.error_code,
+        quinn::TransportErrorCode::CONNECTION_REFUSED
+            | quinn::TransportErrorCode::APPLICATION_ERROR
+    ))
 }
 
 fn mask(ports: [bool; 4]) -> u8 {
