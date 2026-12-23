@@ -7,6 +7,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -95,7 +96,7 @@ class Recipe(TemporaryFiles):
         for key in ("CARGO_BUILD_BUILD_DIR", "CARGO_TARGET_DIR"):
             self.assertEqual(Path(env[key]), self.root / "target")
         source = self.root / "src"
-        player.map_paths(env, source, source / "vendor")
+        player.map_paths(env, source, source / "vendor", [source / "vendor/aws-lc-sys-1"])
         mapped = env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
         self.assertLess(mapped.index(f"--remap-path-prefix={source}=/pinch64"),
                         mapped.index(f"--remap-path-prefix={source / 'vendor'}=/vendor"))
@@ -108,8 +109,20 @@ class Recipe(TemporaryFiles):
         source = self.root / "new build/src"
         for registry in (self.root / "home/registry/src/index", source / "vendor"):
             env = player.build_environment(self.root, EPOCH, False, {})
-            player.map_paths(env, source, registry)
-            self.assertIn("/d1trimfile:" + str(registry), env["CL"])
+            sdl, aws_lc = registry / "sdl3-src-3.4.22", registry / "aws-lc-sys-0.48.0"
+            # Its build script names its sources by an 8.3 path, in which the
+            # crate's own name depends on its neighbors. A volume without
+            # those names returns the path itself.
+            for short in (self.root / "INDEX~1/AWS-LC~2.0", registry / "AWS-LC~2.0", aws_lc):
+                with patch.object(player, "short_path", lambda p: short if p == aws_lc else p):
+                    player.map_paths(env, source, registry, [sdl, aws_lc])
+                # A quoted argument doubles the backslash before its quote.
+                trims = [t.strip(' "').rstrip(os.sep) + os.sep
+                         for t in env["CL"].split("/d1trimfile:")[1:]]
+                for crate in (sdl, aws_lc, short):
+                    file = str(crate / "src/file.c")
+                    # One match, so that MSVC has no choice.
+                    self.assertEqual([t for t in trims if file.startswith(t)], [f"{crate}{os.sep}"])
             self.assertIn("-Clink-arg=/Brepro", env["CARGO_ENCODED_RUSTFLAGS"])
             self.assertIn("-Clink-arg=/DEBUG:NONE", env["CARGO_ENCODED_RUSTFLAGS"])
             self.assertEqual(env["CMAKE_GENERATOR"], "Ninja")
@@ -136,6 +149,29 @@ class Recipe(TemporaryFiles):
             with self.assertRaisesRegex(player.Failure, "pinch64"):
                 player.check_paths(image, roots)
         player.check_paths(b"D:/new build-extra/src/file.rs", roots)
+        short = PureWindowsPath("D:/NEWBUI~1/src")
+        with patch.object(player, "short_path", lambda path: short):
+            with self.assertRaisesRegex(player.Failure, "local source path"):
+                player.check_paths(b"d:\\newbui~1\\SRC\\file.c", roots)
+
+    def test_images_that_differ_name_the_text_that_does(self):
+        same = b"\0shared text\0"
+        first, second = player.differing_text(
+            same + b"AWS-LC~1.0/crypto/err.c\0short", same + b"AWS-LC~2.0/crypto/err.c\1"
+        )
+        self.assertEqual(first, [b"AWS-LC~1.0/crypto/err.c"])
+        self.assertEqual(second, [b"AWS-LC~2.0/crypto/err.c"])
+        noise = b"\0".join(b" %07d" % n for n in range(100))
+        first, _ = player.differing_text(noise + b"\0crypto/err.c", b"")
+        self.assertEqual((first[0], len(first)), (b"crypto/err.c", 20))
+
+    @unittest.skipUnless(sys.platform == "win32", "8.3 names")
+    def test_a_short_path_names_the_same_folder(self):
+        folder = self.root / "a folder with a long name"
+        folder.mkdir()
+        self.assertTrue(player.short_path(folder).samefile(folder))
+        missing = self.root / "missing"
+        self.assertEqual(player.short_path(missing), missing)
 
     def test_crt_uses_x64_toolset_family_and_known_release_files_only(self):
         for version, family in (("14.40.1", 143), ("14.44.2", 143), ("14.52.3", 145)):
@@ -371,6 +407,7 @@ class Rebuild(TemporaryFiles):
         def build(source, work, commit, renderer, epoch, offline, pgo):
             self.assertFalse(offline or pgo)
             self.write(work / "unpacked/README", b"same")
+            self.write(work / "unpacked" / player.PLAYER, b"same")
             return self.write(work / "package", work.name.encode()), {}
 
         with patch.object(player, "run", side_effect=[COMMIT, RENDERER, str(EPOCH)]), \

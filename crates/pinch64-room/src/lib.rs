@@ -260,21 +260,32 @@ impl Guest {
     /// Reach the host an invitation names, trying again until `wait` has
     /// passed while nothing answers.
     pub fn join(invite: &Invite, wait: Duration) -> Result<Self, Error> {
+        Ok(Self::join_unless(invite, wait, || false)?.expect("nothing stops this"))
+    }
+
+    /// As [`join`](Self::join), but `None` soon after `stop` says so. The
+    /// host then takes the next guest.
+    pub fn join_unless(
+        invite: &Invite,
+        wait: Duration,
+        stop: impl Fn() -> bool,
+    ) -> Result<Option<Self>, Error> {
         let link = Link::guest(invite, wait)?;
         // The link gives up by itself after `wait`.
-        loop {
-            match link.answer(Duration::from_secs(1))? {
+        while !stop() {
+            match link.answer(Duration::from_millis(100))? {
                 None => {}
                 Some(Answer::Offer(offer)) => {
-                    return Ok(Self {
+                    return Ok(Some(Self {
                         link,
                         offer: *offer,
-                    });
+                    }));
                 }
                 Some(Answer::Refused(error)) => return Err(error),
                 Some(Answer::Open) => unreachable!("a room opens after the guest accepts"),
             }
         }
+        Ok(None)
     }
 
     pub fn offer(&self) -> &Offer {
@@ -285,15 +296,28 @@ impl Guest {
     /// opens only if it equals the host's. The host waits two minutes for
     /// this, and answers it within seconds.
     pub fn accept(self, ours: &Contract) -> Result<Room, Error> {
+        Ok(self
+            .accept_unless(ours, || false)?
+            .expect("nothing stops this"))
+    }
+
+    /// As [`accept`](Self::accept), but `None` soon after `stop` says so,
+    /// which leaves the host.
+    pub fn accept_unless(
+        self,
+        ours: &Contract,
+        stop: impl Fn() -> bool,
+    ) -> Result<Option<Room>, Error> {
         self.link.accept(ours);
-        loop {
-            match self.link.answer(Duration::from_secs(1))? {
+        while !stop() {
+            match self.link.answer(Duration::from_millis(100))? {
                 None => {}
-                Some(Answer::Open) => return Ok(Room(self.link)),
+                Some(Answer::Open) => return Ok(Some(Room(self.link))),
                 Some(Answer::Refused(error)) => return Err(error),
                 Some(Answer::Offer(_)) => unreachable!("one offer per guest"),
             }
         }
+        Ok(None)
     }
 }
 
