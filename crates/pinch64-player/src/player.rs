@@ -3661,7 +3661,7 @@ impl Active {
     /// When the game ended last, if it can go on from there now.
     fn continues_from(&self) -> Option<Arc<str>> {
         let (at, state) = self.left_off.as_ref()?;
-        self.refusal(state).is_none().then(|| at.clone())
+        (!self.save_blocked && self.refusal(state).is_none()).then(|| at.clone())
     }
 
     fn continue_game(&mut self) -> StateResult {
@@ -3683,13 +3683,19 @@ impl Active {
         }
     }
 
-    /// Keep where the game ends, once its progress is written. It is only a
-    /// convenience, so anything in the way leaves the earlier point.
+    /// Keep where the game ends, once its progress is written.
     fn keep_left_off(&self) {
-        let machine = self.session.machine();
+        let time = self.session.machine().observe_cpu().time;
         // A game opened for a moment has nothing to come back to.
-        let begun = machine.observe_cpu().time.ticks() >= 60 * pinch64_host::GUEST_TICKS_PER_SECOND;
-        if !begun || self.session.halted().is_some() || machine.cartridge_save_busy() {
+        if time.ticks() >= 60 * pinch64_host::GUEST_TICKS_PER_SECOND {
+            self.keep_end();
+        }
+    }
+
+    /// The point is only a convenience, so anything in the way leaves the
+    /// earlier one.
+    fn keep_end(&self) {
+        if self.session.halted().is_some() || self.session.machine().cartridge_save_busy() {
             return;
         }
         if let Some(state) = self.point() {
@@ -4658,6 +4664,7 @@ fn run(
                     }
                     output.hold = None;
                     let game = active.as_mut().unwrap();
+                    output.left_off = game.continues_from();
                     if game.fast.is_some() || game.slow {
                         output.reset_worker_run();
                         game.end_fast(&mut output);

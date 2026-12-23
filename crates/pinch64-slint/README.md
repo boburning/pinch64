@@ -655,7 +655,8 @@ keeps that speed.
 **Continue where you left off** on the pause menu goes back to the point where
 you ended this game last, or closed the window, and plays on from there. A
 notice at the start says when there is one. Pinch64 keeps that point by itself,
-apart from the slots, for the eight games you ended last. A game that ended in
+apart from the slots, for the eight games you ended last, and for each game you
+opened with a cheat file. A game that ended in
 its first minute keeps the earlier point. The row is there only while the point
 can load, by the same rules as a state below: not after an update that changed
 the emulation core, after newer saves, or with other Paks or cards. Nothing new

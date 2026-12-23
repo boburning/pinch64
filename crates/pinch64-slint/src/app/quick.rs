@@ -18,7 +18,7 @@ use crate::{AppWindow, Intent, PlayerMessages, StateSlotText};
 /// How long a notice stays over the game.
 const NOTICE: Duration = Duration::from_secs(2);
 /// The same for one that offers something to do.
-pub(super) const OFFER: Duration = Duration::from_secs(6);
+const OFFER: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -344,6 +344,14 @@ impl super::Desktop {
         }
     }
 
+    /// Say that a game that just opened can go on from where it ended last.
+    pub(super) fn offer_continue(&mut self, ui: &AppWindow, before: Phase) {
+        let opened = before == Phase::Home && self.view.phase == Phase::Playing;
+        if opened && self.view.left_off.is_some() {
+            self.tell_for(ui.global::<PlayerMessages>().get_left_off(), OFFER);
+        }
+    }
+
     /// A notice over the game during play, or the pause menu's status.
     pub(super) fn tell(&mut self, text: SharedString) {
         self.tell_for(text, NOTICE);
@@ -354,6 +362,7 @@ impl super::Desktop {
         if self.view.phase == Phase::Playing {
             self.notice = Some((text, Instant::now() + time));
         } else {
+            self.notice = None;
             self.message = text;
         }
     }

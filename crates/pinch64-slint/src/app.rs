@@ -1066,14 +1066,8 @@ impl Desktop {
         let enter_game = next.phase == Phase::Playing
             && next.pending == Pending::None
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
-        let opened = self.view.phase == Phase::Home && next.phase == Phase::Playing;
-        self.view = next;
-        if opened && self.view.left_off.is_some() {
-            self.tell_for(
-                ui.global::<crate::PlayerMessages>().get_left_off(),
-                quick::OFFER,
-            );
-        }
+        let before = std::mem::replace(&mut self.view, next).phase;
+        self.offer_continue(ui, before);
         if self.listed_open
             && (self.view.phase != Phase::Home || self.view.pending == Pending::None)
         {
@@ -1166,11 +1160,12 @@ impl Desktop {
         if self.drop_offer.is_some() && !self.idle() {
             self.drop_offer = None;
         }
-        let notice = self.notice();
         // A result belongs to its session: leave none for object navigation.
         if !matches!(self.view.phase, Phase::Playing | Phase::Paused) {
             self.told.0 = SharedString::default();
+            self.notice = None;
         }
+        let notice = self.notice();
         let view = &self.view;
         let text = ui.global::<crate::PlayerMessages>();
         let changed = view.save_blocked && feedback::progress_changed(view);
@@ -1379,6 +1374,52 @@ fn picture_rows_follow_the_file_in_use() {
         let screen = ui.get_screen();
         assert_eq!((screen.picture_scope, screen.crop), (scope, 2), "{own:?}");
         assert_eq!(screen.display_editable, editable, "{own:?} {readable}");
+    }
+    Desktop::finish(app).unwrap();
+}
+
+#[test]
+fn a_game_that_opens_says_where_it_can_go_on() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let ui = AppWindow::new().unwrap();
+    let startup = crate::startup::Startup {
+        profile: root.path().to_owned(),
+        brand: None,
+        game: None,
+        exit_after_game: false,
+        fullscreen: false,
+        add_on: None,
+    };
+    let app = Desktop::connect(&ui, startup).unwrap();
+    const OFFER: &str = "Pause to continue where you left off";
+    for (before, phase, point, notice) in [
+        (Phase::Home, Phase::Playing, true, OFFER),
+        (Phase::Home, Phase::Playing, false, ""),
+        // The pause menu has the row.
+        (Phase::Home, Phase::Paused, true, ""),
+        (Phase::Paused, Phase::Playing, true, ""),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.notice = None;
+        desktop.view.phase = phase;
+        desktop.view.left_off = point.then(|| "2026-12-22 17:05".into());
+        desktop.offer_continue(&ui, before);
+        assert_eq!(desktop.notice(), notice, "{before:?} {phase:?} {point}");
+    }
+    // It does not reach the next game.
+    {
+        let desktop = &mut *app.borrow_mut();
+        desktop.view.phase = Phase::Playing;
+        desktop.offer_continue(&ui, Phase::Home);
+        desktop.project(&ui);
+        assert_eq!(ui.get_screen().notice, OFFER);
+        desktop.view.phase = Phase::Home;
+        desktop.project(&ui);
+        desktop.view.phase = Phase::Playing;
+        desktop.project(&ui);
+        assert_eq!(ui.get_screen().notice, "");
+        desktop.view.phase = Phase::Home;
     }
     Desktop::finish(app).unwrap();
 }

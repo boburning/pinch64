@@ -2125,10 +2125,6 @@ fn play_a_minute(active: &mut Active) {
     }
 }
 
-fn end_here(active: &Active) {
-    active.state_files.keep_left_off(&active.point().unwrap());
-}
-
 #[test]
 fn a_game_goes_on_from_where_it_ended() {
     let scratch = Scratch::new("left-off");
@@ -2180,7 +2176,7 @@ fn a_game_with_newer_progress_starts_over() {
     let scratch = Scratch::new("left-off-progress");
     let mut active = waiting_game(&scratch.0);
     step(&mut active);
-    end_here(&active);
+    active.keep_end();
     let save = |active: &mut Active, fill| {
         let save = vec![fill; FLASH_BYTES].into_boxed_slice();
         active.session.reset_with_save(save).unwrap();
@@ -2221,7 +2217,7 @@ fn only_the_games_that_ended_last_keep_a_point() {
         // Slots last until the player deletes them.
         old(&format!("{age}.state"), 100 + age);
     }
-    end_here(&active);
+    active.keep_end();
     let left = |name: String| states.join(name).exists();
     for age in 1..=9 {
         assert_eq!(left(format!("{age}-end.state")), age <= 7, "{age}");
@@ -2245,24 +2241,8 @@ fn the_pause_menu_offers_where_the_game_ended() {
     play_a_minute(&mut first);
     first.keep_left_off();
     drop(first);
-    let profile = scratch.0.clone();
-    let mut player = Player::spawn(move |exchange, requests| {
-        let opened = Opened {
-            active: waiting_game(&profile),
-            game_ports: None,
-            game_display: GameDisplay::default(),
-            cheats: None,
-        };
-        let active = {
-            let mut output = exchange.output.lock().unwrap();
-            let active = opened.publish(&mut output);
-            output.phase = Phase::Playing;
-            active
-        };
-        run(exchange, requests, &|| {}, Some(active))
-    })
-    .unwrap();
     let idle = |view: &Observation| view.pending == Pending::None;
+    let mut player = play(&scratch.0, waiting_game);
     let view = wait_for(&mut player, &|view| view.phase == Phase::Playing);
     assert!(view.left_off.is_some());
     assert!(!player.request(Action::Continue), "only while paused");
@@ -2287,4 +2267,107 @@ fn the_pause_menu_offers_where_the_game_ended() {
     wait_for(&mut player, &|view| view.phase == Phase::Home);
     assert!(file.exists());
     player.finish().unwrap();
+
+    // So does a player that stops with the game open.
+    let mut player = play(&scratch.0, waiting_game);
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &idle);
+    assert!(player.request(Action::Continue));
+    wait_for(&mut player, &idle);
+    fs::remove_file(&file).unwrap();
+    player.finish().unwrap();
+    assert!(file.exists());
+}
+
+/// A player with `game` open and playing.
+fn play(profile: &Path, game: fn(&Path) -> Active) -> Player {
+    let profile = profile.to_owned();
+    let (opened, ready) = mpsc::channel();
+    let player = Player::spawn(move |exchange, requests| {
+        let game = Opened {
+            active: game(&profile),
+            game_ports: None,
+            game_display: GameDisplay::default(),
+            cheats: None,
+        };
+        let active = {
+            let mut output = exchange.output.lock().unwrap();
+            let active = game.publish(&mut output);
+            output.phase = Phase::Playing;
+            active
+        };
+        opened.send(()).unwrap();
+        run(exchange, requests, &|| {}, Some(active))
+    })
+    .unwrap();
+    ready.recv_timeout(ADVANCE_TIMEOUT).unwrap();
+    player
+}
+
+#[test]
+fn a_stopped_game_or_an_unfinished_save_keeps_the_earlier_point() {
+    let scratch = Scratch::new("left-off-busy");
+    let mut active = flash_guest(&scratch.0, 0x31);
+    active.keep_end();
+    let file = kept_state(&scratch.0);
+    let earlier = fs::read(&file).unwrap();
+    step(&mut active);
+    assert!(active.session.machine().cartridge_save_busy());
+    assert!(active.point().is_some());
+    active.keep_end();
+    assert!(fs::read(&file).unwrap() == earlier);
+    drop(active);
+
+    let scratch = Scratch::new("left-off-stopped");
+    let mut code = guest::vi_ntsc(0x2000);
+    // A misaligned store in its own handler never ends.
+    code.extend([
+        0x3c08_a000, // lui t0, RDRAM
+        0x3c09_ac00, // lui t1, sw zero, 1(zero)
+        0x3529_0001, // ori t1, t1, 1
+        0xad09_0180, // sw t1, 0x180(t0), the exception handler
+        0xac00_0001, // sw zero, 1(zero)
+    ]);
+    let mut active = boot(&scratch.0, "stop.z64", guest::rom(code));
+    active.keep_end();
+    let file = kept_state(&scratch.0);
+    let earlier = fs::read(&file).unwrap();
+    active.session.run_field_with_ports([None; gamepad::PORTS]);
+    assert!(active.session.halted().is_some());
+    active.keep_end();
+    assert!(fs::read(&file).unwrap() == earlier);
+}
+
+#[test]
+fn a_point_that_cannot_load_is_not_offered() {
+    // Closing during a save is refused, and the game stays open.
+    let scratch = Scratch::new("left-off-refused");
+    let active = flash_guest(&scratch.0, 0x31);
+    active.keep_end();
+    drop(active);
+    let mut player = play(&scratch.0, |profile| {
+        let bytes = fs::read(profile.join("erase.z64")).unwrap();
+        boot(profile, "erase.z64", bytes)
+    });
+    assert!(player.observe(false).left_off.is_some());
+    // The guest begins its save before the first field.
+    wait_for(&mut player, &|view| view.revision.field >= 1);
+    assert!(player.request(Action::Return {
+        discard_programming: false
+    }));
+    let view = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert_eq!(view.phase, Phase::Paused);
+    assert!(view.save_programming && view.left_off.is_none());
+    assert!(!player.request(Action::Continue));
+    drop(player);
+
+    // Nor while progress still has to be written.
+    let scratch = Scratch::new("left-off-blocked");
+    let active = waiting_game(&scratch.0);
+    active.keep_end();
+    drop(active);
+    let mut active = waiting_game(&scratch.0);
+    assert!(active.continues_from().is_some());
+    active.save_blocked = true;
+    assert!(active.continues_from().is_none());
 }
