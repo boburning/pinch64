@@ -136,6 +136,8 @@ pub enum StateResult {
     Idle,
     Captured,
     Loaded,
+    /// The game is back where it was before the last load.
+    Undone,
     CaptureUnavailable,
     SavePending,
     ProtectProgress,
@@ -152,6 +154,24 @@ pub enum StateResult {
     Unreadable,
     Restarted,
     RestartFailed,
+}
+
+impl StateResult {
+    /// Whether the game went to another point.
+    fn moved(self) -> bool {
+        matches!(self, Self::Loaded | Self::Undone)
+    }
+}
+
+/// What [`Action::UndoLoad`] would do.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UndoLoad {
+    #[default]
+    Nothing,
+    /// Go back to before the last load.
+    Undo,
+    /// Go back to before the last undo.
+    Redo,
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -464,6 +484,7 @@ pub struct Observation {
     pub state_unkept: u32,
     /// Whether that is so for the current slot.
     pub slot_unkept: bool,
+    pub undo_load: UndoLoad,
     pub state_result: StateResult,
     pub pak_result: PakResult,
     pub recovery: Recovery,
@@ -614,6 +635,9 @@ pub enum Action {
     SetCheats(Cheats),
     CaptureState,
     LoadState,
+    /// Return to where the game was before the last load, or before the
+    /// last undo. Only this session has that point.
+    UndoLoad,
     /// While playing, hold timed play, or run one guest request if already
     /// held. Game input stays live, so the step uses the controls held now.
     Advance,
@@ -918,6 +942,7 @@ struct Output {
     states: Saved,
     /// Set by the state writer, beside the worker.
     state_unkept: Arc<Unkept>,
+    undo_load: UndoLoad,
     state_result: StateResult,
     pak_result: PakResult,
     recovery: Recovery,
@@ -1028,7 +1053,7 @@ impl Output {
 
     fn finish_state_action(&mut self, result: StateResult, halted: bool) {
         self.state_result = result;
-        if matches!(result, StateResult::Loaded | StateResult::Recovered) {
+        if result.moved() || result == StateResult::Recovered {
             self.phase = Phase::Paused;
             self.problem = Problem::None;
         } else if halted {
@@ -1036,7 +1061,7 @@ impl Output {
             self.phase = Phase::Interrupted;
             self.problem = Problem::GameStopped;
         }
-        if result == StateResult::Loaded {
+        if result.moved() {
             // The restored SI may be at a different point in a transfer.
             self.pak_result = PakResult::Idle;
             self.save_copy = None;
@@ -1913,6 +1938,11 @@ impl Player {
             {
                 Pending::LoadingState
             }
+            (Action::UndoLoad, Phase::Paused, Pending::None)
+                if output.undo_load != UndoLoad::Nothing =>
+            {
+                Pending::LoadingState
+            }
             (Action::LoadState, Phase::Interrupted, Pending::None)
                 if output.state_result == StateResult::RecoverRenderer =>
             {
@@ -2330,6 +2360,7 @@ impl Player {
                     reconnect_port: None,
                     state_slot: output.state_slot,
                     has_state: output.states[output.state_slot].is_some(),
+                    undo_load: output.undo_load,
                     state_saved: output.states[output.state_slot].clone().unwrap_or_default(),
                     state_unkept: output
                         .state_unkept
@@ -3228,6 +3259,9 @@ struct Active {
     progress: Progress,
     /// Each slot's state of this session, or its kept one once it was read.
     states: [Option<Arc<State>>; STATE_SLOTS],
+    /// Where the game was before the last load, or before its undo.
+    undo: Option<State>,
+    undo_load: UndoLoad,
     state_files: StateFiles,
     pacer: Pacer,
     fast: Option<FastRun>,
@@ -3390,6 +3424,8 @@ impl Active {
                 native: pinch64_core::NativeCpu::default(),
                 progress,
                 states: Default::default(),
+                undo: None,
+                undo_load: UndoLoad::Nothing,
                 state_files,
                 pacer: Pacer::new(60.0),
                 fast: None,
@@ -3517,6 +3553,7 @@ impl Active {
 
     fn restart(&mut self, exchange: &Exchange) {
         self.session.reset();
+        (self.undo, self.undo_load) = (None, UndoLoad::Nothing);
         #[cfg(feature = "native-cpu")]
         self.native.restart();
         self.mixer.clear(&exchange.audio);
@@ -3530,16 +3567,21 @@ impl Active {
         })
     }
 
-    fn capture_state(&mut self, slot: usize) -> StateResult {
-        let Some(state) = self.session.snapshot() else {
-            return StateResult::CaptureUnavailable;
-        };
-        let state = Arc::new(State {
-            snapshot: state,
+    /// This point of the session, unless it can't be saved here.
+    fn point(&self) -> Option<State> {
+        Some(State {
+            snapshot: self.session.snapshot()?,
             mounted: Mounted::new(&self.session, &self.progress),
             cheats: self.session.cheats().cloned(),
             earlier: false,
-        });
+        })
+    }
+
+    fn capture_state(&mut self, slot: usize) -> StateResult {
+        let Some(state) = self.point() else {
+            return StateResult::CaptureUnavailable;
+        };
+        let state = Arc::new(state);
         self.state_files.write(slot, state.clone());
         self.states[slot] = Some(state);
         StateResult::Captured
@@ -3567,12 +3609,55 @@ impl Active {
                 Err(refused) => return refused,
             },
         };
+        match self.enter(&state) {
+            Ok(before) => {
+                self.keep_undo(before, UndoLoad::Undo);
+                StateResult::Loaded
+            }
+            Err(refused) => refused,
+        }
+    }
+
+    /// Go back to before the last load. The point left here takes its place,
+    /// so doing it again returns.
+    fn undo_load(&mut self) -> StateResult {
+        if self.save_blocked {
+            return StateResult::SavePending;
+        }
+        let Some(state) = self.undo.take() else {
+            return StateResult::LoadFailed;
+        };
+        match (self.enter(&state), self.undo_load) {
+            (Ok(before), UndoLoad::Redo) => {
+                self.keep_undo(before, UndoLoad::Undo);
+                StateResult::Loaded
+            }
+            (Ok(before), _) => {
+                self.keep_undo(before, UndoLoad::Redo);
+                StateResult::Undone
+            }
+            (Err(refused), _) => {
+                self.undo = Some(state);
+                refused
+            }
+        }
+    }
+
+    fn keep_undo(&mut self, before: Option<State>, next: UndoLoad) {
+        self.undo_load = before.as_ref().map_or(UndoLoad::Nothing, |_| next);
+        self.undo = before;
+    }
+
+    /// Continue from a state and return where the game was, if that could be
+    /// kept. A refused state changes nothing.
+    fn enter(&mut self, state: &State) -> Result<Option<State>, StateResult> {
+        let now = Mounted::new(&self.session, &self.progress);
         let State {
             snapshot: state,
             mounted,
             cheats,
             earlier,
-        } = &*state;
+        } = state;
         // A cartridge clock's control and block 1 are progress. Its time
         // goes back with a state of this session, and the file keeps that
         // time when the session ends; libretro's save protection refuses any
@@ -3583,22 +3668,23 @@ impl Active {
         if !state.matches_save(&self.session)
             || steady(state.cartridge_clock()) != steady(self.session.cartridge_clock())
         {
-            return StateResult::ProtectProgress;
+            return Err(StateResult::ProtectProgress);
         }
         if *mounted != now {
-            return StateResult::DifferentPaks;
+            return Err(StateResult::DifferentPaks);
         }
         // A Game Boy cartridge's RAM is progress, and so is its timer,
         // which matches only at the same guest tick.
         if !state.matches_transfer_pak_saves(&self.session) {
-            return StateResult::ProtectProgress;
+            return Err(StateResult::ProtectProgress);
         }
         if !state.matches_controller_paks(&self.session) {
-            return StateResult::ProtectControllerPak;
+            return Err(StateResult::ProtectControllerPak);
         }
         // A state goes back into a session with the cheats it was saved
         // with. Play then goes on with those chosen since, as if they had
         // changed right after the load.
+        let before = self.point();
         let clock = self.session.cartridge_clock().filter(|_| *earlier);
         let chosen = self.session.cheats().cloned();
         self.session.set_cheats(cheats.clone());
@@ -3611,15 +3697,15 @@ impl Active {
                 }
                 #[cfg(feature = "native-cpu")]
                 self.native.restart();
-                StateResult::Loaded
+                Ok(before)
             }
             Err(error) => {
                 report_error!("load save state: {error}");
-                if self.session.renderer_recovery_pending() {
+                Err(if self.session.renderer_recovery_pending() {
                     StateResult::RecoverRenderer
                 } else {
                     StateResult::LoadFailed
-                }
+                })
             }
         }
     }
@@ -4418,6 +4504,7 @@ fn run(
                 active.restart(exchange);
                 let mut output = exchange.output.lock().unwrap();
                 output.vulkan = VulkanDevice::attached(&active.session);
+                output.undo_load = active.undo_load;
                 output.retire_frame(&active.session);
                 output.save_copy = None;
                 output.pak_result = PakResult::Idle;
@@ -4433,7 +4520,7 @@ fn run(
                 }
                 output.pending = Pending::None;
             }
-            Action::CaptureState | Action::LoadState => {
+            Action::CaptureState | Action::LoadState | Action::UndoLoad => {
                 if let Some(active) = &mut active {
                     // A step can halt the game after a capture was admitted
                     // in play. Keep the previous state then.
@@ -4448,9 +4535,10 @@ fn run(
                             StateResult::CaptureUnavailable
                         }
                         Action::CaptureState => active.capture_state(slot),
+                        Action::UndoLoad => active.undo_load(),
                         _ => active.load_state(slot),
                     };
-                    if result == StateResult::Loaded {
+                    if result.moved() {
                         active.mixer.clear(&exchange.audio);
                     }
                     let mut output = exchange.output.lock().unwrap();
@@ -4472,7 +4560,8 @@ fn run(
                         output.states[slot] = Some(saved_at(SystemTime::now()));
                     }
                     output.finish_state_action(result, active.session.halted().is_some());
-                    if result == StateResult::Loaded {
+                    output.undo_load = active.undo_load;
+                    if result.moved() {
                         output.retire_frame(&active.session);
                         output.inspect_progress(&active.session, None);
                     }

@@ -203,6 +203,7 @@ fn active_session(session: &mut Value, view: &Observation) {
         StateResult::Idle => "Idle",
         StateResult::Captured => "Captured",
         StateResult::Loaded => "Loaded",
+        StateResult::Undone => "Undone",
         StateResult::CaptureUnavailable => "CaptureUnavailable",
         StateResult::SavePending => "SavePending",
         StateResult::ProtectProgress => "ProtectProgress",

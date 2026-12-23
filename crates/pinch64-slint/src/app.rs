@@ -740,6 +740,7 @@ impl Desktop {
                         | Intent::StateSlot
                         | Intent::Capture
                         | Intent::Load
+                        | Intent::UndoLoad
                         | Intent::Restart
                 )
         {
@@ -832,6 +833,10 @@ impl Desktop {
             Intent::Load if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.focus = Intent::Load;
                 self.player.request(Action::LoadState)
+            }
+            Intent::UndoLoad if stopped && self.progress.page == progress::Page::Progress => {
+                self.progress.focus = Intent::UndoLoad;
+                self.player.request(Action::UndoLoad)
             }
             Intent::Restart if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.ask(Question::Restart, &self.view)
@@ -1370,7 +1375,7 @@ fn picture_rows_follow_the_file_in_use() {
 }
 
 #[test]
-fn game_progress_accepts_the_slot_row() {
+fn game_progress_accepts_its_state_rows() {
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();
     let ui = AppWindow::new().unwrap();
@@ -1383,15 +1388,17 @@ fn game_progress_accepts_the_slot_row() {
         add_on: None,
     };
     let app = Desktop::connect(&ui, startup).unwrap();
-    for (page, reaches) in [
-        (progress::Page::Progress, true),
-        (progress::Page::SaveDetails, false),
+    for (page, row, reaches) in [
+        (progress::Page::Progress, Intent::StateSlot, true),
+        (progress::Page::SaveDetails, Intent::StateSlot, false),
+        (progress::Page::Progress, Intent::UndoLoad, true),
+        (progress::Page::SaveDetails, Intent::UndoLoad, false),
     ] {
         let desktop = &mut *app.borrow_mut();
         desktop.view.phase = Phase::Paused;
         desktop.progress.page = page;
         desktop.progress.focus = Intent::Back;
-        desktop.request(&ui, Intent::StateSlot);
+        desktop.request(&ui, row);
         // Only a request that is taken looks at the player again, which
         // has no game and returns to the first page.
         let taken = desktop.progress.page == progress::Page::Menu;

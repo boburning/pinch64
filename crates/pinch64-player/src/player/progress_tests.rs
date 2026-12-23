@@ -86,6 +86,8 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         session,
         progress,
         states: Default::default(),
+        undo: None,
+        undo_load: UndoLoad::Nothing,
         state_files,
         pacer: Pacer::new(60.0),
         fast: None,
@@ -2026,4 +2028,81 @@ fn a_cartridge_clock_goes_back_only_with_a_state_of_this_session() {
     assert!(active.session.set_cartridge_clock(later));
     assert_eq!(active.load_state(0), StateResult::Loaded);
     assert_eq!(active.session.cartridge_clock(), Some(later));
+}
+
+#[test]
+fn a_load_can_be_undone_and_redone() {
+    let scratch = Scratch::new("undo-load");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let digest = |active: &Active| active.session.machine().state_digest();
+    step(&mut active);
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    let saved = digest(&active);
+    step(&mut active);
+    let played = digest(&active);
+    assert_eq!(active.undo_load, UndoLoad::Nothing);
+    assert_eq!(active.load_state(0), StateResult::Loaded);
+    assert_eq!((digest(&active), active.undo_load), (saved, UndoLoad::Undo));
+    // Back to where it was, and then to where it was undone.
+    step(&mut active);
+    let later = digest(&active);
+    assert_eq!(active.undo_load(), StateResult::Undone);
+    assert_eq!(
+        (digest(&active), active.undo_load),
+        (played, UndoLoad::Redo)
+    );
+    assert_eq!(active.undo_load(), StateResult::Loaded);
+    assert_eq!((digest(&active), active.undo_load), (later, UndoLoad::Undo));
+
+    // A refused load keeps the point, and the slots stay as they were.
+    assert_eq!(active.load_state(1), StateResult::Unreadable);
+    assert_eq!(active.undo_load(), StateResult::Undone);
+    assert_eq!(digest(&active), played);
+    assert!(active.states[1].is_none());
+
+    // Cheats chosen since stay on.
+    let now = Cheats::parse("80003004 0001", 4 << 20).unwrap();
+    active.session.set_cheats(Some(now.clone()));
+    assert_eq!(active.undo_load(), StateResult::Loaded);
+    assert_eq!(active.session.cheats(), Some(&now));
+}
+
+#[test]
+fn undoing_a_load_cannot_replace_newer_progress() {
+    let scratch = Scratch::new("undo-progress");
+    let mut active = flash_guest(&scratch.0, 0x31);
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    assert_eq!(active.load_state(0), StateResult::Loaded);
+    finish_erase(&mut active);
+    let before = active.session.machine().state_digest();
+    for _ in 0..2 {
+        assert_eq!(active.undo_load(), StateResult::ProtectProgress);
+        assert_eq!(active.session.machine().state_digest(), before);
+        assert_eq!(active.undo_load, UndoLoad::Undo);
+    }
+}
+
+#[test]
+fn a_paused_game_undoes_a_load_until_it_restarts() {
+    let (_scratch, mut player) = advancing_player("undo-row", true);
+    wait_for(&mut player, &|view| view.revision.field >= 2);
+    let idle = |view: &Observation| view.pending == Pending::None;
+    let act = |player: &mut Player, action| {
+        assert!(player.request(action));
+        let view = wait_for(player, &idle);
+        assert_eq!(view.phase, Phase::Paused);
+        (view.state_result, view.undo_load)
+    };
+    act(&mut player, Action::Pause);
+    assert!(!player.request(Action::UndoLoad));
+    act(&mut player, Action::CaptureState);
+    let loaded = (StateResult::Loaded, UndoLoad::Undo);
+    let undone = (StateResult::Undone, UndoLoad::Redo);
+    assert_eq!(act(&mut player, Action::LoadState), loaded);
+    assert_eq!(act(&mut player, Action::UndoLoad), undone);
+    assert_eq!(act(&mut player, Action::UndoLoad), loaded);
+    let restarted = (StateResult::Restarted, UndoLoad::Nothing);
+    assert_eq!(act(&mut player, Action::Restart), restarted);
+    assert!(!player.request(Action::UndoLoad));
+    player.finish().unwrap();
 }
