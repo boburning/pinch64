@@ -715,8 +715,9 @@ impl Rsp {
     }
 
     /// Run words that each take `cost` half ticks from `time` until the RSP
-    /// halts or fewer than `cost` remain before `target`, as [`crate::Machine`] does under
-    /// the flat contract when every word takes this step. A read sees
+    /// halts or fewer than `cost` remain before `target`, as
+    /// [`crate::Machine`] does under the flat contract when every word takes
+    /// this step. A read sees
     /// `view` at its tick. With `pass`, steady poll laps pass as they do
     /// there. Returns the time reached and the laps passed.
     #[cfg(feature = "flat-runtime")]

@@ -6,8 +6,9 @@
 //! ordinary instructions over this machine's registers and RDRAM. Anything
 //! it does not implement, including every device register, COP0 operation,
 //! exception and unusual arithmetic case, returns to [`Machine::step`].
-//! Nothing recognizes a title, a library or a routine. The one word that is
-//! looked for is the RSP's read of DPC_CURRENT, for the wait described below.
+//! Nothing recognizes a title, a library or a routine. On the RSP, the one
+//! word that is looked for is the read of DPC_CURRENT, for the wait described
+//! below.
 //!
 //! The declared contract (C2) differs from the reference one:
 //! * no guest cache is modeled, so memory is coherent and CACHE does nothing;
