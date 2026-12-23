@@ -654,7 +654,8 @@ impl Rsp {
 
     /// The words in one lap after the DPC_CURRENT `read` that has just run,
     /// when the words after it lead back to the read and leave everything
-    /// as it is now once the read returns the same value again.
+    /// as it is now once the read returns the same value again. They may
+    /// change the register that the read sets, which the read sets again.
     ///
     /// This runs the words ahead with the ordinary step and then puts the
     /// registers and the position back. It runs only words that can set
@@ -667,8 +668,9 @@ impl Rsp {
         /// More words than any wait seen takes, and few enough to try often.
         const LONGEST: u64 = 16;
         // The read is no branch, so no slot is pending after it.
-        debug_assert!(!self.taken_slot && self.resume_pc.is_none());
-        if self.halted || self.single_step || self.pc != (pc + 4) & Self::PC_MASK {
+        let pending = self.taken_slot || self.resume_pc.is_some();
+        let follows = self.pc == (pc + 4) & Self::PC_MASK;
+        if self.halted || self.single_step || pending || !follows {
             return None;
         }
         let (registers, position) = (self.registers, self.pc);
@@ -698,20 +700,22 @@ impl Rsp {
         lap
     }
 
-    /// Whether `word`, if the step runs it, can change only scalar registers
-    /// and the position: arithmetic, loads, jumps and branches. BREAK, stores
-    /// and every coprocessor word are not such words.
+    /// Whether `word`, if [`Self::step`] runs it, can change only scalar
+    /// registers and the position: arithmetic, loads, jumps and branches.
+    /// BREAK, stores and every coprocessor word are not such words. The
+    /// step may still refuse one of these, which sets nothing else either.
     #[cfg(feature = "flat-runtime")]
     fn sets_only_scalars(word: u32) -> bool {
         match word >> 26 {
-            0 => word & 63 != 0x0d,
+            // The shifts, JR, JALR and ADD to SLTU.
+            0 => matches!(word & 63, 0 | 2..=4 | 6..=9 | 0x20..=0x27 | 0x2a | 0x2b),
             1..=0x0f | 0x20 | 0x21 | 0x23..=0x25 | 0x27 => true,
             _ => false,
         }
     }
 
-    /// Run words that each take `cost` half ticks from `time` until fewer
-    /// than `cost` remain before `target`, as [`crate::Machine`] does under
+    /// Run words that each take `cost` half ticks from `time` until the RSP
+    /// halts or fewer than `cost` remain before `target`, as [`crate::Machine`] does under
     /// the flat contract when every word takes this step. A read sees
     /// `view` at its tick. With `pass`, steady poll laps pass as they do
     /// there. Returns the time reached and the laps passed.
@@ -725,7 +729,7 @@ impl Rsp {
         pass: bool,
     ) -> (u64, u64) {
         let mut passed = 0;
-        while target.saturating_sub(time) >= cost {
+        while !self.halted && target.saturating_sub(time) >= cost {
             let read = self.flat_current_read();
             let tick = time / 2;
             self.flat_step(&mut CurrentDpc { view, tick })

@@ -26,6 +26,14 @@ const STORE_COMPARED: u32 = 0xac09_0048; // sw t1, 0x48(zero)
 const VECTOR: u32 = 0x4a00_002c; // vxor v0, v0, v0
 const SP_STATUS: u32 = 0x400b_2000; // mfc0 t3, SP_STATUS
 const READ_NOWHERE: u32 = 0x4000_5000; // mfc0 zero, DPC_CURRENT
+const COUNT_IN_RA: u32 = 0x27ff_0001; // addiu ra, ra, 1
+const STORE_BYTE: u32 = 0xa009_0048; // sb t1, 0x48(zero)
+const STORE_HALF: u32 = 0xa409_0048; // sh t1, 0x48(zero)
+const STORE_VECTOR: u32 = 0xe800_380a; // sdv v0[0], 0x50(zero)
+const LOAD_VECTOR: u32 = 0xc800_380a; // ldv v0[0], 0x50(zero)
+const TO_VECTOR: u32 = 0x488a_0800; // mtc2 t2, v1[0]
+const TO_FLAGS: u32 = 0x48c0_0000; // ctc2 zero, VCO
+const TO_SP_STATUS: u32 = 0x4080_2000; // mtc0 zero, SP_STATUS
 
 /// An RSP at the first of `words`, with `t1` holding `compared`.
 fn probe(words: &[u32], compared: u32) -> RspProbe {
@@ -88,7 +96,24 @@ fn passed_laps_leave_what_running_them_leaves() {
         lap
     };
     let (sixteen, seventeen) = (long(16), long(17));
-    let programs: [(&str, &[u32], bool); 20] = [
+    // The read is the last word of IMEM and its lap goes on at the first.
+    let mut wrapped = vec![BACK_2, NOP, KEEP, COUNT, RECORD, 0x0800_03ff, NOP];
+    wrapped.resize(1023, NOP);
+    wrapped.push(READ);
+    // A lap that looks idle but for one word that sets more than a scalar
+    // register, or a scalar register that the others never use.
+    let with = |word| [READ, word, BACK_3, NOP, KEEP, COUNT, RECORD, AGAIN, NOP];
+    let others = [
+        ("a lap that counts in ra", with(COUNT_IN_RA)),
+        ("a lap that stores a byte", with(STORE_BYTE)),
+        ("a lap that stores a halfword", with(STORE_HALF)),
+        ("a lap that stores from a vector", with(STORE_VECTOR)),
+        ("a lap that loads a vector", with(LOAD_VECTOR)),
+        ("a lap that moves to a vector", with(TO_VECTOR)),
+        ("a lap that moves to the vector flags", with(TO_FLAGS)),
+        ("a lap that writes SP_STATUS", with(TO_SP_STATUS)),
+    ];
+    let mut programs: Vec<(&str, &[u32], bool)> = vec![
         (
             "read and compare",
             &[READ, BACK_2, NOP, KEEP, COUNT, RECORD, AGAIN, NOP],
@@ -286,7 +311,13 @@ fn passed_laps_leave_what_running_them_leaves() {
             ],
             false,
         ),
+        ("a read in the last word of IMEM", &wrapped, true),
     ];
+    programs.extend(
+        others
+            .iter()
+            .map(|(name, words)| (*name, &words[..], false)),
+    );
     for (name, words, waits) in programs {
         for cost in [1, 2, 3, 4, 7] {
             for window in [7, 9, 13, 100, 6_144, 10_000] {
@@ -348,13 +379,23 @@ impl Sequence {
     }
 }
 
-/// A word that is not a branch or a jump, over t0 to t3 and two DMEM words.
+/// A register: mostly t0 to t3, sometimes zero, s0 or ra.
+fn register(sequence: &mut Sequence) -> u32 {
+    match sequence.below(12) {
+        0 => 0,
+        1 => 16,
+        2 => 31,
+        other => 8 + other % 4,
+    }
+}
+
+/// A word that is not a branch or a jump, over those registers and a few
+/// DMEM bytes.
 fn plain(sequence: &mut Sequence) -> u32 {
-    let mut register = || 8 + sequence.below(4);
-    let (a, b, c) = (register(), register(), register());
-    let address = 0x40 + 4 * sequence.below(2);
+    let (a, b, c) = (register(sequence), register(sequence), register(sequence));
+    let address = 0x40 + [0, 4, 5, 6][sequence.below(4) as usize];
     let small = [0xffff, 0, 1, 8][sequence.below(4) as usize];
-    match sequence.below(16) {
+    match sequence.below(20) {
         0..=3 => 0x4000_5000 | a << 16, // mfc0 a, DPC_CURRENT
         4 => 0x4000_5000,               // mfc0 zero, DPC_CURRENT
         5 | 6 => 0x2400_0000 | a << 21 | a << 16 | small, // addiu a, a, small
@@ -363,20 +404,28 @@ fn plain(sequence: &mut Sequence) -> u32 {
         9 => a << 21 | b << 16 | c << 11 | 0x2b, // sltu c, a, b
         10 | 11 => 0x8c00_0000 | a << 16 | address, // lw a, address(zero)
         12 => 0xac00_0000 | a << 16 | address, // sw a, address(zero)
+        13 => 0xa000_0000 | a << 16 | address, // sb a, address(zero)
+        14 => 0xa400_0000 | a << 16 | address, // sh a, address(zero)
+        15 => 0x9000_0000 | a << 16 | address, // lbu a, address(zero)
+        16 => 0x3c00_0000 | a << 16 | small, // lui a, small
         _ => NOP,
     }
 }
 
 /// A branch or jump at `index` to one of the first `length` words.
 fn transfer(sequence: &mut Sequence, index: u32, length: u32) -> u32 {
-    let (a, b) = (8 + sequence.below(4), 8 + sequence.below(4));
+    let (a, b) = (register(sequence), register(sequence));
     let target = sequence.below(length);
     let offset = target.wrapping_sub(index + 1) & 0xffff;
-    match sequence.below(6) {
+    match sequence.below(10) {
         0 | 1 => 0x1000_0000 | a << 21 | b << 16 | offset, // beq a, b
         2 => 0x1400_0000 | a << 21 | b << 16 | offset,     // bne a, b
         3 => 0x1000_0000 | a << 21 | offset,               // beq a, zero
         4 => 0x1c00_0000 | a << 21 | offset,               // bgtz a
+        5 => 0x0401_0000 | a << 21 | offset,               // bgez a
+        6 => 0x0411_0000 | a << 21 | offset,               // bgezal a
+        7 => 0x0c00_0000 | target,                         // jal
+        8 => a << 21 | 8,                                  // jr a
         _ => 0x0800_0000 | target,                         // j
     }
 }

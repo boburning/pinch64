@@ -6,7 +6,8 @@
 //! ordinary instructions over this machine's registers and RDRAM. Anything
 //! it does not implement, including every device register, COP0 operation,
 //! exception and unusual arithmetic case, returns to [`Machine::step`].
-//! No recognition of guest code is involved.
+//! Nothing recognizes a title, a library or a routine. The one word that is
+//! looked for is the RSP's read of DPC_CURRENT, for the wait described below.
 //!
 //! The declared contract (C2) differs from the reference one:
 //! * no guest cache is modeled, so memory is coherent and CACHE does nothing;
@@ -29,7 +30,8 @@
 //! for. After a read of DPC_CURRENT, the core's own step runs the next words
 //! ahead. If they lead back to the read and have set nothing but scalar
 //! registers, back to what these held, the lap is idle. The registers and
-//! the position are then put back.
+//! the position are then put back. The words tried are bounded at a count
+//! above the waits seen in shipped microcode. A longer wait runs every lap.
 //!
 //! All guest state stays in [`Machine`], so a snapshot needs no engine state.
 
@@ -592,8 +594,13 @@ impl Machine {
     /// whole idle laps after it that end by `target` and read the same value.
     /// Only a DPC write changes what CURRENT will report, and a lap makes
     /// none, so the view taken now is what each passed read would have seen.
-    /// The device advance before a passed read would only have retired what
-    /// the next advance retires.
+    ///
+    /// Each passed read would also have advanced the RDP to its own tick,
+    /// which retires arrived commands and raises the interrupt of a due
+    /// Sync Full. Nothing sees that earlier than it sees the next advance:
+    /// a lap reads no other device register, and such a command is a
+    /// device deadline, so the devices advance to the CPU's time before
+    /// the CPU runs on. Digests and snapshots take the RDP at that time.
     fn pass_steady_polls(&mut self, read: (u16, u32), read_at: u64, target: u64, cost: u64) {
         let (Some(rsp), Some(dp), Some(flat)) =
             (self.rsp.as_mut(), self.dp.as_ref(), self.flat.as_mut())
