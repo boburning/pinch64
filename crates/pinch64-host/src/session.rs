@@ -4,7 +4,7 @@
 //! on before any of them boots.
 //!
 //! ```text
-//! pinch64-session-contract 2
+//! pinch64-session-contract 3
 //! core SHA256
 //! host SHA256
 //! render off|1|2
@@ -14,6 +14,7 @@
 //! cartridge save KIND television ntsc|pal clock no|yes
 //! program SHA256
 //! patches none|SHA256...
+//! cheats none|CODE[, CODE...]
 //! start boot ...
 //! ports none|PORT...
 //! timeline predict|delay REQUESTS
@@ -42,6 +43,10 @@
 //!   patches, and `patches` the SHA-256 of each applied patch file in order.
 //!   Two patch sets that give the same bytes still differ: initially, peers
 //!   agree on how the image was made as well as on its bytes.
+//! - `cheats` are the active [cheats](crate::cheats) in canonical spelling and
+//!   order. Every peer applies them before each request, and none has a
+//!   GameShark button. They are written out so that a peer without the cheat
+//!   file can take them from here.
 //! - `start` is a [script](crate::script) `start boot` line, which binds the
 //!   memory choices, the save, the cartridge clock and each controller's
 //!   accessory at boot by content.
@@ -61,7 +66,7 @@ use std::fmt::Write as _;
 use crate::movie::{Cartridge, Render};
 use crate::script::Start;
 
-const MAGIC: &str = "pinch64-session-contract 2";
+const MAGIC: &str = "pinch64-session-contract 3";
 
 const HOST_BUILD: [u8; 32] = include!(concat!(env!("OUT_DIR"), "/host_build.rs"));
 
@@ -83,7 +88,7 @@ pub fn renderer_build() -> Option<[u8; 32]> {
 
 /// The keys of a contract's lines after the first, in order, with what a
 /// difference in each means for the player.
-const LINES: [(&str, &str); 12] = [
+const LINES: [(&str, &str); 13] = [
     ("core", "another Pinch64 build or feature set"),
     (
         "host",
@@ -99,6 +104,7 @@ const LINES: [(&str, &str); 12] = [
     ),
     ("program", "another cartridge image"),
     ("patches", "other patches"),
+    ("cheats", "other cheats"),
     (
         "start",
         "other boot hardware or media (memory, EEPROM mode, save, clock or Paks)",
@@ -131,7 +137,7 @@ impl std::fmt::Display for Timeline {
 /// What one peer would boot, as a [`Contract`] text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contract {
-    lines: [String; 12],
+    lines: [String; 13],
 }
 
 /// Everything a peer resolved before boot, from which its contract is made.
@@ -149,6 +155,8 @@ pub struct ContractParts<'a> {
     pub program: &'a str,
     /// Each applied patch file's SHA-256 in lower-case hex, in order.
     pub patches: &'a [String],
+    /// The active cheats' [`lines`](crate::cheats::Cheats::lines).
+    pub cheats: &'a [String],
     /// A `Start::Boot`.
     pub start: &'a Start,
     pub connected: [bool; 4],
@@ -173,11 +181,11 @@ impl Contract {
             }
             line
         };
-        let list = |items: Vec<String>| {
+        let list = |items: Vec<String>, between: &str| {
             if items.is_empty() {
                 String::from("none")
             } else {
-                items.join(" ")
+                items.join(between)
             }
         };
         let engine = |native: bool| if native { "native" } else { "reference" };
@@ -199,9 +207,10 @@ impl Contract {
                 format!("rsp {}", engine(parts.native_rsp)),
                 parts.cartridge.to_string(),
                 format!("program {}", parts.program),
-                format!("patches {}", list(parts.patches.to_vec())),
+                format!("patches {}", list(parts.patches.to_vec(), " ")),
+                format!("cheats {}", list(parts.cheats.to_vec(), ", ")),
                 parts.start.to_string(),
-                format!("ports {}", list(ports)),
+                format!("ports {}", list(ports, " ")),
                 format!("timeline {}", parts.timeline),
             ],
         }
@@ -265,6 +274,16 @@ impl Contract {
             .position(|&(name, _)| name == key)
             .expect("a contract line's key");
         &self.lines[index][key.len() + 1..]
+    }
+
+    /// The active cheats, one code per line for
+    /// [`Cheats::parse`](crate::cheats::Cheats::parse), which checks them:
+    /// [`Contract::parse`] does not. Empty without cheats.
+    pub fn cheats(&self) -> String {
+        match self.value("cheats") {
+            "none" => String::new(),
+            codes => codes.replace(", ", "\n"),
+        }
     }
 
     /// The controllers connected for the session, or `None` if the line,
@@ -351,6 +370,7 @@ mod tests {
             },
             program: &"cd".repeat(32),
             patches,
+            cheats: &["81001000 0063".into(), "D0001000 0001".into()],
             start,
             connected,
             timeline: Timeline::Delay(3),
@@ -365,10 +385,10 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "pinch64-session-contract 2\ncore {}\nhost {}\nrender off\nrenderer none\n\
+                "pinch64-session-contract 3\ncore {}\nhost {}\nrender off\nrenderer none\n\
                  cpu native\nrsp reference\n\
                  cartridge save none television ntsc clock no\nprogram {}\n\
-                 patches {}\nstart boot expansion-pak pak {} port 3 rumble\nports 1 2\n\
+                 patches {}\ncheats 81001000 0063, D0001000 0001\nstart boot expansion-pak pak {} port 3 rumble\nports 1 2\n\
                  timeline delay 3\n",
                 "ab".repeat(32),
                 "12".repeat(32),
@@ -380,6 +400,9 @@ mod tests {
         let read = Contract::parse(&text).unwrap();
         assert_eq!(read, ours);
         assert!(read.differences(&ours).is_empty());
+        assert_eq!(read.cheats(), "81001000 0063\nD0001000 0001");
+        let bare = text.replace("81001000 0063, D0001000 0001", "none");
+        assert_eq!(Contract::parse(&bare).unwrap().cheats(), "");
         let none = contract(&start, &[], [false; 4]).to_text();
         assert!(none.contains("\npatches none\n") && none.contains("\nports none\n"));
     }
@@ -431,15 +454,15 @@ mod tests {
         let text = contract(&start(false, None), &[], [true; 4]).to_text();
         let lines: Vec<&str> = text.lines().collect();
         let refused = |text: String| Contract::parse(&text).unwrap_err();
-        assert!(refused(text.replacen("contract 2", "contract 1", 1)).contains("first line"));
+        assert!(refused(text.replacen("contract 3", "contract 2", 1)).contains("first line"));
         // A line missing, two swapped, one repeated, one extra.
         assert!(
-            refused(lines[..12].join("\n") + "\n").contains("line 13: expected a `timeline` line")
+            refused(lines[..13].join("\n") + "\n").contains("line 14: expected a `timeline` line")
         );
         let mut swapped = lines.clone();
         swapped.swap(1, 2);
         assert!(refused(swapped.join("\n") + "\n").contains("line 2: expected `core ...`"));
-        assert!(refused(format!("{text}ports 1\n")).contains("line 14: the contract has ended"));
+        assert!(refused(format!("{text}ports 1\n")).contains("line 15: the contract has ended"));
         assert!(refused(text.replace('\n', "\r\n")).contains("line feeds only"));
         assert!(refused(text.trim_end().to_owned()).contains("line feeds only"));
         assert!(refused(text.replace("render off", "render ")).contains("line 4"));

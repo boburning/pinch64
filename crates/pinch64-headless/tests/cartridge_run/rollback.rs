@@ -1260,7 +1260,7 @@ fn peers_join_only_when_they_would_boot_the_same_machine() {
     let text = std::fs::read_to_string(&contract).unwrap();
     let (_, plain) = run_json(&rom, &["--fields", "1", "--input", input.to_str().unwrap()]);
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], "pinch64-session-contract 2");
+    assert_eq!(lines[0], "pinch64-session-contract 3");
     assert!(lines[2].starts_with("host ") && lines[2].len() == 5 + 64);
     assert_eq!(
         lines[3..7],
@@ -1279,6 +1279,7 @@ fn peers_join_only_when_they_would_boot_the_same_machine() {
         &lines[9..],
         [
             "patches none",
+            "cheats none",
             "start boot",
             "ports 1 2 3 4",
             "timeline predict"

@@ -21,9 +21,9 @@ const GUEST: [bool; 4] = [false, true, false, false];
 fn contract(program: &str, ports: &str, timeline: &str) -> Contract {
     let digest = "ab".repeat(32);
     Contract::parse(&format!(
-        "pinch64-session-contract 2\ncore {digest}\nhost {digest}\nrender off\nrenderer none\n\
+        "pinch64-session-contract 3\ncore {digest}\nhost {digest}\nrender off\nrenderer none\n\
          cpu reference\nrsp reference\ncartridge save none television ntsc clock no\n\
-         program {}\npatches none\nstart boot\nports {ports}\ntimeline {timeline}\n",
+         program {}\npatches none\ncheats none\nstart boot\nports {ports}\ntimeline {timeline}\n",
         program.repeat(32)
     ))
     .unwrap()
@@ -702,6 +702,11 @@ fn an_offer_needs_two_players_and_a_delay_a_room_can_run() {
     assert!(refused("1", "delay 2", GUEST).contains("no controller"));
     assert!(refused("1 2", "delay 2", [false; 4]).contains("the guest has no port"));
     assert!(refused("2", "delay 2", GUEST).contains("the host has no port"));
+    let long = contract(&"cd".repeat(4096), "1 2", "delay 2");
+    let Err(Error::Terms(why)) = Offer::new(long, GUEST) else {
+        panic!("sent more than a guest reads");
+    };
+    assert!(why.contains("too many"));
     assert!(
         Offer::new(
             contract("cd", "1 2 3 4", "delay 15"),

@@ -38,8 +38,8 @@ use crate::ledger::{Ledger, MAX_DELAY};
 use crate::{Door, Error, Offer, Reason, tls};
 
 /// The largest setup message. A contract's lines are short, but one names
-/// every patch.
-const MESSAGE_LIMIT: usize = 64 * 1024;
+/// every patch and one every cheat code, of which this holds about 16,000.
+pub const MESSAGE_LIMIT: usize = 256 * 1024;
 /// How long a stranger may take to connect and show the invitation, and how
 /// many may try at once. As many as that can keep the invited guest out for
 /// as long as they come back. A guest gives the host as long to open the room

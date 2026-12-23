@@ -304,7 +304,7 @@ then needs:
 | Ownership and keeping progress | A designated local owner may export the confirmed cartridge progress. Each Pak has a named owner who may export their confirmed Pak separately. Others can keep a separate copy when the owner explicitly enables it. Use explicit destinations, backups, and existing durable-write policy. Never silently overwrite a participant's existing save or merge two branches of bytes. |
 | Speculation and interruption | The guest performs save operations normally in speculative state, including busy deadlines and reads of its own writes. Hold durable writes and output intents outside speculative state. Release eligible writes once from the confirmed branch, recover from a committed versioned session copy after crash/disconnect, and stop publication across an unresolved divergence. Where an online export is allowed, preserve the last agreed state and require explicit promotion outside the session. |
 | Audio, presentation and rumble | Re-execute guest AI and accessory behavior. For initially qualified online audio, buffer to a confirmed watermark where acceptable. If measured latency warrants early audible output, use a separate monotonic delivery frontier with deduplication and a bounded correction/fade policy. Never double-submit replayed PCM. Route rumble only to the owning local seat and deduplicate or deliver on confirmation. Clear pending host effects on abort/reset. |
-| Achievements and cheats | Disable standalone achievement submission and hardcore claims in initial online modes. A later integration needs explicit provider rules and confirmed, deduplicated events with account consent. Disable runtime cheats initially. A supported pre-applied ROM patch must have identical negotiated identity and explicit consent. Treat modified content separately in qualification. |
+| Achievements and cheats | Disable standalone achievement submission and hardcore claims in initial online modes. A later integration needs explicit provider rules and confirmed, deduplicated events with account consent. Runtime cheats are the host's, act for everybody, are named in the contract and are told to every player. A supported pre-applied ROM patch must have identical negotiated identity and explicit consent. Treat modified content separately in qualification. |
 | State slots, rewind, runahead and controls | Disable manual state loads, rewind, runahead and unilateral fast-forward/reset during standalone online play. Initially leave manual save states unavailable in online play. Schedule pause/resume and reset for an agreed boundary with acknowledgments and epoch changes where appropriate. Keep approved replay/export distinct from hotkeys. Ordinary offline controls remain available where independently qualified. |
 
 Check the loaded effective guest configuration and its integrity policy
@@ -685,8 +685,14 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   alone. The comparison finds faults and not cheating.
 - **Progress.** The player service starts every room without a save or Paks
   and keeps nothing of it. A BPS patch is applied on each computer from its
-  own file, and the terms name the result and the patch. Save states, cheats
-  and the speed controls do not work in a room.
+  own file, and the terms name the result and the patch. Save states and the
+  speed controls do not work in a room.
+- **Cheats.** The host's cheat codes are in its terms, and the guest takes
+  them from there: it needs no cheat file, and its own would not count. Both
+  apply them before every request, as in play alone, also after a restart.
+  The guest checks each code as if it came from a file, so it can only write
+  to the memory of the game, and `RoomView::cheats` tells its player.
+  Nobody has a GameShark button in a room.
 - **Pace.** Each player runs at the game's own pace and repays a wait for
   the other's entry like any other lag. The one who is ahead waits, so both
   go at the speed of the slower.

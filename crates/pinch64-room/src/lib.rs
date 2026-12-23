@@ -64,7 +64,7 @@ pub use invite::{Invite, NotAnInvite};
 pub use knock::{Code, KNOCKS};
 use ledger::Ledger;
 pub use ledger::MAX_DELAY;
-use link::{Answer, Link, Way};
+use link::{Answer, Link, MESSAGE_LIMIT, Way};
 pub use nearby::{Announcement, Search};
 use witness::Witness;
 
@@ -159,8 +159,13 @@ pub struct Offer {
 
 impl Offer {
     /// Check that the contract runs with an input delay of at most
-    /// [`MAX_DELAY`] and that both players have a connected port.
+    /// [`MAX_DELAY`], that both players have a connected port and that the
+    /// contract fits a message.
     pub fn new(contract: Contract, guest_ports: [bool; 4]) -> Result<Self, Error> {
+        // With a byte for the guest's ports.
+        if contract.to_text().len() >= MESSAGE_LIMIT {
+            return Err(Error::Terms("too many patches or cheat codes"));
+        }
         let connected = contract
             .connected()
             .ok_or(Error::Terms("the connected controllers are not readable"))?;

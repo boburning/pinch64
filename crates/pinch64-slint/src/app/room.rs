@@ -368,9 +368,9 @@ impl Desktop {
             RoomPlan::Host { .. } => (RoomStep::Hosting, Launch::HostRoom),
             RoomPlan::Join(_) | RoomPlan::Knock(_) => (RoomStep::Joining, Launch::JoinRoom),
         };
-        let add_on = patch.clone().map(AddOn::Patch);
+        let add_on = patch.map(AddOn::Patch);
         let name = launch::game_name(ui, &launch::file_name(&game), add_on.as_ref());
-        if self.player.open_room(game, patch, plan) {
+        if self.player.open_room(game, add_on, plan) {
             // A game played this way is not one to come back to alone.
             self.recents.opening(None);
             self.recovery = None;

@@ -4358,7 +4358,8 @@ Rust sources in `rdp` builds), the render setting, the renderer build
 (`none`, or the SHA-256 of the native sources the renderer was compiled
 from after the pinned patches), the CPU and RSP engines, what the core
 resolved from the image, the canonical SHA-256 of the image that boots,
-each `--patch` file's SHA-256 in order, the script's `start boot` line
+each `--patch` file's SHA-256 in order, the cheat codes (always `none`
+here), the script's `start boot` line
 (memory, EEPROM mode, save, clock and each port's Pak by content), the
 ports connected at the first request, and the timeline: `predict`, or
 `delay D` under `--delay`. `--join FILE` reads another peer's contract
@@ -4490,7 +4491,7 @@ them, and the same machine after every sixteenth, and a separate machine given t
 test changes the buttons that a single machine sees, and both players must
 stop at the same request. Restarts by either player, in play, from a pause and
 alone, must match a new machine for each start. They also cover refused
-actions, another game, a patched game with the same, another or no patch, giving up on either side, a player who asks to come in
+actions, another game, a patched game with the same, another or no patch, the host's cheats across a restart, giving up on either side, a player who asks to come in
 without an invitation, a host that was asked ten times, a stalled player,
 pauses that either side starts and ends, one who leaves and a game that
 halts. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,

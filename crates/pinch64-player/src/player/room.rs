@@ -134,6 +134,9 @@ pub struct RoomView {
     pub delay: u32,
     /// The game stands still until the other player's controllers arrive.
     pub waiting: bool,
+    /// The host's cheats act in the game, for both players. Known once a
+    /// guest has the host's terms.
+    pub cheats: bool,
     /// The other player is gone. Its controllers rest and the game goes on.
     pub departed: Option<Reason>,
     /// Who paused the game, while it is paused. Either player can resume it.
@@ -164,18 +167,35 @@ struct Machine {
 }
 
 impl Machine {
+    /// Take over the host's cheats. If they are not usable here, the
+    /// contract still differs from the host's.
+    fn take_cheats(&mut self, codes: &str) {
+        let rdram = if self.hardware.expansion_pak { 8 } else { 4 } << 20;
+        let cheats = Cheats::parse(codes, rdram)
+            .inspect_err(|error| report_error!("room: the host's cheats: {error}"));
+        self.session.set_cheats(cheats.ok());
+    }
+
     fn boot(
         (image, patch): (CartridgeImage, Option<[u8; 32]>),
+        add_on: Option<&AddOn>,
         rendered: bool,
     ) -> Result<Self, Problem> {
         let cartridge = Cartridge::of(&image);
         let hardware = LaunchHardware::for_play(&image, None, false).hardware;
+        let cheats = match add_on {
+            Some(AddOn::Cheats { file, on, .. }) => {
+                Some(read_cheats(file, on.as_deref(), &image, hardware)?.1)
+            }
+            _ => None,
+        };
         let mut session =
             CartridgeSession::boot_with_accessory(image.bytes().to_vec(), None, hardware, None)
                 .map_err(|error| {
                     report_error!("open game: {error}");
                     Problem::Boot
                 })?;
+        session.set_cheats(cheats);
         if rendered {
             // Both players name this scale in the contract.
             let renderer =
@@ -226,6 +246,7 @@ impl Machine {
             cartridge: self.cartridge,
             program: &hex(self.session.cartridge_sha256()),
             patches: self.patch.map(hex).as_slice(),
+            cheats: self.session.cheats().map_or(&[], Cheats::lines),
             start: &start,
             connected,
             timeline: Timeline::Delay(delay),
@@ -247,6 +268,7 @@ impl Machine {
     }
 
     fn run(&mut self, ports: Ports) -> CartridgeField {
+        self.session.apply_cheats();
         #[cfg(feature = "native-cpu")]
         return self
             .session
@@ -260,7 +282,7 @@ impl Machine {
 fn meet(
     exchange: &Exchange,
     wake: &Wake,
-    machine: &Machine,
+    machine: &mut Machine,
     plan: RoomPlan,
 ) -> Result<(Room, RoomView), Problem> {
     let stopped = || exchange.cancel_open.load(Ordering::Relaxed);
@@ -299,6 +321,7 @@ fn meet(
                 ports: ports.map(|seat| seat == RoomSeat::Host),
                 delay,
                 nearby: announced.is_some(),
+                cheats: machine.session.cheats().is_some(),
                 ..RoomView::default()
             };
             show(&view);
@@ -383,6 +406,8 @@ fn meet(
             let offer = guest.offer();
             view.ports = offer.guest_ports();
             view.delay = offer.delay();
+            machine.take_cheats(&offer.contract().cheats());
+            view.cheats = machine.session.cheats().is_some();
             if let Some(knock) = &mut view.knock {
                 knock.admitted = true;
             }
@@ -414,13 +439,14 @@ pub(super) fn play(
     requests: &Receiver<Action>,
     wake: &Wake,
     game: (CartridgeImage, Option<[u8; 32]>),
+    add_on: Option<&AddOn>,
     request: Request,
 ) -> Result<(), Problem> {
     if exchange.cancel_open.load(Ordering::Relaxed) {
         return Err(Problem::None);
     }
-    let mut machine = Machine::boot(game, request.rendered)?;
-    let (mut room, view) = meet(exchange, wake, &machine, request.plan)?;
+    let mut machine = Machine::boot(game, add_on, request.rendered)?;
+    let (mut room, view) = meet(exchange, wake, &mut machine, request.plan)?;
     let ours = view.ports;
     {
         let mut output = exchange.output.lock().unwrap();
@@ -808,7 +834,7 @@ mod tests {
     fn a_pause_asked_for_again_is_over_once() {
         let code = vec![0x1000_ffff, 0];
         let image = CartridgeImage::from_bytes(crate::guest::rom(code)).unwrap();
-        let machine = Machine::boot((image, None), false).unwrap();
+        let machine = Machine::boot((image, None), None, false).unwrap();
         let contract = machine.contract([true, true, false, false], 0);
         let offer = Offer::new(contract.clone(), [false, true, false, false]).unwrap();
         let here = [Ipv4Addr::LOCALHOST.into()];
