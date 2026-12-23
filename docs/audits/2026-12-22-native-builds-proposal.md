@@ -213,10 +213,10 @@ Native builds are still tested, because they are the goal and because some hosts
 
 **Routes.** Each game has a scoring route, written and frozen before discovery starts and kept from the agents and tools that build the map. Discovery uses its own routes and machine play.
 
-**Coverage scripts.** Each game also has a coverage script, frozen with its route and kept from discovery in the same way. The owner agreed to this on December 23, as [recorded on #1887](https://github.com/boburning/pinch64/issues/1887#issuecomment-8010158577). No route was frozen and discovery had not started.
+**Coverage scripts.** Each game also has a coverage script, frozen with its route and kept from discovery in the same way. The owner agreed to this on December 23, as [recorded on #1887](https://github.com/boburning/pinch64/issues/1887#issuecomment-8010158577). No route was frozen and discovery had not started when A1 changed.
 
 - **Why.** A scoring route must give the same play on two machines whose timing differs. It therefore cannot hold a fight, or anything else that runs on its own clock. A draft of the first route showed this: it passed every check but the one that adds idle requests, where play on its own clock no longer met the fixed input. A route alone would show A1 less of a game's code than a player reaches.
-- **What it is.** Fixed input with no waits, which includes the play that the route leaves out.
+- **What it is.** Fixed input with no waits, written on the exact machine to include the play that the route leaves out, with a list of the events that play reaches. The list, and how each event is recognised, are frozen with the script.
 - **How it is used.** A1 runs it on the interpreted base runtime. Its play there may differ from its play on the exact machine, and the share counts what that run retires. The scoring agent reports which of the script's listed events the scored run reached; that is not gated. The script is never compared across machines. A2 and A3 do not use it.
 
 | Question | What an agent does | Frozen measure |
@@ -427,6 +427,7 @@ The [reuse audit](2026-12-22-reuse-audit.md) sorts the whole repository into reu
 - The replay design was reviewed against the core and not built. Its log must also carry Count, Random and Cause reads, and floating-point Inexact must be masked.
 - 2× rendering has limits above native scale that are separate from D32: host Block and Tile uploads are off, interlaced fields keep native height, and scaled samples are lost on restore.
 - The thresholds in section 5 are proposals. No project result yet shows what share of play a map covers on a route or script it never saw.
+- A coverage script is written on the exact machine and scored on the base runtime. Nothing gates that its play there still reaches what it was written for; the reported events show it.
 - N64Recomp, N64ModernRuntime, RT64 and N64Recomp-X were not built or run. Their capabilities are from their own documentation and source, read on December 22, and from the [ecosystem survey](../ECOSYSTEM.md#recompilation-and-native-ports). The first research branch needed patched copies of the recompiler and runtime.
 - RT64's README says emulator support is "not available in this repository yet" and that widescreen and frame interpolation have "limited game support". Whether it draws on software Vulkan is unknown. That a display-list renderer saves most of the graphics work is from general knowledge of such renderers, not from a measurement.
 - Community code counts are from a reading of Project64's files on December 22: about 28 titles with frame-rate or lag fixes and about 39 with widescreen.
