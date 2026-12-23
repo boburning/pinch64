@@ -77,4 +77,3 @@ page the guest changed, because the sync waits for work already handed over.
 
 Guest output must be byte-identical with and without the variable. The script
 prints the hand-offs as a fourth step, with the count that needed no sync.
-
