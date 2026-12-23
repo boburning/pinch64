@@ -4490,7 +4490,7 @@ them, and the same machine after every sixteenth, and a separate machine given t
 test changes the buttons that a single machine sees, and both players must
 stop at the same request. Restarts by either player, in play, from a pause and
 alone, must match a new machine for each start. They also cover refused
-actions, another game, giving up on either side, a player who asks to come in
+actions, another game, a patched game with the same, another or no patch, giving up on either side, a player who asks to come in
 without an invitation, a host that was asked ten times, a stalled player,
 pauses that either side starts and ends, one who leaves and a game that
 halts. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,

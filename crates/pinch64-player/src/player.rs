@@ -415,6 +415,7 @@ pub struct Observation {
     pub writes: WriteStatus,
     pub save_digest: [u8; 32],
     /// The game's file, which `save_digest` differs from under a patch.
+    /// In a room, both name the patched game.
     pub source_digest: [u8; 32],
     /// The cheats of a game opened with a cheat file. It keeps its progress
     /// apart, even with all of them off.

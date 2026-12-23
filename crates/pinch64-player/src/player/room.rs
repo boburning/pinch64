@@ -76,8 +76,8 @@ pub enum RoomProblem {
     /// The host's player did not let this one in, or takes nobody without an
     /// invitation any more.
     TurnedAway,
-    /// The players have different games or Pinch64 builds. The error log
-    /// names every difference.
+    /// The players have different games, patches or Pinch64 builds. The
+    /// error log names every difference.
     Differs,
     /// The other player went away, or took too long.
     Gone,

@@ -335,7 +335,7 @@ export component RoomPanel inherits Frame {
                 }
             }
             if root.choosing : Line {
-                text: @tr("For two computers on the same network, with the same game file and the same Pinch64 download. Up to four can play, and the host sets how many on each computer. The first on each can use the keyboard, and everyone else needs a gamepad. The game starts from the beginning. Nothing from it is saved, and your own saves stay as they are.");
+                text: @tr("For two computers on the same network, with the same game file, patch and Pinch64 download. Up to four can play, and the host sets how many on each computer. The first on each can use the keyboard, and everyone else needs a gamepad. The game starts from the beginning. Nothing from it is saved, and your own saves stay as they are.");
                 color: Theme.secondary;
             }
             if root.ready && !root.asked && root.room.nearby : Line {

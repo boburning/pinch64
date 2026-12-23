@@ -484,8 +484,8 @@ keyboard and the second one the only gamepad, pause the game and choose
 **Gamepads…** to move it to controller 2. A gamepad that was disconnected is
 reconnected there too. Controls can't be edited during such a game.
 
-The game starts once both are ready. If a game file, patch or download differs, both
-are told, and the guest can try again.
+The game starts once both are ready. If a game file, patch or download
+differs, both are told, and the guest can try again.
 
 The game always starts from the beginning, with no Controller Pak, and its
 progress is not kept. Your own saves are not read or changed. Cheats
