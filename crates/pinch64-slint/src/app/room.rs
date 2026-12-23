@@ -291,6 +291,7 @@ impl Desktop {
             RoomAction::Here if choosing => desktop.rooms.change_seats(0),
             RoomAction::There if choosing => desktop.rooms.change_seats(1),
             RoomAction::Save if choosing => {
+                desktop.rooms.view.note = SharedString::default();
                 desktop.rooms.save = !desktop.rooms.save;
                 desktop.rooms.view.save = desktop.rooms.save;
             }
@@ -1428,6 +1429,10 @@ mod tests {
         assert!(rig.ui.get_room().note.contains("no save on this computer"));
         assert_eq!(rig.ui.get_screen().status, "");
         assert!(rig.ui.get_room().save && from().is_some());
+        // The advice goes once it is followed.
+        rig.press("Start from your save · On");
+        assert_eq!(rig.ui.get_room().note, "");
+        rig.press("Start from your save · Off");
         // Whoever opens the panel again chooses again.
         rig.tap(Key::Escape);
         rig.press("Play with another player…");

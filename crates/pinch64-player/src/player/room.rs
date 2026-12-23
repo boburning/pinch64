@@ -469,19 +469,25 @@ fn meet(
                 knock.admitted = true;
             }
             let contract = machine.contract(offer.connected(), offer.delay());
-            let mut room = guest
-                .accept_unless(&contract, stopped)
-                .map_err(|error| problem(&error))?
-                .ok_or(Problem::None)?;
-            match room.take_save() {
-                Some(bytes) => machine.insert_save(bytes)?,
-                None if view.save => {
+            let mut inserted = None;
+            let insert = |bytes| {
+                let result = machine.insert_save(bytes);
+                let ready = result.is_ok();
+                inserted = Some(result);
+                ready
+            };
+            let room = guest
+                .accept_unless(&contract, insert, stopped)
+                .map_err(|error| problem(&error))?;
+            match inserted {
+                Some(result) => result?,
+                None if view.save && room.is_some() => {
                     report_error!("room: the host named a save and gave none");
                     return Err(Problem::Room(RoomProblem::Gone));
                 }
                 None => {}
             }
-            Ok((room, view))
+            Ok((room.ok_or(Problem::None)?, view))
         }
     }
 }

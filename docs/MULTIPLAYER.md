@@ -636,7 +636,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   and the guest's ports. The guest answers with the contract of what it
   would boot. On any difference neither gets a room, and both learn every
   difference. The invitation stays good, so the guest can try again. No
-  ROM, firmware or save is sent; a save must already be the same file.
+  ROM or firmware is sent. A save that the terms name is sent only if the
+  host adds it (**Progress**), and must otherwise already be the same file.
 - **Play.** An entry is what a player holds when a request is about to run,
   and it applies the agreed 0 to 15 requests later on both sides. Every
   datagram repeats all entries the other player is not known to hold, and
@@ -687,9 +688,11 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   nothing of it. It starts without a save too, unless the host asks for a copy
   of the one of its ordinary play alone. The terms then name the save by its
   SHA-256, and the guest takes that line over into its own. The bytes come
-  with the message that opens the room, so only after everything else agreed,
-  and the guest checks them against the terms. It keeps them in memory for
-  that game. Nobody's own files change. A BPS patch is applied on each computer from its
+  only after everything else agreed, and the guest checks them against the
+  terms. The host opens the room once the guest says that its machine has
+  them, so that both start together and the fitted delay still holds. Whoever
+  the host lets in can get the save, also without the game if they changed
+  their Pinch64. The guest keeps the bytes in memory for that game. Nobody's own files change. A BPS patch is applied on each computer from its
   own file, and the terms name the result and the patch. Save states and the
   speed controls do not work in a room.
 - **Cheats.** The host's cheat codes are in its terms, and the guest takes

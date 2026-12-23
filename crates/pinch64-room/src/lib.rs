@@ -15,7 +15,8 @@
 //!    are equal, neither side gets a [`Room`], and each learns every
 //!    difference. No ROM or firmware travels. A cartridge save does only if
 //!    the host added it to the offer ([`Offer::with_save`]), and only after
-//!    the contracts agreed ([`Room::take_save`]).
+//!    the contracts agreed. The room then opens once the guest has loaded it
+//!    ([`Guest::accept_unless`]).
 //! 4. In the room, each player gives its controllers for every request
 //!    ([`Room::submit`]) and gets everybody's for the same request
 //!    ([`Room::take`]), which on both sides are the ones given `delay`
@@ -365,10 +366,10 @@ impl Host {
             Some(Answer::Knock(code)) => Arrival::Knock(code),
             Some(Answer::Withdrawn) => Arrival::Withdrawn,
             Some(Answer::Refused(error)) => Arrival::Refused(error),
-            Some(Answer::Open(save)) => {
-                Arrival::Joined(Room::new(self.link.take().expect("checked above"), save))
+            Some(Answer::Open) => {
+                Arrival::Joined(Room::new(self.link.take().expect("checked above")))
             }
-            Some(Answer::Offer(_)) => unreachable!("only a guest gets an offer"),
+            Some(Answer::Offer(_) | Answer::Save(_)) => unreachable!("only a guest gets an offer"),
         })
     }
 }
@@ -436,7 +437,7 @@ impl Guest {
                 }
                 Some(Answer::Knock(code)) => show(code),
                 Some(Answer::Refused(error)) => return Err(error),
-                Some(Answer::Open(_) | Answer::Withdrawn) => {
+                Some(Answer::Open | Answer::Save(_) | Answer::Withdrawn) => {
                     unreachable!("a room opens after the guest accepts")
                 }
             }
@@ -450,25 +451,32 @@ impl Guest {
 
     /// Answer with the contract of what this player would boot. The room
     /// opens only if it equals the host's. The host waits two minutes for
-    /// this, and answers it within seconds.
+    /// this, and answers it within seconds. A host that also gives its save
+    /// is one for [`accept_unless`](Self::accept_unless).
     pub fn accept(self, ours: &Contract) -> Result<Room, Error> {
-        Ok(self
-            .accept_unless(ours, || false)?
-            .expect("nothing stops this"))
+        self.accept_unless(ours, |_| false, || false)?
+            .ok_or(Error::Gone(Reason::Broken))
     }
 
     /// As [`accept`](Self::accept), but `None` soon after `stop` says so,
-    /// which leaves the host.
+    /// which leaves the host. If the host gives its save, `insert` gets it,
+    /// checked against the contract, and makes the machine start with it. The
+    /// room opens after that. `false` from it leaves as `stop` does.
     pub fn accept_unless(
         self,
         ours: &Contract,
+        mut insert: impl FnMut(Box<[u8]>) -> bool,
         stop: impl Fn() -> bool,
     ) -> Result<Option<Room>, Error> {
         self.link.accept(ours);
         while !stop() {
             match self.link.answer(Duration::from_millis(100))? {
                 None => {}
-                Some(Answer::Open(save)) => return Ok(Some(Room::new(self.link, save))),
+                Some(Answer::Save(save)) => match insert(save) {
+                    true => self.link.ready(),
+                    false => break,
+                },
+                Some(Answer::Open) => return Ok(Some(Room::new(self.link))),
                 Some(Answer::Refused(error)) => return Err(error),
                 Some(Answer::Offer(_) | Answer::Knock(_) | Answer::Withdrawn) => {
                     unreachable!("one offer per guest")
@@ -489,22 +497,14 @@ impl Guest {
 pub struct Room {
     link: Link,
     witness: Witness,
-    save: Option<Box<[u8]>>,
 }
 
 impl Room {
-    fn new(link: Link, save: Option<Box<[u8]>>) -> Self {
+    fn new(link: Link) -> Self {
         Self {
             link,
             witness: Witness::default(),
-            save,
         }
-    }
-
-    /// The cartridge save that this guest got from the host, once. It is the
-    /// one that the contract names, and the machine must start with it.
-    pub fn take_save(&mut self) -> Option<Box<[u8]>> {
-        self.save.take()
     }
 
     /// Give this player's controllers for the next request. Ports that are

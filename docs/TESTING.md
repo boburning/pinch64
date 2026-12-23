@@ -4481,7 +4481,7 @@ that a host takes over a way that is 0, 30 or 250 ms long. An invitation
 with silent, unusable and other computers' addresses leads to the host all
 the same, and a host for both kinds of address takes guests over each; the
 IPv6 part needs `::1` and must run in Linux CI. They do not cover two
-computers, a real network's multicast or IPv6, a save or Pak, or a halt.
+computers, a real network's multicast or IPv6, a Pak, or a halt.
 
 The [player service's room
 tests](../crates/pinch64-player/src/player/room_tests.rs) run two whole
@@ -4491,7 +4491,7 @@ them, and the same machine after every sixteenth, and a separate machine given t
 test changes the buttons that a single machine sees, and both players must
 stop at the same request. Restarts by either player, in play, from a pause and
 alone, must match a new machine for each start. They also cover refused
-actions, another game, a patched game with the same, another or no patch, the host's cheats across a restart, giving up on either side, a player who asks to come in
+actions, another game, a patched game with the same, another or no patch, the host's cheats and save across a restart, giving up on either side, a player who asks to come in
 without an invitation, a host that was asked ten times, a stalled player,
 pauses that either side starts and ends, one who leaves and a game that
 halts. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,
