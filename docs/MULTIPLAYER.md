@@ -596,6 +596,33 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   certificate and shows the secret inside the encrypted link, so it needs no
   key of its own. The invitation admits one guest, and only while the host
   waits. It is a bearer credential: whoever reads it can join.
+- **Nearby.** A host can also let in players of its local network who have no
+  invitation. The crate has this; the player service and the screens do not
+  use it yet.
+  - *Finding.* The host announces its address and port by multicast DNS
+    (`_pinch64._udp`), under a random name and only on the network of that
+    address. The announcement names no game, player or computer and holds
+    nothing of the invitation. A guest that searches gets the addresses.
+    Only private, link-local and loopback IPv4 addresses count.
+  - *Being let in.* Anyone can announce anything, so an announcement proves
+    nothing. The guest knocks over an encrypted link, both players see the
+    same six digits, and the host's player lets the guest in or turns it
+    away. Only a guest who was let in learns the terms. The guest's player
+    confirms nothing: a false host can let it in at once, so the digits must
+    stay in sight until the players have compared them.
+  - *Why the digits can be trusted.* A computer between the two has another
+    certificate towards the guest, so the digits differ but by chance. The
+    host commits to its random number before it sees the guest's, and shows
+    it only to the guest that its player is asked about. Without that, the
+    computer between could knock again and again until the digits fit. A
+    host takes ten knocks in all. Each of them, and each time the guest's
+    player tries, is one chance in 1,000,000 for that computer. It can make
+    the guest's try fail without digits, so a guest must not try again by
+    itself.
+  - *Bounds.* One player at a time waits at the door, for at most two
+    minutes, and the invited player still comes first. Anyone on the network
+    can knock, and so use up the ten or keep other uninvited players
+    waiting. The invitation then still works.
 - **Terms.** The host sends its [session contract](#deterministic-session-contract)
   and the guest's ports. The guest answers with the contract of what it
   would boot. On any difference neither gets a room, and both learn every
@@ -633,8 +660,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
 Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
 the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64
 only. Two real machines over IPv4 and IPv6 stay open, as does building the
-provider for Android. Also left for later slices: finding rooms on the local
-network, choosing the delay from the link, three and four players, rejoin,
+provider for Android. Also left for later slices: rooms found on the local
+network in the player, choosing the delay from the link, three and four players, rejoin,
 saves and Paks, and detecting machines that diverge.
 
 ### Observed envelope

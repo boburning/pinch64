@@ -6,7 +6,10 @@
 //! The guest opens one stream for setup. Each message is a little-endian
 //! `u32` length and that many bytes:
 //!
-//! 1. guest: the invitation's 16-byte secret;
+//! 1. guest: the invitation's 16-byte secret. Without one, nothing (an empty
+//!    message); then the host's 32-byte commitment to a number, the guest's
+//!    own 16-byte number, and the host's, and the host's player decides
+//!    ([`crate::knock`]);
 //! 2. host: a byte with the guest's ports (bit 0 is port 1), then the
 //!    contract's text;
 //! 3. guest: the text of its own contract;
@@ -23,12 +26,14 @@ use std::time::{Duration, Instant};
 
 use pinch64_host::session::Contract;
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinSet;
 
 use crate::invite::Invite;
+use crate::knock::{self, Code, KNOCKS, Nonce};
 use crate::ledger::Ledger;
-use crate::{Error, Offer, Reason, tls};
+use crate::{Door, Error, Offer, Reason, tls};
 
 /// The largest setup message. A contract's lines are short, but one names
 /// every patch.
@@ -39,7 +44,8 @@ const MESSAGE_LIMIT: usize = 64 * 1024;
 /// after it answered.
 const ADMISSION: Duration = Duration::from_secs(5);
 const STRANGERS: usize = 8;
-/// How long a guest may take to compare the offer and answer.
+/// How long a guest may take to compare the offer and answer, and the host's
+/// player to let one in who knocked.
 const DECISION: Duration = Duration::from_secs(120);
 /// How long after the last datagram an unanswered entry goes out again.
 const RESEND: Duration = Duration::from_millis(10);
@@ -53,9 +59,24 @@ const BROKEN: u32 = 1;
 const NOT_INVITED: u32 = 2;
 const DIFFERS: u32 = 3;
 const TOO_LATE: u32 = 4;
+const BUSY: u32 = 5;
+const TURNED_AWAY: u32 = 6;
+
+type Stream = (SendStream, RecvStream);
+
+/// How a guest comes to a host.
+pub enum Way {
+    Invited(Invite),
+    /// To a host at an address, to knock there.
+    Nearby(SocketAddr),
+}
 
 /// What the thread tells the player before the room is open.
 pub enum Answer {
+    /// The code of a guest who knocks, for both players.
+    Knock(Code),
+    /// Whoever knocked is gone.
+    Withdrawn,
     Offer(Box<Offer>),
     Refused(Error),
     Open,
@@ -102,6 +123,8 @@ pub struct Link {
     answers: mpsc::Receiver<Answer>,
     /// Takes the guest's contract, once.
     accept: Mutex<Option<oneshot::Sender<String>>>,
+    /// Takes the host's answer to a knock.
+    decide: UnboundedSender<(Code, bool)>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -122,10 +145,11 @@ impl Link {
         address: SocketAddr,
         offer: Offer,
         secret: [u8; 16],
+        door: Door,
     ) -> Result<(Self, SocketAddr, [u8; 32]), Error> {
         let (config, pin) = tls::server().map_err(Error::Setup)?;
         let (sender, opened) = mpsc::channel();
-        let link = Self::spawn(move |shared, answers, _| async move {
+        let link = Self::spawn(move |shared, answers, _, mut decided| async move {
             let endpoint = Endpoint::server(config, address)
                 .and_then(|endpoint| Ok((endpoint.local_addr()?, endpoint)));
             let (at, endpoint) = match endpoint {
@@ -136,9 +160,16 @@ impl Link {
                 }
             };
             let _ = sender.send(Ok(at));
+            let post = Post {
+                offer: &offer,
+                secret,
+                door,
+                pin,
+                answers: &answers,
+            };
             tokio::select! {
                 () = shared.left() => {}
-                welcomed = welcome(&endpoint, &offer, secret, &answers) => {
+                welcomed = post.welcome(&endpoint, &mut decided) => {
                     // Without one the socket failed. Ending says so.
                     let Some((connection, _stream)) = welcomed else {
                         return;
@@ -156,10 +187,15 @@ impl Link {
         Ok((link, at, pin))
     }
 
-    pub fn guest(invite: &Invite, wait: Duration) -> Result<Self, Error> {
-        let (config, other_host) = tls::client(invite.pin).map_err(Error::Setup)?;
-        let (address, secret) = (invite.address, invite.secret);
-        Self::spawn(move |shared, answers, contract| async move {
+    pub fn guest(way: Way, wait: Duration) -> Result<Self, Error> {
+        let (address, pin) = match &way {
+            Way::Invited(invite) => (invite.address, Some(invite.pin)),
+            Way::Nearby(address) => (*address, None),
+        };
+        let (config, other_host) = tls::client(pin).map_err(Error::Setup)?;
+        let nonce = tls::random().map_err(Error::Setup)?;
+        Self::spawn(move |shared, answers, contract, _| async move {
+            let deadline = tokio::time::Instant::now() + wait;
             let endpoint = match Endpoint::client(client_address(address)) {
                 Ok(endpoint) => endpoint,
                 Err(error) => {
@@ -190,23 +226,38 @@ impl Link {
                         }
                     };
                     answered.set(true);
-                    let offered = ask(&connection, secret).await;
-                    let (stream, offer) =
-                        offered.ok_or(()).or_else(|()| match refused(&connection) {
-                            // It opened its room, or closed its door, before it
-                            // came to this guest.
-                            Err(Error::Gone(Reason::Left)) => Err(Error::Busy),
-                            refused => refused,
-                        })?;
-                    Ok::<_, Error>((connection, stream, offer))
-                };
-                let (connection, stream, offer) =
-                    tokio::time::timeout(wait, door).await.map_err(|_| {
-                        match answered.get() {
-                            true => Error::Busy,
-                            false => Error::NoAnswer,
+                    let greeted = match &way {
+                        Way::Invited(invite) => {
+                            show(&connection, invite.secret).await.map(|it| (it, None))
                         }
-                    })??;
+                        Way::Nearby(_) => {
+                            let knocked = knock(&connection, nonce).await;
+                            knocked.map(|(stream, code)| (stream, Some(code)))
+                        }
+                    };
+                    let (stream, code) = not_reached(&connection, greeted)?;
+                    Ok::<_, Error>((connection, stream, code))
+                };
+                let (connection, stream, code) = tokio::time::timeout_at(deadline, door)
+                    .await
+                    .map_err(|_| match answered.get() {
+                    true => Error::Busy,
+                    false => Error::NoAnswer,
+                })??;
+                let (deadline, late) = match code {
+                    None => (deadline, Error::Busy),
+                    Some(code) => {
+                        let _ = answers.send(Answer::Knock(code));
+                        let decision = DECISION + ADMISSION;
+                        (tokio::time::Instant::now() + decision, Error::TooLate)
+                    }
+                };
+                let offered = tokio::time::timeout_at(deadline, offered(&connection, stream));
+                let offered = offered.await.map_err(|_| late)?;
+                let (stream, offer) = match code {
+                    None => not_reached(&connection, offered)?,
+                    Some(_) => offered.map_or_else(|| refused(&connection), Ok)?,
+                };
                 let _ = answers.send(Answer::Offer(Box::new(offer.clone())));
                 // The player's answer, unless it leaves, which drops this.
                 let Ok(ours) = contract.await else {
@@ -237,7 +288,12 @@ impl Link {
     /// Run `task` on a thread of its own.
     fn spawn<F, T>(task: F) -> Result<Self, Error>
     where
-        F: FnOnce(Arc<Shared>, mpsc::Sender<Answer>, oneshot::Receiver<String>) -> T
+        F: FnOnce(
+                Arc<Shared>,
+                mpsc::Sender<Answer>,
+                oneshot::Receiver<String>,
+                UnboundedReceiver<(Code, bool)>,
+            ) -> T
             + Send
             + 'static,
         T: Future<Output = ()>,
@@ -258,15 +314,17 @@ impl Link {
             .map_err(|error| Error::Setup(error.to_string()))?;
         let (sender, answers) = mpsc::channel();
         let (accept, accepted) = oneshot::channel();
+        let (decide, decided) = unbounded_channel();
         let theirs = shared.clone();
         let thread = std::thread::Builder::new()
             .name(String::from("room link"))
-            .spawn(move || runtime.block_on(task(theirs, sender, accepted)))
+            .spawn(move || runtime.block_on(task(theirs, sender, accepted, decided)))
             .map_err(|error| Error::Setup(error.to_string()))?;
         Ok(Self {
             shared,
             answers,
             accept: Mutex::new(Some(accept)),
+            decide,
             thread: Some(thread),
         })
     }
@@ -288,6 +346,11 @@ impl Link {
             .take();
         // A thread that ended has said why.
         let _ = accept.expect("one answer per guest").send(ours.to_text());
+    }
+
+    pub fn decide(&self, code: Code, welcome: bool) {
+        // A thread that ended has said why.
+        let _ = self.decide.send((code, welcome));
     }
 
     pub fn wake(&self) {
@@ -355,58 +418,155 @@ fn client_address(host: SocketAddr) -> SocketAddr {
     SocketAddr::new(ip, 0)
 }
 
-/// Admit guests one at a time until one agrees, or give `None` when the
-/// endpoint no longer works.
-async fn welcome(
-    endpoint: &Endpoint,
-    offer: &Offer,
+/// A guest who was let in without an invitation, or waits to be.
+struct Knock {
+    code: Code,
+    connection: Connection,
+    stream: Stream,
+    until: tokio::time::Instant,
+}
+
+/// How a host admits its guest.
+struct Post<'a> {
+    offer: &'a Offer,
     secret: [u8; 16],
-    answers: &mpsc::Sender<Answer>,
-) -> Option<(Connection, (SendStream, RecvStream))> {
-    // Strangers connect beside each other, so that a few who stall keep
-    // nobody out.
-    let mut strangers = JoinSet::new();
-    loop {
-        tokio::select! {
-            Some(incoming) = endpoint.accept() => {
-                if strangers.len() >= STRANGERS {
-                    incoming.refuse();
+    door: Door,
+    pin: [u8; 32],
+    answers: &'a mpsc::Sender<Answer>,
+}
+
+impl Post<'_> {
+    /// Admit guests one at a time until one agrees, or give `None` when the
+    /// endpoint no longer works.
+    async fn welcome(
+        &self,
+        endpoint: &Endpoint,
+        decided: &mut UnboundedReceiver<(Code, bool)>,
+    ) -> Option<(Connection, Stream)> {
+        // Strangers connect beside each other, so that a few who stall keep
+        // nobody out.
+        let mut strangers = JoinSet::new();
+        // Whoever waits for this player to decide keeps no invited guest out.
+        let mut waiting: Option<Knock> = None;
+        let mut knocks = 0;
+        loop {
+            let (connection, stream) = tokio::select! {
+                incoming = endpoint.accept() => {
+                    let incoming = incoming?;
+                    if strangers.len() >= STRANGERS {
+                        incoming.refuse();
+                        continue;
+                    }
+                    let greeted = greet(incoming, self.secret, self.door);
+                    strangers.spawn(tokio::time::timeout(ADMISSION, greeted));
                     continue;
                 }
-                strangers.spawn(tokio::time::timeout(ADMISSION, async move {
-                    let connection = incoming.await.ok()?;
-                    let mut stream = connection.accept_bi().await.ok()?;
-                    let shown = read(&mut stream.1).await?;
-                    if !same_secret(&secret, &shown) {
-                        connection.close(NOT_INVITED.into(), b"");
-                        return None;
-                    }
-                    Some((connection, stream))
-                }));
-            }
-            Some(admitted) = strangers.join_next() => {
-                let Ok(Ok(Some((connection, stream)))) = admitted else {
-                    continue;
-                };
-                let settled = tokio::time::timeout(DECISION, propose(&connection, stream, offer));
-                let settled = tokio::select! {
-                    settled = settled => settled,
-                    never = turn_away(endpoint) => match never {},
-                };
-                match settled {
-                    Ok(Ok(stream)) => return Some((connection, stream)),
-                    Ok(Err(error)) => {
-                        let _ = answers.send(Answer::Refused(error));
-                    }
-                    Err(_) => {
-                        connection.close(TOO_LATE.into(), b"");
-                        let _ = answers.send(Answer::Refused(Error::TooLate));
+                Some(greeted) = strangers.join_next() => {
+                    let Ok(Ok(Some((connection, mut stream, numbers)))) = greeted else {
+                        continue;
+                    };
+                    match (numbers, waiting.take()) {
+                        (None, None) => (connection, stream),
+                        (None, Some(knock)) => {
+                            knock.connection.close(BUSY.into(), b"");
+                            let _ = self.answers.send(Answer::Withdrawn);
+                            (connection, stream)
+                        }
+                        (Some(_), Some(knock)) => {
+                            connection.close(BUSY.into(), b"");
+                            waiting = Some(knock);
+                            continue;
+                        }
+                        (Some(_), None) if knocks == KNOCKS => {
+                            connection.close(TURNED_AWAY.into(), b"");
+                            continue;
+                        }
+                        (Some((ours, theirs)), None) => {
+                            // From here on the guest knows the code, so this
+                            // counts, and this player sees it.
+                            knocks += 1;
+                            let shown = write(&mut stream.0, &ours);
+                            if tokio::time::timeout(CLOSING, shown).await.is_err() {
+                                connection.close(BROKEN.into(), b"");
+                            }
+                            let code = Code::new(&self.pin, &theirs, &ours);
+                            waiting = Some(Knock {
+                                code,
+                                connection,
+                                stream,
+                                until: tokio::time::Instant::now() + DECISION,
+                            });
+                            let _ = self.answers.send(Answer::Knock(code));
+                            continue;
+                        }
                     }
                 }
+                Some((code, welcome)) = decided.recv() => {
+                    // The answer can be to somebody who is gone.
+                    let Some(knock) = waiting.take_if(|knock| knock.code == code) else {
+                        continue;
+                    };
+                    if !welcome {
+                        knock.connection.close(TURNED_AWAY.into(), b"");
+                        continue;
+                    }
+                    (knock.connection, knock.stream)
+                }
+                () = async {
+                    let knock = waiting.as_ref().expect("the condition");
+                    let gone = knock.connection.closed();
+                    let _ = tokio::time::timeout_at(knock.until, gone).await;
+                }, if waiting.is_some() => {
+                    if let Some(knock) = waiting.take() {
+                        knock.connection.close(TOO_LATE.into(), b"");
+                    }
+                    let _ = self.answers.send(Answer::Withdrawn);
+                    continue;
+                }
+            };
+            let settled = tokio::time::timeout(DECISION, propose(&connection, stream, self.offer));
+            let settled = tokio::select! {
+                settled = settled => settled,
+                never = turn_away(endpoint) => match never {},
+            };
+            match settled {
+                Ok(Ok(stream)) => return Some((connection, stream)),
+                Ok(Err(error)) => {
+                    let _ = self.answers.send(Answer::Refused(error));
+                }
+                Err(_) => {
+                    connection.close(TOO_LATE.into(), b"");
+                    let _ = self.answers.send(Answer::Refused(Error::TooLate));
+                }
             }
-            else => return None,
         }
     }
+}
+
+/// Let a stranger connect and show the invitation. Without one, give the
+/// number the host committed to and the guest's.
+async fn greet(
+    incoming: quinn::Incoming,
+    secret: [u8; 16],
+    door: Door,
+) -> Option<(Connection, Stream, Option<(Nonce, Nonce)>)> {
+    let connection = incoming.await.ok()?;
+    let mut stream = connection.accept_bi().await.ok()?;
+    let shown = read(&mut stream.1).await?;
+    if same_secret(&secret, &shown) {
+        return Some((connection, stream, None));
+    }
+    if door != Door::Nearby || !shown.is_empty() {
+        connection.close(NOT_INVITED.into(), b"");
+        return None;
+    }
+    let ours: Nonce = tls::random().ok()?;
+    write(&mut stream.0, &knock::commit(&ours)).await;
+    let Ok(theirs) = Nonce::try_from(read(&mut stream.1).await?) else {
+        connection.close(BROKEN.into(), b"");
+        return None;
+    };
+    Some((connection, stream, Some((ours, theirs))))
 }
 
 /// Refuse whoever comes while the host is busy with a guest or a room.
@@ -431,9 +591,9 @@ fn same_secret(secret: &[u8; 16], shown: &[u8]) -> bool {
 /// The host's side of the terms: send them and compare the guest's.
 async fn propose(
     connection: &Connection,
-    (mut send, mut receive): (SendStream, RecvStream),
+    (mut send, mut receive): Stream,
     offer: &Offer,
-) -> Result<(SendStream, RecvStream), Error> {
+) -> Result<Stream, Error> {
     let mut message = vec![mask(offer.guest_ports())];
     message.extend(offer.contract().to_text().bytes());
     write(&mut send, &message).await;
@@ -453,15 +613,34 @@ async fn propose(
     Ok((send, receive))
 }
 
-/// The guest's first step: show the secret and read the offer. `None` when
-/// the connection has closed.
-async fn ask(
-    connection: &Connection,
-    secret: [u8; 16],
-) -> Option<((SendStream, RecvStream), Offer)> {
-    let (mut send, mut receive) = connection.open_bi().await.ok()?;
-    write(&mut send, &secret).await;
-    let message = read(&mut receive).await?;
+/// The guest's first step with an invitation. `None` here and in the next
+/// two when the connection has closed.
+async fn show(connection: &Connection, secret: [u8; 16]) -> Option<Stream> {
+    let mut stream = connection.open_bi().await.ok()?;
+    write(&mut stream.0, &secret).await;
+    Some(stream)
+}
+
+/// The guest's first steps without an invitation, up to the code.
+async fn knock(connection: &Connection, ours: Nonce) -> Option<(Stream, Code)> {
+    let certificate = connection.peer_identity()?;
+    let certificate: Box<Vec<rustls::pki_types::CertificateDer>> = certificate.downcast().ok()?;
+    let pin = tls::pin_of(certificate.first()?);
+    let mut stream = connection.open_bi().await.ok()?;
+    write(&mut stream.0, &[]).await;
+    let commitment = read(&mut stream.1).await?;
+    write(&mut stream.0, &ours).await;
+    let theirs: Option<Nonce> = read(&mut stream.1).await?.try_into().ok();
+    let Some(theirs) = theirs.filter(|theirs| knock::commit(theirs)[..] == commitment) else {
+        connection.close(BROKEN.into(), b"");
+        return None;
+    };
+    Some((stream, Code::new(&pin, &ours, &theirs)))
+}
+
+/// Read the offer, which comes once the host lets the guest in.
+async fn offered(connection: &Connection, mut stream: Stream) -> Option<(Stream, Offer)> {
+    let message = read(&mut stream.1).await?;
     let offer = message.split_first().and_then(|(&ports, text)| {
         let guest_ports = std::array::from_fn(|port| ports >> port & 1 == 1);
         Offer::new(contract(text)?, guest_ports)
@@ -471,17 +650,26 @@ async fn ask(
     if offer.is_none() {
         connection.close(BROKEN.into(), b"");
     }
-    Some(((send, receive), offer?))
+    Some((stream, offer?))
+}
+
+/// What a guest `got` from a host that may not have come to it.
+fn not_reached<T>(connection: &Connection, got: Option<T>) -> Result<T, Error> {
+    got.ok_or(()).or_else(|()| match refused(connection) {
+        // It opened its room, or closed its door, before it came to this guest.
+        Err(Error::Gone(Reason::Left)) => Err(Error::Busy),
+        refused => refused,
+    })
 }
 
 /// The guest's side of the terms: answer with its own contract and hear
 /// whether the room opens.
 async fn settle(
     connection: &Connection,
-    (mut send, mut receive): (SendStream, RecvStream),
+    (mut send, mut receive): Stream,
     offer: &Offer,
     ours: &str,
-) -> Result<(SendStream, RecvStream), Error> {
+) -> Result<Stream, Error> {
     write(&mut send, ours.as_bytes()).await;
     let opened = read(&mut receive).await;
     let ours = Contract::parse(ours).expect("a contract writes itself");
@@ -509,9 +697,12 @@ fn refused<T>(connection: &Connection) -> Result<T, Error> {
     };
     Err(if closed_with(NOT_INVITED) {
         Error::NotInvited
-    } else if connection
-        .close_reason()
-        .is_some_and(|error| turned_away(&error))
+    } else if closed_with(TURNED_AWAY) {
+        Error::TurnedAway
+    } else if closed_with(BUSY)
+        || connection
+            .close_reason()
+            .is_some_and(|error| turned_away(&error))
     {
         Error::Busy
     } else if closed_with(TOO_LATE) {
@@ -645,4 +836,34 @@ async fn play(connection: &Connection, shared: &Shared) {
     };
     ledger(&mut shared.lock()).part(gone);
     shared.changed.notify_all();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_host_whose_socket_failed_stops_waiting() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (config, pin) = tls::server().unwrap();
+            let endpoint = Endpoint::server(config, (Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+            endpoint.close(LEFT.into(), b"");
+            let (answers, _answered) = mpsc::channel();
+            let (_decide, mut decided) = unbounded_channel();
+            let post = Post {
+                offer: &crate::tests::offer(),
+                secret: [0; 16],
+                door: Door::Nearby,
+                pin,
+                answers: &answers,
+            };
+            let welcomed = post.welcome(&endpoint, &mut decided);
+            let ended = tokio::time::timeout(ADMISSION, welcomed).await;
+            assert!(ended.expect("it ends").is_none());
+        });
+    }
 }
