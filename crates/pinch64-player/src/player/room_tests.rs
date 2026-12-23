@@ -5,9 +5,9 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 
-use pinch64_room::{Asked, Invite, Reason};
+use pinch64_room::{Asked, Invite, KNOCKS, Reason};
 
-use super::room::Request;
+use super::room::{Knock, Request};
 use super::*;
 use crate::guest;
 
@@ -126,6 +126,8 @@ fn host(game: &Path, ports: [RoomSeat; 4], delay: u32) -> (Player, Invite) {
             address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             ports,
             delay,
+            fit_delay: false,
+            nearby: false,
         },
     );
     let invite = invitation(&mut player);
@@ -245,6 +247,57 @@ fn two_players_play_one_game_in_real_time() {
     end(&mut host);
 }
 
+/// A link needs a request for the way and one more, also on loopback, so a
+/// host that asks for no delay shows whether it was fitted.
+#[test]
+fn both_players_see_the_delay_that_was_fitted_to_the_link() {
+    let table = Table::new();
+    let game = table.game(0);
+    let mut host = open(
+        &game,
+        RoomPlan::Host {
+            address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            ports: ONE_EACH,
+            delay: 0,
+            fit_delay: true,
+            nearby: false,
+        },
+    );
+    let invite = invitation(&mut host);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    let [ours, theirs] = [&mut host, &mut guest].map(|player| {
+        let view = until(player, |view| view.phase == Phase::Playing);
+        view.room.unwrap().delay
+    });
+    assert!(ours >= 2, "{ours}");
+    assert_eq!(theirs, ours);
+    end(&mut guest);
+    end(&mut host);
+}
+
+#[test]
+fn both_players_stop_when_their_machines_differ() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 2);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    until_ran(&host, 20);
+    until_ran(&guest, 20);
+    guest.exchange.tamper.store(true, Ordering::Relaxed);
+    for player in [&mut host, &mut guest] {
+        let view = until(player, |view| view.phase == Phase::Interrupted);
+        assert_eq!(view.problem, Problem::Room(RoomProblem::Parted));
+        assert_eq!(view.room.unwrap().departed, None);
+    }
+    let [ours, theirs] = [trace(&host), trace(&guest)];
+    assert_eq!(ours.len(), theirs.len());
+    let first = ours.iter().zip(&theirs).position(|(a, b)| a.0 != b.0);
+    // Told after that request, and heard two requests later.
+    assert_eq!(first, Some(ours.len() - 3));
+    end(&mut host);
+    end(&mut guest);
+}
+
 #[test]
 fn nothing_but_the_controllers_moves_a_room() {
     let table = Table::new();
@@ -345,12 +398,18 @@ fn either_player_pauses_and_resumes_the_game_for_both() {
         }
     }
 
-    // One taken back before it came stops nobody for long.
-    assert!(host.request(Action::Pause) && host.request(Action::Resume));
-    let ran = requests(&host);
-    until_ran(&host, ran + 10);
-    until_ran(&guest, ran + 10);
-    assert!(playing(&host.observe(false)) && playing(&guest.observe(false)));
+    // One taken back before it came stops nobody for long, and one taken
+    // back at once is mostly never sent.
+    let pauses = |player: &mut Player| player.observe(false).room.unwrap().pauses;
+    let before = pauses(&mut guest);
+    for _ in 0..10 {
+        assert!(host.request(Action::Pause) && host.request(Action::Resume));
+        let ran = requests(&host);
+        until_ran(&host, ran + 10);
+        until_ran(&guest, ran + 10);
+        assert!(playing(&host.observe(false)) && playing(&guest.observe(false)));
+    }
+    assert!(pauses(&mut guest) - before < 5);
 
     // Who leaves a paused game leaves it paused for the other.
     assert!(guest.request(Action::Pause));
@@ -372,6 +431,41 @@ fn either_player_pauses_and_resumes_the_game_for_both() {
     assert!(theirs.len() > 30);
     assert_eq!(ours[..theirs.len()], theirs);
     assert_plain_run_matches(&game, &ours);
+    end(&mut host);
+}
+
+#[test]
+fn a_player_who_gets_to_a_pause_after_it_is_over_plays_on() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 5);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    let playing = |view: &Observation| view.phase == Phase::Playing;
+    let paused = |view: &Observation| view.phase == Phase::Paused;
+    until(&mut host, playing);
+    until(&mut guest, playing);
+    until_ran(&host, 10);
+    until_ran(&guest, 10);
+    // The host falls behind, so that it holds the guest's entries up to the
+    // pause. Then the guest stops, and gets there after both went on.
+    let (hosts, guests) = (host.exchange.clone(), guest.exchange.clone());
+    let slow = hosts.output.lock().unwrap();
+    let ask = host.requests.as_ref().unwrap();
+    ask.send(Action::Pause).unwrap();
+    thread::sleep(Duration::from_millis(500));
+    let stalled = guests.output.lock().unwrap();
+    drop(slow);
+    until(&mut host, paused);
+    assert!(host.request(Action::Resume));
+    until(&mut host, playing);
+    thread::sleep(Duration::from_millis(100));
+    drop(stalled);
+    let view = until(&mut guest, |view| {
+        assert!(playing(view));
+        view.room.as_ref().unwrap().pauses != 0
+    });
+    assert_eq!(view.room.unwrap().pauses, 1);
+    end(&mut guest);
     end(&mut host);
 }
 
@@ -409,6 +503,123 @@ fn a_guest_with_another_game_is_told_and_the_host_waits_on() {
 }
 
 #[test]
+fn a_player_without_an_invitation_is_let_in_or_turned_away() {
+    let table = Table::new();
+    let game = table.game(0);
+    let mut host = open(
+        &game,
+        RoomPlan::Host {
+            address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            ports: ONE_EACH,
+            delay: 1,
+            fit_delay: false,
+            nearby: true,
+        },
+    );
+    let at = invitation(&mut host).address;
+    let knock = |view: &Observation| view.room.as_ref().and_then(|room| room.knock);
+    // Both see the same code. The host's player answers.
+    let meets = |host: &mut Player, guest: &mut Player| {
+        let code = knock(&until(guest, |view| knock(view).is_some())).unwrap();
+        assert!(!code.admitted);
+        assert_eq!(
+            knock(&until(host, |view| knock(view).is_some())),
+            Some(code)
+        );
+        code.code
+    };
+    let mut guest = open(&game, RoomPlan::Knock(at));
+    let code = meets(&mut host, &mut guest);
+    host.answer_knock(code, false);
+    let view = until(&mut guest, |view| view.pending == Pending::None);
+    assert_eq!(view.problem, Problem::Room(RoomProblem::TurnedAway));
+    // One who gives up leaves the door.
+    assert!(enter(&mut guest, &game, RoomPlan::Knock(at)));
+    meets(&mut host, &mut guest);
+    assert!(guest.cancel_open());
+    until(&mut host, |view| knock(view).is_none());
+    until(&mut guest, |view| view.pending == Pending::None);
+    // One with another game is let in, and then has no room.
+    let other = table.game(1);
+    assert!(enter(&mut guest, &other, RoomPlan::Knock(at)));
+    let code = meets(&mut host, &mut guest);
+    host.answer_knock(code, true);
+    let view = until(&mut guest, |view| view.pending == Pending::None);
+    assert_eq!(view.problem, Problem::Room(RoomProblem::Differs));
+    let view = until(&mut host, |view| {
+        view.room.as_ref().unwrap().refused.is_some()
+    });
+    assert_eq!((knock(&view), view.pending), (None, Pending::Opening));
+
+    assert!(enter(&mut guest, &game, RoomPlan::Knock(at)));
+    let earlier = code;
+    let code = meets(&mut host, &mut guest);
+    // The worker looks for an answer every 50 ms.
+    for welcome in [true, false] {
+        host.answer_knock(earlier, welcome);
+        thread::sleep(Duration::from_millis(200));
+        let waits = Knock {
+            code,
+            admitted: false,
+        };
+        assert_eq!(knock(&host.observe(false)), Some(waits));
+        assert_eq!(guest.observe(false).pending, Pending::Opening);
+    }
+    host.answer_knock(code, true);
+    for player in [&mut host, &mut guest] {
+        let view = until(player, |view| view.phase == Phase::Playing);
+        let admitted = Knock {
+            code,
+            admitted: true,
+        };
+        assert_eq!(knock(&view), Some(admitted));
+    }
+    end(&mut guest);
+    end(&mut host);
+}
+
+#[test]
+fn a_host_takes_only_so_many_knocks() {
+    let table = Table::new();
+    let game = table.game(0);
+    let mut host = open(
+        &game,
+        RoomPlan::Host {
+            address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            ports: ONE_EACH,
+            delay: 1,
+            fit_delay: false,
+            nearby: true,
+        },
+    );
+    let invite = invitation(&mut host);
+    let found = host.observe(false).room.unwrap().nearby;
+    let mut guest = Player::new(|| {}).unwrap();
+    let turned_away = Problem::Room(RoomProblem::TurnedAway);
+    for _ in 0..KNOCKS {
+        assert_eq!(host.observe(false).room.unwrap().nearby, found);
+        assert!(enter(&mut guest, &game, RoomPlan::Knock(invite.address)));
+        let waits = |view: &Observation| view.room.as_ref().unwrap().knock.is_some();
+        let knock = until(&mut host, waits).room.unwrap().knock.unwrap();
+        host.answer_knock(knock.code, false);
+        let view = until(&mut guest, |view| view.pending == Pending::None);
+        assert_eq!(view.problem, turned_away);
+        until(&mut host, |view| !waits(view));
+    }
+    until(&mut host, |view| !view.room.as_ref().unwrap().nearby);
+    assert!(enter(&mut guest, &game, RoomPlan::Knock(invite.address)));
+    let view = until(&mut guest, |view| view.pending == Pending::None);
+    assert_eq!(view.problem, turned_away);
+    // The invitation still opens the room.
+    assert!(enter(&mut guest, &game, RoomPlan::Join(invite)));
+    for player in [&mut host, &mut guest] {
+        until(player, |view| view.phase == Phase::Playing);
+    }
+    end(&mut guest);
+    end(&mut host);
+}
+
+#[test]
 fn either_side_can_give_up_before_the_room_opens() {
     let table = Table::new();
     let game = table.game(0);
@@ -438,12 +649,16 @@ fn either_side_can_give_up_before_the_room_opens() {
         address,
         ports,
         delay: 1,
+        fit_delay: false,
+        nearby: false,
     };
     // Nor can an invitation name every address at once.
     let everywhere = RoomPlan::Host {
         address: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
         ports: ONE_EACH,
         delay: 1,
+        fit_delay: false,
+        nearby: false,
     };
     for refused in [plan(ports), everywhere] {
         assert!(enter(&mut host, &game, refused));

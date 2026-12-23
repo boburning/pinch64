@@ -82,8 +82,22 @@ The open stays in
 `Observation::room` has the host's invitation, which admits its bearer, so
 keep it out of reports and logs, and the reason why the last guest was
 turned away. `cancel_open` gives up either side.
+
+With `RoomPlan::Host { nearby: true, .. }`, players on the local network
+can find the room with `RoomSearch` and ask to come in with
+`RoomPlan::Knock`. `RoomView::knock` then has the same code on both sides.
+Show it to both players, and pass the host's answer to
+`Player::answer_knock` with the code that its player saw; an answer to
+another code does nothing. A guest can be let in at once, so keep its code
+in sight in play, and never knock again without its player asking.
+`RoomView::nearby` turns false once the host takes no more of them. The
+invitation works all along.
+
 `Problem::Room` says why there was no room, and the error log names every
 difference between the players.
+
+With `fit_delay`, the host measures the link to the guest first and takes a
+longer `delay` if the link needs one. `RoomView::delay` has it in play.
 
 A room starts the game without a save or Paks, and with the memory and
 clock that every computer gives it. It never opens the profile, so ordinary
@@ -101,6 +115,13 @@ asked, and `RoomView::paused` says who did. While the other player can't be
 heard it does not come, and `Resume` takes it back. A player who gets to a
 pause that is already over plays on, and `RoomView::pauses` counts it. A
 lost gamepad pauses as in any game.
+
+If the two machines are ever no longer the same, both players stop at the
+same request with `Phase::Interrupted` and
+`Problem::Room(RoomProblem::Parted)`. Nothing can bring them together
+again, so the game can only be ended. If only one of them halts, its player
+sees a stopped game. The other one stops as above if an earlier check already
+differed, and otherwise sees a player who left.
 
 [The worker](src/player/room.rs) runs requests at the guest's own pace. A
 wait for the other player's controllers is repaid like any other lag.

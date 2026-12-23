@@ -10,7 +10,9 @@ use std::net::SocketAddr;
 use pinch64_host::movie::{Cartridge, Render};
 use pinch64_host::script::Start as Boot;
 use pinch64_host::session::{Contract, ContractParts, Timeline, host_build, renderer_build};
-use pinch64_room::{Arrival, Asked, Error, Guest, Host, Invite, Offer, Reason, Room};
+use pinch64_room::{
+    Arrival, Asked, Code, Door, Error, Guest, Host, Invite, KNOCKS, Offer, Reason, Room,
+};
 
 use super::*;
 
@@ -44,8 +46,17 @@ pub enum RoomPlan {
         /// Both players' controllers apply this many requests late, at most
         /// [`MAX_DELAY`](pinch64_room::MAX_DELAY).
         delay: u32,
+        /// Measure the link to the guest, and take a longer delay than that
+        /// if it needs one.
+        fit_delay: bool,
+        /// Tell the local network about the room, and ask about whoever
+        /// wants to join from there.
+        nearby: bool,
     },
     Join(Invite),
+    /// Ask the host at this address to let this player in. Only ever on this
+    /// player's word: see [`Guest::knock_unless`].
+    Knock(SocketAddr),
 }
 
 /// Why no room was opened.
@@ -62,11 +73,17 @@ pub enum RoomProblem {
     OtherVersion,
     /// The host is taking nobody else right now.
     Busy,
+    /// The host's player did not let this one in, or takes nobody without an
+    /// invitation any more.
+    TurnedAway,
     /// The players have different games or Pinch64 builds. The error log
     /// names every difference.
     Differs,
     /// The other player went away, or took too long.
     Gone,
+    /// In play: the two machines are no longer the same, so the game stopped
+    /// for both players.
+    Parted,
 }
 
 impl From<&Error> for RoomProblem {
@@ -75,6 +92,7 @@ impl From<&Error> for RoomProblem {
             Error::Terms(_) | Error::Setup(_) => Self::Setup,
             Error::NoAnswer => Self::NoAnswer,
             Error::OtherHost | Error::NotInvited => Self::Closed,
+            Error::TurnedAway => Self::TurnedAway,
             Error::OtherVersion => Self::OtherVersion,
             Error::Busy => Self::Busy,
             Error::Differs(_) => Self::Differs,
@@ -88,15 +106,31 @@ fn problem(error: &Error) -> Problem {
     Problem::Room(error.into())
 }
 
+/// A guest without an invitation, as both players see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Knock {
+    /// The same on both screens, unless somebody is between them.
+    pub code: Code,
+    /// The host's player let the guest in.
+    pub admitted: bool,
+}
+
 /// A room as this player sees it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomView {
     /// The host's invitation, until a guest has joined.
     pub invite: Option<Invite>,
+    /// Players on the host's network can find the room.
+    pub nearby: bool,
+    /// Who waits for the host's player at the door, which is this player
+    /// itself at a guest. In play, how the guest got in.
+    pub knock: Option<Knock>,
     /// Why the last guest who tried did not get in. The host still waits.
     pub refused: Option<RoomProblem>,
     /// This player's ports.
     pub ports: [bool; gamepad::PORTS],
+    /// How many requests late both players' controllers apply. While the
+    /// host waits, the least it can be.
     pub delay: u32,
     /// The game stands still until the other player's controllers arrive.
     pub waiting: bool,
@@ -221,6 +255,8 @@ fn meet(
             address,
             ports,
             delay,
+            fit_delay,
+            nearby,
         } => {
             if address.ip().is_unspecified() {
                 report_error!("room: the invitation must name an address of this computer");
@@ -229,13 +265,26 @@ fn meet(
             let guest = ports.map(|seat| seat == RoomSeat::Guest);
             let connected = ports.map(|seat| seat != RoomSeat::Empty);
             let contract = machine.contract(connected, delay);
+            let door = if nearby { Door::Nearby } else { Door::Invited };
             let mut host = Offer::new(contract, guest)
-                .and_then(|offer| Host::open(address, offer))
+                .map(|offer| if fit_delay { offer.fitting() } else { offer })
+                .and_then(|offer| Host::open(address, offer, door))
                 .map_err(|error| problem(&error))?;
+            // The invitation works without it.
+            let mut announced =
+                nearby
+                    .then(|| host.announce())
+                    .transpose()
+                    .unwrap_or_else(|error| {
+                        report_error!("room: players nearby can't find it: {error}");
+                        None
+                    });
+            let mut knocks = 0;
             let mut view = RoomView {
                 invite: Some(host.invite(address.ip())),
                 ports: ports.map(|seat| seat == RoomSeat::Host),
                 delay,
+                nearby: announced.is_some(),
                 ..RoomView::default()
             };
             show(&view);
@@ -243,32 +292,86 @@ fn meet(
                 if stopped() {
                     return Err(Problem::None);
                 }
+                let answer = exchange.knock.lock().unwrap().take();
+                if let Some((code, welcome)) = answer
+                    && view.knock
+                        == Some(Knock {
+                            code,
+                            admitted: false,
+                        })
+                {
+                    view.knock = welcome.then_some(Knock {
+                        code,
+                        admitted: true,
+                    });
+                    if welcome {
+                        host.let_in(code);
+                    } else {
+                        host.turn_away(code);
+                    }
+                    show(&view);
+                }
+                // Nobody else can knock.
+                if knocks == KNOCKS && view.knock.is_none() && announced.take().is_some() {
+                    view.nearby = false;
+                    show(&view);
+                }
                 match host.wait(LOOK).map_err(|error| problem(&error))? {
                     Arrival::Nobody => {}
+                    Arrival::Knock(code) => {
+                        knocks += 1;
+                        view.knock = Some(Knock {
+                            code,
+                            admitted: false,
+                        });
+                        show(&view);
+                    }
+                    Arrival::Withdrawn => {
+                        view.knock = None;
+                        show(&view);
+                    }
                     Arrival::Refused(error) => {
                         report_error!("room: {error}");
+                        view.knock = None;
                         view.refused = Some((&error).into());
                         show(&view);
                     }
                     Arrival::Joined(room) => {
                         view.invite = None;
+                        view.delay = room.delay();
+                        view.nearby = false;
                         view.refused = None;
                         return Ok((room, view));
                     }
                 }
             }
         }
-        RoomPlan::Join(invite) => {
-            show(&RoomView::default());
-            let guest = Guest::join_unless(&invite, JOIN_WAIT, stopped)
+        plan @ (RoomPlan::Join(_) | RoomPlan::Knock(_)) => {
+            let mut view = RoomView::default();
+            show(&view);
+            let guest = match plan {
+                RoomPlan::Knock(address) => {
+                    let ask = |code| {
+                        view.knock = Some(Knock {
+                            code,
+                            admitted: false,
+                        });
+                        show(&view);
+                    };
+                    Guest::knock_unless(address, JOIN_WAIT, ask, stopped)
+                }
+                RoomPlan::Join(invite) => Guest::join_unless(&invite, JOIN_WAIT, stopped),
+                RoomPlan::Host { .. } => unreachable!("matched above"),
+            };
+            let guest = guest
                 .map_err(|error| problem(&error))?
                 .ok_or(Problem::None)?;
             let offer = guest.offer();
-            let view = RoomView {
-                ports: offer.guest_ports(),
-                delay: offer.delay(),
-                ..RoomView::default()
-            };
+            view.ports = offer.guest_ports();
+            view.delay = offer.delay();
+            if let Some(knock) = &mut view.knock {
+                knock.admitted = true;
+            }
             let contract = machine.contract(offer.connected(), offer.delay());
             let room = guest
                 .accept_unless(&contract, stopped)
@@ -357,11 +460,19 @@ pub(super) fn play(
         match run.step(exchange, requests, wake, &mut machine, &mut room, ours) {
             Step::Next(at) => deadline = at,
             Step::Ended => break,
-            Step::Halted => {
-                room.leave();
+            Step::Stopped => {
+                let mut room = Some(room);
+                // A player whose machine differs stops by itself, and must
+                // not hear first that this one left.
+                if let Some(room) = room.take_if(|room| room.parted().is_none()) {
+                    room.leave();
+                }
                 // The picture stays until this player ends the game. A
                 // pause can have been asked for before the player saw this.
                 while let Ok(Action::Pause | Action::Resume) = requests.recv() {}
+                if let Some(room) = room {
+                    room.leave();
+                }
                 return Ok(());
             }
         }
@@ -375,7 +486,8 @@ enum Step {
     Next(Instant),
     /// This player ended the game while the other one was awaited.
     Ended,
-    Halted,
+    /// The game can't go on.
+    Stopped,
 }
 
 enum Stand {
@@ -423,12 +535,15 @@ impl Run {
                 view.pauses = room.pauses();
             }
         };
-        let asked = room
-            .paused()
-            .filter(|&asked| asked == Asked::There || self.hold);
-        let Some(asked) = asked else {
-            over(&mut exchange.output.lock().unwrap());
-            return Stand::No;
+        let asked = match room.paused() {
+            None => {
+                over(&mut exchange.output.lock().unwrap());
+                return Stand::No;
+            }
+            // Taken back too late, and not over before the next request:
+            // this player can still ask for it again.
+            Some(Asked::Here) if !self.hold => return Stand::No,
+            Some(asked) => asked,
         };
         self.mixer.clear(&exchange.audio);
         let show = |departed| {
@@ -493,11 +608,33 @@ impl Run {
                 None => return Step::Ended,
             },
         };
+        if let Some(request) = room.parted() {
+            report_error!("room: the two machines differ since before request {request}");
+            self.mixer.clear(&exchange.audio);
+            let mut output = exchange.output.lock().unwrap();
+            output.phase = Phase::Interrupted;
+            output.problem = Problem::Room(RoomProblem::Parted);
+            if let Some(view) = &mut output.room {
+                view.waiting = false;
+            }
+            drop(output);
+            wake();
+            return Step::Stopped;
+        }
+        #[cfg(test)]
+        let ports = {
+            let mut ports = ports;
+            if exchange.tamper.load(Ordering::Relaxed) {
+                ports[0].as_mut().unwrap().buttons ^= 1;
+            }
+            ports
+        };
         let start = Instant::now();
         let before = machine.session.machine().observe_cpu().time.ticks();
         let outcome = machine.run(ports);
         let ticks = machine.session.machine().observe_cpu().time.ticks();
         let batches = machine.session.take_audio();
+        room.ran(&machine.session.machine().observe_cpu(), &batches);
         let halted = matches!(outcome, CartridgeField::Halted(_));
         if halted {
             self.mixer.clear(&exchange.audio);
@@ -548,7 +685,7 @@ impl Run {
             wake();
         }
         if halted {
-            Step::Halted
+            Step::Stopped
         } else {
             Step::Next(end + decision.delay)
         }
@@ -583,5 +720,69 @@ impl Run {
                 wake();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use super::*;
+
+    /// A pause that this player took back too late, and asks for again before
+    /// the next request, is not over twice.
+    #[test]
+    fn a_pause_asked_for_again_is_over_once() {
+        let code = vec![0x1000_ffff, 0];
+        let image = CartridgeImage::from_bytes(crate::guest::rom(code)).unwrap();
+        let machine = Machine::boot(image, false).unwrap();
+        let contract = machine.contract([true, true, false, false], 0);
+        let offer = Offer::new(contract.clone(), [false, true, false, false]).unwrap();
+        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let mut host = Host::open(at, offer, Door::Invited).unwrap();
+        let invite = host.invite(at.ip());
+        let guest = thread::spawn(move || {
+            let guest = Guest::join(&invite, JOIN_WAIT).unwrap();
+            guest.accept(&contract).unwrap()
+        });
+        let Arrival::Joined(mut room) = host.wait(JOIN_WAIT).unwrap() else {
+            panic!("no guest");
+        };
+        let mut other = guest.join().unwrap();
+
+        let exchange = Exchange::default();
+        exchange.output.lock().unwrap().room = Some(RoomView::default());
+        let wake: &Wake = &|| {};
+        let (sender, requests) = mpsc::channel();
+        let mut run = Run {
+            pacer: Pacer::new(60.0),
+            mixer: Mixer::default(),
+            repaying: false,
+            hold: false,
+        };
+        assert!(run.asked(&Action::Pause, &mut room));
+        other.submit(Default::default());
+        room.submit(Default::default());
+        assert!(run.asked(&Action::Resume, &mut room));
+        room.take(JOIN_WAIT).unwrap();
+        assert_eq!(room.paused(), Some(Asked::Here));
+        let pauses = || {
+            exchange
+                .output
+                .lock()
+                .unwrap()
+                .room
+                .as_ref()
+                .unwrap()
+                .pauses
+        };
+        let stood = run.stand(&exchange, &requests, wake, &room);
+        assert!(matches!(stood, Stand::No));
+        assert_eq!(pauses(), 0);
+        assert!(run.asked(&Action::Pause, &mut room));
+        sender.send(Action::Resume).unwrap();
+        let stood = run.stand(&exchange, &requests, wake, &room);
+        assert!(matches!(stood, Stand::Over));
+        assert_eq!(pauses(), 1);
     }
 }

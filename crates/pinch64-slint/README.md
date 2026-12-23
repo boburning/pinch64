@@ -450,17 +450,29 @@ Two people can play one game from two computers on the same network. Both
 need the same game file and the same Pinch64 download.
 
 1. One player chooses **Play with another player…** on Home, then **Host a
-   game…** and a game. Pinch64 shows an invitation.
-2. The host chooses **Copy invitation** and sends it, for example in a
-   message. Whoever has the invitation can join while the host waits, so
-   send it only to the other player. Every room has a new one.
-3. The other player opens the same panel, chooses **Paste invitation** and
-   **Join a game…**, and picks the same game.
+   game…** and a game, and waits.
+2. The other player opens the same panel, chooses **Find a game nearby…**,
+   then the game in the list, and picks the same game.
+3. Both screens show a six-digit code. Compare them, for example out loud.
+   If they are the same, the host chooses **Let them in**. If not, somebody
+   else is asking or listening: choose **Turn them away**.
+
+The list shows a network address, because a waiting game does not tell the
+network who plays what. It is up to the host to check the code. The guest
+still sees it for 20 seconds after the game starts, and in the menu after
+that; end the game if the host did not see that code. A host can be asked
+ten times, then takes only an invitation.
+
+If the game does not show up, use an invitation. The host chooses **Copy
+invitation** and sends it, for example in a message, and the other player
+chooses **Paste invitation** and **Join a game…**. No code is needed.
+Whoever has the invitation can join while the host waits, so send it only to
+the other player. Every room has a new one.
 
 The game starts once both are ready. The host is player 1 and the guest
 player 2, each with the keyboard and gamepad that they use for controller 1.
 If a game file or download differs, both are told, and the guest can try
-again with the same invitation.
+again.
 
 The game always starts from the beginning, with no Controller Pak, and its
 progress is not kept. Your own saves are not read or changed. A game that
@@ -472,13 +484,23 @@ for themselves. Losing your only gamepad pauses it too, if you kept that
 setting on. Save states, restart, frame advance, fast-forward, slow motion
 and the GameShark button do not work here. Screenshots and fullscreen do. If
 the connection stalls, the game waits for the other player. If they leave,
-you can keep playing, and their controller rests.
+you can keep playing, and their controller rests. Both computers run the
+game themselves. Should the two games ever stop matching, both stop and say
+so; host it again to go on.
 
-The computers connect directly and nothing goes through a server. The
-invitation holds the address of the host's main network connection, which
+Both players' controls answer about 33 ms late, so that they reach the other
+computer in time. On a slow connection, measured before the game starts, that
+is longer, and the pause menu says how much. It does not change during a
+game.
+
+The computers connect directly and nothing goes through a server. Pinch64
+looks for games only while that list is open, and can be found only while it
+waits for a guest. Some networks, often those for guests, keep computers from
+finding each other. The invitation holds the address of the host's main network connection, which
 may be the wrong one while a VPN is on. Two computers joined by only a cable
 or a switch, without a router, can't host yet. The host's firewall must let
-Pinch64 receive UDP; allow it when Windows asks. Playing over the internet
+Pinch64 receive UDP, and so must the other player's to find a game; allow it
+when Windows asks. Playing over the internet
 is not supported.
 
 ## Play a game with a patch

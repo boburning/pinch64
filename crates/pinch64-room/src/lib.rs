@@ -4,9 +4,13 @@
 //! their own computer, with only controllers and the terms of the session on
 //! the wire. See [the multiplayer contract](../../../docs/MULTIPLAYER.md).
 //!
-//! 1. A [`Host`] listens at an address and gives out one [`Invite`].
-//! 2. A [`Guest`] joins with it and reads the host's [`Offer`]: the session
-//!    contract and which ports are the guest's.
+//! 1. A [`Host`] listens at an address and gives out one [`Invite`]. It can
+//!    also be open to the local network ([`Door::Nearby`]) and announce
+//!    itself there.
+//! 2. A [`Guest`] joins with the invitation, or finds the host with a
+//!    [`Search`] and knocks. Then both players see the same [`Code`] and the
+//!    host lets the guest in. Either way the guest reads the host's [`Offer`]:
+//!    the session contract and which ports are the guest's.
 //! 3. The guest answers with the contract of what it would boot. Unless both
 //!    are equal, neither side gets a [`Room`], and each learns every
 //!    difference. No ROM, firmware or save travels.
@@ -14,40 +18,51 @@
 //!    ([`Room::submit`]) and gets everybody's for the same request
 //!    ([`Room::take`]), which on both sides are the ones given `delay`
 //!    requests earlier.
-//! 5. Either player can ask for a pause ([`Room::ask_pause`]). Both then stand
+//! 5. After each request, each player says what its machine did
+//!    ([`Room::ran`]). When the two machines are no longer the same, both
+//!    learn it at the same request ([`Room::parted`]).
+//! 6. Either player can ask for a pause ([`Room::ask_pause`]). Both then stand
 //!    still after the same request, until either goes on.
-//! 6. When a player leaves or is lost, its ports stay connected with the
+//! 7. When a player leaves or is lost, its ports stay connected with the
 //!    controllers at rest, and the other plays on.
 //!
 //! The link is QUIC with TLS 1.3. The invitation names the host's
-//! certificate, and its secret admits the guest. Nothing here knows the
-//! machine, a public service, or how a request is paced. A thread of the
+//! certificate, and its secret admits the guest; the code stands for that
+//! certificate when there is no invitation. Nothing here runs the
+//! machine, knows a public service, or how a request is paced. A thread of the
 //! room's own keeps the link alive whatever the caller does.
 //!
 //! A peer inside the room is trusted to play its own controllers, not to
 //! behave: what it sends is bounded and checked, and a message no player
-//! sends ends the link. Nothing here detects two machines that diverge.
+//! sends ends the link. The comparison of the machines finds faults, not a
+//! player who cheats.
 
 #![forbid(unsafe_code)]
 
 mod invite;
+mod knock;
 mod ledger;
 mod link;
+mod nearby;
 #[cfg(test)]
 mod tests;
 mod tls;
+mod witness;
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use pinch64_core::ControllerState;
+use pinch64_core::{AudioBatch, ControllerState, CpuObservation};
 use pinch64_host::session::{Contract, Timeline};
 
 pub use invite::{Invite, NotAnInvite};
+pub use knock::{Code, KNOCKS};
 use ledger::Ledger;
 pub use ledger::MAX_DELAY;
-use link::{Answer, Link};
+use link::{Answer, Link, Way};
+pub use nearby::{Announcement, Search};
+use witness::Witness;
 
 /// Why the other player is gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +89,7 @@ pub enum Error {
     Terms(&'static str),
     /// This computer refused the address or the connection's setup.
     Setup(String),
-    /// Nothing answered at the invitation's address.
+    /// Nothing answered at the host's address.
     NoAnswer,
     /// Another computer or an earlier room answers there.
     OtherHost,
@@ -85,6 +100,8 @@ pub enum Error {
     /// The host takes nobody now: its room has started, it is settling with
     /// another guest, or too many are at its door.
     Busy,
+    /// The host's player did not let this one in.
+    TurnedAway,
     /// The players did not settle the terms in time.
     TooLate,
     /// The players would boot different machines: every difference, as
@@ -99,13 +116,14 @@ impl fmt::Display for Error {
         match self {
             Self::Terms(why) => write!(f, "these settings cannot start a room: {why}"),
             Self::Setup(why) => write!(f, "the room could not be set up: {why}"),
-            Self::NoAnswer => f.write_str("nothing answered at the invitation's address"),
+            Self::NoAnswer => f.write_str("nothing answered at the host's address"),
             Self::OtherHost => f.write_str(
                 "the computer at the invitation's address is not running that room any more",
             ),
             Self::OtherVersion => f.write_str("the host runs another version of Pinch64"),
             Self::NotInvited => f.write_str("the host did not accept the invitation"),
             Self::Busy => f.write_str("the host is taking nobody else right now"),
+            Self::TurnedAway => f.write_str("the host did not let this player in"),
             Self::TooLate => f.write_str("agreeing on the room took too long"),
             Self::Differs(differences) => write!(
                 f,
@@ -131,6 +149,8 @@ pub struct Offer {
     guest_ports: [bool; 4],
     connected: [bool; 4],
     delay: u32,
+    /// The link to the guest can make the delay longer.
+    fitting: bool,
 }
 
 impl Offer {
@@ -163,7 +183,25 @@ impl Offer {
             guest_ports,
             connected,
             delay,
+            fitting: false,
         })
+    }
+
+    /// Before a guest gets this offer, measure the link to it and offer a
+    /// longer delay, up to [`MAX_DELAY`], if entries would come too late
+    /// without. The contract's own delay is then the least.
+    pub fn fitting(mut self) -> Self {
+        self.fitting = true;
+        self
+    }
+
+    fn with_delay(&self, delay: u32) -> Self {
+        Self {
+            contract: self.contract.clone().with_timeline(Timeline::Delay(delay)),
+            delay,
+            fitting: false,
+            ..self.clone()
+        }
     }
 
     pub fn contract(&self) -> &Contract {
@@ -204,10 +242,24 @@ pub struct Host {
     secret: [u8; 16],
 }
 
+/// Who can come to a host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Door {
+    /// Only the bearer of the invitation.
+    Invited,
+    /// Also whoever knocks and is let in. The first [`KNOCKS`] can knock.
+    Nearby,
+}
+
 /// What happened while a host waited.
 pub enum Arrival {
     Nobody,
-    /// A guest had the invitation but no room came of it. The host still
+    /// Somebody without the invitation asks to be let in: see
+    /// [`Host::let_in`]. The bearer of the invitation can still come first.
+    Knock(Code),
+    /// Whoever knocked is no longer there.
+    Withdrawn,
+    /// A guest had the invitation or was let in, but no room came of it. The host still
     /// waits, so the guest can change its settings and join again.
     Refused(Error),
     /// The room is open, and the host is spent.
@@ -216,9 +268,9 @@ pub enum Arrival {
 
 impl Host {
     /// Listen at `address`, where port 0 takes any free one.
-    pub fn open(address: SocketAddr, offer: Offer) -> Result<Self, Error> {
+    pub fn open(address: SocketAddr, offer: Offer, door: Door) -> Result<Self, Error> {
         let secret = tls::random().map_err(Error::Setup)?;
-        let (link, address, pin) = Link::host(address, offer, secret)?;
+        let (link, address, pin) = Link::host(address, offer, secret, door)?;
         Ok(Self {
             link: Some(link),
             address,
@@ -242,6 +294,29 @@ impl Host {
         }
     }
 
+    /// Tell the local network that a room is open here, until the result is
+    /// dropped. The host must listen at one IPv4 address, not at all
+    /// of them.
+    pub fn announce(&self) -> Result<Announcement, String> {
+        Announcement::start(self.address)
+    }
+
+    /// Let in who knocked, if the players agree that both see this code.
+    /// Nothing happens if somebody else is at the door by now.
+    pub fn let_in(&self, code: Code) {
+        self.decide(code, true);
+    }
+
+    pub fn turn_away(&self, code: Code) {
+        self.decide(code, false);
+    }
+
+    fn decide(&self, code: Code, welcome: bool) {
+        if let Some(link) = &self.link {
+            link.decide(code, welcome);
+        }
+    }
+
     /// Wait up to `wait` for a guest. An error means that the host stopped
     /// listening.
     ///
@@ -252,8 +327,12 @@ impl Host {
         let link = self.link.as_ref().expect("the room has not started");
         Ok(match link.answer(wait)? {
             None => Arrival::Nobody,
+            Some(Answer::Knock(code)) => Arrival::Knock(code),
+            Some(Answer::Withdrawn) => Arrival::Withdrawn,
             Some(Answer::Refused(error)) => Arrival::Refused(error),
-            Some(Answer::Open) => Arrival::Joined(Room(self.link.take().expect("checked above"))),
+            Some(Answer::Open) => {
+                Arrival::Joined(Room::new(self.link.take().expect("checked above")))
+            }
             Some(Answer::Offer(_)) => unreachable!("only a guest gets an offer"),
         })
     }
@@ -279,8 +358,38 @@ impl Guest {
         wait: Duration,
         stop: impl Fn() -> bool,
     ) -> Result<Option<Self>, Error> {
-        let link = Link::guest(invite, wait)?;
-        // The link gives up by itself after `wait`.
+        Self::enter(Way::Invited(invite.clone()), wait, |_| {}, stop)
+    }
+
+    /// Ask the host at `address` to let this player in, without an
+    /// invitation. As [`join_unless`](Self::join_unless) until the host
+    /// answers. Then `show` gets the code that both players see, and the
+    /// host's player has two minutes to decide.
+    ///
+    /// Knock once each time the player asks for it, and never again by
+    /// yourself: every knock is a new chance for a computer between the
+    /// players, also one that ends without a code.
+    ///
+    /// Only the host's player confirms the code here. A host that is not the
+    /// one this player means can let it in at once, so keep the code in
+    /// sight until the players have compared it.
+    pub fn knock_unless(
+        address: SocketAddr,
+        wait: Duration,
+        show: impl FnMut(Code),
+        stop: impl Fn() -> bool,
+    ) -> Result<Option<Self>, Error> {
+        Self::enter(Way::Nearby(address), wait, show, stop)
+    }
+
+    fn enter(
+        way: Way,
+        wait: Duration,
+        mut show: impl FnMut(Code),
+        stop: impl Fn() -> bool,
+    ) -> Result<Option<Self>, Error> {
+        let link = Link::guest(way, wait)?;
+        // The link gives up by itself.
         while !stop() {
             match link.answer(Duration::from_millis(100))? {
                 None => {}
@@ -290,8 +399,11 @@ impl Guest {
                         offer: *offer,
                     }));
                 }
+                Some(Answer::Knock(code)) => show(code),
                 Some(Answer::Refused(error)) => return Err(error),
-                Some(Answer::Open) => unreachable!("a room opens after the guest accepts"),
+                Some(Answer::Open | Answer::Withdrawn) => {
+                    unreachable!("a room opens after the guest accepts")
+                }
             }
         }
         Ok(None)
@@ -321,9 +433,11 @@ impl Guest {
         while !stop() {
             match self.link.answer(Duration::from_millis(100))? {
                 None => {}
-                Some(Answer::Open) => return Ok(Some(Room(self.link))),
+                Some(Answer::Open) => return Ok(Some(Room::new(self.link))),
                 Some(Answer::Refused(error)) => return Err(error),
-                Some(Answer::Offer(_)) => unreachable!("one offer per guest"),
+                Some(Answer::Offer(_) | Answer::Knock(_) | Answer::Withdrawn) => {
+                    unreachable!("one offer per guest")
+                }
             }
         }
         Ok(None)
@@ -333,12 +447,23 @@ impl Guest {
 /// A running room, from the first request on.
 ///
 /// For each request, [`submit`](Self::submit) this player's controllers
-/// once, then [`take`](Self::take) everybody's. Dropping the room leaves it
+/// once, [`take`](Self::take) everybody's, and once it ran, say what it did
+/// with [`ran`](Self::ran). Dropping the room leaves it
 /// at once; [`leave`](Self::leave) first makes sure that the other player
 /// has all of this one's entries.
-pub struct Room(Link);
+pub struct Room {
+    link: Link,
+    witness: Witness,
+}
 
 impl Room {
+    fn new(link: Link) -> Self {
+        Self {
+            link,
+            witness: Witness::default(),
+        }
+    }
+
     /// Give this player's controllers for the next request. Ports that are
     /// not its own are ignored.
     ///
@@ -346,20 +471,39 @@ impl Room {
     ///
     /// Before the last request's controllers were taken.
     pub fn submit(&mut self, ports: [ControllerState; 4]) {
-        self.0.with(|ledger| ledger.submit(ports));
-        self.0.wake();
+        let check = self.witness.check();
+        self.link.with(|ledger| ledger.submit(ports, check));
+        self.link.wake();
+    }
+
+    /// Say what the last request did: the CPU after it, and all the sound the
+    /// machine made in it.
+    pub fn ran(&mut self, cpu: &CpuObservation, sound: &[AudioBatch]) {
+        self.witness.record(cpu, sound);
+    }
+
+    /// How many requests later both machines get a controller's state.
+    pub fn delay(&self) -> u32 {
+        self.link.with(|ledger| ledger.delay)
+    }
+
+    /// The first request, counted from 0, before which the two machines
+    /// differed. Both players learn it from the same [`take`](Self::take),
+    /// `delay` requests later. From then on they play different games.
+    pub fn parted(&self) -> Option<u32> {
+        self.link.with(|ledger| ledger.parted)
     }
 
     /// Whether the next [`submit`](Self::submit) asks for a pause, which
     /// comes `delay` requests after that one.
     pub fn ask_pause(&mut self, ask: bool) {
-        self.0.with(|ledger| ledger.pause = ask);
+        self.link.with(|ledger| ledger.pause = ask);
     }
 
     /// How many pauses came so far, with the one the game may stand in.
     /// One that the other player ended before this one got there counts.
     pub fn pauses(&self) -> u32 {
-        self.0.with(|ledger| ledger.pauses)
+        self.link.with(|ledger| ledger.pauses)
     }
 
     /// Who asked for the pause the game stands in, between
@@ -367,7 +511,7 @@ impl Room {
     /// in it, do not submit. Submitting goes on, for both players, and
     /// this gives `None` soon after the other one did so.
     pub fn paused(&self) -> Option<Asked> {
-        self.0.with(|ledger| ledger.paused())
+        self.link.with(|ledger| ledger.paused())
     }
 
     /// The controllers to run the next request with, or `None` when the
@@ -378,25 +522,25 @@ impl Room {
     ///
     /// Before this request's [`submit`](Self::submit).
     pub fn take(&mut self, wait: Duration) -> Option<[Option<ControllerState>; 4]> {
-        self.0.wait_for(Instant::now() + wait, Ledger::take)
+        self.link.wait_for(Instant::now() + wait, Ledger::take)
     }
 
     /// Why the other player is gone, if it is. Its last entries may still
     /// be applied for a few requests after that.
     pub fn departed(&self) -> Option<Reason> {
-        self.0.with(|ledger| ledger.gone)
+        self.link.with(|ledger| ledger.gone)
     }
 
     /// The first request, counted from 0, that ran with the other player's
     /// controllers at rest because that player was gone.
     pub fn rests_from(&self) -> Option<u32> {
-        self.0.with(|ledger| ledger.rests_from)
+        self.link.with(|ledger| ledger.rests_from)
     }
 
     /// Leave once the other player holds every entry of this one's, or
     /// after two seconds.
     pub fn leave(self) {
-        self.0
+        self.link
             .wait_for(Instant::now() + Duration::from_secs(2), |ledger| {
                 ledger.flushed().then_some(())
             });

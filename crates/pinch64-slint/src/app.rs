@@ -1218,7 +1218,7 @@ impl Desktop {
             && progress::card_warning(view).is_none()
         {
             text.get_card_risk()
-        } else if matches!(view.problem, Problem::Room(_)) {
+        } else if matches!(view.problem, Problem::Room(_)) && view.phase == Phase::Home {
             // The panel that set the room up says it.
             SharedString::default()
         } else {

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The link's encryption: TLS 1.3 inside QUIC, where the host proves itself
-//! with a certificate made for the room and the guest accepts only the one
-//! its invitation names. The guest needs no certificate: it shows the
-//! invitation's secret inside that link.
+//! with a certificate made for the room and an invited guest accepts only the
+//! one its invitation names. The guest needs no certificate: it shows the
+//! invitation's secret inside that link, or knocks there ([`crate::knock`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 /// Names the protocol and its version: a peer with another one is refused in
 /// the handshake.
-pub const ALPN: &[u8] = b"pinch64-room/2";
+pub const ALPN: &[u8] = b"pinch64-room/5";
 
 /// How long a silent link lives. A player whose computer or network vanished
 /// is gone after this; until then the other one waits.
@@ -84,9 +84,10 @@ pub fn server() -> Result<(quinn::ServerConfig, [u8; 32]), String> {
     Ok((config, pin))
 }
 
-/// A client that accepts only the certificate `pin` names. The flag says
-/// whether it turned another one away.
-pub fn client(pin: [u8; 32]) -> Result<(quinn::ClientConfig, Arc<AtomicBool>), String> {
+/// A client that accepts only the certificate `pin` names, or any without
+/// one: then the players compare a code made from it. The flag says whether
+/// it turned another one away.
+pub fn client(pin: Option<[u8; 32]>) -> Result<(quinn::ClientConfig, Arc<AtomicBool>), String> {
     let other = Arc::new(AtomicBool::new(false));
     let provider = provider();
     let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
@@ -106,11 +107,11 @@ pub fn client(pin: [u8; 32]) -> Result<(quinn::ClientConfig, Arc<AtomicBool>), S
     Ok((config, other))
 }
 
-/// Accepts one certificate. Its signature is still checked, so the host must
+/// Accepts one certificate, or any. Its signature is still checked, so the host must
 /// hold the certificate's key.
 #[derive(Debug)]
 struct Pinned {
-    pin: [u8; 32],
+    pin: Option<[u8; 32]>,
     provider: Arc<CryptoProvider>,
     other: Arc<AtomicBool>,
 }
@@ -124,7 +125,7 @@ impl ServerCertVerifier for Pinned {
         _: &[u8],
         _: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        if pin_of(certificate) == self.pin {
+        if self.pin.is_none_or(|pin| pin_of(certificate) == pin) {
             Ok(ServerCertVerified::assertion())
         } else {
             self.other.store(true, Ordering::Relaxed);

@@ -5,15 +5,25 @@ import { ActionList, WrappedButton } from "button.slint";
 import { SearchField } from "search-field.slint";
 import { Theme } from "theme.slint";
 
-export enum RoomAction { show, back, host, join, resume, end }
-export enum RoomStep { closed, choose, hosting, joining }
+export enum RoomAction { show, back, host, find, knock, join, let-in, turn-away, resume, end }
+export enum RoomStep { closed, choose, finding, hosting, joining }
 export struct RoomPanelView {
     step: RoomStep,
     return-focus: bool,
     // The host's, once a guest can use it.
     invitation: string,
+    // The game nearby that just went off the list.
+    gone: string,
+    // Players on this network can find the room.
+    nearby: bool,
+    // What both players see before a guest without an invitation gets in.
+    code: string,
+    // The host's player has let that guest in.
+    admitted: bool,
     // Why there is no room, or why the last guest did not get in.
     note: string,
+    // In play, what a guest without an invitation joined with.
+    joined: string,
     // A game with another player is on screen.
     playing: bool,
     // Its menu is open. The game goes on behind it until it is paused.
@@ -22,6 +32,9 @@ export struct RoomPanelView {
     // The other player paused it.
     theirs: bool,
     waiting: bool,
+    // Milliseconds that the controls answer late, if a slow connection needs
+    // more than usual.
+    late: int,
     departed: bool,
 }
 
@@ -31,6 +44,8 @@ export global RoomMessages {
     out property <string> join-title: @tr("Choose the same game as the other player");
     out property <string> not-an-invitation: @tr("That isn’t a complete invitation. Copy all of it from the other player’s message.");
     out property <string> no-network: @tr("Couldn’t find this computer’s network address. Connect it to a network with a router and try again.");
+    out property <string> no-search: @tr("Couldn’t look for games on this network. Ask the other player for an invitation instead.");
+    out property <string> turned-away: @tr("The other player didn’t let you in. Ask them for an invitation, or try again.");
     out property <string> no-picker: @tr("Couldn’t open the file chooser. Try again.");
     out property <string> setup: @tr("Couldn’t open a connection on this computer. Check your network and try again.");
     out property <string> no-answer: @tr("The other player’s computer didn’t answer. Check that both computers are on the same network and that a firewall isn’t blocking Pinch64 on the other one.");
@@ -39,9 +54,14 @@ export global RoomMessages {
     out property <string> busy: @tr("Someone else is already joining this game. Try again in a moment.");
     out property <string> differs: @tr("The two computers don’t have the same game file or the same Pinch64 download. Use the same of both.");
     out property <string> gone: @tr("The other player went away before the game started. Try again.");
+    out property <string> parted: @tr("The two games no longer matched, so the game stopped for both of you. Host it again to go on playing together.");
     out property <string> refused-version: @tr("Someone tried to join with a different version of Pinch64. Install the same version on both computers.");
     out property <string> refused-differs: @tr("Someone tried to join, but with a different game file or Pinch64 download. Use the same of both.");
     out property <string> refused: @tr("Someone tried to join and couldn’t. Check that they have this invitation.");
+    // In the game, where the guest can still compare it.
+    pure public function joined-with(code: string) -> string {
+        @tr("You joined with the code {}. If the other player didn’t see this code, end the game.", code)
+    }
     out property <string> other-left: @tr("The other player left. You can keep playing.");
     out property <string> other-lost: @tr("The connection to the other player ended. You can keep playing.");
     out property <string> not-together: @tr("Not available while you play with another player");
@@ -97,12 +117,36 @@ component Action inherits WrappedButton {
 
 export component RoomPanel inherits Frame {
     in property <RoomPanelView> room;
+    in property <[string]> found;
     in property <bool> enabled;
     callback action(RoomAction, string);
     out property <length> content-height: rows.preferred-height;
 
+    private property <string> focused-row;
+    private property <bool> finding: root.room.step == RoomStep.finding;
+    // A player nearby waits for this one to decide.
+    private property <bool> asked: root.ready && root.room.code != "" && !root.room.admitted;
+    // The code that this player had time to see. Its buttons appear where
+    // another one was, and a click can already be on its way.
+    private property <string> seen;
+    // The first or second of its buttons has the focus.
+    private property <int> deciding;
+    private property <string> waiting-code: root.asked ? root.room.code : "";
+    // The question went away, which only a screen reader has to be told.
+    private property <bool> settled;
+    changed waiting-code => {
+        self.settled = self.waiting-code == "";
+        if (!self.settled) { scroll.content-y = 0; }
+    }
+    Timer {
+        interval: 700ms;
+        running: root.waiting-code != "" && root.seen != root.waiting-code;
+        triggered => { root.seen = root.waiting-code; }
+    }
+
     private property <bool> choosing: root.room.step == RoomStep.choose;
     private property <bool> ready: root.room.step == RoomStep.hosting && root.room.invitation != "";
+    changed ready => { if (!self.ready) { self.settled = false; } }
     private property <string> typed;
     // Where focus returns when there was no room.
     private property <bool> joined;
@@ -123,6 +167,20 @@ export component RoomPanel inherits Frame {
 
     // Without taking focus from what the player is doing.
     if root.room.note != "" : Announcement { text: root.room.note; }
+    if root.finding && root.found.length > 0 : Announcement { text: root.heading; }
+    if root.ready && root.settled : Announcement { text: root.heading; }
+    if root.room.code != "" && !root.room.admitted : Announcement { text: root.compare + " " + root.room.code; }
+    private property <string> heading: root.choosing ? @tr("Play with another player")
+        : root.finding ? (root.found.length == 0 ? @tr("Looking for games on this network…")
+            : @tr("{n} game nearby" | "{n} games nearby" % root.found.length))
+        : root.room.step == RoomStep.joining ? @tr("Joining the game…")
+        : !root.ready ? @tr("Preparing the game…")
+        : root.asked ? @tr("Someone nearby wants to join")
+        : root.room.code != "" ? @tr("The other player is joining…")
+        : @tr("Waiting for the other player…");
+    private property <string> compare: root.asked
+        ? @tr("Let them in only if the other player’s screen shows the same code:")
+        : @tr("Ask the other player to let you in. Their screen must show the same code:");
 
     scroll := ActionList {
         content-height: rows.preferred-height;
@@ -132,14 +190,12 @@ export component RoomPanel inherits Frame {
             padding: 16px;
             spacing: 10px;
             Line {
-                text: root.choosing ? @tr("Play with another player")
-                    : root.room.step == RoomStep.joining ? @tr("Joining the game…")
-                    : root.ready ? @tr("Waiting for the other player…")
-                    : @tr("Preparing the game…");
+                text: root.heading;
                 font-size: 20px;
                 font-weight: 700;
             }
-            if root.room.note != "" : Line {
+            // An older note must not push the question out of sight.
+            if root.room.note != "" && !root.asked : Line {
                 text: root.room.note;
                 color: Theme.error;
             }
@@ -148,20 +204,59 @@ export component RoomPanel inherits Frame {
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("Host a game…");
                 description: root.room.note != "" ? root.room.note
-                    : @tr("Choose a game, then send an invitation. You are player 1.");
+                    : @tr("Choose a game, then let the other player find it or send them an invitation. You are player 1.");
                 primary: true;
                 enabled: root.enabled;
                 init => { if (!root.joined) { self.focus(); } }
                 changed enabled => { if (self.enabled && !root.joined) { self.focus(); } }
+                // A note above it moves it.
+                private property <length> place: self.y;
+                changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
                 clicked => {
                     root.joined = false;
                     root.action(RoomAction.host, "");
                 }
             }
-            if root.choosing : Line {
-                text: @tr("To join, paste the invitation that the other player sent you.");
+            if root.choosing : Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                private property <length> place: self.y;
+                changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
+                caption: @tr("Find a game nearby…");
+                description: @tr("Look for a player who hosts a game on this network. You are player 2.");
+                enabled: root.enabled;
+                clicked => {
+                    root.joined = false;
+                    root.action(RoomAction.find, "");
+                }
             }
-            if root.choosing : VerticalLayout {
+            if root.finding : Line {
+                text: @tr("The other player chooses Host a game… first. If their game doesn’t appear, ask them for an invitation.");
+                color: Theme.secondary;
+            }
+            for address in root.finding ? root.found : [] : Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                caption: @tr("Join the game at {}…", address);
+                revision: address;
+                description: @tr("Choose the same game, then ask the other player to let you in.");
+                enabled: root.enabled;
+                changed has-focus => {
+                    if (self.has-focus) { root.focused-row = address; }
+                    else if (root.focused-row == address) { root.focused-row = ""; }
+                }
+                clicked => { root.action(RoomAction.knock, address); }
+            }
+            if root.room.code != "" && !root.room.admitted : Line { text: root.compare; }
+            if root.room.code != "" && !root.room.admitted : Line {
+                text: root.room.code;
+                font-size: 32px;
+                font-weight: 700;
+            }
+            if root.choosing : Line {
+                text: @tr("Or join with an invitation: paste the one that the other player sent you.");
+            }
+            if root.choosing : entry := VerticalLayout {
                 spacing: 10px;
                 field := SearchField {
                     label: @tr("Invitation");
@@ -173,6 +268,8 @@ export component RoomPanel inherits Frame {
                 paste := Action {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
+                    private property <length> place: entry.y;
+                    changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
                     caption: @tr("Paste invitation");
                     enabled: root.enabled;
                     clicked => {
@@ -183,6 +280,8 @@ export component RoomPanel inherits Frame {
                 join := Action {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
+                    private property <length> place: entry.y;
+                    changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
                     caption: @tr("Join a game…");
                     description: root.room.note != "" ? root.room.note
                         : @tr("Choose the same game, then join the other player. You are player 2.");
@@ -196,21 +295,50 @@ export component RoomPanel inherits Frame {
                 text: @tr("For two computers on the same network, with the same game file and the same Pinch64 download. The game starts from the beginning. Nothing from it is saved, and your own saves stay as they are.");
                 color: Theme.secondary;
             }
-            if root.ready : Line {
+            if root.ready && !root.asked && root.room.nearby : Line {
+                text: @tr("On this network, the other player can choose Find a game nearby…. You then let them in.");
+            }
+            if root.ready && !root.asked : Line {
                 text: @tr("Send this invitation to the other player, for example in a message. It lets one person join this game.");
                 color: Theme.secondary;
             }
             if root.ready : VerticalLayout {
                 spacing: 10px;
+                if root.asked : Action {
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    caption: @tr("Let them in");
+                    revision: root.room.code;
+                    description: root.compare + " " + root.room.code;
+                    primary: true;
+                    enabled: root.enabled && root.seen == root.room.code;
+                    changed has-focus => { if (self.has-focus) { root.deciding = 1; } else if (root.deciding == 1) { root.deciding = 0; } }
+                    clicked => { root.action(RoomAction.let-in, root.room.code); }
+                }
+                if root.asked : Action {
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    caption: @tr("Turn them away");
+                    revision: root.room.code;
+                    enabled: root.enabled && root.seen == root.room.code;
+                    changed has-focus => { if (self.has-focus) { root.deciding = 2; } else if (root.deciding == 2) { root.deciding = 0; } }
+                    clicked => { root.action(RoomAction.turn-away, root.room.code); }
+                }
                 invitation := Invitation { text: root.room.invitation; }
                 Action {
                     private property <bool> copied;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     caption: self.copied ? @tr("Invitation copied") : @tr("Copy invitation");
-                    primary: true;
+                    primary: !root.asked;
                     enabled: root.enabled;
                     init => { self.focus(); }
+                    // The button with the focus went away with its question.
+                    private property <bool> settled: !root.asked && root.ready;
+                    changed settled => {
+                        if (self.settled && root.deciding != 0) { self.focus(); }
+                        root.deciding = 0;
+                    }
                     clicked => {
                         invitation.copy();
                         self.copied = true;
@@ -220,13 +348,18 @@ export component RoomPanel inherits Frame {
             Action {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
-                caption: root.choosing ? @tr("Back to Home") : @tr("Cancel");
+                caption: root.choosing ? @tr("Back to Home") : root.finding ? @tr("Back") : @tr("Cancel");
                 enabled: root.enabled;
                 // Not once the panel closes, when the game takes the focus.
                 private property <bool> alone: root.room.step == RoomStep.joining
-                    || (root.room.step == RoomStep.hosting && !root.ready);
+                    || root.finding || (root.room.step == RoomStep.hosting && !root.ready);
                 init => { if (self.alone) { self.focus(); } }
                 changed alone => { if (self.alone) { self.focus(); } }
+                private property <RoomStep> step: root.room.step;
+                changed step => { if (self.alone) { self.focus(); } }
+                // A row that goes away takes the focus along.
+                private property <string> gone: root.room.gone;
+                changed gone => { if (self.gone != "" && self.gone == root.focused-row) { self.focus(); } }
                 clicked => { root.action(RoomAction.back, ""); }
             }
         }
@@ -274,6 +407,11 @@ export component RoomMenu inherits Frame {
                     : root.room.theirs ? @tr("The other player paused the game. Either of you can resume it.")
                     : @tr("The game is paused for both players. Either of you can resume it.");
                 color: root.status != "" ? Theme.error : Theme.secondary;
+            }
+            if root.room.joined != "" && !root.stopped : Line { text: root.room.joined; }
+            if root.room.late != 0 && !root.stopped : Line {
+                text: @tr("The connection was slow at the start, so your controls answer about {} ms late.", root.room.late);
+                color: Theme.secondary;
             }
             if root.reconnect != "" : Line { text: root.reconnect; }
             if root.notice != "" : Line { text: root.notice; }

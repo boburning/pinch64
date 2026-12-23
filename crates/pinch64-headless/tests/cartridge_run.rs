@@ -1900,6 +1900,9 @@ mod homebrew_usb;
 #[path = "cartridge_run/rollback.rs"]
 mod rollback;
 
+#[path = "cartridge_run/state.rs"]
+mod state;
+
 #[cfg(feature = "room")]
 #[path = "cartridge_run/room.rs"]
 mod room;

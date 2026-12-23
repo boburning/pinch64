@@ -943,15 +943,15 @@ impl Pi {
                     _ => unreachable!("PI transfer retains its selected save device"),
                 };
                 // The PI's RDRAM buffer handling does not depend on the
-                // domain (pinned ares `PI::dmaWrite`), so an SRAM read to
-                // unaligned RDRAM drops the same trailing bytes as a ROM
-                // read. No hardware capture covers this for SRAM.
+                // domain (pinned ares `PI::dmaWrite`), so an SRAM or FlashRAM
+                // read to unaligned RDRAM drops the same trailing bytes as a
+                // ROM read. No hardware capture covers this for either save.
                 // RDRAM-to-SRAM and RDRAM-to-FlashRAM transfers read each
                 // halfword from the next RDRAM address, as the pinned ares
                 // and Mupen64Plus do, so they accept halfword-aligned RDRAM;
                 // a retail game sends a FlashRAM page from RDRAM low bits
-                // 0b100. RDRAM-to-open-bus, RDRAM-to-SC64 and FlashRAM-to-
-                // RDRAM transfers stay limited to eight-byte-aligned RDRAM.
+                // 0b100. RDRAM-to-open-bus, RDRAM-to-SC64 and RDRAM-to-64DD
+                // transfers stay limited to eight-byte-aligned RDRAM.
                 // Every save and RDRAM-to-cartridge transfer needs an even
                 // length.
                 let qualified_shape = match kind {
@@ -959,9 +959,10 @@ impl Pi {
                     | DmaKind::OpenBusToRdram
                     | DmaKind::Sc64ToRdram
                     | DmaKind::DiskDriveToRdram => true,
-                    DmaKind::SramToRdram | DmaKind::RdramToSram | DmaKind::RdramToFlash => {
-                        length.is_multiple_of(2)
-                    }
+                    DmaKind::SramToRdram
+                    | DmaKind::RdramToSram
+                    | DmaKind::FlashToRdram(_)
+                    | DmaKind::RdramToFlash => length.is_multiple_of(2),
                     _ => self.dram.is_multiple_of(8) && length.is_multiple_of(2),
                 };
                 let buffer = kind.plan(length, self.dram, BUFFER_BYTES, true);
@@ -1142,8 +1143,11 @@ impl Pi {
                 }
             }
             (DmaKind::FlashToRdram(read), Some(ParallelSave::Flash(flash))) => {
-                flash.read_dma(read, self.cart, 1 << (self.domains[6] + 2), ram_bytes);
-                last_half(ram_bytes)
+                let mut fetched = [0; BUFFER_BYTES as usize];
+                let bytes = &mut fetched[..transfer.buffer.fetched as usize];
+                flash.read_dma(read, self.cart, 1 << (self.domains[6] + 2), bytes);
+                ram_bytes.copy_from_slice(&bytes[..length]);
+                last_half(bytes)
             }
             (DmaKind::RdramToFlash, Some(ParallelSave::Flash(flash))) => {
                 flash.write_dma(self.cart, ram_bytes);

@@ -51,7 +51,7 @@ Classify a material choice as an equivalent implementation optimization, a host 
 | Power and heat | Pace ordinary play and measure sustained behavior within the current PC scope. Warmed-up handheld qualification belongs to a later claim for that host and does not gate PC delivery. Reduce optional quality or background preparation when useful; preserve guest clocks and platform thermal protection. Do not treat a short burst as sustained capacity. |
 | Saves and restore | Data safety takes priority over speed. Capture complete modeled state and unfinished operations, test continuation, and rebuild host objects/caches. Version pre-release snapshots and clearly reject incompatible ones; perpetual pre-release snapshot compatibility is not required. Rewind/runahead remain later opt-in work after ordinary restore; runahead defaults off. |
 | Auto and enhancements | Ordinary quality preferences share the guest-fidelity contract. Start new/unqualified devices conservatively using qualified native settings; raise optional quality only within measured headroom and user bounds, with slower recovery. Native fidelity takes priority over upscale. Backend capabilities, output goals, resources and user intent set eligible scales, without a universal 2×/4× ceiling. Live scaling requires state/history/lifetime and change/rollback qualification; startup-only selection is valid. Explain an unreachable target when no safe adjustment helps. Behavior-changing enhancements need a separate decision. |
-| Acceleration and ownership | Retain Cranelift as the first native CPU backend. D21 stages ordinary-machine compilation and code lifetime ahead of its optional reuse/preparation. D29 shares useful analysis and discovery; D30/E20 permits established translator/runtime components under a separately declared contract without a production-JIT speedup prerequisite. Extra production engines or optimization tiers need measured benefit and an adoption decision. D18 keeps paraLLEl-RSP as a comparator while arbitrary-microcode execution remains supported. Capability-specific SIMD and bounded justified unsafe/FFI are allowed. Share semantics across hosts; host implementations may differ. Asynchronous host/compiler work may proceed within ownership contracts; parallel guest CPU/RSP execution remains a later measured equivalence experiment. |
+| Acceleration and ownership | Retain Cranelift as the first native CPU backend. D21 stages ordinary-machine compilation and code lifetime ahead of its optional reuse/preparation. D29 shares useful analysis and discovery; D30 permits established translator/runtime components under a separately declared contract without a production-JIT speedup prerequisite. Extra production engines or optimization tiers need measured benefit and an adoption decision. D18 keeps paraLLEl-RSP as a comparator while arbitrary-microcode execution remains supported. Capability-specific SIMD and bounded justified unsafe/FFI are allowed. Share semantics across hosts; host implementations may differ. Asynchronous host/compiler work may proceed within ownership contracts; parallel guest CPU/RSP execution remains a later measured equivalence experiment. |
 | Complexity and diagnosis | Prefer removing redundant work, improving locality, safe batching, guarded reuse/specialization, and useful host capabilities before larger mechanisms. This is a heuristic, not a mandatory checklist. Start with clear ownership and justified copies; remove measured expensive copies safely. Use concrete modules, meaningful narrow wrappers, mature dependencies, ordinary CLI diagnostics and opt-in bounded traces. A localized complex optimization can earn its cost through evidence. |
 
 The [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) defines proportional evidence and decision authority. D23 adds no work package; D21/D22 mechanism ordering and focused validation still apply within each host scope. Its [current host policy](TESTING.md#current-host-verification-scope) replaces earlier cross-host milestone gates: PC-qualified behavior can advance while other-host qualification stays pending.
@@ -3826,13 +3826,14 @@ caller-owned contents and takes precedence over a different header
 declaration. PI_RD_LEN sends bytes from
 physical RDRAM to SRAM and PI_WR_LEN receives bytes in the other
 direction. Both use PI Domain 2 registers and the nominal deadlines
-above. Transfers need even lengths. PI_WR_LEN (SRAM to RDRAM) may target
-unaligned RDRAM: the PI's RDRAM buffer handling does not depend on the
+above. Transfers need even lengths. PI_WR_LEN (SRAM or FlashRAM to
+RDRAM) may target unaligned RDRAM: the PI's RDRAM buffer handling does not depend on the
 domain in the pinned ares `PI::dmaWrite`, so it fills and masks each buffer
 as for a Domain 1 ROM read, whose unaligned shapes the hardware transfer
 captures above qualify, dropping the same trailing bytes. Those captures
-are Domain 1 only: no hardware capture covers an unaligned SRAM read, so this
-follows the ares model and the shared PI buffer, not an SRAM measurement.
+are Domain 1 only: no hardware capture covers an unaligned save read, so this
+follows the ares model and the shared PI buffer, not an SRAM or FlashRAM
+measurement.
 PI_RD_LEN (RDRAM to SRAM or FlashRAM) accepts halfword-aligned RDRAM and
 reads each halfword from the next RDRAM address, as the pinned
 [ares `PI::dmaRead`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp#L1-L14)
@@ -3948,11 +3949,11 @@ selects no flash there, so its wiring can yield the open-bus pattern.
 Neither result implies a present EverDrive at `0x0804002c`. Other modes,
 Macronix, in-array stores and DMA retain their existing limits.
 
-Flash DMA requires even lengths. Flash-to-RDRAM DMA also requires
-eight-byte-aligned RDRAM; RDRAM-to-Flash follows the SRAM rule above. It
-can read the eight-byte ID at `0x08000000` in a single PI page, read
-selected array bytes or write within the 128-byte page buffer. An array
-read selects a 32 KiB region at the initial PI address and each new PI
+Flash DMA requires even lengths and follows the SRAM rules above for
+unaligned RDRAM in both directions. A retail game reads a 128-byte page
+back to RDRAM low bits `0b100`. Flash DMA can read the eight-byte ID at
+`0x08000000` in a single PI page, read selected array bytes or write
+within the 128-byte page buffer. An array read selects a 32 KiB region at the initial PI address and each new PI
 page. Within a burst the chip wraps to the start of that region, as in
 [N64brew Flash rev. 5773](https://n64brew.dev/wiki/Flash?oldid=5773)
 and the pinned [ares PI DMA strobes](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp#L27-L45).
@@ -6427,8 +6428,8 @@ available when optional knowledge is absent or rejected.
 
 ### Native specialization and services
 
-D30 retains the E17/E18 experiments under M6-02 alongside the independently
-claimable [prepared-runtime proof](#prepared-native-runtime). E17 qualifies a bounded native
+D30 retains the E17/E18 experiments under M6-02. The [prepared runtime](#prepared-native-runtime)
+has a separate contract. E17 qualifies a bounded native
 routine against its best ordinary compiled form. Begin with a diagnostic capability
 and qualify the declared scope before production activation. Define code identity,
 calling convention, memory/aliasing requirements, faults and flags, guest-time effects,
@@ -6473,8 +6474,9 @@ for work under [D33](DECISIONS.md#d33-delivery-boundaries). It names the
 execution contract apart from the technique that runs it, and it authorizes no
 work. The contracts in this guide still apply where the two differ.
 
-For E20, M6-01/#3 owns preparation and program knowledge; M6-02/#4 owns the
-integrated runtime and useful gameplay proof. Select established components by measured fit,
+For [E21](IMPLEMENTATION_PLAN.md#december-23-status), M6-01/#3 owns the code map
+and preparation. M6-02/#4 owns the native build, runtime and parallel base runtime
+gate. E20's delivery checkpoints closed as superseded. Select established components by measured fit,
 provenance and maintenance cost. A research use of another translator does not
 approve a permanent additional compiler or a complete external runtime stack.
 The existing E17/E18 findings and authored receive-window evidence are inputs;
@@ -6540,8 +6542,9 @@ substitutions in the default machine.
 Use a bounded real-game route, then freeze the shared runtime, translator
 modifications, integration bridge, generic recognizers, preparation and reusable
 continuation machinery before a different engine or service-pattern workload.
-Qualify runtime reuse and automatic preparation separately, following the [delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
-and [gameplay and transfer evidence](TESTING.md#prepared-native-gameplay-and-transfer).
+Qualify runtime reuse and automatic preparation separately. The historical
+[delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
+document the original [gameplay and transfer evidence](TESTING.md#prepared-native-gameplay-and-transfer).
 Longer preparation can earn adoption through measured benefit; persistence is
 independent. A successful demonstration ends in an adopt, adapt, narrow or reject
 decision before product integration, accounting for maintained runtime/compiler

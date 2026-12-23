@@ -48,6 +48,7 @@ owns any later Discussions adoption.
 | Prove generated CPU code ran | [Public native CPU diagnostic](TESTING.md#opt-in-cranelift-cpu-diagnostic), [ordinary headless fields](TESTING.md#headless-cartridge-field-runs) |
 | Reproduce renderer or desktop behavior | [Vulkan fixtures](DEVELOPMENT.md#parallel-rdp-fixtures), [desktop input scripts](../crates/pinch64-desktop/README.md#automation), [desktop control](../crates/pinch64-desktop/README.md#agent-control) |
 | Check a sampled Start or stick movement against a control | [Optional archived opening and offline setup](../tools/bench/README.md#probe-one-archived-super-mario-64-opening), [castle movement](../tools/bench/README.md#check-castle-movement) and [frozen comparisons](../tools/bench/README.md#compare-a-frozen-run) |
+| Script a route through a game and look at chosen fields | [State files, shots and picture statistics of `cartridge run`](TESTING.md#headless-cartridge-field-runs), [input script format](../crates/pinch64-desktop/README.md#automation) |
 | Reach a useful gameplay scene from an existing save | [Save-seeded scenes](TESTING.md#save-seeded-scenes), [source reference](SAVE_FIXTURES.md), [cartridge-run inputs](TESTING.md#headless-cartridge-field-runs) |
 | Compare speed or profile a bottleneck | [Public benchmark cartridges, comparison, and profiling](../tools/bench/README.md), [measurement evidence](TESTING.md#measurement-and-control-evidence) |
 | Build a reproducible package | [Standalone player candidate and libretro core](../tools/package/README.md) |

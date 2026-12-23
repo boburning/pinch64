@@ -586,7 +586,7 @@ slice of these rooms: two players, delay mode, one or more ports each. The
 [player service](../crates/pinch64-player/README.md#rooms) hosts, joins and
 plays a room in real time, and the desktop player has [screens for
 it](../crates/pinch64-slint/README.md#play-with-another-player), where the
-host plays port 1, the guest port 2, and the delay is 2 requests. `pinch64
+host plays port 1, the guest port 2, and the delay is 2 requests or what the link needs. `pinch64
 cartridge room`, in headless builds with the `room` feature, hosts or joins
 with a controller script ([qualification](TESTING.md#network-rooms)).
 
@@ -596,6 +596,32 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   certificate and shows the secret inside the encrypted link, so it needs no
   key of its own. The invitation admits one guest, and only while the host
   waits. It is a bearer credential: whoever reads it can join.
+- **Nearby.** A host can also let in players of its local network who have no
+  invitation. The desktop player's hosts always do.
+  - *Finding.* The host announces its address and port by multicast DNS
+    (`_pinch64._udp`), under a random name and only on the network of that
+    address. The announcement names no game, player or computer and holds
+    nothing of the invitation. A guest that searches gets the addresses.
+    Only private, link-local and loopback IPv4 addresses count.
+  - *Being let in.* Anyone can announce anything, so an announcement proves
+    nothing. The guest knocks over an encrypted link, both players see the
+    same six digits, and the host's player lets the guest in or turns it
+    away. Only a guest who was let in learns the terms. The guest's player
+    confirms nothing: a false host can let it in at once, so the digits must
+    stay in sight until the players have compared them.
+  - *Why the digits can be trusted.* A computer between the two has another
+    certificate towards the guest, so the digits differ but by chance. The
+    host commits to its random number before it sees the guest's, and shows
+    it only to the guest that its player is asked about. Without that, the
+    computer between could knock again and again until the digits fit. A
+    host takes ten knocks in all. Each of them, and each time the guest's
+    player tries, is one chance in 1,000,000 for that computer. It can make
+    the guest's try fail without digits, so a guest must not try again by
+    itself.
+  - *Bounds.* One player at a time waits at the door, for at most two
+    minutes, and the invited player still comes first. Anyone on the network
+    can knock, and so use up the ten or keep other uninvited players
+    waiting. The invitation then still works.
 - **Terms.** The host sends its [session contract](#deterministic-session-contract)
   and the guest's ports. The guest answers with the contract of what it
   would boot. On any difference neither gets a room, and both learn every
@@ -610,6 +636,17 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   with the controllers at rest. With two players no agreement is needed:
   the one that is left is the only machine that goes on. If the link is cut
   while both still run, each goes on alone.
+- **Delay.** A host can fit the delay to its guest's link. Before it sends
+  the terms it measures ten round trips and leaves out the three longest,
+  because a lost packet takes far longer there than in play. The delay is the
+  longest of the rest in requests plus one, as in the
+  [trial](#host-routed-and-direct-rooms), but no less than the delay it was
+  given and at most 15. Over loopback that is 2. A link that is disturbed
+  more often while it is measured gets a longer delay than it may need, and
+  one that stands still now and then can get one that is too short. The
+  delay is then a term like any other and does not change in play. With 25 ms each way on loopback, a host at a fixed delay of
+  2 waited at every request, and with 50 ms both ran 49 requests a second. At
+  the fitted 5 and 8 neither waited in 369 requests.
 - **Pause.** Either player can ask for one in an entry. Both stand still
   after the request where that entry applies, without another message. The
   first further entry of either player resumes both, so one that lags may
@@ -618,6 +655,17 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   pause asked for in one of those is the same pause. If the one who paused
   leaves, the game stays paused until the other resumes it. This needs no
   host's decision, unlike the [trial's](#quic-trial) pause for more players.
+- **Check.** Every entry also carries 32 bits that stand for what its
+  player's machine did before it: the CPU's general registers, program
+  counter and clock after each request, and all the sound it made. Two
+  machines that differ once keep different checks. Both players compare the
+  same two entries at the same request, so both learn there that their games
+  no longer match, and the player stops for both. This is not the
+  [canonical state hash](#deterministic-session-contract): it costs
+  microseconds and never waits for a GPU, but a difference in RDRAM counts
+  only once the game acts on it. A machine that halts sends no more checks.
+  If only one does and no earlier check differed, the other player goes on
+  alone. The comparison finds faults and not cheating.
 - **Progress.** The player service starts every room without a save or Paks
   and keeps nothing of it. Restart, save states, cheats and the speed
   controls do not work in a room.
@@ -633,9 +681,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
 Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
 the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64
 only. Two real machines over IPv4 and IPv6 stay open, as does building the
-provider for Android. Also left for later slices: finding rooms on the local
-network, choosing the delay from the link, three and four players, rejoin,
-saves and Paks, and detecting machines that diverge.
+provider for Android. Also left for later slices: changing the delay during a
+game, three and four players, rejoin, and saves and Paks.
 
 ### Observed envelope
 
