@@ -5,7 +5,7 @@ import { ActionList, WrappedButton } from "button.slint";
 import { SearchField } from "search-field.slint";
 import { Theme } from "theme.slint";
 
-export enum RoomAction { show, back, host, here, there, find, knock, join, let-in, turn-away, resume, restart, gamepads, end }
+export enum RoomAction { show, back, host, here, there, cheats, find, knock, join, let-in, turn-away, resume, restart, gamepads, end }
 export enum RoomStep { closed, choose, finding, hosting, joining }
 export struct RoomPanelView {
     step: RoomStep,
@@ -13,6 +13,10 @@ export struct RoomPanelView {
     // How many play on each computer in a game that this player hosts.
     here: int,
     there: int,
+    // The file with the cheats that this player hosts with, if any.
+    cheats: string,
+    // The player comes back to their row.
+    cheats-focus: bool,
     // The host's, once a guest can use it.
     invitation: string,
     // The game nearby that just went off the list.
@@ -73,6 +77,7 @@ export global RoomMessages {
             : count == 2 ? @tr("On this computer, you are players {} and {}.", first, second)
             : @tr("On this computer, you are players {}, {} and {}.", first, second, third)
     }
+    out property <string> cheats-on: @tr("Cheats are on for everyone.");
     // Two sentences.
     pure public function both(first: string, second: string) -> string { @tr("{} {}", first, second) }
     out property <string> other-left: @tr("The other player left. You can keep playing.");
@@ -183,7 +188,7 @@ export component RoomPanel inherits Frame {
         // The panel gives way while a game is chosen from an archive.
         if (root.room.step == RoomStep.joining || root.choosing) {
             root.typed = root.room.invitation;
-            root.joined = root.typed != "";
+            root.joined = root.typed != "" && !root.room.cheats-focus;
         }
     }
 
@@ -230,8 +235,8 @@ export component RoomPanel inherits Frame {
                     : @tr("Choose a game, then let the other player find it or send them an invitation.");
                 primary: true;
                 enabled: root.enabled;
-                init => { if (!root.joined) { self.focus(); } }
-                changed enabled => { if (self.enabled && !root.joined) { self.focus(); } }
+                init => { if (!root.joined && !root.room.cheats-focus) { self.focus(); } }
+                changed enabled => { if (self.enabled && !root.joined && !root.room.cheats-focus) { self.focus(); } }
                 // A note above it moves it.
                 private property <length> place: self.y;
                 changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
@@ -259,6 +264,20 @@ export component RoomPanel inherits Frame {
                 description: @tr("For a game that you host. Up to four can play in all.");
                 enabled: root.enabled;
                 clicked => { root.action(RoomAction.there, ""); }
+            }
+            if root.choosing : Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                private property <length> place: self.y;
+                changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
+                caption: root.room.cheats == "" ? @tr("Add cheats…") : @tr("Remove cheats from {}", root.room.cheats);
+                description: root.room.note != "" ? root.room.note
+                    : root.room.cheats == "" ? @tr("For a game that you host. They then act for everyone.")
+                    : @tr("They act for everyone in a game that you host.");
+                enabled: root.enabled;
+                init => { if (root.room.cheats-focus) { self.focus(); } }
+                changed enabled => { if (self.enabled && root.room.cheats-focus) { self.focus(); } }
+                clicked => { root.action(RoomAction.cheats, root.typed); }
             }
             if root.choosing : Action {
                 viewport: scroll.bounds;

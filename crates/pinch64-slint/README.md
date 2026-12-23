@@ -488,8 +488,13 @@ The game starts once both are ready. If a game file, patch or download
 differs, both are told, and the guest can try again.
 
 The game always starts from the beginning, with no Controller Pak, and its
-progress is not kept. Your own saves are not read or changed. Cheats
-can't be used this way yet.
+progress is not kept. Your own saves are not read or changed.
+
+To play with cheats, the host chooses **Add cheats…** before **Host a
+game…**, then a cheat file as for [play alone](#play-a-game-with-cheats) and the cheats in it.
+They act for everyone, and the other player needs no file. The game says at
+its start, and in the pause menu, that cheats are on. They can't be changed
+during the game.
 
 **Esc**, **Menu** or Back on the gamepad pauses the game on both computers, and
 both get a small menu. Either can resume or restart the game for everyone, or
