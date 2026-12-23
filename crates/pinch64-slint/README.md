@@ -472,10 +472,15 @@ the other player. Every room has a new one.
 Before **Host a game…**, the host can set **Players on this computer** and
 **Players on the other computer**, up to four in all. The host's players come
 first, so with two on each, the guest computer has players 3 and 4. The game
-says at its start who plays where, and the pause menu keeps it. On each
-computer, the first player uses the keyboard and gamepad of controller 1, the
-second the gamepad of controller 2, and so on. The controller of a player
-without a gamepad rests.
+says at its start which players are on this computer, and the pause menu keeps
+it. On each computer, the first player uses the keyboard and gamepad of
+controller 1, the second the gamepad of controller 2, and so on. The
+controller of a player without a gamepad rests.
+
+The first gamepad belongs to controller 1. If the first player uses the
+keyboard and the second one the only gamepad, pause the game and choose
+**Gamepads…** to move it to controller 2. A gamepad that was disconnected is
+reconnected there too. Controls can't be edited during such a game.
 
 The game starts once both are ready. If a game file or download differs, both
 are told, and the guest can try again.
@@ -484,13 +489,14 @@ The game always starts from the beginning, with no Controller Pak, and its
 progress is not kept. Your own saves are not read or changed. A game that
 needs a patch or cheats can't be played this way yet.
 
-**Esc**, **Menu** or Back on the gamepad pauses the game for both players, and
-both get a small menu. Either player can resume it for both, restart it from
-the beginning for both, or end the game for themselves. Losing your only gamepad pauses it too, if you kept that
-setting on. Save states, frame advance, fast-forward, slow motion
-and the GameShark button do not work here. Screenshots and fullscreen do. If
-the connection stalls, the game waits for the other player. If they leave,
-you can keep playing, and their controller rests. Both computers run the
+**Esc**, **Menu** or Back on the gamepad pauses the game on both computers, and
+both get a small menu. Either can resume or restart the game for everyone, or
+end it for the players on that computer. Losing your only gamepad pauses it
+too, if you kept that setting on. Save states, frame advance, fast-forward,
+slow motion and the GameShark button do not work here. Screenshots and
+fullscreen do. If the connection stalls, the game waits for the other
+computer. If its players leave, you can keep playing, and their controllers
+rest. Both computers run the
 game themselves. Should the two games ever stop matching, both stop and say
 so; host it again to go on.
 

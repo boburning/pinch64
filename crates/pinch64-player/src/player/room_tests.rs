@@ -351,6 +351,14 @@ fn nothing_but_the_controllers_moves_a_room() {
         buttons: 0x4000,
         ..ControllerState::default()
     };
+    let view = host.observe(false);
+    let seats = [
+        Presence::Connected,
+        Presence::Auto,
+        Presence::Empty,
+        Presence::Empty,
+    ];
+    assert_eq!(view.presence, seats);
     host.exchange.input.lock().unwrap().gamepads[1] = Some(second);
     hold(&mut host, A, 30);
     let rate = (requests(&host) - begun.1) as f64 / begun.0.elapsed().as_secs_f64();

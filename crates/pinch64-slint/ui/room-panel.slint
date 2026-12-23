@@ -5,7 +5,7 @@ import { ActionList, WrappedButton } from "button.slint";
 import { SearchField } from "search-field.slint";
 import { Theme } from "theme.slint";
 
-export enum RoomAction { show, back, host, here, there, find, knock, join, let-in, turn-away, resume, restart, end }
+export enum RoomAction { show, back, host, here, there, find, knock, join, let-in, turn-away, resume, restart, gamepads, end }
 export enum RoomStep { closed, choose, finding, hosting, joining }
 export struct RoomPanelView {
     step: RoomStep,
@@ -59,7 +59,7 @@ export global RoomMessages {
     out property <string> busy: @tr("Someone else is already joining this game. Try again in a moment.");
     out property <string> differs: @tr("The two computers don’t have the same game file or the same Pinch64 download. Use the same of both.");
     out property <string> gone: @tr("The other player went away before the game started. Try again.");
-    out property <string> parted: @tr("The two games no longer matched, so the game stopped for both of you. Host it again to go on playing together.");
+    out property <string> parted: @tr("The two games no longer matched, so the game stopped on both computers. Host it again to go on playing together.");
     out property <string> refused-version: @tr("Someone tried to join with a different version of Pinch64. Install the same version on both computers.");
     out property <string> refused-differs: @tr("Someone tried to join, but with a different game file or Pinch64 download. Use the same of both.");
     out property <string> refused: @tr("Someone tried to join and couldn’t. Check that they have this invitation.");
@@ -137,6 +137,10 @@ export component RoomPanel inherits Frame {
     out property <length> content-height: rows.preferred-height;
 
     private property <string> focused-row;
+    // One button can change both numbers.
+    private property <string> seats: @tr("Players on this computer: {}. Players on the other computer: {}.", root.room.here, root.room.there);
+    private property <bool> seats-changed;
+    changed seats => { root.seats-changed = root.choosing; }
     private property <bool> finding: root.room.step == RoomStep.finding;
     // A player nearby waits for this one to decide.
     private property <bool> asked: root.ready && root.room.code != "" && !root.room.admitted;
@@ -182,6 +186,7 @@ export component RoomPanel inherits Frame {
     // Without taking focus from what the player is doing.
     if root.room.note != "" : Announcement { text: root.room.note; }
     if root.finding && root.found.length > 0 : Announcement { text: root.heading; }
+    if root.choosing && root.seats-changed : Announcement { text: root.seats; }
     if root.ready && root.settled : Announcement { text: root.heading; }
     if root.room.code != "" && !root.room.admitted : Announcement { text: root.compare + " " + root.room.code; }
     private property <string> heading: root.choosing ? @tr("Play with another player")
@@ -417,6 +422,7 @@ export component RoomMenu inherits Frame {
 
     // It asks before it restarts the other player's game too.
     in-out property <bool> asking;
+    in property <bool> return-to-gamepads;
     // The second half of a double click must not answer.
     private property <bool> armed;
     Timer {
@@ -447,12 +453,12 @@ export component RoomMenu inherits Frame {
                 text: root.status != "" ? root.status
                     : root.stopped ? ""
                     : root.asking && root.room.departed ? @tr("The game starts again from the beginning.")
-                    : root.asking ? @tr("The game starts again from the beginning for both of you.")
-                    : root.room.departed ? @tr("The other player is gone. You can keep playing, and their controller rests.")
+                    : root.asking ? @tr("The game starts again from the beginning for everyone.")
+                    : root.room.departed ? @tr("The other player is gone. You can keep playing without them.")
                     : root.room.waiting ? @tr("Waiting for the other player…")
-                    : !root.room.paused ? @tr("Pausing for both players…")
-                    : root.room.theirs ? @tr("The other player paused the game. Either of you can resume it.")
-                    : @tr("The game is paused for both players. Either of you can resume it.");
+                    : !root.room.paused ? @tr("Pausing for everyone…")
+                    : root.room.theirs ? @tr("The other player paused the game. Anyone can resume it.")
+                    : @tr("The game is paused for everyone. Anyone can resume it.");
                 color: root.status != "" ? Theme.error : Theme.secondary;
             }
             if root.room.players != "" && !root.stopped : Line {
@@ -490,7 +496,7 @@ export component RoomMenu inherits Frame {
                 description: root.reconnect == "" ? reason.text : reason.text + " " + root.reconnect;
                 primary: true;
                 enabled: root.enabled;
-                init => { self.focus(); }
+                init => { if (!root.return-to-gamepads) { self.focus(); } }
                 clicked => { root.action(RoomAction.resume, ""); }
             }
             if !root.stopped && !root.asking : Action {
@@ -502,6 +508,15 @@ export component RoomMenu inherits Frame {
                     root.armed = false;
                     root.asking = true;
                 }
+            }
+            if !root.stopped && !root.asking : Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                caption: @tr("Gamepads…");
+                description: @tr("Move or reconnect the gamepads of the players on this computer.");
+                enabled: root.enabled && root.room.paused;
+                init => { if (root.return-to-gamepads) { self.focus(); } }
+                clicked => { root.action(RoomAction.gamepads, ""); }
             }
             if !root.asking : Action {
                 // The control with the focus goes away.

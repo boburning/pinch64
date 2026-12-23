@@ -332,6 +332,14 @@ impl Desktop {
                     ui.invoke_focus_game();
                 }
             }
+            RoomAction::Gamepads if desktop.rooms.menu() => {
+                desktop.clear_panel_focus();
+                let desktop = &mut *desktop;
+                if desktop.view.phase != Phase::Paused || !desktop.gamepads.open(&desktop.view) {
+                    return;
+                }
+                desktop.ensure_timer(ui);
+            }
             RoomAction::End if desktop.rooms.menu() => {
                 desktop.player.request(Action::Return {
                     discard_programming: false,
@@ -350,6 +358,11 @@ impl Desktop {
 
     fn show_room_menu(&mut self, open: bool) {
         self.rooms.view.menu = open;
+        // The menu has this line itself.
+        let players = &self.rooms.view.players;
+        if open && self.notice.as_ref().is_some_and(|(it, _)| it == players) {
+            self.notice = None;
+        }
         self.rooms.pauses = self.view.room.as_ref().map_or(0, |room| room.pauses);
         self.menu.invalidate();
         self.player.set_room_menu(open);
@@ -480,9 +493,8 @@ impl Desktop {
             self.show_room_menu(menu);
         }
         // A game that stopped says why instead.
-        if restarted == Some(Asked::There)
-            && matches!(self.view.phase, Phase::Playing | Phase::Paused)
-        {
+        let live = matches!(self.view.phase, Phase::Playing | Phase::Paused);
+        if restarted == Some(Asked::There) && live {
             let told = ui.global::<RoomMessages>().get_other_restarted();
             self.tell_for(told, super::quick::OFFER);
         }
@@ -493,7 +505,7 @@ impl Desktop {
             self.told = (both.clone(), !self.told.1);
             self.rooms.view.joined = joined;
             self.rooms.compare = Some((both, Instant::now() + COMPARE));
-        } else if begins && !self.rooms.view.players.is_empty() {
+        } else if begins && live && !self.rooms.view.players.is_empty() {
             self.tell_for(self.rooms.view.players.clone(), super::quick::OFFER);
         }
         if let Some(reason) = left {
@@ -993,14 +1005,14 @@ mod tests {
         assert_eq!(ask(Intent::Screenshot), (None, false));
         assert_eq!(ask(Intent::Pause), (Some(true), true));
         settle();
-        assert!(rig.find("Pausing for both players…").is_some());
+        assert!(rig.find("Pausing for everyone…").is_some());
         let late =
             "The connection was slow at the start, so your controls answer about 100 ms late.";
         assert!(rig.find(late).is_some());
         // The other player can be the one who pauses, and who goes on.
         let mut pauses = 0;
         for (asked, says) in [
-            (Asked::Here, "The game is paused for both players."),
+            (Asked::Here, "The game is paused for everyone."),
             (Asked::There, "The other player paused the game."),
         ] {
             let room = RoomView {
@@ -1028,7 +1040,7 @@ mod tests {
             assert!(hints.into_iter().any(|line| hint(&line)));
             rig.app.borrow_mut().view.missing_gamepads = 0;
             assert!(rig.ui.get_room().menu);
-            let says = format!("{says} Either of you can resume it.");
+            let says = format!("{says} Anyone can resume it.");
             assert!(rig.find(&says).is_some(), "{says}");
             pauses += 1;
             play(&RoomView {
@@ -1258,12 +1270,25 @@ mod tests {
             let see = |phase| rig.see(phase, Pending::None, Problem::None, Some(room.clone()));
             see(Phase::Playing);
             assert_eq!(rig.ui.get_screen().notice, says);
+            // The menu has it in place of the notice.
+            see(Phase::Paused);
+            assert_eq!(rig.ui.get_screen().notice, "");
+            rig.app.borrow_mut().told.0 = SharedString::default();
             see(Phase::Paused);
             settle();
             assert!(rig.find(says).is_some());
             rig.see(Phase::Home, Pending::None, Problem::None, None);
             assert_eq!(rig.ui.get_room().players, "");
         }
+        // A game that stopped before it was seen says why.
+        let room = RoomView {
+            ports: [true, false, false, false],
+            ..RoomView::default()
+        };
+        let parted = Problem::Room(RoomProblem::Parted);
+        rig.see(Phase::Interrupted, Pending::None, parted, Some(room));
+        let why = rig.ui.global::<RoomMessages>().get_parted();
+        assert_eq!(rig.ui.get_screen().status, why);
         rig.finish();
     }
 
@@ -1398,6 +1423,7 @@ mod tests {
         // It comes back after another notice, and the menu has it too.
         let shown = |rig: &Rig| rig.ui.get_screen().notice.contains("You joined with");
         assert!(shown(&guest) && !shown(&host));
+        assert!(guest.ui.get_screen().notice.starts_with(own));
         let quick = Intent::QuickSave;
         guest.app.borrow_mut().room_request(&guest.ui, quick);
         until(&|| !shown(&guest));
@@ -1424,6 +1450,36 @@ mod tests {
                 assert!(!rig.ui.get_room().menu && rig.ui.get_game_focused());
             }
         }
+        // Gamepads can move from here, until either player goes on.
+        guest.app.borrow_mut().request(&guest.ui, Intent::Pause);
+        until(&|| paused(&host) && paused(&guest));
+        for closes in ["Close", "Resume"] {
+            guest.press("Gamepads…");
+            assert!(guest.ui.get_gamepads().showing);
+            settle();
+            assert!(guest.find("Restart game…").is_none());
+            // Controls are a matter of the profile.
+            guest.press("Controller 2 controls");
+            let gamepads = guest.ui.get_gamepads();
+            assert!(gamepads.status == crate::GamepadStatus::NotTogether);
+            assert!(gamepads.page == crate::GamepadPage::Assignments);
+            let presses = if closes == "Close" { &guest } else { &host };
+            presses.press(closes);
+            assert!(!guest.ui.get_gamepads().showing || closes == "Resume");
+            if closes == "Close" {
+                // Back where it was opened.
+                settle();
+                assert!(paused(&guest) && guest.ui.get_room().menu);
+                guest.tap(Key::Return);
+                assert!(guest.ui.get_gamepads().showing);
+                guest.tap(Key::Escape);
+                settle();
+            }
+        }
+        until(&|| playing(&host) && playing(&guest));
+        assert!(!guest.ui.get_gamepads().showing && !guest.ui.get_room().menu);
+        assert!(guest.ui.get_game_focused());
+
         guest.app.borrow_mut().request(&guest.ui, Intent::Pause);
         until(&|| paused(&host) && paused(&guest));
         guest.press("Restart game…");
@@ -1451,7 +1507,7 @@ mod tests {
         until(&|| guest.ui.get_room().departed && !host.ui.get_room().playing);
         // The game stays paused for the one who is left.
         assert!(paused(&guest) && guest.ui.get_room().menu);
-        let gone = "The other player is gone. You can keep playing, and their controller rests.";
+        let gone = "The other player is gone. You can keep playing without them.";
         assert!(guest.find(gone).is_some());
         assert!(guest.find(&joined).is_none() && guest.ui.get_room().joined.is_empty());
         guest.press("Resume");

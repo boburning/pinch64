@@ -13,7 +13,7 @@ export enum GamepadAction {
 export enum GamepadStatus {
     idle, moved, swapped, reconnected, changed, unavailable, unchanged, unconfirmed,
     bound, restored, range-saved, centered, center-cleared, release, measured, travel-cleared,
-    incomplete, canceled, saving, shortcut-saved, toggles-saved,
+    incomplete, canceled, saving, shortcut-saved, toggles-saved, not-together,
 }
 export struct GamepadCommand {
     key: string,
@@ -331,6 +331,7 @@ export component GamepadPanel inherits Rectangle {
             : result == GamepadStatus.unconfirmed ? @tr("The change is active. Saving couldn’t be confirmed.")
             : result == GamepadStatus.bound ? @tr("Button assignment saved.")
             : result == GamepadStatus.shortcut-saved ? @tr("Shortcut saved.")
+            : result == GamepadStatus.not-together ? @tr("You can’t edit controls while you play with another player.")
             : result == GamepadStatus.toggles-saved ? @tr("Toggle buttons saved.")
             : result == GamepadStatus.restored ? @tr("Default buttons restored.")
             : result == GamepadStatus.range-saved ? @tr("Stick settings saved.")
@@ -492,7 +493,7 @@ export component GamepadPanel inherits Rectangle {
                 text: root.feedback();
                 color: root.gamepads.status == GamepadStatus.unconfirmed || root.gamepads.status == GamepadStatus.unchanged
                     || root.gamepads.status == GamepadStatus.changed || root.gamepads.status == GamepadStatus.unavailable
-                    || root.gamepads.status == GamepadStatus.release || root.gamepads.status == GamepadStatus.incomplete
+                    || root.gamepads.status == GamepadStatus.release || root.gamepads.status == GamepadStatus.not-together || root.gamepads.status == GamepadStatus.incomplete
                     ? Theme.error : Theme.text;
             }
             HorizontalLayout {

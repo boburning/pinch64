@@ -439,11 +439,15 @@ pub(super) fn play(
             vulkan: VulkanDevice::attached(session),
             native_rsp: Some(session.native_rsp()),
             expansion_active: session.hardware().expansion_pak,
+            // All of them stay connected in the game. Only the first can
+            // play without a gamepad.
             active_presence: std::array::from_fn(|controller| {
-                if controller < seats {
+                if controller >= seats {
+                    Presence::Empty
+                } else if controller == 0 {
                     Presence::Connected
                 } else {
-                    Presence::Empty
+                    Presence::Auto
                 }
             }),
             input_digest: wanted_input_digest(),
