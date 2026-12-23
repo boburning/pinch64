@@ -117,7 +117,7 @@ fn triangle(edges: &[[u32; 2]; 4], clip: &Clip) -> (u64, u64) {
     let top = high & !3;
     let bounds = [clip.x[0] << 16, clip.x[1] << 16];
     let mut total = (0, 0);
-    if high >= low {
+    if high >= low || clip.x[0] >= clip.x[1] {
         return total;
     }
     for row in clip.rows(high >> 2, (low + 3) >> 2) {
@@ -133,13 +133,14 @@ fn triangle(edges: &[[u32; 2]; 4], clip: &Clip) -> (u64, u64) {
         } else {
             (minor, major)
         };
-        let (left, right) = (left.max(bounds[0]), right.min(bounds[1]));
         // Accu64 101949ce ZWE1: a line whose edges coincide still takes the
         // cost of a line. Edges that cross, or leave the scissor, were not
-        // measured and take none.
-        if left <= right {
+        // measured and take none. As in paraLLEl-RDP, less than a quarter
+        // pixel is no crossing.
+        if left >> 14 <= right >> 14 && right >= bounds[0] && left < bounds[1] {
+            let width = right.min(bounds[1]) - left.max(bounds[0]);
             total.0 += 1;
-            total.1 += ((right - left + 0x8000) >> 16) as u64;
+            total.1 += ((width + 0x8000) >> 16).max(0) as u64;
         }
     }
     total
@@ -318,16 +319,26 @@ mod tests {
         assert_eq!(cost(whole, COPY, clip), cost(copied, COPY, SCREEN));
         // This triangle covers the clip rectangle completely.
         assert_eq!(cost(right_triangle(240), OPAQUE, clip), expected);
+        let empty = [0xed00_0000 | (32 << 14), (32 << 14) | (48 << 2)];
+        assert_eq!(cost(right_triangle(240), OPAQUE, empty), 0);
         // Interlace draws every other line.
         for odd in 0..2 {
             let field = [clip[0], clip[1] | (1 << 25) | (odd << 24)];
             assert_eq!(cost(whole, OPAQUE, field) * 2, expected);
         }
+        // 32 pixels wide, on the same lines as the clip rectangle.
+        let bar = |x: u32| {
+            let first = [0x0880_0000 | (48 * 4), ((48 * 4) << 16) | (16 * 4)];
+            [first, [0; 2], [x << 16, 0], [(x + 32) << 16, 0]]
+        };
+        assert_eq!(cost(bar(32), OPAQUE, clip), expected);
         for outside in [
             rectangle([64, 90], [16, 48]),
             rectangle([32, 64], [48, 60]),
             rectangle([40, 32], [16, 48]),
             right_triangle(30),
+            // Its left edge is the scissor's right limit.
+            bar(64),
         ] {
             assert_eq!(cost(outside, OPAQUE, clip), 0);
         }
@@ -370,6 +381,14 @@ mod tests {
         assert_eq!(bar(40, 42), bar(40, 44));
         assert_eq!(bar(43, 46), bar(40, 48));
         assert_eq!(bar(44, 40), 0);
+        // Edges may cross by a fraction of a quarter pixel, as at an apex.
+        let crossed = |by: u32| {
+            let first = [0x0880_0000 | (64 * 4), (64 * 4) << 16];
+            cost([first, [0; 2], [(100 << 16) + by, 0], [100 << 16, 0]])
+        };
+        assert!(crossed(0) > 0);
+        assert_eq!(crossed(1), crossed(0));
+        assert_eq!(crossed(0x4000), 0);
         // With the direction bit reversed no span is open.
         let mut closed = left_major;
         closed[0][0] ^= 1 << 23;

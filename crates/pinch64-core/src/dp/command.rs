@@ -18,15 +18,15 @@
 //! after raw MI.DP and on 8 of 48 visits reads it clear 25..115 Count
 //! before. The model clears it 30..32 Count before SFR1's bare and NoOp
 //! edges, 58 Count before its PipeSync edge.
-//! #1023 (rdp-commands.md) reads `1A8`, CMD_BUSY clear, with
-//! CURRENT still at START. In the two-upload fixture the NoOps queued
-//! behind each upload keep CMD_BUSY set through it, as the console's `170`
-//! shows (see [`super::intake`]). #1023's and #1035's CMD_BUSY at
-//! END has not been compared with the draw times ([`super::raster`]). The
-//! model still lacks #1124's list that settles with CMD_BUSY and DMA_BUSY held after a FullSync (the model runs on to
-//! END), and #1144's frozen offer that reads CMD_BUSY set because hardware
-//! fetched while frozen. The DPC_CMD_BUSY counter reads zero: no counter
-//! evidence fixes it against these intervals.
+//! #1023 (rdp-commands.md) reads `1A8`, CMD_BUSY clear, with CURRENT still at
+//! START. In the two-upload fixture the NoOps queued behind each upload keep
+//! CMD_BUSY set through it, as the console's `170` shows (see
+//! [`super::intake`]). #1023's and #1035's CMD_BUSY at END has not been
+//! compared with the draw times ([`super::raster`]). The model still lacks
+//! #1124's list that settles with CMD_BUSY and DMA_BUSY held after a FullSync
+//! (the model runs on to END), and #1144's frozen offer that reads CMD_BUSY
+//! set because hardware fetched while frozen. The DPC_CMD_BUSY counter reads
+//! zero: no counter evidence fixes it against these intervals.
 
 use super::Dpc;
 use super::texture::COMMAND_TICKS;

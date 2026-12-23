@@ -4340,7 +4340,8 @@ and image read, all taken from the state at the command.
 - Lines and widths are clipped to the scissor, including its interlace
   field. A triangle's span is taken at the middle of each line, or the
   nearest quarter line covered. A line whose edges coincide costs the
-  fixed part, within 5% of Accu64's
+  fixed part. That is within 5% with depth compare, and about 9% too much
+  without it, of Accu64's
   [zero-width edges](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#zero-width-edge-service-by-height).
 
 Without the pixels, the model cannot tell which depth tests fail and
