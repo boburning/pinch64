@@ -5,7 +5,7 @@
 //! the same controllers for every request, so nothing here may depend on the
 //! profile, the time of day or what this player does outside the game.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use pinch64_host::movie::{Cartridge, Render};
 use pinch64_host::script::Start as Boot;
@@ -39,9 +39,9 @@ pub enum RoomSeat {
 /// first on, play that player's ports in order.
 pub enum RoomPlan {
     Host {
-        /// An address of this computer that the guest can reach. Port 0
-        /// takes any free one.
-        address: SocketAddr,
+        /// The addresses of this computer that a guest may reach: see
+        /// [`own_addresses`](pinch64_room::own_addresses).
+        addresses: Vec<IpAddr>,
         ports: [RoomSeat; gamepad::PORTS],
         /// Both players' controllers apply this many requests late, at most
         /// [`MAX_DELAY`](pinch64_room::MAX_DELAY).
@@ -62,10 +62,10 @@ pub enum RoomPlan {
 /// Why no room was opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomProblem {
-    /// This computer refused the address, or these ports or this delay make
+    /// This computer refused the addresses, or these ports or this delay make
     /// no room.
     Setup,
-    /// Nothing answered at the invitation's address.
+    /// Nothing answered at the invitation's addresses.
     NoAnswer,
     /// The invitation is not for a room that is open there now.
     Closed,
@@ -269,23 +269,19 @@ fn meet(
     };
     match plan {
         RoomPlan::Host {
-            address,
+            addresses,
             ports,
             delay,
             fit_delay,
             nearby,
         } => {
-            if address.ip().is_unspecified() {
-                report_error!("room: the invitation must name an address of this computer");
-                return Err(Problem::Room(RoomProblem::Setup));
-            }
             let guest = ports.map(|seat| seat == RoomSeat::Guest);
             let connected = ports.map(|seat| seat != RoomSeat::Empty);
             let contract = machine.contract(connected, delay);
             let door = if nearby { Door::Nearby } else { Door::Invited };
             let mut host = Offer::new(contract, guest)
                 .map(|offer| if fit_delay { offer.fitting() } else { offer })
-                .and_then(|offer| Host::open(address, offer, door))
+                .and_then(|offer| Host::open(&addresses, 0, offer, door))
                 .map_err(|error| problem(&error))?;
             // The invitation works without it.
             let mut announced =
@@ -298,7 +294,7 @@ fn meet(
                     });
             let mut knocks = 0;
             let mut view = RoomView {
-                invite: Some(host.invite(address.ip())),
+                invite: Some(host.invite()),
                 ports: ports.map(|seat| seat == RoomSeat::Host),
                 delay,
                 nearby: announced.is_some(),
@@ -814,9 +810,9 @@ mod tests {
         let machine = Machine::boot(image, false).unwrap();
         let contract = machine.contract([true, true, false, false], 0);
         let offer = Offer::new(contract.clone(), [false, true, false, false]).unwrap();
-        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-        let mut host = Host::open(at, offer, Door::Invited).unwrap();
-        let invite = host.invite(at.ip());
+        let here = [Ipv4Addr::LOCALHOST.into()];
+        let mut host = Host::open(&here, 0, offer, Door::Invited).unwrap();
+        let invite = host.invite();
         let guest = thread::spawn(move || {
             let guest = Guest::join(&invite, JOIN_WAIT).unwrap();
             guest.accept(&contract).unwrap()

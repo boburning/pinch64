@@ -3,7 +3,7 @@
 //! Two whole players in rooms over loopback, each on its own worker and in
 //! real time, without a renderer.
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
 
 use pinch64_room::{Asked, Invite, KNOCKS, Reason};
 
@@ -123,7 +123,7 @@ fn host(game: &Path, ports: [RoomSeat; 4], delay: u32) -> (Player, Invite) {
     let mut player = open(
         game,
         RoomPlan::Host {
-            address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            addresses: vec![Ipv4Addr::LOCALHOST.into()],
             ports,
             delay,
             fit_delay: false,
@@ -271,7 +271,7 @@ fn both_players_see_the_delay_that_was_fitted_to_the_link() {
     let mut host = open(
         &game,
         RoomPlan::Host {
-            address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            addresses: vec![Ipv4Addr::LOCALHOST.into()],
             ports: ONE_EACH,
             delay: 0,
             fit_delay: true,
@@ -595,14 +595,14 @@ fn a_player_without_an_invitation_is_let_in_or_turned_away() {
     let mut host = open(
         &game,
         RoomPlan::Host {
-            address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            addresses: vec![Ipv4Addr::LOCALHOST.into()],
             ports: ONE_EACH,
             delay: 1,
             fit_delay: false,
             nearby: true,
         },
     );
-    let at = invitation(&mut host).address;
+    let at = invitation(&mut host).addresses[0];
     let knock = |view: &Observation| view.room.as_ref().and_then(|room| room.knock);
     // Both see the same code. The host's player answers.
     let meets = |host: &mut Player, guest: &mut Player| {
@@ -671,7 +671,7 @@ fn a_host_takes_only_so_many_knocks() {
     let mut host = open(
         &game,
         RoomPlan::Host {
-            address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            addresses: vec![Ipv4Addr::LOCALHOST.into()],
             ports: ONE_EACH,
             delay: 1,
             fit_delay: false,
@@ -684,7 +684,11 @@ fn a_host_takes_only_so_many_knocks() {
     let turned_away = Problem::Room(RoomProblem::TurnedAway);
     for _ in 0..KNOCKS {
         assert_eq!(host.observe(false).room.unwrap().nearby, found);
-        assert!(enter(&mut guest, &game, RoomPlan::Knock(invite.address)));
+        assert!(enter(
+            &mut guest,
+            &game,
+            RoomPlan::Knock(invite.addresses[0])
+        ));
         let waits = |view: &Observation| view.room.as_ref().unwrap().knock.is_some();
         let knock = until(&mut host, waits).room.unwrap().knock.unwrap();
         host.answer_knock(knock.code, false);
@@ -693,7 +697,11 @@ fn a_host_takes_only_so_many_knocks() {
         until(&mut host, |view| !waits(view));
     }
     until(&mut host, |view| !view.room.as_ref().unwrap().nearby);
-    assert!(enter(&mut guest, &game, RoomPlan::Knock(invite.address)));
+    assert!(enter(
+        &mut guest,
+        &game,
+        RoomPlan::Knock(invite.addresses[0])
+    ));
     let view = until(&mut guest, |view| view.pending == Pending::None);
     assert_eq!(view.problem, turned_away);
     // The invitation still opens the room.
@@ -728,11 +736,10 @@ fn either_side_can_give_up_before_the_room_opens() {
     assert!(asked.elapsed() < Duration::from_secs(5));
 
     // No room without a guest's port, and closing the player closes one.
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let mut ports = ONE_EACH;
     ports[1] = RoomSeat::Empty;
     let plan = |ports| RoomPlan::Host {
-        address,
+        addresses: vec![Ipv4Addr::LOCALHOST.into()],
         ports,
         delay: 1,
         fit_delay: false,
@@ -740,7 +747,7 @@ fn either_side_can_give_up_before_the_room_opens() {
     };
     // Nor can an invitation name every address at once.
     let everywhere = RoomPlan::Host {
-        address: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+        addresses: vec![Ipv4Addr::UNSPECIFIED.into()],
         ports: ONE_EACH,
         delay: 1,
         fit_delay: false,

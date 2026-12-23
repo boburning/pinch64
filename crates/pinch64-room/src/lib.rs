@@ -4,7 +4,7 @@
 //! their own computer, with only controllers and the terms of the session on
 //! the wire. See [the multiplayer contract](../../../docs/MULTIPLAYER.md).
 //!
-//! 1. A [`Host`] listens at an address and gives out one [`Invite`]. It can
+//! 1. A [`Host`] listens at its addresses and gives out one [`Invite`]. It can
 //!    also be open to the local network ([`Door::Nearby`]) and announce
 //!    itself there.
 //! 2. A [`Guest`] joins with the invitation, or finds the host with a
@@ -41,6 +41,7 @@
 
 #![forbid(unsafe_code)]
 
+mod addresses;
 mod invite;
 mod knock;
 mod ledger;
@@ -58,6 +59,7 @@ use std::time::{Duration, Instant};
 use pinch64_core::{AudioBatch, ControllerState, CpuObservation};
 use pinch64_host::session::{Contract, Timeline};
 
+pub use addresses::own_addresses;
 pub use invite::{Invite, NotAnInvite};
 pub use knock::{Code, KNOCKS};
 use ledger::Ledger;
@@ -239,7 +241,7 @@ impl Offer {
 /// invitation then admits nobody.
 pub struct Host {
     link: Option<Link>,
-    address: SocketAddr,
+    addresses: Vec<SocketAddr>,
     pin: [u8; 32],
     secret: [u8; 16],
 }
@@ -269,38 +271,41 @@ pub enum Arrival {
 }
 
 impl Host {
-    /// Listen at `address`, where port 0 takes any free one.
-    pub fn open(address: SocketAddr, offer: Offer, door: Door) -> Result<Self, Error> {
+    /// Listen for a guest who comes to one of these addresses of this
+    /// computer, eight at most and the likeliest first. Port 0 takes any
+    /// free one. With several addresses, the port is open at every address
+    /// of this computer.
+    pub fn open(ips: &[IpAddr], port: u16, offer: Offer, door: Door) -> Result<Self, Error> {
+        let named = 1..=invite::ADDRESSES;
+        if !named.contains(&ips.len()) || ips.iter().any(IpAddr::is_unspecified) {
+            return Err(Error::Setup(format!(
+                "an invitation must name 1 to 8 addresses of this computer, not {ips:?}"
+            )));
+        }
         let secret = tls::random().map_err(Error::Setup)?;
-        let (link, address, pin) = Link::host(address, offer, secret, door)?;
+        let at = SocketAddr::new(addresses::listening(ips), port);
+        let (link, at, pin) = Link::host(at, offer, secret, door)?;
         Ok(Self {
             link: Some(link),
-            address,
+            addresses: ips.iter().map(|&ip| (ip, at.port()).into()).collect(),
             pin,
             secret,
         })
     }
 
-    /// Where the host listens, with the port it got.
-    pub fn address(&self) -> SocketAddr {
-        self.address
-    }
-
-    /// The invitation, naming `ip` as the way to this computer: the address
-    /// a host listens at can be one that means every interface.
-    pub fn invite(&self, ip: IpAddr) -> Invite {
+    /// The invitation, with every address and the port that the host got.
+    pub fn invite(&self) -> Invite {
         Invite {
-            address: SocketAddr::new(ip, self.address.port()),
+            addresses: self.addresses.clone(),
             pin: self.pin,
             secret: self.secret,
         }
     }
 
-    /// Tell the local network that a room is open here, until the result is
-    /// dropped. The host must listen at one IPv4 address, not at all
-    /// of them.
+    /// Tell the local networks that a room is open here, until the result is
+    /// dropped. One of the host's addresses must be on a local IPv4 network.
     pub fn announce(&self) -> Result<Announcement, String> {
-        Announcement::start(self.address)
+        Announcement::start(&self.addresses)
     }
 
     /// Let in who knocked, if the players agree that both see this code.
@@ -347,8 +352,8 @@ pub struct Guest {
 }
 
 impl Guest {
-    /// Reach the host an invitation names, trying again until `wait` has
-    /// passed while nothing answers.
+    /// Reach the host at any address that the invitation names, trying again
+    /// until `wait` has passed while nothing answers.
     pub fn join(invite: &Invite, wait: Duration) -> Result<Self, Error> {
         Ok(Self::join_unless(invite, wait, || false)?.expect("nothing stops this"))
     }

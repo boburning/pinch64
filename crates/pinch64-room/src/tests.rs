@@ -3,7 +3,7 @@
 //! Two players over real loopback sockets.
 
 use std::cell::Cell;
-use std::net::{Ipv4Addr, UdpSocket};
+use std::net::{Ipv4Addr, Ipv6Addr, UdpSocket};
 
 use super::*;
 
@@ -30,6 +30,8 @@ fn agreed(delay: u32) -> Contract {
     contract("cd", "1 2", &format!("delay {delay}"))
 }
 
+const HERE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
 pub fn offer() -> Offer {
     Offer::new(agreed(2), GUEST).unwrap()
 }
@@ -40,8 +42,8 @@ fn host(contract: Contract) -> (Host, Invite) {
 
 fn host_behind(contract: Contract, door: Door) -> (Host, Invite) {
     let offer = Offer::new(contract, GUEST).unwrap();
-    let host = Host::open((Ipv4Addr::LOCALHOST, 0).into(), offer, door).unwrap();
-    let invite = host.invite(Ipv4Addr::LOCALHOST.into());
+    let host = Host::open(&[HERE], 0, offer, door).unwrap();
+    let invite = host.invite();
     (host, invite)
 }
 
@@ -281,7 +283,7 @@ fn knock(host: &mut Host) -> Code {
 fn a_player_without_an_invitation_is_let_in_by_the_host() {
     let (mut host, invite) = host_behind(agreed(2), Door::Nearby);
     // One is turned away, and hears so.
-    let guest = knocks(invite.address, || false);
+    let guest = knocks(invite.addresses[0], || false);
     let first = knock(&mut host);
     host.turn_away(first);
     // This answer comes so soon that it can overtake the code.
@@ -290,7 +292,7 @@ fn a_player_without_an_invitation_is_let_in_by_the_host() {
     assert_eq!(refusal(room), Error::TurnedAway);
     // The next one waits for the host's player, however long that takes, and
     // an answer to the first one is not for it.
-    let guest = knocks(invite.address, || false);
+    let guest = knocks(invite.addresses[0], || false);
     let code = knock(&mut host);
     host.let_in(Code::new(&[0; 32], &[0; 16], &[0; 16]));
     assert!(matches!(
@@ -299,7 +301,7 @@ fn a_player_without_an_invitation_is_let_in_by_the_host() {
     ));
     assert!(!guest.is_finished());
     // Nobody else can knock meanwhile, or learns a code.
-    let (shown, room) = knocks(invite.address, || false).join().unwrap();
+    let (shown, room) = knocks(invite.addresses[0], || false).join().unwrap();
     assert_eq!((shown, refusal(room)), (None, Error::Busy));
     host.let_in(code);
     let mut ours = joined(&mut host);
@@ -314,12 +316,12 @@ fn the_invited_player_comes_before_one_who_knocks() {
     let (mut host, invite) = host_behind(agreed(2), Door::Nearby);
     // One who gives up is gone from the door.
     let begun = Instant::now();
-    let gives_up = knocks(invite.address, move || begun.elapsed().as_secs() > 1);
+    let gives_up = knocks(invite.addresses[0], move || begun.elapsed().as_secs() > 1);
     knock(&mut host);
     assert!(matches!(host.wait(SOON).unwrap(), Arrival::Withdrawn));
     assert!(gives_up.join().unwrap().1.unwrap().is_none());
 
-    let waits = knocks(invite.address, || false);
+    let waits = knocks(invite.addresses[0], || false);
     let code = knock(&mut host);
     let guest = Guest::join(&invite, SOON).unwrap();
     assert!(matches!(host.wait(SOON).unwrap(), Arrival::Withdrawn));
@@ -333,7 +335,7 @@ fn the_invited_player_comes_before_one_who_knocks() {
 #[test]
 fn a_host_that_is_not_open_to_others_hears_no_knock() {
     let (mut host, invite) = host(agreed(2));
-    let (_, room) = knocks(invite.address, || false).join().unwrap();
+    let (_, room) = knocks(invite.addresses[0], || false).join().unwrap();
     assert_eq!(refusal(room), Error::NotInvited);
     assert!(matches!(
         host.wait(Duration::from_millis(50)).unwrap(),
@@ -377,7 +379,7 @@ fn a_computer_between_two_players_gives_them_two_codes() {
         sender.send(endpoint.local_addr().unwrap()).unwrap();
         let guest = endpoint.accept().await.unwrap().await.unwrap();
         let mut from = guest.accept_bi().await.unwrap();
-        let (_host, mut to) = meddle(invite.address).await;
+        let (_host, mut to) = meddle(invite.addresses[0]).await;
         // It passes on every number as it is.
         for _ in 0..2 {
             say(&mut to, &hear(&mut from).await.unwrap()).await;
@@ -445,7 +447,7 @@ fn a_host_keeps_to_the_number_it_committed_to() {
 #[test]
 fn codes_cannot_be_tried_until_one_fits() {
     let (mut host, invite) = host_behind(agreed(2), Door::Nearby);
-    let at = invite.address;
+    let at = invite.addresses[0];
     let cheat = alone(async move || {
         let (_first, mut stream) = meddle(at).await;
         say(&mut stream, &[]).await;
@@ -502,7 +504,7 @@ fn strangers_who_stall_keep_the_guest_out_only_when_many() {
             let mut connections = Vec::new();
             for _ in 0..count {
                 let connecting = endpoint
-                    .connect_with(config.clone(), invite.address, "pinch64-room")
+                    .connect_with(config.clone(), invite.addresses[0], "pinch64-room")
                     .unwrap();
                 connections.push(connecting.await.unwrap());
             }
@@ -583,7 +585,7 @@ fn mute_host() -> (Invite, std::thread::JoinHandle<()>) {
         connection.closed().await;
     });
     let invite = Invite {
-        address: at.recv().unwrap(),
+        addresses: vec![at.recv().unwrap()],
         pin,
         secret: [0; 16],
     };
@@ -653,7 +655,7 @@ fn a_host_without_the_certificates_key_is_refused() {
         endpoint.accept().await.unwrap().await.is_err()
     });
     let invite = Invite {
-        address: at.recv().unwrap(),
+        addresses: vec![at.recv().unwrap()],
         pin,
         secret: [0; 16],
     };
@@ -677,11 +679,8 @@ fn a_host_that_closed_or_never_was_does_not_answer() {
 fn a_taken_address_is_reported() {
     let taken = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let offer = Offer::new(agreed(2), GUEST).unwrap();
-    let error = refusal(Host::open(
-        taken.local_addr().unwrap(),
-        offer,
-        Door::Invited,
-    ));
+    let port = taken.local_addr().unwrap().port();
+    let error = refusal(Host::open(&[HERE], port, offer, Door::Invited));
     assert!(matches!(error, Error::Setup(_)), "{error:?}");
 }
 
@@ -722,7 +721,7 @@ fn a_datagram_no_player_sends_ends_the_link() {
         runtime.block_on(async move {
             let endpoint = quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
             let connection = endpoint
-                .connect_with(config, invite.address, "pinch64-room")
+                .connect_with(config, invite.addresses[0], "pinch64-room")
                 .unwrap()
                 .await
                 .unwrap();
@@ -762,8 +761,8 @@ fn a_silent_player_is_lost_after_some_seconds() {
     let (mut host, mut invite) = host(agreed(2));
     let front = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let relay = front.try_clone().unwrap();
-    let inside = invite.address;
-    invite.address = front.local_addr().unwrap();
+    let inside = invite.addresses[0];
+    invite.addresses[0] = front.local_addr().unwrap();
     let cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stops = cut.clone();
     relay
@@ -860,11 +859,10 @@ fn a_host_fits_the_delay_to_the_way() {
     // Requests that a round trip takes: none, 3.6 and 30.
     for (late, least, most) in [(0, 2, 6), (30, 5, 10), (250, MAX_DELAY, MAX_DELAY)] {
         let offer = Offer::new(agreed(2), GUEST).unwrap().fitting();
-        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-        let mut host = Host::open(at, offer, Door::Invited).unwrap();
-        let mut invite = host.invite(at.ip());
-        let (address, _way) = slow_way(invite.address, Duration::from_millis(late));
-        invite.address = address;
+        let mut host = Host::open(&[HERE], 0, offer, Door::Invited).unwrap();
+        let mut invite = host.invite();
+        let (address, _way) = slow_way(invite.addresses[0], Duration::from_millis(late));
+        invite.addresses[0] = address;
         let guest = std::thread::spawn(move || {
             // The slowest measurement takes longer than this. It is the
             // time to get the host's attention.
@@ -891,17 +889,16 @@ fn a_host_fits_the_delay_to_the_way() {
 #[test]
 fn a_guest_who_spoils_the_measurement_is_refused_and_the_host_waits_on() {
     let offer = Offer::new(agreed(2), GUEST).unwrap().fitting();
-    let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-    let mut host = Host::open(at, offer, Door::Invited).unwrap();
-    let invite = host.invite(at.ip());
-    let secret = invite.secret;
+    let mut host = Host::open(&[HERE], 0, offer, Door::Invited).unwrap();
+    let invite = host.invite();
+    let (at, secret) = (invite.addresses[0], invite.secret);
     for (spoils, reason) in [
         ("another answer", Reason::Broken),
         ("no more answers", Reason::Broken),
         ("leaves", Reason::Left),
     ] {
         let spoiler = alone(async move || {
-            let (connection, mut stream) = meddle(invite.address).await;
+            let (connection, mut stream) = meddle(at).await;
             say(&mut stream, &secret).await;
             assert_eq!(hear(&mut stream).await.unwrap(), b"");
             say(&mut stream, b"").await;
@@ -938,14 +935,128 @@ fn a_guest_who_spoils_the_measurement_is_refused_and_the_host_waits_on() {
 #[test]
 fn a_guest_hears_that_the_host_left_during_the_measurement() {
     let offer = Offer::new(agreed(2), GUEST).unwrap().fitting();
-    let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-    let host = Host::open(at, offer, Door::Invited).unwrap();
-    let mut invite = host.invite(at.ip());
+    let host = Host::open(&[HERE], 0, offer, Door::Invited).unwrap();
+    let mut invite = host.invite();
     // Ten round trips take five seconds, and the first ends after about one.
-    let (address, _way) = slow_way(invite.address, Duration::from_millis(250));
-    invite.address = address;
+    let (address, _way) = slow_way(invite.addresses[0], Duration::from_millis(250));
+    invite.addresses[0] = address;
     let guest = std::thread::spawn(move || Guest::join(&invite, SOON).err());
     std::thread::sleep(Duration::from_secs(3));
     drop(host);
     assert_eq!(guest.join().unwrap(), Some(Error::Gone(Reason::Left)));
+}
+
+/// Something that takes datagrams and never answers.
+fn mute() -> (UdpSocket, SocketAddr) {
+    let mute = UdpSocket::bind((HERE, 0)).unwrap();
+    let at = mute.local_addr().unwrap();
+    (mute, at)
+}
+
+#[test]
+fn a_guest_comes_to_whichever_address_works() {
+    let (_mute, silent) = mute();
+    let (_other, other) = host(agreed(2));
+    let other = other.addresses[0];
+    // Not even one to send to.
+    let nowhere = SocketAddr::from((HERE, 0));
+    for before in [
+        vec![silent],
+        vec![other],
+        vec![nowhere],
+        vec![silent, other, nowhere, silent, other, silent, silent],
+    ] {
+        let (mut host, mut invite) = host(agreed(2));
+        let begun = Instant::now();
+        invite.addresses.splice(..0, before.iter().copied());
+        let guest = Guest::join(&invite, SOON).unwrap();
+        // The slowest gives each address its turn.
+        assert!(
+            begun.elapsed() < Duration::from_secs(3),
+            "{before:?}: {:?}",
+            begun.elapsed()
+        );
+        let _theirs = guest.accept(&agreed(2)).unwrap();
+        joined(&mut host);
+    }
+}
+
+#[test]
+fn a_guest_hears_why_no_address_works() {
+    let (_mute, silent) = mute();
+    let (_other, other) = host(agreed(2));
+    let (_host, mut invite) = host(agreed(2));
+    let nowhere = SocketAddr::from((HERE, 0));
+    let mut refused = |addresses: &[SocketAddr], wait| {
+        invite.addresses = addresses.to_vec();
+        let begun = Instant::now();
+        (refusal(Guest::join(&invite, wait)), begun.elapsed())
+    };
+    // A spent invitation says so soon, whatever the others do.
+    let other = other.addresses[0];
+    let (error, took) = refused(&[silent, other, silent], SOON);
+    assert_eq!(error, Error::OtherHost);
+    assert!(took < SOON / 2, "{took:?}");
+    let (error, took) = refused(&[other, other], SOON);
+    assert_eq!(error, Error::OtherHost);
+    assert!(took < SOON / 5, "{took:?}");
+    // An address that can't be used says less than one without an answer.
+    let wait = Duration::from_secs(1);
+    let (error, took) = refused(&[nowhere, silent], wait);
+    assert_eq!(error, Error::NoAnswer);
+    assert!((wait..wait * 2).contains(&took), "{took:?}");
+    let (error, _) = refused(&[nowhere], wait);
+    assert!(matches!(error, Error::Setup(_)), "{error:?}");
+}
+
+#[test]
+fn a_host_is_there_at_every_address_it_names() {
+    for named in [vec![], vec![HERE; 9], vec![Ipv4Addr::UNSPECIFIED.into()]] {
+        let error = refusal(Host::open(&named, 0, offer(), Door::Invited));
+        assert!(matches!(error, Error::Setup(_)), "{error:?}");
+    }
+    let mut every = vec![vec![HERE], vec![HERE, HERE]];
+    let v6 = IpAddr::from(Ipv6Addr::LOCALHOST);
+    if UdpSocket::bind((v6, 0)).is_ok() {
+        every.extend([vec![v6], vec![v6, HERE]]);
+    } else {
+        assert!(!cfg!(target_os = "linux") || std::env::var_os("CI").is_none());
+        eprintln!("skipped: no IPv6");
+    }
+    for named in every {
+        for at in 0..named.len() {
+            let mut host = Host::open(&named, 0, offer(), Door::Nearby).unwrap();
+            let mut invite = host.invite();
+            let ips: Vec<_> = invite.addresses.iter().map(SocketAddr::ip).collect();
+            assert_eq!(ips, named);
+            let at = invite.addresses[at];
+            invite.addresses = vec![at];
+            // Those of the local IPv4 network can also knock.
+            let theirs = if at.is_ipv4() {
+                let guest = knocks(at, || false);
+                let code = knock(&mut host);
+                host.let_in(code);
+                let ours = joined(&mut host);
+                (guest.join().unwrap().1.unwrap().unwrap(), ours)
+            } else {
+                let guest = knocks(at, || false);
+                assert_eq!(refusal(guest.join().unwrap().1), Error::NotInvited);
+                let guest = Guest::join(&invite, SOON).unwrap();
+                (guest.accept(&agreed(2)).unwrap(), joined(&mut host))
+            };
+            drop(theirs);
+        }
+    }
+}
+
+/// A guest that gives up while it still looks for its host.
+#[test]
+fn a_guest_can_stop_before_any_address_answers() {
+    let (_mute, silent) = mute();
+    let (_host, mut invite) = host(agreed(2));
+    invite.addresses = vec![silent; 3];
+    let begun = Instant::now();
+    let stop = || begun.elapsed() > Duration::from_millis(600);
+    assert!(Guest::join_unless(&invite, SOON, stop).unwrap().is_none());
+    assert!(begun.elapsed() < Duration::from_secs(3));
 }

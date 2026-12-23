@@ -4029,6 +4029,7 @@ dependencies = [
 name = "pinch64-room"
 version = "0.1.0"
 dependencies = [
+ "if-addrs",
  "mdns-sd",
  "pinch64-core",
  "pinch64-host",

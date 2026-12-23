@@ -4218,8 +4218,11 @@ player who knocks without an invitation, is let in, turned away, gives up or
 is overtaken by the invited one, a computer between two players that passes
 on their numbers, one that tries for a code that fits, and rooms that are
 announced, found and gone again over the loopback interface, and the delay
-that a host takes over a way that is 0, 30 or 250 ms long. They do not
-cover two computers, a real network's multicast, IPv6, a save or Pak, or a halt.
+that a host takes over a way that is 0, 30 or 250 ms long. An invitation
+with silent, unusable and other computers' addresses leads to the host all
+the same, and a host for both kinds of address takes guests over each; the
+IPv6 part needs `::1` and must run in Linux CI. They do not cover two
+computers, a real network's multicast or IPv6, a save or Pak, or a halt.
 
 The [player service's room
 tests](../crates/pinch64-player/src/player/room_tests.rs) run two whole

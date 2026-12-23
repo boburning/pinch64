@@ -9,7 +9,7 @@
 //! search finds is only a place to knock.
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use mdns_sd::{IfKind, Receiver, ServiceDaemon, ServiceEvent, ServiceInfo};
 
@@ -28,29 +28,35 @@ pub struct Announcement {
 }
 
 impl Announcement {
-    pub(crate) fn start(at: SocketAddr) -> Result<Self, String> {
+    pub(crate) fn start(at: &[SocketAddr]) -> Result<Self, String> {
         Self::start_on(PORT, at)
     }
 
-    pub(crate) fn start_on(port: u16, at: SocketAddr) -> Result<Self, String> {
-        if !is_local(&at) {
-            return Err(format!("{at} is not an address of a local IPv4 network"));
-        }
+    pub(crate) fn start_on(port: u16, at: &[SocketAddr]) -> Result<Self, String> {
+        let local: Vec<IpAddr> = at
+            .iter()
+            .filter(|at| is_local(at))
+            .map(SocketAddr::ip)
+            .collect();
+        let Some(room) = at.first().filter(|_| !local.is_empty()) else {
+            return Err(format!("{at:?} has no address of a local IPv4 network"));
+        };
         let name: String = tls::random::<8>()?
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
         let daemon = Daemon::new(port)?;
         let announce = || {
-            // Only on the network that the address is on.
+            // Only on the networks that the addresses are on. Each hears of
+            // its own address.
             daemon.0.disable_interface(IfKind::All)?;
-            daemon.0.enable_interface(at.ip())?;
+            daemon.0.enable_interface(local.clone())?;
             daemon.0.register(ServiceInfo::new(
                 SERVICE,
                 &name,
                 &format!("{name}.local."),
-                at.ip(),
-                at.port(),
+                &local[..],
+                room.port(),
                 None,
             )?)
         };
@@ -127,11 +133,16 @@ impl Search {
 /// Whether a host can listen at `at` on a local network. Anybody can announce
 /// any address, and a guest should not be sent out to the internet.
 fn is_local(at: &SocketAddr) -> bool {
-    let SocketAddr::V4(at) = at else {
-        return false;
-    };
-    let ip = at.ip();
-    at.port() != 0 && (ip.is_private() || ip.is_link_local() || ip.is_loopback())
+    at.port() != 0 && is_near(at.ip())
+}
+
+/// Whether this is an address of a local IPv4 network. A socket for both
+/// kinds of address gives IPv4 ones as IPv6.
+pub(crate) fn is_near(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
+        IpAddr::V6(_) => false,
+    }
 }
 
 /// The thread that speaks multicast DNS.
@@ -161,7 +172,7 @@ mod tests {
     //! Over the loopback interface, and not at the port that other programs
     //! use.
 
-    use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+    use std::net::{Ipv4Addr, UdpSocket};
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -201,9 +212,12 @@ mod tests {
     fn a_room_is_found_while_it_is_announced() {
         let port = free_port();
         let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 4100));
+        // Nobody hears of an address on the internet.
+        let elsewhere = "192.0.2.7:4100".parse().unwrap();
+        assert!(Announcement::start_on(port, &[elsewhere]).is_err());
         let mut search = Search::start_on(port).unwrap();
         assert!(search.hosts().unwrap().is_empty());
-        let announced = Announcement::start_on(port, at).unwrap();
+        let announced = Announcement::start_on(port, &[elsewhere, at]).unwrap();
         until(&mut search, |hosts| hosts == [at]);
         // Another search in its place ends this one, as one that lags does.
         let _other = search.daemon.browse().unwrap();
@@ -265,6 +279,8 @@ mod tests {
             ("224.0.0.251:4100", false),
             ("8.8.8.8:4100", false),
             ("[fe80::1]:4100", false),
+            ("[::ffff:192.168.1.20]:4100", true),
+            ("[::ffff:8.8.8.8]:4100", false),
         ] {
             assert_eq!(is_local(&at.parse().unwrap()), local, "{at}");
         }

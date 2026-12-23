@@ -590,19 +590,28 @@ host plays port 1, the guest port 2, and the delay is 2 requests or what the lin
 cartridge room`, in headless builds with the `room` feature, hosts or joins
 with a controller script ([qualification](TESTING.md#network-rooms)).
 
-- **Way in.** The host listens at an address and gives out one invitation
-  with that address, its certificate's SHA-256 and a random secret. The
+- **Way in.** The host listens at its addresses and gives out one invitation
+  with them, its certificate's SHA-256 and a random secret. The
   certificate and secret are new for every room. The guest accepts only that
   certificate and shows the secret inside the encrypted link, so it needs no
   key of its own. The invitation admits one guest, and only while the host
   waits. It is a bearer credential: whoever reads it can join.
+- **Addresses.** The desktop player's invitation names up to eight addresses
+  of its computer: the ones that the system sends from first, then those of
+  other networks, IPv4 before IPv6. So a VPN or a second network does not
+  hide the host, and whoever gets the invitation learns those addresses. A
+  host with one address listens only there, otherwise on every interface. A
+  guest tries the next address after 250 ms, or at once when one is no way
+  in, and stays with the first that proves to be the host. If one is another
+  computer or refuses it, the rest have three more seconds.
 - **Nearby.** A host can also let in players of its local network who have no
   invitation. The desktop player's hosts always do.
   - *Finding.* The host announces its address and port by multicast DNS
-    (`_pinch64._udp`), under a random name and only on the network of that
-    address. The announcement names no game, player or computer and holds
+    (`_pinch64._udp`), under a random name and only on the networks of its
+    addresses. The announcement names no game, player or computer and holds
     nothing of the invitation. A guest that searches gets the addresses.
-    Only private, link-local and loopback IPv4 addresses count.
+    Only private, link-local and loopback IPv4 addresses count, and nobody
+    can knock from another one.
   - *Being let in.* Anyone can announce anything, so an announcement proves
     nothing. The guest knocks over an encrypted link, both players see the
     same six digits, and the host's player lets the guest in or turns it

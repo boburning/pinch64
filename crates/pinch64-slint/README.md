@@ -509,9 +509,9 @@ game.
 The computers connect directly and nothing goes through a server. Pinch64
 looks for games only while that list is open, and can be found only while it
 waits for a guest. Some networks, often those for guests, keep computers from
-finding each other. The invitation holds the address of the host's main network connection, which
-may be the wrong one while a VPN is on. Two computers joined by only a cable
-or a switch, without a router, can't host yet. The host's firewall must let
+finding each other. The invitation lists up to eight addresses of the host's
+computer, also those of a VPN, and the other computer tries them in turn. It
+has to reach only one. The host's firewall must let
 Pinch64 receive UDP, and so must the other player's to find a game; allow it
 when Windows asks. Playing over the internet
 is not supported.
