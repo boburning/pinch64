@@ -116,7 +116,9 @@ class Recipe(TemporaryFiles):
             for short in (self.root / "INDEX~1/AWS-LC~2.0", registry / "AWS-LC~2.0", aws_lc):
                 with patch.object(player, "short_path", lambda p: short if p == aws_lc else p):
                     player.map_paths(env, source, registry, [sdl, aws_lc])
-                trims = [t.strip(' "') for t in env["CL"].split("/d1trimfile:")[1:]]
+                # A quoted argument doubles the backslash before its quote.
+                trims = [t.strip(' "').rstrip(os.sep) + os.sep
+                         for t in env["CL"].split("/d1trimfile:")[1:]]
                 for crate in (sdl, aws_lc, short):
                     file = str(crate / "src/file.c")
                     # One match, so that MSVC has no choice.
