@@ -346,6 +346,20 @@ fn nothing_but_the_controllers_moves_a_room() {
         assert!(!player.next_state_slot());
     }
     let begun = (Instant::now(), requests(&host));
+    // The second gamepad here plays this player's second port.
+    let second = ControllerState {
+        buttons: 0x4000,
+        ..ControllerState::default()
+    };
+    let view = host.observe(false);
+    let seats = [
+        Presence::Connected,
+        Presence::Auto,
+        Presence::Empty,
+        Presence::Empty,
+    ];
+    assert_eq!(view.presence, seats);
+    host.exchange.input.lock().unwrap().gamepads[1] = Some(second);
     hold(&mut host, A, 30);
     let rate = (requests(&host) - begun.1) as f64 / begun.0.elapsed().as_secs_f64();
     assert!(rate < 75.0, "{rate} requests per second");
@@ -362,8 +376,9 @@ fn nothing_but_the_controllers_moves_a_room() {
     assert!(ours.iter().all(|(ports, _)| {
         ports[0] == Some(ControllerState::default())
             && ports[1].is_none()
-            && ports[3] == Some(ControllerState::default())
+            && [Some(second), Some(ControllerState::default())].contains(&ports[3])
     }));
+    assert!(ours.iter().any(|(ports, _)| ports[3] == Some(second)));
     let view = host.observe(false);
     assert!(view.fast_forward.is_none() && !view.slow_motion);
     // Nothing was written beside the game.

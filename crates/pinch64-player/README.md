@@ -115,6 +115,8 @@ asked, and `RoomView::paused` says who did. While the other player can't be
 heard it does not come, and `Resume` takes it back. A player who gets to a
 pause that is already over plays on, and `RoomView::pauses` counts it. A
 lost gamepad pauses as in any game.
+Gamepads move and reconnect while a room is paused as in any
+paused game, and every change of the settings is refused.
 
 `Restart` works in play and while paused, and also acts for both: it goes on
 from a pause, and after the same request a moment later both machines start

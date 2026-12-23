@@ -4224,8 +4224,8 @@ cover two computers, a real network's multicast, IPv6, a save or Pak, or a halt.
 The [player service's room
 tests](../crates/pinch64-player/src/player/room_tests.rs) run two whole
 players in real time over loopback, without a renderer. Both must record the
-same controllers for every request and the same machine after every
-sixteenth, and a separate machine given those controllers must match. One
+same controllers for every request, also from a second gamepad on one of
+them, and the same machine after every sixteenth, and a separate machine given those controllers must match. One
 test changes the buttons that a single machine sees, and both players must
 stop at the same request. Restarts by either player, in play, from a pause and
 alone, must match a new machine for each start. They also cover refused
