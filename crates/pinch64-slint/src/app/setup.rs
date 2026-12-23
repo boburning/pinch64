@@ -249,7 +249,8 @@ impl Editor {
             | super::Launch::Cards
             | super::Launch::GameBoy(_)
             | super::Launch::HostRoom
-            | super::Launch::JoinRoom => None,
+            | super::Launch::JoinRoom
+            | super::Launch::RoomCheats => None,
             super::Launch::Import => Some(Action::ImportSave),
             super::Launch::Restore => Some(Action::RestoreCard),
         };
@@ -282,6 +283,14 @@ impl Editor {
         }
     }
 
+    pub(super) fn close(&mut self) {
+        self.view.page = Page::Closed;
+        self.view.room = false;
+        self.view.return_focus = false;
+        self.scope = None;
+        self.dirty = true;
+    }
+
     fn submitted(&mut self, accepted: bool, success: Status) -> Status {
         if !accepted {
             return Status::Unavailable;
@@ -304,6 +313,7 @@ impl Editor {
         self.scope = Some(scope);
         self.view.page = Page::Overview;
         self.view.live = false;
+        self.view.room = false;
         self.view.focus = Action::Back;
         self.view.port = 0;
         self.view.return_focus = false;
@@ -512,6 +522,8 @@ impl super::Desktop {
         let home = !panel.game;
         let overview = panel.page == Page::Overview;
         match action {
+            // To the room panel, which is still open behind it.
+            Action::Back if panel.room => self.setup.close(),
             Action::Back if overview || panel.live && panel.page == Page::Cheats => {
                 if panel.live {
                     // Which row of the pause menu to return to.

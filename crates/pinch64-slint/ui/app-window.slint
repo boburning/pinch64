@@ -158,8 +158,9 @@ export component AppWindow inherits Window {
     in property <RoomPanelView> room;
     // Where players nearby host a game.
     in property <[string]> rooms-found;
-    // The panel that sets a room up. An archive's game list covers it.
-    private property <bool> setting-room: root.room.step != RoomStep.closed && !root.screen.choosing;
+    // The panel that sets a room up. An archive's game list covers it, and so
+    // does the list of the cheats to host with.
+    private property <bool> setting-room: root.room.step != RoomStep.closed && !root.screen.choosing && !root.configuring;
     callback room-action(RoomAction, string);
     // The menu of a room asks whether to restart the game.
     private property <bool> asking-restart;

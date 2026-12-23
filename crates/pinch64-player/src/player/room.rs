@@ -62,9 +62,10 @@ pub enum RoomPlan {
 /// Why no room was opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomProblem {
-    /// This computer refused the addresses, or these ports, this delay or so
-    /// many cheat codes make no room.
+    /// This computer refused the addresses or the connection.
     Setup,
+    /// So many cheat codes make no room, or these ports or this delay.
+    Terms,
     /// Nothing answered at the invitation's addresses.
     NoAnswer,
     /// The invitation is not for a room that is open there now.
@@ -90,7 +91,8 @@ pub enum RoomProblem {
 impl From<&Error> for RoomProblem {
     fn from(error: &Error) -> Self {
         match error {
-            Error::Terms(_) | Error::Setup(_) => Self::Setup,
+            Error::Terms(_) => Self::Terms,
+            Error::Setup(_) => Self::Setup,
             Error::NoAnswer => Self::NoAnswer,
             Error::OtherHost | Error::NotInvited => Self::Closed,
             Error::TurnedAway => Self::TurnedAway,
