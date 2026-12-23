@@ -22,6 +22,7 @@ use pinch64_host::{
     PakNote, PakSpace, RdpDevice, RdpError, RenderScale, Renderer, WorkBudget, pace_for,
     pak_directory,
 };
+use pinch64_room::Code as RoomCode;
 use pinch64_sdl::display::Settings as DisplaySettings;
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::recent::{AddOn, CHEATS_LIMIT};
@@ -1159,6 +1160,8 @@ struct Exchange {
     input: Mutex<InputSample>,
     audio: Arc<AudioBuffer>,
     cancel_open: AtomicBool,
+    /// The host's answer to who knocks at its room.
+    knock: Mutex<Option<(RoomCode, bool)>>,
     /// Requested by the event thread. Timed steps read both as they start.
     /// Fast-forward takes precedence.
     fast_forward: AtomicBool,
@@ -1678,6 +1681,12 @@ impl Player {
             })),
             ..OpenGame::for_room(game)
         }))
+    }
+
+    /// Let in the guest that [`RoomView::knock`] shows, or turn it away.
+    /// Nothing happens if another one waits by now.
+    pub fn answer_knock(&mut self, code: RoomCode, welcome: bool) {
+        *self.exchange.knock.lock().unwrap() = Some((code, welcome));
     }
 
     pub fn cancel_open(&mut self) -> bool {
@@ -2665,7 +2674,7 @@ const KEY_ORDER: [Scancode; 18] = [
 mod room;
 mod stick_center;
 
-pub use room::{RoomPlan, RoomProblem, RoomSeat, RoomView};
+pub use room::{Knock as RoomKnock, RoomPlan, RoomProblem, RoomSeat, RoomView};
 
 struct DesktopIo {
     calibration: stick_center::Calibration,

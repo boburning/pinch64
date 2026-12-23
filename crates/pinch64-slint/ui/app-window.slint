@@ -156,6 +156,8 @@ export component AppWindow inherits Window {
     private property <bool> reporting: report.step != ReportStep.closed;
     callback report-action(ReportAction, string);
     in property <RoomPanelView> room;
+    // Where players nearby host a game.
+    in property <[string]> rooms-found;
     // The panel that sets a room up. An archive's game list covers it.
     private property <bool> setting-room: root.room.step != RoomStep.closed && !root.screen.choosing;
     callback room-action(RoomAction, string);
@@ -680,6 +682,7 @@ export component AppWindow inherits Window {
                     width: min(stage.width - 32px, 540px);
                     height: min(stage.height - 24px, self.content-height);
                     room: root.room;
+                    found: root.rooms-found;
                     enabled: !root.screen.modal;
                     action(kind, text) => { root.room-action(kind, text); }
                 }

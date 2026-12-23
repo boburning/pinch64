@@ -597,8 +597,7 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   key of its own. The invitation admits one guest, and only while the host
   waits. It is a bearer credential: whoever reads it can join.
 - **Nearby.** A host can also let in players of its local network who have no
-  invitation. The crate has this; the player service and the screens do not
-  use it yet.
+  invitation. The desktop player's hosts always do.
   - *Finding.* The host announces its address and port by multicast DNS
     (`_pinch64._udp`), under a random name and only on the network of that
     address. The announcement names no game, player or computer and holds
@@ -660,8 +659,7 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
 Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
 the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64
 only. Two real machines over IPv4 and IPv6 stay open, as does building the
-provider for Android. Also left for later slices: rooms found on the local
-network in the player, choosing the delay from the link, three and four players, rejoin,
+provider for Android. Also left for later slices: choosing the delay from the link, three and four players, rejoin,
 saves and Paks, and detecting machines that diverge.
 
 ### Observed envelope

@@ -464,11 +464,10 @@ fn codes_cannot_be_tried_until_one_fits() {
     cheat.join().unwrap();
     assert!(matches!(host.wait(SOON).unwrap(), Arrival::Withdrawn));
     for _ in 1..KNOCKS {
-        let begun = Instant::now();
-        let guest = knocks(at, move || begun.elapsed().as_millis() > 300);
+        let guest = knocks(at, || false);
         let code = knock(&mut host);
         host.turn_away(code);
-        guest.join().unwrap().1.err();
+        assert_eq!(refusal(guest.join().unwrap().1), Error::TurnedAway);
     }
     let (shown, room) = knocks(at, || false).join().unwrap();
     assert_eq!((shown, refusal(room)), (None, Error::TurnedAway));

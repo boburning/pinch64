@@ -18,10 +18,10 @@
 //! 3. A host takes [`KNOCKS`] knocks in all. After that only its invitation
 //!    opens the room.
 //!
-//! In the guest's place at a false host, that computer knows the guest's code
-//! first and can hang up instead of showing its number. So every knock of a
-//! guest is one more chance, and a guest must knock only when its player
-//! asks for it.
+//! When a guest knocks at that computer instead of at the host, it knows the
+//! guest's code first and can hang up instead of showing its number. So every
+//! knock of a guest is one more chance, and a guest must knock only when its
+//! player asks for it.
 
 use std::fmt;
 

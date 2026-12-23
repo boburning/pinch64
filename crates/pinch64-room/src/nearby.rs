@@ -84,8 +84,9 @@ impl Search {
     }
 
     /// The hosts that are announced now, in a stable order, 16 at most. One
-    /// that vanished without a word stays for up to two minutes. An error
-    /// means that the search has ended.
+    /// that vanished without a word stays for up to two minutes. After more
+    /// than 16, the list can be empty for a moment. An error means that the
+    /// search has ended.
     pub fn hosts(&mut self) -> Result<Vec<SocketAddr>, String> {
         for event in self.events.try_iter() {
             match event {
@@ -217,6 +218,12 @@ mod tests {
         until(&mut search, <[_]>::is_empty);
         // One that nobody could join is not shown.
         let _nowhere = room(port, "nowhere", 0);
+        let other = Daemon::new(port).unwrap();
+        let heard = other.browse().unwrap();
+        while !matches!(
+            heard.recv_timeout(Duration::from_secs(30)).unwrap(),
+            ServiceEvent::ServiceResolved(_)
+        ) {}
         let _there = room(port, "there", 4200);
         until(&mut search, |hosts| {
             assert!(hosts.iter().all(|at| at.port() != 0));
