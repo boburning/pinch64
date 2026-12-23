@@ -383,8 +383,16 @@ export component RoomMenu inherits Frame {
     out property <length> content-height: rows.preferred-height;
 
     // It asks before it restarts the other player's game too.
-    private property <bool> asking;
+    in-out property <bool> asking;
+    // The second half of a double click must not answer.
+    private property <bool> armed;
+    Timer {
+        interval: 700ms;
+        running: root.asking && !root.armed;
+        triggered => { root.armed = true; }
+    }
 
+    init => { root.asking = false; }
     changed stopped => { root.asking = false; }
 
     scroll := ActionList {
@@ -435,7 +443,7 @@ export component RoomMenu inherits Frame {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("Restart game");
-                enabled: root.enabled;
+                enabled: root.enabled && root.armed;
                 clicked => { root.action(RoomAction.restart, ""); }
             }
             if !root.stopped && !root.asking : Action {
@@ -453,7 +461,10 @@ export component RoomMenu inherits Frame {
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("Restart game…");
                 enabled: root.enabled;
-                clicked => { root.asking = true; }
+                clicked => {
+                    root.armed = false;
+                    root.asking = true;
+                }
             }
             if !root.asking : Action {
                 // The control with the focus goes away.

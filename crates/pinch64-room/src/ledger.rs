@@ -626,6 +626,26 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_asked_for_as_one_comes_is_that_one() {
+        let mut players = pair(1);
+        for request in 0..6 {
+            for me in 0..2 {
+                players[me].restart |= (me, request) == (0, 1);
+                players[me].submit(pads(me as u16, request), request);
+                let datagram = players[me].datagram();
+                players[1 - me].receive(&datagram).unwrap();
+            }
+            // Not sent yet, and before this player can see the one that comes.
+            players[1].restart |= request == 2;
+            for (me, player) in players.iter_mut().enumerate() {
+                player.take().unwrap();
+                let asked = [Asked::Here, Asked::There][me];
+                assert_eq!(player.restarted(), (request == 2).then_some(asked));
+            }
+        }
+    }
+
+    #[test]
     fn a_player_can_get_a_whole_window_ahead() {
         // The bound the receiver enforces is one an honest player reaches.
         let [mut host, mut guest] = pair(MAX_DELAY);

@@ -462,6 +462,8 @@ fn either_player_restarts_the_game_for_both() {
         hold(&mut host, A, 5);
         hold(&mut guest, START, 20);
         let before = requests(&host);
+        let timelines =
+            [host.observe(false), guest.observe(false)].map(|view| view.revision.timeline);
         let asks = if host_asks { &mut host } else { &mut guest };
         if stands {
             assert!(asks.request(Action::Pause));
@@ -470,11 +472,15 @@ fn either_player_restarts_the_game_for_both() {
         }
         let asks = if host_asks { &mut host } else { &mut guest };
         assert!(asks.request(Action::Restart));
-        for (player, asked) in [(&mut host, host_asks), (&mut guest, !host_asks)] {
+        for (player, asked, timeline) in [
+            (&mut host, host_asks, timelines[0]),
+            (&mut guest, !host_asks, timelines[1]),
+        ] {
             let asked = if asked { Asked::Here } else { Asked::There };
             let view = until(player, |view| view.room.as_ref().unwrap().restarts == times);
             assert_eq!(view.room.as_ref().unwrap().restarted, Some(asked));
             assert_eq!((view.phase, view.pending), (Phase::Playing, Pending::None));
+            assert_eq!(view.revision.timeline, timeline + 1);
         }
         assert_eq!(restarts(&host), restarts(&guest));
         assert!(*restarts(&host).last().unwrap() >= before);

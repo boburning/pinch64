@@ -429,7 +429,10 @@ impl Desktop {
         if menu != self.rooms.menu() {
             self.show_room_menu(menu);
         }
-        if restarted == Some(Asked::There) {
+        // A game that stopped says why instead.
+        if restarted == Some(Asked::There)
+            && matches!(self.view.phase, Phase::Playing | Phase::Paused)
+        {
             let told = ui.global::<RoomMessages>().get_other_restarted();
             self.tell_for(told, super::quick::OFFER);
         }
@@ -461,7 +464,7 @@ impl Desktop {
 mod tests {
     use i_slint_backend_testing::ElementHandle;
     use pinch64_player::{MenuCommand, RoomView};
-    use slint::platform::{Key, WindowEvent};
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
 
     use super::*;
 
@@ -1003,20 +1006,46 @@ mod tests {
             vec![MenuCommand::Activate],
             vec![MenuCommand::Next, MenuCommand::Activate],
             vec![MenuCommand::Next, MenuCommand::Activate],
+            // Back out of the question first, then out of the menu.
+            vec![MenuCommand::TogglePause],
             vec![MenuCommand::TogglePause],
         ] {
             super::super::menu::navigate(&rig.ui, Phase::Playing, Pending::None, commands);
-            settle();
+            // The question waits before it takes an answer.
+            for _ in 0..3 {
+                settle();
+            }
         }
         assert_eq!(
             seen.take(),
             [RoomAction::Resume, RoomAction::Restart, RoomAction::Resume]
         );
-        assert!(rig.find("Restart game?").is_some());
-        assert!(rig.find("End game").is_none());
-        rig.press("Back");
-        settle();
-        assert!(rig.find("Resume").is_some());
+        // The second half of a double click never answers the question,
+        // wherever on the button it is.
+        for part in [0.2, 0.5, 0.8] {
+            let button = rig.find("Restart game…").unwrap();
+            let (corner, size) = (button.absolute_position(), button.size());
+            let position = slint::LogicalPosition::new(
+                corner.x + size.width / 2.,
+                corner.y + size.height * part,
+            );
+            let button = PointerEventButton::Left;
+            for _ in 0..2 {
+                for event in [
+                    WindowEvent::PointerPressed { position, button },
+                    WindowEvent::PointerReleased { position, button },
+                ] {
+                    rig.ui.window().dispatch_event(event);
+                }
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+            }
+            assert_eq!(seen.take(), []);
+            if rig.find("Restart game?").is_some() {
+                assert!(rig.find("End game").is_none());
+                rig.press("Back");
+            }
+            assert!(rig.find("Resume").is_some());
+        }
         // One player learns that the other restarted. The other one knows.
         for (asked, says) in [
             (Asked::Here, ""),
@@ -1078,10 +1107,25 @@ mod tests {
             Phase::Interrupted,
             Pending::None,
             Problem::Room(RoomProblem::Parted),
-            Some(room),
+            Some(room.clone()),
         );
         settle();
         assert!(rig.find("Game stopped").is_some());
+        // Also when the other player's restart is what this computer can't do.
+        let mut failed = room.clone();
+        failed.restarts += 1;
+        failed.restarted = Some(Asked::There);
+        let phase = Phase::Interrupted;
+        rig.see(phase, Pending::None, Problem::Renderer, Some(failed));
+        let why = rig.ui.global::<PlayerMessages>().get_renderer();
+        assert_eq!(rig.ui.get_screen().status, why);
+        rig.see(
+            phase,
+            Pending::None,
+            Problem::Room(RoomProblem::Parted),
+            Some(room),
+        );
+        settle();
         let why = rig.ui.global::<RoomMessages>().get_parted();
         assert!(rig.find(&why).is_some());
         assert!(rig.find("End game").is_some());
@@ -1255,6 +1299,9 @@ mod tests {
         guest.press("Restart game…");
         settle();
         assert!(paused(&host) && paused(&guest));
+        for _ in 0..3 {
+            settle();
+        }
         guest.press("Restart game");
         let restarts = |rig: &Rig| rig.app.borrow().rooms.restarts;
         until(&|| playing(&host) && playing(&guest) && restarts(&host) + restarts(&guest) == 2);
