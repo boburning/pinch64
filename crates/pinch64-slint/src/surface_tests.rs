@@ -2935,6 +2935,32 @@ fn desktop_controls_on_the_semantic_backend() {
     });
     button(&ui, "Restart game…").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::Restart);
+    // The row is there only with a load to undo, or an undo to take back.
+    let undo = |label| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .is_some()
+    };
+    assert!(!undo("Undo load state"));
+    let mut undoing = ProgressView {
+        undo: true,
+        ..ui.get_progress()
+    };
+    ui.set_progress(undoing.clone());
+    assert!(!undo("Redo load state"));
+    button(&ui, "Undo load state").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::UndoLoad);
+    undoing.redo = true;
+    undoing.status = PointStatus::Undone;
+    ui.set_progress(undoing.clone());
+    assert!(shown("Load undone. Resume from the pause menu."));
+    requested.set(Intent::Quit);
+    button(&ui, "Redo load state").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::UndoLoad);
+    ui.set_progress(ProgressView {
+        undo: false,
+        ..undoing
+    });
     let progress = ui.get_progress();
     ui.set_progress(ProgressView {
         slot: 1,

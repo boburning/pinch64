@@ -652,6 +652,12 @@ stay live during a quick save, and a Back tap or Esc during the brief capture
 is not taken. On the gamepad, a quick save while holding Back with a trigger
 keeps that speed.
 
+Loaded a state by mistake? **Undo load state** in **Game progress…** returns
+to where you were just before the last load, and **Redo load state** then
+takes that back. Only the last load can be undone. It uses none of the slots,
+and ends with the game or with **Restart game…**. It is refused like a load
+if you have saved in the game since.
+
 Save in the game too for progress you want to keep. A state works only in the
 Pinch64 version that saved it, or one with the same emulation core, and
 updates usually change that. A load can also be refused if it would overwrite

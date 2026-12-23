@@ -73,6 +73,7 @@ export component SessionPanel inherits FocusScope {
         : progress.status == PointStatus.captured ? @tr("State saved.")
         : progress.status == PointStatus.captured-unkept ? @tr("State saved until you end the game. It couldn’t be written to the profile folder.")
         : progress.status == PointStatus.loaded ? @tr("State loaded. Resume from the pause menu.")
+        : progress.status == PointStatus.undone ? @tr("Load undone. Resume from the pause menu.")
         : progress.status == PointStatus.unavailable ? @tr("A state couldn’t be saved here. Resume and try again.")
         : progress.status == PointStatus.save-pending ? @tr("Check the pause menu for save recovery steps.")
         : progress.status == PointStatus.protect-progress ? @tr("Loading would replace your cartridge progress. Save a new state to keep your current progress.")
@@ -430,6 +431,14 @@ export component SessionPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.load); }
+                }
+                if !root.asking && root.progress.showing && root.progress.undo : MenuButton {
+                    caption: root.progress.redo ? @tr("Redo load state") : @tr("Undo load state");
+                    enabled: root.paused;
+                    preferred: root.progress.focus == Intent.undo-load;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.undo-load); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
                     caption: @tr("Restart game…");

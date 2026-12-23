@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 export enum Intent { open-game, cancel-open, pause, resume, review-card, end-game, fullscreen, retry, quit,
-    progress, save-details, back, state-slot, capture, load, restart, gamepads, keyboard, controls, setup, paks, cheats,
+    progress, save-details, back, state-slot, capture, load, undo-load, restart, gamepads, keyboard, controls, setup, paks, cheats,
     copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed, fast-audio,
     picture-scope, picture-size, picture-crop, picture-scaling,
     quick-save, quick-load, next-slot, screenshot }
@@ -12,7 +12,7 @@ export enum PictureScope { every-game, this-game, unreadable }
 export enum PictureSize { fit, whole, stretch }
 export enum Question { none, restart, replace, end, copy-end, card }
 export enum PointStatus {
-    idle, capturing, loading, restarting, captured, loaded, unavailable, save-pending,
+    idle, capturing, loading, restarting, captured, loaded, undone, unavailable, save-pending,
     protect-progress, failed, recover, recovered, protect-pak, different-paks, restarted, restart-failed, restart-stopped,
     captured-unkept, other-version, other-memory, unreadable,
 }
@@ -51,6 +51,9 @@ export struct ProgressView {
     // Whether that state could not be written, so it ends with the game.
     unkept: bool,
     has-state: bool,
+    // Whether the last load can be undone, or was, so it can be redone.
+    undo: bool,
+    redo: bool,
     programming: bool,
     copies: bool,
     copy-end: bool,

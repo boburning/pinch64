@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, CardRisk, EditResult, Observation, PORTS, PakChoice, Pending, Phase, Revision,
-    StateResult,
+    StateResult, UndoLoad,
 };
 
 use super::copies;
@@ -301,6 +301,11 @@ impl Progress {
             {
                 Intent::Back
             }
+            Intent::UndoLoad
+                if view.phase != Phase::Paused || view.undo_load == UndoLoad::Nothing =>
+            {
+                Intent::Back
+            }
             other => other,
         };
         ProgressView {
@@ -309,6 +314,8 @@ impl Progress {
             warning: card_warning(view).unwrap_or_default(),
             focus,
             has_state: view.has_state,
+            undo: view.undo_load != UndoLoad::Nothing,
+            redo: view.undo_load == UndoLoad::Redo,
             unkept: view.slot_unkept,
             slot: view.state_slot as i32 + 1,
             slots: pinch64_player::STATE_SLOTS as i32,
@@ -333,6 +340,7 @@ impl Progress {
                     StateResult::Captured if view.slot_unkept => PointStatus::CapturedUnkept,
                     StateResult::Captured => PointStatus::Captured,
                     StateResult::Loaded => PointStatus::Loaded,
+                    StateResult::Undone => PointStatus::Undone,
                     StateResult::CaptureUnavailable => PointStatus::Unavailable,
                     StateResult::SavePending => PointStatus::SavePending,
                     StateResult::ProtectProgress => PointStatus::ProtectProgress,
@@ -498,6 +506,31 @@ mod tests {
             view.conflicts = 0;
             assert_eq!(progress.project(&view).focus, Intent::Progress);
         }
+    }
+
+    #[test]
+    fn the_undo_row_keeps_focus_while_it_is_there() {
+        let mut view = paused();
+        let mut progress = Progress {
+            page: Page::Progress,
+            focus: Intent::UndoLoad,
+            ..Progress::default()
+        };
+        for (undo_load, result, shown) in [
+            (UndoLoad::Undo, StateResult::Loaded, PointStatus::Loaded),
+            (UndoLoad::Redo, StateResult::Undone, PointStatus::Undone),
+        ] {
+            (view.undo_load, view.state_result) = (undo_load, result);
+            let row = progress.project(&view);
+            assert_eq!((row.focus, row.status), (Intent::UndoLoad, shown));
+            assert_eq!((row.undo, row.redo), (true, undo_load == UndoLoad::Redo));
+        }
+        view.undo_load = UndoLoad::Nothing;
+        let row = progress.project(&view);
+        assert_eq!(
+            (row.focus, row.undo, row.redo),
+            (Intent::Back, false, false)
+        );
     }
 
     #[test]
