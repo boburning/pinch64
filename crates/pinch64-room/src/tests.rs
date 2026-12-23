@@ -385,12 +385,59 @@ fn a_computer_between_two_players_gives_them_two_codes() {
         }
         guest.closed().await;
     });
-    let begun = Instant::now();
-    let guest = knocks(at.recv().unwrap(), move || begun.elapsed().as_secs() > 1);
+    let (sender, shown) = std::sync::mpsc::channel();
+    let guest = std::thread::spawn(move || {
+        let gives_up = Cell::new(false);
+        let show = |code| {
+            sender.send(code).unwrap();
+            gives_up.set(true);
+        };
+        let guest = Guest::knock_unless(at.recv().unwrap(), SOON, show, || gives_up.get());
+        assert!(guest.unwrap().is_none());
+    });
     let code = knock(&mut host);
-    let shown = guest.join().unwrap().0.expect("a code");
+    let shown = shown.recv().unwrap();
     assert_ne!(shown, code);
+    guest.join().unwrap();
     between.join().unwrap();
+}
+
+/// A host that could choose its number after it saw the guest's could choose
+/// the code.
+#[test]
+fn a_host_keeps_to_the_number_it_committed_to() {
+    let (config, _) = tls::server().unwrap();
+    let (sender, at) = std::sync::mpsc::channel();
+    let cheat = alone(async move || {
+        let endpoint = quinn::Endpoint::server(config, (Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        sender.send(endpoint.local_addr().unwrap()).unwrap();
+        let mut numbers = Vec::new();
+        for shows in [[1; 16], [2; 16]] {
+            let guest = endpoint.accept().await.unwrap().await.unwrap();
+            let mut stream = guest.accept_bi().await.unwrap();
+            assert_eq!(hear(&mut stream).await.unwrap(), []);
+            say(&mut stream, &knock::commit(&[1; 16])).await;
+            numbers.push(hear(&mut stream).await.unwrap());
+            say(&mut stream, &shows).await;
+            guest.closed().await;
+        }
+        numbers
+    });
+    let at = at.recv().unwrap();
+    // One that keeps to it gets to the code.
+    let shown = Cell::new(None);
+    let guest = Guest::knock_unless(
+        at,
+        SOON,
+        |code| shown.set(Some(code)),
+        || shown.get().is_some(),
+    );
+    assert!(guest.unwrap().is_none() && shown.take().is_some());
+    let guest = Guest::knock_unless(at, SOON, |code| shown.set(Some(code)), || false);
+    assert_eq!(refusal(guest), Error::Gone(Reason::Broken));
+    assert_eq!(shown.get(), None);
+    let numbers = cheat.join().unwrap();
+    assert_ne!(numbers[0], numbers[1]);
 }
 
 /// Nobody learns a code that the host's player does not see, nor more than
@@ -409,7 +456,7 @@ fn codes_cannot_be_tried_until_one_fits() {
         assert_eq!(knock::commit(&number)[..], commitment);
         let (_second, mut other) = meddle(at).await;
         say(&mut other, &[]).await;
-        hear(&mut other).await.unwrap();
+        assert_ne!(hear(&mut other).await.unwrap(), commitment);
         say(&mut other, &[1; 16]).await;
         assert_eq!(hear(&mut other).await, None);
     });

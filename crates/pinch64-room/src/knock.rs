@@ -11,11 +11,17 @@
 //! That computer must not be able to try until they are equal. So:
 //!
 //! 1. The host commits to its number before it sees the guest's, and shows
-//!    it after. Neither side knows the code while it can still choose.
+//!    it after. Neither side can change its number once it knows the code.
 //! 2. The host shows its number only to the one guest its player is asked
-//!    about, so nobody learns a code without a knock that the player sees.
+//!    about, so nobody learns the host's code without a knock that the
+//!    player sees.
 //! 3. A host takes [`KNOCKS`] knocks in all. After that only its invitation
 //!    opens the room.
+//!
+//! In the guest's place at a false host, that computer knows the guest's code
+//! first and can hang up instead of showing its number. So every knock of a
+//! guest is one more chance, and a guest must knock only when its player
+//! asks for it.
 
 use std::fmt;
 
@@ -24,7 +30,7 @@ use sha2::{Digest, Sha256};
 pub type Nonce = [u8; 16];
 
 /// How many players can knock at one host. Each is one chance in a million
-/// for a computer between two players.
+/// for a computer between two players, as is each knock of the guest.
 pub const KNOCKS: u32 = 10;
 
 /// The six digits that both players see before a guest without an

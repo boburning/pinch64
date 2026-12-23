@@ -615,8 +615,10 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
     host commits to its random number before it sees the guest's, and shows
     it only to the guest that its player is asked about. Without that, the
     computer between could knock again and again until the digits fit. A
-    host takes ten knocks in all, seen by its player or not answered, so
-    that computer has at most 10 chances in 1,000,000 for each room.
+    host takes ten knocks in all. Each of them, and each time the guest's
+    player tries, is one chance in 1,000,000 for that computer. It can make
+    the guest's try fail without digits, so a guest must not try again by
+    itself.
   - *Bounds.* One player at a time waits at the door, for at most two
     minutes, and the invited player still comes first. Anyone on the network
     can knock, and so use up the ten or keep other uninvited players

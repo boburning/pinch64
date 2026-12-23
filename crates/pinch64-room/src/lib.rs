@@ -338,6 +338,10 @@ impl Guest {
     /// answers. Then `show` gets the code that both players see, and the
     /// host's player has two minutes to decide.
     ///
+    /// Knock once each time the player asks for it, and never again by
+    /// yourself: every knock is a new chance for a computer between the
+    /// players, also one that ends without a code.
+    ///
     /// Only the host's player confirms the code here. A host that is not the
     /// one this player means can let it in at once, so keep the code in
     /// sight until the players have compared it.

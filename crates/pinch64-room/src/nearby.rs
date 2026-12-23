@@ -111,11 +111,8 @@ impl Search {
         }
         // The daemon drops a search that lags too far behind, and tells of a
         // room only once. A new search hears of every known room again.
-        let dropped = self.events.is_disconnected();
-        if dropped {
+        if self.events.is_disconnected() || self.missed && self.rooms.len() < MOST {
             self.rooms.clear();
-        }
-        if dropped || self.missed && self.rooms.len() < MOST {
             self.events = self.daemon.browse()?;
             self.missed = false;
         }
@@ -185,6 +182,20 @@ mod tests {
         }
     }
 
+    /// Announce anything.
+    fn room(port: u16, name: &str, at: u16) -> Daemon {
+        let daemon = Daemon::new(port).unwrap();
+        daemon.0.disable_interface(IfKind::All).unwrap();
+        daemon.0.enable_interface(IfKind::LoopbackV4).unwrap();
+        daemon.0.register(info(name, at)).unwrap();
+        daemon
+    }
+
+    fn info(name: &str, at: u16) -> ServiceInfo {
+        let ip = IpAddr::from(Ipv4Addr::LOCALHOST);
+        ServiceInfo::new(SERVICE, name, &format!("{name}.local."), ip, at, None).unwrap()
+    }
+
     #[test]
     fn a_room_is_found_while_it_is_announced() {
         let port = free_port();
@@ -204,33 +215,32 @@ mod tests {
         until(&mut search, |hosts| hosts == [at]);
         drop(announced);
         until(&mut search, <[_]>::is_empty);
+        // One that nobody could join is not shown.
+        let _nowhere = room(port, "nowhere", 0);
+        let _there = room(port, "there", 4200);
+        until(&mut search, |hosts| {
+            assert!(hosts.iter().all(|at| at.port() != 0));
+            hosts.iter().any(|at| at.port() == 4200)
+        });
     }
 
     #[test]
     fn a_crowd_hides_a_room_only_while_it_is_there() {
         let port = free_port();
-        let crowd = Daemon::new(port).unwrap();
-        crowd.0.disable_interface(IfKind::All).unwrap();
-        crowd.0.enable_interface(IfKind::LoopbackV4).unwrap();
-        let mut names = Vec::new();
-        for number in 0..MOST as u16 + 4 {
-            let name = format!("room{number}");
-            let host = format!("{name}.local.");
-            let ip = IpAddr::from(Ipv4Addr::LOCALHOST);
-            let room = ServiceInfo::new(SERVICE, &name, &host, ip, 5000 + number, None).unwrap();
-            names.push(room.get_fullname().to_owned());
+        let crowd = room(port, "room0", 5000);
+        let rooms = 0..MOST as u16 + 4;
+        for number in rooms.clone().skip(1) {
+            let room = info(&format!("room{number}"), 5000 + number);
             crowd.0.register(room).unwrap();
         }
         let mut search = Search::start_on(port).unwrap();
         until(&mut search, |hosts| hosts.len() == MOST);
         let shown = search.hosts().unwrap();
         // Who is shown leaves, and the rest appears.
-        for (number, name) in names.iter().enumerate() {
-            let shown = shown
-                .iter()
-                .any(|at| usize::from(at.port()) == 5000 + number);
-            if shown {
-                let _ = crowd.0.unregister(name).unwrap();
+        for number in rooms {
+            if shown.iter().any(|at| at.port() == 5000 + number) {
+                let name = format!("room{number}.{SERVICE}");
+                let _ = crowd.0.unregister(&name).unwrap();
             }
         }
         until(&mut search, |hosts| {
