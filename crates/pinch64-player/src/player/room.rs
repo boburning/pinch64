@@ -76,8 +76,8 @@ pub enum RoomProblem {
     /// The host's player did not let this one in, or takes nobody without an
     /// invitation any more.
     TurnedAway,
-    /// The players have different games or Pinch64 builds. The error log
-    /// names every difference.
+    /// The players have different games, patches or Pinch64 builds. The
+    /// error log names every difference.
     Differs,
     /// The other player went away, or took too long.
     Gone,
@@ -157,12 +157,17 @@ struct Machine {
     #[cfg(feature = "native-cpu")]
     native: pinch64_core::NativeCpu,
     cartridge: Cartridge,
+    /// The SHA-256 of the patch that made the game.
+    patch: Option<[u8; 32]>,
     hardware: LaunchHardware,
     rendered: bool,
 }
 
 impl Machine {
-    fn boot(image: CartridgeImage, rendered: bool) -> Result<Self, Problem> {
+    fn boot(
+        (image, patch): (CartridgeImage, Option<[u8; 32]>),
+        rendered: bool,
+    ) -> Result<Self, Problem> {
         let cartridge = Cartridge::of(&image);
         let hardware = LaunchHardware::for_play(&image, None, false).hardware;
         let mut session =
@@ -188,18 +193,14 @@ impl Machine {
             #[cfg(feature = "native-cpu")]
             native: pinch64_core::NativeCpu::default(),
             cartridge,
+            patch,
             hardware,
             rendered,
         })
     }
 
     fn contract(&self, connected: [bool; gamepad::PORTS], delay: u32) -> Contract {
-        let program: String = self
-            .session
-            .cartridge_sha256()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let hex = |digest: [u8; 32]| digest.map(|byte| format!("{byte:02x}")).concat();
         let start = Boot::Boot {
             expansion_pak: self.hardware.expansion_pak,
             eeprom_mode: self.hardware.eeprom_mode,
@@ -223,8 +224,8 @@ impl Machine {
             native_cpu: cfg!(feature = "native-cpu"),
             native_rsp: self.session.native_rsp(),
             cartridge: self.cartridge,
-            program: &program,
-            patches: &[],
+            program: &hex(self.session.cartridge_sha256()),
+            patches: self.patch.map(hex).as_slice(),
             start: &start,
             connected,
             timeline: Timeline::Delay(delay),
@@ -412,13 +413,13 @@ pub(super) fn play(
     exchange: &Exchange,
     requests: &Receiver<Action>,
     wake: &Wake,
-    image: CartridgeImage,
+    game: (CartridgeImage, Option<[u8; 32]>),
     request: Request,
 ) -> Result<(), Problem> {
     if exchange.cancel_open.load(Ordering::Relaxed) {
         return Err(Problem::None);
     }
-    let mut machine = Machine::boot(image, request.rendered)?;
+    let mut machine = Machine::boot(game, request.rendered)?;
     let (mut room, view) = meet(exchange, wake, &machine, request.plan)?;
     let ours = view.ports;
     {
@@ -807,7 +808,7 @@ mod tests {
     fn a_pause_asked_for_again_is_over_once() {
         let code = vec![0x1000_ffff, 0];
         let image = CartridgeImage::from_bytes(crate::guest::rom(code)).unwrap();
-        let machine = Machine::boot(image, false).unwrap();
+        let machine = Machine::boot((image, None), false).unwrap();
         let contract = machine.contract([true, true, false, false], 0);
         let offer = Offer::new(contract.clone(), [false, true, false, false]).unwrap();
         let here = [Ipv4Addr::LOCALHOST.into()];

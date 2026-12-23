@@ -612,7 +612,8 @@ fn a_patched_game_has_its_own_identity_and_its_files_stay_as_they_are() {
     let game = scratch.file("game.z64", rom);
     let patch = scratch.file("game.bps", bps);
     let original = ready(&game);
-    let result = patched(&original, &patch, &running).unwrap();
+    let (result, digest) = patched(&original, &patch, &running).unwrap();
+    assert_eq!(digest[..], Sha256::digest(fs::read(&patch).unwrap())[..]);
     assert_eq!(
         crate::sha256_hex(result.bytes()),
         "a527865b0c2ef69f5c83890067ff77821ac9266354f570730bd915a753efd8fe"
@@ -624,7 +625,7 @@ fn a_patched_game_has_its_own_identity_and_its_files_stay_as_they_are() {
         pair.swap(0, 1);
     }
     let swapped = ready(&scratch.file("game.v64", &swapped));
-    let again = patched(&swapped, &patch, &running).unwrap();
+    let (again, _) = patched(&swapped, &patch, &running).unwrap();
     assert_eq!(again.sha256(), result.sha256());
     assert_eq!(fs::read(&game).unwrap(), rom);
     assert_eq!(fs::read(&patch).unwrap(), bps);

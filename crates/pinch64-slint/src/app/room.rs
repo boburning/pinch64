@@ -10,8 +10,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use pinch64_player::{
-    Action, Asked, Departure, Pending, Phase, Problem, RoomCode, RoomPlan, RoomProblem, RoomSearch,
-    RoomSeat, own_addresses,
+    Action, AddOn, Asked, Departure, Pending, Phase, Problem, RoomCode, RoomPlan, RoomProblem,
+    RoomSearch, RoomSeat, own_addresses,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -348,10 +348,14 @@ impl Desktop {
     }
 
     /// The game for a room was chosen, or not.
-    pub(super) fn finish_room_pick(&mut self, ui: &AppWindow, game: Result<Option<PathBuf>, ()>) {
+    pub(super) fn finish_room_pick(
+        &mut self,
+        ui: &AppWindow,
+        game: Result<Option<(PathBuf, Option<PathBuf>)>, ()>,
+    ) {
         let plan = self.rooms.plan.take();
         match (game, plan) {
-            (Ok(Some(game)), Some(plan)) => self.open_room(ui, game, plan),
+            (Ok(Some((game, patch))), Some(plan)) => self.open_room(ui, game, patch, plan),
             (Err(()), _) => {
                 self.rooms.view.note = ui.global::<RoomMessages>().get_no_picker();
             }
@@ -359,13 +363,14 @@ impl Desktop {
         }
     }
 
-    fn open_room(&mut self, ui: &AppWindow, game: PathBuf, plan: RoomPlan) {
+    fn open_room(&mut self, ui: &AppWindow, game: PathBuf, patch: Option<PathBuf>, plan: RoomPlan) {
         let (step, launch) = match plan {
             RoomPlan::Host { .. } => (RoomStep::Hosting, Launch::HostRoom),
             RoomPlan::Join(_) | RoomPlan::Knock(_) => (RoomStep::Joining, Launch::JoinRoom),
         };
-        let name = launch::game_name(ui, &launch::file_name(&game), None);
-        if self.player.open_room(game, plan) {
+        let add_on = patch.clone().map(AddOn::Patch);
+        let name = launch::game_name(ui, &launch::file_name(&game), add_on.as_ref());
+        if self.player.open_room(game, patch, plan) {
             // A game played this way is not one to come back to alone.
             self.recents.opening(None);
             self.recovery = None;
@@ -1314,7 +1319,7 @@ mod tests {
         let choose = |rig: &Rig, plan: RoomPlan, game: Option<PathBuf>| {
             let desktop = &mut *rig.app.borrow_mut();
             desktop.rooms.plan = Some(plan);
-            desktop.finish_room_pick(&rig.ui, Ok(game));
+            desktop.finish_room_pick(&rig.ui, Ok(game.map(|game| (game, None))));
             assert!(desktop.rooms.plan.is_none());
             desktop.observe(&rig.ui, false);
         };
@@ -1340,6 +1345,18 @@ mod tests {
         host.press("Play with another player…");
         offer(None);
         assert_eq!(step(&host), RoomStep::Choose);
+        // A patch comes along, here one that is none.
+        {
+            let desktop = &mut *host.app.borrow_mut();
+            desktop.rooms.plan = Some(host_plan(vec![Ipv4Addr::LOCALHOST.into()], [0, 0]));
+            let game = (scene.clone(), Some(scene.clone()));
+            desktop.finish_room_pick(&host.ui, Ok(Some(game)));
+            desktop.observe(&host.ui, false);
+        }
+        assert!(host.ui.get_game_name().contains(" with "));
+        until(&|| step(&host) == RoomStep::Choose);
+        let note = host.ui.global::<PlayerMessages>().get_read_patch();
+        assert_eq!(host.ui.get_room().note, note);
         offer(Some(scene.clone()));
         until(&invited);
         if host.app.borrow().view.problem == Problem::Renderer && std::env::var_os("CI").is_none() {

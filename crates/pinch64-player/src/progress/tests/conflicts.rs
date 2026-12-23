@@ -770,7 +770,9 @@ fn a_patched_game_keeps_its_progress_apart_from_the_original() {
     let original = open_image(&game);
     let patched = || {
         let patch = fixture.join("patched.bps");
-        pinch64_host::content::patched(&original, &patch, &AtomicBool::new(false)).unwrap()
+        pinch64_host::content::patched(&original, &patch, &AtomicBool::new(false))
+            .unwrap()
+            .0
     };
     let (own, first) = (
         SavePaths::cartridge(&profile, &patched()).data,
