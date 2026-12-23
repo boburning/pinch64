@@ -6,9 +6,9 @@
 //! The guest opens one stream for setup. Each message is a little-endian
 //! `u32` length and that many bytes:
 //!
-//! 1. guest: the invitation's 16-byte secret. Without one, the 32-byte
-//!    commitment to a number; the host answers with a number of its own, the
-//!    guest shows the one it committed to, and the host's player decides
+//! 1. guest: the invitation's 16-byte secret. Without one, nothing (an empty
+//!    message); then the host's 32-byte commitment to a number, the guest's
+//!    own 16-byte number, and the host's, and the host's player decides
 //!    ([`crate::knock`]);
 //! 2. host: a byte with the guest's ports (bit 0 is port 1), then the
 //!    contract's text;
@@ -31,7 +31,7 @@ use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinSet;
 
 use crate::invite::Invite;
-use crate::knock::{self, Code, Nonce};
+use crate::knock::{self, Code, KNOCKS, Nonce};
 use crate::ledger::Ledger;
 use crate::{Door, Error, Offer, Reason, tls};
 
@@ -448,22 +448,24 @@ impl Post<'_> {
         let mut strangers = JoinSet::new();
         // Whoever waits for this player to decide keeps no invited guest out.
         let mut waiting: Option<Knock> = None;
+        let mut knocks = 0;
         loop {
             let (connection, stream) = tokio::select! {
-                Some(incoming) = endpoint.accept() => {
+                incoming = endpoint.accept() => {
+                    let incoming = incoming?;
                     if strangers.len() >= STRANGERS {
                         incoming.refuse();
                         continue;
                     }
-                    let greeted = greet(incoming, self.secret, self.door, self.pin);
+                    let greeted = greet(incoming, self.secret, self.door);
                     strangers.spawn(tokio::time::timeout(ADMISSION, greeted));
                     continue;
                 }
                 Some(greeted) = strangers.join_next() => {
-                    let Ok(Ok(Some((connection, stream, code)))) = greeted else {
+                    let Ok(Ok(Some((connection, mut stream, numbers)))) = greeted else {
                         continue;
                     };
-                    match (code, waiting.take()) {
+                    match (numbers, waiting.take()) {
                         (None, None) => (connection, stream),
                         (None, Some(knock)) => {
                             knock.connection.close(BUSY.into(), b"");
@@ -475,7 +477,19 @@ impl Post<'_> {
                             waiting = Some(knock);
                             continue;
                         }
-                        (Some(code), None) => {
+                        (Some(_), None) if knocks == KNOCKS => {
+                            connection.close(TURNED_AWAY.into(), b"");
+                            continue;
+                        }
+                        (Some((ours, theirs)), None) => {
+                            // From here on the guest knows the code, so this
+                            // counts, and this player sees it.
+                            knocks += 1;
+                            let shown = write(&mut stream.0, &ours);
+                            if tokio::time::timeout(CLOSING, shown).await.is_err() {
+                                connection.close(BROKEN.into(), b"");
+                            }
+                            let code = Code::new(&self.pin, &theirs, &ours);
                             waiting = Some(Knock {
                                 code,
                                 connection,
@@ -509,7 +523,6 @@ impl Post<'_> {
                     let _ = self.answers.send(Answer::Withdrawn);
                     continue;
                 }
-                else => return None,
             };
             let settled = tokio::time::timeout(DECISION, propose(&connection, stream, self.offer));
             let settled = tokio::select! {
@@ -530,34 +543,30 @@ impl Post<'_> {
     }
 }
 
-/// Let a stranger connect and show the invitation, or the code to be let in
-/// by.
+/// Let a stranger connect and show the invitation. Without one, give the
+/// number the host committed to and the guest's.
 async fn greet(
     incoming: quinn::Incoming,
     secret: [u8; 16],
     door: Door,
-    pin: [u8; 32],
-) -> Option<(Connection, Stream, Option<Code>)> {
+) -> Option<(Connection, Stream, Option<(Nonce, Nonce)>)> {
     let connection = incoming.await.ok()?;
     let mut stream = connection.accept_bi().await.ok()?;
     let shown = read(&mut stream.1).await?;
     if same_secret(&secret, &shown) {
         return Some((connection, stream, None));
     }
-    let commitment = <[u8; 32]>::try_from(shown).ok();
-    let Some(commitment) = commitment.filter(|_| door == Door::Nearby) else {
+    if door != Door::Nearby || !shown.is_empty() {
         connection.close(NOT_INVITED.into(), b"");
         return None;
-    };
+    }
     let ours: Nonce = tls::random().ok()?;
-    write(&mut stream.0, &ours).await;
-    let theirs: Option<Nonce> = read(&mut stream.1).await?.try_into().ok();
-    let Some(theirs) = theirs.filter(|nonce| knock::commit(nonce) == commitment) else {
+    write(&mut stream.0, &knock::commit(&ours)).await;
+    let Ok(theirs) = Nonce::try_from(read(&mut stream.1).await?) else {
         connection.close(BROKEN.into(), b"");
         return None;
     };
-    let code = Code::new(&pin, &theirs, &ours);
-    Some((connection, stream, Some(code)))
+    Some((connection, stream, Some((ours, theirs))))
 }
 
 /// Refuse whoever comes while the host is busy with a guest or a room.
@@ -618,12 +627,14 @@ async fn knock(connection: &Connection, ours: Nonce) -> Option<(Stream, Code)> {
     let certificate: Box<Vec<rustls::pki_types::CertificateDer>> = certificate.downcast().ok()?;
     let pin = tls::pin_of(certificate.first()?);
     let mut stream = connection.open_bi().await.ok()?;
-    write(&mut stream.0, &knock::commit(&ours)).await;
-    let Ok(theirs) = Nonce::try_from(read(&mut stream.1).await?) else {
+    write(&mut stream.0, &[]).await;
+    let commitment = read(&mut stream.1).await?;
+    write(&mut stream.0, &ours).await;
+    let theirs: Option<Nonce> = read(&mut stream.1).await?.try_into().ok();
+    let Some(theirs) = theirs.filter(|theirs| knock::commit(theirs)[..] == commitment) else {
         connection.close(BROKEN.into(), b"");
         return None;
     };
-    write(&mut stream.0, &ours).await;
     Some((stream, Code::new(&pin, &ours, &theirs)))
 }
 
@@ -825,4 +836,34 @@ async fn play(connection: &Connection, shared: &Shared) {
     };
     ledger(&mut shared.lock()).part(gone);
     shared.changed.notify_all();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_host_whose_socket_failed_stops_waiting() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (config, pin) = tls::server().unwrap();
+            let endpoint = Endpoint::server(config, (Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+            endpoint.close(LEFT.into(), b"");
+            let (answers, _answered) = mpsc::channel();
+            let (_decide, mut decided) = unbounded_channel();
+            let post = Post {
+                offer: &crate::tests::offer(),
+                secret: [0; 16],
+                door: Door::Nearby,
+                pin,
+                answers: &answers,
+            };
+            let welcomed = post.welcome(&endpoint, &mut decided);
+            let ended = tokio::time::timeout(ADMISSION, welcomed).await;
+            assert!(ended.expect("it ends").is_none());
+        });
+    }
 }

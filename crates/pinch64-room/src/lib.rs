@@ -52,7 +52,7 @@ use pinch64_core::ControllerState;
 use pinch64_host::session::{Contract, Timeline};
 
 pub use invite::{Invite, NotAnInvite};
-pub use knock::Code;
+pub use knock::{Code, KNOCKS};
 use ledger::Ledger;
 pub use ledger::MAX_DELAY;
 use link::{Answer, Link, Way};
@@ -221,7 +221,7 @@ pub struct Host {
 pub enum Door {
     /// Only the bearer of the invitation.
     Invited,
-    /// Also whoever knocks and is let in.
+    /// Also whoever knocks and is let in. The first [`KNOCKS`] can knock.
     Nearby,
 }
 
@@ -233,7 +233,7 @@ pub enum Arrival {
     Knock(Code),
     /// Whoever knocked is no longer there.
     Withdrawn,
-    /// A guest had the invitation but no room came of it. The host still
+    /// A guest had the invitation or was let in, but no room came of it. The host still
     /// waits, so the guest can change its settings and join again.
     Refused(Error),
     /// The room is open, and the host is spent.
@@ -337,6 +337,10 @@ impl Guest {
     /// invitation. As [`join_unless`](Self::join_unless) until the host
     /// answers. Then `show` gets the code that both players see, and the
     /// host's player has two minutes to decide.
+    ///
+    /// Only the host's player confirms the code here. A host that is not the
+    /// one this player means can let it in at once, so keep the code in
+    /// sight until the players have compared it.
     pub fn knock_unless(
         address: SocketAddr,
         wait: Duration,

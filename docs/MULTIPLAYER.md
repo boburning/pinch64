@@ -603,19 +603,24 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
     (`_pinch64._udp`), under a random name and only on the network of that
     address. The announcement names no game, player or computer and holds
     nothing of the invitation. A guest that searches gets the addresses.
-    IPv4 only.
+    Only private, link-local and loopback IPv4 addresses count.
   - *Being let in.* Anyone can announce anything, so an announcement proves
     nothing. The guest knocks over an encrypted link, both players see the
-    same four digits, and the host's player lets the guest in or turns it
-    away. A computer between the two has another certificate towards the
-    guest, so the digits differ but for one chance in 10,000 for each try
-    that the players look at. Neither side can choose its digits: the guest
-    commits to a random number before the host sends its own. Only a guest who
-    was let in learns the terms.
+    same six digits, and the host's player lets the guest in or turns it
+    away. Only a guest who was let in learns the terms. The guest's player
+    confirms nothing: a false host can let it in at once, so the digits must
+    stay in sight until the players have compared them.
+  - *Why the digits can be trusted.* A computer between the two has another
+    certificate towards the guest, so the digits differ but by chance. The
+    host commits to its random number before it sees the guest's, and shows
+    it only to the guest that its player is asked about. Without that, the
+    computer between could knock again and again until the digits fit. A
+    host takes ten knocks in all, seen by its player or not answered, so
+    that computer has at most 10 chances in 1,000,000 for each room.
   - *Bounds.* One player at a time waits at the door, for at most two
     minutes, and the invited player still comes first. Anyone on the network
-    can knock, and so keep other uninvited players out while the host's
-    player decides.
+    can knock, and so use up the ten or keep other uninvited players
+    waiting. The invitation then still works.
 - **Terms.** The host sends its [session contract](#deterministic-session-contract)
   and the guest's ports. The guest answers with the contract of what it
   would boot. On any difference neither gets a room, and both learn every

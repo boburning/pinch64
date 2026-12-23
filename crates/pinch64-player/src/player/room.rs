@@ -588,3 +588,67 @@ impl Run {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use super::*;
+
+    /// A pause that this player took back too late, and asks for again before
+    /// the next request, is not over twice.
+    #[test]
+    fn a_pause_asked_for_again_is_over_once() {
+        let code = vec![0x1000_ffff, 0];
+        let image = CartridgeImage::from_bytes(crate::guest::rom(code)).unwrap();
+        let machine = Machine::boot(image, false).unwrap();
+        let contract = machine.contract([true, true, false, false], 0);
+        let offer = Offer::new(contract.clone(), [false, true, false, false]).unwrap();
+        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let mut host = Host::open(at, offer, Door::Invited).unwrap();
+        let invite = host.invite(at.ip());
+        let guest = thread::spawn(move || {
+            let guest = Guest::join(&invite, JOIN_WAIT).unwrap();
+            guest.accept(&contract).unwrap()
+        });
+        let Arrival::Joined(mut room) = host.wait(JOIN_WAIT).unwrap() else {
+            panic!("no guest");
+        };
+        let mut other = guest.join().unwrap();
+
+        let exchange = Exchange::default();
+        exchange.output.lock().unwrap().room = Some(RoomView::default());
+        let wake: &Wake = &|| {};
+        let (sender, requests) = mpsc::channel();
+        let mut run = Run {
+            pacer: Pacer::new(60.0),
+            mixer: Mixer::default(),
+            repaying: false,
+            hold: false,
+        };
+        assert!(run.asked(&Action::Pause, &mut room));
+        other.submit(Default::default());
+        room.submit(Default::default());
+        assert!(run.asked(&Action::Resume, &mut room));
+        room.take(JOIN_WAIT).unwrap();
+        assert_eq!(room.paused(), Some(Asked::Here));
+        let pauses = || {
+            exchange
+                .output
+                .lock()
+                .unwrap()
+                .room
+                .as_ref()
+                .unwrap()
+                .pauses
+        };
+        let stood = run.stand(&exchange, &requests, wake, &room);
+        assert!(matches!(stood, Stand::No));
+        assert_eq!(pauses(), 0);
+        assert!(run.asked(&Action::Pause, &mut room));
+        sender.send(Action::Resume).unwrap();
+        let stood = run.stand(&exchange, &requests, wake, &room);
+        assert!(matches!(stood, Stand::Over));
+        assert_eq!(pauses(), 1);
+    }
+}

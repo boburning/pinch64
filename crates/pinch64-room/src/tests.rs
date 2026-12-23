@@ -30,6 +30,10 @@ fn agreed(delay: u32) -> Contract {
     contract("cd", "1 2", &format!("delay {delay}"))
 }
 
+pub fn offer() -> Offer {
+    Offer::new(agreed(2), GUEST).unwrap()
+}
+
 fn host(contract: Contract) -> (Host, Invite) {
     host_behind(contract, Door::Invited)
 }
@@ -280,8 +284,10 @@ fn a_player_without_an_invitation_is_let_in_by_the_host() {
     let guest = knocks(invite.address, || false);
     let first = knock(&mut host);
     host.turn_away(first);
+    // This answer comes so soon that it can overtake the code.
     let (shown, room) = guest.join().unwrap();
-    assert_eq!((shown, refusal(room)), (Some(first), Error::TurnedAway));
+    assert!(shown.is_none_or(|code| code == first));
+    assert_eq!(refusal(room), Error::TurnedAway);
     // The next one waits for the host's player, however long that takes, and
     // an answer to the first one is not for it.
     let guest = knocks(invite.address, || false);
@@ -292,10 +298,9 @@ fn a_player_without_an_invitation_is_let_in_by_the_host() {
         Arrival::Nobody
     ));
     assert!(!guest.is_finished());
-    // Nobody else can knock meanwhile.
+    // Nobody else can knock meanwhile, or learns a code.
     let (shown, room) = knocks(invite.address, || false).join().unwrap();
-    assert!(shown.is_some());
-    assert_eq!(refusal(room), Error::Busy);
+    assert_eq!((shown, refusal(room)), (None, Error::Busy));
     host.let_in(code);
     let mut ours = joined(&mut host);
     let (shown, room) = guest.join().unwrap();
@@ -336,59 +341,94 @@ fn a_host_that_is_not_open_to_others_hears_no_knock() {
     ));
 }
 
-/// A guest who could choose its number after it saw the host's could choose
-/// the code.
-#[test]
-fn a_guest_keeps_to_the_number_it_committed_to() {
-    let (mut host, invite) = host_behind(agreed(2), Door::Nearby);
-    let cheat = alone(async move || {
-        let endpoint = quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
-        let (config, _) = tls::client(None).unwrap();
-        let connecting = endpoint.connect_with(config, invite.address, "pinch64-room");
-        let connection = connecting.unwrap().await.unwrap();
-        let (mut send, mut receive) = connection.open_bi().await.unwrap();
-        for message in [&knock::commit(&[1; 16])[..], &[2; 16]] {
-            send.write_all(&(message.len() as u32).to_le_bytes())
-                .await
-                .unwrap();
-            send.write_all(message).await.unwrap();
-            receive.read_exact(&mut [0; 4 + 16]).await.ok();
-        }
-        matches!(
-            connection.closed().await,
-            quinn::ConnectionError::ApplicationClosed(_)
-        )
-    });
-    assert!(cheat.join().unwrap());
-    assert!(matches!(
-        host.wait(Duration::from_millis(50)).unwrap(),
-        Arrival::Nobody
-    ));
+/// Send one setup message, or read one.
+async fn say(stream: &mut (quinn::SendStream, quinn::RecvStream), message: &[u8]) {
+    let length = (message.len() as u32).to_le_bytes();
+    stream.0.write_all(&length).await.unwrap();
+    stream.0.write_all(message).await.unwrap();
 }
 
-/// Over the loopback interface, and not at the port that other programs use.
+async fn hear(stream: &mut (quinn::SendStream, quinn::RecvStream)) -> Option<Vec<u8>> {
+    let mut length = [0; 4];
+    stream.1.read_exact(&mut length).await.ok()?;
+    let mut message = vec![0; u32::from_le_bytes(length) as usize];
+    stream.1.read_exact(&mut message).await.ok()?;
+    Some(message)
+}
+
+/// Connect to a host as a computer does that wants the code to come out its
+/// way: it stops after the setup message it likes.
+async fn meddle(at: SocketAddr) -> (quinn::Connection, (quinn::SendStream, quinn::RecvStream)) {
+    let endpoint = quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+    let (config, _) = tls::client(None).unwrap();
+    let connecting = endpoint.connect_with(config, at, "pinch64-room");
+    let connection = connecting.unwrap().await.unwrap();
+    let stream = connection.open_bi().await.unwrap();
+    (connection, stream)
+}
+
 #[test]
-fn a_room_is_found_while_it_is_announced() {
-    let (host, invite) = host_behind(agreed(2), Door::Nearby);
-    let port = {
-        let free = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        free.local_addr().unwrap().port()
-    };
-    let mut search = Search::start_on(port).unwrap();
-    let mut until = |hosts: &[SocketAddr]| {
-        let begun = Instant::now();
-        while search.hosts() != hosts {
-            assert!(begun.elapsed() < SOON * 2, "{:?}", search.hosts());
-            std::thread::sleep(Duration::from_millis(20));
+fn a_computer_between_two_players_gives_them_two_codes() {
+    let (mut host, invite) = host_behind(agreed(2), Door::Nearby);
+    let (config, _) = tls::server().unwrap();
+    let (sender, at) = std::sync::mpsc::channel();
+    let between = alone(async move || {
+        let endpoint = quinn::Endpoint::server(config, (Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        sender.send(endpoint.local_addr().unwrap()).unwrap();
+        let guest = endpoint.accept().await.unwrap().await.unwrap();
+        let mut from = guest.accept_bi().await.unwrap();
+        let (_host, mut to) = meddle(invite.address).await;
+        // It passes on every number as it is.
+        for _ in 0..2 {
+            say(&mut to, &hear(&mut from).await.unwrap()).await;
+            say(&mut from, &hear(&mut to).await.unwrap()).await;
         }
-    };
-    until(&[]);
-    let announced = Announcement::start_on(port, host.address()).unwrap();
-    until(&[invite.address]);
-    drop(announced);
-    until(&[]);
-    let everywhere = (Ipv4Addr::UNSPECIFIED, 1).into();
-    assert!(Announcement::start_on(port, everywhere).is_err());
+        guest.closed().await;
+    });
+    let begun = Instant::now();
+    let guest = knocks(at.recv().unwrap(), move || begun.elapsed().as_secs() > 1);
+    let code = knock(&mut host);
+    let shown = guest.join().unwrap().0.expect("a code");
+    assert_ne!(shown, code);
+    between.join().unwrap();
+}
+
+/// Nobody learns a code that the host's player does not see, nor more than
+/// a few.
+#[test]
+fn codes_cannot_be_tried_until_one_fits() {
+    let (mut host, invite) = host_behind(agreed(2), Door::Nearby);
+    let at = invite.address;
+    let cheat = alone(async move || {
+        let (_first, mut stream) = meddle(at).await;
+        say(&mut stream, &[]).await;
+        let commitment = hear(&mut stream).await.unwrap();
+        // While one waits at the door, another gets a commitment only.
+        say(&mut stream, &[1; 16]).await;
+        let number: knock::Nonce = hear(&mut stream).await.unwrap().try_into().unwrap();
+        assert_eq!(knock::commit(&number)[..], commitment);
+        let (_second, mut other) = meddle(at).await;
+        say(&mut other, &[]).await;
+        hear(&mut other).await.unwrap();
+        say(&mut other, &[1; 16]).await;
+        assert_eq!(hear(&mut other).await, None);
+    });
+    knock(&mut host);
+    cheat.join().unwrap();
+    assert!(matches!(host.wait(SOON).unwrap(), Arrival::Withdrawn));
+    for _ in 1..KNOCKS {
+        let begun = Instant::now();
+        let guest = knocks(at, move || begun.elapsed().as_millis() > 300);
+        let code = knock(&mut host);
+        host.turn_away(code);
+        guest.join().unwrap().1.err();
+    }
+    let (shown, room) = knocks(at, || false).join().unwrap();
+    assert_eq!((shown, refusal(room)), (None, Error::TurnedAway));
+    // The invited player still gets in.
+    let guest = Guest::join(&invite, SOON).unwrap();
+    let _theirs = guest.accept(&agreed(2)).unwrap();
+    joined(&mut host);
 }
 
 /// Run `task` to its end on a thread of its own.

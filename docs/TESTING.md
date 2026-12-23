@@ -4032,8 +4032,9 @@ and with RDP work under `rdp`. The crate's own tests cover lost, repeated
 and reordered datagrams, pauses under them, wrong invitations, differing
 contracts, a silent player, and datagrams no player sends. They also cover a
 player who knocks without an invitation, is let in, turned away, gives up or
-is overtaken by the invited one, and a room that is announced, found and gone
-again over the loopback interface. They do not cover two computers, a real
+is overtaken by the invited one, a computer between two players that passes
+on their numbers, one that tries for a code that fits, and rooms that are
+announced, found and gone again over the loopback interface. They do not cover two computers, a real
 network's multicast, IPv6, a save or Pak, or a halt.
 
 The [player service's room

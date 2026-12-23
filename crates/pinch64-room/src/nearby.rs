@@ -33,8 +33,8 @@ impl Announcement {
     }
 
     pub(crate) fn start_on(port: u16, at: SocketAddr) -> Result<Self, String> {
-        if !at.is_ipv4() || at.ip().is_unspecified() {
-            return Err(format!("{at} is not one IPv4 address"));
+        if !is_local(&at) {
+            return Err(format!("{at} is not an address of a local IPv4 network"));
         }
         let name: String = tls::random::<8>()?
             .iter()
@@ -63,7 +63,9 @@ impl Announcement {
 pub struct Search {
     events: Receiver<ServiceEvent>,
     rooms: BTreeMap<String, SocketAddr>,
-    _daemon: Daemon,
+    /// There were more rooms than places for them.
+    missed: bool,
+    daemon: Daemon,
 }
 
 impl Search {
@@ -73,27 +75,32 @@ impl Search {
 
     pub(crate) fn start_on(port: u16) -> Result<Self, String> {
         let daemon = Daemon::new(port)?;
-        let events = daemon.0.browse(SERVICE).map_err(|e| e.to_string())?;
         Ok(Self {
-            events,
+            events: daemon.browse()?,
             rooms: BTreeMap::new(),
-            _daemon: daemon,
+            missed: false,
+            daemon,
         })
     }
 
-    /// The hosts that are announced now, in a stable order. One that
-    /// vanished without a word stays for up to two minutes.
-    pub fn hosts(&mut self) -> Vec<SocketAddr> {
+    /// The hosts that are announced now, in a stable order, 16 at most. One
+    /// that vanished without a word stays for up to two minutes. An error
+    /// means that the search has ended.
+    pub fn hosts(&mut self) -> Result<Vec<SocketAddr>, String> {
         for event in self.events.try_iter() {
             match event {
                 ServiceEvent::ServiceResolved(room) => {
-                    let known = self.rooms.contains_key(room.get_fullname());
-                    let address = room.get_addresses_v4().into_iter().min();
-                    if let Some(address) = address
-                        && (known || self.rooms.len() < MOST)
-                    {
-                        let at = SocketAddr::from((address, room.get_port()));
-                        self.rooms.insert(room.get_fullname().to_owned(), at);
+                    let name = room.get_fullname();
+                    let at = room.get_addresses_v4().into_iter().min();
+                    let at = at.map(|ip| SocketAddr::from((ip, room.get_port())));
+                    match at.filter(is_local) {
+                        None => {
+                            self.rooms.remove(name);
+                        }
+                        Some(at) if self.rooms.len() < MOST || self.rooms.contains_key(name) => {
+                            self.rooms.insert(name.to_owned(), at);
+                        }
+                        Some(_) => self.missed = true,
                     }
                 }
                 ServiceEvent::ServiceRemoved(_, name) => {
@@ -102,11 +109,31 @@ impl Search {
                 _ => {}
             }
         }
+        // The daemon drops a search that lags too far behind, and tells of a
+        // room only once. A new search hears of every known room again.
+        let dropped = self.events.is_disconnected();
+        if dropped {
+            self.rooms.clear();
+        }
+        if dropped || self.missed && self.rooms.len() < MOST {
+            self.events = self.daemon.browse()?;
+            self.missed = false;
+        }
         let mut hosts: Vec<_> = self.rooms.values().copied().collect();
         hosts.sort();
         hosts.dedup();
-        hosts
+        Ok(hosts)
     }
+}
+
+/// Whether a host can listen at `at` on a local network. Anybody can announce
+/// any address, and a guest should not be sent out to the internet.
+fn is_local(at: &SocketAddr) -> bool {
+    let SocketAddr::V4(at) = at else {
+        return false;
+    };
+    let ip = at.ip();
+    at.port() != 0 && (ip.is_private() || ip.is_link_local() || ip.is_loopback())
 }
 
 /// The thread that speaks multicast DNS.
@@ -118,11 +145,111 @@ impl Daemon {
             .map(Self)
             .map_err(|error| error.to_string())
     }
+
+    fn browse(&self) -> Result<Receiver<ServiceEvent>, String> {
+        self.0.browse(SERVICE).map_err(|error| error.to_string())
+    }
 }
 
 impl Drop for Daemon {
     fn drop(&mut self) {
         // It takes back what it announced, then ends.
         let _ = self.0.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Over the loopback interface, and not at the port that other programs
+    //! use.
+
+    use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    fn free_port() -> u16 {
+        let free = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        free.local_addr().unwrap().port()
+    }
+
+    fn until(search: &mut Search, done: impl Fn(&[SocketAddr]) -> bool) {
+        let begun = Instant::now();
+        loop {
+            let hosts = search.hosts().unwrap();
+            if done(&hosts) {
+                return;
+            }
+            assert!(begun.elapsed() < Duration::from_secs(30), "{hosts:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_room_is_found_while_it_is_announced() {
+        let port = free_port();
+        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 4100));
+        let mut search = Search::start_on(port).unwrap();
+        assert!(search.hosts().unwrap().is_empty());
+        let announced = Announcement::start_on(port, at).unwrap();
+        until(&mut search, |hosts| hosts == [at]);
+        // Another search in its place ends this one, as one that lags does.
+        let _other = search.daemon.browse().unwrap();
+        let begun = Instant::now();
+        while !search.events.is_disconnected() {
+            assert!(begun.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        until(&mut search, <[_]>::is_empty);
+        until(&mut search, |hosts| hosts == [at]);
+        drop(announced);
+        until(&mut search, <[_]>::is_empty);
+    }
+
+    #[test]
+    fn a_crowd_hides_a_room_only_while_it_is_there() {
+        let port = free_port();
+        let crowd = Daemon::new(port).unwrap();
+        crowd.0.disable_interface(IfKind::All).unwrap();
+        crowd.0.enable_interface(IfKind::LoopbackV4).unwrap();
+        let mut names = Vec::new();
+        for number in 0..MOST as u16 + 4 {
+            let name = format!("room{number}");
+            let host = format!("{name}.local.");
+            let ip = IpAddr::from(Ipv4Addr::LOCALHOST);
+            let room = ServiceInfo::new(SERVICE, &name, &host, ip, 5000 + number, None).unwrap();
+            names.push(room.get_fullname().to_owned());
+            crowd.0.register(room).unwrap();
+        }
+        let mut search = Search::start_on(port).unwrap();
+        until(&mut search, |hosts| hosts.len() == MOST);
+        let shown = search.hosts().unwrap();
+        // Who is shown leaves, and the rest appears.
+        for (number, name) in names.iter().enumerate() {
+            let shown = shown
+                .iter()
+                .any(|at| usize::from(at.port()) == 5000 + number);
+            if shown {
+                let _ = crowd.0.unregister(name).unwrap();
+            }
+        }
+        until(&mut search, |hosts| {
+            hosts.len() == 4 && !hosts.iter().any(|at| shown.contains(at))
+        });
+    }
+
+    #[test]
+    fn only_addresses_of_a_local_network_count() {
+        for (at, local) in [
+            ("192.168.1.20:4100", true),
+            ("169.254.3.4:4100", true),
+            ("192.168.1.20:0", false),
+            ("0.0.0.0:4100", false),
+            ("224.0.0.251:4100", false),
+            ("8.8.8.8:4100", false),
+            ("[fe80::1]:4100", false),
+        ] {
+            assert_eq!(is_local(&at.parse().unwrap()), local, "{at}");
+        }
     }
 }
