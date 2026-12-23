@@ -142,10 +142,10 @@ The parts of one game sum to 102–112%, because the timers cost 9–19% of thre
 They decide three things:
 
 - **The CPU switch is worth testing and is not the main speed lever.** If compiled CPU code cost nothing, the gain in emulation-thread CPU time on this host would be at most 1.23 to 1.53 times.
-- **More of the thread goes to the graphics path than to the CPU interpreter,** in six of the seven games over the whole window, and slightly less in the seventh. That holds with and without the timer correction. So work on the graphics path goes ahead of the code generator comparison. That order is provisional until the split is measured on a hardware GPU and with idle waits passed. This ranks where time goes; it is not a saving. A display-list renderer replaces that time with its own display-list parsing, transforms, texture handling and draw submission, and it leaves display-list building in the CPU interpreter, scan-out and frame-buffer write-back.
+- **More of the thread goes to the graphics path than to the CPU interpreter,** in six of the seven games over the whole window, and slightly less in the seventh. That holds with and without the timer correction. So work on the graphics path goes ahead of the code generator comparison. That order was provisional until the split was measured on a hardware GPU with idle waits passed; the result is further down this list. This ranks where time goes; it is not a saving. A display-list renderer replaces that time with its own display-list parsing, transforms, texture handling and draw submission, and it leaves display-list building in the CPU interpreter, scan-out and frame-buffer write-back.
 - **There is a cheaper first target for some games.** In two of the seven, compiled RSP code returns to the core about 45,000 times per field, and 85–90% of those returns are reads of `DPC_CURRENT` in a short loop that waits for the RDP. A second loop shape holds most of a third game's returns. [#1856](https://github.com/boburning/pinch64/pull/1856) passes the idle laps of such waits at once on the research path. It looks for no loop shape: after the read, the core's own step runs the next words ahead, and the lap is idle if they return to the read with nothing changed. In all seven games, every field's guest time, picture hash, audio hash and state hash over 3,000 fields is the same as when every lap runs. Emulation-thread CPU time fell by 31–39% in one game, 20–32% in a second and between −1% and 12% in a third, over three rounds on a host that other work shared. A fourth game passes few laps, and three pass none; those four moved between −9% and +5% over two rounds, which is the noise of the comparison.
 
-  The idle waits were part of the graphics path above, so its share is smaller in those games with the waits passed. The split has not been measured again with them passed.
+  The idle waits were part of the graphics path above, so its share is smaller in those games with the waits passed. The split was measured again with them passed, on a Steam Deck; the result is further down this list.
 
 - **A hardware GPU gives the same picture in totals.** A separate session ran three of the games on a Steam Deck OLED at commit `92135ae7` of #1856, in two rounds with one process at a time. Times here are means of the two rounds. Its raw logs were not read here.
   - With idle waits passed, the research runtime took 11.7–15.1 ms of wall time per field. The ordinary machine took 26.8–33.1 ms, which is 2.1 to 2.7 times as much, and 2.5 to 3.4 times as much emulation-thread CPU time. A field lasts 16.7 ms.
@@ -153,7 +153,36 @@ They decide three things:
   - Passing idle waits took 37%, 33% and 9% off the thread, against cloud medians of 37%, 25% and 8%; the second is above its cloud range. Reports were byte-identical with laps passed and with every lap run.
   - With laps passed, the emulation thread used 66–71% of wall time and all other threads under 1 ms per field. For 3.7–4.4 ms per field the thread was not on a CPU; how much of that is a wait for the GPU was not measured.
 
-  So on that device the emulation thread's CPU time is about two thirds of wall time and no other thread is busy. The rest is not attributed. The split inside the thread between the graphics path and the interpreter is still measured only with a software rasterizer.
+  So on that device the emulation thread's CPU time is about two thirds of wall time and no other thread is busy. The rest is not attributed here. A later run on the same device split the thread's time; it is the last item of this list.
+
+- **A Windows PC gives the same totals.** A separate session ran all seven games on the owner's development PC, a Ryzen 7 5700X with a Radeon RX 9070 XT, with a patched native Windows build of commit `92135ae7`, in two rounds. Its raw logs were not read here.
+  - With idle waits passed, the research runtime took 4.1–6.3 ms of wall time per field. The ordinary machine took 9.8–16.9 ms, which is 2.1 to 3.0 times as much, and 2.3 to 3.3 times as much emulation-thread CPU time.
+  - Passing idle waits took 39%, 33% and 10% off the thread in the three games that pass many laps. The other four ran 0.7–1.9% slower with the check, with the same sign in both rounds. That is the check's cost where no wait passes.
+  - Reports were byte-identical with laps passed and with every lap run, in all seven games.
+  - The emulation thread used 79–93% of wall time, and was off a CPU for 0.7–1.3 ms per field.
+
+- **The split on a hardware GPU: neither side leads in CPU time, and the graphics path leads in wall time.** The Steam Deck session ran six of the games at commit `e0b8724f`, which is the research branch with the wait change merged and the timers of [#1868](https://github.com/boburning/pinch64/pull/1868) added. Idle waits were passed. Each game had a warm-up and then two rounds of a timed and an untimed run over 2,699 fields, one process at a time, on the RADV driver with the power settings of the earlier run. Timed and untimed reports were byte-identical in every game and round. The shares are the output of that branch's `split.py`, as that session reported them; its raw logs were not read here. The two rounds agree within half a point on every share.
+
+  | Part of emulation-thread CPU time | Range |
+  |---|---|
+  | CPU interpreter and compiled CPU code | 27–36% |
+  | Other stepping on the CPU side | 4–15% |
+  | RSP time in graphics tasks, compiled code and outside it | 17–31% |
+  | RSP time in audio tasks | 5–11% |
+  | Host drawing on the emulation thread: completing and publishing RDP output | 8–11% |
+  | Loop bookkeeping | 8–13% |
+  | Other host work per field and outside fields | 9–17% |
+  | **Graphics path: graphics RSP time plus host drawing** | **29–40%** |
+
+  The parts of one game sum to 105–108%, and the timers cost 9–11% of thread time, so a gap of a few points means nothing.
+
+  - **CPU time.** The graphics path is 29–40% of the thread and the interpreter is 27–36%. With the other stepping on the CPU side, the interpreter's side is 37–42%. Neither leads.
+  - **Wall time.** The thread was on a CPU for 67–71% of wall time. In the timed runs it was off a CPU for 3.0–4.3 ms per field. The machine loop was off a CPU for about 1% of its own time. Drawing and publishing held 58–89% of the time off a CPU, and publishing alone 0.7–3.4 ms per field.
+  - **Both together.** This is arithmetic done here on that session's figures: shares from the untimed runs, times the thread's time, plus the waits from the timed runs. It is approximate. With its waits, the graphics path is 36–50% of a field's wall time. The interpreter is 19–25%, or 26–30% with the other stepping.
+  - One game took 17.5 ms of wall time per field, which is over a field's 16.7 ms. The other five took 11.1–15.3 ms.
+  - What the thread waits for while it publishes was not measured.
+
+  So on that device the order of graphics work before CPU work holds in wall time, and its first target is the wait in publishing drawn output, before any RSP or renderer work. [D33](../DECISIONS.md#d33-delivery-boundaries) called the order provisional until this split. The owner has not yet confirmed it.
 
 A third, smaller measurement counted frames against the exact machine. **Slowdown removal is real but narrow in attract sequences.** The coarse contract drew up to 1.1% more frames in five games, and half the CPU cost brought that to 0.2–2.7%. Two of the seven are known to follow frame time. One drew 13% more frames under the coarse contract and 15% more at half the CPU cost; one stretch went from about 300 frames per 600 fields to about 590. The other drew 0.0% and 1.2% more. Heavy scenes in play were not measured.
 
@@ -301,7 +330,7 @@ The owner gave these answers in the planning session on 2026-12-22 and 2026-12-2
 | D23 and D30: coarse timing in the player | Intended: allowed only as a named, opt-in mode after its gate. Approval is recorded after the gate's result, as [reconsidering a choice](../DECISIONS.md#reconsidering-a-choice) requires. Whether the beta ships it stays open. Exact stays the default |
 | Removing the native CPU path | Not yet. Freeze it, and decide after the code generator comparison |
 | The wait-loop change in [#1856](https://github.com/boburning/pinch64/pull/1856) | Accept into the research branch after a review of its final head. Done: a third reviewer read the review fixes, the one sentence it required was changed, and the change was merged as `e97f7495` |
-| Paired base-runtime against ordinary run on a real GPU | Wanted before the order of graphics work and CPU work is treated as settled. It is not a gate: the order in [section 5](#5-phase-a--the-factory-test) stands as provisional until then. An agent session on the owner's Steam Deck runs it, so it needs no action by the owner. That session has given totals. The split inside the emulation thread is still open there |
+| Paired base-runtime against ordinary run on a real GPU | Wanted before the order of graphics work and CPU work is treated as settled. It is not a gate: the order in [section 5](#5-phase-a--the-factory-test) stands as provisional until then. An agent session on the owner's Steam Deck runs it, so it needs no action by the owner. That session has given totals and the split inside the emulation thread, both in section 5. In wall time the order holds on that device. The owner has not yet confirmed it |
 | Order of the base runtime's gate | Work on it alongside phase A, not after. See [section 7](#7-the-base-runtime) |
 | The base runtime's work | Accepted: [section 7](#7-the-base-runtime) replaces the speed-test plan's next step, and a run on the owner's devices is a confirmation and not a gate |
 | Community codes | Lean: re-derive effects, do not copy Project64's files. Decide before any is shipped |
@@ -344,7 +373,7 @@ The [reuse audit](2026-12-22-reuse-audit.md) sorts the whole repository into reu
 ## 12. First issues to open
 
 1. Record the two decisions that phase A needs.
-2. Pass idle `DPC_CURRENT` waits on the base runtime. [#1856](https://github.com/boburning/pinch64/pull/1856) added this to the research branch with tests and the measurements in [section 5](#5-phase-a--the-factory-test). A Steam Deck run has given totals on a hardware GPU. Repeat the time split there, and in play, when a host allows.
+2. Pass idle `DPC_CURRENT` waits on the base runtime. [#1856](https://github.com/boburning/pinch64/pull/1856) added this to the research branch with tests and the measurements in [section 5](#5-phase-a--the-factory-test). A Steam Deck run has given totals and the time split on a hardware GPU. Repeat the split in play when a host allows.
 3. Make CPU cost a setting and sweep it in heavy scenes in play; the attract-sequence sweep is done.
 4. Choose and freeze the five games, their scoring routes and the measures.
 5. Bus log and checkpointed replay under the coarse contract, with a running instruction counter and a bus-read hook.
@@ -365,6 +394,7 @@ The [reuse audit](2026-12-22-reuse-audit.md) sorts the whole repository into reu
 - The time shares in section 5 are of emulation-thread CPU only, on one cloud host with a software rasterizer, in attract sequences. They are not wall time: wall time was 2.7 to 4.5 times the thread's CPU time, and the host-drawing shares may not transfer to a hardware GPU. Each figure is one run per game; two runs with the timers off differed by up to 7%. The timer correction is uneven, which is why both corrected and uncorrected graphics-path figures are given. The ranking of graphics path over interpreter holds over the whole window and not in every part of it. The timers were read by the reviewing agent and are not in Git.
 - The wait change in section 5 was compared in attract sequences only: seven games on one cloud host with a software rasterizer, and three on a Steam Deck in a separate session whose raw logs were not read here. Four of the seven games exercise it. It was not run in play or with other microcode. The cloud timing rounds shared the host with other work, so their ranges are wide. The research crate's tests, which cover it, are not part of CI.
 - The Steam Deck figures in section 5 are totals for three games in attract sequences, with the device's default power settings and its clock speed not recorded. One of the three is a different revision from the cloud run's.
+- The hardware-GPU split in section 5 is six games in attract sequences on one Steam Deck, from a separate session whose raw logs were not read here. Its wall-time shares combine shares from untimed runs with waits from timed runs. What the thread waits for while it publishes was not measured. The PC totals are from another separate session with a patched build, and its raw logs were not read here either.
 - The replay design was reviewed against the core and not built. Its log must also carry Count, Random and Cause reads, and floating-point Inexact must be masked.
 - 2× rendering has limits above native scale that are separate from D32: host Block and Tile uploads are off, interlaced fields keep native height, and scaled samples are lost on restore.
 - The thresholds in section 5 are proposals. No project result yet shows what share of play a map covers on a route it never saw.

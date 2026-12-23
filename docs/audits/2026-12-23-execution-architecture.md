@@ -174,8 +174,7 @@ those above.
 
 ## 6. One authority for memory, scheduling and effects
 
-**Already in the guide:** the four identities of code, visibility under each
-cache model, publication, links and retirement
+**Already in the guide:** the four identities of code, fetch visibility, publication, links and retirement
 ([code lifetime](../ARCHITECTURE.md#shared-compiler-and-code-lifetime),
 [memory, code and execution](../ARCHITECTURE.md#memory-code-and-execution)).
 
@@ -380,7 +379,7 @@ change to phase A.
 | --- | --- | --- |
 | Whether the work is worth doing | Qualitative acceptance for six packages, with no thresholds or stop rules | D33's two gates decide: the [factory test](2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) and the [base runtime's gate](2026-12-22-native-builds-proposal.md#7-the-base-runtime). This record adds none |
 | Qualifying coarse timing | Assumed done before its player package | Ahead of any player work, alongside the factory test as D33 orders. It is the base runtime's gate and the nearest gain |
-| When compiled CPU work happens | Second package. Graphics is a later package, to be measured and improved independently | Inside the factory test's native-build question. Beyond that, not ahead of the split of emulation-thread time on a hardware GPU. The CPU interpreter measured 18–35% of that thread with a software GPU |
+| When compiled CPU work happens | Second package. Graphics is a later package, to be measured and improved independently | Inside the factory test's native-build question. Beyond that, not ahead of the split of emulation-thread time on a hardware GPU. The CPU interpreter measured 18–35% of that thread with a software GPU, and 27–36% on a Steam Deck |
 | Session interface | Extract before integrating another runtime | Only when a runtime that is not `Machine` exists. [Section 9](#9-session-interface) |
 | Unit of compilation | Free, with resumability required | Adopted. The proposal's "whole functions" is one unit among others |
 | Replay | Check both directions | Adopted as design. The factory test is unchanged for now |
@@ -397,7 +396,7 @@ runtime's gate. Against that:
 | B. Resumable prepared CPU execution | The factory test's native-build question exercises interrupts and resumed threads in its replay and live run. The checkpoint with compiled code withheld is not in that question and is not added. No separate start |
 | C. Knowledge connected to one consumer | The factory test's code map is that consumer |
 | D. The runtime in the player | Not authorized. It needs the gate's result and the owner's approval of coarse timing |
-| E. Graphics and output measured and improved | A Steam Deck session reported the split on December 23. It is not yet recorded in the repository. An improvement needs its own decision |
+| E. Graphics and output measured and improved | A Steam Deck session reported the split on December 23, and the proposal's [section 5](2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) records it. An improvement needs its own decision, and the owner has not yet confirmed the order of graphics work before CPU work |
 | F. More games, profiles, platforms and enhancements | Not authorized. Phases B to E of the proposal cover it |
 
 **Deferred.** Whole functions ahead of time as the only unit. A universal IR.
