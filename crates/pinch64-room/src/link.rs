@@ -38,8 +38,8 @@ use crate::ledger::{Ledger, MAX_DELAY};
 use crate::{Door, Error, Offer, Reason, tls};
 
 /// The largest setup message. A contract's lines are short, but one names
-/// every patch.
-const MESSAGE_LIMIT: usize = 64 * 1024;
+/// every patch and one every cheat code, of which this holds about 16,000.
+pub const MESSAGE_LIMIT: usize = 256 * 1024;
 /// How long a stranger may take to connect and show the invitation, and how
 /// many may try at once. As many as that can keep the invited guest out for
 /// as long as they come back. A guest gives the host as long to open the room
@@ -717,6 +717,13 @@ async fn probe((send, receive): &mut Stream) -> Option<[Duration; PROBES]> {
     Some(round_trips)
 }
 
+/// The message with a host's terms.
+pub fn proposal(offer: &Offer) -> Vec<u8> {
+    let mut message = vec![mask(offer.guest_ports())];
+    message.extend(offer.contract().to_text().bytes());
+    message
+}
+
 /// The host's side of the terms: send them and compare the guest's.
 async fn propose(
     connection: &Connection,
@@ -731,9 +738,7 @@ async fn propose(
         offer = offer.with_delay(fitting(round_trips, offer.delay));
     }
     let (mut send, mut receive) = stream;
-    let mut message = vec![mask(offer.guest_ports())];
-    message.extend(offer.contract().to_text().bytes());
-    write(&mut send, &message).await;
+    write(&mut send, &proposal(&offer)).await;
     let Some(theirs) = read(&mut receive).await else {
         return Err(Error::Gone(gone(connection)));
     };

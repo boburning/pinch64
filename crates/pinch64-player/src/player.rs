@@ -1678,15 +1678,19 @@ impl Player {
     /// it needs no profile. Only [`Action::Return`] acts on it: whatever
     /// else moves a machine would part it from the other player's.
     ///
+    /// Both players need the same patch, if any. Only the host's cheats
+    /// count, for both, and a guest needs no file of them. No room has a
+    /// GameShark button.
+    ///
     /// While the host waits, [`Observation::room`] has the invitation and
     /// the open stays pending. [`Self::cancel_open`] gives up either side.
-    pub fn open_room(&mut self, game: PathBuf, patch: Option<PathBuf>, plan: RoomPlan) -> bool {
+    pub fn open_room(&mut self, game: PathBuf, add_on: Option<AddOn>, plan: RoomPlan) -> bool {
         self.request(Action::Open(OpenGame {
             room: Some(Box::new(room::Request {
                 plan,
                 rendered: true,
             })),
-            add_on: patch.map(AddOn::Patch),
+            add_on,
             ..OpenGame::for_room(game)
         }))
     }
@@ -4444,12 +4448,14 @@ fn run(
                     Ok((
                         OpenGame {
                             room: Some(request),
+                            add_on,
                             ..
                         },
                         image,
                     )) => {
+                        let game = (image, patch_digest);
                         let ended =
-                            room::play(exchange, requests, wake, (image, patch_digest), *request);
+                            room::play(exchange, requests, wake, game, add_on.as_ref(), *request);
                         *exchange.output.lock().unwrap() = Output {
                             problem: ended.err().unwrap_or_default(),
                             ..Output::default()

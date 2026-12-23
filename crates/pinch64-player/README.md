@@ -75,8 +75,8 @@ in the same second gets a number.
 
 `Player::open_room` hosts or joins a
 [two-player room](../../docs/MULTIPLAYER.md#two-player-rooms) and plays the
-game in it, both with the same BPS patch if they name one. The Slint player
-calls it for
+game in it, both with the same BPS patch if they name one and with the
+host's cheats. The Slint player calls it for
 [Play with another player](../pinch64-slint/README.md#play-with-another-player).
 The open stays in
 `Opening` until both players have the same machine. Meanwhile

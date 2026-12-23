@@ -282,6 +282,10 @@ impl Host {
                 "an invitation must name 1 to 8 addresses of this computer, not {ips:?}"
             )));
         }
+        // A guest reads no more, also not with the longest delay.
+        if link::proposal(&offer.with_delay(MAX_DELAY)).len() > link::MESSAGE_LIMIT {
+            return Err(Error::Terms("too many patches or cheat codes"));
+        }
         let secret = tls::random().map_err(Error::Setup)?;
         let at = SocketAddr::new(addresses::listening(ips), port);
         let (link, at, pin) = Link::host(at, offer, secret, door)?;

@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 /// Names the protocol and its version: a peer with another one is refused in
 /// the handshake.
-pub const ALPN: &[u8] = b"pinch64-room/6";
+pub const ALPN: &[u8] = b"pinch64-room/7";
 
 /// How long a silent link lives. A player whose computer or network vanished
 /// is gone after this; until then the other one waits.

@@ -21,9 +21,9 @@ const GUEST: [bool; 4] = [false, true, false, false];
 fn contract(program: &str, ports: &str, timeline: &str) -> Contract {
     let digest = "ab".repeat(32);
     Contract::parse(&format!(
-        "pinch64-session-contract 2\ncore {digest}\nhost {digest}\nrender off\nrenderer none\n\
+        "pinch64-session-contract 3\ncore {digest}\nhost {digest}\nrender off\nrenderer none\n\
          cpu reference\nrsp reference\ncartridge save none television ntsc clock no\n\
-         program {}\npatches none\nstart boot\nports {ports}\ntimeline {timeline}\n",
+         program {}\npatches none\ncheats none\nstart boot\nports {ports}\ntimeline {timeline}\n",
         program.repeat(32)
     ))
     .unwrap()
@@ -709,6 +709,30 @@ fn an_offer_needs_two_players_and_a_delay_a_room_can_run() {
         )
         .is_ok()
     );
+}
+
+#[test]
+fn a_host_opens_with_the_longest_terms_that_a_guest_reads() {
+    let longest = link::MESSAGE_LIMIT - link::proposal(&offer().with_delay(MAX_DELAY)).len();
+    let open = |delay, more: usize| {
+        let patches = format!("patches none{}", "0".repeat(more));
+        let text = agreed(delay).to_text().replace("patches none", &patches);
+        let contract = Contract::parse(&text).unwrap();
+        let offer = Offer::new(contract.clone(), GUEST).unwrap();
+        Host::open(&[HERE], 0, offer, Door::Invited).map(|host| (host, contract))
+    };
+    let (mut host, contract) = open(MAX_DELAY, longest).unwrap();
+    let invite = host.invite();
+    let guest = std::thread::spawn(move || {
+        let guest = Guest::join(&invite, SOON).unwrap();
+        guest.accept(&contract).unwrap()
+    });
+    let _ours = joined(&mut host);
+    guest.join().unwrap();
+    // The link could make this delay longer.
+    for delay in [2, MAX_DELAY] {
+        assert!(matches!(open(delay, longest + 1), Err(Error::Terms(_))));
+    }
 }
 
 /// A player that follows the setup but speaks out of turn in the room.

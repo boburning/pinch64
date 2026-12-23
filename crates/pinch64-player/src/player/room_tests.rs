@@ -91,16 +91,21 @@ fn open(game: &Path, plan: RoomPlan) -> Player {
 
 /// As [`Player::open_room`], without a renderer.
 fn enter(player: &mut Player, game: &Path, plan: RoomPlan) -> bool {
-    enter_patched(player, game, None, plan)
+    enter_with(player, game, None, plan)
 }
 
 fn enter_patched(player: &mut Player, game: &Path, patch: Option<&Path>, plan: RoomPlan) -> bool {
+    let add_on = patch.map(|patch| AddOn::Patch(patch.to_owned()));
+    enter_with(player, game, add_on, plan)
+}
+
+fn enter_with(player: &mut Player, game: &Path, add_on: Option<AddOn>, plan: RoomPlan) -> bool {
     player.request(Action::Open(OpenGame {
         room: Some(Box::new(Request {
             plan,
             rendered: false,
         })),
-        add_on: patch.map(|patch| AddOn::Patch(patch.to_owned())),
+        add_on,
         ..OpenGame::for_room(game.to_owned())
     }))
 }
@@ -177,23 +182,34 @@ fn restarts(player: &Player) -> Vec<usize> {
 
 /// Run a machine of its own with the traced controllers.
 fn assert_plain_run_matches(game: &Path, trace: &[(Ports, Option<[u8; 32]>)]) {
-    assert_plain_runs_match(game, trace, &[]);
+    assert_plain_runs_match(game, trace, &[], "");
 }
 
-/// The same with a new machine for each run that `restarts` begins.
-fn assert_plain_runs_match(game: &Path, trace: &[(Ports, Option<[u8; 32]>)], restarts: &[usize]) {
+/// The same with a new machine for each run that `restarts` begins, and with
+/// cheats.
+fn assert_plain_runs_match(
+    game: &Path,
+    trace: &[(Ports, Option<[u8; 32]>)],
+    restarts: &[usize],
+    cheats: &str,
+) {
     let hardware = LaunchHardware {
         expansion_pak: true, // What an unlisted game gets.
         ..LaunchHardware::default()
     };
     let bytes = std::fs::read(game).unwrap();
-    let boot =
-        || CartridgeSession::boot_with_accessory(bytes.clone(), None, hardware, None).unwrap();
+    let boot = || {
+        let bytes = bytes.clone();
+        let mut plain = CartridgeSession::boot_with_accessory(bytes, None, hardware, None).unwrap();
+        plain.set_cheats(Some(Cheats::parse(cheats, 8 << 20).unwrap()));
+        plain
+    };
     let mut plain = boot();
     for (request, (ports, state)) in trace.iter().enumerate() {
         if restarts.contains(&request) {
             plain = boot();
         }
+        plain.apply_cheats();
         plain.run_field_with_ports(*ports);
         if let Some(state) = state {
             assert_eq!(
@@ -521,7 +537,7 @@ fn either_player_restarts_the_game_for_both() {
     let ours = trace(&host);
     assert!(theirs.len() > 120);
     assert_eq!(ours[..theirs.len()], theirs);
-    assert_plain_runs_match(&game, &ours, &restarts(&host));
+    assert_plain_runs_match(&game, &ours, &restarts(&host), "");
     end(&mut host);
 }
 
@@ -673,6 +689,68 @@ fn both_players_patch_the_game_they_play() {
     // It is the patched game that they play.
     for player in [&host, &guest] {
         assert_plain_run_matches(&other, &trace(player));
+    }
+    end(&mut guest);
+    end(&mut host);
+}
+
+#[test]
+fn the_cheats_of_the_host_act_for_both_players() {
+    // The start of the game's sum, which it reads and goes on from, and a
+    // count that only a start sets.
+    const CODES: &str = "F1003200 0001\nD1003200 0001\nA1003100 4321\n";
+    let table = Table::new();
+    let game = table.game(0);
+    let file = |name: &str, text: &str| {
+        let path = table.folder.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        let on = Some(vec![String::from("Sum")]);
+        Some(AddOn::Cheats {
+            file: path,
+            on,
+            patch: None,
+        })
+    };
+    let list = |codes: &str| format!("[Off]\n80003300 0001\n[Sum]\n{codes}");
+    let plan = || RoomPlan::Host {
+        addresses: vec![Ipv4Addr::LOCALHOST.into()],
+        ports: ONE_EACH,
+        delay: 1,
+        fit_delay: false,
+        nearby: false,
+    };
+    let mut host = Player::new(|| {}).unwrap();
+    // One that can't be used makes no room.
+    let broken = file("broken.txt", &list("2A000000 0000\n"));
+    assert!(enter_with(&mut host, &game, broken, plan()));
+    let view = until(&mut host, |view| view.pending == Pending::None);
+    assert!(matches!(view.problem, Problem::CheatLine(_)));
+
+    let cheats = file("host.txt", &list(CODES));
+    assert!(enter_with(&mut host, &game, cheats, plan()));
+    let invite = invitation(&mut host);
+    assert!(host.observe(false).room.unwrap().cheats);
+    // The guest's own don't count, not even if they can't be used.
+    let own = file("guest.txt", &list("2A000000 0000\n"));
+    let mut guest = Player::new(|| {}).unwrap();
+    let join = RoomPlan::Join(invite);
+    assert!(enter_with(&mut guest, &game, own, join));
+    for player in [&mut host, &mut guest] {
+        let view = until(player, |view| view.phase == Phase::Playing);
+        assert!(view.room.unwrap().cheats);
+    }
+    hold(&mut host, A, 20);
+    hold(&mut guest, START, 20);
+    assert!(guest.request(Action::Restart));
+    for player in [&mut host, &mut guest] {
+        until(player, |view| {
+            view.room.as_ref().is_some_and(|room| room.restarts == 1)
+        });
+        let ran = requests(player);
+        until_ran(player, ran + 40);
+    }
+    for player in [&host, &guest] {
+        assert_plain_runs_match(&game, &trace(player), &restarts(player), CODES);
     }
     end(&mut guest);
     end(&mut host);
