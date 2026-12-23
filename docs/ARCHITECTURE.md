@@ -3826,13 +3826,14 @@ caller-owned contents and takes precedence over a different header
 declaration. PI_RD_LEN sends bytes from
 physical RDRAM to SRAM and PI_WR_LEN receives bytes in the other
 direction. Both use PI Domain 2 registers and the nominal deadlines
-above. Transfers need even lengths. PI_WR_LEN (SRAM to RDRAM) may target
-unaligned RDRAM: the PI's RDRAM buffer handling does not depend on the
+above. Transfers need even lengths. PI_WR_LEN (SRAM or FlashRAM to
+RDRAM) may target unaligned RDRAM: the PI's RDRAM buffer handling does not depend on the
 domain in the pinned ares `PI::dmaWrite`, so it fills and masks each buffer
 as for a Domain 1 ROM read, whose unaligned shapes the hardware transfer
 captures above qualify, dropping the same trailing bytes. Those captures
-are Domain 1 only: no hardware capture covers an unaligned SRAM read, so this
-follows the ares model and the shared PI buffer, not an SRAM measurement.
+are Domain 1 only: no hardware capture covers an unaligned save read, so this
+follows the ares model and the shared PI buffer, not an SRAM or FlashRAM
+measurement.
 PI_RD_LEN (RDRAM to SRAM or FlashRAM) accepts halfword-aligned RDRAM and
 reads each halfword from the next RDRAM address, as the pinned
 [ares `PI::dmaRead`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp#L1-L14)
@@ -3948,11 +3949,11 @@ selects no flash there, so its wiring can yield the open-bus pattern.
 Neither result implies a present EverDrive at `0x0804002c`. Other modes,
 Macronix, in-array stores and DMA retain their existing limits.
 
-Flash DMA requires even lengths. Flash-to-RDRAM DMA also requires
-eight-byte-aligned RDRAM; RDRAM-to-Flash follows the SRAM rule above. It
-can read the eight-byte ID at `0x08000000` in a single PI page, read
-selected array bytes or write within the 128-byte page buffer. An array
-read selects a 32 KiB region at the initial PI address and each new PI
+Flash DMA requires even lengths and follows the SRAM rules above for
+unaligned RDRAM in both directions. A retail game reads a 128-byte page
+back to RDRAM low bits `0b100`. Flash DMA can read the eight-byte ID at
+`0x08000000` in a single PI page, read selected array bytes or write
+within the 128-byte page buffer. An array read selects a 32 KiB region at the initial PI address and each new PI
 page. Within a burst the chip wraps to the start of that region, as in
 [N64brew Flash rev. 5773](https://n64brew.dev/wiki/Flash?oldid=5773)
 and the pinned [ares PI DMA strobes](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp#L27-L45).

@@ -392,6 +392,145 @@ fn flash_page_dma_reads_unaligned_rdram_linearly() {
 }
 
 #[test]
+fn flash_reads_to_unaligned_rdram_mask_bytes_like_rom_reads() {
+    // The PI's RDRAM buffer handling does not depend on the domain (pinned
+    // ares `PI::dmaWrite`), and the rasky n64_pi_dma_test captures qualify
+    // it for ROM reads. Spans are worked from that loop by hand, as (RDRAM
+    // offset, source offset, bytes); other bytes keep their 0xaa. The bus
+    // latch keeps the last halfword fetched, even one RDRAM never receives.
+    const WINDOW: usize = 0x90;
+    const ARRAY: u32 = 0xf000_0000;
+    const SILICON_ID: u32 = 0xe100_0000;
+    let contents: [u8; SAVE_BYTES] =
+        std::array::from_fn(|i| ((i ^ (i >> 7) ^ (i >> 15)) as u8).wrapping_mul(7));
+    let id = [0x11, 0x11, 0x80, 1, 0, 0x32, 0, 0xf1];
+    for (mode, start, dram, length, next_dram, readback, last, spans) in [
+        // The retail shape: a 128-byte page to RDRAM low bits 0b100. The
+        // first buffer fetches 124 bytes and drops 4.
+        (
+            ARRAY,
+            0x9180,
+            0x0010_0004,
+            128,
+            0x0010_0088,
+            0x7f,
+            0x91fe,
+            &[(0, 0x9180, 120), (0x7c, 0x91fc, 4)][..],
+        ),
+        // A buffer of 8 bytes or less reads back 0x7f - misalignment.
+        (
+            ARRAY,
+            0x9180,
+            0x0010_0004,
+            8,
+            0x0010_0008,
+            0x7b,
+            0x9186,
+            &[(0, 0x9180, 4)][..],
+        ),
+        // Every fetched byte is dropped.
+        (
+            ARRAY,
+            0x9180,
+            0x0010_0004,
+            2,
+            0x0010_0008,
+            0x7b,
+            0x9180,
+            &[][..],
+        ),
+        // An RDRAM row boundary empties the first buffer only.
+        (
+            ARRAY,
+            0x9180,
+            0x0010_07fc,
+            16,
+            0x0010_0810,
+            0x7f,
+            0x918e,
+            &[(4, 0x9184, 12)][..],
+        ),
+        // The burst wraps to the start of its 32 KiB region (PGS 15).
+        (
+            ARRAY,
+            0x7ff8,
+            0x0010_0004,
+            16,
+            0x0010_0010,
+            0x7f,
+            6,
+            &[(0, 0x7ff8, 8), (8, 0, 4)][..],
+        ),
+        (
+            SILICON_ID,
+            0,
+            0x0010_0004,
+            8,
+            0x0010_0008,
+            0x7b,
+            6,
+            &[(0, 0, 4)][..],
+        ),
+        (
+            SILICON_ID,
+            0,
+            0x0010_07fc,
+            8,
+            0x0010_0808,
+            0x7f,
+            6,
+            &[(4, 4, 4)][..],
+        ),
+    ] {
+        let mut program = setup();
+        command(&mut program, mode);
+        start_dma(&mut program, dram, FLASH + start, length, PI_WRITE_LENGTH);
+        program.resize(program.len() + 2_000, 0);
+        program.extend([
+            0x8d52_0000, // lw s2, PI_DRAM_ADDR(t2)
+            0x8d53_0004, // lw s3, PI_CART_ADDR(t2)
+            0x8d54_000c, // lw s4, PI_WR_LEN(t2)
+            0x8d55_0010, // lw s5, PI_STATUS(t2)
+            0x9d56_0034, // lwu s6, PI bus latch
+        ]);
+        let mut machine = load(&program, Box::new(contents));
+        for offset in 0..WINDOW as u32 {
+            machine
+                .record_test_write(PhysicalAddress(dram + offset), 0xaa)
+                .unwrap();
+        }
+        run(&mut machine, program.len() as u64);
+        let source: &[u8] = if mode == ARRAY { &contents } else { &id };
+        let mut expected = [0xaa; WINDOW];
+        for &(offset, from, bytes) in spans {
+            expected[offset..offset + bytes].copy_from_slice(&source[from..from + bytes]);
+        }
+        let shape = format!("{length} bytes from {start:#x} to {dram:#x}, mode {mode:#x}");
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(dram), WINDOW),
+            Some(expected.as_slice()),
+            "{shape}"
+        );
+        let half = u32::from(u16::from_be_bytes([source[last], source[last + 1]]));
+        let cpu = machine.observe_cpu();
+        for (register, value) in [
+            (18, next_dram),
+            (19, FLASH + start + length),
+            (20, readback),
+            (21, 8), // interrupt only
+            (22, half << 16 | half),
+        ] {
+            assert_eq!(
+                cpu.register(register),
+                Some(u64::from(value)),
+                "{shape}, r{register}"
+            );
+        }
+        assert_eq!(machine.cartridge_flashram(), Some(&contents));
+    }
+}
+
+#[test]
 fn flash_erase_is_busy_from_confirmation_until_commit() {
     let mut program = setup();
     command(&mut program, 0x3c00_0000); // Chip erase setup
