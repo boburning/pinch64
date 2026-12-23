@@ -1353,6 +1353,11 @@ impl crate::Machine {
     /// continuation. CPU submissions first publish before paying their tick tail.
     #[cfg(feature = "rdp-output-window")]
     pub fn can_extend_pending_draw(&self) -> bool {
+        // The window clocks the RSP by itself, which a flat slice would repeat.
+        #[cfg(feature = "flat-runtime")]
+        if self.flat_engaged() {
+            return false;
+        }
         // Store tracking and code capture observe only the run loop's steps.
         if self
             .code_observer

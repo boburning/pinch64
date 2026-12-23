@@ -44,12 +44,12 @@ use super::*;
 /// The timing parameters under test, one set of values for every title.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Contract {
-    /// Longest time in CPU ticks that the CPU runs ahead of the RSP.
+    /// Longest time in CPU ticks that the CPU runs ahead of the RSP. At least 1.
     pub slice: u32,
     /// Cost of an engine instruction in half CPU ticks. At least 2, so that
     /// a resumed delay slot always ends the slice that its branch ended.
     pub cpu_half_ticks: u32,
-    /// Cost of an RSP word in half CPU ticks.
+    /// Cost of an RSP word in half CPU ticks. At least 1.
     pub rsp_half_ticks: u32,
 }
 
@@ -232,7 +232,7 @@ impl FlatMode {
         self.engaged
     }
 
-    /// Whether a restored contract lets time pass.
+    /// Whether a restored contract and carry are in range.
     pub(crate) fn valid(&self) -> bool {
         !self.engaged || self.contract.valid() && self.cpu_half < 2
     }
@@ -425,7 +425,7 @@ impl Machine {
     ///
     /// # Panics
     ///
-    /// Panics if time could not pass under `contract`.
+    /// Panics if a field of `contract` is out of the range it documents.
     pub fn set_flat_engine(&mut self, engine: Box<dyn FlatEngine>, contract: Contract) {
         assert!(contract.valid(), "{contract:?}");
         self.flat = Some(Box::new(Flat::new(engine, self.ram.len())));
@@ -539,6 +539,9 @@ impl Machine {
         let layout = self.rdram_map();
         let rsp = self.rsp.as_mut().expect("checked");
         rsp.finish_dma(&mut self.ram, self.hidden_rdram.as_mut(), layout);
+        if let Some(ri) = self.ri.as_mut() {
+            ri.forget_read_rows();
+        }
     }
 
     /// Move guest time to `to` and note a timer match on the way.
@@ -784,6 +787,9 @@ impl Machine {
                     let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
                         (exit, self.cop0.as_mut())
                     else {
+                        if exit != ExecutionExit::RdpOutputPending {
+                            self.pay_flat_stall();
+                        }
                         break exit;
                     };
                     cop0.enter_address_error(&self.cpu, address, access);
@@ -800,15 +806,20 @@ impl Machine {
                 cop0.advance(self.cpu.time, false);
             }
             self.finish_sp_dma();
-            let owed = self
-                .cpu_stall
-                .as_mut()
-                .map_or(0, |stall| std::mem::take(&mut stall.pending));
-            if owed != 0 {
-                self.pass_flat_time(self.cpu.time.ticks() + u64::from(owed));
-            }
+            self.pay_flat_stall();
         };
         (exit, retired)
+    }
+
+    /// Pass the time that a reference step owes, at once.
+    fn pay_flat_stall(&mut self) {
+        let owed = self
+            .cpu_stall
+            .as_mut()
+            .map_or(0, |stall| std::mem::take(&mut stall.pending));
+        if owed != 0 {
+            self.pass_flat_time(self.cpu.time.ticks() + u64::from(owed));
+        }
     }
 
     /// Deliver a postponed watch or an interrupt between slices.

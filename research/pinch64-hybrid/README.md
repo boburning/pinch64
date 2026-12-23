@@ -124,8 +124,8 @@ prepared by either compiler, with the core's own RSP words for random word budge
 snapshots and prepared code leave guest state alone, with events placed on
 the ticks where a drawing pause could reorder them. A guest that turns
 interrupts off and on checks the same for steps that only the CPU can see, and
-that they do not end slices, for three costs of an instruction and with an RSP
-that raises interrupts. Another checks the cost of an instruction. It also compares a guest
+that they do not end slices. That comparison covers three costs of an
+instruction and guests whose RSP polls the RDP and raises interrupts. Another checks the cost of an instruction. It also compares a guest
 whose RSP waits for the RDP throughout, with laps passed and with every lap
 run, while the host draws at once and deferred.
 `tests/machine.rs` boots a small guest in a whole machine. It continues
