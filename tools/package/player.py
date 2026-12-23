@@ -163,10 +163,11 @@ def map_paths(env, source, registry, native_crates):
     if WINDOWS:
         rust += ["-Clink-arg=/Brepro", "-Clink-arg=/DEBUG:NONE"]
         # Trim disjoint roots. MSVC does not document which of two matching
-        # ones it takes, and was seen to take the shorter. In particular SDL's __FILE__ suffix must agree between
-        # registry/src/<index>/ and the archive's vendor/. The build script of
-        # aws-lc-sys names its sources by their 8.3 path, where the crate's
-        # own name depends on its neighbors. So trim whole crates, both ways.
+        # ones it takes, and was seen to take the shorter. In particular SDL's
+        # __FILE__ suffix must agree between registry/src/<index>/ and the
+        # archive's vendor/. The build script of aws-lc-sys names its sources
+        # by their 8.3 path, where the crate's own name depends on its
+        # neighbors. So trim whole crates, both ways.
         native = [source / "crates", source / "third_party", target]
         native += dict.fromkeys(form for crate in native_crates for form in (crate, short_path(crate)))
         env["CL"] = subprocess.list2cmdline([f"/d1trimfile:{path}{os.sep}" for path in native])

@@ -400,18 +400,27 @@ mod tests {
         let field = rig.find("Invitation").unwrap();
         field.set_accessible_value("pinch64-room/1/half");
         settle();
-        // Down only moves on from the field, here to that button.
+        let told = || {
+            let note = rig.ui.get_room().note;
+            note.starts_with("That isn’t a complete invitation.")
+        };
+        // Return in the field joins.
+        rig.tap(Key::Tab);
+        rig.tap(Key::Return);
+        assert!(told());
+        assert_eq!(steps(), RoomStep::Choose);
+        // Down only moves on, here to the button. In the field, a space is
+        // only typed.
+        rig.press("Back to Home");
+        rig.press("Play with another player…");
+        let field = rig.find("Invitation").unwrap();
+        field.set_accessible_value("pinch64-room/1/half");
+        settle();
         rig.tap(Key::Tab);
         rig.tap(Key::DownArrow);
-        assert_eq!(rig.ui.get_room().note, "");
-        rig.tap(Key::Return);
-        assert_ne!(rig.ui.get_room().note, "");
-        assert!(
-            rig.ui
-                .get_room()
-                .note
-                .starts_with("That isn’t a complete invitation.")
-        );
+        assert!(!told());
+        rig.tap(" ");
+        assert!(told());
         assert_eq!(steps(), RoomStep::Choose);
         // A complete one asks for the game, which this backend can't.
         field.set_accessible_value(format!(" {INVITE}\n"));
