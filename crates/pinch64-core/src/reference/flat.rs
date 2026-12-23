@@ -46,10 +46,17 @@ use super::*;
 pub struct Contract {
     /// Longest time in CPU ticks that the CPU runs ahead of the RSP.
     pub slice: u32,
-    /// Cost of an engine instruction in half CPU ticks.
+    /// Cost of an engine instruction in half CPU ticks. At least 2, so that
+    /// a resumed delay slot always ends the slice that its branch ended.
     pub cpu_half_ticks: u32,
     /// Cost of an RSP word in half CPU ticks.
     pub rsp_half_ticks: u32,
+}
+
+impl Contract {
+    fn valid(self) -> bool {
+        self.slice != 0 && self.cpu_half_ticks >= 2 && self.rsp_half_ticks != 0
+    }
 }
 
 impl Default for Contract {
@@ -218,9 +225,6 @@ pub(crate) struct FlatMode {
     rsp_time: u64,
     /// Half ticks of engine instructions that guest time does not show yet.
     cpu_half: u64,
-    /// A CPU-local reference step is running, so no device may advance.
-    #[serde(skip)]
-    local: bool,
 }
 
 impl FlatMode {
@@ -228,16 +232,9 @@ impl FlatMode {
         self.engaged
     }
 
-    pub(crate) fn holds_devices(&self) -> bool {
-        self.local
-    }
-
     /// Whether a restored contract lets time pass.
     pub(crate) fn valid(&self) -> bool {
-        !self.engaged
-            || self.contract.slice != 0
-                && self.contract.cpu_half_ticks != 0
-                && self.contract.rsp_half_ticks != 0
+        !self.engaged || self.contract.valid() && self.cpu_half < 2
     }
 
     /// The earliest time at which the guest can next observe the DPC. The
@@ -265,10 +262,11 @@ impl FlatMode {
 }
 
 /// Whether the RSP and the devices can neither see nor influence this
-/// instruction: a move of a COP0 register that is not Random, Count, Compare
-/// or Cause, a TLB operation, ERET, any COP1 operation but a load or store,
-/// or LW and SW of MI_INTR_MASK, which only the CPU reads and writes. A read
-/// of Count is one too, since Count follows the CPU's own time.
+/// instruction: MFC0 or MTC0 of Index, EntryLo0, EntryLo1, PageMask, EntryHi,
+/// Status or EPC, MFC0 of Count, which follows the CPU's own time, TLBR,
+/// TLBWI, TLBP, ERET, any COP1 operation but a load or store, or LW and SW of
+/// MI_INTR_MASK, which only the CPU reads and writes. Others end the slice,
+/// though some of them could be here too.
 fn cpu_local(word: u32, gpr: &[u64; 32]) -> bool {
     const MI_INTR_MASK: u64 = 0xffff_ffff_a430_000c;
     match word >> 21 {
@@ -424,7 +422,12 @@ fn fill(cop0: &Cop0, guarded: &[(u64, u64)], address: u32) -> u32 {
 impl Machine {
     /// Attach a research CPU engine. It takes over at the first instruction
     /// the guest runs from KSEG0 RDRAM above the exception vectors.
+    ///
+    /// # Panics
+    ///
+    /// Panics if time could not pass under `contract`.
     pub fn set_flat_engine(&mut self, engine: Box<dyn FlatEngine>, contract: Contract) {
+        assert!(contract.valid(), "{contract:?}");
         self.flat = Some(Box::new(Flat::new(engine, self.ram.len())));
         if !self.flat_mode.engaged {
             self.flat_mode.contract = contract;
@@ -493,7 +496,6 @@ impl Machine {
             slice_end: 0,
             rsp_time: 2 * now,
             cpu_half: 0,
-            local: false,
         };
         if let Some(flat) = self.flat.as_mut() {
             flat.stats.engaged_at = Some(now);
@@ -763,9 +765,7 @@ impl Machine {
                 }
             }
             self.count_flat_step(self.cpu.pc.0);
-            self.flat_mode.local = local;
             let stepped = self.step::<false, false>(None);
-            self.flat_mode.local = false;
             let goes_on = local
                 && stepped.is_ok()
                 && !self
@@ -852,16 +852,10 @@ impl Machine {
         let pc = self.cpu.pc.0;
         self.flat.as_ref()?;
         let displaced = self.displaced_slot();
-        // The instruction after a read of Count may see it a tick later, which
-        // the reference step resolves. Only register arithmetic and stores to
-        // memory are such instructions, so no device sees it.
-        if self.cpu_stall.as_ref()?.count_writeback.is_some() {
-            self.flat.as_mut()?.at_local = true;
-            return None;
-        }
         let cop0 = self.cop0.as_ref()?;
         let stall = self.cpu_stall.as_mut()?;
-        if stall.invalidated_fetch
+        if stall.count_writeback.is_some()
+            || stall.invalidated_fetch
             || stall.interrupt_delay
             || displaced
             || cop0.address_mode().0 != OperatingMode::Kernel

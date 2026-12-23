@@ -63,8 +63,8 @@ From then on:
 
 | Topic | Contract |
 | --- | --- |
-| CPU time | 1.5 CPU ticks per instruction that this crate runs (`PINCH64_HYBRID_CPU`, in half ticks), for every title, with no cache, interlock or multiply cost. An odd half tick is carried to the next instruction. An instruction that takes the reference step pays the core's own cost, without cache fills. That covers devices, COP0, LL, SC and refused floating-point cases. A CPU that only waits for an interrupt goes on to the next edge, which can be past the slice's end. |
-| Interleaving | The CPU runs a slice of up to 3,072 ticks (`PINCH64_HYBRID_SLICE`), ending early at a timer, video line, interrupt, transfer completion or audio buffer end. Then the RSP runs to the same time, then the devices due by then act. An instruction that needs the reference step first brings the RSP and the devices to the CPU's time, and ends the slice. One that only the CPU can see does neither, unless it lets a waiting interrupt in: a read of Count, a move of a COP0 register other than Random, Count, Compare and Cause, a TLB operation, ERET, a refused COP1 operation, and a load or store of MI_INTR_MASK. |
+| CPU time | 1.5 CPU ticks per instruction that this crate runs (`PINCH64_HYBRID_CPU`, in half ticks, at least 2), for every title, with no cache, interlock or multiply cost. An odd half tick is carried to the next instruction. An instruction that takes the reference step pays the core's own cost, without cache fills. That covers devices, COP0, LL, SC and refused floating-point cases. A CPU that only waits for an interrupt goes on to the next edge, which can be past the slice's end. |
+| Interleaving | The CPU runs a slice of up to 3,072 ticks (`PINCH64_HYBRID_SLICE`), ending early at a timer, video line, interrupt, transfer completion or audio buffer end. Then the RSP runs to the same time, then the devices due by then act. An instruction that needs the reference step first brings the RSP and the devices to the CPU's time, and ends the slice. One that only the CPU can see does neither, unless it lets a waiting interrupt in: a read of Count, a word move of Index, EntryLo0, EntryLo1, PageMask, EntryHi, Status or EPC, TLBR, TLBWI, TLBP, ERET, a refused COP1 operation, and a load or store of MI_INTR_MASK. |
 | RSP | 1.5 ticks for each word (`PINCH64_HYBRID_RSP`, in half ticks), with no pipeline or stalls. SP DMA copies at once and is never busy. |
 | Memory | Coherent. Neither cache is modeled and CACHE only checks its address. |
 | FPU | Bit-exact results and exceptions, except that Inexact is not maintained. |
@@ -124,7 +124,8 @@ prepared by either compiler, with the core's own RSP words for random word budge
 snapshots and prepared code leave guest state alone, with events placed on
 the ticks where a drawing pause could reorder them. A guest that turns
 interrupts off and on checks the same for steps that only the CPU can see, and
-that they do not end slices. Another checks the cost of an instruction. It also compares a guest
+that they do not end slices, for three costs of an instruction and with an RSP
+that raises interrupts. Another checks the cost of an instruction. It also compares a guest
 whose RSP waits for the RDP throughout, with laps passed and with every lap
 run, while the host draws at once and deferred.
 `tests/machine.rs` boots a small guest in a whole machine. It continues

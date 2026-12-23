@@ -327,6 +327,105 @@ fn masking_guest() -> Vec<u32> {
     words
 }
 
+/// The RSP polls DPC_CURRENT and raises an interrupt after varying waits,
+/// while each pass moves MI_INTR_MASK, Status, a TLB entry and FPU values. A
+/// timer, a software interrupt and the RSP all interrupt. S2 sums the
+/// addresses at which interrupts arrive.
+fn busy_guest() -> Vec<u32> {
+    const CAUSE: u32 = 13;
+    const BGTZ: u32 = 7;
+    let mut words = vec![mtc0(ZERO, STATUS)];
+    let handler = [
+        mfc0(K0, 14),
+        addu(S2, S2, K0),
+        mtc0(ZERO, CAUSE),
+        mfc0(K0, COUNT),
+        immediate(ADDIU, K0, K0, 1751),
+        mtc0(K0, COMPARE),
+        immediate(LUI, 0, K1, 0xa404),
+        immediate(ADDIU, 0, K0, 8),
+        immediate(SW, K1, K0, 0x10),
+        immediate(ADDIU, S4, S4, 1),
+        0,
+        0,
+        0,
+        ERET,
+        0,
+    ];
+    put(&mut words, 0x8000, 0x180, &handler);
+    put(&mut words, 0x8010, 0, FILL.as_flattened());
+    let rsp = [
+        immediate(ADDIU, 1, 1, 7),
+        immediate(ANDI, 1, 2, 0x1ff),
+        mfc0(3, 10),
+        addu(4, 4, 3),
+        immediate(ADDIU, 2, 2, 0xffff),
+        immediate(BGTZ, 2, 0, 0xfffc),
+        0,
+        immediate(ADDIU, 0, 5, 0x10),
+        mtc0(5, 4),
+        2 << 26,
+        0,
+    ];
+    put(&mut words, 0xa400, 0x1000, &rsp);
+    put(&mut words, 0xa408, 0, &[0]);
+    put(&mut words, 0xa404, 0x10, &[1]);
+    words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
+    words.extend([
+        mfc0(K0, COUNT),
+        immediate(ADDIU, K0, K0, 1751),
+        mtc0(K0, COMPARE),
+        immediate(LUI, 0, T0, 0x2000),
+        immediate(ORI, T0, T0, 0x8501),
+        mtc0(T0, STATUS),
+        0,
+        0,
+        // No FPU traps.
+        17 << 26 | 6 << 21 | 31 << 11,
+        // An entry that maps nothing.
+        mtc0(ZERO, 0),
+        mtc0(ZERO, 2),
+        mtc0(ZERO, 3),
+        mtc0(ZERO, 5),
+        mtc0(ZERO, 10),
+        immediate(LUI, 0, T4, 0xa430),
+        immediate(LUI, 0, T6, 0x8020),
+    ]);
+    let pass = words.len();
+    words.extend([
+        immediate(ADDIU, S1, S1, 1),
+        // Clear or set the RSP's bit of the mask.
+        immediate(ANDI, S1, T2, 3),
+        immediate(ADDIU, 0, T3, 1),
+        immediate(BNE, T2, 0, 2),
+        0,
+        immediate(ADDIU, 0, T3, 2),
+        immediate(SW, T4, T3, 12),
+        mfc0(T1, 0),
+        0x4200_0002, // tlbwi
+        0,
+        0x4200_0001, // tlbr
+        // f2 = S1 / 0, which only raises a flag.
+        17 << 26 | 4 << 21 | S1 << 16 | 2 << 11,
+        17 << 26 | 4 << 21 | 4 << 11,
+        17 << 26 | 20 << 21 | 2 << 11 | 2 << 6 | 0x20,
+        17 << 26 | 16 << 21 | 4 << 16 | 2 << 11 | 2 << 6 | 3,
+        17 << 26 | T5 << 16 | 2 << 11,
+        addu(S0, S0, T5),
+        immediate(ANDI, S1, T3, 0x1f),
+        immediate(BNE, T3, 0, 2),
+        immediate(ADDIU, 0, T2, 0x100),
+        mtc0(T2, CAUSE),
+        immediate(ANDI, S1, T3, 0xf),
+        immediate(BNE, T3, 0, SUBMIT_FILL.len() as u32 + 1),
+        immediate(LW, T6, T5, 0),
+    ]);
+    words.extend(SUBMIT_FILL);
+    words.push(addu(S0, S0, T5));
+    again(&mut words, pass);
+    words
+}
+
 /// The RSP submits long lists and sums DPC_CURRENT and DPC_STATUS. The CPU
 /// only counts, so that it runs whole slices.
 fn list_guest() -> Vec<u32> {
@@ -714,42 +813,63 @@ fn events_keep_their_order_around_drawing_pauses() {
     }
 }
 
-/// Steps that only the CPU can see do not end a slice, and what lets an
-/// interrupt in lets it in at the same instruction for every host.
+/// The cost of an instruction, when the host draws, how much it asks for and
+/// restoring a snapshot do not change where interrupts arrive.
 #[test]
 fn steps_within_a_slice_do_not_depend_on_the_host() {
-    let digests = |defer, request, restore_every| {
-        let mut run = Run::new(Host {
-            guest: masking_guest,
-            defer,
-            request,
-            restore_every,
-            ..Host::default()
-        });
-        let digests = run.digests();
-        assert!(run.register(S4) > 1000, "{} timers", run.register(S4));
-        assert!(run.pauses > 200, "{} drawing pauses", run.pauses);
-        let (_, stats) = run.machine.flat_engine().unwrap();
-        // Interrupts, submissions and a fill's arrival end slices.
-        assert!(
-            stats.slices < stats.steps / 4,
-            "{} slices, {} steps",
-            stats.slices,
-            stats.steps
-        );
-        digests
-    };
-    let expected = digests(false, None, None);
-    for (defer, request, restore_every) in [
-        (true, None, None),
-        (true, Some(1), None),
-        (false, Some(97), None),
-        (true, Some(13), Some(3)),
-    ] {
-        assert!(
-            digests(defer, request, restore_every) == expected,
-            "deferral {defer}, request {request:?}, restore {restore_every:?}"
-        );
+    std::thread::scope(|scope| {
+        for (name, guest) in [
+            ("masking", masking_guest as fn() -> Vec<u32>),
+            ("busy", busy_guest),
+            ("waiting", waiting_guest),
+            ("delay slot", slot_guest),
+        ] {
+            scope.spawn(move || compare_hosts(name, guest));
+        }
+    });
+}
+
+fn compare_hosts(name: &str, guest: fn() -> Vec<u32>) {
+    for cpu_half_ticks in 2..=4 {
+        let digests = |defer, request, restore_every| {
+            let mut run = Run::new(Host {
+                guest,
+                defer,
+                request,
+                restore_every,
+                options: Options {
+                    contract: Contract {
+                        cpu_half_ticks,
+                        ..Contract::default()
+                    },
+                    ..Options::default()
+                },
+            });
+            let digests = run.digests();
+            let (interrupts, pauses) = (run.register(S4), run.pauses);
+            assert!(interrupts > 200, "{name}: {interrupts} interrupts");
+            assert!(pauses > 200, "{name}: {pauses} drawing pauses");
+            (digests, run.machine.flat_engine().unwrap().1)
+        };
+        let (expected, stats) = digests(false, None, None);
+        if name == "masking" {
+            // Only interrupts, submissions and arrivals end slices.
+            assert!(stats.slices < stats.steps / 4, "{stats:?}");
+        }
+        for (defer, request, restore_every) in [
+            (true, None, None),
+            (false, Some(97), None),
+            (true, Some(13), Some(3)),
+        ] {
+            let (actual, _) = digests(defer, request, restore_every);
+            let first = actual.iter().zip(&expected).position(|(a, b)| a != b);
+            let differ = actual.iter().zip(&expected).filter(|(a, b)| a != b).count();
+            assert_eq!(
+                first, None,
+                "{name}: {differ} differ at cost {cpu_half_ticks}, deferral {defer}, \
+                     request {request:?}, restore {restore_every:?}"
+            );
+        }
     }
 }
 

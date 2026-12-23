@@ -166,7 +166,8 @@ impl Machine {
                     .as_mut()
                     .is_some_and(crate::dp::Dpc::finish_applied_output)
             {
-                // The rest of the tick of the step that submitted it.
+                // The rest of the tick of the step that submitted it. The
+                // devices get there with the next sync, as after any step.
                 self.advance_tick(self.cpu.time, true);
             }
             let (exit, retired) = self.run_flat(&request, 0, !tracking_stores);
@@ -900,7 +901,8 @@ impl Machine {
             cop0.advance(time, retirement);
         }
         #[cfg(feature = "flat-runtime")]
-        if self.flat_mode.holds_devices() {
+        if self.flat_engaged() {
+            // The devices follow the RSP, which follows the CPU.
             return;
         }
         if time.ticks() < self.device_deadlines.next {
