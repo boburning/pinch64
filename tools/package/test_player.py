@@ -394,6 +394,7 @@ class Rebuild(TemporaryFiles):
         def build(source, work, commit, renderer, epoch, offline, pgo):
             self.assertFalse(offline or pgo)
             self.write(work / "unpacked/README", b"same")
+            self.write(work / "unpacked" / player.PLAYER, b"same")
             return self.write(work / "package", work.name.encode()), {}
 
         with patch.object(player, "run", side_effect=[COMMIT, RENDERER, str(EPOCH)]), \
