@@ -122,12 +122,15 @@ prepared, a withheld region, and code beside and under deferred RDP output.
 prepared by either compiler, with the core's own RSP words for random word budgets.
 `tests/host.rs` checks that when the host draws, how much it asks for at once,
 snapshots and prepared code leave guest state alone, with events placed on
-the ticks where a drawing pause could reorder them.
+the ticks where a drawing pause could reorder them. It also compares a guest
+whose RSP waits for the RDP throughout, with laps passed and with every lap
+run, while the host draws at once and deferred.
 `tests/machine.rs` boots a small guest in a whole machine. It continues
 snapshots in new machines, including from an exception vector,
 and restores to before a code change. It also runs three RSP waits for the
 RDP with their laps passed and with every lap run, interpreted and compiled,
-and compares the machines. The RDP's commands include a Sync Full.
+and compares the machines. The RDP's commands include a Sync Full. A fourth
+wait has its read in a branch's slot, and must pass no lap.
 `tests/polls.rs` compares waits with laps passed against the same words run
 one at a time, for several word costs and slice lengths. Its programs
 include laps that only look idle: ones that count, store, use a vector or
