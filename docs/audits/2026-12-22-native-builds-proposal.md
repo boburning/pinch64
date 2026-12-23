@@ -166,8 +166,8 @@ They decide three things:
   | Part of emulation-thread CPU time | Range |
   |---|---|
   | CPU interpreter and compiled CPU code | 27–36% |
-  | Other stepping on the CPU side | 4–15% |
-  | RSP time in graphics tasks, compiled code and outside it | 17–31% |
+  | Other stepping on the CPU side | 4–14% |
+  | RSP time in graphics tasks, compiled code and outside it | 17–30% |
   | RSP time in audio tasks | 5–11% |
   | Host drawing on the emulation thread: completing and publishing RDP output | 8–11% |
   | Loop bookkeeping | 8–13% |
@@ -182,7 +182,7 @@ They decide three things:
   - One game took 17.5 ms of wall time per field, which is over a field's 16.7 ms. The other five took 11.1–15.3 ms.
   - What the thread waits for while it publishes was not measured.
 
-  So on that device the order of graphics work before CPU work holds in wall time. The wait in publishing is the largest part of the time off a CPU in five of the six games, and what it waits for is the first thing to measure. [D33](../DECISIONS.md#d33-delivery-boundaries) called the order provisional until this split. The owner confirmed the order on December 23 and agreed to that measurement next. Confirming the order authorizes no graphics work.
+  So on that device the order of graphics work before CPU work holds in wall time. The wait in publishing is the largest part of the time off a CPU in five of the six games, and what it waits for is the first thing to measure. [D33](../DECISIONS.md#d33-delivery-boundaries) called the order provisional until this split. The owner confirmed the order on December 23 and agreed to that one measurement, on the throwaway timing branch. Confirming the order authorizes no graphics work.
 
 A third, smaller measurement counted frames against the exact machine. **Slowdown removal is real but narrow in attract sequences.** The coarse contract drew up to 1.1% more frames in five games, and half the CPU cost brought that to 0.2–2.7%. Two of the seven are known to follow frame time. One drew 13% more frames under the coarse contract and 15% more at half the CPU cost; one stretch went from about 300 frames per 600 fields to about 590. The other drew 0.0% and 1.2% more. Heavy scenes in play were not measured.
 
@@ -286,7 +286,7 @@ Every game runs on it, with or without a kit, so it is no longer a side track. P
 - **CPU cost as a setting.** The contract fixes it at two ticks per instruction for every title. Make it a kit setting. It is what slowdown removal changes. The speed-test record already shows the need: one game fell short of audio in a level load at two ticks and not at one.
 - **A timing record across the corpus.** Coarse timing is the one link that no exact check covers. Run each timing setting over the authorized library on scripted input and record which games change in task sequence, audio, saves or named actions. The result bounds the risk and seeds each kit's timing settings. It is mostly machine time, and it is reported, not gated.
 
-**Order.** Work on this gate runs alongside phase A, not after it. The Steam Deck totals in [section 5](#5-phase-a--the-factory-test) put the research runtime, with idle waits passed, at 11.7–15.1 ms per field in three attract sequences, under a field's 16.7 ms, where the ordinary machine took 1.6 to 2.0 times a field. So this gate is the nearest gain a player would see. A later run of six attract sequences there took 11.1–15.3 ms in five and 17.5 ms in the sixth. That is a reason for the order, not evidence that the gate passes: the first run was three games without play, and the gate is six games in play, measured in the cloud.
+**Order.** Work on this gate runs alongside phase A, not after it. The Steam Deck totals in [section 5](#5-phase-a--the-factory-test) put the research runtime, with idle waits passed, at 11.7–15.1 ms per field in three attract sequences, under a field's 16.7 ms, where the ordinary machine took 1.6 to 2.0 times a field. A later run of six attract sequences there took 11.1–15.3 ms in five and 17.5 ms in the sixth. So this gate is the nearest gain a player would see. That is a reason for the order, not evidence that the gate passes: the first run was three games without play, and the gate is six games in play, measured in the cloud.
 
 Whether the base runtime may be a default, or the beta's mode, stays the owner's decision. D23's one guest-fidelity contract does not allow it today.
 
@@ -330,7 +330,7 @@ The owner gave these answers in the planning session on 2026-12-22 and 2026-12-2
 | D23 and D30: coarse timing in the player | Intended: allowed only as a named, opt-in mode after its gate. Approval is recorded after the gate's result, as [reconsidering a choice](../DECISIONS.md#reconsidering-a-choice) requires. Whether the beta ships it stays open. Exact stays the default |
 | Removing the native CPU path | Not yet. Freeze it, and decide after the code generator comparison |
 | The wait-loop change in [#1856](https://github.com/boburning/pinch64/pull/1856) | Accept into the research branch after a review of its final head. Done: a third reviewer read the review fixes, the one sentence it required was changed, and the change was merged as `e97f7495` |
-| Paired base-runtime against ordinary run on a real GPU | Wanted before the order of graphics work and CPU work is treated as settled. It is not a gate: the order in [section 5](#5-phase-a--the-factory-test) stands as provisional until then. An agent session on the owner's Steam Deck runs it, so it needs no action by the owner. That session has given totals and the split inside the emulation thread, both in section 5. In wall time the order holds on that device. Confirmed by the owner on December 23: graphics work stays ahead of CPU work, and what the publishing wait is gets measured next. This authorizes no graphics work |
+| Paired base-runtime against ordinary run on a real GPU | Wanted before the order of graphics work and CPU work is treated as settled. It is not a gate: the order in [section 5](#5-phase-a--the-factory-test) stands as provisional until then. An agent session on the owner's Steam Deck runs it, so it needs no action by the owner. That session has given totals and the split inside the emulation thread, both in section 5. In wall time the order holds on that device. Confirmed by the owner on December 23: graphics work stays ahead of CPU work, and one more measurement, of what the publishing wait is, was agreed. This authorizes no graphics work |
 | Order of the base runtime's gate | Work on it alongside phase A, not after. See [section 7](#7-the-base-runtime) |
 | The base runtime's work | Accepted: [section 7](#7-the-base-runtime) replaces the speed-test plan's next step, and a run on the owner's devices is a confirmation and not a gate |
 | Community codes | Lean: re-derive effects, do not copy Project64's files. Decide before any is shipped |

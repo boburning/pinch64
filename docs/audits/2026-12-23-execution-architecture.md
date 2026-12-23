@@ -379,7 +379,7 @@ change to phase A.
 | --- | --- | --- |
 | Whether the work is worth doing | Qualitative acceptance for six packages, with no thresholds or stop rules | D33's two gates decide: the [factory test](2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) and the [base runtime's gate](2026-12-22-native-builds-proposal.md#7-the-base-runtime). This record adds none |
 | Qualifying coarse timing | Assumed done before its player package | Ahead of any player work, alongside the factory test as D33 orders. It is the base runtime's gate and the nearest gain |
-| When compiled CPU work happens | Second package. Graphics is a later package, to be measured and improved independently | Inside the factory test's native-build question. Beyond that, not ahead of the split of emulation-thread time on a hardware GPU. The CPU interpreter measured 18–35% of that thread with a software GPU, and 27–36% on a Steam Deck |
+| When compiled CPU work happens | Second package. Graphics is a later package, to be measured and improved independently | Inside the factory test's native-build question. Beyond that, behind graphics work, an order the owner confirmed on December 23 after the split on a hardware GPU. The CPU interpreter measured 18–35% of that thread with a software GPU, and 27–36% on a Steam Deck |
 | Session interface | Extract before integrating another runtime | Only when a runtime that is not `Machine` exists. [Section 9](#9-session-interface) |
 | Unit of compilation | Free, with resumability required | Adopted. The proposal's "whole functions" is one unit among others |
 | Replay | Check both directions | Adopted as design. The factory test is unchanged for now |
