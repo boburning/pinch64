@@ -254,6 +254,8 @@ Every game runs on it, with or without a kit, so it is no longer a side track. P
 - **CPU cost as a setting.** The contract fixes it at two ticks per instruction for every title. Make it a kit setting. It is what slowdown removal changes. The speed-test record already shows the need: one game fell short of audio in a level load at two ticks and not at one.
 - **A timing record across the corpus.** Coarse timing is the one link that no exact check covers. Run each timing setting over the authorized library on scripted input and record which games change in task sequence, audio, saves or named actions. The result bounds the risk and seeds each kit's timing settings. It is mostly machine time, and it is reported, not gated.
 
+**Order.** Work on this gate runs alongside phase A, not after it. The Steam Deck totals in [section 5](#5-phase-a--the-factory-test) put the research runtime at or under a field's time in three attract sequences where the ordinary machine took about twice that, so this gate is the nearest gain a player would see. That is a reason for the order, not evidence that the gate passes: the run was three games without play, and the gate is six games in play, measured in the cloud.
+
 Whether the base runtime may be a default, or the beta's mode, stays the owner's decision. D23's one guest-fidelity contract does not allow it today.
 
 ## 8. If the test fails
@@ -297,6 +299,7 @@ The owner gave these answers in the planning session on 2026-12-22. They take ef
 | Removing the native CPU path | Not yet. Freeze it, and decide after the code generator comparison |
 | The wait-loop change in [#1856](https://github.com/boburning/pinch64/pull/1856) | Accept into the research branch after a review of its final head |
 | Paired base-runtime against ordinary run on a real GPU | Wanted before graphics work is ranked against CPU work, not optional. A Steam Deck run has given totals, in [section 5](#5-phase-a--the-factory-test). The split inside the emulation thread is still open there |
+| Order of the base runtime's gate | Work on it alongside phase A, not after. See [section 7](#7-the-base-runtime) |
 | Community codes | Lean: re-derive effects, do not copy Project64's files. Decide before any is shipped |
 | Review of kit-only changes | Full review until several kits exist |
 
@@ -347,7 +350,7 @@ The [reuse audit](2026-12-22-reuse-audit.md) sorts the whole repository into reu
 9. Oracle harness: a route format with named actions, comparison with a tolerance, distinct-frame counting and emulation-thread CPU time.
 10. Machine play from snapshots.
 11. Phase A result, recomputed by an independent agent.
-12. Base runtime: compiled RSP code through Cranelift, the six-game paired run, and the timing record.
+12. Base runtime: compiled RSP code through Cranelift, the six-game paired run, and the timing record. This item does not wait for items 4 to 11.
 
 ## 13. Not verified
 
