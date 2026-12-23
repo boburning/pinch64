@@ -472,8 +472,10 @@ gave the reason. The first version lost its final acknowledgements under
 heavy loss; the trial now closes cleanly only when both peers hold every
 entry.
 
-Decision: continue with Quinn for the standalone transport. Do not adopt it
-into the product workspace yet. Adoption still needs these checks:
+Decision then: continue with Quinn for the standalone transport, without
+adopting it into the product workspace. [Two-player rooms](#two-player-rooms)
+have since adopted it with the `aws-lc-rs` provider and the license entries.
+The checks named at the time were:
 
 - the TLS provider choice: rustls deprecates `ring`, and `aws-lc-rs` needs
   a build measured on every target;
@@ -577,13 +579,56 @@ in one place before boot. Keep direct links as a later option for rooms
 where the extra hop matters. Measure that hop on real networks, together
 with the paced latency above, before choosing it.
 
+### Two-player rooms
+
+[`pinch64-room`](../crates/pinch64-room/src/lib.rs) is the first product
+slice of these rooms: two players, delay mode, one or more ports each. No
+player build uses it yet. `pinch64 cartridge room`, in headless builds with
+the `room` feature, hosts or joins with a controller script
+([qualification](TESTING.md#network-rooms)).
+
+- **Way in.** The host listens at an address and gives out one invitation
+  with that address, its certificate's SHA-256 and a random secret. The
+  certificate and secret are new for every room. The guest accepts only that
+  certificate and shows the secret inside the encrypted link, so it needs no
+  key of its own. The invitation admits one guest, and only while the host
+  waits. It is a bearer credential: whoever reads it can join.
+- **Terms.** The host sends its [session contract](#deterministic-session-contract)
+  and the guest's ports. The guest answers with the contract of what it
+  would boot. On any difference neither gets a room, and both learn every
+  difference. The invitation stays good, so the guest can try again. No
+  ROM, firmware or save is sent; a save must already be the same file.
+- **Play.** An entry is what a player holds when a request is about to run,
+  and it applies the agreed 0 to 15 requests later on both sides. Every
+  datagram repeats all entries the other player is not known to hold, and
+  an unanswered one goes out again after 10 ms.
+- **Parting.** When the other player leaves or is not heard from for 5
+  seconds, its remaining entries apply and then its ports stay connected
+  with the controllers at rest. With two players no agreement is needed:
+  the one that is left is the only machine that goes on. If the link is cut
+  while both still run, each goes on alone.
+- **Bounds.** Setup messages, connections waiting to be admitted, entries
+  held and every step of the setup are limited. A datagram that no player
+  sends ends the link. Eight connections without the invitation, renewed
+  every 5 seconds, can still keep the guest out; the guest then hears that
+  the host is busy.
+
+Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
+the [maintained default](DEPENDENCIES.md#cargo-graph). Built and run on Linux x86-64 only. Building the provider
+on Windows and Android, and two real machines over IPv4 and IPv6, stay open
+until a player build uses the crate. Also left for later slices: the host
+and join screens, finding rooms on the local network, choosing the delay
+from the link, three and four players, pause, rejoin, saves and Paks,
+detecting machines that diverge, and pacing to real time.
+
 ### Observed envelope
 
 This is what the [QUIC trial](../tools/quic-trial/README.md#results) has
 shown as of December 2026 (main at 61876070). Every room ran the trial's
 history guest, a small test program with all four ports connected, mostly
-for 240 fields. No commercial game has run over the transport, and none
-of this is product code.
+for 240 fields. No commercial game has run over the trial, and none
+of this is product code. [Two-player rooms](#two-player-rooms) describes the
+product slice.
 
 | Area | Observed | Not observed |
 | --- | --- | --- |

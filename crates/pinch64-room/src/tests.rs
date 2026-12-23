@@ -1,0 +1,518 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Two players over real loopback sockets.
+
+use std::cell::Cell;
+use std::net::{Ipv4Addr, UdpSocket};
+
+use super::*;
+
+thread_local! {
+    /// Which datagrams the links this thread makes lose, by their number.
+    pub static LOSES: Cell<fn(u64) -> bool> = const { Cell::new(|_| false) };
+}
+
+const SOON: Duration = Duration::from_secs(10);
+const GUEST: [bool; 4] = [false, true, false, false];
+
+fn contract(program: &str, ports: &str, timeline: &str) -> Contract {
+    let digest = "ab".repeat(32);
+    Contract::parse(&format!(
+        "pinch64-session-contract 2\ncore {digest}\nhost {digest}\nrender off\nrenderer none\n\
+         cpu reference\nrsp reference\ncartridge save none television ntsc clock no\n\
+         program {}\npatches none\nstart boot\nports {ports}\ntimeline {timeline}\n",
+        program.repeat(32)
+    ))
+    .unwrap()
+}
+
+fn agreed(delay: u32) -> Contract {
+    contract("cd", "1 2", &format!("delay {delay}"))
+}
+
+fn host(contract: Contract) -> (Host, Invite) {
+    let offer = Offer::new(contract, GUEST).unwrap();
+    let host = Host::open((Ipv4Addr::LOCALHOST, 0).into(), offer).unwrap();
+    let invite = host.invite(Ipv4Addr::LOCALHOST.into());
+    (host, invite)
+}
+
+fn joined(host: &mut Host) -> Room {
+    match host.wait(SOON).unwrap() {
+        Arrival::Joined(room) => room,
+        Arrival::Refused(error) => panic!("{error}"),
+        Arrival::Nobody => panic!("nobody came"),
+    }
+}
+
+/// An open room, the host's side first.
+fn room(delay: u32) -> (Room, Room) {
+    let (mut host, invite) = host(agreed(delay));
+    let guest = Guest::join(&invite, SOON).unwrap();
+    assert_eq!(guest.offer().contract(), &agreed(delay));
+    assert_eq!(guest.offer().guest_ports(), GUEST);
+    assert_eq!(guest.offer().delay(), delay);
+    let theirs = guest.accept(&agreed(delay)).unwrap();
+    (joined(&mut host), theirs)
+}
+
+/// What a player of port `port` holds at request `entry`.
+fn pad(port: usize, entry: u32) -> ControllerState {
+    ControllerState {
+        buttons: (entry * 7) as u16 ^ (port as u16) << 12,
+        x: entry as i8,
+        y: -(port as i8),
+    }
+}
+
+fn expected(request: u32, delay: u32) -> [Option<ControllerState>; 4] {
+    std::array::from_fn(|port| {
+        (port < 2).then(|| match request.checked_sub(delay) {
+            Some(entry) => pad(port, entry),
+            None => ControllerState::default(),
+        })
+    })
+}
+
+fn step(room: &mut Room, request: u32) -> [Option<ControllerState>; 4] {
+    room.submit(std::array::from_fn(|port| pad(port, request)));
+    room.take(SOON).expect("the other player's entry")
+}
+
+fn refusal(result: Result<impl Sized, Error>) -> Error {
+    match result {
+        Ok(_) => panic!("not refused"),
+        Err(error) => error,
+    }
+}
+
+#[test]
+fn both_players_run_the_same_controllers_and_part() {
+    for (delay, loses) in [
+        (0, (|_| false) as fn(u64) -> bool),
+        (2, |_| false),
+        (1, |number| number % 3 != 0),
+        (15, |number| number % 2 == 0),
+    ] {
+        LOSES.set(loses);
+        let (ours, theirs) = room(delay);
+        let play = move |mut room: Room| {
+            for request in 0..300 {
+                assert_eq!(step(&mut room, request), expected(request, delay));
+            }
+            assert_eq!(room.rests_from(), None);
+            room.leave();
+        };
+        // One of them finishes first: the other still gets every entry.
+        let guest = std::thread::spawn(move || play(theirs));
+        play(ours);
+        guest.join().unwrap();
+    }
+}
+
+#[test]
+fn the_other_player_plays_on_when_one_leaves() {
+    for host_leaves in [false, true] {
+        let (ours, theirs) = room(2);
+        let (mut leaves, mut stays) = if host_leaves {
+            (ours, theirs)
+        } else {
+            (theirs, ours)
+        };
+        let gone = usize::from(!host_leaves);
+        for request in 0..5 {
+            stays.submit(std::array::from_fn(|port| pad(port, request)));
+            assert_eq!(step(&mut leaves, request), expected(request, 2));
+            assert_eq!(stays.take(SOON), Some(expected(request, 2)));
+        }
+        leaves.leave();
+        // Entries 0 to 4 arrived, so requests to 6 run with them.
+        for request in 5..20 {
+            let mut ports = expected(request, 2);
+            if request > 6 {
+                ports[gone] = Some(ControllerState::default());
+            }
+            assert_eq!(step(&mut stays, request), ports, "{request}");
+        }
+        assert_eq!(stays.departed(), Some(Reason::Left));
+        assert_eq!(stays.rests_from(), Some(7));
+    }
+}
+
+#[test]
+fn a_player_that_waits_is_not_gone() {
+    let (mut ours, mut theirs) = room(1);
+    assert_eq!(step(&mut ours, 0), expected(0, 1));
+    ours.submit([pad(0, 1); 4]);
+    // Longer than a silent link lives: the guest's own thread keeps it.
+    let begun = Instant::now();
+    assert_eq!(ours.take(Duration::from_secs(7)), None);
+    assert!(begun.elapsed() >= Duration::from_secs(7));
+    assert_eq!(ours.departed(), None);
+    assert_eq!(step(&mut theirs, 0), expected(0, 1));
+    assert_eq!(ours.take(SOON), Some(expected(1, 1)));
+}
+
+#[test]
+fn players_with_different_games_get_no_room_and_can_try_again() {
+    let (mut host, invite) = host(agreed(2));
+    let guest = Guest::join(&invite, SOON).unwrap();
+    let other = contract("ef", "1 2", "delay 2");
+    let Error::Differs(differences) = refusal(guest.accept(&other)) else {
+        panic!("another refusal");
+    };
+    assert_eq!(differences.len(), 1);
+    assert!(differences[0].starts_with("another cartridge image: here `program efef"));
+    let Arrival::Refused(Error::Differs(differences)) = host.wait(SOON).unwrap() else {
+        panic!("another arrival");
+    };
+    assert_eq!(differences.len(), 1);
+    assert!(differences[0].starts_with("another cartridge image: here `program cdcd"));
+    // One who looks at the offer and leaves is reported too.
+    drop(Guest::join(&invite, SOON).unwrap());
+    assert!(matches!(
+        host.wait(SOON).unwrap(),
+        Arrival::Refused(Error::Gone(Reason::Left))
+    ));
+    // The same invitation then opens the room.
+    let guest = Guest::join(&invite, SOON).unwrap();
+    let mut theirs = guest.accept(&agreed(2)).unwrap();
+    let mut ours = joined(&mut host);
+    assert_eq!(step(&mut ours, 0), step(&mut theirs, 0));
+}
+
+#[test]
+fn only_the_invited_player_joins_and_only_the_host_is_joined() {
+    let (mut host, invite) = host(agreed(2));
+    let mut wrong = invite.clone();
+    wrong.secret[15] ^= 1;
+    assert_eq!(refusal(Guest::join(&wrong, SOON)), Error::NotInvited);
+    let mut wrong = invite.clone();
+    wrong.pin[0] ^= 1;
+    assert_eq!(refusal(Guest::join(&wrong, SOON)), Error::OtherHost);
+    // Neither reaches the player who hosts.
+    assert!(matches!(
+        host.wait(Duration::from_millis(50)).unwrap(),
+        Arrival::Nobody
+    ));
+    let theirs = Guest::join(&invite, SOON).unwrap();
+    let _theirs = theirs.accept(&agreed(2)).unwrap();
+    let _ours = joined(&mut host);
+    // The room is taken: the invitation is spent.
+    assert_eq!(refusal(Guest::join(&invite, SOON)), Error::Busy);
+}
+
+/// Run `task` to its end on a thread of its own.
+fn alone<T: Send + 'static>(
+    task: impl AsyncFnOnce() -> T + Send + 'static,
+) -> std::thread::JoinHandle<T> {
+    std::thread::spawn(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(task())
+    })
+}
+
+#[test]
+fn strangers_who_stall_keep_the_guest_out_only_when_many() {
+    let (mut host, invite) = host(agreed(2));
+    let stall = |count: usize| {
+        let invite = invite.clone();
+        let (sender, connected) = std::sync::mpsc::channel();
+        let strangers = alone(async move || {
+            let endpoint = quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+            let (config, _) = tls::client(invite.pin).unwrap();
+            let mut connections = Vec::new();
+            for _ in 0..count {
+                let connecting = endpoint
+                    .connect_with(config.clone(), invite.address, "pinch64-room")
+                    .unwrap();
+                connections.push(connecting.await.unwrap());
+            }
+            sender.send(()).unwrap();
+            for connection in connections {
+                connection.closed().await;
+            }
+        });
+        connected.recv().unwrap();
+        strangers
+    };
+    let some = stall(7);
+    drop(Guest::join(&invite, SOON).unwrap());
+    let more = stall(1);
+    assert_eq!(refusal(Guest::join(&invite, SOON)), Error::Busy);
+    // Their time runs out.
+    some.join().unwrap();
+    more.join().unwrap();
+    assert!(matches!(
+        host.wait(SOON).unwrap(),
+        Arrival::Refused(Error::Gone(Reason::Left))
+    ));
+    let theirs = Guest::join(&invite, SOON).unwrap();
+    let _theirs = theirs.accept(&agreed(2)).unwrap();
+    joined(&mut host);
+}
+
+/// Lines of the other player's contract are shown to this one.
+#[test]
+fn a_contract_with_control_characters_is_not_shown() {
+    let (mut host, invite) = host(agreed(2));
+    let guest = Guest::join(&invite, SOON).unwrap();
+    let hostile = contract("cd", "1 2", "delay 2\u{1b}[2J");
+    assert!(guest.accept(&hostile).is_err());
+    assert!(matches!(
+        host.wait(SOON).unwrap(),
+        Arrival::Refused(Error::Gone(Reason::Broken))
+    ));
+}
+
+#[test]
+fn a_second_guest_hears_that_the_host_is_busy() {
+    let (_host, invite) = host(agreed(2));
+    let _first = Guest::join(&invite, SOON).unwrap();
+    assert_eq!(refusal(Guest::join(&invite, SOON)), Error::Busy);
+}
+
+/// Whichever of them the host takes first.
+#[test]
+fn of_two_guests_at_once_one_hears_that_the_host_is_busy() {
+    let (mut host, invite) = host(agreed(2));
+    let guests = [(); 2].map(|()| {
+        let invite = invite.clone();
+        std::thread::spawn(move || Guest::join(&invite, SOON)?.accept(&agreed(2)))
+    });
+    let _ours = joined(&mut host);
+    let rooms = guests.map(|guest| guest.join().unwrap());
+    assert_eq!(rooms.iter().filter(|room| room.is_ok()).count(), 1);
+    for error in rooms.into_iter().filter_map(Result::err) {
+        assert_eq!(error, Error::Busy);
+    }
+}
+
+/// A host that greets a guest and then says nothing more.
+#[test]
+fn a_guest_does_not_wait_for_a_mute_host() {
+    let (config, pin) = tls::server().unwrap();
+    let (sender, at) = std::sync::mpsc::channel();
+    let mute = alone(async move || {
+        let endpoint = quinn::Endpoint::server(config, (Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        sender.send(endpoint.local_addr().unwrap()).unwrap();
+        let connection = endpoint.accept().await.unwrap().await.unwrap();
+        let (mut send, _receive) = connection.accept_bi().await.unwrap();
+        let text = agreed(2).to_text();
+        let length = (text.len() as u32 + 1).to_le_bytes();
+        send.write_all(&length).await.unwrap();
+        send.write_all(&[0b10]).await.unwrap();
+        send.write_all(text.as_bytes()).await.unwrap();
+        connection.closed().await;
+    });
+    let invite = Invite {
+        address: at.recv().unwrap(),
+        pin,
+        secret: [0; 16],
+    };
+    let guest = Guest::join(&invite, SOON).unwrap();
+    let begun = Instant::now();
+    assert_eq!(refusal(guest.accept(&agreed(2))), Error::TooLate);
+    assert!(begun.elapsed() < SOON);
+    mute.join().unwrap();
+}
+
+/// Anyone who connects sees the host's certificate, so showing it is not
+/// enough.
+#[test]
+fn a_host_without_the_certificates_key_is_refused() {
+    #[derive(Debug)]
+    struct Stolen(std::sync::Arc<rustls::sign::CertifiedKey>);
+    impl rustls::server::ResolvesServerCert for Stolen {
+        fn resolve(
+            &self,
+            _: rustls::server::ClientHello<'_>,
+        ) -> Option<std::sync::Arc<rustls::sign::CertifiedKey>> {
+            Some(self.0.clone())
+        }
+    }
+    let made = || rcgen::generate_simple_self_signed(vec![String::from("pinch64-room")]).unwrap();
+    let certificate = made().cert.der().clone();
+    let other_key = rustls::pki_types::PrivatePkcs8KeyDer::from(made().signing_key.serialize_der());
+    let key = tls::provider()
+        .key_provider
+        .load_private_key(other_key.into())
+        .unwrap();
+    let pin = tls::pin_of(&certificate);
+    let stolen = rustls::sign::CertifiedKey::new(vec![certificate], key);
+    let mut config = rustls::ServerConfig::builder_with_provider(tls::provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(std::sync::Arc::new(Stolen(stolen.into())));
+    config.alpn_protocols = vec![b"pinch64-room/1".to_vec()];
+    let config = quinn::crypto::rustls::QuicServerConfig::try_from(config).unwrap();
+    let config = quinn::ServerConfig::with_crypto(std::sync::Arc::new(config));
+    let (sender, at) = std::sync::mpsc::channel();
+    let thief = alone(async move || {
+        let endpoint = quinn::Endpoint::server(config, (Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        sender.send(endpoint.local_addr().unwrap()).unwrap();
+        endpoint.accept().await.unwrap().await.is_err()
+    });
+    let invite = Invite {
+        address: at.recv().unwrap(),
+        pin,
+        secret: [0; 16],
+    };
+    assert_eq!(refusal(Guest::join(&invite, SOON)), Error::OtherHost);
+    assert!(thief.join().unwrap());
+}
+
+#[test]
+fn a_host_that_closed_or_never_was_does_not_answer() {
+    let (host, invite) = host(agreed(2));
+    drop(host);
+    let begun = Instant::now();
+    // Longer than one attempt lasts.
+    let wait = Duration::from_millis(6500);
+    assert_eq!(refusal(Guest::join(&invite, wait)), Error::NoAnswer);
+    let waited = begun.elapsed();
+    assert!((wait..wait * 2).contains(&waited), "{waited:?}");
+}
+
+#[test]
+fn a_taken_address_is_reported() {
+    let taken = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let offer = Offer::new(agreed(2), GUEST).unwrap();
+    let error = refusal(Host::open(taken.local_addr().unwrap(), offer));
+    assert!(matches!(error, Error::Setup(_)), "{error:?}");
+}
+
+#[test]
+fn an_offer_needs_two_players_and_a_delay_a_room_can_run() {
+    let refused = |ports, timeline, guest| {
+        let Err(Error::Terms(why)) = Offer::new(contract("cd", ports, timeline), guest) else {
+            panic!("{ports} {timeline} {guest:?}");
+        };
+        why
+    };
+    assert!(refused("1 2", "predict", GUEST).contains("delay"));
+    assert!(refused("1 2", "delay 16", GUEST).contains("delay"));
+    assert!(refused("1 2", "delay x", GUEST).contains("delay"));
+    assert!(refused("2 1", "delay 2", GUEST).contains("not readable"));
+    assert!(refused("1", "delay 2", GUEST).contains("no controller"));
+    assert!(refused("1 2", "delay 2", [false; 4]).contains("the guest has no port"));
+    assert!(refused("2", "delay 2", GUEST).contains("the host has no port"));
+    assert!(
+        Offer::new(
+            contract("cd", "1 2 3 4", "delay 15"),
+            [false, true, true, true]
+        )
+        .is_ok()
+    );
+}
+
+/// A player that follows the setup but speaks out of turn in the room.
+#[test]
+fn a_datagram_no_player_sends_ends_the_link() {
+    let (mut host, invite) = host(agreed(2));
+    let (config, _) = tls::client(invite.pin).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let intruder = std::thread::spawn(move || {
+        runtime.block_on(async move {
+            let endpoint = quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+            let connection = endpoint
+                .connect_with(config, invite.address, "pinch64-room")
+                .unwrap()
+                .await
+                .unwrap();
+            let (mut send, mut receive) = connection.open_bi().await.unwrap();
+            let text = agreed(2).to_text();
+            for message in [&invite.secret[..], text.as_bytes()] {
+                let length = (message.len() as u32).to_le_bytes();
+                send.write_all(&length).await.unwrap();
+                send.write_all(message).await.unwrap();
+            }
+            // The offer, then the opening byte.
+            let mut answers = vec![0; 4 + 1 + text.len() + 4 + 1];
+            receive.read_exact(&mut answers).await.unwrap();
+            connection.send_datagram(vec![1; 9].into()).unwrap();
+            connection.closed().await
+        })
+    });
+    let mut ours = joined(&mut host);
+    let quinn::ConnectionError::ApplicationClosed(close) = intruder.join().unwrap() else {
+        panic!("not closed by the host");
+    };
+    assert_eq!(&close.reason[..], b"a datagram that ends within an entry");
+    // The host plays on alone.
+    for request in 0..5 {
+        let mut ports = expected(request, 2);
+        ports[1] = Some(ControllerState::default());
+        assert_eq!(step(&mut ours, request), ports);
+    }
+    assert_eq!(ours.departed(), Some(Reason::Broken));
+}
+
+/// The guest's program ends without a word, as after a crash or a cut
+/// cable.
+#[test]
+fn a_silent_player_is_lost_after_some_seconds() {
+    // Everything after the setup goes through a relay that then stops.
+    let (mut host, mut invite) = host(agreed(2));
+    let front = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let relay = front.try_clone().unwrap();
+    let inside = invite.address;
+    invite.address = front.local_addr().unwrap();
+    let cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stops = cut.clone();
+    relay
+        .set_read_timeout(Some(Duration::from_millis(20)))
+        .unwrap();
+    let relaying = std::thread::spawn(move || {
+        let mut outside = None;
+        let mut bytes = [0; 2048];
+        while !stops.load(std::sync::atomic::Ordering::Relaxed) {
+            let Ok((length, from)) = relay.recv_from(&mut bytes) else {
+                continue;
+            };
+            let to = if from == inside {
+                outside.expect("the guest spoke first")
+            } else {
+                outside = Some(from);
+                inside
+            };
+            relay.send_to(&bytes[..length], to).unwrap();
+        }
+    });
+    let guest = Guest::join(&invite, SOON).unwrap();
+    let mut theirs = guest.accept(&agreed(2)).unwrap();
+    let mut ours = joined(&mut host);
+    for request in 0..4 {
+        ours.submit([pad(0, request); 4]);
+        assert_eq!(step(&mut theirs, request), expected(request, 2));
+        assert_eq!(ours.take(SOON), Some(expected(request, 2)));
+    }
+    cut.store(true, std::sync::atomic::Ordering::Relaxed);
+    relaying.join().unwrap();
+    let begun = Instant::now();
+    // Either side plays on alone, once it is sure.
+    for (room, other) in [(&mut ours, 1), (&mut theirs, 0)] {
+        let mut request = 4;
+        while room.rests_from().is_none() {
+            let ports = step(room, request);
+            request += 1;
+            assert!(request < 100, "never at rest");
+            if room.rests_from().is_some() {
+                assert_eq!(ports[other], Some(ControllerState::default()));
+            }
+        }
+        assert_eq!(room.departed(), Some(Reason::Lost));
+    }
+    let waited = begun.elapsed();
+    assert!(
+        (Duration::from_secs(3)..Duration::from_secs(9)).contains(&waited),
+        "{waited:?}"
+    );
+}

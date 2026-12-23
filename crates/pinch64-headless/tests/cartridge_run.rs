@@ -1900,6 +1900,10 @@ mod homebrew_usb;
 #[path = "cartridge_run/rollback.rs"]
 mod rollback;
 
+#[cfg(feature = "room")]
+#[path = "cartridge_run/room.rs"]
+mod room;
+
 #[cfg(feature = "rdp")]
 #[path = "cartridge_run/coverage_restore.rs"]
 mod coverage_restore;

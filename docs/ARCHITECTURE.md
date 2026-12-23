@@ -86,8 +86,8 @@ machinery while retaining their distinct instructions, clocks, memories and vect
 state. A native service need not fit a universal instruction IR to reuse useful
 contracts. Add interfaces when a diagnostic, compiler or service consumes them.
 
-The core, shared host library, headless binary and desktop binary forbid unsafe
-Rust in first-party production code. JNI, libretro and the renderer own their
+The core, shared host library, network room library, headless binary and
+desktop binary forbid unsafe Rust in first-party production code. JNI, libretro and the renderer own their
 foreign interfaces. The desktop [player service](../crates/pinch64-player/README.md)
 also owns [SDL audio calls](../crates/pinch64-player/src/audio.rs), including
 detaching the playback callback before its Rust state can be dropped.
@@ -128,6 +128,13 @@ compiled UI, view models, input and dialog integration, and presentation.
 The service can build and run its tests independently of Slint. Generated
 UI types, native handles and display strings stay out of the guest machine
 and durable state. Headless and libretro retain separate entry points.
+
+[`pinch64-room`](../crates/pinch64-room/src/lib.rs) owns the network link of a
+[private room](MULTIPLAYER.md#two-player-rooms): setup, encryption, both
+players' controller entries and what happens when one leaves. It knows
+session contracts and controller states, never a machine, and nothing in the
+core or `pinch64-host` depends on it. The caller runs the machine and paces
+it. Only the headless `room` feature uses it so far.
 
 Use typed requests and observations across the narrow UI boundary. Distinguish
 accepted from completed operations and preserve session/resource identity so
