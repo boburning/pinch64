@@ -511,7 +511,7 @@ mod tests {
     #[test]
     fn the_undo_row_keeps_focus_while_it_is_there() {
         let mut view = paused();
-        let mut progress = Progress {
+        let progress = Progress {
             page: Page::Progress,
             focus: Intent::UndoLoad,
             ..Progress::default()
