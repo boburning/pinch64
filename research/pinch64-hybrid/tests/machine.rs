@@ -261,6 +261,20 @@ const RELOADING: [u32; 10] = [
     0,
 ];
 
+/// An RSP wait whose read is in the slot of a branch that is never taken. A
+/// lap is four words, and none passes: the check takes no read in a slot.
+const IN_A_SLOT: [u32; 9] = [
+    0x4009_5000, // mfc0 t1, DPC_CURRENT
+    0x1400_ffff, // wait: bne zero, zero, wait
+    0x4008_5000, // mfc0 t0, DPC_CURRENT
+    0x1109_fffd, // beq t0, t1, wait
+    0,
+    0x254a_0001, // addiu t2, t2, 1
+    0x0100_4825, // or t1, t0, zero
+    0x0800_0001, // j wait
+    0,
+];
+
 /// Starts the RSP program `rsp`, which waits for DPC_CURRENT to change,
 /// counts in S1 to 3,000, gives the RDP 64 commands from RDRAM, then counts
 /// in S0. The commands are empty but for a Sync Full halfway, which raises
@@ -319,16 +333,18 @@ fn a_wait_for_the_rdp_ends_the_same_whether_or_not_its_laps_run() {
     // one lap too many would miss a change that the RSP counts.
     for rsp_half_ticks in [3, 1] {
         for compiled in [false, true] {
-            wait_both_ways(&COMPARING, 3, rsp_half_ticks, compiled);
-            wait_both_ways(&SUBTRACTING, 4, rsp_half_ticks, compiled);
-            wait_both_ways(&RELOADING, 4, rsp_half_ticks, compiled);
+            wait_both_ways(&COMPARING, 3, true, rsp_half_ticks, compiled);
+            wait_both_ways(&SUBTRACTING, 4, true, rsp_half_ticks, compiled);
+            wait_both_ways(&RELOADING, 4, true, rsp_half_ticks, compiled);
+            wait_both_ways(&IN_A_SLOT, 4, false, rsp_half_ticks, compiled);
         }
     }
 }
 
-/// `rsp` waits in laps of `lap` words. With `compiled`, the RSP's words
-/// other than the read run in compiled code once that is ready.
-fn wait_both_ways(rsp: &[u32], lap: u64, rsp_half_ticks: u32, compiled: bool) {
+/// `rsp` waits in laps of `lap` words, which pass at once if `passes`. With
+/// `compiled`, the RSP's words other than the read run in compiled code once
+/// that is ready.
+fn wait_both_ways(rsp: &[u32], lap: u64, passes: bool, rsp_half_ticks: u32, compiled: bool) {
     let start = |every_lap| {
         machine_of(
             image(&waiting_guest(rsp)),
@@ -373,6 +389,10 @@ fn wait_both_ways(rsp: &[u32], lap: u64, rsp_half_ticks: u32, compiled: bool) {
     }
     let (passed, stepped) = (stats(&mut passing), stats(&mut each));
     assert_eq!(stepped.rsp_poll_laps, 0);
+    if !passes {
+        assert_eq!(passed.rsp_poll_laps, 0);
+        return;
+    }
     // The RSP waits both before the commands and after they have arrived.
     assert!(before > 1000, "{before} laps before the commands");
     assert!(passed.rsp_poll_laps > before + 1000, "{passed:?}");

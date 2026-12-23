@@ -3,6 +3,7 @@
 //! What the host does must not change guest state: when it draws, how much it
 //! asks for at once, whether code is prepared, and restoring a snapshot.
 
+use pinch64_core::flat::Contract;
 use pinch64_core::{
     CartridgeImage, ExecutionExit, GuestTime, Machine, RdpCompletion, RdpOutput, RdpWrite,
     RunRequest, Snapshot,
@@ -319,7 +320,33 @@ fn list_guest() -> Vec<u32> {
 /// reads and writes the filled memory, once in a jump's delay slot. A timer
 /// interrupt counts in S4. S2 sums Count, so any change of guest time shows.
 fn guest() -> Vec<u32> {
+    guest_after(|_| {})
+}
+
+/// As [`guest`], and the RSP waits throughout for DPC_CURRENT to change,
+/// counting the changes in its own t2. A lap of the wait is three words.
+fn waiting_guest() -> Vec<u32> {
+    let rsp = [
+        mfc0(9, 10),
+        mfc0(8, 10), // wait: mfc0 t0, DPC_CURRENT
+        immediate(BEQ, 8, 9, 0xfffe),
+        0,
+        immediate(ADDIU, 10, 10, 1),
+        immediate(ORI, 8, 9, 0),
+        2 << 26 | 1, // j wait
+        0,
+    ];
+    guest_after(|words| {
+        put(words, 0xa400, 0x1000, &rsp);
+        put(words, 0xa408, 0, &[0]);
+        put(words, 0xa404, 0x10, &[1]);
+    })
+}
+
+/// `first` adds words that run once before the passes.
+fn guest_after(first: impl FnOnce(&mut Vec<u32>)) -> Vec<u32> {
     let mut words = vec![mtc0(ZERO, STATUS)];
+    first(&mut words);
     let handler = [
         mfc0(K0, COUNT),
         immediate(ADDIU, K0, K0, 5000),
@@ -709,5 +736,36 @@ fn a_field_request_keeps_to_its_budget() {
                 report.retired
             );
         }
+    }
+}
+
+#[test]
+fn a_wait_for_the_rdp_ends_the_same_around_drawing_pauses() {
+    // The RSP waits while the host draws each pass's fill, at once and
+    // deferred. At half a tick a word, laps also pass between arrivals.
+    for (rsp_half_ticks, defer) in [(3, false), (3, true), (1, false), (1, true)] {
+        let run = |every_lap| {
+            let mut run = Run::new(Host {
+                guest: waiting_guest,
+                defer,
+                options: Options {
+                    every_lap,
+                    contract: Contract {
+                        rsp_half_ticks,
+                        ..Contract::default()
+                    },
+                    ..Options::default()
+                },
+                ..Host::default()
+            });
+            let digests = run.digests();
+            assert!(run.pauses > 200, "{} drawing pauses", run.pauses);
+            (digests, run.machine.flat_engine().unwrap().1.rsp_poll_laps)
+        };
+        let (passing, laps) = run(false);
+        let (each, none) = run(true);
+        assert_eq!(passing, each);
+        assert!(laps > 100_000, "{laps} laps passed");
+        assert_eq!(none, 0);
     }
 }
