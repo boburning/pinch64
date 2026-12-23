@@ -117,7 +117,7 @@ Three rules keep the cost manageable:
 
 - Curated data may improve a game. It is never needed to run one, which is the fallback rule above.
 - Each entry records what checked it. An entry that fails its check is dropped, not worked around.
-- Curate where a measurement shows a gain. Phase A reports each game's A1 and A2 measures twice: for the automatic map alone, and for the map after the manual facts that A4 counts. Both are scored after discovery ends, so the scoring route stays hidden from it. The difference, set against the cost per fact, says whether curated maps are worth shipping. It is reported and is not a gate.
+- Curate where a measurement shows a gain. Phase A reports each game's A1 and A2 measures twice: for the automatic map alone, and for the map after the manual facts that A4 counts. Both are scored after discovery ends, so the scoring route and the coverage script stay hidden from it. The difference, set against the cost per fact, says whether curated maps are worth shipping. It is reported and is not a gate.
 
 This is an option to explore. Nothing else in this proposal waits for it.
 
@@ -213,16 +213,22 @@ Native builds are still tested, because they are the goal and because some hosts
 
 **Routes.** Each game has a scoring route, written and frozen before discovery starts and kept from the agents and tools that build the map. Discovery uses its own routes and machine play.
 
+**Coverage scripts.** Each game also has a coverage script, frozen with its route and kept from discovery in the same way. The owner agreed to this on December 23, as [recorded on #1887](https://github.com/boburning/pinch64/issues/1887#issuecomment-8010158577). No route was frozen and discovery had not started when A1 changed.
+
+- **Why.** A scoring route must give the same play on two machines whose timing differs. It therefore cannot hold a fight, or anything else that runs on its own clock. A draft of the first route showed this: it passed every check but the one that adds idle requests, where play on its own clock no longer met the fixed input. A route alone would show A1 less of a game's code than a player reaches.
+- **What it is.** Fixed input with no waits, written on the exact machine to include the play that the route leaves out, with a list of the events that play reaches. The list, and how each event is recognised, are frozen with the script.
+- **How it is used.** A1 runs it on the interpreted base runtime. Its play there may differ from its play on the exact machine, and the share counts what that run retires. The scoring agent reports which of the script's listed events the scored run reached; that is not gated. The script is never compared across machines. A2 and A3 do not use it.
+
 | Question | What an agent does | Frozen measure |
 |---|---|---|
-| A1. Can agents derive the code map without a decompilation? | Static analysis of the ROM, plus what the machine observed on discovery routes and machine play | On the scoring route, run on the interpreted base runtime, after the first action in play: the share of retired instructions that lie inside mapped functions. A function counts only if its range holds no other call target retired on that route. Against each key: reported function starts that are absent from it, and library names right, wrong and unknown |
+| A1. Can agents derive the code map without a decompilation? | Static analysis of the ROM, plus what the machine observed on discovery routes and machine play | Two shares per game, one on the scoring route's run and one on the coverage script's run, both on the interpreted base runtime: the share of that run's retired instructions that lie inside mapped functions. The route's run counts after its first action in play. The script's run counts from a request number frozen with the script. A function counts only if its range holds no other call target retired on that run. Against each key: reported function starts that are absent from it, and library names right, wrong and unknown |
 | A2. Does the map make a working native build? | Generate code from the map and the ROM before the run. Run it with the game's own kernel on the base runtime, with the interpreter covering the rest | Replay of the scoring route's bus log, with a checkpoint at every field: RAM and registers against the interpreter. The share of retired instructions that ran inside a compiled mapped function. The final state of a live run of the scoring route |
 | A3. Can a kit carry a gain that a player sees, checked on that game? | Find the highest slowdown-removal setting that passes the game's route. Or raise the frame rate by a method from a written catalogue, with no decompilation | Distinct game-drawn frames per guest second, in guest time. A frame is a flip to a picture that differs from the one before. The span lies between two named actions in play, chosen before the run |
 | A4. What does a game cost? | Record agent session hours, machine hours, CI minutes, and every manual fact and patch, per game. An agent session hour is an hour of wall time in which an agent session works on that game. Count work on shared tools separately. Keep a copy of the map from before the first manual fact. The scoring agent scores both maps after discovery. The gates use the final map | Median over the five, and the fifth against the first in the fixed order |
 
 **Gate.** All of:
 
-- A1: on each of the five games at least 95% of those retired instructions lie inside mapped functions. On the three keyed games at most 5% of reported function starts are absent from the key, and no library function has a wrong name. Recall of function starts against each key, and unknown names, are reported and not gated.
+- A1: on each of the five games, the share on the scoring route and the share on the coverage script are each at least 95%. On the three keyed games at most 5% of reported function starts are absent from the key, and no library function has a wrong name. Recall of function starts against each key, and unknown names, are reported and not gated.
 - A2: on at least three of the five games, every checkpoint matches, at least 95% of retired instructions ran inside a compiled mapped function, and the live native build ends the scoring route in the interpreted run's final state. Each of those games first passes its scoring route on the base runtime against the exact machine: named actions, audio and save. At least one of the three has no decompilation. The paired thread-CPU ratio of compiled against interpreted is reported and not gated.
 - A3, by either way, with the route's named actions, audio and save still passing and no generated or interpolated frames:
   - **Slowdown removed.** The steady rate is the most common count of frames per guest second on the exact machine in play. In each of two games there is a span where the exact machine and the base runtime without the setting both draw at least 15% fewer frames than the steady rate, and the kit run draws within 5% of it. Named actions keep their order and may come earlier.
@@ -353,6 +359,7 @@ The owner gave these answers in the planning session on 2026-12-22 and 2026-12-2
 | Removing the native CPU path | Not yet. Freeze it, and decide after the code generator comparison |
 | The wait-loop change in [#1856](https://github.com/boburning/pinch64/pull/1856) | Accept into the research branch after a review of its final head. Done: a third reviewer read the review fixes, the one sentence it required was changed, and the change was merged as `e97f7495` |
 | Paired base-runtime against ordinary run on a real GPU | Wanted before the order of graphics work and CPU work is treated as settled. It is not a gate: the order in [section 5](#5-phase-a--the-factory-test) stands as provisional until then. An agent session on the owner's Steam Deck runs it, so it needs no action by the owner. That session has given totals and the split inside the emulation thread, both in section 5. In wall time the order holds on that device. Confirmed by the owner on December 23: graphics work stays ahead of CPU work, and one more measurement, of what the publishing wait is, was agreed. That session has since reported it, also in section 5. The owner then authorized one research-only experiment on that wait, as D33 bounds it. That session ran it, and section 5 records the result: by the rule fixed before the run it is worth a proposal at one of two settings. The owner then parked it, as [section 7](#7-the-base-runtime) records. Nothing is adopted, and this authorizes no other graphics work |
+| Coverage scripts in phase A | December 23: each game also has a coverage script, and A1 applies on it as well as on the route. [Recorded on #1887](https://github.com/boburning/pinch64/issues/1887#issuecomment-8010158577) |
 | Order of the base runtime's gate | Work on it alongside phase A, not after. See [section 7](#7-the-base-runtime) |
 | The base runtime's work | Accepted: [section 7](#7-the-base-runtime) replaces the speed-test plan's next step, and a run on the owner's devices is a confirmation and not a gate |
 | Community codes | Lean: re-derive effects, do not copy Project64's files. Decide before any is shipped |
@@ -390,17 +397,17 @@ The [reuse audit](2026-12-22-reuse-audit.md) sorts the whole repository into reu
 | Cost per game does not fall | Phase B stop rule | Better guide and tools, machine play, then a smaller catalogue |
 | Agent-only gates pass and nobody wants the result | No interest after a preview | The early release and community notes; the owner confirmations |
 | Agents cannot judge how a gain feels | A fault that picture checks miss reaches players | Every switch is opt-in and says what checked it |
-| Answer keys or scoring routes leak into discovery | A1 scores that do not transfer to the unkeyed games | The A2 requirement for an unkeyed game; keys and scoring routes held by the scoring agent only |
+| Answer keys, scoring routes or coverage scripts leak into discovery | A1 scores that do not transfer to the unkeyed games | The A2 requirement for an unkeyed game; keys, scoring routes and coverage scripts held by the scoring agent only |
 
 ## 12. First issues to open
 
 1. Record the two decisions that phase A needs.
 2. Pass idle `DPC_CURRENT` waits on the base runtime. [#1856](https://github.com/boburning/pinch64/pull/1856) added this to the research branch with tests and the measurements in [section 5](#5-phase-a--the-factory-test). A Steam Deck run has given totals and the time split on a hardware GPU. Repeat the split in play when a host allows.
 3. Make CPU cost a setting and sweep it in heavy scenes in play; the attract-sequence sweep is done.
-4. Choose and freeze the five games, their scoring routes and the measures.
+4. Choose and freeze the five games, their scoring routes, their coverage scripts and the measures.
 5. Bus log and checkpointed replay under the coarse contract, with a running instruction counter and a bus-read hook.
 6. Code map in N64Recomp's symbol format: move the #1771 builder and recogniser onto the bus log and main's code record.
-7. Scoring tools: the scoring-route share, and the check against a decompilation key, with keys and scoring routes kept out of discovery.
+7. Scoring tools: the share on the scoring route and on the coverage script, and the check against a decompilation key, with keys, scoring routes and coverage scripts kept out of discovery.
 8. Whole functions compiled ahead of time with the game's own kernel, on one game.
 9. Oracle harness: a route format with named actions, comparison with a tolerance, distinct-frame counting and emulation-thread CPU time.
 10. Machine play from snapshots.
@@ -419,7 +426,8 @@ The [reuse audit](2026-12-22-reuse-audit.md) sorts the whole repository into reu
 - The hardware-GPU split in section 5 is six games in attract sequences on one Steam Deck, from a separate session whose raw logs were not read here. Its wall-time shares combine shares from untimed runs with waits from timed runs. The phase figures there are one round on the same device, also from that session's report: they locate the wait in one step and do not say how much of it is GPU drawing time. The experiment's figures are one round too, with the configurations run in a fixed order and not interleaved, and a rule that scores the better of two settings. The PC totals are from another separate session with a patched build, and its raw logs were not read here either.
 - The replay design was reviewed against the core and not built. Its log must also carry Count, Random and Cause reads, and floating-point Inexact must be masked.
 - 2× rendering has limits above native scale that are separate from D32: host Block and Tile uploads are off, interlaced fields keep native height, and scaled samples are lost on restore.
-- The thresholds in section 5 are proposals. No project result yet shows what share of play a map covers on a route it never saw.
+- The thresholds in section 5 are proposals. No project result yet shows what share of play a map covers on a route or script it never saw.
+- A coverage script is written on the exact machine and scored on the base runtime. Nothing gates that its play there still reaches what it was written for; the reported events show it.
 - N64Recomp, N64ModernRuntime, RT64 and N64Recomp-X were not built or run. Their capabilities are from their own documentation and source, read on December 22, and from the [ecosystem survey](../ECOSYSTEM.md#recompilation-and-native-ports). The first research branch needed patched copies of the recompiler and runtime.
 - RT64's README says emulator support is "not available in this repository yet" and that widescreen and frame interpolation have "limited game support". Whether it draws on software Vulkan is unknown. That a display-list renderer saves most of the graphics work is from general knowledge of such renderers, not from a measurement.
 - Community code counts are from a reading of Project64's files on December 22: about 28 titles with frame-rate or lag fixes and about 39 with widescreen.
