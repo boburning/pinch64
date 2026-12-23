@@ -151,7 +151,7 @@ fn hold(player: &mut Player, keys: u32, more: usize) {
     until_ran(player, target);
 }
 
-fn until_ran(player: &mut Player, target: usize) {
+fn until_ran(player: &Player, target: usize) {
     let begun = Instant::now();
     while requests(player) < target {
         assert!(begun.elapsed() < Duration::from_secs(60), "the game stands");
@@ -211,6 +211,8 @@ fn two_players_play_one_game_in_real_time() {
     hold(&mut guest, START, 20);
     hold(&mut host, 0, 20);
     hold(&mut guest, 0, 40);
+    until_ran(&host, 90);
+    until_ran(&guest, 90);
     let rate = (requests(&host) - begun.1) as f64 / begun.0.elapsed().as_secs_f64();
     // Neither may run ahead of real time. A busy computer can be slower.
     assert!(rate < 66.0, "{rate} requests per second");
@@ -369,11 +371,19 @@ fn either_side_can_give_up_before_the_room_opens() {
         ports,
         delay: 1,
     };
-    assert!(enter(&mut host, &game, plan(ports)));
-    assert_eq!(
-        until(&mut host, quiet).problem,
-        Problem::Room(RoomProblem::Setup)
-    );
+    // Nor can an invitation name every address at once.
+    let everywhere = RoomPlan::Host {
+        address: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+        ports: ONE_EACH,
+        delay: 1,
+    };
+    for refused in [plan(ports), everywhere] {
+        assert!(enter(&mut host, &game, refused));
+        assert_eq!(
+            until(&mut host, quiet).problem,
+            Problem::Room(RoomProblem::Setup)
+        );
+    }
     assert!(enter(&mut host, &game, plan(ONE_EACH)));
     invitation(&mut host);
     host.finish().unwrap();
@@ -402,5 +412,24 @@ fn a_player_who_waits_is_told_and_can_still_end_the_game() {
         view.room.as_ref().unwrap().departed.is_some()
     });
     assert_eq!(view.phase, Phase::Playing);
+    end(&mut guest);
+}
+
+#[test]
+fn a_game_that_halts_halts_for_both_and_can_be_ended() {
+    let table = Table::new();
+    let game = table.folder.path().join("halts.z64");
+    // Load from an address that no device answers.
+    let code = vec![0x3c18_a490, 0x8f19_0000, 0x1000_ffff, 0];
+    std::fs::write(&game, guest::rom(code)).unwrap();
+    let (mut host, invite) = host(&game, ONE_EACH, 1);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    for player in [&mut host, &mut guest] {
+        let view = until(player, |view| view.phase == Phase::Interrupted);
+        assert_eq!(view.problem, Problem::GameStopped);
+        assert!(!player.request(Action::Restart));
+    }
+    assert_eq!(trace(&host), trace(&guest));
+    end(&mut host);
     end(&mut guest);
 }

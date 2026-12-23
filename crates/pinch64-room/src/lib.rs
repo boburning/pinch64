@@ -296,15 +296,28 @@ impl Guest {
     /// opens only if it equals the host's. The host waits two minutes for
     /// this, and answers it within seconds.
     pub fn accept(self, ours: &Contract) -> Result<Room, Error> {
+        Ok(self
+            .accept_unless(ours, || false)?
+            .expect("nothing stops this"))
+    }
+
+    /// As [`accept`](Self::accept), but `None` soon after `stop` says so,
+    /// which leaves the host.
+    pub fn accept_unless(
+        self,
+        ours: &Contract,
+        stop: impl Fn() -> bool,
+    ) -> Result<Option<Room>, Error> {
         self.link.accept(ours);
-        loop {
-            match self.link.answer(Duration::from_secs(1))? {
+        while !stop() {
+            match self.link.answer(Duration::from_millis(100))? {
                 None => {}
-                Some(Answer::Open) => return Ok(Room(self.link)),
+                Some(Answer::Open) => return Ok(Some(Room(self.link))),
                 Some(Answer::Refused(error)) => return Err(error),
                 Some(Answer::Offer(_)) => unreachable!("one offer per guest"),
             }
         }
+        Ok(None)
     }
 }
 

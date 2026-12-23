@@ -215,6 +215,10 @@ fn meet(
             ports,
             delay,
         } => {
+            if address.ip().is_unspecified() {
+                report_error!("room: the invitation must name an address of this computer");
+                return Err(Problem::Room(RoomProblem::Setup));
+            }
             let guest = ports.map(|seat| seat == RoomSeat::Guest);
             let connected = ports.map(|seat| seat != RoomSeat::Empty);
             let contract = machine.contract(connected, delay);
@@ -259,7 +263,10 @@ fn meet(
                 ..RoomView::default()
             };
             let contract = machine.contract(offer.connected(), offer.delay());
-            let room = guest.accept(&contract).map_err(|error| problem(&error))?;
+            let room = guest
+                .accept_unless(&contract, stopped)
+                .map_err(|error| problem(&error))?
+                .ok_or(Problem::None)?;
             Ok((room, view))
         }
     }
@@ -380,17 +387,10 @@ impl Run {
         ));
         let ports = match room.take(Duration::ZERO) {
             Some(ports) => ports,
-            None => {
-                let Some(ports) = await_other(exchange, requests, wake, room) else {
-                    return Step::Ended;
-                };
-                // This machine is ahead of the other one by the time it
-                // waited. Go on from here instead of repaying that time,
-                // which would only end in the next wait.
-                self.pacer = Pacer::new(60.0);
-                self.repaying = false;
-                ports
-            }
+            None => match await_other(exchange, requests, wake, room) {
+                Some(ports) => ports,
+                None => return Step::Ended,
+            },
         };
         let start = Instant::now();
         let before = machine.session.machine().observe_cpu().time.ticks();

@@ -92,9 +92,8 @@ and are refused, a pause for a lost gamepad included. Fast-forward, slow
 motion and the GameShark button do nothing. This player's controllers, from
 the first on, play its ports in order.
 
-[The worker](src/player/room.rs) runs requests at the guest's own pace. When
-it has to wait for the other player's controllers, it goes on from there
-instead of catching up, so the player who is ahead falls back to the other.
+[The worker](src/player/room.rs) runs requests at the guest's own pace. A
+wait for the other player's controllers is repaid like any other lag.
 `RoomView::waiting` reports a wait of a quarter second or more, and
 `RoomView::departed` a player who is gone, after which the game goes on with
 that player's controllers at rest.

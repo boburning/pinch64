@@ -611,9 +611,9 @@ controller script ([qualification](TESTING.md#network-rooms)).
 - **Progress.** The player service starts every room without a save or Paks
   and keeps nothing of it. Pause, restart, save states, cheats and the speed
   controls do not work in a room.
-- **Pace.** Each player runs at the game's own pace. One who had to wait for
-  the other's entry goes on from there, so neither catches up into the next
-  wait.
+- **Pace.** Each player runs at the game's own pace and repays a wait for
+  the other's entry like any other lag. The one who is ahead waits, so both
+  go at the speed of the slower.
 - **Bounds.** Setup messages, connections waiting to be admitted, entries
   held and every step of the setup are limited. A datagram that no player
   sends ends the link. Eight connections without the invitation, renewed
