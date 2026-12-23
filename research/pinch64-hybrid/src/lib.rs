@@ -50,6 +50,9 @@ struct Ctx {
     branch_pc: u64,
     resume_pc: u64,
     left: i64,
+    fetched: *mut u32,
+    fills: u64,
+    fill_cost: i64,
     slot: u32,
     cop1: u32,
     fast_fp: u32,
@@ -117,8 +120,9 @@ impl Options {
     /// `PINCH64_HYBRID=interpret|rsp|prepare`, `PINCH64_HYBRID_CACHE=DIR`,
     /// `PINCH64_HYBRID_FIXED=1`, `PINCH64_HYBRID_COMPILER=clang|cranelift`,
     /// `PINCH64_HYBRID_WITHHOLD=N`, `PINCH64_HYBRID_SLICE=TICKS`,
-    /// `PINCH64_HYBRID_CPU=QUARTER_TICKS` (4 or more), `PINCH64_HYBRID_RSP=HALF_TICKS` and
-    /// `PINCH64_HYBRID_EVERY_LAP=1`.
+    /// `PINCH64_HYBRID_CPU=QUARTER_TICKS` (4 or more),
+    /// `PINCH64_HYBRID_FILL=INSTRUCTIONS`, `PINCH64_HYBRID_RSP=HALF_TICKS`
+    /// and `PINCH64_HYBRID_EVERY_LAP=1`.
     /// `None` when the runtime is not requested.
     pub fn from_environment() -> Option<Self> {
         let mode = std::env::var("PINCH64_HYBRID").ok()?;
@@ -138,6 +142,9 @@ impl Options {
         }
         if let Some(cost) = number("PINCH64_HYBRID_CPU") {
             contract.cpu_quarter_ticks = cost;
+        }
+        if let Some(cost) = number("PINCH64_HYBRID_FILL") {
+            contract.fill_instructions = cost;
         }
         if let Some(cost) = number("PINCH64_HYBRID_RSP") {
             contract.rsp_half_ticks = cost;
@@ -699,6 +706,9 @@ impl FlatEngine for Hybrid {
             branch_pc: burst.slot.map_or(0, |slot| slot.0),
             resume_pc: burst.slot.map_or(0, |slot| slot.1),
             left: burst.left,
+            fetched: burst.fetched.as_mut_ptr(),
+            fills: 0,
+            fill_cost: burst.fill_instructions.into(),
             slot: burst.slot.is_some().into(),
             cop1: burst.cop1.into(),
             fast_fp: burst.fast_fp.into(),
@@ -733,6 +743,7 @@ impl FlatEngine for Hybrid {
         let exit = unsafe { hybrid_burst(&raw mut context, find) };
         burst.pc = context.pc;
         burst.left = context.left;
+        burst.fills = context.fills;
         burst.slot = (context.slot != 0).then_some((context.branch_pc, context.resume_pc));
         let counters = &mut self.code.as_mut().expect("created above").counters;
         counters.interpreted += context.interpreted;

@@ -5,6 +5,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+/// Bytes in an instruction cache line.
+const LINE: usize = pinch64_core::flat::FETCH_LINE;
+
+/// The C statement for a completed instruction in KSEG0.
+fn fetched(pc: u32) -> String {
+    format!("fetched(c, {:#x}u);", pc & 0x1fff_ffff)
+}
+
 const MAX_WORDS: usize = 2048;
 const MAX_BLOCK: usize = 64;
 const JUMP_REACH: u32 = 0x2000;
@@ -279,7 +287,8 @@ impl Region {
         }
         writeln!(
             out,
-            "L{start:x}: if (UNLIKELY(c->left < {length})) {}",
+            "L{start:x}: if (UNLIKELY(c->left < {length} + {} * c->fill_cost)) {}",
+            (start as usize % LINE / 4 + length).div_ceil(LINE / 4),
             leave(start)
         )
         .unwrap();
@@ -292,6 +301,11 @@ impl Region {
                 call(*word, 0)
             )
             .unwrap();
+            // The rest of a line is then held, as only a completed
+            // instruction of another line replaces it.
+            if index == 0 || *pc as usize % LINE == 0 {
+                writeln!(out, "  {}", fetched(*pc)).unwrap();
+            }
         }
         let go = |target: u32| {
             if leaders.contains(&target) {
@@ -322,6 +336,7 @@ impl Region {
                 call(slot, 1),
                 pc + 4
             );
+            write!(text, " {}", fetched(pc + 4)).unwrap();
             if stores {
                 write!(
                     text,
@@ -331,15 +346,18 @@ impl Region {
             }
             text
         };
+        if word >> 26 == 0x11 {
+            writeln!(
+                out,
+                "  if (UNLIKELY(!c->cop1)) {{ c->left += 2; c->pc = sx({pc:#x}u); return INTERPRET; }}"
+            )
+            .unwrap();
+        }
+        if body.is_empty() || pc as usize % LINE == 0 {
+            writeln!(out, "  {}", fetched(pc)).unwrap();
+        }
         match transfer {
             Kind::Branch { likely, .. } => {
-                if word >> 26 == 0x11 {
-                    writeln!(
-                        out,
-                        "  if (UNLIKELY(!c->cop1)) {{ c->left += 2; c->pc = sx({pc:#x}u); return INTERPRET; }}"
-                    )
-                    .unwrap();
-                }
                 let (target, after) = (branch_target(pc, word), pc + 8);
                 writeln!(out, "  if (taken(c, r, {word:#010x}u, sx({pc:#x}u))) {{").unwrap();
                 writeln!(out, "    {}", run_slot(&format!("sx({target:#x}u)"))).unwrap();

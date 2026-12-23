@@ -31,7 +31,7 @@ AI int arrive(Ctx *c, u64 pc) {
 // prepared code, at the end of the quantum or where the reference must step.
 int hybrid_interpret(Ctx *c) {
   u64 *r = c->r, pc = c->pc;
-  const s64 start = c->left;
+  const u64 start = completed(c);
   int why;
   for (;;) {
     if (c->left <= 0) { why = QUANTUM; break; }
@@ -42,6 +42,7 @@ int hybrid_interpret(Ctx *c) {
     if (kind == NOT_BRANCH) {
       if (UNLIKELY(!op(c, r, w, 1))) { why = STEP; break; }
       c->left--;
+      fetched(c, (u32)(p - c->ram));
       pc += 4;
       continue;
     }
@@ -76,6 +77,7 @@ int hybrid_interpret(Ctx *c) {
       break;
     }
     c->left--;
+    fetched(c, (u32)(p - c->ram));
     if (run_slot) {
       const u32 s = q ? be32(q) : 0;
       if (UNLIKELY(!q || branch_kind(s) != NOT_BRANCH || !op(c, r, s, 1))) {
@@ -87,12 +89,13 @@ int hybrid_interpret(Ctx *c) {
         break;
       }
       c->left--;
+      fetched(c, (u32)(q - c->ram));
     }
     pc = target;
     if (arrive(c, pc)) { why = NEXT; break; }
   }
   c->pc = pc;
-  c->interpreted += start - c->left;
+  c->interpreted += completed(c) - start;
   return why;
 }
 
@@ -105,6 +108,7 @@ static int run_burst(Ctx *c, Region (*find)(void *, u32)) {
     c->slot = 0;
     c->pc = c->resume_pc;
     c->left--;
+    fetched(c, (u32)(p - c->ram));
     c->interpreted++;
   }
   arrive(c, c->pc);
@@ -117,10 +121,10 @@ static int run_burst(Ctx *c, Region (*find)(void *, u32)) {
       if (!region) visit(c, c->pc);
     }
     if (region) {
-      const s64 before = c->left;
+      const u64 before = completed(c);
       c->stale = 0;
       const int why = region(c);
-      c->native += before - c->left;
+      c->native += completed(c) - before;
       c->native_calls++;
       if (why == STEP) return STEP;
       if (why == NEXT) continue;

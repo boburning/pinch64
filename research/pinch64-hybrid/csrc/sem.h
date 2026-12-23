@@ -41,6 +41,10 @@ typedef struct Ctx {
   const u8 *code_lines;
   u64 pc, branch_pc, resume_pc;
   s64 left;
+  // The line, plus one, in each line of the guest's instruction cache.
+  u32 *fetched;
+  u64 fills;
+  s64 fill_cost;
   u32 slot, cop1, fast_fp, full;
   u32 (*fill)(void *, u32);
   void *fill_with;
@@ -84,6 +88,20 @@ AI u32 page(Ctx *c, u64 va, u32 refuse) {
   }
   return e;
 }
+
+// An instruction at physical address PA completed: fill its line if absent.
+AI void fetched(Ctx *c, u32 pa) {
+  u32 *held = &c->fetched[pa >> 5 & 511];
+  const u32 line = (pa >> 5) + 1;
+  if (UNLIKELY(*held != line)) {
+    *held = line;
+    c->left -= c->fill_cost;
+    c->fills++;
+  }
+}
+
+// Instructions completed, up to a constant.
+AI u64 completed(const Ctx *c) { return 0 - (u64)c->left - c->fills * (u64)c->fill_cost; }
 
 AI int load_at(Ctx *c, u64 va, u32 *pa) {
   u32 e = page(c, va, NO_READ);

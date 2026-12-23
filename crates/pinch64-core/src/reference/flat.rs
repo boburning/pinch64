@@ -11,8 +11,12 @@
 //! below.
 //!
 //! The declared contract (C2) differs from the reference one:
-//! * no guest cache is modeled, so memory is coherent and CACHE does nothing;
-//! * each engine instruction takes [`Contract::cpu_quarter_ticks`];
+//! * no guest cache holds data, so memory is coherent and CACHE does nothing;
+//! * each engine instruction takes [`Contract::cpu_quarter_ticks`]. One whose
+//!   line is not among those that the VR4300's instruction cache would hold
+//!   ([`FETCH_LINES`]) also takes the time of [`Contract::fill_instructions`].
+//!   Reference steps and CACHE neither read nor change that record. Loads,
+//!   stores, multiplies and floating point have no cost of their own;
 //! * the FPU Inexact flag is not maintained by the engine;
 //! * the CPU runs a slice of up to [`Contract::slice`] ticks, then the RSP
 //!   runs to the same time, then the devices due by then act. A slice ends
@@ -50,6 +54,8 @@ pub struct Contract {
     /// Cost of an engine instruction in quarter CPU ticks. At least 4, so that
     /// a resumed delay slot always ends the slice that its branch ended.
     pub cpu_quarter_ticks: u32,
+    /// Cost of an instruction line fill, in engine instructions.
+    pub fill_instructions: u32,
     /// Cost of an RSP word in half CPU ticks. At least 1.
     pub rsp_half_ticks: u32,
 }
@@ -64,7 +70,8 @@ impl Default for Contract {
     fn default() -> Self {
         Self {
             slice: 3072,
-            cpu_quarter_ticks: 7,
+            cpu_quarter_ticks: 6,
+            fill_instructions: 29,
             rsp_half_ticks: 3,
         }
     }
@@ -84,6 +91,11 @@ pub const UNFILLED: u32 = 4;
 /// Deferred RDP output is the only reason for `NO_READ` or `NO_WRITE`.
 pub const GUARD_READ: u32 = NO_READ << 3;
 pub const GUARD_WRITE: u32 = NO_WRITE << 3;
+
+/// Lines in the VR4300's direct-mapped instruction cache.
+pub const FETCH_LINES: usize = 512;
+/// Bytes in each.
+pub const FETCH_LINE: usize = 32;
 
 /// One burst's view of the machine. Every field is guest state except the
 /// page map, which holds host translations.
@@ -108,8 +120,15 @@ pub struct FlatBurst<'a> {
     pub pc: u64,
     /// `(branch_pc, resume_pc)` when the PC is a live delay slot.
     pub slot: Option<(u64, u64)>,
-    /// Instructions left. A final delay slot can pass zero.
+    /// Time left, in instructions. A final delay slot or fill can pass zero.
     pub left: i64,
+    /// The physical line, plus one, that each instruction cache line holds.
+    /// An instruction from another line replaces it once it completes.
+    pub fetched: &'a mut [u32; FETCH_LINES],
+    /// What each replacement takes from `left`.
+    pub fill_instructions: u32,
+    /// Replacements made.
+    pub fills: u64,
     pub cop1: bool,
     /// Nearest rounding with Inexact not enabled.
     pub fast_fp: bool,
@@ -180,6 +199,8 @@ pub trait FlatEngine: Send {
 pub struct FlatStats {
     pub bursts: u64,
     pub burst_instructions: u64,
+    /// Instruction lines filled.
+    pub fills: u64,
     pub steps: u64,
     /// Reference steps by primary opcode.
     pub step_opcodes: [u64; 64],
@@ -200,6 +221,7 @@ impl Default for FlatStats {
         Self {
             bursts: 0,
             burst_instructions: 0,
+            fills: 0,
             steps: 0,
             step_opcodes: [0; 64],
             idle_ticks: 0,
@@ -216,7 +238,7 @@ impl Default for FlatStats {
 /// The runtime's own guest-visible state, which snapshots and digests carry.
 /// A request, drawing pause or stop address can leave a slice unfinished. It
 /// continues from here, so guest timing does not depend on the host.
-#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FlatMode {
     contract: Contract,
     engaged: bool,
@@ -226,6 +248,8 @@ pub(crate) struct FlatMode {
     rsp_time: u64,
     /// Quarter ticks of engine instructions that guest time does not show yet.
     cpu_carry: u64,
+    /// [`FlatBurst::fetched`]. Empty until the runtime takes over.
+    fetched: Vec<u32>,
 }
 
 impl FlatMode {
@@ -233,9 +257,11 @@ impl FlatMode {
         self.engaged
     }
 
-    /// Whether a restored contract and carry are in range.
+    /// Whether a restored contract, carry and line record are in range.
     pub(crate) fn valid(&self) -> bool {
-        !self.engaged || self.contract.valid() && self.cpu_carry < 4
+        !self.engaged || self.contract.valid()
+                && self.cpu_carry < 4
+                && self.fetched.len() == FETCH_LINES
     }
 
     /// The earliest time at which the guest can next observe the DPC. The
@@ -254,10 +280,14 @@ impl FlatMode {
             hash.update(b"FLAT\0");
             hash.update(self.contract.slice.to_be_bytes());
             hash.update(self.contract.cpu_quarter_ticks.to_be_bytes());
+            hash.update(self.contract.fill_instructions.to_be_bytes());
             hash.update(self.contract.rsp_half_ticks.to_be_bytes());
             hash.update(self.slice_end.to_be_bytes());
             hash.update(self.rsp_time.to_be_bytes());
             hash.update(self.cpu_carry.to_be_bytes());
+            for line in &self.fetched {
+                hash.update(line.to_be_bytes());
+            }
         }
     }
 }
@@ -497,6 +527,7 @@ impl Machine {
             slice_end: 0,
             rsp_time: 2 * now,
             cpu_carry: 0,
+            fetched: vec![0; FETCH_LINES],
         };
         if let Some(flat) = self.flat.as_mut() {
             flat.stats.engaged_at = Some(now);
@@ -949,13 +980,24 @@ impl Machine {
                 .delay_slot
                 .map(|slot| (slot.branch_pc.0, slot.resume_pc.0)),
             left,
+            fetched: self
+                .flat_mode
+                .fetched
+                .as_mut_slice()
+                .try_into()
+                .expect("engaged"),
+            fill_instructions: self.flat_mode.contract.fill_instructions,
+            fills: 0,
             cop1,
             fast_fp: cop1 && *fcsr & (3 | 1 << 7) == 0,
             full_fpr: cop0.full_fpr_width(),
             fcsr,
         };
         let exit = engine.burst(&mut burst);
-        let count = (left - burst.left).cast_unsigned();
+        let fills = burst.fills;
+        // Fills take time, but only instructions count as retired.
+        let time = (left - burst.left).cast_unsigned();
+        let count = time - fills * u64::from(burst.fill_instructions);
         self.cpu.pc = VirtualAddress(burst.pc);
         self.cpu.delay_slot = burst.slot.map(|(branch, resume)| DelaySlot {
             branch_pc: VirtualAddress(branch),
@@ -963,12 +1005,13 @@ impl Machine {
         });
         flat.stats.bursts += 1;
         flat.stats.burst_instructions += count;
+        flat.stats.fills += fills;
         flat.engine = Some(engine);
         self.flat = Some(flat);
         if count != 0 {
             self.cop0.as_mut().expect("checked").tlb.advance_by(count);
             self.cpu_stall.as_mut().expect("checked").cop1_result = None;
-            let quarters = self.flat_mode.cpu_carry + count * cost;
+            let quarters = self.flat_mode.cpu_carry + time * cost;
             self.flat_mode.cpu_carry = quarters % 4;
             self.pass_flat_time(now + quarters / 4);
         }

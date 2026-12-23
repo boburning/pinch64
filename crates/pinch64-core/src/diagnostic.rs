@@ -1019,7 +1019,7 @@ impl Machine {
             index_writeback: self.index_writeback.remaining(self.cpu.time.ticks()),
             sp_status_write: self.sp_status_write.remaining(self.cpu.time.ticks()),
             #[cfg(feature = "flat-runtime")]
-            flat_mode: self.flat_mode,
+            flat_mode: self.flat_mode.clone(),
         }
     }
 
@@ -1028,7 +1028,7 @@ impl Machine {
         self.ram.clone_from(&snapshot.state.ram);
         self.replace_hidden_rdram(snapshot.state.hidden_rdram.clone());
         #[cfg(feature = "flat-runtime")]
-        self.flat_restored(snapshot.state.flat_mode);
+        self.flat_restored(snapshot.state.flat_mode.clone());
     }
 
     /// Restore a one-use checkpoint, taking over both RDRAM buffers.
@@ -1037,7 +1037,7 @@ impl Machine {
         self.ram = snapshot.state.ram;
         self.replace_hidden_rdram(snapshot.state.hidden_rdram);
         #[cfg(feature = "flat-runtime")]
-        self.flat_restored(snapshot.state.flat_mode);
+        self.flat_restored(snapshot.state.flat_mode.clone());
     }
 
     fn replace_hidden_rdram(&mut self, bytes: Option<Box<[u8]>>) {

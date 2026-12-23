@@ -561,6 +561,22 @@ fn list_guest() -> Vec<u32> {
     words
 }
 
+/// Calls a function `distance` bytes past the call, over and over.
+fn calling_guest(distance: usize) -> Vec<u32> {
+    let mut words = vec![mtc0(ZERO, STATUS), immediate(ADDIU, 0, S1, 0)];
+    // Each side then lies within one line.
+    while !words.len().is_multiple_of(8) {
+        words.push(0);
+    }
+    let pass = words.len();
+    let function = LOAD + (4 * pass + distance) as u32;
+    let jump = |target: u32, link: u32| (2 | link) << 26 | (target >> 2 & 0x03ff_ffff);
+    words.extend([jump(function, 1), 0, jump(LOAD + 4 * pass as u32, 0), 0]);
+    words.resize(pass + distance / 4, 0);
+    words.extend([JR_RA, immediate(ADDIU, S1, S1, 1)]);
+    words
+}
+
 /// Each pass submits a fill of 0x200000 to the RDP, waits a varying time, and
 /// reads and writes the filled memory, once in a jump's delay slot. A timer
 /// interrupt counts in S4. S2 sums Count, so any change of guest time shows.
@@ -650,6 +666,8 @@ fn guest_after(first: impl FnOnce(&mut Vec<u32>)) -> Vec<u32> {
     ]);
     let branch = words.len() as u32;
     words.extend([immediate(BEQ, 0, 0, pass as u32 - branch - 1), 0]);
+    // The function replaces the cache line that holds the call.
+    words.resize(call + 0x1000, 0);
     let function = LOAD + 4 * words.len() as u32;
     words[call] = 3 << 26 | (function >> 2 & 0x03ff_ffff);
     words.extend([immediate(LW, T4, T6, 64), JR_RA, addu(S0, S0, T6)]);
@@ -923,7 +941,7 @@ fn steps_within_a_slice_do_not_depend_on_the_host() {
 }
 
 fn compare_hosts(name: &str, guest: fn() -> Vec<u32>) {
-    for cpu_quarter_ticks in [4, 7, 8] {
+    for cpu_quarter_ticks in [4, 6, 7] {
         let digests = |defer, request, restore_every| {
             let mut run = Run::new(Host {
                 guest,
@@ -981,7 +999,7 @@ fn an_interrupt_comes_before_the_device_access_that_finds_it() {
 /// Parts of a tick are carried, so that code costs the same however slices,
 /// requests and snapshots divide it.
 #[test]
-fn instructions_cost_one_and_three_quarter_ticks() {
+fn instructions_cost_one_and_a_half_ticks() {
     for request in [None, Some(1), Some(7)] {
         let mut run = Run::new(Host {
             guest: list_guest,
@@ -992,12 +1010,47 @@ fn instructions_cost_one_and_three_quarter_ticks() {
         let start = (run.machine.observe_cpu().time, run.register(S1));
         run.run_until(GuestTime::from_ticks(5_000_000));
         let ticks = run.machine.observe_cpu().time.ticks() - start.0.ticks();
-        // A pass is six instructions, 42 quarter ticks, and each end can be
+        // A pass is six instructions, 36 quarter ticks, and each end can be
         // within a pass.
         let passes = run.register(S1) - start.1;
         assert!(
-            (4 * ticks).abs_diff(42 * passes) <= 44,
+            (4 * ticks).abs_diff(36 * passes) <= 38,
             "{ticks} in {passes} passes"
+        );
+    }
+}
+
+/// The VR4300's instruction cache is direct mapped, with 16 KiB in lines of 32
+/// bytes. A call between two places 16 KiB apart fills both lines each pass,
+/// at 29 instructions of 1.5 ticks each. One line further on, it fills none.
+#[test]
+fn a_call_that_shares_a_cache_line_index_pays_for_two_fills() {
+    let pass_quarters = |distance: usize, request| {
+        let mut run = Run::new(Host {
+            guest: if distance == 0x4000 {
+                || calling_guest(0x4000)
+            } else {
+                || calling_guest(0x4020)
+            },
+            request,
+            ..Host::default()
+        });
+        run.run_until(GuestTime::from_ticks(8_000_000));
+        let start = (run.machine.observe_cpu().time, run.register(S1));
+        run.run_until(GuestTime::from_ticks(9_000_000));
+        let ticks = run.machine.observe_cpu().time.ticks() - start.0.ticks();
+        4.0 * ticks as f64 / (run.register(S1) - start.1) as f64
+    };
+    for request in [None, Some(1), Some(7)] {
+        // Six instructions: a call, a return and a jump, each with its slot.
+        let (shared, apart) = (
+            pass_quarters(0x4000, request),
+            pass_quarters(0x4020, request),
+        );
+        assert!((apart - 36.0).abs() < 0.1, "{apart} at request {request:?}");
+        assert!(
+            (shared - 36.0 - 2.0 * 29.0 * 6.0).abs() < 0.5,
+            "{shared} at request {request:?}"
         );
     }
 }
