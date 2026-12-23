@@ -275,6 +275,22 @@ fn a_second_guest_hears_that_the_host_is_busy() {
     assert_eq!(refusal(Guest::join(&invite, SOON)), Error::Busy);
 }
 
+/// Whichever of them the host takes first.
+#[test]
+fn of_two_guests_at_once_one_hears_that_the_host_is_busy() {
+    let (mut host, invite) = host(agreed(2));
+    let guests = [(); 2].map(|()| {
+        let invite = invite.clone();
+        std::thread::spawn(move || Guest::join(&invite, SOON)?.accept(&agreed(2)))
+    });
+    let _ours = joined(&mut host);
+    let rooms = guests.map(|guest| guest.join().unwrap());
+    assert_eq!(rooms.iter().filter(|room| room.is_ok()).count(), 1);
+    for error in rooms.into_iter().filter_map(Result::err) {
+        assert_eq!(error, Error::Busy);
+    }
+}
+
 /// A host that greets a guest and then says nothing more.
 #[test]
 fn a_guest_does_not_wait_for_a_mute_host() {

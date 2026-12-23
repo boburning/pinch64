@@ -224,7 +224,9 @@ jobs:
           cargo test --locked -p pinch64-core --lib
           cargo test --locked -p pinch64-headless --features native-rsp --test cartridge_run rsp_
       - name: Play a network room between two processes
-        run: cargo test --locked -p pinch64-headless --features room --test cartridge_run room::
+        run: >-
+          cargo test --locked -p pinch64-headless --features room
+          --test cartridge_run room::
       - name: Build the headless executable
         run: cargo build --locked -p pinch64-headless
       - name: Run the workspace tests

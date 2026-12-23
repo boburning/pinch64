@@ -69,8 +69,8 @@ pub struct RoomArgs {
     /// first usable Vulkan device (requires the `rdp` build feature).
     #[arg(long)]
     render: bool,
-    /// Give up when the other player does not come or answer, or is there
-    /// but sends nothing that a request needs, for this many seconds.
+    /// Give up when the other player does not come, or is in the room but
+    /// sends nothing that a request needs, for this many seconds.
     #[arg(long, value_name = "SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=3600))]
     wait: u64,
     /// Output encoding.

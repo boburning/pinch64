@@ -14,6 +14,7 @@
 //!
 //! On a difference the host closes the connection instead of the last one.
 
+use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
@@ -137,11 +138,15 @@ impl Link {
             let _ = sender.send(Ok(at));
             tokio::select! {
                 () = shared.left() => {}
-                (connection, _stream) = welcome(&endpoint, &offer, secret, &answers) => {
+                welcomed = welcome(&endpoint, &offer, secret, &answers) => {
+                    // Without one the socket failed. Ending says so.
+                    let Some((connection, _stream)) = welcomed else {
+                        return;
+                    };
                     open(&shared, &answers, offer.ledger(true));
                     tokio::select! {
                         () = play(&connection, &shared) => {}
-                        () = turn_away(&endpoint) => {}
+                        never = turn_away(&endpoint) => match never {},
                     }
                 }
             }
@@ -186,7 +191,13 @@ impl Link {
                     };
                     answered.set(true);
                     let offered = ask(&connection, secret).await;
-                    let (stream, offer) = offered.ok_or(()).or_else(|()| refused(&connection))?;
+                    let (stream, offer) =
+                        offered.ok_or(()).or_else(|()| match refused(&connection) {
+                            // It opened its room, or closed its door, before it
+                            // came to this guest.
+                            Err(Error::Gone(Reason::Left)) => Err(Error::Busy),
+                            refused => refused,
+                        })?;
                     Ok::<_, Error>((connection, stream, offer))
                 };
                 let (connection, stream, offer) =
@@ -344,13 +355,14 @@ fn client_address(host: SocketAddr) -> SocketAddr {
     SocketAddr::new(ip, 0)
 }
 
-/// Admit guests one at a time until one agrees.
+/// Admit guests one at a time until one agrees, or give `None` when the
+/// endpoint no longer works.
 async fn welcome(
     endpoint: &Endpoint,
     offer: &Offer,
     secret: [u8; 16],
     answers: &mpsc::Sender<Answer>,
-) -> (Connection, (SendStream, RecvStream)) {
+) -> Option<(Connection, (SendStream, RecvStream))> {
     // Strangers connect beside each other, so that a few who stall keep
     // nobody out.
     let mut strangers = JoinSet::new();
@@ -379,10 +391,10 @@ async fn welcome(
                 let settled = tokio::time::timeout(DECISION, propose(&connection, stream, offer));
                 let settled = tokio::select! {
                     settled = settled => settled,
-                    () = turn_away(endpoint) => return std::future::pending().await,
+                    never = turn_away(endpoint) => match never {},
                 };
                 match settled {
-                    Ok(Ok(stream)) => return (connection, stream),
+                    Ok(Ok(stream)) => return Some((connection, stream)),
                     Ok(Err(error)) => {
                         let _ = answers.send(Answer::Refused(error));
                     }
@@ -392,16 +404,18 @@ async fn welcome(
                     }
                 }
             }
+            else => return None,
         }
     }
 }
 
-/// Refuse whoever comes while the host is busy with a guest or a room. Ends
-/// only when the endpoint is closed.
-async fn turn_away(endpoint: &Endpoint) {
+/// Refuse whoever comes while the host is busy with a guest or a room.
+async fn turn_away(endpoint: &Endpoint) -> Infallible {
     while let Some(incoming) = endpoint.accept().await {
         incoming.refuse();
     }
+    // The endpoint no longer works, which its connection reports itself.
+    std::future::pending().await
 }
 
 /// Whether a guest showed the secret, comparing every byte whatever differs.
