@@ -13,8 +13,8 @@ The December 20 owner-approved priority is the
 [prepared-native gameplay and transfer proof](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
 under #3/#4 (E20). Earlier experiments below retain their measured scope and
 dispositions; their reopening criteria do not gate this distinct runtime proof.
-On December 23 the owner closed the E20 checkpoints as superseded, not as
-passed, and approved a per-game factory test as headless research
+The owner's decision recorded on December 23 closed the E20 checkpoints as
+superseded, not as passed, and approved a per-game factory test as headless research
 ([D33](DECISIONS.md#d33-delivery-boundaries)). Text below that names E20 as
 the current work is kept as the record of December 20 to 22.
 
@@ -973,8 +973,9 @@ From December 23 the current native work is the **per-game factory test** and
 the base runtime's gate, under [D33](DECISIONS.md#d33-delivery-boundaries) and
 the [plan's status](IMPLEMENTATION_PLAN.md#december-23-status). No further
 recognizers or compiled CPU units are added to the ordinary machine under #10,
-and the native CPU path stays frozen with its coverage. The rest of this
-section records the work it replaced.
+and the native CPU path stays frozen with its coverage. The next two
+paragraphs record the checkpoints it replaced. The limits in the last
+paragraph still apply.
 
 Until December 23 the native work was **E20 prepared gameplay and transfer**, owned by
 [#3](https://github.com/boburning/pinch64/issues/3) and

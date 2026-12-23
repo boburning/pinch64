@@ -61,8 +61,8 @@ under M6-01/02. Evaluate reusable translator/runtime components, useful gameplay
 and preparation, then a frozen different-workload test before product adoption.
 On December 22 a second candidate [passed the transfer test declared for
 it](#december-22-status), with little gain from native code. That is not a pass
-of the E20 checkpoints. On December 23 the owner closed those checkpoints as
-superseded and approved the [factory test](#december-23-status) as headless
+of the E20 checkpoints. The owner's decision recorded on December 23 closed
+those checkpoints as superseded and approved the [factory test](#december-23-status) as headless
 research ([D33](DECISIONS.md#d33-delivery-boundaries)).
 Ordinary-player delivery continues alongside this bounded research.
 
@@ -799,8 +799,8 @@ The tracked expansion packages are:
 
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
-| [M6-01](https://github.com/boburning/pinch64/issues/3) | Advance reusable program understanding, preparation and execution generalization | A runnable consumer and the chosen contract's decoding/loading/lifetime behavior; E15 and E20. Product claims need applicable runtime/host qualification. | Own E20 preparation and frozen transfer with #4: distinguish ROM analysis, learned/imported facts, manual descriptions and behavioral patches. Known exact-revision inputs may bootstrap integration without establishing automation. Freeze shared implementation before a different engine/service workload; test relevant indirect targets, loaded/changed code and rejected knowledge. Ordinary play remains independent of complete discovery, player-supplied source and per-game projects. No production JIT speedup, old E18 success, optional cache or whole-M5 gate. |
-| [M6-02](https://github.com/boburning/pinch64/issues/4) | Qualify reusable native runtimes, services and game delivery | E17/E18 consume their selected semantics and fixtures. E20 independently consumes a real route and declared runtime boundaries, with #3 preparation and #10 measurement. Product adoption needs its own decision and qualification. | Preserve scoped E17/E18 findings. E20 selects reusable components, runs useful gameplay with preparation, internal fallback, input/audio/save/relaunch, then freezes for a different-engine/service workload. Record actual state/effect ownership, full cost and per-game work. Prove ordinary continuation for shared-machine claims or declare a separate contract. Qualify an adopted optional Slint path and advanced features through existing owners; no beta expansion or automatic runtime switch. |
+| [M6-01](https://github.com/boburning/pinch64/issues/3) | Advance reusable program understanding, preparation and execution generalization | A runnable consumer and the chosen contract's decoding/loading/lifetime behavior; E15 and E20, and from December 23 E21 under [D33](DECISIONS.md#d33-delivery-boundaries) in place of E20's checkpoints. Product claims need applicable runtime/host qualification. | Own E20 preparation and frozen transfer with #4: distinguish ROM analysis, learned/imported facts, manual descriptions and behavioral patches. Known exact-revision inputs may bootstrap integration without establishing automation. Freeze shared implementation before a different engine/service workload; test relevant indirect targets, loaded/changed code and rejected knowledge. Ordinary play remains independent of complete discovery, player-supplied source and per-game projects. No production JIT speedup, old E18 success, optional cache or whole-M5 gate. |
+| [M6-02](https://github.com/boburning/pinch64/issues/4) | Qualify reusable native runtimes, services and game delivery | E17/E18 consume their selected semantics and fixtures. E20 independently consumes a real route and declared runtime boundaries, with #3 preparation and #10 measurement. From December 23, E21 under [D33](DECISIONS.md#d33-delivery-boundaries) replaces E20's checkpoints. Product adoption needs its own decision and qualification. | Preserve scoped E17/E18 findings. E20 selects reusable components, runs useful gameplay with preparation, internal fallback, input/audio/save/relaunch, then freezes for a different-engine/service workload. Record actual state/effect ownership, full cost and per-game work. Prove ordinary continuation for shared-machine claims or declare a separate contract. Qualify an adopted optional Slint path and advanced features through existing owners; no beta expansion or automatic runtime switch. |
 | M6-03 | Qualify standalone deterministic input sync and rollback | Relevant M2 restore, M3 renderer/engine and M4 port behavior | Compare independent delay-only and bounded rollback runs, including confirmed effects, hashes, measured resource cost and reproducible first divergence. Evaluate GGRS and record the supported envelope and fallback. |
 | M6-04 | Deliver standalone LAN and direct multiplayer | Qualified M6-03 behavior and local player assignment | Authenticate two- to four-player sessions with mixed seats, joint pause/reset, bounded disconnect behavior, save protection and accessible room UX. Compare direct connectivity/topologies and qualify the actual transport on the declared hosts. |
 | M6-05 | Qualify private internet rooms, adaptive latency and recovery | Relevant M6-04 behavior and measured operating costs | Compare traversal/relay with self-host options, qualify connection failures, recovery and negotiated delay, and record prerequisites for advanced features. No hosted service commitment. |
@@ -903,7 +903,7 @@ execution and standalone native exports are not release prerequisites.
 
 ### Prepared-native gameplay and transfer
 
-E20 is the current native research work, using existing M6-01 [#3](https://github.com/boburning/pinch64/issues/3)
+E20 was the current native research work until [December 23](#december-23-status), using existing M6-01 [#3](https://github.com/boburning/pinch64/issues/3)
 for knowledge, preparation and generalization, M6-02 [#4](https://github.com/boburning/pinch64/issues/4)
 for runtime integration and gameplay, and M3-07 [#10](https://github.com/boburning/pinch64/issues/10)
 for measurements. Preserve the completed compiler/lifetime/diagnostic foundations
@@ -934,8 +934,8 @@ timing in anything the owner plays needs a separate product decision.
 
 #### December 23 status
 
-The owner closed the E20 checkpoints as superseded, not as passed, and approved a
-per-game factory as headless research ([D33](DECISIONS.md#d33-delivery-boundaries)).
+The owner's decision recorded on this date closed the E20 checkpoints as
+superseded, not as passed, and approved a per-game factory as headless research ([D33](DECISIONS.md#d33-delivery-boundaries)).
 Neither candidate above is adopted, and the player, its defaults and its timing
 do not change.
 
@@ -953,7 +953,10 @@ do not change.
   under #10. The native CPU path stays frozen with its coverage.
 
 The checkpoint table below stays as the record of what E20 asked. It is no longer
-the delivery sequence. Phases after phase A are not authorized; each needs phase
+the delivery sequence. Closing the checkpoints does not remove
+[D30's](DECISIONS.md#d30-delivery-boundaries) conditions for adoption; its
+continuation proof and evidence rules still apply to any runtime that asks for
+it. Phases after phase A are not authorized; each needs phase
 A's result and its own decision.
 
 The table below describes the whole E20 progression as it was approved on
@@ -1032,8 +1035,9 @@ Shared-machine services instead must materialize ordinary guest continuation at
 every exposed boundary and pass reference/IR continuation with substitutions
 disabled. D22 remains a host-quality policy and cannot switch runtimes.
 
-Prioritize the bounded E20 proof alongside current-cost and product/renderer
-delivery. Reuse completed native/lifetime/diagnostic work; keep existing RSP and
+Prioritize the [factory test and the base runtime's gate](#december-23-status),
+which replaced the bounded E20 proof on December 23, alongside current-cost and
+product/renderer delivery. Reuse completed native/lifetime/diagnostic work; keep existing RSP and
 player claims active. If an execution dependency is missing, name and implement
 the smallest needed slice with its current owner. Preserve one integration owner
 for changes to shared state and scheduling, and do not restart the parked CPU
@@ -1320,7 +1324,7 @@ Each experiment starts with a written question, comparison workload, correctness
 | E18 | Homegrown native-service ownership (M6-02) | Authored guest timer/message/yield service with independent expected behavior and compiled callbacks | Exercise pending operations, callback return, a dynamic-code/indirect boundary and a second fixture. Establish reference/IR continuation with substitutions disabled at every exposed boundary or define a separate runtime contract. Measure work reduction, host cost, determinism, lifecycle and shared implementation. A positive result permits later game/reuse qualification; an isolated stub cannot close it. |
 | E19 | [Compilation scheduling and tiered promotion](EXECUTION_STRATEGY.md#compiler-scheduling-and-promotion) (M3-02/03/07) | Current synchronous demand execution with the same guest work | Trial only for measured compilation stalls or repeated hot work. Require equivalent guest continuation, reproducible player benefit and bounded contention, memory and wasted work. |
 | E20 | [Prepared native runtime and transfer](#prepared-native-gameplay-and-transfer) (M6-01/02) | Default-player route and scoped reusable component candidate; independent of old E17/E18 success, faster CPU JIT or cache adoption | Declare the runtime and finite budget with numerical route-level gates, demonstrate useful gameplay/preparation/internal fallback, then freeze shared runtime/translator/bridge/recognizers/preparation for a different workload. Account for manual facts, behavioral patches and total cost; decide reuse, adapt, narrow or reject before separate product adoption. [Evidence](TESTING.md#prepared-native-gameplay-and-transfer). Its checkpoints were closed on December 23 as superseded, not as passed; E21 replaces them. |
-| E21 | [Per-game factory test](#december-23-status) (M6-01/02, [D33](DECISIONS.md#d33-delivery-boundaries)) | The interpreted base runtime on each game's frozen scoring route, and the exact machine for named actions, audio and saves | All four parts of the [frozen gate](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) pass on five games: a code map without a decompilation, a working native build from it, a gain a player sees, and a bounded cost per game. Otherwise follow the first matching row of its outcome table. Headless research only; a pass authorizes no product work by itself. |
+| E21 | [Per-game factory test](#december-23-status) (M6-01/02, [D33](DECISIONS.md#d33-delivery-boundaries)) | The interpreted base runtime on each game's frozen scoring route, and the exact machine for named actions, audio and saves | All four parts of the [frozen gate](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) pass over five games: a code map without a decompilation on all five, a working native build on at least three with one unkeyed, a checked gain on one or two, and a median cost within its limit that falls from the first game to the fifth. Its outcome table names the step to propose; a step outside phase A needs its own decision. Headless research only; a pass authorizes no product work by itself. |
 
 E01 measures the approved initial CPU backend and E13 resolves the approved RSP reuse question early. E02–E11 are triggered by concrete evidence or product readiness. E12 and E14 are staged optional late-M3 evaluations. E15/E17/E18 retain M6 ownership and the early research entry points above, separately from later execution/product qualification. A defer or reject decision remains valid when the measured benefit does not justify implementation. E16 begins with renderer capability/state/cost evidence in M3 and validates policy outcomes under actual pacing in M4; it can narrow live control to existing safe effects or startup-only scale selection. Neither a second compiler comparison, E04 shader migration, persistent caching, broader AOT, native-service experiments, nor live internal-resolution switching is an initial delivery gate.
 

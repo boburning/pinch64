@@ -293,6 +293,8 @@ independently wherever their consumed contracts already hold.
 
 **Shared execution research.** Prioritize E20's [prepared-gameplay and transfer proof](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
 through #3/#4, consuming the completed diagnostic, compiler and service evidence.
+From December 23 that priority is the factory test and the base runtime's gate
+under [D33](DECISIONS.md#d33-delivery-boundaries).
 Whole-M5 closure, optional persistence, a production-JIT speedup and completion of
 E17/E18 are not prerequisites. Keep measured default-player improvements active
 and preserve the prior CPU campaign's stop decision within its scope. Product
