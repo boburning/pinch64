@@ -501,6 +501,17 @@ and the owner then confirmed the order. The owner also agreed to one more measur
 branch: what the emulation thread waits for while it publishes drawn output. The same section
 records that measurement. Neither the confirmation nor the measurement authorizes graphics work.
 
+On December 23 the owner authorized one small experiment that follows from that measurement, as
+headless research on a throwaway branch with no player change and no product code. It hands the
+renderer its commands when the machine produces them, lets the guest run, and waits only where the
+host publishes today. It is then run on the same six games on the owner's Steam Deck and compared
+with the unchanged build. Guest output must be byte-identical to the unchanged build's in every
+game; any difference fails it. It is dropped if it recovers less than about a third of the measured
+wait. A result worth keeping returns to the owner as a proposal and is not merged; adopting it
+needs its own decision. This authorizes no other graphics work. The order, the measurement and this
+experiment are recorded on #4, [here](https://github.com/boburning/pinch64/issues/4#issuecomment-7977941146)
+and [here](https://github.com/boburning/pinch64/issues/4#issuecomment-7979494425).
+
 ## Graphics portability
 
 D07–D09 and D13–D14 remain the PC direction. D15/D16 and E04 remain bounded
