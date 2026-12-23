@@ -76,8 +76,8 @@ in the same second gets a number.
 Use the SHA-256 of the normalized cartridge image as the game key.
 Different paths and ZIP entries can lead to the same game. The short
 hint in a ZIP label describes the member as stored. Never use it to pick
-a progress file. A game opened with a BPS patch (`Player::open_with`)
-uses the digest of the patched image for everything below, and reports the
+a progress file. A game opened with a BPS patch (`Player::open_with`), or
+given a save with one (`Player::import_save`), uses the digest of the patched image for everything below, and reports the
 original's as `Observation::source_digest`. A game opened with cheats
 (`Player::open_with`) keeps the files that hold progress in a folder of
 its own, also after `Player::change_cheats` turns them all off. See [content loading](../pinch64-host/src/content.rs),

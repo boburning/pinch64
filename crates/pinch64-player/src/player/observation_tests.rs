@@ -396,6 +396,8 @@ fn a_save_imported_with_a_patch_belongs_to_the_patched_game() {
     let original =
         saves.join("bdb794689cbcd3bd1b7767745ddd1195167eab708e82260595f18dde954d87a7.sav");
     assert_eq!(fs::read(&own).unwrap(), first);
+    assert!(!original.exists());
+    fs::write(&original, b"the original's").unwrap();
 
     // Another save waits for a review, and the patch has to make the same
     // game again when it is confirmed.
@@ -433,7 +435,7 @@ fn a_save_imported_with_a_patch_belongs_to_the_patched_game() {
     assert!(player.request(Action::ConfirmRecovery { request }));
     assert_eq!(complete(&mut player).recovery, Recovery::Imported);
     assert_eq!(fs::read(&own).unwrap(), second);
-    assert!(!original.exists());
+    assert_eq!(fs::read(&original).unwrap(), b"the original's");
     player.finish().unwrap();
 }
 
