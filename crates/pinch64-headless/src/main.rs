@@ -630,6 +630,10 @@ enum CartridgeAction {
         #[arg(long, value_name = "FILE")]
         save_out: Option<PathBuf>,
         #[command(flatten)]
+        states: Box<run::StateOptions>,
+        #[command(flatten)]
+        pictures: Box<run::PictureOptions>,
+        #[command(flatten)]
         paks: Box<run::PakOptions>,
         #[command(flatten)]
         voice: Box<run::VoiceOptions>,
@@ -991,6 +995,8 @@ fn main() -> ExitCode {
                     scanout,
                     save,
                     save_out,
+                    states,
+                    pictures,
                     paks,
                     voice,
                     mouse,
@@ -1042,6 +1048,8 @@ fn main() -> ExitCode {
                     until_memory: until_memory.as_ref(),
                     vi_memory,
                     scanout: scanout.as_ref(),
+                    states: &states,
+                    pictures: &pictures,
                     save: save.as_deref(),
                     save_out: save_out.as_deref(),
                     paks: &paks,

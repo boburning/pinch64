@@ -15,18 +15,23 @@ mod cpu_interval;
 pub use cpu_interval::{CpuInterval, parse_cpu_interval};
 mod mouse;
 mod paks;
+mod picture;
 mod poll_input;
 pub mod rollback;
 #[cfg(feature = "room")]
 pub mod room;
 #[cfg(feature = "native-rsp")]
 mod rsp_spans;
+mod shots;
 mod snap_station;
+mod state;
 mod verify;
 mod voice;
 pub use mouse::MouseOptions;
 pub use paks::PakOptions;
 pub(crate) use paks::{extra_port_file, port_file};
+pub use shots::PictureOptions;
+pub use state::StateOptions;
 pub use voice::VoiceOptions;
 mod objective;
 pub use objective::{MemoryObjective, parse_memory_objective};
@@ -132,6 +137,10 @@ pub struct RunOptions<'a> {
     pub until_memory: Option<&'a MemoryObjective>,
     pub vi_memory: Option<u32>,
     pub scanout: Option<&'a PathBuf>,
+    /// State files to write before requests and one to start from.
+    pub states: &'a StateOptions,
+    /// Pictures of chosen requests and per-field picture statistics.
+    pub pictures: &'a PictureOptions,
     /// The save board's committed bytes at boot.
     pub save: Option<&'a Path>,
     /// Where to write the save board's committed bytes after the run.
@@ -228,6 +237,7 @@ struct FieldRecord {
     outcome: &'static str,
     ticks: u64,
     scanout: Option<ScanoutDigest>,
+    picture: Option<shots::Stats>,
     vi_memory: Option<Box<ViMemory>>,
     exceptions: Option<Box<Exceptions>>,
     polls: Option<Box<[Option<Poll>; 4]>>,
@@ -306,6 +316,9 @@ impl FieldRecord {
                 "incomplete": audio.incomplete,
             })),
         });
+        if let Some(picture) = &self.picture {
+            record["picture"] = serde_json::json!(picture);
+        }
         if let Some(trace) = &self.replay_trace {
             record["replay_trace"] = trace.as_str().into();
         }
@@ -503,6 +516,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     ]
     .into_iter()
     .flatten()
+    .chain(options.states.input())
     .chain(rsp_prepare_inputs(options))
     .chain(options.patches.iter().map(|p| ("--patch", p.as_path())))
     .chain(options.paks.files())
@@ -522,8 +536,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     .into_iter()
     .flatten()
     .chain(options.paks.outputs())
+    .chain(options.states.outputs())
     .collect();
     pinch64_host::check_output_paths(&inputs, &outputs)
+        .inspect_err(|_| options.format.startup_failure(StartupStage::OutputPaths))?;
+    options
+        .states
+        .check_outputs()
+        .and_then(|()| options.pictures.check_outputs(&outputs))
         .inspect_err(|_| options.format.startup_failure(StartupStage::OutputPaths))?;
     for (flag, out) in [
         ("--sd-card-out", options.sd_card_out),
@@ -631,6 +651,34 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.format.startup_failure(StartupStage::Input);
         return Err("--roundtrip-after must be less than the request count".into());
     }
+    // Read before boot: a state names the request this run starts at.
+    let scale = options.render.then_some(options.render_scale);
+    let resume = options
+        .states
+        .read(requests, scale)
+        .inspect_err(|_| options.format.startup_failure(StartupStage::Resume))?;
+    let first_request = resume.as_ref().map_or(0, state::Resume::request);
+    let mut state_outs = options
+        .states
+        .plan(first_request, requests, scale)
+        .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?;
+    // A boundary below the state's request is never reached: say so now
+    // instead of after the run.
+    #[cfg(feature = "native-cpu")]
+    let interval_request = options.cpu_interval.map(|interval| interval.after_request);
+    #[cfg(not(feature = "native-cpu"))]
+    let interval_request = None;
+    for (flag, request) in [
+        ("--roundtrip-after", options.roundtrip_after),
+        ("--cpu-interval", interval_request),
+    ] {
+        if let Some(request) = request.filter(|&request| request < first_request) {
+            options.format.startup_failure(StartupStage::Input);
+            return Err(format!(
+                "{flag}: request {request} is before request {first_request}, where --state starts this run"
+            ));
+        }
+    }
     let (mut verifier, movie, movie_voice, movie_paks) = match (options.verify_trace, movie) {
         (Some(path), None) => (
             Some(
@@ -650,6 +698,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         (None, None) => (None, None, None, None),
         (Some(_), Some(_)) => unreachable!("clap refuses --verify-trace with --movie"),
     };
+    // As clap refuses --state-out with --voice-unit: --state takes no unit.
+    if movie_voice.is_some() && !state_outs.is_empty() {
+        options.format.startup_failure(StartupStage::Input);
+        return Err(
+            "--state-out: the movie plugs in a Voice Recognition Unit, and no --state run can go on with one"
+                .into(),
+        );
+    }
     let sd_card = match options.sd_card {
         Some(path) => Some(
             crate::sd_card::read(path)
@@ -1034,6 +1090,17 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     } else {
         None
     };
+    // The session now has the hardware, media, cheats and renderer that a
+    // state is checked against.
+    let resumed = resume
+        .map(|resume| resume.restore(&mut session))
+        .transpose()
+        .inspect_err(|_| options.format.startup_failure(StartupStage::Resume))?;
+    // A restore replaces the renderer and its diagnostic counters.
+    #[cfg(feature = "rdp")]
+    if resumed.is_some() && options.rdp_draws {
+        session.enable_rdp_draws();
+    }
 
     if options.ai_activity {
         session.enable_ai_activity();
@@ -1086,6 +1153,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
     let mut checkpoint = None;
+    let mut pictures = options.pictures.start();
     let mut cursor = 0;
     let mut poll_error = None;
     let mut motors = paks::MotorLog::default();
@@ -1094,7 +1162,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     // A console booted from the drive alone is named by its boot disk, even
     // after a --disk-change.
     let boot_sha256 = lower_hex(&session.cartridge_sha256());
-    for index in 0..requests {
+    // A run from --state goes on at the request its state was taken before.
+    // Earlier requests are neither run nor reported.
+    for index in first_request..requests {
         // The kiosk resets the console between requests, as the game asked
         // during the previous one. Its replacement starts a new timeline.
         if let Some(kiosk) = &mut kiosk
@@ -1123,6 +1193,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if options.rdp_draws {
                 session.enable_rdp_draws();
             }
+        }
+        // Before anything of this request changes the session. Do not
+        // consume input or count a request without its state file.
+        if !state_outs.write_before(&session, index) {
+            break;
         }
         if by_poll && script.as_ref().and_then(Script::end) == Some(cursor) {
             poll_error = Some(format!(
@@ -1263,6 +1338,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 ("halted", None)
             }
         };
+        // Only this request's own picture: `last` may be an older one.
+        let picture = pictures.observe(index, digest.as_ref().and(last.as_ref()));
         let polls = options.controller_polls.then(|| {
             Box::new(std::array::from_fn(|port| {
                 let polls = session.machine().cartridge_polls(port)?;
@@ -1316,6 +1393,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             outcome,
             ticks,
             scanout: digest,
+            picture,
             #[cfg(feature = "rdp")]
             draws: session.take_rdp_draws().map(Box::new),
             vi_memory,
@@ -1356,6 +1434,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         if halt.is_some()
             || diverged
             || poll_error.is_some()
+            || pictures.failed()
             || found_output
             || memory_sample
                 .as_ref()
@@ -1370,6 +1449,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         problems.push(error.clone());
     }
     problems.extend(kiosk_error);
+    problems.extend(pictures.problem());
+    problems.extend(state_outs.problems());
     if let Some(kiosk) = &mut kiosk {
         kiosk.finish();
     }
@@ -1478,7 +1559,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         let mut probes = fields
             .iter()
             .enumerate()
-            .filter_map(|(i, field)| field.vi_memory.as_ref().map(|vi| (i + 1, vi)))
+            .filter_map(|(i, field)| {
+                let index = first_request as usize + i + 1;
+                field.vi_memory.as_ref().map(|vi| (index, vi))
+            })
             .peekable();
         if probes.peek().is_none() {
             problems.push("--vi-memory: no VI field started".to_owned());
@@ -1808,6 +1892,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if let Some(report) = checkpoint_report {
                 println!("Roundtrip {report}");
             }
+            if let Some(state) = &resumed {
+                println!("State file restored {}", state.text());
+            }
+            for line in state_outs.lines() {
+                println!("{line}");
+            }
             if let Some(out) = &movie_out {
                 match &out.sha256 {
                     Some(sha256) => {
@@ -1838,7 +1928,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 }
                 println!("{}", verifier.text());
             }
-            for (index, field) in fields.iter().enumerate() {
+            for (index, field) in (first_request as usize..).zip(&fields) {
                 let mut line = format!(
                     "Field {} {} ticks {}",
                     index + 1,
@@ -1850,6 +1940,13 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         " scanout {}x{} {}",
                         scanout.width, scanout.height, scanout.rgb_sha256
                     );
+                }
+                if let Some(picture) = &field.picture {
+                    line += &format!(" picture luma {}", picture.luma);
+                    match picture.delta {
+                        Some(delta) => line += &format!(" delta {delta}"),
+                        None => line += " delta none",
+                    }
                 }
                 if let Some(exceptions) = &field.exceptions {
                     line += &format!(" cpu_exceptions {}", exceptions.json());
@@ -1897,6 +1994,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 if let Some(trace) = &field.replay_trace {
                     println!("Trace {trace}");
                 }
+            }
+            for line in pictures.lines() {
+                println!("{line}");
             }
             println!(
                 "Audio {audio_frames} frames {pcm_sha256}{}",
@@ -2092,7 +2192,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     Some(sha256) => serde_json::json!({"source": "script", "script_sha256": sha256}),
                     None => serde_json::json!({"source": "default"}),
                 },
-                "fields": fields.iter().enumerate().map(|(index, field)| field.json(index)).collect::<Vec<_>>(),
+                "fields": (first_request as usize..).zip(&fields).map(|(index, field)| field.json(index)).collect::<Vec<_>>(),
                 "audio": {
                     "frames": audio_frames,
                     "pcm_sha256": pcm_sha256,
@@ -2132,6 +2232,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             if let Some(report) = checkpoint_report {
                 json["roundtrip"] = report;
+            }
+            if let Some(state) = &resumed {
+                json["state"] = serde_json::json!(state);
+            }
+            if !state_outs.is_empty() {
+                json["states"] = state_outs.json();
+            }
+            if let Some(shots) = pictures.json() {
+                json["shots"] = shots;
             }
             if let Some((record, written)) = &code_record {
                 json["code_record"] = serde_json::json!({
