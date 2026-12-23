@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! RSP loops that wait for DPC_CURRENT, with steady laps passed, against the
-//! same words run one at a time.
+//! RSP words that wait for DPC_CURRENT, with steady idle laps passed, against
+//! the same words run one at a time.
 
 use pinch64_core::flat::{CurrentProbe, RspProbe};
 
@@ -16,6 +16,16 @@ const COUNT: u32 = 0x254a_0001; // addiu t2, t2, 1
 const RECORD: u32 = 0xac0a_0044; // sw t2, 0x44(zero)
 const AGAIN: u32 = 0x0800_0000; // j 0
 const NOP: u32 = 0;
+const DIFFERENCE: u32 = 0x0109_5823; // subu t3, t0, t1
+const BACK_3_IF_NONE: u32 = 0x1160_fffd; // beq t3, zero, three words back
+const OVERWRITE: u32 = 0x0109_4023; // subu t0, t0, t1
+const BACK_3_IF_ZERO: u32 = 0x1100_fffd; // beq t0, zero, three words back
+const UNCOUNT: u32 = 0x254a_ffff; // addiu t2, t2, -1
+const BACK_4: u32 = 0x1109_fffc; // beq t0, t1, four words back
+const STORE_COMPARED: u32 = 0xac09_0048; // sw t1, 0x48(zero)
+const VECTOR: u32 = 0x4a00_002c; // vxor v0, v0, v0
+const SP_STATUS: u32 = 0x400b_2000; // mfc0 t3, SP_STATUS
+const READ_NOWHERE: u32 = 0x4000_5000; // mfc0 zero, DPC_CURRENT
 
 /// An RSP at the first of `words`, with `t1` holding `compared`.
 fn probe(words: &[u32], compared: u32) -> RspProbe {
@@ -69,7 +79,16 @@ fn compare(name: &str, words: &[u32], cost: u64, window: u64) -> u64 {
 #[test]
 fn passed_laps_leave_what_running_them_leaves() {
     // Each program and whether its wait has laps to pass.
-    let programs: [(&str, &[u32], bool); 7] = [
+    let long = |words: u32| {
+        // The read, then NOPs up to a branch back and its slot.
+        let mut lap = vec![READ];
+        lap.resize(words as usize - 2, NOP);
+        lap.extend([0x1109_0000 | (0x1_0000 - (words - 1)), NOP]);
+        lap.extend([KEEP, COUNT, RECORD, AGAIN, NOP]);
+        lap
+    };
+    let (sixteen, seventeen) = (long(16), long(17));
+    let programs: [(&str, &[u32], bool); 20] = [
         (
             "read and compare",
             &[READ, BACK_2, NOP, KEEP, COUNT, RECORD, AGAIN, NOP],
@@ -132,14 +151,149 @@ fn passed_laps_leave_what_running_them_leaves() {
             &[READ, RELOAD, BACK_3, NOP, KEEP, COUNT, AGAIN, NOP],
             false,
         ),
+        (
+            // The first lap of each wait sets t3, so it is not idle. Every
+            // lap after it is.
+            "subtract and compare with zero",
+            &[
+                READ,
+                DIFFERENCE,
+                BACK_3_IF_NONE,
+                NOP,
+                KEEP,
+                COUNT,
+                RECORD,
+                AGAIN,
+                NOP,
+            ],
+            true,
+        ),
+        (
+            // The lap changes the register that the read sets again.
+            "overwrite what was read",
+            &[
+                READ,
+                OVERWRITE,
+                BACK_3_IF_ZERO,
+                NOP,
+                0x4009_5000, // mfc0 t1, DPC_CURRENT
+                COUNT,
+                RECORD,
+                AGAIN,
+                NOP,
+            ],
+            true,
+        ),
+        (
+            "change a register and change it back",
+            &[
+                READ, COUNT, UNCOUNT, BACK_4, NOP, KEEP, COUNT, RECORD, AGAIN, NOP,
+            ],
+            true,
+        ),
+        (
+            "a lap with a jump in it",
+            &[
+                READ,
+                0x0800_0004, // j to the branch
+                NOP,
+                COUNT,
+                0x1109_fffb, // beq t0, t1, to the read
+                NOP,
+                KEEP,
+                COUNT,
+                RECORD,
+                AGAIN,
+                NOP,
+            ],
+            true,
+        ),
+        (
+            // Nothing uses what is read, so the wait never ends.
+            "read into register zero",
+            &[READ_NOWHERE, 0x1000_fffe, NOP],
+            true,
+        ),
+        ("the longest lap that is tried", &sixteen, true),
+        ("a lap one word longer", &seventeen, false),
+        (
+            // The store writes what is there already. That is not known
+            // without running it, so these laps run.
+            "a lap that stores",
+            &[
+                READ,
+                STORE_COMPARED,
+                BACK_3,
+                NOP,
+                KEEP,
+                COUNT,
+                RECORD,
+                AGAIN,
+                NOP,
+            ],
+            false,
+        ),
+        (
+            "a lap with a vector word",
+            &[READ, VECTOR, BACK_3, NOP, KEEP, COUNT, RECORD, AGAIN, NOP],
+            false,
+        ),
+        (
+            "a lap that reads another device register",
+            &[
+                READ, SP_STATUS, BACK_3, NOP, KEEP, COUNT, RECORD, AGAIN, NOP,
+            ],
+            false,
+        ),
+        (
+            // BREAK sets more than a register, so the words ahead of the
+            // read stop before it.
+            "words that reach a BREAK",
+            &[READ, NOP, NOP, 0x0000_000d, AGAIN, NOP],
+            false,
+        ),
+        (
+            // The lap comes back to the read with every register as it was,
+            // but in the slot of a taken branch, which leaves the lap.
+            "back to the read in the slot of a taken branch",
+            &[
+                0x0800_0003, // j to the read
+                NOP,
+                0x1000_0003, // beq zero, zero, to COUNT, with the read in its slot
+                READ,
+                0x0800_0002, // j to the branch
+                NOP,
+                COUNT,
+                RECORD,
+                AGAIN,
+                NOP,
+            ],
+            false,
+        ),
+        (
+            // After the read in the slot, the words lead straight back to
+            // the read, but not in a slot, so different words follow it.
+            "back to a read that was in a slot, by a jump",
+            &[
+                0x1000_0005, // beq zero, zero, to the jump, with the read in its slot
+                READ,
+                COUNT,
+                RECORD,
+                AGAIN,
+                NOP,
+                0x0800_0001, // j to the read
+                NOP,
+            ],
+            false,
+        ),
     ];
     for (name, words, waits) in programs {
         for cost in [1, 2, 3, 4, 7] {
             for window in [7, 9, 13, 100, 6_144, 10_000] {
                 let passed = compare(name, words, cost, window);
-                // A lap is at most 28 half ticks, so it fits in the longer
+                // A lap is at most 112 half ticks, so it fits in the longer
                 // windows whatever a word costs.
-                if window >= 100 {
+                if window >= 6_144 {
                     assert_eq!(passed != 0, waits, "{name}, {cost}, {window}");
                 }
             }
@@ -179,4 +333,82 @@ fn laps_pass_while_the_value_holds_and_the_slice_has_room() {
     assert_eq!(whole.run_polling(&transfer, 399, 420, 3, true), (420, 0));
     assert!(whole.digest() == each.digest());
     assert_eq!(whole.view(0).registers[8], 0x110);
+}
+
+/// A small generator with a fixed sequence.
+struct Sequence(u64);
+
+impl Sequence {
+    fn below(&mut self, bound: u32) -> u32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) % u64::from(bound)) as u32
+    }
+}
+
+/// A word that is not a branch or a jump, over t0 to t3 and two DMEM words.
+fn plain(sequence: &mut Sequence) -> u32 {
+    let mut register = || 8 + sequence.below(4);
+    let (a, b, c) = (register(), register(), register());
+    let address = 0x40 + 4 * sequence.below(2);
+    let small = [0xffff, 0, 1, 8][sequence.below(4) as usize];
+    match sequence.below(16) {
+        0..=3 => 0x4000_5000 | a << 16, // mfc0 a, DPC_CURRENT
+        4 => 0x4000_5000,               // mfc0 zero, DPC_CURRENT
+        5 | 6 => 0x2400_0000 | a << 21 | a << 16 | small, // addiu a, a, small
+        7 => a << 21 | b << 16 | c << 11 | 0x23, // subu c, a, b
+        8 => a << 21 | c << 11 | 0x25,  // or c, a, zero
+        9 => a << 21 | b << 16 | c << 11 | 0x2b, // sltu c, a, b
+        10 | 11 => 0x8c00_0000 | a << 16 | address, // lw a, address(zero)
+        12 => 0xac00_0000 | a << 16 | address, // sw a, address(zero)
+        _ => NOP,
+    }
+}
+
+/// A branch or jump at `index` to one of the first `length` words.
+fn transfer(sequence: &mut Sequence, index: u32, length: u32) -> u32 {
+    let (a, b) = (8 + sequence.below(4), 8 + sequence.below(4));
+    let target = sequence.below(length);
+    let offset = target.wrapping_sub(index + 1) & 0xffff;
+    match sequence.below(6) {
+        0 | 1 => 0x1000_0000 | a << 21 | b << 16 | offset, // beq a, b
+        2 => 0x1400_0000 | a << 21 | b << 16 | offset,     // bne a, b
+        3 => 0x1000_0000 | a << 21 | offset,               // beq a, zero
+        4 => 0x1c00_0000 | a << 21 | offset,               // bgtz a
+        _ => 0x0800_0000 | target,                         // j
+    }
+}
+
+#[test]
+fn any_words_end_the_same_whether_or_not_idle_laps_pass() {
+    let mut sequence = Sequence(1);
+    let (mut waited, mut passed) = (0, 0);
+    for program in 0..4_000 {
+        let length = 4 + sequence.below(7);
+        let mut words = Vec::new();
+        let mut after_transfer = false;
+        for index in 0..length {
+            // The step refuses a branch in a slot, so none follows another.
+            let word = if !after_transfer && index + 1 < length && sequence.below(3) == 0 {
+                after_transfer = true;
+                transfer(&mut sequence, index, length)
+            } else {
+                after_transfer = false;
+                plain(&mut sequence)
+            };
+            words.push(word);
+        }
+        words.extend([AGAIN, NOP]);
+        let name = format!("program {program}: {words:08x?}");
+        let laps = compare(&name, &words, 3, [13, 100, 6_144][program % 3]);
+        waited += u64::from(laps != 0);
+        passed += laps;
+    }
+    // Enough of the programs wait for the comparison to mean something.
+    assert!(
+        waited > 200 && passed > 100_000,
+        "{waited} waits, {passed} laps"
+    );
 }

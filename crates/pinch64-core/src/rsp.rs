@@ -630,20 +630,20 @@ impl Rsp {
     }
 
     /// The half ticks to pass after the DPC_CURRENT `read` ran at half tick
-    /// `read_at` with words costing `cost`: the whole laps of its poll that
-    /// end by `target` and whose reads return the same value. `view` gives
-    /// what DPC_CURRENT reports and is asked only inside a poll. Also
+    /// `read_at` with words costing `cost`: the whole idle laps that end by
+    /// `target` and whose reads return the same value. `view` gives what
+    /// DPC_CURRENT reports and is asked only when the lap is idle. Also
     /// returns the laps.
     #[cfg(feature = "flat-runtime")]
     pub(crate) fn flat_poll_pass<'a>(
-        &self,
+        &mut self,
         read: (u16, u32),
         read_at: u64,
         target: u64,
         cost: u64,
         view: impl FnOnce() -> &'a crate::dp::CurrentView,
     ) -> (u64, u64) {
-        let Some(words) = self.flat_poll_words(read) else {
+        let Some(words) = self.flat_idle_lap(read) else {
             return (0, 0);
         };
         let lap = words * cost;
@@ -652,20 +652,62 @@ impl Rsp {
         (laps * lap, laps)
     }
 
-    /// The words in one lap of a DPC_CURRENT poll whose `read` has just
-    /// run, when the lap after it returns to the read with every register
-    /// and memory byte as now. A read in the slot of a taken branch leaves
-    /// the lap, so execution must continue at the word after the read.
+    /// The words in one lap after the DPC_CURRENT `read` that has just run,
+    /// when the words after it lead back to the read and leave everything
+    /// as it is now once the read returns the same value again.
+    ///
+    /// This runs the words ahead with the ordinary step and then puts the
+    /// registers and the position back. It runs only words that can set
+    /// nothing but a scalar register or the position, so memory, vectors
+    /// and devices need no putting back, and the words see the same memory
+    /// on every lap. The words may be any such words: nothing about their
+    /// order or meaning is assumed.
     #[cfg(feature = "flat-runtime")]
-    fn flat_poll_words(&self, (pc, word): (u16, u32)) -> Option<u64> {
-        // The read is no branch and does not halt, so nothing is pending.
-        debug_assert!(!self.taken_slot && self.resume_pc.is_none() && !self.halted);
-        if self.pc != (pc + 4) & Self::PC_MASK {
+    fn flat_idle_lap(&mut self, (pc, word): (u16, u32)) -> Option<u64> {
+        /// More words than any wait seen takes, and few enough to try often.
+        const LONGEST: u64 = 16;
+        // The read is no branch, so no slot is pending after it.
+        debug_assert!(!self.taken_slot && self.resume_pc.is_none());
+        if self.halted || self.single_step || self.pc != (pc + 4) & Self::PC_MASK {
             return None;
         }
-        CurrentPoll::at(&self.memory, pc, word)
-            .filter(|poll| poll.returns(&self.registers, &self.memory))
-            .map(|poll| poll.words)
+        let (registers, position) = (self.registers, self.pc);
+        let read_register = ((word >> 16) & 31) as usize;
+        let mut words = 1;
+        let lap = loop {
+            if self.pc == pc && self.resume_pc.is_none() {
+                // The read sets its own register again.
+                let same = (0..32).all(|index| {
+                    index == read_register || self.registers[index] == registers[index]
+                });
+                break same.then_some(words);
+            }
+            let next = self.memory.instruction(self.pc);
+            if words == LONGEST
+                || !Self::sets_only_scalars(next)
+                || self.step(next, &mut NoLocalDpc).is_err()
+            {
+                break None;
+            }
+            words += 1;
+        };
+        self.registers = registers;
+        self.pc = position;
+        self.resume_pc = None;
+        self.taken_slot = false;
+        lap
+    }
+
+    /// Whether `word`, if the step runs it, can change only scalar registers
+    /// and the position: arithmetic, loads, jumps and branches. BREAK, stores
+    /// and every coprocessor word are not such words.
+    #[cfg(feature = "flat-runtime")]
+    fn sets_only_scalars(word: u32) -> bool {
+        match word >> 26 {
+            0 => word & 63 != 0x0d,
+            1..=0x0f | 0x20 | 0x21 | 0x23..=0x25 | 0x27 => true,
+            _ => false,
+        }
     }
 
     /// Run words that each take `cost` half ticks from `time` until fewer

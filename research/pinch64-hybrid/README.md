@@ -26,12 +26,13 @@ instructions and RSP words:
    code already in use in the same program. It runs only while IMEM holds
    exactly those words. BREAK and the COP0 moves that act on something take the
    core's own RSP step.
-5. An RSP loop that only reads DPC_CURRENT until it changes passes its steady
-   laps at once. The core finds the loop by its instruction words, with the
-   check that the reference machine already uses for it. A lap leaves every
-   register and memory byte as it found them, so only host time changes. This
-   is the one place where the shape of guest code matters. It names no title
-   or library.
+5. RSP words that only wait for DPC_CURRENT to change pass their steady laps
+   at once. No shape of loop is looked for. After a read of DPC_CURRENT, the
+   core's own RSP step runs up to 15 words ahead. It runs only words that can
+   set nothing but scalar registers: arithmetic, loads, jumps and branches. If
+   they lead back to the read with those registers as they were, the lap is
+   idle, and the registers and the position are put back. An idle lap leaves
+   every register and memory byte as it found them, so only host time changes.
 
 RSP code has two compilers. `PINCH64_HYBRID_COMPILER=cranelift` uses the one
 that the emulator already ships for RSP blocks, with control flow added
@@ -97,7 +98,7 @@ bytes have the digests recorded with them. That finds damage, not tampering.
 `PINCH64_HYBRID_REQUEST=N` runs at most `N` instructions per request and
 `PINCH64_HYBRID_RELOAD=N` saves and reloads the machine every `N` fields.
 Neither may change anything a run reports. `PINCH64_HYBRID_EVERY_LAP=1` runs
-every lap of an RSP loop that waits for DPC_CURRENT. It may change no guest
+every lap of RSP words that wait for DPC_CURRENT. It may change no guest
 state, digest or picture. The RSP word and step counters do differ, so shares
 of them are not comparable between the two.
 
@@ -120,11 +121,13 @@ snapshots and prepared code leave guest state alone, with events placed on
 the ticks where a drawing pause could reorder them.
 `tests/machine.rs` boots a small guest in a whole machine. It continues
 snapshots in new machines, including from an exception vector,
-and restores to before a code change. It also runs an RSP wait for the RDP
-with its laps passed and with every lap run, and compares the machines.
+and restores to before a code change. It also runs two RSP waits for the RDP
+with their laps passed and with every lap run, and compares the machines.
 `tests/polls.rs` compares waits with laps passed against the same words run
-one at a time, for several word costs and slice lengths. The loops include
-ones that only look like a wait. Some lap counts are written by hand.
+one at a time, for several word costs and slice lengths. Its twenty programs
+include laps that only look idle: ones that count, store, use a vector word
+or return to the read in a branch's slot. Some lap counts are written by hand.
+It also compares 4,000 short random programs both ways.
 
 The reference CPU is also what runs refused instructions, so agreement with it
 is not independent. nemu64-test, whose expectations come from hardware, is the

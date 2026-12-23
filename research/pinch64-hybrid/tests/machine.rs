@@ -218,21 +218,40 @@ fn restoring_in_place_does_not_run_code_from_after_the_checkpoint() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
-/// Starts an RSP program that waits for DPC_CURRENT to change, counts in S1
-/// to 3,000, gives the RDP 64 empty commands from RDRAM, then counts in S0.
-/// At 1,500 it gives the RDP one more command, after which DPC_CURRENT holds
-/// at once. The RSP counts each change in its own t2 and waits again.
-fn waiting_guest() -> Vec<u32> {
-    let rsp = [
-        0x4009_5000, // mfc0 t1, DPC_CURRENT
-        0x4008_5000, // wait: mfc0 t0, DPC_CURRENT
-        0x1109_fffe, // beq t0, t1, wait
-        0,
-        0x254a_0001, // addiu t2, t2, 1
-        0x0100_4825, // or t1, t0, zero
-        0x0800_0001, // j wait
-        0,
-    ];
+/// An RSP wait that compares what it reads with the last value. A lap is
+/// three words.
+const COMPARING: [u32; 8] = [
+    0x4009_5000, // mfc0 t1, DPC_CURRENT
+    0x4008_5000, // wait: mfc0 t0, DPC_CURRENT
+    0x1109_fffe, // beq t0, t1, wait
+    0,
+    0x254a_0001, // addiu t2, t2, 1
+    0x0100_4825, // or t1, t0, zero
+    0x0800_0001, // j wait
+    0,
+];
+
+/// An RSP wait that subtracts the last value from what it reads and tests
+/// the difference. A lap is four words, and the first lap of each wait sets
+/// t3.
+const SUBTRACTING: [u32; 9] = [
+    0x4009_5000, // mfc0 t1, DPC_CURRENT
+    0x4008_5000, // wait: mfc0 t0, DPC_CURRENT
+    0x0109_5823, // subu t3, t0, t1
+    0x1160_fffd, // beq t3, zero, wait
+    0,
+    0x254a_0001, // addiu t2, t2, 1
+    0x0100_4825, // or t1, t0, zero
+    0x0800_0001, // j wait
+    0,
+];
+
+/// Starts the RSP program `rsp`, which waits for DPC_CURRENT to change,
+/// counts in S1 to 3,000, gives the RDP 64 empty commands from RDRAM, then
+/// counts in S0. At 1,500 it gives the RDP one more command, after which
+/// DPC_CURRENT holds at once. The RSP counts each change in its own t2 and
+/// waits again.
+fn waiting_guest(rsp: &[u32]) -> Vec<u32> {
     let mut words = vec![
         0x4080_6000, // mtc0 zero, Status
         0x3c08_a400, // lui t0, 0xa400
@@ -279,14 +298,16 @@ fn a_wait_for_the_rdp_ends_the_same_whether_or_not_its_laps_run() {
     // arrives. At half a tick a word they also pass between arrivals, where
     // one lap too many would miss a change that the RSP counts.
     for rsp_half_ticks in [3, 1] {
-        wait_both_ways(rsp_half_ticks);
+        wait_both_ways(&COMPARING, 3, rsp_half_ticks);
+        wait_both_ways(&SUBTRACTING, 4, rsp_half_ticks);
     }
 }
 
-fn wait_both_ways(rsp_half_ticks: u32) {
+/// `rsp` waits in laps of `lap` words.
+fn wait_both_ways(rsp: &[u32], lap: u64, rsp_half_ticks: u32) {
     let start = |every_lap| {
         machine_of(
-            image(&waiting_guest()),
+            image(&waiting_guest(rsp)),
             Options {
                 every_lap,
                 contract: Contract {
@@ -319,9 +340,9 @@ fn wait_both_ways(rsp_half_ticks: u32) {
     // The RSP waits both before the commands and after they have arrived.
     assert!(before > 1000, "{before} laps before the commands");
     assert!(passed.rsp_poll_laps > before + 1000, "{passed:?}");
-    // A passed lap is three words that the other machine ran: the read
-    // through the core's step and the branch and its slot in the engine.
+    // A passed lap is words that the other machine ran: the read through
+    // the core's step and the rest of the lap in the engine.
     let laps = passed.rsp_poll_laps;
     assert_eq!(stepped.rsp_steps - passed.rsp_steps, laps);
-    assert_eq!(stepped.rsp_words - passed.rsp_words, 2 * laps);
+    assert_eq!(stepped.rsp_words - passed.rsp_words, (lap - 1) * laps);
 }

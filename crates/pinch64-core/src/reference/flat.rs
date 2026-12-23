@@ -6,8 +6,7 @@
 //! ordinary instructions over this machine's registers and RDRAM. Anything
 //! it does not implement, including every device register, COP0 operation,
 //! exception and unusual arithmetic case, returns to [`Machine::step`].
-//! Apart from the DPC_CURRENT wait below, no recognition of guest code is
-//! involved.
+//! No recognition of guest code is involved.
 //!
 //! The declared contract (C2) differs from the reference one:
 //! * no guest cache is modeled, so memory is coherent and CACHE does nothing;
@@ -24,11 +23,13 @@
 //! * an RSP word costs [`Contract::rsp_half_ticks`] with no pipeline, and SP
 //!   DMA copies at once.
 //!
-//! While DPC_CURRENT holds, whole laps of an RSP loop that only waits for it
-//! to change pass without running. That changes host time only: each lap
-//! would leave every register and memory byte as it found them. The loop is
-//! found by its instruction words, with the reference machine's own check
-//! for it. This is the only place where the shape of guest code matters.
+//! While DPC_CURRENT holds, whole laps of an RSP wait for it to change pass
+//! without running. That changes host time only: each lap would leave every
+//! register and memory byte as it found them. No shape of loop is looked
+//! for. After a read of DPC_CURRENT, the core's own step runs the next words
+//! ahead. If they lead back to the read and have set nothing but scalar
+//! registers, back to what these held, the lap is idle. The registers and
+//! the position are then put back.
 //!
 //! All guest state stays in [`Machine`], so a snapshot needs no engine state.
 
@@ -588,14 +589,14 @@ impl Machine {
     }
 
     /// After the DPC_CURRENT `read` ran at half tick `read_at`, pass the
-    /// whole laps of its poll that end by `target` and read the same value.
+    /// whole idle laps after it that end by `target` and read the same value.
     /// Only a DPC write changes what CURRENT will report, and a lap makes
     /// none, so the view taken now is what each passed read would have seen.
     /// The device advance before a passed read would only have retired what
     /// the next advance retires.
     fn pass_steady_polls(&mut self, read: (u16, u32), read_at: u64, target: u64, cost: u64) {
         let (Some(rsp), Some(dp), Some(flat)) =
-            (self.rsp.as_ref(), self.dp.as_ref(), self.flat.as_mut())
+            (self.rsp.as_mut(), self.dp.as_ref(), self.flat.as_mut())
         else {
             return;
         };
