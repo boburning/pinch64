@@ -280,6 +280,55 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
     assert_eq!(center(ui, &back) < width / 2., rtl);
     ui.set_setup(SetupView::default());
 
+    for (step, note, action, long) in [
+        (RoomStep::Choose, false, "Host a game…", "Höšt·· å gåmé…··"),
+        (RoomStep::Choose, true, "Host a game…", "Höšt·· å gåmé…··"),
+        (RoomStep::Joining, false, "Cancel", "Çåñçél··"),
+        (
+            RoomStep::Hosting,
+            false,
+            "Copy invitation",
+            "Çöpý·· îñvîtåtîöñ····",
+        ),
+    ] {
+        ui.set_screen(Screen {
+            home: true,
+            waiting: step != RoomStep::Choose,
+            opening: step != RoomStep::Choose,
+            ..Default::default()
+        });
+        ui.set_room(RoomPanelView {
+            step,
+            invitation: "0123456789abcdef".repeat(10).into(),
+            note: if note {
+                ui.global::<crate::RoomMessages>().get_no_answer()
+            } else {
+                Default::default()
+            },
+            ..Default::default()
+        });
+        draw(ui);
+        inside(ui, &label(action, long));
+    }
+    ui.set_screen(Screen {
+        playing: true,
+        ..Default::default()
+    });
+    ui.set_room(RoomPanelView {
+        playing: true,
+        menu: true,
+        ..Default::default()
+    });
+    draw(ui);
+    inside(ui, &label("Resume", "Réšümé··"));
+    ui.set_room(RoomPanelView::default());
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    draw(ui);
+
     ui.set_keyboard(KeyboardView {
         showing: true,
         readable: true,

@@ -134,7 +134,8 @@ and durable state. Headless and libretro retain separate entry points.
 players' controller entries and what happens when one leaves. It knows
 session contracts and controller states, never a machine, and nothing in the
 core or `pinch64-host` depends on it. The caller runs the machine and paces
-it. Only the headless `room` feature uses it so far.
+it: the [player service](../crates/pinch64-player/README.md#rooms) in real
+time, and the headless `room` feature with scripts.
 
 Use typed requests and observations across the narrow UI boundary. Distinguish
 accepted from completed operations and preserve session/resource identity so

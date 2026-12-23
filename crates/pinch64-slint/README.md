@@ -444,6 +444,43 @@ keyboard on controller 1. Pausing or leaving the game picture lets go of
 every toggle, and a gamepad that disconnects lets go of its controller's
 toggles. **Hold every button again** clears the port's toggles.
 
+## Play with another player
+
+Two people can play one game from two computers on the same network. Both
+need the same game file and the same Pinch64 download.
+
+1. One player chooses **Play with another player…** on Home, then **Host a
+   game…** and a game. Pinch64 shows an invitation.
+2. The host chooses **Copy invitation** and sends it, for example in a
+   message. Whoever has the invitation can join while the host waits, so
+   send it only to the other player. Every room has a new one.
+3. The other player opens the same panel, chooses **Paste invitation** and
+   **Join a game…**, and picks the same game.
+
+The game starts once both are ready. The host is player 1 and the guest
+player 2, each with the keyboard and gamepad that they use for controller 1.
+If a game file or download differs, both are told, and the guest can try
+again with the same invitation.
+
+The game always starts from the beginning, with no Controller Pak, and its
+progress is not kept. Your own saves are not read or changed. A game that
+needs a patch or cheats can't be played this way yet.
+
+**Esc**, **Menu** or Back on the gamepad pauses the game for both players, and
+both get a small menu. Either player can resume it for both, or end the game
+for themselves. Losing your only gamepad pauses it too, if you kept that
+setting on. Save states, restart, frame advance, fast-forward, slow motion
+and the GameShark button do not work here. Screenshots and fullscreen do. If
+the connection stalls, the game waits for the other player. If they leave,
+you can keep playing, and their controller rests.
+
+The computers connect directly and nothing goes through a server. The
+invitation holds the address of the host's main network connection, which
+may be the wrong one while a VPN is on. Two computers joined by only a cable
+or a switch, without a router, can't host yet. The host's firewall must let
+Pinch64 receive UDP; allow it when Windows asks. Playing over the internet
+is not supported.
+
 ## Play a game with a patch
 
 Translations and other changes to a game are often shared as a patch: a

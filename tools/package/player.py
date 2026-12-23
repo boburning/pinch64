@@ -134,7 +134,26 @@ def build_environment(work, epoch, offline, environ):
     return env
 
 
-def map_paths(env, source, registry):
+def short_path(path):
+    """The 8.3 form of an existing Windows path, or the path itself where the
+    volume keeps none."""
+    if sys.platform != "win32":
+        return path
+    import ctypes
+
+    convert = ctypes.windll.kernel32.GetShortPathNameW
+    size = convert(str(path), None, 0)
+    name = ctypes.create_unicode_buffer(size)
+    if not size or not convert(str(path), name, size):
+        return path
+    return Path(name.value)
+
+
+# Crates from the registry that hold or compile C or C++.
+NATIVE_CRATES = ("sdl3-src", "sdl3-sys", "aws-lc-sys")
+
+
+def map_paths(env, source, registry, native_crates):
     """Give registry and vendor sources the same paths in the resulting image."""
     target, home = Path(env["CARGO_TARGET_DIR"]), Path(env["CARGO_HOME"])
     # rustc and GCC use the last matching prefix. This maps vendor/ before
@@ -143,9 +162,14 @@ def map_paths(env, source, registry):
     rust = [f"--remap-path-prefix={path}={label}" for path, label in roots]
     if WINDOWS:
         rust += ["-Clink-arg=/Brepro", "-Clink-arg=/DEBUG:NONE"]
-        # Trim disjoint roots. In particular SDL's __FILE__ suffix must
-        # agree between registry/src/<index>/ and the archive's vendor/.
-        native = (source / "crates", source / "third_party", target, registry)
+        # Trim disjoint roots. MSVC does not document which of two matching
+        # ones it takes, and was seen to take the shorter. In particular SDL's
+        # __FILE__ suffix must agree between registry/src/<index>/ and the
+        # archive's vendor/. The build script of aws-lc-sys names its sources
+        # by their 8.3 path, where the crate's own name depends on its
+        # neighbors. So trim whole crates, both ways.
+        native = [source / "crates", source / "third_party", target]
+        native += dict.fromkeys(form for crate in native_crates for form in (crate, short_path(crate)))
         env["CL"] = subprocess.list2cmdline([f"/d1trimfile:{path}{os.sep}" for path in native])
         if len(env["CL"]) > 1024:
             raise Failure("use shorter Cargo and build paths for the MSVC CL limit")
@@ -160,14 +184,15 @@ def map_paths(env, source, registry):
 
 
 def check_paths(image, roots):
-    """Check actual source strings, including mixed-case wide MSVC paths."""
+    """Check actual source strings, including mixed-case wide MSVC paths. Call
+    it after the build, when every root exists and has its 8.3 form."""
     encodings = ["utf-8"]
     if WINDOWS:
         image = image.lower().replace(b"\\", b"/")
         encodings += ["utf-16-le"]
         if sys.platform == "win32":
             encodings += ["mbcs"]
-    for path, label in roots:
+    for path, label in [(form, label) for path, label in roots for form in (path, short_path(path))]:
         prefix = path.as_posix().rstrip("/") + "/"
         for encoding in encodings:
             key = prefix.encode(encoding, errors="replace")
@@ -322,7 +347,7 @@ def build(source, work, commit, renderer, epoch, offline, pgo=False):
         for pkg in packages:
             if pkg["source"] and Path(pkg["manifest_path"]).resolve().parent.parent != vendor:
                 raise Failure(f"{pkg['name']} must come from the archived vendor directory")
-    roots = map_paths(env, source, registry)
+    roots = map_paths(env, source, registry, [package(packages, name)[1] for name in NATIVE_CRATES])
     features = player_features(run(
         ["cargo", "tree", "--frozen", *PACKAGE_ARGS, "-e", "normal,no-proc-macro",
          "--target", TARGET, "--prefix", "none", "-f", "{p}|{f}"],
@@ -470,6 +495,17 @@ def archive(stage, entries, out, epoch):
                     tar.addfile(item, file)
 
 
+def differing_text(first, second, limit=20):
+    """Text that only one of two images holds, likely paths first, to explain
+    why they differ."""
+    texts = [set(re.findall(rb"[ -~]{8,}", image)) for image in (first, second)]
+
+    def rank(text):
+        return not re.search(rb"[\w.~-]{3,}[/\\][\w.~-]{3,}", text), text
+
+    return [sorted(one - other, key=rank)[:limit] for one, other in (texts, reversed(texts))]
+
+
 def compare_entries(expected, found):
     # Report an altered payload before the changed metadata digest it causes.
     names = expected.keys() | found.keys()
@@ -578,6 +614,10 @@ def candidate(repo, revision, work, with_source, verify, tests=False, pgo=False)
             other / "src", other, commit, renderer, epoch, offline=with_source, pgo=pgo
         )
         if sha256(first) != sha256(second):
+            images = [(tree / "unpacked" / PLAYER).read_bytes() for tree in (work, other)]
+            for which, texts in zip(("first", "second"), differing_text(*images)):
+                for text in texts:
+                    print(f"only in the {which} player: {text.decode()[:200]}", flush=True)
             compare_entries(inventory(work / "unpacked"), inventory(other / "unpacked"))
             raise Failure(f"second archive differs from {first.name}")
         if with_source:

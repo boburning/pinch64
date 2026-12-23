@@ -140,6 +140,53 @@ fn the_other_player_plays_on_when_one_leaves() {
 }
 
 #[test]
+fn a_pause_stops_both_and_either_goes_on() {
+    for (delay, loses) in [
+        (0, (|_| false) as fn(u64) -> bool),
+        (2, |number| number % 3 != 0),
+    ] {
+        LOSES.set(loses);
+        let (ours, theirs) = room(delay);
+        // Longer than the link needs to notice a player who is gone.
+        let still = Duration::from_secs(6);
+        let play = move |mut room: Room, me: Asked| {
+            for request in 0..60 {
+                // One taken back in time never comes.
+                if request == 3 {
+                    room.ask_pause(true);
+                    room.ask_pause(false);
+                }
+                if request == 10 && me == Asked::Here {
+                    room.ask_pause(true);
+                }
+                assert_eq!(step(&mut room, request), expected(request, delay));
+                let paused = room.paused();
+                assert_eq!(paused, (request == 10 + delay).then_some(me), "{request}");
+                if paused.is_some() {
+                    // The one who did not ask goes on. The other follows.
+                    let begun = Instant::now();
+                    while room.paused().is_some() {
+                        std::thread::sleep(Duration::from_millis(5));
+                        assert!(begun.elapsed() < still + SOON);
+                        if me == Asked::There && begun.elapsed() > still {
+                            break;
+                        }
+                    }
+                    assert!(begun.elapsed() > still - Duration::from_secs(1));
+                    assert_eq!(room.departed(), None);
+                }
+            }
+            assert_eq!(room.pauses(), 1);
+            room.leave();
+        };
+        let guest = std::thread::spawn(move || play(theirs, Asked::There));
+        play(ours, Asked::Here);
+        guest.join().unwrap();
+    }
+    LOSES.set(|_| false);
+}
+
+#[test]
 fn a_player_that_waits_is_not_gone() {
     let (mut ours, mut theirs) = room(1);
     assert_eq!(step(&mut ours, 0), expected(0, 1));
@@ -291,9 +338,8 @@ fn of_two_guests_at_once_one_hears_that_the_host_is_busy() {
     }
 }
 
-/// A host that greets a guest and then says nothing more.
-#[test]
-fn a_guest_does_not_wait_for_a_mute_host() {
+/// A host that makes its offer and then says nothing more.
+fn mute_host() -> (Invite, std::thread::JoinHandle<()>) {
     let (config, pin) = tls::server().unwrap();
     let (sender, at) = std::sync::mpsc::channel();
     let mute = alone(async move || {
@@ -313,10 +359,31 @@ fn a_guest_does_not_wait_for_a_mute_host() {
         pin,
         secret: [0; 16],
     };
+    (invite, mute)
+}
+
+#[test]
+fn a_guest_does_not_wait_for_a_mute_host() {
+    let (invite, mute) = mute_host();
     let guest = Guest::join(&invite, SOON).unwrap();
     let begun = Instant::now();
     assert_eq!(refusal(guest.accept(&agreed(2))), Error::TooLate);
     assert!(begun.elapsed() < SOON);
+    mute.join().unwrap();
+}
+
+#[test]
+fn a_guest_can_give_up_on_a_mute_host() {
+    let (invite, mute) = mute_host();
+    let guest = Guest::join(&invite, SOON).unwrap();
+    // It gives up once the host already had its answer.
+    let looks = std::cell::Cell::new(0);
+    let stop = || {
+        looks.set(looks.get() + 1);
+        looks.get() > 3
+    };
+    assert!(guest.accept_unless(&agreed(2), stop).unwrap().is_none());
+    assert_eq!(looks.get(), 4);
     mute.join().unwrap();
 }
 
@@ -348,7 +415,7 @@ fn a_host_without_the_certificates_key_is_refused() {
         .unwrap()
         .with_no_client_auth()
         .with_cert_resolver(std::sync::Arc::new(Stolen(stolen.into())));
-    config.alpn_protocols = vec![b"pinch64-room/1".to_vec()];
+    config.alpn_protocols = vec![tls::ALPN.to_vec()];
     let config = quinn::crypto::rustls::QuicServerConfig::try_from(config).unwrap();
     let config = quinn::ServerConfig::with_crypto(std::sync::Arc::new(config));
     let (sender, at) = std::sync::mpsc::channel();

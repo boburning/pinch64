@@ -239,6 +239,8 @@ pub enum Problem {
     CheatCopy,
     /// The game's own saves for play with cheats can't be used.
     CheatSaves,
+    /// No room was opened with another player.
+    Room(RoomProblem),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -509,6 +511,9 @@ pub struct Observation {
     pub fast_forward: Option<FastForward>,
     /// Slow motion while playing. See [`Player::set_slow_motion`].
     pub slow_motion: bool,
+    /// The room with another player that the game is played in, or that is
+    /// being set up. See [`Player::open_room`].
+    pub room: Option<RoomView>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -669,6 +674,30 @@ pub struct OpenGame {
     session_paks: u32,
     requested_paks: [PakPreference; gamepad::PORTS],
     game_boys: [Option<PathBuf>; gamepad::PORTS],
+    /// Play with another player, apart from the profile's progress.
+    room: Option<Box<room::Request>>,
+}
+
+impl OpenGame {
+    /// Nothing of this player's or its profile's comes into a room.
+    fn for_room(game: PathBuf) -> Self {
+        Self {
+            card_serial: 0,
+            start: Start::Play,
+            eeprom_mode: EepromMode::Timed,
+            recovery: None,
+            game,
+            add_on: None,
+            profile: PathBuf::new(),
+            expansion: None,
+            presence: [Presence::Empty; gamepad::PORTS],
+            session_ports: 0,
+            session_paks: 0,
+            requested_paks: [PakPreference::Manual(PakChoice::NoPak); gamepad::PORTS],
+            game_boys: Default::default(),
+            room: None,
+        }
+    }
 }
 
 /// The effective next launch in this window. Live swaps and the
@@ -773,6 +802,20 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<[u8; 4]>,
+}
+
+impl Frame {
+    /// The picture of the field that `session` ran last, if it has one.
+    fn take(session: &mut CartridgeSession) -> Option<Self> {
+        session
+            .take_frame()
+            .filter(|frame| frame.width > 0 && frame.height > 0)
+            .map(|frame| Self {
+                width: frame.width,
+                height: frame.height,
+                pixels: frame.rgba,
+            })
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -976,6 +1019,12 @@ struct Output {
     /// Read only while [`Phase::Playing`]. A halt can leave it set until the
     /// next resume.
     pak_run: bool,
+    /// The room this game is played in, or that is being set up.
+    room: Option<RoomView>,
+    /// Every request a room ran: its controllers and, after every
+    /// sixteenth, the machine.
+    #[cfg(test)]
+    room_trace: Vec<(Ports, Option<[u8; 32]>)>,
 }
 
 /// Whether the current run has started a picture.
@@ -1333,6 +1382,8 @@ pub struct Player {
     sampled_menu: Option<ControllerMenu>,
     reserve_menu_buttons: bool,
     home_activate: bool,
+    /// A menu covers a room's game, which goes on.
+    room_menu: bool,
 }
 
 impl Player {
@@ -1391,6 +1442,7 @@ impl Player {
             sampled_menu: None,
             reserve_menu_buttons: false,
             home_activate: false,
+            room_menu: false,
         })
     }
 
@@ -1606,6 +1658,25 @@ impl Player {
             session_paks: self.session_paks,
             requested_paks: self.requested_paks,
             game_boys: self.game_boys.clone(),
+            room: None,
+        }))
+    }
+
+    /// Host or join a room and play the game with another player. The room
+    /// always starts the game without a save or Paks and with the memory
+    /// that the game itself asks for. It never reads or writes progress, so
+    /// it needs no profile. Only [`Action::Return`] acts on it: whatever
+    /// else moves a machine would part it from the other player's.
+    ///
+    /// While the host waits, [`Observation::room`] has the invitation and
+    /// the open stays pending. [`Self::cancel_open`] gives up either side.
+    pub fn open_room(&mut self, game: PathBuf, plan: RoomPlan) -> bool {
+        self.request(Action::Open(OpenGame {
+            room: Some(Box::new(room::Request {
+                plan,
+                rendered: true,
+            })),
+            ..OpenGame::for_room(game)
         }))
     }
 
@@ -1828,6 +1899,20 @@ impl Player {
             || self.worker.as_ref().is_none_or(JoinHandle::is_finished)
         {
             return false;
+        }
+        // A room pauses and goes on when both players can, so nothing is
+        // pending until then. Whatever else changes a machine would part it
+        // from the other player's, which can't know of it.
+        if output.room.is_some() && !matches!(action, Action::Return { .. }) {
+            let asked = match action {
+                Action::Pause => output.phase == Phase::Playing,
+                // Also takes back a pause that has not come yet.
+                Action::Resume => matches!(output.phase, Phase::Playing | Phase::Paused),
+                _ => false,
+            };
+            return asked
+                && output.pending == Pending::None
+                && self.requests.as_ref().unwrap().send(action).is_ok();
         }
         // A delayed click must not target a newer choice, even if the new
         // archive has the same number of rows or the same card is selected.
@@ -2090,6 +2175,7 @@ impl Player {
             (Phase::Playing, Pending::None | Pending::CapturingState) if self.input_active => {
                 Some(ControllerMenu::Game)
             }
+            (Phase::Playing, Pending::None) if self.room_menu => Some(ControllerMenu::Pause),
             (Phase::Paused | Phase::Interrupted, Pending::None) => Some(ControllerMenu::Pause),
             (Phase::Home, Pending::Choosing) => Some(ControllerMenu::Archive),
             (Phase::Home, Pending::ConfirmingRecovery) => Some(ControllerMenu::Recovery),
@@ -2115,6 +2201,12 @@ impl Player {
     /// something there that a gamepad must be able to leave.
     pub fn set_home_activate(&mut self, on: bool) {
         self.home_activate = on;
+    }
+
+    /// Let the primary gamepad move through a menu that covers a room's
+    /// game, which goes on, once the game no longer has the controls.
+    pub fn set_room_menu(&mut self, on: bool) {
+        self.room_menu = on;
     }
 
     /// Fast-forward while `on` from the keyboard, uncapped unless the
@@ -2181,6 +2273,7 @@ impl Player {
         let mut output = self.exchange.observation();
         if !matches!(output.phase, Phase::Playing | Phase::Paused)
             || output.pending != Pending::None
+            || output.room.is_some()
         {
             return false;
         }
@@ -2396,6 +2489,7 @@ impl Player {
                         .fast_forward
                         .filter(|_| output.phase == Phase::Playing),
                     slow_motion: output.slow_motion && output.phase == Phase::Playing,
+                    room: output.room.clone(),
                 },
                 output.rumble_motors,
             )
@@ -2489,8 +2583,10 @@ impl Player {
             }
             if self.disconnect_pause_due && playing && self.request(Action::Pause) {
                 self.disconnect_pause_due = false;
-                view.pending = Pending::Pausing;
-                view.revision.request = self.request;
+                if view.room.is_none() {
+                    view.pending = Pending::Pausing;
+                    view.revision.request = self.request;
+                }
                 view.menu_commands.clear();
             }
         }
@@ -2566,7 +2662,10 @@ const KEY_ORDER: [Scancode; 18] = [
     Scancode::Return,
 ];
 
+mod room;
 mod stick_center;
+
+pub use room::{RoomPlan, RoomProblem, RoomSeat, RoomView};
 
 struct DesktopIo {
     calibration: stick_center::Calibration,
@@ -3881,14 +3980,7 @@ impl Active {
         // A field without a picture keeps the previous frame on screen.
         let delivered_field = outcome == CartridgeField::Field && picture;
         let frame = if delivered_field {
-            self.session
-                .take_frame()
-                .filter(|frame| frame.width > 0 && frame.height > 0)
-                .map(|frame| Frame {
-                    width: frame.width,
-                    height: frame.height,
-                    pixels: frame.rgba,
-                })
+            Frame::take(&mut self.session)
         } else {
             None
         };
@@ -4176,6 +4268,12 @@ fn recovery_result(
     }
 }
 
+fn wanted_input_digest() -> Option<pinch64_host::InputDigest> {
+    std::env::var_os("PINCH64_INPUT_DIGEST")
+        .is_some_and(|value| value == "1")
+        .then(pinch64_host::InputDigest::default)
+}
+
 fn run(
     exchange: &Exchange,
     requests: &Receiver<Action>,
@@ -4354,6 +4452,23 @@ fn run(
                     *exchange.output.lock().unwrap() = output;
                     continue;
                 }
+                let prepared = match prepared {
+                    Ok((
+                        OpenGame {
+                            room: Some(request),
+                            ..
+                        },
+                        image,
+                    )) => {
+                        let ended = room::play(exchange, requests, wake, image, *request);
+                        *exchange.output.lock().unwrap() = Output {
+                            problem: ended.err().unwrap_or_default(),
+                            ..Output::default()
+                        };
+                        continue;
+                    }
+                    ordinary => ordinary,
+                };
                 let mut digest = [0; 32];
                 let mut board = None;
                 let result = prepared.and_then(|(request, image)| {
@@ -4389,9 +4504,7 @@ fn run(
                 match result {
                     Ok((opened, usage, start)) => {
                         let mut session = opened.publish(&mut output);
-                        if std::env::var_os("PINCH64_INPUT_DIGEST").is_some_and(|v| v == "1") {
-                            output.input_digest = Some(pinch64_host::InputDigest::default());
-                        }
+                        output.input_digest = wanted_input_digest();
                         output.vulkan = VulkanDevice::attached(&session.session);
                         output.native_rsp = Some(session.session.native_rsp());
                         output.active_presence = session.presence;
@@ -4820,6 +4933,8 @@ mod observation_tests;
 mod presence_tests;
 #[cfg(test)]
 mod progress_tests;
+#[cfg(test)]
+mod room_tests;
 #[cfg(test)]
 mod rumble_tests;
 
@@ -5413,6 +5528,25 @@ mod tests {
             player.exchange.output.lock().unwrap().phase = Phase::Home;
             player.observe(true);
         }
+        // In a room too, where nothing is pending.
+        player.set_pause_on_disconnect(true);
+        let primary = attach();
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.phase = Phase::Playing;
+            output.active_presence = [Auto, Empty, Empty, Empty];
+            output.room = Some(RoomView::default());
+        }
+        player.observe(true);
+        drop(primary);
+        assert_eq!(player.observe(true).pending, Pending::None);
+        assert!(matches!(requests.try_recv(), Ok(Action::Pause)));
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.phase = Phase::Home;
+            output.room = None;
+        }
+        player.observe(true);
         // A loss during a quick save pauses as soon as the capture ends.
         player.set_pause_on_disconnect(true);
         let primary = attach();
@@ -6455,6 +6589,24 @@ mod tests {
         for _ in 0..2 {
             assert!(player.sample_menu(Phase::Home, Pending::None).0.is_none());
         }
+    }
+
+    #[test]
+    fn a_gamepad_moves_through_the_menu_over_a_room() {
+        let mut player = Player::new(|| {}).unwrap();
+        let sample = |player: &mut Player| player.sample_menu(Phase::Playing, Pending::None).0;
+        player.set_keys(0, false, true);
+        for _ in 0..2 {
+            assert!(sample(&mut player).is_none());
+        }
+        player.set_room_menu(true);
+        assert!(sample(&mut player).is_none());
+        assert_eq!(sample(&mut player), Some(ControllerMenu::Pause));
+        // Back in the game, its buttons are the game's again.
+        player.set_room_menu(false);
+        player.set_keys(0, true, true);
+        sample(&mut player);
+        assert_eq!(sample(&mut player), Some(ControllerMenu::Game));
     }
 
     #[test]

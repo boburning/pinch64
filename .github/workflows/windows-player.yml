@@ -27,6 +27,7 @@ on:
       - "tools/package/PLAYER.md"
       - "crates/pinch64-slint/build.rs"
       - "crates/pinch64-slint/Cargo.toml"
+      - "crates/pinch64-room/Cargo.toml"
 
 permissions:
   contents: read

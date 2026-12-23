@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { Announcement } from "announcement.slint";
+import { ActionList, WrappedButton } from "button.slint";
+import { SearchField } from "search-field.slint";
+import { Theme } from "theme.slint";
+
+export enum RoomAction { show, back, host, join, resume, end }
+export enum RoomStep { closed, choose, hosting, joining }
+export struct RoomPanelView {
+    step: RoomStep,
+    return-focus: bool,
+    // The host's, once a guest can use it.
+    invitation: string,
+    // Why there is no room, or why the last guest did not get in.
+    note: string,
+    // A game with another player is on screen.
+    playing: bool,
+    // Its menu is open. The game goes on behind it until it is paused.
+    menu: bool,
+    paused: bool,
+    // The other player paused it.
+    theirs: bool,
+    waiting: bool,
+    departed: bool,
+}
+
+// Keep service decisions typed. Only the interface supplies the translated text.
+export global RoomMessages {
+    out property <string> host-title: @tr("Choose the game to play together");
+    out property <string> join-title: @tr("Choose the same game as the other player");
+    out property <string> not-an-invitation: @tr("That isn’t a complete invitation. Copy all of it from the other player’s message.");
+    out property <string> no-network: @tr("Couldn’t find this computer’s network address. Connect it to a network with a router and try again.");
+    out property <string> no-picker: @tr("Couldn’t open the file chooser. Try again.");
+    out property <string> setup: @tr("Couldn’t open a connection on this computer. Check your network and try again.");
+    out property <string> no-answer: @tr("The other player’s computer didn’t answer. Check that both computers are on the same network and that a firewall isn’t blocking Pinch64 on the other one.");
+    out property <string> closed: @tr("This invitation is no longer open. Ask the other player for a new one.");
+    out property <string> other-version: @tr("The other player has a different version of Pinch64. Install the same version on both computers.");
+    out property <string> busy: @tr("Someone else is already joining this game. Try again in a moment.");
+    out property <string> differs: @tr("The two computers don’t have the same game file or the same Pinch64 download. Use the same of both.");
+    out property <string> gone: @tr("The other player went away before the game started. Try again.");
+    out property <string> refused-version: @tr("Someone tried to join with a different version of Pinch64. Install the same version on both computers.");
+    out property <string> refused-differs: @tr("Someone tried to join, but with a different game file or Pinch64 download. Use the same of both.");
+    out property <string> refused: @tr("Someone tried to join and couldn’t. Check that they have this invitation.");
+    out property <string> other-left: @tr("The other player left. You can keep playing.");
+    out property <string> other-lost: @tr("The connection to the other player ended. You can keep playing.");
+    out property <string> not-together: @tr("Not available while you play with another player");
+}
+
+component Line inherits Text {
+    horizontal-alignment: Theme.reading;
+    min-width: 0px;
+    wrap: word-wrap;
+    color: Theme.text;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+component Frame inherits Rectangle {
+    background: Theme.surface;
+    border-color: Theme.divider;
+    border-width: 1px;
+    border-radius: 12px;
+}
+
+// The text to copy, which can also be read or selected by hand.
+component Invitation inherits Rectangle {
+    in property <string> text;
+    public function copy() {
+        input.select-all();
+        input.copy();
+    }
+    height: input.preferred-height + 16px;
+    background: Theme.raised;
+    border-color: input.has-focus ? Theme.control-focus : Theme.control-line;
+    border-width: input.has-focus ? 2px : 1px;
+    border-radius: 6px;
+    input := TextInput {
+        x: 8px;
+        y: 8px;
+        width: parent.width - 16px;
+        text: root.text;
+        read-only: true;
+        single-line: false;
+        wrap: char-wrap;
+        color: Theme.control-text;
+        selection-background-color: Theme.selection;
+        selection-foreground-color: Theme.selection-text;
+        accessible-label: @tr("Invitation");
+    }
+}
+
+// Focus can land here before the first layout, with large text above.
+component Action inherits WrappedButton {
+    changed has-focus => { if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); } }
+}
+
+export component RoomPanel inherits Frame {
+    in property <RoomPanelView> room;
+    in property <bool> enabled;
+    callback action(RoomAction, string);
+    out property <length> content-height: rows.preferred-height;
+
+    private property <bool> choosing: root.room.step == RoomStep.choose;
+    private property <bool> ready: root.room.step == RoomStep.hosting && root.room.invitation != "";
+    private property <string> typed;
+    // Where focus returns when there was no room.
+    private property <bool> joined;
+    function join() {
+        if (root.enabled && root.choosing && root.typed != "") {
+            root.joined = true;
+            root.action(RoomAction.join, root.typed);
+        }
+    }
+
+    init => {
+        // The panel gives way while a game is chosen from an archive.
+        if (root.room.step == RoomStep.joining || root.choosing) {
+            root.typed = root.room.invitation;
+            root.joined = root.typed != "";
+        }
+    }
+
+    // Without taking focus from what the player is doing.
+    if root.room.note != "" : Announcement { text: root.room.note; }
+
+    scroll := ActionList {
+        content-height: rows.preferred-height;
+        rows := VerticalLayout {
+            width: scroll.visible-width;
+            alignment: start;
+            padding: 16px;
+            spacing: 10px;
+            Line {
+                text: root.choosing ? @tr("Play with another player")
+                    : root.room.step == RoomStep.joining ? @tr("Joining the game…")
+                    : root.ready ? @tr("Waiting for the other player…")
+                    : @tr("Preparing the game…");
+                font-size: 20px;
+                font-weight: 700;
+            }
+            if root.room.note != "" : Line {
+                text: root.room.note;
+                color: Theme.error;
+            }
+            if root.choosing : Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                caption: @tr("Host a game…");
+                description: root.room.note != "" ? root.room.note
+                    : @tr("Choose a game, then send an invitation. You are player 1.");
+                primary: true;
+                enabled: root.enabled;
+                init => { if (!root.joined) { self.focus(); } }
+                changed enabled => { if (self.enabled && !root.joined) { self.focus(); } }
+                clicked => {
+                    root.joined = false;
+                    root.action(RoomAction.host, "");
+                }
+            }
+            if root.choosing : Line {
+                text: @tr("To join, paste the invitation that the other player sent you.");
+            }
+            if root.choosing : VerticalLayout {
+                spacing: 10px;
+                field := SearchField {
+                    label: @tr("Invitation");
+                    text <=> root.typed;
+                    enabled: root.enabled;
+                    submit => { root.join(); }
+                    leave => { if (join.enabled) { join.focus(); } else { paste.focus(); } }
+                }
+                paste := Action {
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    caption: @tr("Paste invitation");
+                    enabled: root.enabled;
+                    clicked => {
+                        field.paste();
+                        if (field.text != "") { join.focus(); }
+                    }
+                }
+                join := Action {
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    caption: @tr("Join a game…");
+                    description: root.room.note != "" ? root.room.note
+                        : @tr("Choose the same game, then join the other player. You are player 2.");
+                    enabled: root.enabled && root.typed != "";
+                    init => { if (root.joined) { self.focus(); } }
+                    changed enabled => { if (self.enabled && root.enabled && root.joined) { self.focus(); } }
+                    clicked => { root.join(); }
+                }
+            }
+            if root.choosing : Line {
+                text: @tr("For two computers on the same network, with the same game file and the same Pinch64 download. The game starts from the beginning. Nothing from it is saved, and your own saves stay as they are.");
+                color: Theme.secondary;
+            }
+            if root.ready : Line {
+                text: @tr("Send this invitation to the other player, for example in a message. It lets one person join this game.");
+                color: Theme.secondary;
+            }
+            if root.ready : VerticalLayout {
+                spacing: 10px;
+                invitation := Invitation { text: root.room.invitation; }
+                Action {
+                    private property <bool> copied;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    caption: self.copied ? @tr("Invitation copied") : @tr("Copy invitation");
+                    primary: true;
+                    enabled: root.enabled;
+                    init => { self.focus(); }
+                    clicked => {
+                        invitation.copy();
+                        self.copied = true;
+                    }
+                }
+            }
+            Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                caption: root.choosing ? @tr("Back to Home") : @tr("Cancel");
+                enabled: root.enabled;
+                // Not once the panel closes, when the game takes the focus.
+                private property <bool> alone: root.room.step == RoomStep.joining
+                    || (root.room.step == RoomStep.hosting && !root.ready);
+                init => { if (self.alone) { self.focus(); } }
+                changed alone => { if (self.alone) { self.focus(); } }
+                clicked => { root.action(RoomAction.back, ""); }
+            }
+        }
+    }
+}
+
+// The pause comes when both players have reached it, or not at all while
+// the other one can't be heard. This is usable either way.
+export component RoomMenu inherits Frame {
+    in property <RoomPanelView> room;
+    in property <bool> stopped;
+    // Why it stopped, or what else needs attention.
+    in property <string> status;
+    // What just happened, for a moment.
+    in property <string> notice;
+    // How to get a lost gamepad back.
+    in property <string> reconnect;
+    in property <bool> enabled;
+    callback action(RoomAction, string);
+    out property <length> content-height: rows.preferred-height;
+
+    // The control with the focus goes away.
+    changed stopped => { if (root.stopped) { end.focus(); } }
+
+    scroll := ActionList {
+        content-height: rows.preferred-height;
+        rows := VerticalLayout {
+            width: scroll.visible-width;
+            alignment: start;
+            padding: 16px;
+            spacing: 10px;
+            Line {
+                text: root.stopped ? @tr("Game stopped")
+                    : root.room.paused ? @tr("Paused")
+                    : @tr("Playing with another player");
+                font-size: 20px;
+                font-weight: 700;
+            }
+            reason := Line {
+                text: root.status != "" ? root.status
+                    : root.stopped ? ""
+                    : root.room.departed ? @tr("The other player is gone. You can keep playing, and their controller rests.")
+                    : root.room.waiting ? @tr("Waiting for the other player…")
+                    : !root.room.paused ? @tr("Pausing for both players…")
+                    : root.room.theirs ? @tr("The other player paused the game. Either of you can resume it.")
+                    : @tr("The game is paused for both players. Either of you can resume it.");
+                color: root.status != "" ? Theme.error : Theme.secondary;
+            }
+            if root.reconnect != "" : Line { text: root.reconnect; }
+            if root.notice != "" : Line { text: root.notice; }
+            if !root.stopped : Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                caption: @tr("Resume");
+                description: root.reconnect == "" ? reason.text : reason.text + " " + root.reconnect;
+                primary: true;
+                enabled: root.enabled;
+                init => { self.focus(); }
+                clicked => { root.action(RoomAction.resume, ""); }
+            }
+            end := Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                caption: @tr("End game");
+                description: root.stopped ? reason.text
+                    : root.room.departed ? ""
+                    : @tr("The other player can keep playing without you.");
+                enabled: root.enabled;
+                init => { if (root.stopped) { self.focus(); } }
+                clicked => { root.action(RoomAction.end, ""); }
+            }
+        }
+    }
+}

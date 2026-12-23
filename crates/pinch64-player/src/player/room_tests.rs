@@ -1,0 +1,516 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Two whole players in rooms over loopback, each on its own worker and in
+//! real time, without a renderer.
+
+use std::net::{Ipv4Addr, SocketAddr};
+
+use pinch64_room::{Asked, Invite, Reason};
+
+use super::room::Request;
+use super::*;
+use crate::guest;
+
+const ONE_EACH: [RoomSeat; 4] = [
+    RoomSeat::Host,
+    RoomSeat::Guest,
+    RoomSeat::Empty,
+    RoomSeat::Empty,
+];
+const A: u32 = 1 << 8;
+const START: u32 = 1 << 17;
+
+/// Poll all four ports for ever, folding the replies into a sum in RDRAM,
+/// so that the machine depends on every controller of every request.
+/// `variant` makes another game of it.
+fn history_game(variant: u32) -> Vec<u8> {
+    const REPLY: u32 = 0x3000;
+    const SUM: u32 = 0x3100;
+    let build = |frame: u32| {
+        let mut code = guest::vi_ntsc(0x10_0000);
+        let top = code.len();
+        code.extend(guest::pif_exchange(frame, REPLY));
+        code.extend([
+            0x3c0c_a000,       // t4 = uncached RDRAM
+            0x8d8d_0000 | SUM, // t5 = the sum
+        ]);
+        for word in 0..8 {
+            code.extend([
+                0x8d8e_0000 | (REPLY + 4 * word), // t6 = a reply word
+                0x000d_7840,                      // t7 = t5 << 1
+                0x000d_c7c2,                      // t8 = t5 >> 31
+                0x01f8_6825,                      // t5 = t7 | t8
+                0x01ae_6821,                      // t5 += t6
+            ]);
+        }
+        code.push(0xad8d_0000 | SUM);
+        let back = top as i32 - code.len() as i32 - 1;
+        code.extend([0x1000_0000 | (back as u32 & 0xffff), 0, variant]);
+        if code.len() % 2 == 1 {
+            code.push(0);
+        }
+        code
+    };
+    let mut code = build(0);
+    code = build(0x400 + 4 * code.len() as u32);
+    for _ in 0..4 {
+        // Read this channel's controller.
+        code.extend([0xff01_0401, 0xffff_ffff]);
+    }
+    code.extend([0xfe00_0000, 0, 0, 0, 0, 0, 0, 1]);
+    guest::rom(code)
+}
+
+struct Table {
+    _devices: std::sync::MutexGuard<'static, ()>,
+    folder: tempfile::TempDir,
+}
+
+impl Table {
+    fn new() -> Self {
+        Self {
+            _devices: DESKTOP_IO_TEST
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            folder: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn game(&self, variant: u32) -> PathBuf {
+        let path = self.folder.path().join(format!("{variant}.z64"));
+        std::fs::write(&path, history_game(variant)).unwrap();
+        path
+    }
+}
+
+fn open(game: &Path, plan: RoomPlan) -> Player {
+    let mut player = Player::new(|| {}).unwrap();
+    assert!(enter(&mut player, game, plan));
+    player
+}
+
+/// As [`Player::open_room`], without a renderer.
+fn enter(player: &mut Player, game: &Path, plan: RoomPlan) -> bool {
+    player.request(Action::Open(OpenGame {
+        room: Some(Box::new(Request {
+            plan,
+            rendered: false,
+        })),
+        ..OpenGame::for_room(game.to_owned())
+    }))
+}
+
+fn until(player: &mut Player, done: impl Fn(&Observation) -> bool) -> Observation {
+    let begun = Instant::now();
+    loop {
+        let view = player.observe(false);
+        if done(&view) {
+            return view;
+        }
+        assert!(
+            begun.elapsed() < Duration::from_secs(60),
+            "{:?} {:?} {:?} {:?}",
+            view.phase,
+            view.pending,
+            view.problem,
+            view.room
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn host(game: &Path, ports: [RoomSeat; 4], delay: u32) -> (Player, Invite) {
+    let mut player = open(
+        game,
+        RoomPlan::Host {
+            address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            ports,
+            delay,
+        },
+    );
+    let invite = invitation(&mut player);
+    (player, invite)
+}
+
+fn invitation(player: &mut Player) -> Invite {
+    let view = until(player, |view| {
+        view.room.as_ref().is_some_and(|room| room.invite.is_some())
+    });
+    assert_eq!((view.phase, view.pending), (Phase::Home, Pending::Opening));
+    view.room.unwrap().invite.unwrap()
+}
+
+fn requests(player: &Player) -> usize {
+    player.exchange.output.lock().unwrap().room_trace.len()
+}
+
+/// Hold `keys` until the player ran `more` further requests.
+fn hold(player: &mut Player, keys: u32, more: usize) {
+    player.set_keys(keys, true, true);
+    let target = requests(player) + more;
+    until_ran(player, target);
+}
+
+fn until_ran(player: &Player, target: usize) {
+    let begun = Instant::now();
+    while requests(player) < target {
+        assert!(begun.elapsed() < Duration::from_secs(60), "the game stands");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn trace(player: &Player) -> Vec<(Ports, Option<[u8; 32]>)> {
+    player.exchange.output.lock().unwrap().room_trace.clone()
+}
+
+/// Run a machine of its own with the traced controllers.
+fn assert_plain_run_matches(game: &Path, trace: &[(Ports, Option<[u8; 32]>)]) {
+    let hardware = LaunchHardware {
+        expansion_pak: true, // What an unlisted game gets.
+        ..LaunchHardware::default()
+    };
+    let bytes = std::fs::read(game).unwrap();
+    let mut plain = CartridgeSession::boot_with_accessory(bytes, None, hardware, None).unwrap();
+    for (request, (ports, state)) in trace.iter().enumerate() {
+        plain.run_field_with_ports(*ports);
+        if let Some(state) = state {
+            assert_eq!(
+                plain.machine().state_digest(),
+                *state,
+                "request {request} with {ports:?}"
+            );
+        }
+    }
+}
+
+fn end(player: &mut Player) {
+    assert!(player.request(Action::Return {
+        discard_programming: false
+    }));
+    let view = until(player, |view| view.pending == Pending::None);
+    assert_eq!((view.phase, view.problem), (Phase::Home, Problem::None));
+    assert_eq!(view.room, None);
+}
+
+#[test]
+fn two_players_play_one_game_in_real_time() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 3);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    for (player, port) in [(&mut host, 0), (&mut guest, 1)] {
+        let view = until(player, |view| view.phase == Phase::Playing);
+        let room = view.room.unwrap();
+        assert_eq!(room.ports, std::array::from_fn(|own| own == port));
+        assert_eq!((room.delay, room.invite), (3, None));
+        assert_eq!(view.presence[0], Presence::Connected);
+        assert_eq!(view.presence[1], Presence::Empty);
+    }
+    let begun = (Instant::now(), requests(&host));
+    hold(&mut host, A, 20);
+    hold(&mut guest, START, 20);
+    hold(&mut host, 0, 20);
+    hold(&mut guest, 0, 40);
+    until_ran(&host, 90);
+    until_ran(&guest, 90);
+    let rate = (requests(&host) - begun.1) as f64 / begun.0.elapsed().as_secs_f64();
+    // Neither may run ahead of real time. A busy computer can be slower.
+    assert!(rate < 66.0, "{rate} requests per second");
+
+    let [ours, theirs] = [trace(&host), trace(&guest)];
+    let both = ours.len().min(theirs.len());
+    assert!(both >= 90);
+    assert_eq!(ours[..both], theirs[..both]);
+    let pressed = |port: usize, buttons: u16| {
+        ours.iter()
+            .filter(|(ports, _)| ports[port].unwrap().buttons == buttons)
+            .count()
+    };
+    // Each player has only its own port, whatever keys the other holds.
+    assert!(pressed(0, 0x8000) >= 15 && pressed(0, 0x1000) == 0);
+    assert!(pressed(1, 0x1000) >= 15 && pressed(1, 0x8000) == 0);
+    assert!(ours.iter().all(|(ports, _)| ports[2..] == [None, None]));
+
+    // The guest leaves. The host goes on with that controller at rest.
+    guest.set_keys(START, true, true);
+    end(&mut guest);
+    let view = until(&mut host, |view| {
+        view.room.as_ref().unwrap().departed.is_some()
+    });
+    assert_eq!(view.room.unwrap().departed, Some(Reason::Left));
+    hold(&mut host, A, 20);
+    let alone = trace(&host);
+    assert_eq!(alone.last().unwrap().0[1], Some(ControllerState::default()));
+    assert_plain_run_matches(&game, &alone);
+    end(&mut host);
+}
+
+#[test]
+fn nothing_but_the_controllers_moves_a_room() {
+    let table = Table::new();
+    let game = table.game(0);
+    let seats = [
+        RoomSeat::Guest,
+        RoomSeat::Empty,
+        RoomSeat::Host,
+        RoomSeat::Host,
+    ];
+    let (mut host, invite) = host(&game, seats, 2);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    for player in [&mut host, &mut guest] {
+        until(player, |view| view.phase == Phase::Playing);
+        // A player who fast-forwards, slows down or holds the GameShark
+        // button must not even change the pace.
+        player.set_fast_forward(true);
+        player.set_gameshark(true);
+        for action in [
+            Action::ResumeForPaks,
+            Action::Restart,
+            Action::CaptureState,
+            Action::LoadState,
+            Action::UndoLoad,
+            Action::Continue,
+            Action::Advance,
+            Action::ChangePak(0, PakChoice::Rumble, 0),
+            Action::SetCheats(Cheats::default()),
+        ] {
+            assert!(!player.request(action));
+        }
+        assert!(!player.next_state_slot());
+    }
+    let begun = (Instant::now(), requests(&host));
+    hold(&mut host, A, 30);
+    let rate = (requests(&host) - begun.1) as f64 / begun.0.elapsed().as_secs_f64();
+    assert!(rate < 75.0, "{rate} requests per second");
+    guest.set_slow_motion(true);
+    hold(&mut guest, 0, 10);
+    let [ours, theirs] = [trace(&host), trace(&guest)];
+    let both = ours.len().min(theirs.len());
+    assert_eq!(ours[..both], theirs[..both]);
+    // The host's first controller plays its first port, here port 3.
+    assert!(
+        ours.iter()
+            .any(|(ports, _)| ports[2].unwrap().buttons == 0x8000)
+    );
+    assert!(ours.iter().all(|(ports, _)| {
+        ports[0] == Some(ControllerState::default())
+            && ports[1].is_none()
+            && ports[3] == Some(ControllerState::default())
+    }));
+    let view = host.observe(false);
+    assert!(view.fast_forward.is_none() && !view.slow_motion);
+    // Nothing was written beside the game.
+    end(&mut guest);
+    end(&mut host);
+    let files = std::fs::read_dir(table.folder.path()).unwrap().count();
+    assert_eq!(files, 1);
+}
+
+#[test]
+fn either_player_pauses_and_resumes_the_game_for_both() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 2);
+    assert!(!host.request(Action::Pause), "no game yet");
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    let paused = |view: &Observation| view.phase == Phase::Paused;
+    let playing = |view: &Observation| view.phase == Phase::Playing;
+    for player in [&mut host, &mut guest] {
+        until(player, playing);
+        assert!(!player.request(Action::Restart));
+    }
+    for (host_asks, host_resumes) in [(true, false), (false, false), (false, true)] {
+        hold(&mut host, A, 5);
+        hold(&mut guest, START, 5);
+        let asks = if host_asks { &mut host } else { &mut guest };
+        assert!(asks.request(Action::Pause));
+        for (player, asked) in [(&mut host, host_asks), (&mut guest, !host_asks)] {
+            let view = until(player, paused);
+            assert_eq!(view.pending, Pending::None);
+            let asked = if asked { Asked::Here } else { Asked::There };
+            assert_eq!(view.room.unwrap().paused, Some(asked));
+            assert!(!player.request(Action::Pause));
+            assert!(!player.request(Action::CaptureState));
+        }
+        let stood = requests(&host);
+        assert_eq!(stood, requests(&guest));
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!((stood, stood), (requests(&host), requests(&guest)));
+        let resumes = if host_resumes { &mut host } else { &mut guest };
+        assert!(resumes.request(Action::Resume));
+        for player in [&mut host, &mut guest] {
+            let view = until(player, playing);
+            assert_eq!(view.room.unwrap().paused, None);
+            until_ran(player, stood + 5);
+        }
+    }
+
+    // One taken back before it came stops nobody for long.
+    assert!(host.request(Action::Pause) && host.request(Action::Resume));
+    let ran = requests(&host);
+    until_ran(&host, ran + 10);
+    until_ran(&guest, ran + 10);
+    assert!(playing(&host.observe(false)) && playing(&guest.observe(false)));
+
+    // Who leaves a paused game leaves it paused for the other.
+    assert!(guest.request(Action::Pause));
+    until(&mut host, paused);
+    until(&mut guest, paused);
+    let theirs = trace(&guest);
+    end(&mut guest);
+    let view = until(&mut host, |view| {
+        view.room.as_ref().unwrap().departed.is_some()
+    });
+    assert!(paused(&view));
+    assert!(host.request(Action::Resume));
+    until(&mut host, playing);
+    // Alone, the game still pauses, and ends from there.
+    hold(&mut host, 0, 5);
+    assert!(host.request(Action::Pause));
+    until(&mut host, paused);
+    let ours = trace(&host);
+    assert!(theirs.len() > 30);
+    assert_eq!(ours[..theirs.len()], theirs);
+    assert_plain_run_matches(&game, &ours);
+    end(&mut host);
+}
+
+#[test]
+fn a_guest_with_another_game_is_told_and_the_host_waits_on() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 1);
+    let mut guest = open(&table.game(1), RoomPlan::Join(invite.clone()));
+    let refused = |view: &Observation| view.pending == Pending::None;
+    let view = until(&mut guest, refused);
+    assert_eq!(view.phase, Phase::Home);
+    assert_eq!(view.problem, Problem::Room(RoomProblem::Differs));
+    assert_eq!(view.room, None);
+    let view = until(&mut host, |view| {
+        view.room.as_ref().unwrap().refused.is_some()
+    });
+    assert_eq!(view.pending, Pending::Opening);
+    assert_eq!(view.room.unwrap().refused, Some(RoomProblem::Differs));
+
+    // The same player and invitation, now with the right game.
+    assert!(enter(&mut guest, &game, RoomPlan::Join(invite.clone())));
+    for player in [&mut host, &mut guest] {
+        let view = until(player, |view| view.phase == Phase::Playing);
+        assert_eq!(view.room.unwrap().refused, None);
+    }
+    // A room in play takes nobody else, and one that ended is not there.
+    let mut third = open(&game, RoomPlan::Join(invite.clone()));
+    assert_eq!(
+        until(&mut third, refused).problem,
+        Problem::Room(RoomProblem::Busy)
+    );
+    end(&mut guest);
+    end(&mut host);
+}
+
+#[test]
+fn either_side_can_give_up_before_the_room_opens() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 1);
+    assert!(!host.request(Action::Return {
+        discard_programming: false
+    }));
+    assert!(host.cancel_open());
+    let quiet = |view: &Observation| view.pending == Pending::None;
+    let view = until(&mut host, quiet);
+    assert_eq!((view.problem, view.room), (Problem::None, None));
+
+    // Nobody answers there any more, and the guest need not wait for that.
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    until(&mut guest, |view| view.room.is_some());
+    let asked = Instant::now();
+    assert!(guest.cancel_open());
+    let view = until(&mut guest, quiet);
+    assert_eq!((view.problem, view.room), (Problem::None, None));
+    assert!(asked.elapsed() < Duration::from_secs(5));
+
+    // No room without a guest's port, and closing the player closes one.
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let mut ports = ONE_EACH;
+    ports[1] = RoomSeat::Empty;
+    let plan = |ports| RoomPlan::Host {
+        address,
+        ports,
+        delay: 1,
+    };
+    // Nor can an invitation name every address at once.
+    let everywhere = RoomPlan::Host {
+        address: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+        ports: ONE_EACH,
+        delay: 1,
+    };
+    for refused in [plan(ports), everywhere] {
+        assert!(enter(&mut host, &game, refused));
+        assert_eq!(
+            until(&mut host, quiet).problem,
+            Problem::Room(RoomProblem::Setup)
+        );
+    }
+    assert!(enter(&mut host, &game, plan(ONE_EACH)));
+    invitation(&mut host);
+    host.finish().unwrap();
+}
+
+#[test]
+fn a_player_who_waits_is_told_and_can_still_end_the_game() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 1);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    until(&mut guest, |view| view.phase == Phase::Playing);
+    until(&mut host, |view| view.phase == Phase::Playing);
+    // The guest's worker stands still while its link lives on.
+    let stall = Arc::clone(&guest.exchange);
+    let held = stall.output.lock().unwrap();
+    let view = until(&mut host, |view| view.room.as_ref().unwrap().waiting);
+    assert_eq!(view.room.unwrap().departed, None);
+    drop(held);
+    // The schedule counts the wait, so that it is made up for.
+    let view = until(&mut host, |view| !view.room.as_ref().unwrap().waiting);
+    assert!(view.pacing_health.max_late_ns > 200_000_000);
+    let held = stall.output.lock().unwrap();
+    until(&mut host, |view| view.room.as_ref().unwrap().waiting);
+    end(&mut host);
+    drop(held);
+    let view = until(&mut guest, |view| {
+        view.room.as_ref().unwrap().departed.is_some()
+    });
+    assert_eq!(view.phase, Phase::Playing);
+    end(&mut guest);
+}
+
+#[test]
+fn a_game_that_halts_halts_for_both_and_can_be_ended() {
+    let table = Table::new();
+    let game = table.folder.path().join("halts.z64");
+    // Load from an address that no device answers.
+    let code = vec![0x3c18_a490, 0x8f19_0000, 0x1000_ffff, 0];
+    std::fs::write(&game, guest::rom(code)).unwrap();
+    let (mut host, invite) = host(&game, ONE_EACH, 1);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    for player in [&mut host, &mut guest] {
+        let view = until(player, |view| view.phase == Phase::Interrupted);
+        assert_eq!(view.problem, Problem::GameStopped);
+        assert!(!player.request(Action::Restart));
+    }
+    assert_eq!(trace(&host), trace(&guest));
+    // Asked for in the last request, before the halt was seen.
+    let late = host.requests.as_ref().unwrap();
+    for action in [Action::Pause, Action::Resume] {
+        late.send(action).unwrap();
+        thread::sleep(Duration::from_millis(100));
+    }
+    let view = host.observe(false);
+    assert_eq!(
+        (view.phase, view.problem),
+        (Phase::Interrupted, Problem::GameStopped)
+    );
+    end(&mut host);
+    end(&mut guest);
+}

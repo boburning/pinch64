@@ -316,6 +316,7 @@ fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
                 PakPreference::Manual(PakChoice::NoPak),
             ],
             game_boys: Default::default(),
+            room: None,
         };
         let image = CartridgeImage::from_bytes(bytes.clone()).unwrap();
         let plan = LaunchHardware::for_play(&image, None, false);
@@ -1569,6 +1570,7 @@ fn a_game_opened_with_a_cheat_file_runs_its_codes_and_saves_apart() {
             session_paks: 0,
             requested_paks: [PakPreference::Manual(PakChoice::NoPak); gamepad::PORTS],
             game_boys: Default::default(),
+            room: None,
         };
         let paks = [PakChoice::NoPak; gamepad::PORTS];
         let hardware = LaunchHardware::default();

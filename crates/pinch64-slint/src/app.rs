@@ -39,6 +39,7 @@ mod progress;
 mod quick;
 mod recent;
 mod recovery;
+mod room;
 mod setup;
 mod shot;
 mod window;
@@ -123,6 +124,7 @@ pub struct Desktop {
     start_fullscreen: launch::StartFullscreen,
     library: library::Library,
     recents: recent::Recents,
+    rooms: room::Rooms,
     /// A listed game is being opened. If it fails, focus goes to Open game.
     listed_open: bool,
 }
@@ -166,6 +168,7 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
         Problem::MissingCardWithHistory => text.get_missing_card_with_history(),
         Problem::ReadGameBoy => text.get_read_game_boy(),
         Problem::GameBoyInUse => text.get_game_boy_in_use(),
+        Problem::Room(problem) => room::message(ui, problem),
     }
 }
 
@@ -231,6 +234,7 @@ impl Desktop {
             start_fullscreen: launch::StartFullscreen::Off,
             library,
             recents,
+            rooms: room::Rooms::default(),
             listed_open: false,
         }));
 
@@ -274,7 +278,7 @@ impl Desktop {
         ui.on_request(move |intent| {
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
                 if intent == Intent::OpenGame {
-                    Self::pick(&state, &ui, None);
+                    Self::pick(&state, &ui, launch::Pick::Play);
                 } else {
                     state.borrow_mut().request(&ui, intent);
                 }
@@ -343,7 +347,7 @@ impl Desktop {
                         | crate::SetupAction::ImportCards
                         | crate::SetupAction::GameBoy
                 ) {
-                    Self::pick(&state, &ui, Some((action, key)));
+                    Self::pick(&state, &ui, launch::Pick::Setup(action, key));
                 } else {
                     state
                         .borrow_mut()
@@ -367,6 +371,12 @@ impl Desktop {
         ui.on_report_action(move |action, visible| {
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
                 Self::report_action(&state, &ui, action, visible);
+            }
+        });
+        let (state, window) = weak();
+        ui.on_room_action(move |action, text| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                Self::room_action(&state, &ui, action, &text);
             }
         });
         let (state, window) = weak();
@@ -538,6 +548,17 @@ impl Desktop {
             && !self.keyboard.showing()
             && !self.setup.showing()
             && !self.library.showing()
+            && !self.rooms.showing()
+    }
+
+    /// Focus no longer returns to the row that opened the last panel.
+    fn clear_panel_focus(&mut self) {
+        self.library.clear_focus();
+        self.diagnostics.clear_focus();
+        self.keyboard.clear_focus();
+        self.setup.clear_focus();
+        self.gamepads.clear_focus();
+        self.rooms.clear_focus();
     }
 
     fn can_resume(&self) -> bool {
@@ -550,9 +571,13 @@ impl Desktop {
         }
         match (self.view.phase, self.view.pending) {
             // A quick save keeps the game and its held keys.
-            (Phase::Playing, Pending::None | Pending::CapturingState) if self.game_focused => {
+            (Phase::Playing, Pending::None | Pending::CapturingState)
+                if self.game_focused && !self.rooms.menu() =>
+            {
                 Context::Game
             }
+            // The panel stays in use while its room opens.
+            (Phase::Home, Pending::Opening) if self.rooms.showing() => Context::Menu,
             (_, Pending::None | Pending::Choosing | Pending::ConfirmingRecovery) => Context::Menu,
             _ => Context::Blocked,
         }
@@ -727,14 +752,18 @@ impl Desktop {
             || self.keyboard.showing()
             || self.setup.showing()
             || self.library.showing()
+            // An archive's list of games covers the panel, and can cancel.
+            || self.rooms.showing() && intent != Intent::CancelOpen
         {
             return;
         }
-        self.library.clear_focus();
-        self.diagnostics.clear_focus();
-        self.keyboard.clear_focus();
-        self.setup.clear_focus();
-        self.gamepads.clear_focus();
+        self.clear_panel_focus();
+        if let Some(accepted) = self.room_request(ui, intent) {
+            if accepted {
+                self.observe(ui, false);
+            }
+            return;
+        }
         // A queued shortcut or activation cannot reach another page or
         // approve a destructive action. Confirmation has its own callback.
         if (self.progress.confirming() || self.progress.page == progress::Page::SaveDetails)
@@ -1012,6 +1041,7 @@ impl Desktop {
             self.gamepads.clear_focus();
             self.setup.clear_focus();
             self.library.clear_focus();
+            self.rooms.clear_focus();
         }
         if let Some(pads) = self.gamepads.observe(&mut self.player, &next, devices) {
             if pads.key != ui.get_gamepads().key {
@@ -1074,6 +1104,7 @@ impl Desktop {
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
         let before = std::mem::replace(&mut self.view, next).phase;
         self.offer_continue(ui, before);
+        let enter_game = self.follow_room(ui) || enter_game;
         if self.listed_open
             && (self.view.phase != Phase::Home || self.view.pending == Pending::None)
         {
@@ -1118,6 +1149,7 @@ impl Desktop {
             || self.keyboard.showing()
             || self.setup.showing()
             || self.library.showing()
+            || self.rooms.showing()
             || self.diagnostics.showing()
             || ui.get_showing_controls()
             || ui.get_report().step != crate::ReportStep::Closed;
@@ -1186,6 +1218,9 @@ impl Desktop {
             && progress::card_warning(view).is_none()
         {
             text.get_card_risk()
+        } else if matches!(view.problem, Problem::Room(_)) {
+            // The panel that set the room up says it.
+            SharedString::default()
         } else {
             problem_message(ui, view.problem)
         };
@@ -1280,6 +1315,9 @@ impl Desktop {
             ui.set_hotkeys(keyboard::hotkey_keys(hotkeys));
             let advance = hotkeys[pinch64_player::speed::Hotkey::FrameAdvance as usize];
             ui.set_advance_key(crate::input::speed_label(advance).into());
+        }
+        if self.rooms.project(ui) {
+            self.menu.invalidate();
         }
         if self.library.project(ui, self.window_active(ui)) {
             self.menu.invalidate();

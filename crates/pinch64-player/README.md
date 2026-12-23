@@ -71,6 +71,43 @@ to the shown 4:3 shape, as a PNG named
 `<game> <local date and time>.png`. It never replaces a file: a name taken
 in the same second gets a number.
 
+### Rooms
+
+`Player::open_room` hosts or joins a
+[two-player room](../../docs/MULTIPLAYER.md#two-player-rooms) and plays the
+game in it. The Slint player calls it for
+[Play with another player](../pinch64-slint/README.md#play-with-another-player).
+The open stays in
+`Opening` until both players have the same machine. Meanwhile
+`Observation::room` has the host's invitation, which admits its bearer, so
+keep it out of reports and logs, and the reason why the last guest was
+turned away. `cancel_open` gives up either side.
+`Problem::Room` says why there was no room, and the error log names every
+difference between the players.
+
+A room starts the game without a save or Paks, and with the memory and
+clock that every computer gives it. It never opens the profile, so ordinary
+progress stays as it was, and progress made in a room ends with it. In play
+only `Action::Return`, `Pause` and `Resume` are accepted. Frame advance,
+restart, save states, cheats and Pak changes would part the two machines
+and are refused. Fast-forward, slow motion and the GameShark button do
+nothing. This player's controllers, from the first on, play its ports in
+order. `Player::set_room_menu` lets the primary gamepad move through a menu
+shown over the running game.
+
+`Pause` and `Resume` act for both players and leave nothing pending: the
+phase becomes `Paused` for both after the same request, soon after either
+asked, and `RoomView::paused` says who did. While the other player can't be
+heard it does not come, and `Resume` takes it back. A player who gets to a
+pause that is already over plays on, and `RoomView::pauses` counts it. A
+lost gamepad pauses as in any game.
+
+[The worker](src/player/room.rs) runs requests at the guest's own pace. A
+wait for the other player's controllers is repaid like any other lag.
+`RoomView::waiting` reports a wait of a quarter second or more, and
+`RoomView::departed` a player who is gone, after which the game goes on with
+that player's controllers at rest.
+
 ## Local profile
 
 Use the SHA-256 of the normalized cartridge image as the game key.

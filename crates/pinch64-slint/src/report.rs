@@ -409,6 +409,7 @@ fn failure_category(view: &Observation) -> &'static str {
         Problem::MissingCardWithHistory => "missing_card_with_history",
         Problem::ReadGameBoy => "read_game_boy",
         Problem::GameBoyInUse => "game_boy_in_use",
+        Problem::Room(_) => "room",
     }
 }
 
