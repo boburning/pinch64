@@ -76,6 +76,8 @@ pub struct Ledger {
     pub pause: bool,
     /// The last request the players paused after, and who asked.
     paused: Option<(u32, Asked)>,
+    /// How many requests they paused after.
+    pub pauses: u32,
     /// Entries arrived since the last datagram told what is held.
     pub ack_owed: bool,
     /// Why the other player is gone.
@@ -98,6 +100,7 @@ impl Ledger {
             remote: VecDeque::new(),
             pause: false,
             paused: None,
+            pauses: 0,
             ack_owed: false,
             gone: None,
             rests_from: None,
@@ -168,12 +171,20 @@ impl Ledger {
                 }
             }
             let entry = self.taken - self.delay;
-            if self.paused.is_none_or(|(request, _)| entry > request) {
-                if local.pause {
-                    self.paused = Some((self.taken, Asked::Here));
-                } else if remote.is_some_and(|remote| remote.pause) {
-                    self.paused = Some((self.taken, Asked::There));
-                }
+            let asked = if local.pause {
+                Some(Asked::Here)
+            } else if remote.is_some_and(|remote| remote.pause) {
+                Some(Asked::There)
+            } else {
+                None
+            };
+            if let Some(asked) = asked
+                && self.paused.is_none_or(|(request, _)| entry > request)
+            {
+                self.paused = Some((self.taken, asked));
+                self.pauses += 1;
+                // This is also the one that was still to be asked for.
+                self.pause = false;
             }
         }
         self.taken += 1;
@@ -376,7 +387,8 @@ mod tests {
                 let mut players = pair(delay);
                 // The requests each player stood still after.
                 let mut stops: [Vec<u32>; 2] = Default::default();
-                let mut asked = 0;
+                // The entries that asked for a pause.
+                let mut asked: [Vec<u32>; 2] = Default::default();
                 let mut way: [Vec<Vec<u8>>; 2] = Default::default();
                 let mut step = seed << 32 | 1 << 31;
                 while players.iter().any(|player| player.taken < 200) {
@@ -396,7 +408,7 @@ mod tests {
                                     let entry = player.submitted;
                                     if mix(step ^ u64::from(entry) << 40).is_multiple_of(16) {
                                         player.pause = true;
-                                        asked += 1;
+                                        asked[me].push(entry);
                                     }
                                     player.submit(pads(me as u16, entry));
                                 }
@@ -424,9 +436,20 @@ mod tests {
                     assert!(step & 0x7fff_ffff < 1_000_000, "stuck");
                 }
                 let [ours, theirs] = &stops;
-                let both = ours.len().min(theirs.len());
-                assert!(both > 2 && asked >= both, "{both} of {asked}");
-                assert_eq!(ours[..both], theirs[..both], "delay {delay}");
+                // Worked out from who asked when: an entry up to the last
+                // stop asks for that one.
+                let mut stops: Vec<u32> = Vec::new();
+                for entry in 0..200 - delay {
+                    if asked.iter().any(|asked| asked.contains(&entry))
+                        && stops.last().is_none_or(|&stop| entry > stop)
+                    {
+                        stops.push(entry + delay);
+                    }
+                }
+                assert!(stops.len() > 2);
+                for run in [ours, theirs] {
+                    assert_eq!(run[..stops.len()], stops, "delay {delay}");
+                }
             }
         }
     }
@@ -453,10 +476,13 @@ mod tests {
                         submit(&mut players, me);
                     }
                     exchange(&mut players);
+                    // The other one asks too, just before the pause lands.
+                    players[1 - asks].pause = request == delay;
                     for player in &mut players {
                         assert_eq!(player.take(), Some(expected(request, delay)));
                     }
                 }
+                assert!(!players[1 - asks].pause);
                 exchange(&mut players);
                 assert_eq!(players[asks].paused(), Some(Asked::Here));
                 assert_eq!(players[1 - asks].paused(), Some(Asked::There));

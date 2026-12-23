@@ -612,7 +612,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   while both still run, each goes on alone.
 - **Pause.** Either player can ask for one in an entry. Both stand still
   after the request where that entry applies, without another message. The
-  first further entry of either player resumes both. Every entry up to the
+  first further entry of either player resumes both, so one that lags may
+  not stand still at all. Every entry up to the
   paused request was taken before its player could know of the pause, so a
   pause asked for in one of those is the same pause. If the one who paused
   leaves, the game stays paused until the other resumes it. This needs no

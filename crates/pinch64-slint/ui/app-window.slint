@@ -693,6 +693,8 @@ export component AppWindow inherits Window {
                         room: root.room;
                         stopped: root.screen.interrupted;
                         status: root.screen.status;
+                        notice: root.screen.paused ? root.screen.notice : "";
+                        reconnect: root.screen.paused && root.screen.pad-missing ? root.reconnect-hint : "";
                         enabled: !root.busy;
                         action(kind, text) => { root.room-action(kind, text); }
                     }

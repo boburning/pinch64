@@ -104,6 +104,8 @@ pub struct RoomView {
     pub departed: Option<Reason>,
     /// Who paused the game, while it is paused. Either player can resume it.
     pub paused: Option<Asked>,
+    /// How many pauses are over. One can be before this player got to it.
+    pub pauses: u32,
 }
 
 pub(super) struct Request {
@@ -357,8 +359,9 @@ pub(super) fn play(
             Step::Ended => break,
             Step::Halted => {
                 room.leave();
-                // The picture stays until this player ends the game.
-                let _ = requests.recv();
+                // The picture stays until this player ends the game. A
+                // pause can have been asked for before the player saw this.
+                while let Ok(Action::Pause | Action::Resume) = requests.recv() {}
                 return Ok(());
             }
         }
@@ -401,9 +404,7 @@ impl Run {
             _ => return false,
         };
         // The pause it already stands in is enough.
-        if self.hold && room.paused().is_none() {
-            room.pause();
-        }
+        room.ask_pause(self.hold && room.paused().is_none());
         true
     }
 
@@ -416,28 +417,33 @@ impl Run {
         wake: &Wake,
         room: &Room,
     ) -> Stand {
-        let asked = match room.paused() {
-            Some(Asked::Here) if !self.hold => return Stand::No,
-            Some(asked) => asked,
-            None => return Stand::No,
+        let over = |output: &mut Output| {
+            if let Some(view) = &mut output.room {
+                view.paused = None;
+                view.pauses = room.pauses();
+            }
+        };
+        let asked = room
+            .paused()
+            .filter(|&asked| asked == Asked::There || self.hold);
+        let Some(asked) = asked else {
+            over(&mut exchange.output.lock().unwrap());
+            return Stand::No;
         };
         self.mixer.clear(&exchange.audio);
-        let show = |phase, paused| {
+        let show = |departed| {
             let mut output = exchange.output.lock().unwrap();
-            output.phase = phase;
+            output.phase = Phase::Paused;
             output.audio_health = self.mixer.health;
             if let Some(view) = &mut output.room {
-                view.paused = paused;
-                view.departed = room.departed();
-            }
-            if phase == Phase::Playing {
-                output.reset_worker_run();
+                view.paused = Some(asked);
+                view.departed = departed;
             }
             drop(output);
             wake();
         };
         let mut departed = room.departed();
-        show(Phase::Paused, Some(asked));
+        show(departed);
         while room.paused().is_some() {
             match requests.recv_timeout(PAUSED_LOOK) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -448,10 +454,16 @@ impl Run {
             }
             if room.departed() != departed {
                 departed = room.departed();
-                show(Phase::Paused, Some(asked));
+                show(departed);
             }
         }
-        show(Phase::Playing, None);
+        {
+            let mut output = exchange.output.lock().unwrap();
+            output.phase = Phase::Playing;
+            output.reset_worker_run();
+            over(&mut output);
+        }
+        wake();
         self.hold = false;
         self.pacer = Pacer::new(60.0);
         self.repaying = false;

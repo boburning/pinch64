@@ -5490,6 +5490,25 @@ mod tests {
             player.exchange.output.lock().unwrap().phase = Phase::Home;
             player.observe(true);
         }
+        // In a room too, where nothing is pending.
+        player.set_pause_on_disconnect(true);
+        let primary = attach();
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.phase = Phase::Playing;
+            output.active_presence = [Auto, Empty, Empty, Empty];
+            output.room = Some(RoomView::default());
+        }
+        player.observe(true);
+        drop(primary);
+        assert_eq!(player.observe(true).pending, Pending::None);
+        assert!(matches!(requests.try_recv(), Ok(Action::Pause)));
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.phase = Phase::Home;
+            output.room = None;
+        }
+        player.observe(true);
         // A loss during a quick save pauses as soon as the capture ends.
         player.set_pause_on_disconnect(true);
         let primary = attach();

@@ -98,8 +98,9 @@ shown over the running game.
 `Pause` and `Resume` act for both players and leave nothing pending: the
 phase becomes `Paused` for both after the same request, soon after either
 asked, and `RoomView::paused` says who did. While the other player can't be
-heard it does not come, and `Resume` takes it back. A lost gamepad pauses
-as in any game.
+heard it does not come, and `Resume` takes it back. A player who gets to a
+pause that is already over plays on, and `RoomView::pauses` counts it. A
+lost gamepad pauses as in any game.
 
 [The worker](src/player/room.rs) runs requests at the guest's own pace. A
 wait for the other player's controllers is repaid like any other lag.

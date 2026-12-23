@@ -14,7 +14,7 @@
 //!    ([`Room::submit`]) and gets everybody's for the same request
 //!    ([`Room::take`]), which on both sides are the ones given `delay`
 //!    requests earlier.
-//! 5. Either player can ask for a pause ([`Room::pause`]). Both then stand
+//! 5. Either player can ask for a pause ([`Room::ask_pause`]). Both then stand
 //!    still after the same request, until either goes on.
 //! 6. When a player leaves or is lost, its ports stay connected with the
 //!    controllers at rest, and the other plays on.
@@ -350,10 +350,16 @@ impl Room {
         self.0.wake();
     }
 
-    /// Ask for a pause with the next [`submit`](Self::submit). It comes
-    /// `delay` requests after that one.
-    pub fn pause(&mut self) {
-        self.0.with(|ledger| ledger.pause = true);
+    /// Whether the next [`submit`](Self::submit) asks for a pause, which
+    /// comes `delay` requests after that one.
+    pub fn ask_pause(&mut self, ask: bool) {
+        self.0.with(|ledger| ledger.pause = ask);
+    }
+
+    /// How many pauses came so far, with the one the game may stand in.
+    /// One that the other player ended before this one got there counts.
+    pub fn pauses(&self) -> u32 {
+        self.0.with(|ledger| ledger.pauses)
     }
 
     /// Who asked for the pause the game stands in, between

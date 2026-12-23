@@ -500,6 +500,17 @@ fn a_game_that_halts_halts_for_both_and_can_be_ended() {
         assert!(!player.request(Action::Restart));
     }
     assert_eq!(trace(&host), trace(&guest));
+    // Asked for in the last request, before the halt was seen.
+    let late = host.requests.as_ref().unwrap();
+    for action in [Action::Pause, Action::Resume] {
+        late.send(action).unwrap();
+        thread::sleep(Duration::from_millis(100));
+    }
+    let view = host.observe(false);
+    assert_eq!(
+        (view.phase, view.problem),
+        (Phase::Interrupted, Problem::GameStopped)
+    );
     end(&mut host);
     end(&mut guest);
 }

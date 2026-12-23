@@ -240,6 +240,10 @@ export component RoomMenu inherits Frame {
     in property <bool> stopped;
     // Why it stopped, or what else needs attention.
     in property <string> status;
+    // What just happened, for a moment.
+    in property <string> notice;
+    // How to get a lost gamepad back.
+    in property <string> reconnect;
     in property <bool> enabled;
     callback action(RoomAction, string);
     out property <length> content-height: rows.preferred-height;
@@ -271,11 +275,13 @@ export component RoomMenu inherits Frame {
                     : @tr("The game is paused for both players. Either of you can resume it.");
                 color: root.status != "" ? Theme.error : Theme.secondary;
             }
+            if root.reconnect != "" : Line { text: root.reconnect; }
+            if root.notice != "" : Line { text: root.notice; }
             if !root.stopped : Action {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("Resume");
-                description: reason.text;
+                description: root.reconnect == "" ? reason.text : reason.text + " " + root.reconnect;
                 primary: true;
                 enabled: root.enabled;
                 init => { self.focus(); }

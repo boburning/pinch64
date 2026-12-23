@@ -26,6 +26,8 @@ pub(super) struct Rooms {
     view: RoomPanelView,
     /// The room to open once its game is chosen.
     plan: Option<RoomPlan>,
+    /// The pauses that were over when the menu opened.
+    pauses: u32,
 }
 
 impl Rooms {
@@ -192,6 +194,7 @@ impl Desktop {
 
     fn show_room_menu(&mut self, open: bool) {
         self.rooms.view.menu = open;
+        self.rooms.pauses = self.view.room.as_ref().map_or(0, |room| room.pauses);
         self.menu.invalidate();
         self.player.set_room_menu(open);
     }
@@ -250,8 +253,9 @@ impl Desktop {
         Some(true)
     }
 
-    /// Follow the player's room after an observation.
-    pub(super) fn follow_room(&mut self, ui: &AppWindow) {
+    /// Follow the player's room after an observation. True if the game gets
+    /// the keys back from its menu.
+    pub(super) fn follow_room(&mut self, ui: &AppWindow) -> bool {
         let home = self.view.phase == Phase::Home;
         if self.rooms.showing() {
             if !home || self.view.problem == Problem::Worker {
@@ -280,24 +284,31 @@ impl Desktop {
         self.rooms.view.departed = departed;
         self.rooms.view.theirs = room.is_some_and(|room| room.paused == Some(Asked::There));
         let paused = room.is_some() && self.view.phase == Phase::Paused;
-        let resumed = std::mem::replace(&mut self.rooms.view.paused, paused) && !paused;
+        self.rooms.view.paused = paused;
         // Either player's pause opens the menu for both, and going on closes
-        // it. A stopped game has nothing behind its menu.
+        // it, also when the other player went on before this one got to the
+        // pause. A stopped game has nothing behind its menu.
+        let resumed = room.is_some_and(|room| room.pauses != self.rooms.pauses);
         let menu = playing
             && (paused || self.view.phase == Phase::Interrupted || self.rooms.menu() && !resumed);
+        let back = self.rooms.menu() && !menu && self.view.phase == Phase::Playing;
         if menu != self.rooms.menu() {
             self.show_room_menu(menu);
         }
-        if let Some(reason) = left
-            && self.view.phase == Phase::Playing
-        {
+        if let Some(reason) = left {
             let text = ui.global::<RoomMessages>();
             let told = match reason {
                 Departure::Left => text.get_other_left(),
                 Departure::Lost | Departure::Broken => text.get_other_lost(),
             };
-            self.tell_for(told, super::quick::OFFER);
+            match self.view.phase {
+                Phase::Playing => self.tell_for(told, super::quick::OFFER),
+                // The menu shows it. Only say it.
+                Phase::Paused => self.told = (told, !self.told.1),
+                _ => {}
+            }
         }
+        back
     }
 }
 
@@ -585,22 +596,53 @@ mod tests {
         settle();
         assert!(rig.find("Pausing for both players…").is_some());
         // The other player can be the one who pauses, and who goes on.
+        let mut pauses = 0;
         for (asked, says) in [
             (Asked::Here, "The game is paused for both players."),
             (Asked::There, "The other player paused the game."),
         ] {
             let room = RoomView {
                 paused: Some(asked),
+                pauses,
                 ..RoomView::default()
             };
             rig.see(Phase::Paused, Pending::None, Problem::None, Some(room));
             settle();
+            // What a paused room is told passes, and is not its status.
+            rig.app.borrow_mut().tell("A moment".into());
+            rig.app.borrow_mut().project(&rig.ui);
+            settle();
+            assert!(rig.find("A moment").is_some());
+            assert_eq!(rig.ui.get_screen().status, "");
+            rig.app.borrow_mut().notice = None;
+            rig.app.borrow_mut().view.missing_gamepads = 1;
+            rig.app.borrow_mut().project(&rig.ui);
+            settle();
+            let hint = |element: &ElementHandle| {
+                let label = element.accessible_label();
+                label.is_some_and(|label| label.contains("reconnect gamepad 1"))
+            };
+            let hints = ElementHandle::find_by_element_type_name(&rig.ui, "Line");
+            assert!(hints.into_iter().any(|line| hint(&line)));
+            rig.app.borrow_mut().view.missing_gamepads = 0;
             assert!(rig.ui.get_room().menu);
             let says = format!("{says} Either of you can resume it.");
             assert!(rig.find(&says).is_some(), "{says}");
-            play(&RoomView::default());
+            pauses += 1;
+            play(&RoomView {
+                pauses,
+                ..RoomView::default()
+            });
             assert!(!rig.ui.get_room().menu);
         }
+        // One that the other player ended before this one got to it.
+        ask(Intent::Pause);
+        room.pauses = pauses;
+        play(&room);
+        assert!(rig.ui.get_room().menu);
+        room.pauses += 1;
+        play(&room);
+        assert!(!rig.ui.get_room().menu);
         ask(Intent::Pause);
         settle();
         assert!(rig.find("Resume").is_some());

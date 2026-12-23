@@ -352,14 +352,16 @@ impl super::Desktop {
         }
     }
 
-    /// A notice over the game during play, or the pause menu's status.
+    /// A notice over the game during play and in a room's menu, or the
+    /// pause menu's status.
     pub(super) fn tell(&mut self, text: SharedString) {
         self.tell_for(text, NOTICE);
     }
 
     pub(super) fn tell_for(&mut self, text: SharedString, time: Duration) {
         self.told = (text.clone(), !self.told.1);
-        if self.view.phase == Phase::Playing {
+        let room = self.view.phase == Phase::Paused && self.view.room.is_some();
+        if self.view.phase == Phase::Playing || room {
             self.notice = Some((text, Instant::now() + time));
         } else {
             self.notice = None;

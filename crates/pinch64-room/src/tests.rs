@@ -151,8 +151,13 @@ fn a_pause_stops_both_and_either_goes_on() {
         let still = Duration::from_secs(6);
         let play = move |mut room: Room, me: Asked| {
             for request in 0..60 {
+                // One taken back in time never comes.
+                if request == 3 {
+                    room.ask_pause(true);
+                    room.ask_pause(false);
+                }
                 if request == 10 && me == Asked::Here {
-                    room.pause();
+                    room.ask_pause(true);
                 }
                 assert_eq!(step(&mut room, request), expected(request, delay));
                 let paused = room.paused();
@@ -171,6 +176,7 @@ fn a_pause_stops_both_and_either_goes_on() {
                     assert_eq!(room.departed(), None);
                 }
             }
+            assert_eq!(room.pauses(), 1);
             room.leave();
         };
         let guest = std::thread::spawn(move || play(theirs, Asked::There));
