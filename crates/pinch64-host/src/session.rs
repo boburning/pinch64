@@ -252,6 +252,53 @@ impl Contract {
         })
     }
 
+    /// The value of the line `key`.
+    fn value(&self, key: &str) -> &str {
+        let index = LINES
+            .iter()
+            .position(|&(name, _)| name == key)
+            .expect("a contract line's key");
+        &self.lines[index][key.len() + 1..]
+    }
+
+    /// The controllers connected for the session, or `None` if the line,
+    /// which [`Contract::parse`] does not check, is not one this crate
+    /// writes.
+    pub fn connected(&self) -> Option<[bool; 4]> {
+        let mut connected = [false; 4];
+        let value = self.value("ports");
+        if value == "none" {
+            return Some(connected);
+        }
+        let mut last = 0;
+        for port in value.split(' ') {
+            let port = match port {
+                "1" => 1,
+                "2" => 2,
+                "3" => 3,
+                "4" => 4,
+                _ => return None,
+            };
+            if port <= last {
+                return None;
+            }
+            connected[port - 1] = true;
+            last = port;
+        }
+        Some(connected)
+    }
+
+    /// How the session runs its inputs, or `None` if the line is not one
+    /// this crate writes.
+    pub fn timeline(&self) -> Option<Timeline> {
+        let value = self.value("timeline");
+        let timeline = match value.strip_prefix("delay ") {
+            Some(requests) => Timeline::Delay(requests.parse().ok()?),
+            None => Timeline::Predict,
+        };
+        (timeline.to_string() == value).then_some(timeline)
+    }
+
     /// Why a session between this peer and `peer` must not start: one
     /// sentence per line that differs, or nothing when they agree.
     pub fn differences(&self, peer: &Self) -> Vec<String> {
@@ -329,6 +376,30 @@ mod tests {
         assert!(read.differences(&ours).is_empty());
         let none = contract(&start, &[], [false; 4]).to_text();
         assert!(none.contains("\npatches none\n") && none.contains("\nports none\n"));
+    }
+
+    #[test]
+    fn ports_and_timeline_read_back_only_as_written() {
+        let start = start(false, None);
+        for connected in [[false; 4], [true, false, true, false], [true; 4]] {
+            let contract = contract(&start, &[], connected);
+            assert_eq!(contract.connected(), Some(connected));
+            assert_eq!(contract.timeline(), Some(Timeline::Delay(3)));
+        }
+        let text = contract(&start, &[], [true, true, false, false]).to_text();
+        let changed = |from: &str, to: &str| Contract::parse(&text.replace(from, to)).unwrap();
+        assert_eq!(
+            changed("timeline delay 3", "timeline predict").timeline(),
+            Some(Timeline::Predict)
+        );
+        for other in ["2 1", "1 1", "1  2", "5", "0", "1 none", "+1"] {
+            let contract = changed("ports 1 2", &format!("ports {other}"));
+            assert_eq!(contract.connected(), None, "{other}");
+        }
+        for other in ["delay 03", "delay +3", "delay -1", "delay 4294967296", "x"] {
+            let contract = changed("timeline delay 3", &format!("timeline {other}"));
+            assert_eq!(contract.timeline(), None, "{other}");
+        }
     }
 
     #[test]

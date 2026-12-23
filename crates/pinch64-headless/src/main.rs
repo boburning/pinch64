@@ -449,6 +449,20 @@ enum CartridgeAction {
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
     },
+    /// Play a controller script with another Pinch64 over the network.
+    ///
+    /// Two processes, one with --host and one with --join, each boot their
+    /// own copy of the image and exchange only controllers, over an
+    /// encrypted link. Each plays the ports that are its own from its own
+    /// script; entry N of either script applies at request N plus the
+    /// host's --delay on both. Before the first request the two compare
+    /// what they booted and stop on any difference. When one ends first,
+    /// the other goes on with that player's controllers at rest. The report
+    /// has each request's `cartridge run --replay-trace` line, so both
+    /// can be compared with a plain run. Requests are not paced to real
+    /// time. Exits 0 when every request ran.
+    #[cfg(feature = "room")]
+    Room(run::room::RoomArgs),
     /// Serve one GDB remote protocol client on the reference machine.
     ///
     /// Boots the image as `cartridge boot` does and waits for one client on
@@ -690,6 +704,8 @@ enum StartupStage {
     Contract,
     Renderer,
     Resume,
+    #[cfg(feature = "room")]
+    Room,
 }
 
 impl Format {
@@ -899,6 +915,8 @@ fn main() -> ExitCode {
                     replay_pictures,
                     format,
                 }),
+                #[cfg(feature = "room")]
+                CartridgeAction::Room(args) => run::room::run(&args),
                 CartridgeAction::Gdb {
                     image,
                     listen,

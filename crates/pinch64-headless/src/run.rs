@@ -17,6 +17,8 @@ mod mouse;
 mod paks;
 mod poll_input;
 pub mod rollback;
+#[cfg(feature = "room")]
+pub mod room;
 #[cfg(feature = "native-rsp")]
 mod rsp_spans;
 mod snap_station;

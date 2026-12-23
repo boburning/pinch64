@@ -77,6 +77,15 @@ exceptions = [
     { crate = "slint@1.19.1", allow = ["GPL-3.0-only"] },
     { crate = "slint-build@1.19.1", allow = ["GPL-3.0-only"] },
     { crate = "slint-macros@1.19.1", allow = ["GPL-3.0-only"] },
+    # Private rooms (pinch64-room): TLS and its cryptography. ISC and
+    # BSD-3-Clause are permissive and need their notices kept. ring is only
+    # reached through quinn-proto on browser targets, which nothing builds.
+    { crate = "aws-lc-rs@1.20.0", allow = ["ISC"] },
+    { crate = "aws-lc-sys@0.48.0", allow = ["ISC", "BSD-3-Clause"] },
+    { crate = "ring@0.17.14", allow = ["ISC"] },
+    { crate = "rustls-webpki@0.103.17", allow = ["ISC"] },
+    { crate = "subtle@2.6.1", allow = ["BSD-3-Clause"] },
+    { crate = "untrusted@0.9.0", allow = ["ISC"] },
     { crate = "rustc_apfloat", allow = ["Apache-2.0 WITH LLVM-exception"] },
     # Compiled CPU diagnostic and its release-family dependencies.
     { crate = "cranelift-assembler-x64", allow = ["Apache-2.0 WITH LLVM-exception"] },
