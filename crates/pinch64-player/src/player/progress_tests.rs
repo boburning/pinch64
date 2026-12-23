@@ -1581,6 +1581,7 @@ fn a_game_opened_with_a_cheat_file_runs_its_codes_and_saves_apart() {
         boot(Some(AddOn::Cheats {
             file: file.clone(),
             on: on.map(|on| on.iter().map(|&name| name.to_owned()).collect()),
+            patch: None,
         }))
     };
     let lines = |lines: &[&str]| Ok(Some(lines.iter().map(|&line| line.to_owned()).collect()));

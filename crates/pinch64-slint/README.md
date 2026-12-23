@@ -537,12 +537,18 @@ only, so they can't put a save into that folder. They also can't tell that a
 copied or older save comes from play with cheats: if you choose one, it
 becomes ordinary progress.
 
+To use cheats with a patched game, choose its `.bps` patch when Pinch64 asks
+for the game, then the game the patch is for. A launcher can pass both
+`--patch` and `--cheats`. Use codes for the patched game, because those
+for the original may not work. The copies start from the patched game's own
+saves, and **Recent games** lists it with both files, apart from the
+game with only one of them.
+
 A cheat with a line that can't be used stays off, and the list names the
 line. In codes without a name, such a line starts nothing. The
 [cheat reference](../../docs/TESTING.md#cheat-pilot) lists the supported
 codes and explains `cartridge` lines, which tie a file to a game version.
-Cheats can't be combined with a patch, and cheats from RetroArch's own memory
-search don't work. Pinch64 neither finds cheats nor checks that they work: a code for
+Cheats from RetroArch's own memory search don't work. Pinch64 neither finds cheats nor checks that they work: a code for
 another version of a game can crash it.
 
 ## Choose the hardware

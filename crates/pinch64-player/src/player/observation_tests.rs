@@ -460,6 +460,7 @@ fn cheats_that_can_not_be_used_start_nothing() {
         let add_on = AddOn::Cheats {
             file: file.clone(),
             on: None,
+            patch: None,
         };
         assert!(player.open_with(game.clone(), add_on, profile.clone()));
         wakes.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -500,6 +501,53 @@ fn cheats_that_can_not_be_used_start_nothing() {
         std::fs::create_dir_all(save.parent().unwrap()).unwrap();
         std::fs::write(save, b"short").unwrap();
         assert_eq!(open(Some(codes)).problem, problem);
+    }
+    player.finish().unwrap();
+}
+
+#[test]
+fn cheats_for_a_patched_game_use_its_own_saves() {
+    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../pinch64-headless/tests/fixtures/libdragon-overlay");
+    const PATCHED: &str = "a527865b0c2ef69f5c83890067ff77821ac9266354f570730bd915a753efd8fe";
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let file = directory.path().join("cheats.txt");
+    // These codes are for what the patch makes, not for the game itself.
+    let codes = format!("cartridge sha256 {PATCHED}\n80001000 0001\n");
+    std::fs::write(&file, codes).unwrap();
+    let (send, wakes) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = send.send(());
+    })
+    .unwrap();
+    let mut open = |patch: Option<&str>| {
+        let add_on = AddOn::Cheats {
+            file: file.clone(),
+            on: None,
+            patch: patch.map(|patch| fixtures.join(patch)),
+        };
+        assert!(player.open_with(fixtures.join("overlay.z64"), add_on, profile.clone()));
+        wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+        let view = player.observe(false);
+        assert_eq!((view.phase, view.pending), (Phase::Home, Pending::None));
+        view.problem
+    };
+    assert_eq!(open(None), Problem::OtherCheats);
+    assert_eq!(open(Some("flips.bps")), Problem::OtherCheats);
+    assert_eq!(open(Some("overlay.z64")), Problem::ReadPatch);
+    assert!(!profile.exists());
+    // The copies come from the patched game's saves, and stay its own.
+    let save = format!("saves/{PATCHED}.sav");
+    let own = profile.join("cheats").join(PATCHED).join(&save);
+    for (save, problem) in [
+        (profile.join(&save), Problem::CheatCopy),
+        (own, Problem::CheatSaves),
+    ] {
+        std::fs::create_dir_all(save.parent().unwrap()).unwrap();
+        std::fs::write(save, b"short").unwrap();
+        assert_eq!(open(Some("patched.bps")), problem);
     }
     player.finish().unwrap();
 }

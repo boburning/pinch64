@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use pinch64_player::{AddOn, Observation, Pending, Phase, Played, Recent};
 use slint::{Model, ModelRc, VecModel};
 
-use crate::RecentGame;
+use crate::{MissingFile, RecentGame};
 
 pub(super) fn file_label(game: &Path) -> String {
     game.file_name()
@@ -20,9 +20,9 @@ pub(super) fn file_label(game: &Path) -> String {
         .into_owned()
 }
 
-/// A game's own file, and its patch or cheat file.
+/// A game's own file, and its patch and cheat file.
 fn files(game: &Played) -> impl Iterator<Item = &Path> {
-    std::iter::once(&*game.path).chain(game.add_on.as_ref().map(AddOn::path))
+    std::iter::once(&*game.path).chain(game.add_on.iter().flat_map(AddOn::files))
 }
 
 type Probe = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
@@ -282,18 +282,24 @@ impl Recents {
         self.recent = self.recent.with(&game);
     }
 
-    /// The cheats last turned on from this file, for this game or for any.
-    pub(super) fn cheats_on(&self, file: &Path, game: Option<&Path>) -> Option<Vec<String>> {
-        let games = self.games().iter();
-        games
-            .filter(|played| game.is_none_or(|game| played.path == game))
-            .find_map(|played| match &played.add_on {
-                Some(AddOn::Cheats { file: known, on }) if known == file => on.clone(),
-                _ => None,
-            })
+    /// The cheats last turned on from this file, for any game.
+    pub(super) fn cheats_on(&self, file: &Path) -> Option<Vec<String>> {
+        self.cheats_where(|_, add_on| add_on.cheats() == Some(file))
     }
 
-    /// The patch or cheats of the ordinary open under way, if it has any.
+    /// The cheats last turned on for this game with these files.
+    pub(super) fn cheats_of(&self, game: &Path, files: &AddOn) -> Option<Vec<String>> {
+        self.cheats_where(|path, add_on| path == game && add_on.same_files(files))
+    }
+
+    fn cheats_where(&self, fits: impl Fn(&Path, &AddOn) -> bool) -> Option<Vec<String>> {
+        self.games().iter().find_map(|played| match &played.add_on {
+            Some(add_on @ AddOn::Cheats { on, .. }) if fits(&played.path, add_on) => on.clone(),
+            _ => None,
+        })
+    }
+
+    /// What the ordinary open under way plays its game with, if anything.
     pub(super) fn opening_add_on(&self) -> Option<&AddOn> {
         self.starting.as_ref()?.0.add_on.as_ref()
     }
@@ -434,23 +440,29 @@ impl Recents {
                         .filter(|other| name(other) == name(game))
                 };
                 let shared = alike().any(|other| other.path != game.path);
-                let file = |game: &Played| {
-                    let add_on = game.add_on.as_ref();
-                    add_on.map(|add_on| add_on.path().to_owned())
+                let add_on = |pick: fn(&AddOn) -> Option<&Path>| {
+                    let file =
+                        |game: &Played| game.add_on.as_ref().and_then(pick).map(Path::to_owned);
+                    let own = file(game);
+                    let differs = alike().any(|other| file(other) != own);
+                    own.map(|file| label(&file, differs).into())
+                        .unwrap_or_default()
                 };
-                let differs = alike().any(|other| file(other) != file(game));
                 let missing = |file: &Path| self.missing.iter().any(|gone| gone == file);
                 let gone = files(game).find(|file| missing(file));
                 RecentGame {
                     label: label(&game.path, shared).into(),
                     folder: folder(gone.unwrap_or(&game.path)).into(),
-                    add_on_missing: gone.is_some_and(|gone| gone != game.path),
-                    cheats: matches!(game.add_on, Some(AddOn::Cheats { .. })),
-                    add_on: game
-                        .add_on
-                        .as_ref()
-                        .map(|add_on| label(add_on.path(), differs).into())
-                        .unwrap_or_default(),
+                    patch: add_on(AddOn::patch),
+                    cheats: add_on(AddOn::cheats),
+                    missing: match (gone, &game.add_on) {
+                        (Some(gone), _) if gone == game.path => MissingFile::Game,
+                        (Some(gone), Some(add_on)) if add_on.patch() == Some(gone) => {
+                            MissingFile::Patch
+                        }
+                        (Some(_), _) => MissingFile::Cheats,
+                        (None, _) => MissingFile::None,
+                    },
                     found: gone.is_none(),
                 }
             })
@@ -566,6 +578,7 @@ mod tests {
             add_on: Some(AddOn::Cheats {
                 file: directory.path().join("cheats.txt"),
                 on: Some(on.iter().map(|&name| name.to_owned()).collect()),
+                patch: None,
             }),
             ..at(&game)
         };
@@ -841,7 +854,7 @@ mod tests {
             let games = recents.model();
             games
                 .iter()
-                .map(|game| (game.label.into(), game.add_on.into(), game.found))
+                .map(|game| (game.label.into(), game.patch.into(), game.found))
                 .collect::<Vec<(String, String, bool)>>()
         };
         let row = |label: &str, patch: &str, found| (label.into(), patch.into(), found);
@@ -865,8 +878,35 @@ mod tests {
             [true, false, true]
         );
         let missing = recents.model().row_data(1).unwrap();
-        assert!(missing.add_on_missing && !missing.cheats);
+        assert_eq!(missing.missing, MissingFile::Patch);
         assert_eq!(missing.folder, file("v1").to_string_lossy().as_ref());
+        // With cheats as well, whichever file is gone is named.
+        let cheats = file("lives.txt");
+        std::fs::write(&cheats, b"").unwrap();
+        let mut both = load(&file("other"));
+        both.remember(Played {
+            add_on: Some(AddOn::Cheats {
+                file: cheats.clone(),
+                on: None,
+                patch: Some(file("v2/fix.bps")),
+            }),
+            ..with(None)
+        });
+        let gone = |both: &mut Recents| {
+            both.look();
+            checked(both);
+            rows(both);
+            let row = both.model().row_data(0).unwrap();
+            assert_eq!((&*row.patch, &*row.cheats), ("fix.bps", "lives.txt"));
+            (row.missing, row.folder.to_string())
+        };
+        let place = |folder: &str| file(folder).to_string_lossy().into_owned();
+        assert_eq!(gone(&mut both).0, MissingFile::None);
+        std::fs::remove_file(&cheats).unwrap();
+        assert_eq!(gone(&mut both).0, MissingFile::Cheats);
+        std::fs::rename(file("v2"), file("v3")).unwrap();
+        assert_eq!(gone(&mut both), (MissingFile::Patch, place("v2")));
+        std::fs::rename(file("v3"), file("v2")).unwrap();
         // Forgetting it leaves the others' file alone.
         assert!(recents.forget(profile, 1));
         std::fs::rename(file("game.z64"), file("new.z64")).unwrap();

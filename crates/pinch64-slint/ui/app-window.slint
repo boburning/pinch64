@@ -6,7 +6,7 @@ import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, Recover
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
-import { CardWarning, CopyResult, CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, StateSlotText } from "screen.slint";
+import { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, StateSlotText } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
@@ -22,7 +22,7 @@ import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel
 export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
 import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
 export { ReportAction, ReportStep, ReportView }
-export { CardWarning, CopyResult, CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, StateSlotText, SystemColors, Theme }
+export { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, StateSlotText, SystemColors, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
@@ -35,14 +35,19 @@ export global PlayerMessages {
     out property <string> all-files: @tr("All files");
     out property <string> import-title: @tr("Select a cartridge save or a previous version");
     out property <string> match-title: @tr("Choose the matching game, or its patch, to import the save");
-    out property <string> match-filter: @tr("Games and BPS patches");
+    out property <string> patchable-filter: @tr("Games and BPS patches");
     out property <string> patch-title: @tr("Choose a BPS patch");
     out property <string> patch-game-title: @tr("Choose the game this patch is for");
     out property <string> patch-filter: @tr("BPS patches");
     out property <string> cheats-title: @tr("Choose a cheat file");
-    out property <string> cheats-game-title: @tr("Choose the game these cheats are for");
+    out property <string> cheats-game-title: @tr("Choose the game these cheats are for, or its patch");
     out property <string> cheats-filter: @tr("Cheat files");
-    pure public function game-name(game: string, add-on: string) -> string { return add-on == "" ? game : @tr("{} with {}", game, add-on); }
+    pure public function game-name(game: string, patch: string, cheats: string) -> string {
+        return patch == "" && cheats == "" ? game
+            : cheats == "" ? @tr("{} with {}", game, patch)
+            : patch == "" ? @tr("{} with {}", game, cheats)
+            : @tr("{} with {} and {}", game, patch, cheats);
+    }
     out property <string> save-filter: @tr("Cartridge saves and history");
     out property <string> restore-title: @tr("Select a previous card or a verified copy");
     out property <string> cards-title: @tr("Import Controller Paks");
@@ -820,14 +825,14 @@ export component AppWindow inherits Window {
                                             row.focus();
                                         }
                                     }
-                                    private property <string> name: PlayerMessages.game-name(game.label, game.add-on);
+                                    private property <string> name: PlayerMessages.game-name(game.label, game.patch, game.cheats);
                                     row := WrappedButton {
                                         viewport: home.bounds;
                                         reveal(position, size) => { home.reveal(position, size); }
                                         caption: game.found ? parent.name : @tr("{} (not found)", parent.name);
                                         description: game.found ? game.folder
-                                            : game.add-on-missing && game.cheats ? @tr("Its cheat file was not found in {}. Choose the game to look again.", game.folder)
-                                            : game.add-on-missing ? @tr("Its patch was not found in {}. Choose the game to look again.", game.folder)
+                                            : game.missing == MissingFile.cheats ? @tr("Its cheat file was not found in {}. Choose the game to look again.", game.folder)
+                                            : game.missing == MissingFile.patch ? @tr("Its patch was not found in {}. Choose the game to look again.", game.folder)
                                             : @tr("Not found in {}. Choose it to look again.", game.folder);
                                         enabled: !root.busy;
                                         init => {

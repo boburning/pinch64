@@ -4736,6 +4736,8 @@ service's `cheats` progress tests cover the separate progress folder, and
 `Player::change_cheats` changes them in a paused game, and a save state
 saved with other cheats loads without bringing them back:
 `cheats_change_only_while_paused_and_outlast_a_state_saved_without_them`.
+With a patch as well, the codes and any `cartridge` line are for the patched
+game: `cheats_for_a_patched_game_use_its_own_saves`.
 
 ### Exact-base patches
 
