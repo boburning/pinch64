@@ -724,10 +724,7 @@ impl Desktop {
             if !desktop.idle() {
                 return;
             }
-            desktop.diagnostics.clear_focus();
-            desktop.keyboard.clear_focus();
-            desktop.setup.clear_focus();
-            desktop.gamepads.clear_focus();
+            desktop.clear_panel_focus();
             desktop.message = SharedString::default();
             desktop.library.show(&desktop.profile);
             desktop.observe(ui, false);

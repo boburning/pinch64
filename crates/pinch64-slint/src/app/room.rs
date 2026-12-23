@@ -196,7 +196,7 @@ impl Desktop {
         match (game, plan) {
             (Ok(Some(game)), Some(plan)) => self.open_room(ui, game, plan),
             (Err(()), _) => {
-                self.rooms.view.note = ui.global::<PlayerMessages>().get_picker_failed();
+                self.rooms.view.note = ui.global::<RoomMessages>().get_no_picker();
             }
             _ => {}
         }
@@ -301,12 +301,16 @@ mod tests {
     struct Rig {
         ui: AppWindow,
         app: Rc<RefCell<Desktop>>,
-        _root: tempfile::TempDir,
+        root: tempfile::TempDir,
     }
 
     impl Rig {
         fn new() -> Self {
             i_slint_backend_testing::init_no_event_loop();
+            Self::open()
+        }
+
+        fn open() -> Self {
             let root = tempfile::tempdir().unwrap();
             let ui = AppWindow::new().unwrap();
             let startup = crate::startup::Startup {
@@ -321,11 +325,7 @@ mod tests {
             ui.window().set_size(slint::LogicalSize::new(700., 660.));
             ui.show().unwrap();
             settle();
-            Self {
-                ui,
-                app,
-                _root: root,
-            }
+            Self { ui, app, root }
         }
 
         fn find(&self, label: &str) -> Option<ElementHandle> {
@@ -378,10 +378,19 @@ mod tests {
         rig.press("Play with another player…");
         assert_eq!(steps(), RoomStep::Choose);
         assert!(!rig.app.borrow().idle(), "a dropped file would open");
+        rig.app.borrow_mut().request(&rig.ui, Intent::Gamepads);
+        assert!(!rig.app.borrow().gamepads.showing());
         // Escape goes back to the row it came from.
         rig.tap(Key::Escape);
         assert_eq!(steps(), RoomStep::Closed);
+        // Another panel takes that over.
+        rig.press("Games folder…");
+        assert!(!rig.ui.get_room().return_focus);
+        rig.tap(Key::Escape);
         rig.tap(Key::Return);
+        assert!(rig.ui.get_library().showing);
+        rig.tap(Key::Escape);
+        rig.press("Play with another player…");
         assert_eq!(steps(), RoomStep::Choose);
 
         // There is nothing to join before an invitation.
@@ -390,7 +399,11 @@ mod tests {
         let field = rig.find("Invitation").unwrap();
         field.set_accessible_value("pinch64-room/1/half");
         settle();
-        rig.press("Join a game…");
+        // Down only moves on from the field, here to that button.
+        rig.tap(Key::Tab);
+        rig.tap(Key::DownArrow);
+        assert_eq!(rig.ui.get_room().note, "");
+        rig.tap(Key::Return);
         assert!(
             rig.ui
                 .get_room()
@@ -402,7 +415,7 @@ mod tests {
         field.set_accessible_value(format!(" {INVITE}\n"));
         settle();
         rig.press("Join a game…");
-        let failed = rig.ui.global::<PlayerMessages>().get_picker_failed();
+        let failed = rig.ui.global::<RoomMessages>().get_no_picker();
         assert_eq!(rig.ui.get_room().note, failed);
         assert!(rig.app.borrow().rooms.plan.is_none());
         rig.press("Back to Home");
@@ -579,8 +592,16 @@ mod tests {
         play(&room);
         assert_eq!(rig.ui.get_screen().told, "");
 
-        // A stopped game can only end.
-        rig.app.borrow_mut().rooms.view.menu = false;
+        // The menu keeps the keys from the game before it is drawn.
+        {
+            let desktop = &mut *rig.app.borrow_mut();
+            assert!(desktop.rooms.menu());
+            (desktop.focused, desktop.game_focused) = (true, true);
+            assert!(desktop.context() == crate::input::Context::Menu);
+            (desktop.focused, desktop.game_focused) = (false, false);
+        }
+
+        // A stopped game can only end, and that control takes the focus.
         rig.see(
             Phase::Interrupted,
             Pending::None,
@@ -590,9 +611,135 @@ mod tests {
         settle();
         assert!(rig.find("End game").is_some());
         assert!(rig.find("Keep playing").is_none());
+        rig.tap(Key::Return);
+        assert_eq!(seen.take(), [RoomAction::End]);
         rig.see(Phase::Home, Pending::None, Problem::None, None);
         let view = rig.ui.get_room();
         assert!(!view.playing && !view.menu && !view.departed);
         rig.finish();
+    }
+
+    /// Two whole players with a renderer. CI has a Vulkan device on Linux.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn two_players_meet_play_and_part() {
+        let game = |name: &str| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../pinch64-headless/tests/fixtures")
+                .join(name)
+        };
+        let scene = game("libdragon-rdp-scene/rdpscene.z64");
+        let other = game("libdragon-overlay/overlay.z64");
+        let (host, guest) = (Rig::new(), Rig::open());
+        let until = |done: &dyn Fn() -> bool| {
+            let begun = std::time::Instant::now();
+            while !done() {
+                assert!(
+                    begun.elapsed().as_secs() < 60,
+                    "{:?} {:?}",
+                    host.ui.get_room(),
+                    guest.ui.get_room()
+                );
+                for rig in [&host, &guest] {
+                    rig.app.borrow_mut().observe(&rig.ui, false);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            settle();
+        };
+        // The chooser that both actions open needs a window system.
+        let choose = |rig: &Rig, plan: RoomPlan, game: Option<PathBuf>| {
+            let desktop = &mut *rig.app.borrow_mut();
+            desktop.rooms.plan = Some(plan);
+            desktop.finish_room_pick(&rig.ui, Ok(game));
+            assert!(desktop.rooms.plan.is_none());
+            desktop.observe(&rig.ui, false);
+        };
+        let step = |rig: &Rig| rig.ui.get_room().step;
+        let offer = |game| {
+            let plan = RoomPlan::Host {
+                address: (Ipv4Addr::LOCALHOST, 0).into(),
+                ports: [
+                    RoomSeat::Host,
+                    RoomSeat::Guest,
+                    RoomSeat::Empty,
+                    RoomSeat::Empty,
+                ],
+                delay: DELAY,
+            };
+            choose(&host, plan, game);
+        };
+        let invited =
+            || step(&host) != RoomStep::Hosting || !host.ui.get_room().invitation.is_empty();
+
+        host.press("Play with another player…");
+        offer(None);
+        assert_eq!(step(&host), RoomStep::Choose);
+        offer(Some(scene.clone()));
+        assert_eq!(step(&host), RoomStep::Hosting);
+        until(&invited);
+        if host.app.borrow().view.problem == Problem::Renderer && std::env::var_os("CI").is_none() {
+            eprintln!("skipped: no Vulkan device");
+            host.finish();
+            guest.finish();
+            return;
+        }
+        assert_eq!(step(&host), RoomStep::Hosting);
+        // Giving up withdraws the invitation.
+        host.press("Cancel");
+        until(&|| step(&host) == RoomStep::Choose);
+        assert_eq!(host.ui.get_room().invitation, "");
+
+        offer(Some(scene.clone()));
+        until(&invited);
+        let invitation = host.ui.get_room().invitation;
+        guest.press("Play with another player…");
+        let join = |game| {
+            choose(
+                &guest,
+                RoomPlan::Join(invitation.parse().unwrap()),
+                Some(game),
+            )
+        };
+        join(other);
+        assert_eq!(step(&guest), RoomStep::Joining);
+        until(&|| step(&guest) == RoomStep::Choose && !host.ui.get_room().note.is_empty());
+        assert!(guest.ui.get_room().note.contains("same game file"));
+        assert!(host.ui.get_room().note.contains("a different game file"));
+        assert_eq!(host.ui.get_room().invitation, invitation);
+        join(scene);
+        let playing = |rig: &Rig| rig.app.borrow().view.phase == Phase::Playing;
+        until(&|| playing(&host) && playing(&guest));
+        for rig in [&host, &guest] {
+            assert!(rig.ui.get_room().playing);
+            assert_eq!(step(rig), RoomStep::Closed);
+        }
+
+        host.app.borrow_mut().request(&host.ui, Intent::Pause);
+        settle();
+        assert!(host.ui.get_room().menu && !host.ui.get_game_focused());
+        host.press("Keep playing");
+        assert!(!host.ui.get_room().menu && host.ui.get_game_focused());
+        assert!(playing(&host));
+        host.app.borrow_mut().request(&host.ui, Intent::Pause);
+        settle();
+        host.press("End game");
+        until(&|| guest.ui.get_room().departed && !host.ui.get_room().playing);
+        assert_eq!(
+            guest.ui.get_screen().told,
+            "The other player left. You can keep playing."
+        );
+        assert!(playing(&guest));
+        guest.app.borrow_mut().request(&guest.ui, Intent::Pause);
+        settle();
+        guest.press("End game");
+        until(&|| !guest.ui.get_room().playing);
+        for rig in [host, guest] {
+            assert!(!rig.ui.get_room().menu);
+            Desktop::finish(rig.app).unwrap();
+            // No save, state, setting or recent game.
+            let kept = std::fs::read_dir(rig.root.path().join("profile"));
+            assert_eq!(kept.map_or(0, Iterator::count), 0);
+        }
     }
 }

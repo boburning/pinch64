@@ -27,7 +27,8 @@ export global RoomMessages {
     out property <string> host-title: @tr("Choose the game to play together");
     out property <string> join-title: @tr("Choose the same game as the other player");
     out property <string> not-an-invitation: @tr("That isn’t a complete invitation. Copy all of it from the other player’s message.");
-    out property <string> no-network: @tr("Couldn’t find this computer’s network address. Connect to a network and try again.");
+    out property <string> no-network: @tr("Couldn’t find this computer’s network address. Connect it to a network with a router and try again.");
+    out property <string> no-picker: @tr("Couldn’t open the file chooser. Try again.");
     out property <string> setup: @tr("Couldn’t open a connection on this computer. Check your network and try again.");
     out property <string> no-answer: @tr("The other player’s computer didn’t answer. Check that both computers are on the same network and that a firewall isn’t blocking Pinch64 on the other one.");
     out property <string> closed: @tr("This invitation is no longer open. Ask the other player for a new one.");
@@ -163,9 +164,10 @@ export component RoomPanel inherits Frame {
                     label: @tr("Invitation");
                     text <=> root.typed;
                     enabled: root.enabled;
-                    leave => { root.join(); }
+                    submit => { root.join(); }
+                    leave => { if (join.enabled) { join.focus(); } else { paste.focus(); } }
                 }
-                Action {
+                paste := Action {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     caption: @tr("Paste invitation");
@@ -238,6 +240,9 @@ export component RoomMenu inherits Frame {
     callback action(RoomAction, string);
     out property <length> content-height: rows.preferred-height;
 
+    // The control with the focus goes away.
+    changed stopped => { if (root.stopped) { end.focus(); } }
+
     scroll := ActionList {
         content-height: rows.preferred-height;
         rows := VerticalLayout {
@@ -268,7 +273,7 @@ export component RoomMenu inherits Frame {
                 init => { self.focus(); }
                 clicked => { root.action(RoomAction.keep-playing, ""); }
             }
-            Action {
+            end := Action {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("End game");

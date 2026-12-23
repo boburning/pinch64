@@ -571,7 +571,9 @@ impl Desktop {
         }
         match (self.view.phase, self.view.pending) {
             // A quick save keeps the game and its held keys.
-            (Phase::Playing, Pending::None | Pending::CapturingState) if self.game_focused => {
+            (Phase::Playing, Pending::None | Pending::CapturingState)
+                if self.game_focused && !self.rooms.menu() =>
+            {
                 Context::Game
             }
             // The panel stays in use while its room opens.

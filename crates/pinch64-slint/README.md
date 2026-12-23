@@ -467,15 +467,16 @@ progress is not kept. Your own saves are not read or changed. A game that
 needs a patch or cheats can't be played this way yet.
 
 Neither player can pause the other's game, so **Esc**, **Menu** or Back on
-the gamepad opens a small menu while the game goes on. Save states,
-restart, frame advance, fast-forward, slow motion and the GameShark button do not work
-here. Screenshots and fullscreen do. If the connection stalls, the game
+the gamepad opens a small menu while the game goes on. Save states, restart,
+frame advance, fast-forward, slow motion and the GameShark button do not
+work here. Screenshots and fullscreen do. If the connection stalls, the game
 waits for the other player. If they leave, you can keep playing, and their
 controller rests.
 
 The computers connect directly and nothing goes through a server. The
 invitation holds the address of the host's main network connection, which
-may be the wrong one while a VPN is on. The host's firewall must let
+may be the wrong one while a VPN is on. Two computers joined by only a cable
+or a switch, without a router, can't host yet. The host's firewall must let
 Pinch64 receive UDP; allow it when Windows asks. Playing over the internet
 is not supported.
 

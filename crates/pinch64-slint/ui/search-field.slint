@@ -10,7 +10,10 @@ export component SearchField inherits Rectangle {
     in-out property <string> text <=> input.text;
     out property <bool> composing: input.preedit-text != "";
     callback edited(string);
+    // Down, and Return unless `submit` takes it.
     callback leave();
+    callback submit();
+    submit => { root.leave(); }
 
     public function start() {
         input.focus();
@@ -79,7 +82,9 @@ export component SearchField inherits Rectangle {
             edited => { root.edited(self.text); }
             key-pressed(event) => {
                 if (!root.composing && (event.text == Key.DownArrow || event.text == Key.Return)) {
-                    if (!event.repeat) { root.leave(); }
+                    if (!event.repeat) {
+                        if (event.text == Key.Return) { root.submit(); } else { root.leave(); }
+                    }
                     return accept;
                 }
                 return reject;
