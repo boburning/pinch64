@@ -357,8 +357,8 @@ memory accesses saves more than validation and state reconstruction cost.
 A changed instruction view, unknown target, exception or deadline must
 return the exact completed prefix. Include first-use compilation, code
 size and invalidation in the [transfer trial](#decisions-unresolved-questions-and-next-result).
-CPU region speed work is [parked](#native-cpu-speed-parked) until its
-reopen condition is met.
+[D33](DECISIONS.md#d33-delivery-boundaries) freezes the native CPU path.
+The [campaign results](#native-cpu-speed-parked) remain on record.
 
 **RSP regions.** [Ready blocks already chain](../crates/pinch64-core/src/rsp/blocks.rs).
 If returning to the host between them is expensive, test compiling a hot
@@ -976,7 +976,7 @@ paragraph still apply.
 Until December 23 the native work was **E20 prepared gameplay and transfer**, owned by
 [#3](https://github.com/boburning/pinch64/issues/3) and
 [#4](https://github.com/boburning/pinch64/issues/4), with #10 measurement.
-Follow the [delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer):
+The superseded [delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer) called for this sequence:
 select a reusable component integration and declare its contract; demonstrate
 useful gameplay, preparation and internal fallback; prove bounded native
 continuation; freeze for a materially different workload; then decide adoption
@@ -1049,13 +1049,13 @@ cheaper RSP execution as well as CPU work. An [earlier
 test](https://github.com/boburning/pinch64/issues/10#issuecomment-7920270826) of
 looser RSP and DMA timing alone made the ordinary machine's emulation thread
 about 1.13 times as fast in headless runs, and wall time about 1.07 times. The
-[next test](IMPLEMENTATION_PLAN.md#december-22-status) uses looser timing to
+[December 22 plan](IMPLEMENTATION_PLAN.md#december-22-status) proposed looser timing to
 allow cheaper RSP code. Wider compiled coverage under the present contract does
 not reopen the question.
 
 ### Native CPU speed (parked)
 
-The stop/reopen rules in this section govern the measured block, trace,
+These historical rules governed the measured block, trace,
 prepared-unit and resident-unit campaigns, including their tested relaxed
 variants. They are not feasibility bounds or entry criteria for E20's prepared
 runtimes, whether they replace services or keep the game's own kernel. Each has
@@ -1128,15 +1128,15 @@ tooling and its regression coverage remain.
   better prepared code earning its cost, and its earlier compile-cache bound
   was 0.1–0.5%.
 
-**Reopen** after a premise changes: stop-word support, removal of data-guard
+**Earlier reopening rule (superseded).** The premise had to change through stop-word support, removal of data-guard
 refusals, or COP1 arithmetic compiled inline. Then measure, at default
 settings and at the ceiling settings above, the non-idle native share, the
 share of exits that land on compiled code weighted by the resident time that
 follows them, glue per entry, callback share, and retail per-instruction
 cost of compiled and resident code. The landing classifier is the scratch
-diagnostic described in the linked records. Reopen when those inputs
+diagnostic described in the linked records. The rule required those inputs to
 project a warm native/reference ratio at or below 0.85 on Ocarina of Time,
-with Banjo-Kazooie not slower than reference. Paper Mario (USA) stays
+with Banjo-Kazooie not slower than reference. Paper Mario (USA) was
 withheld for that evaluation.
 Increased capacity, short blocks, compiler settings and lookup changes are
 measured or bounded negative results. The long-term objective under
@@ -1281,7 +1281,7 @@ parked.
   about a quarter. Even with CPU time near zero, the CPU-side ceiling is
   roughly 2–2.5 times faster. That figure is arithmetic, not a measurement.
 
-**Historical reopening criteria.** [D33](DECISIONS.md#d33-delivery-boundaries) freezes the native CPU path, tooling and tests retained.
+**Historical reopening criteria.** [D33](DECISIONS.md#d33-delivery-boundaries) freezes the native CPU path and retains its tooling and tests.
 The earlier rule allowed reopening under either measured contract when a prototype's compiled path costs at most
 5 ns per guest instruction including entry, on Ocarina of Time warm play,
 with Cranelift at `opt_level=speed`, the project's setting. The earlier
@@ -1351,7 +1351,7 @@ resident-unit experiments, no native CPU design under the exact or the
 relaxed contract has shown a clear gain over the reference interpreter on
 retail play. In this design, the per-entry lookup and check cost more than
 the resident work they replaced, because units were short. Native CPU speed
-stays parked under the reopen rules above, and the 5 ns bar set aside for
-this milestone applies again within that campaign. Another exact-model attempt
-must first show, with a measured account, a large removable share of the
-emulation thread. E20's separate runtime results do not revise these measurements.
+was parked under the earlier 5 ns rule. That campaign required evidence of
+a large removable share of emulation-thread time before another exact-model
+attempt. [D33](DECISIONS.md#d33-delivery-boundaries) now freezes the path.
+E20's separate runtime results do not revise these measurements.
