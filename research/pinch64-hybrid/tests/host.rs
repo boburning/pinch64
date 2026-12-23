@@ -426,6 +426,72 @@ fn busy_guest() -> Vec<u32> {
     words
 }
 
+/// In one write the RSP sets a signal and raises its interrupt, at about the
+/// time that the CPU clears that signal. The interrupt is then either not yet
+/// raised or taken first, so the handler always finds the signal set. S3
+/// counts the times it does not.
+fn signal_guest() -> Vec<u32> {
+    let mut words = vec![mtc0(ZERO, STATUS)];
+    let handler = [
+        immediate(LUI, 0, K1, 0xa404),
+        immediate(LW, K1, K0, 0x10),
+        immediate(ANDI, K0, K0, 0x200), // signal 2
+        immediate(BNE, K0, 0, 2),
+        0,
+        immediate(ADDIU, S3, S3, 1),
+        immediate(ADDIU, 0, K0, 0x2008), // clear signal 2 and the interrupt
+        immediate(SW, K1, K0, 0x10),
+        immediate(ADDIU, S4, S4, 1),
+        0,
+        0,
+        ERET,
+        0,
+    ];
+    put(&mut words, 0x8000, 0x180, &handler);
+    let rsp = [
+        immediate(LW, 0, 1, 0),
+        immediate(ADDIU, 1, 1, 0xffff),
+        immediate(BNE, 1, 0, 0xfffe),
+        0,
+        immediate(ADDIU, 0, 5, 0x4010), // set signal 2 and the interrupt
+        mtc0(5, 4),
+        0x0d,
+        0,
+    ];
+    put(&mut words, 0xa400, 0x1000, &rsp);
+    put(&mut words, 0xa430, 0xc, &[2]);
+    words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
+    words.extend([immediate(ORI, 0, T0, 0x401), mtc0(T0, STATUS), 0, 0, 0]);
+    let pass = words.len();
+    words.extend([
+        immediate(ADDIU, S1, S1, 1),
+        immediate(LUI, 0, T4, 0xa404),
+        immediate(LUI, 0, T0, 0xa400),
+        immediate(ADDIU, 0, T3, 300),
+        immediate(SW, T0, T3, 0),
+        immediate(LUI, 0, T0, 0xa408),
+        immediate(SW, T0, 0, 0),
+        immediate(ADDIU, 0, T3, 5), // clear halt and broke
+        immediate(SW, T4, T3, 0x10),
+        immediate(ANDI, S1, T2, 0x1ff),
+        immediate(ADDIU, T2, T2, 200),
+        immediate(ADDIU, 0, T3, 0x2000),
+    ]);
+    words.extend(delay(T2));
+    words.extend([
+        immediate(SW, T4, T3, 0x10),
+        // Until the RSP has halted.
+        immediate(LW, T4, T2, 0x10),
+        immediate(ANDI, T2, T2, 1),
+        immediate(BEQ, T2, 0, 0xfffd),
+        0,
+        immediate(ADDIU, 0, T2, 100),
+    ]);
+    words.extend(delay(T2));
+    again(&mut words, pass);
+    words
+}
+
 /// The RSP submits long lists and sums DPC_CURRENT and DPC_STATUS. The CPU
 /// only counts, so that it runs whole slices.
 fn list_guest() -> Vec<u32> {
@@ -871,6 +937,18 @@ fn compare_hosts(name: &str, guest: fn() -> Vec<u32>) {
             );
         }
     }
+}
+
+#[test]
+fn an_interrupt_comes_before_the_device_access_that_finds_it() {
+    let mut run = Run::new(Host {
+        guest: signal_guest,
+        ..Host::default()
+    });
+    run.run_until(GuestTime::from_ticks(12_000_000));
+    let (missed, interrupts) = (run.register(S3), run.register(S4));
+    assert!(interrupts > 500, "{interrupts} interrupts");
+    assert_eq!(missed, 0, "of {interrupts}");
 }
 
 /// An odd half tick is carried, so that code costs the same however slices,

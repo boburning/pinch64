@@ -19,7 +19,8 @@
 //!   early at a timer, video line, interrupt or transfer completion;
 //! * every reference step (a device access, COP0 operation or exception)
 //!   first brings the RSP and then the devices to the CPU's time, and ends
-//!   the slice. It costs the reference step's own tick and stall time;
+//!   the slice. An interrupt that this raises comes before the step. The
+//!   step costs the reference step's own tick and stall time;
 //! * a reference step that only the CPU can see ([`cpu_local`]) costs the
 //!   same, but the RSP and the devices stay where they are and the slice
 //!   goes on. It ends there if the step lets a waiting interrupt in;
@@ -765,6 +766,13 @@ impl Machine {
                     Ok(true) => {}
                     Ok(false) => continue,
                     Err(exit) => break exit,
+                }
+                // An interrupt raised on the way was there before this step.
+                // The step must not run first: a guest that starts an RSP
+                // task clears what the last one left for the handler.
+                if let Some(exit) = self.sample_flat_events() {
+                    self.flat_mode.slice_end = 0;
+                    break exit;
                 }
             }
             self.count_flat_step(self.cpu.pc.0);

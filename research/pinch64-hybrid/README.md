@@ -69,7 +69,7 @@ From then on:
 | Memory | Coherent. Neither cache is modeled and CACHE only checks its address. |
 | FPU | Bit-exact results and exceptions, except that Inexact is not maintained. |
 | Drawing | Deferred RDP output never changes guest time. An access that needs it pauses the burst, the host draws, and the same slice goes on. |
-| Interrupts | Sampled between slices, so at most one slice late. One that a write to Status or MI_INTR_MASK lets in ends the slice there. |
+| Interrupts | Sampled between slices and before an instruction that needs the reference step, so at most one slice late. One that a write to Status or MI_INTR_MASK lets in ends the slice there. |
 | Snapshots | All guest state is in the machine, including whether the runtime has taken over. A snapshot carries no prepared code and resumes without it. A build with the feature refuses snapshots from one without it. |
 
 Code that depends on stale cache contents, exact instruction timing or the
