@@ -43,6 +43,11 @@ pub(crate) struct Engine {
     pub rsp_words: u64,
     pub rsp_prepared: u64,
     pub rsp_from_cache: u64,
+    /// Regions compiled in this run, and the worker's CPU time for all.
+    pub rsp_modules: u64,
+    pub rsp_compile_ns: u64,
+    /// `pinch64_hybrid::rsp_held_ns`.
+    pub rsp_held_ns: [u64; 3],
 }
 
 impl Engine {
@@ -57,6 +62,9 @@ impl Engine {
                 rsp_words: stats.rsp_words,
                 rsp_prepared: counters.rsp_native,
                 rsp_from_cache: counters.rsp_from_cache,
+                rsp_modules: counters.rsp_modules,
+                rsp_compile_ns: counters.rsp_compile_ns,
+                rsp_held_ns: pinch64_hybrid::rsp_held_ns(),
             };
         }
         let _ = session;
@@ -76,7 +84,8 @@ impl Measure {
                     "step start_us work_us cpu_us guest_ticks late_us rebased picture replaced \
                      short_pulls missing_frames trimmed_frames dry_restarts dropped_frames queued \
                      rsp_words rsp_prepared rsp_from_cache pulls batches unavailable_batches \
-                     picture_sum"
+                     picture_sum rsp_modules rsp_compile_us rsp_install_us rsp_install_cpu_us \
+                     rsp_look_us"
                 );
                 log
             }),
@@ -120,7 +129,7 @@ impl Measure {
         let (audio, pulls) = (&step.audio, &step.queue.pulls);
         let _ = writeln!(
             log,
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
             self.step - 1,
             step.start.duration_since(self.begin).as_micros(),
             step.end.duration_since(step.start).as_micros(),
@@ -143,6 +152,11 @@ impl Measure {
             audio.batches,
             audio.unavailable_batches,
             std::mem::take(&mut self.picture_sum),
+            step.engine.rsp_modules,
+            step.engine.rsp_compile_ns / 1000,
+            step.engine.rsp_held_ns[0] / 1000,
+            step.engine.rsp_held_ns[1] / 1000,
+            step.engine.rsp_held_ns[2] / 1000,
         );
         if self.step.is_multiple_of(600) {
             let _ = log.flush();

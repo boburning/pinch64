@@ -315,6 +315,13 @@ pub fn unmeasured<T>(work: impl FnOnce() -> T) -> T {
     done
 }
 
+/// How long this process's machines have waited for RSP code in ns: elapsed
+/// and CPU time of requesting and installing it, and elapsed time of looking
+/// it up.
+pub fn rsp_held_ns() -> [u64; 3] {
+    std::array::from_fn(|at| rsp_code::HELD_NS[at].load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// With `PINCH64_FIELD_CPU` set, print this thread's CPU time and the time of
 /// day in ns, then the graphics tasks and full RDP syncs so far, then the CPU
 /// time of all other threads, then the audio tasks and RDP command words, then
