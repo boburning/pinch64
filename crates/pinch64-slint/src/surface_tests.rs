@@ -1650,6 +1650,141 @@ fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
 }
 
 #[test]
+fn arrow_keys_move_through_home_and_the_pause_menu() {
+    use slint::platform::{Key, WindowEvent};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    let window = ui.as_weak();
+    ui.on_move_focus(move |forward| app::menu::move_focus(&window.unwrap(), forward));
+    let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = requests.clone();
+    ui.on_request(move |action| log.borrow_mut().push(action));
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+    let press = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    };
+    let release = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        settle();
+    };
+    // Which action the focused control has.
+    let chosen = || {
+        press(Key::Return);
+        release(Key::Return);
+        requests.take()
+    };
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    settle();
+    assert_eq!(chosen(), [Intent::OpenGame]);
+    press(Key::DownArrow);
+    release(Key::DownArrow);
+    assert_eq!(chosen(), [Intent::Setup]);
+    press(Key::UpArrow);
+    release(Key::UpArrow);
+    assert_eq!(chosen(), [Intent::OpenGame]);
+
+    let paused = Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    };
+    let menu = ProgressView {
+        focus: Intent::Resume,
+        ..Default::default()
+    };
+    ui.set_progress(menu.clone());
+    ui.set_screen(paused.clone());
+    settle();
+    assert_eq!(chosen(), [Intent::Resume]);
+    // Held, it goes on, past the rows that fit the window.
+    press(Key::DownArrow);
+    for _ in 0..4 {
+        ui.window().dispatch_event(WindowEvent::KeyPressRepeated {
+            text: Key::DownArrow.into(),
+        });
+    }
+    release(Key::DownArrow);
+    assert_eq!(chosen(), [Intent::Paks]);
+    inside(&ui, "Paks…");
+    press(Key::UpArrow);
+    release(Key::UpArrow);
+    assert_eq!(chosen(), [Intent::Setup]);
+    // With a modifier it is not a menu key.
+    for modifier in [Key::Shift, Key::Control, Key::Alt] {
+        press(modifier);
+        press(Key::UpArrow);
+        release(Key::UpArrow);
+        release(modifier);
+        assert_eq!(chosen(), [Intent::Setup], "{modifier:?}");
+    }
+
+    let page = ProgressView {
+        showing: true,
+        focus: Intent::StateSlot,
+        ..Default::default()
+    };
+    ui.set_progress(page.clone());
+    settle();
+    press(Key::DownArrow);
+    release(Key::DownArrow);
+    assert_eq!(chosen(), [Intent::Capture]);
+
+    let moves = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = moves.clone();
+    ui.on_move_focus(move |_| count.set(count.get() + 1));
+    let unmoved = |what: &str| {
+        settle();
+        press(Key::DownArrow);
+        release(Key::DownArrow);
+        assert_eq!(moves.get(), 0, "{what}");
+    };
+    ui.set_progress(ProgressView {
+        question: Question::Restart,
+        ready: true,
+        key: "1".into(),
+        ..page
+    });
+    unmoved("a confirmation");
+    ui.set_progress(ProgressView {
+        details: "Files to read".into(),
+        ..Default::default()
+    });
+    unmoved("save details");
+    ui.set_progress(menu);
+    ui.set_screen(Screen {
+        modal: true,
+        ..paused.clone()
+    });
+    unmoved("a file chooser");
+    ui.set_screen(Screen {
+        playing: true,
+        ..Default::default()
+    });
+    ui.invoke_focus_game();
+    unmoved("play");
+    ui.set_screen(paused);
+    ui.set_setup(SetupView {
+        page: SetupPage::Overview,
+        ..Default::default()
+    });
+    unmoved("Game setup");
+    ui.set_setup(SetupView::default());
+    settle();
+    press(Key::DownArrow);
+    release(Key::DownArrow);
+    assert_eq!(moves.get(), 1);
+}
+
+#[test]
 fn controller_reads_the_warning_without_selecting_resume() {
     use pinch64_player::{MenuCommand::*, Pending, Phase};
 

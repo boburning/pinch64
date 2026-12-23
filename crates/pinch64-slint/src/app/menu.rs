@@ -46,6 +46,19 @@ impl Menu {
     }
 }
 
+/// Go to the next or previous control for an arrow key that nothing else took.
+pub(crate) fn move_focus(ui: &AppWindow, forward: bool) {
+    let key = if forward { Key::Tab } else { Key::Backtab };
+    press(ui, key);
+}
+
+fn press(ui: &AppWindow, key: Key) {
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+}
+
 /// Do not hold the desktop borrow while dispatching Slint events. A button's
 /// action can synchronously present a different menu. End the batch there.
 pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands: Vec<MenuCommand>) {
@@ -134,10 +147,7 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
             }
             _ => continue,
         };
-        ui.window()
-            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
-        ui.window()
-            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        press(ui, key);
         if matches!(command, MenuCommand::Activate | MenuCommand::TogglePause) {
             break;
         }

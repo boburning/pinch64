@@ -264,6 +264,12 @@ impl Desktop {
                 menu::navigate(&ui, phase, pending, commands);
             }
         });
+        let window = ui.as_weak();
+        ui.on_move_focus(move |forward| {
+            if let Some(ui) = window.upgrade() {
+                menu::move_focus(&ui, forward);
+            }
+        });
         let (state, window) = weak();
         ui.on_request(move |intent| {
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
