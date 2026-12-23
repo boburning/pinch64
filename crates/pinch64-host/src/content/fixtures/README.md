@@ -10,7 +10,9 @@ another revision in the header and 4 KiB of data after it. The other files are g
 | `solid.7z` | Defaults: one LZMA2 block and a compressed header. Notes, an empty file, a folder and two games, one of them byte-swapped. |
 | `separate.7z` | LZMA, one block for each file: a game and notes. |
 | `stored.7z` | A stored game and notes, with a plain header. |
-| `filtered.7z` | A filtered block without a game, then an LZMA2 block with one. |
+| `filtered.7z` | An LZMA2 block with a game, and a filtered block without one. |
+| `mixed.7z` | Two games in blocks of their own, LZMA and LZMA2, and a BCJ2 block of four coders without a game. |
+| `unreadable-game.7z` | A game, and another in a PPMd block. |
 | `filtered-game.7z` | A game in a filtered block. |
 | `password.7z` | A game with a password and an encrypted header. |
 

@@ -82,6 +82,11 @@ pub(super) fn open(mut file: File, len: u64, control: Control<'_>) -> Result<Con
             continue;
         };
         if let Method::Unsupported(reason) = block.method {
+            // Never open another game as if this one were not there. Only its
+            // name can tell, because its content can't be read.
+            if block.members.iter().any(is_named_as_game) {
+                return Err(Error::Unsupported(reason));
+            }
             unsupported = Some(reason);
             continue;
         }
@@ -173,6 +178,14 @@ fn source<'a>(file: &'a mut File, len: u64, control: Control<'a>) -> Source<'a> 
 
 fn may_be_game(stored: &Stored) -> bool {
     stored.size >= CARTRIDGE_ROM_MIN_BYTES as u64
+}
+
+fn is_named_as_game(stored: &Stored) -> bool {
+    let extension = Path::new(&stored.name).extension();
+    may_be_game(stored)
+        && ["z64", "n64", "v64"]
+            .iter()
+            .any(|known| extension.is_some_and(|ext| ext.eq_ignore_ascii_case(known)))
 }
 
 /// Passes on what it reads, and also appends it to the copy.

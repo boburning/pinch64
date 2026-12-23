@@ -218,6 +218,9 @@ impl Seek for Source<'_> {
             SeekFrom::Current(offset) => self.position.checked_add_signed(offset),
             SeekFrom::End(offset) => self.len.checked_add_signed(offset),
         }
+        // The system would refuse some offsets with an error of its own, which
+        // must not pass for a failure to read.
+        .filter(|absolute| *absolute <= self.len)
         .ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "archive offset out of range")
         })?;

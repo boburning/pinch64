@@ -11,6 +11,8 @@ const SEPARATE: &[u8] = include_bytes!("../fixtures/separate.7z");
 const STORED: &[u8] = include_bytes!("../fixtures/stored.7z");
 const FILTERED: &[u8] = include_bytes!("../fixtures/filtered.7z");
 const FILTERED_GAME: &[u8] = include_bytes!("../fixtures/filtered-game.7z");
+const MIXED: &[u8] = include_bytes!("../fixtures/mixed.7z");
+const UNREADABLE_GAME: &[u8] = include_bytes!("../fixtures/unreadable-game.7z");
 const PASSWORD: &[u8] = include_bytes!("../fixtures/password.7z");
 
 const COPY: &[u8] = &[0x01, 0x00];
@@ -56,7 +58,17 @@ fn sealed(data: &[u8], header: &[u8]) -> Vec<u8> {
 /// The header of one file in one block, from its coder and sizes.
 fn header(coder: &[u8], packed: u64, size: u64, crc: Option<u32>) -> Vec<u8> {
     let mut bytes = vec![id::HEADER, id::MAIN_STREAMS];
-    bytes.extend([id::PACK_INFO, 0, 1, id::SIZE]);
+    bytes.extend(streams(0, coder, packed, size, crc));
+    bytes.extend([id::END, id::FILES, 1]);
+    bytes.extend([id::NAMES, 5, 0, b'g', 0, 0, 0, id::END, id::END]);
+    bytes
+}
+
+/// The part about that block, up to an optional list of its members.
+fn streams(start: u64, coder: &[u8], packed: u64, size: u64, crc: Option<u32>) -> Vec<u8> {
+    let mut bytes = vec![id::PACK_INFO];
+    bytes.extend(number(start));
+    bytes.extend([1, id::SIZE]);
     bytes.extend(number(packed));
     bytes.extend([id::END, id::UNPACK_INFO, id::FOLDER, 1, 0, 1]);
     bytes.extend(coder);
@@ -66,8 +78,7 @@ fn header(coder: &[u8], packed: u64, size: u64, crc: Option<u32>) -> Vec<u8> {
         bytes.extend([id::CRC, 1]);
         bytes.extend(crc.to_le_bytes());
     }
-    bytes.extend([id::END, id::END, id::FILES, 1]);
-    bytes.extend([id::NAMES, 5, 0, b'g', 0, 0, 0, id::END, id::END]);
+    bytes.push(id::END);
     bytes
 }
 
@@ -77,7 +88,16 @@ fn stream(archive: &[u8], block: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let mut file = File::open(scratch.file("archive", archive)).unwrap();
     let mut source = source(&mut file, archive.len() as u64, Control::new(&RUNNING));
     let block = read_header(&mut source).unwrap().swap_remove(block);
-    let coder = match block.method {
+    let mut plain = vec![0; block.size as usize];
+    let mut decoder = Decoder::new(&block, &mut source).unwrap();
+    decoder.read_exact(&mut plain).unwrap();
+    decoder.finish().unwrap();
+    let packed = block.packed.start as usize..block.packed.end as usize;
+    (archive[packed].to_vec(), coder(block.method), plain)
+}
+
+fn coder(method: Method) -> Vec<u8> {
+    match method {
         Method::Lzma {
             properties,
             dictionary,
@@ -88,13 +108,7 @@ fn stream(archive: &[u8], block: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         // 16 KiB, the most in the fixtures.
         Method::Lzma2 { .. } => vec![0x21, 0x21, 1, 4],
         _ => panic!("expected an LZMA stream"),
-    };
-    let mut plain = vec![0; block.size as usize];
-    let mut decoder = Decoder::new(&block, &mut source).unwrap();
-    decoder.read_exact(&mut plain).unwrap();
-    decoder.finish().unwrap();
-    let packed = block.packed.start as usize..block.packed.end as usize;
-    (archive[packed].to_vec(), coder, plain)
+    }
 }
 
 fn ready_bytes(archive: &[u8]) -> Vec<u8> {
@@ -127,9 +141,13 @@ fn a_solid_archive_lists_its_games_and_opens_the_chosen_one() {
     };
     let labels: Vec<_> = choices().labels().map(str::to_owned).collect();
     assert_eq!(labels, ["set/first.z64", "set/二.v64"]);
-    for (row, version) in [(0, 1), (1, 2)] {
-        let image = choices().select(row, &RUNNING).unwrap();
-        assert_eq!(image.bytes(), game(version));
+    // The same in one block, and in one each beside a block of another kind.
+    for archive in [SOLID, MIXED] {
+        fs::write(&path, archive).unwrap();
+        for (row, version) in [(0, 1), (1, 2)] {
+            let image = choices().select(row, &RUNNING).unwrap();
+            assert_eq!(image.bytes(), game(version));
+        }
     }
     assert!(matches!(
         choices().select(2, &RUNNING),
@@ -231,17 +249,39 @@ fn a_game_and_a_compressed_header_need_checksums() {
     let encoded = |crc: Option<u32>| {
         // The stored header follows the game.
         let size = plain.len() as u64;
-        let whole = header(COPY, size, size, crc);
-        let end = whole.iter().position(|byte| *byte == id::FILES).unwrap();
-        let mut encoded = whole[1..end].to_vec();
-        encoded[0] = id::ENCODED_HEADER;
-        encoded.splice(2..3, number(8192));
+        let mut encoded = vec![id::ENCODED_HEADER];
+        encoded.extend(streams(8192, COPY, size, size, crc));
+        encoded.push(id::END);
         sealed(&[&rom[..], &plain].concat(), &encoded)
     };
     let crc = crc32fast::hash(&plain);
     assert_eq!(ready_bytes(&encoded(Some(crc))), rom);
     for crc in [None, Some(!crc)] {
         assert!(matches!(refused(&encoded(crc)), Error::Archive(_)));
+    }
+}
+
+#[test]
+fn a_compressed_header_must_end_exactly_too() {
+    let at = 32 + u64::from_le_bytes(SOLID[12..20].try_into().unwrap()) as usize;
+    let encoded = SOLID[at..].strip_prefix(&[id::ENCODED_HEADER]).unwrap();
+    let block = Header(encoded).streams(at as u64).unwrap().remove(0);
+    let crc = block.members[0].crc;
+    let start = block.packed.start - 32;
+    let archive = |extra: &[u8], size| {
+        let packed = block.packed.end - block.packed.start + extra.len() as u64;
+        let coder = coder(block.method);
+        let mut encoded = vec![id::ENCODED_HEADER];
+        encoded.extend(streams(start, &coder, packed, size, crc));
+        encoded.push(id::END);
+        sealed(&[&SOLID[32..at], extra].concat(), &encoded)
+    };
+    assert!(matches!(
+        load(&archive(&[], block.size)),
+        Ok(Content::Choose(_))
+    ));
+    for damaged in [archive(&[0], block.size), archive(&[], block.size + 1)] {
+        assert!(matches!(refused(&damaged), Error::Archive(_)));
     }
 }
 
@@ -256,7 +296,8 @@ fn a_header_is_checked_before_it_is_trusted() {
     damaged(&sealed(&rom, &header(COPY, 8193, 8193, Some(0))));
     // A game whose last bytes are the header itself, with the right checksum.
     let data = &rom[..8188];
-    let crc = crc32fast::hash(&[data, &[id::HEADER, id::MAIN_STREAMS, id::PACK_INFO, 0]].concat());
+    let crc =
+        crc32fast::hash(&[data, &[id::HEADER, id::MAIN_STREAMS, id::PACK_INFO, 0xff]].concat());
     damaged(&sealed(data, &header(COPY, 8192, 8192, Some(crc))));
     // 4 GiB of dictionary for a block that could use it, and for one that can't.
     let lzma = [0x23, 3, 1, 1, 5, 0x5d, 0xff, 0xff, 0xff, 0xff];
@@ -270,6 +311,10 @@ fn a_header_is_checked_before_it_is_trusted() {
         &rom,
         &header(&[0x21, 0x21, 1, 41], 8192, 8192, Some(0)),
     ));
+    // It starts like a game, and says it is larger than any cartridge.
+    let (packed, coder, _) = stream(SEPARATE, 1);
+    let over = header(&coder, packed.len() as u64, ROM_LIMIT + 4, Some(0));
+    limited(&sealed(&packed, &over));
     limited(&sealed(&[], &vec![id::HEADER; HEADER_LIMIT as usize + 1]));
 
     let count = number(ENTRY_LIMIT as u64 + 1);
@@ -305,9 +350,8 @@ fn a_header_is_checked_before_it_is_trusted() {
 /// One block that holds members of these sizes, with these checksums.
 fn solid(coder: &[u8], packed: &[u8], members: &[(u64, u32)]) -> Vec<u8> {
     let size = members.iter().map(|(size, _)| size).sum();
-    let whole = header(coder, packed.len() as u64, size, None);
-    let end = whole.iter().position(|byte| *byte == id::FILES).unwrap();
-    let mut bytes = whole[..end - 1].to_vec();
+    let mut bytes = vec![id::HEADER, id::MAIN_STREAMS];
+    bytes.extend(streams(0, coder, packed.len() as u64, size, None));
     let count = members.len() as u8;
     bytes.extend([id::SUBSTREAMS, id::UNPACK_COUNT, count, id::SIZE]);
     // The last size is what is left of the block.
@@ -347,7 +391,7 @@ fn skipped_data_counts_against_the_expansion_limit() {
 
 #[test]
 fn unsupported_archives_say_so() {
-    for bytes in [FILTERED_GAME, PASSWORD] {
+    for bytes in [FILTERED_GAME, UNREADABLE_GAME, PASSWORD] {
         assert!(matches!(refused(bytes), Error::Unsupported(_)));
     }
     let other = sealed(&game(1), &header(&[3, 3, 4, 1], 8192, 8192, Some(0)));

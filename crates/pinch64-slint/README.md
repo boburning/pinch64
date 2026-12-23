@@ -162,9 +162,11 @@ Use a standard single-volume ZIP with Store or Deflate, or a 7z file with
 LZMA2, LZMA or Copy, as 7-Zip makes them for a game unless told otherwise.
 Split, ZIP64 and password-protected archives are unsupported. You can leave
 the archive intact. A large game in a 7z file takes a few seconds to unpack
-each time, and opening stops after 15 seconds. A game that shares a solid
-7z block with many others has to unpack those before it, up to 504 MiB in
-all. Put such games in files of their own.
+each time, and opening stops after 15 seconds. Games
+that share one solid 7z block are unpacked one after another, so a set of
+several large games can run into that time limit, and more than 504 MiB is
+refused. Put such games in files of their own. An archive is also refused when
+a file in it named as a game uses an unsupported method.
 An entry and the same game in a raw cartridge file share progress.
 
 If a game can't open, Home shows the reason and focus returns to

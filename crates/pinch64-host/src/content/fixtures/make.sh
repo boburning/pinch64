@@ -28,4 +28,9 @@ pack stored.7z -m0=copy -mhc=off notes.txt set/first.z64
 pack filtered.7z -m0=bcj -m1=lzma2 tool.bin
 7z a -bd -bso0 -mmt=1 -m0=lzma2 "$out/filtered.7z" set/first.z64
 pack filtered-game.7z -m0=bcj -m1=lzma2 set/first.z64
+pack mixed.7z -m0=bcj2 -m1=lzma -m2=lzma -m3=lzma -mb0s0:1 -mb0s1:2 -mb0s2:3 tool.bin
+7z a -bd -bso0 -mmt=1 -m0=lzma "$out/mixed.7z" set/first.z64
+7z a -bd -bso0 -mmt=1 -m0=lzma2 "$out/mixed.7z" set/二.v64
+pack unreadable-game.7z -m0=ppmd set/二.v64
+7z a -bd -bso0 -mmt=1 -m0=lzma2 "$out/unreadable-game.7z" set/first.z64
 pack password.7z -psecret -mhe=on set/first.z64

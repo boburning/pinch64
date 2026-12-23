@@ -54,12 +54,12 @@ dump. Follow the provider's input representation before recording a lookup
 match. Check data rights independently of artwork. The ZIP integration uses
 `zip`'s incremental metadata iterator with only Store and Deflate. For the 7-Zip
 target, `sevenz-rust2` 0.27.0 (Apache-2.0) offers streaming callbacks and a
-single-thread LZMA/LZMA2 path with a Rust decoder. Its encoded-header path builds
+single-thread LZMA/LZMA2 path with a Rust decoder. When it was assessed, its encoded-header path builds
 an entire decoder chain before exposing archive metadata and passes the same
 memory limit to each decoder. The per-decoder check and expanded header size
-limit do not bound aggregate memory to the advertised budget. Keep the format
-pending a decoder or integration that enforces a total budget before parsing
-encoded headers and that qualifies bounded work in solid blocks. GZIP is viable
+limit do not bound aggregate memory to the advertised budget. The player
+therefore [reads the container itself](DEPENDENCIES.md#standalone-7z-loading)
+over raw decoders. GZIP is viable
 using the existing Deflate dependency, with single-stream semantics and actual
 size, CRC and trailing-data checks still to qualify. It remains secondary to
 ZIP and the 7-Zip beta target. [Dolphin file cache](https://github.com/dolphin-emu/dolphin/blob/d15875a37476671217867c7f794ce903d1993493/Source/Core/UICommon/GameFileCache.cpp#L78-L145) ·

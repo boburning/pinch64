@@ -645,3 +645,24 @@ fn a_patched_game_has_its_own_identity_and_its_files_stay_as_they_are() {
         Err(Error::Cancelled)
     ));
 }
+
+#[test]
+fn only_the_system_reports_a_failure_to_read() {
+    assert!(decoded(io::Error::from_raw_os_error(5)).is_transient());
+    assert!(!decoded(io::Error::other("bad data")).is_transient());
+
+    // A member that starts at 2^63, which the system refuses to seek to.
+    let rom = game();
+    let mut bytes = archive(CompressionMethod::Stored, &[("cart", &rom)]);
+    let entry = bytes.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+    let end = bytes.windows(4).rposition(|w| w == b"PK\x05\x06").unwrap();
+    let extra = [&[1, 0, 8, 0][..], &(1u64 << 63).to_le_bytes()].concat();
+    let size = (end - entry + extra.len()) as u32;
+    bytes[end + 12..end + 16].copy_from_slice(&size.to_le_bytes());
+    bytes[entry + 30..entry + 32].copy_from_slice(&12u16.to_le_bytes());
+    bytes[entry + 42..entry + 46].fill(0xff);
+    bytes.splice(entry + 50..entry + 50, extra);
+    let scratch = Scratch::new();
+    let error = open(&scratch.file("game.zip", &bytes), &AtomicBool::new(false)).err();
+    assert!(matches!(error, Some(Error::Archive(_))), "{error:?}");
+}
