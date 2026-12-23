@@ -6456,6 +6456,15 @@ process framework is needed before a real consumer requires one. See the
 
 ### Prepared native runtime
 
+The [December 23 execution architecture direction](audits/2026-12-23-execution-architecture.md),
+recorded at the owner's request, consolidates this section with
+[ownership](#ownership), [memory, code and execution](#memory-code-and-execution),
+[code lifetime](#shared-compiler-and-code-lifetime), [strategy selection](#execution-strategy-selection),
+[research inputs](#research-inputs-and-prepared-code) and [graphics and restore](#graphics-restore-and-persistence)
+for work under [D33](DECISIONS.md#d33-delivery-boundaries). It names the
+execution contract apart from the technique that runs it, and it authorizes no
+work. The contracts in this guide still apply where the two differ.
+
 For E20, M6-01/#3 owns preparation and program knowledge; M6-02/#4 owns the
 integrated runtime and useful gameplay proof. Select established components by measured fit,
 provenance and maintenance cost. A research use of another translator does not
