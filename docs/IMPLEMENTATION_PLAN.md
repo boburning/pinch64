@@ -947,8 +947,11 @@ do not change.
   under #10. The native CPU path stays frozen with its coverage.
 
 The [five games and their order](https://github.com/boburning/pinch64/issues/4#issuecomment-7991280994)
-were fixed on December 23. Discovery waits for all five scoring routes to be
-frozen. Keep scoring routes and answer keys out of discovery.
+were fixed on December 23. Each game has a scoring route and, by the owner's
+answer of December 23, a coverage script that A1 also counts; the proposal's
+[section 5](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test)
+says why. Discovery waits for all five routes and scripts to be frozen. Keep
+scoring routes, coverage scripts and answer keys out of discovery.
 
 Beyond phase A, the owner confirmed graphics before compiled CPU work after
 the hardware GPU time split. The publishing wait was measured and one setting

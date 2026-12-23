@@ -213,16 +213,22 @@ Native builds are still tested, because they are the goal and because some hosts
 
 **Routes.** Each game has a scoring route, written and frozen before discovery starts and kept from the agents and tools that build the map. Discovery uses its own routes and machine play.
 
+**Coverage scripts.** Each game also has a coverage script, frozen with its route and kept from discovery in the same way. The owner agreed to this on December 23, as [recorded on #1887](https://github.com/boburning/pinch64/issues/1887#issuecomment-8010158577).
+
+- **Why.** A scoring route must give the same play on two machines whose timing differs. It therefore cannot hold a fight, or anything else that runs on its own clock. The first route written showed this: a copy with 11 idle requests added missed an enemy that the fixed input had hit. A route alone would show A1 less of a game's code than a player reaches.
+- **What it is.** Fixed input with no waits, which includes the play that the route leaves out.
+- **How it is used.** It runs on one machine at a time and is never compared across machines. A2 and A3 do not use it.
+
 | Question | What an agent does | Frozen measure |
 |---|---|---|
-| A1. Can agents derive the code map without a decompilation? | Static analysis of the ROM, plus what the machine observed on discovery routes and machine play | On the scoring route, run on the interpreted base runtime, after the first action in play: the share of retired instructions that lie inside mapped functions. A function counts only if its range holds no other call target retired on that route. Against each key: reported function starts that are absent from it, and library names right, wrong and unknown |
+| A1. Can agents derive the code map without a decompilation? | Static analysis of the ROM, plus what the machine observed on discovery routes and machine play | On the scoring route and on the coverage script, each run on the interpreted base runtime: the share of retired instructions that lie inside mapped functions. The route counts after its first action in play, and the script from a request fixed with it. A function counts only if its range holds no other call target retired on that run. Against each key: reported function starts that are absent from it, and library names right, wrong and unknown |
 | A2. Does the map make a working native build? | Generate code from the map and the ROM before the run. Run it with the game's own kernel on the base runtime, with the interpreter covering the rest | Replay of the scoring route's bus log, with a checkpoint at every field: RAM and registers against the interpreter. The share of retired instructions that ran inside a compiled mapped function. The final state of a live run of the scoring route |
 | A3. Can a kit carry a gain that a player sees, checked on that game? | Find the highest slowdown-removal setting that passes the game's route. Or raise the frame rate by a method from a written catalogue, with no decompilation | Distinct game-drawn frames per guest second, in guest time. A frame is a flip to a picture that differs from the one before. The span lies between two named actions in play, chosen before the run |
 | A4. What does a game cost? | Record agent session hours, machine hours, CI minutes, and every manual fact and patch, per game. An agent session hour is an hour of wall time in which an agent session works on that game. Count work on shared tools separately. Keep a copy of the map from before the first manual fact. The scoring agent scores both maps after discovery. The gates use the final map | Median over the five, and the fifth against the first in the fixed order |
 
 **Gate.** All of:
 
-- A1: on each of the five games at least 95% of those retired instructions lie inside mapped functions. On the three keyed games at most 5% of reported function starts are absent from the key, and no library function has a wrong name. Recall of function starts against each key, and unknown names, are reported and not gated.
+- A1: on each of the five games, on the scoring route and on the coverage script, at least 95% of those retired instructions lie inside mapped functions. On the three keyed games at most 5% of reported function starts are absent from the key, and no library function has a wrong name. Recall of function starts against each key, and unknown names, are reported and not gated.
 - A2: on at least three of the five games, every checkpoint matches, at least 95% of retired instructions ran inside a compiled mapped function, and the live native build ends the scoring route in the interpreted run's final state. Each of those games first passes its scoring route on the base runtime against the exact machine: named actions, audio and save. At least one of the three has no decompilation. The paired thread-CPU ratio of compiled against interpreted is reported and not gated.
 - A3, by either way, with the route's named actions, audio and save still passing and no generated or interpolated frames:
   - **Slowdown removed.** The steady rate is the most common count of frames per guest second on the exact machine in play. In each of two games there is a span where the exact machine and the base runtime without the setting both draw at least 15% fewer frames than the steady rate, and the kit run draws within 5% of it. Named actions keep their order and may come earlier.
@@ -397,10 +403,10 @@ The [reuse audit](2026-12-22-reuse-audit.md) sorts the whole repository into reu
 1. Record the two decisions that phase A needs.
 2. Pass idle `DPC_CURRENT` waits on the base runtime. [#1856](https://github.com/boburning/pinch64/pull/1856) added this to the research branch with tests and the measurements in [section 5](#5-phase-a--the-factory-test). A Steam Deck run has given totals and the time split on a hardware GPU. Repeat the split in play when a host allows.
 3. Make CPU cost a setting and sweep it in heavy scenes in play; the attract-sequence sweep is done.
-4. Choose and freeze the five games, their scoring routes and the measures.
+4. Choose and freeze the five games, their scoring routes, their coverage scripts and the measures.
 5. Bus log and checkpointed replay under the coarse contract, with a running instruction counter and a bus-read hook.
 6. Code map in N64Recomp's symbol format: move the #1771 builder and recogniser onto the bus log and main's code record.
-7. Scoring tools: the scoring-route share, and the check against a decompilation key, with keys and scoring routes kept out of discovery.
+7. Scoring tools: the share on the scoring route and on the coverage script, and the check against a decompilation key, with keys, scoring routes and coverage scripts kept out of discovery.
 8. Whole functions compiled ahead of time with the game's own kernel, on one game.
 9. Oracle harness: a route format with named actions, comparison with a tolerance, distinct-frame counting and emulation-thread CPU time.
 10. Machine play from snapshots.
