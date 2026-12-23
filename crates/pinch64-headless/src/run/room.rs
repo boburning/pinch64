@@ -304,6 +304,9 @@ pub fn run(args: &RoomArgs) -> Result<ExitCode, String> {
         if halt.is_some() {
             break;
         }
+        if room.restarting().is_some() {
+            session.reset();
+        }
     }
     let elapsed = begun.elapsed();
     let departed = room.departed();

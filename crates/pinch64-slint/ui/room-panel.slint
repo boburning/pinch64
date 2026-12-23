@@ -5,7 +5,7 @@ import { ActionList, WrappedButton } from "button.slint";
 import { SearchField } from "search-field.slint";
 import { Theme } from "theme.slint";
 
-export enum RoomAction { show, back, host, find, knock, join, let-in, turn-away, resume, end }
+export enum RoomAction { show, back, host, find, knock, join, let-in, turn-away, resume, restart, end }
 export enum RoomStep { closed, choose, finding, hosting, joining }
 export struct RoomPanelView {
     step: RoomStep,
@@ -64,6 +64,7 @@ export global RoomMessages {
     }
     out property <string> other-left: @tr("The other player left. You can keep playing.");
     out property <string> other-lost: @tr("The connection to the other player ended. You can keep playing.");
+    out property <string> other-restarted: @tr("The other player restarted the game.");
     out property <string> not-together: @tr("Not available while you play with another player");
 }
 
@@ -381,8 +382,10 @@ export component RoomMenu inherits Frame {
     callback action(RoomAction, string);
     out property <length> content-height: rows.preferred-height;
 
-    // The control with the focus goes away.
-    changed stopped => { if (root.stopped) { end.focus(); } }
+    // It asks before it restarts the other player's game too.
+    private property <bool> asking;
+
+    changed stopped => { root.asking = false; }
 
     scroll := ActionList {
         content-height: rows.preferred-height;
@@ -392,7 +395,8 @@ export component RoomMenu inherits Frame {
             padding: 16px;
             spacing: 10px;
             Line {
-                text: root.stopped ? @tr("Game stopped")
+                text: root.asking ? @tr("Restart game?")
+                    : root.stopped ? @tr("Game stopped")
                     : root.room.paused ? @tr("Paused")
                     : @tr("Playing with another player");
                 font-size: 20px;
@@ -401,6 +405,8 @@ export component RoomMenu inherits Frame {
             reason := Line {
                 text: root.status != "" ? root.status
                     : root.stopped ? ""
+                    : root.asking && root.room.departed ? @tr("The game starts again from the beginning.")
+                    : root.asking ? @tr("The game starts again from the beginning for both of you.")
                     : root.room.departed ? @tr("The other player is gone. You can keep playing, and their controller rests.")
                     : root.room.waiting ? @tr("Waiting for the other player…")
                     : !root.room.paused ? @tr("Pausing for both players…")
@@ -415,7 +421,24 @@ export component RoomMenu inherits Frame {
             }
             if root.reconnect != "" : Line { text: root.reconnect; }
             if root.notice != "" : Line { text: root.notice; }
-            if !root.stopped : Action {
+            if root.asking : Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                caption: @tr("Back");
+                description: reason.text;
+                primary: true;
+                enabled: root.enabled;
+                init => { self.focus(); }
+                clicked => { root.asking = false; }
+            }
+            if root.asking : Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                caption: @tr("Restart game");
+                enabled: root.enabled;
+                clicked => { root.action(RoomAction.restart, ""); }
+            }
+            if !root.stopped && !root.asking : Action {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("Resume");
@@ -425,7 +448,17 @@ export component RoomMenu inherits Frame {
                 init => { self.focus(); }
                 clicked => { root.action(RoomAction.resume, ""); }
             }
-            end := Action {
+            if !root.stopped && !root.asking : Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                caption: @tr("Restart game…");
+                enabled: root.enabled;
+                clicked => { root.asking = true; }
+            }
+            if !root.asking : Action {
+                // The control with the focus goes away.
+                private property <bool> alone: root.stopped;
+                changed alone => { if (self.alone) { self.focus(); } }
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("End game");

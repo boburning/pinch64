@@ -37,6 +37,8 @@ pub(super) struct Rooms {
     found: Rc<VecModel<SharedString>>,
     /// The pauses that were over when the menu opened.
     pauses: u32,
+    /// The restarts that this player knows of.
+    restarts: u32,
     /// Until when the game shows the code that this guest joined with.
     compare: Option<Instant>,
 }
@@ -271,8 +273,11 @@ impl Desktop {
                 }
                 desktop.rooms.view.note = ui.global::<RoomMessages>().get_not_an_invitation();
             }
-            RoomAction::Resume if desktop.rooms.menu() => {
-                desktop.player.request(Action::Resume);
+            RoomAction::Resume | RoomAction::Restart if desktop.rooms.menu() => {
+                desktop.player.request(match action {
+                    RoomAction::Restart => Action::Restart,
+                    _ => Action::Resume,
+                });
                 // A paused game closes it when it goes on.
                 if desktop.view.phase == Phase::Playing {
                     desktop.show_room_menu(false);
@@ -413,11 +418,20 @@ impl Desktop {
         // it, also when the other player went on before this one got to the
         // pause. A stopped game has nothing behind its menu.
         let resumed = room.is_some_and(|room| room.pauses != self.rooms.pauses);
+        let restarts = room.map_or(0, |room| room.restarts);
+        let restarted = room
+            .filter(|_| restarts != self.rooms.restarts)
+            .and_then(|room| room.restarted);
+        self.rooms.restarts = restarts;
         let menu = playing
             && (paused || self.view.phase == Phase::Interrupted || self.rooms.menu() && !resumed);
         let back = self.rooms.menu() && !menu && self.view.phase == Phase::Playing;
         if menu != self.rooms.menu() {
             self.show_room_menu(menu);
+        }
+        if restarted == Some(Asked::There) {
+            let told = ui.global::<RoomMessages>().get_other_restarted();
+            self.tell_for(told, super::quick::OFFER);
         }
         if let Some(code) = joined_with {
             let text = ui.global::<RoomMessages>();
@@ -984,6 +998,10 @@ mod tests {
             .on_room_action(move |action, _| log.borrow_mut().push(action));
         for commands in [
             vec![MenuCommand::Activate],
+            // The question comes first, on its way back.
+            vec![MenuCommand::Next, MenuCommand::Activate],
+            vec![MenuCommand::Activate],
+            vec![MenuCommand::Next, MenuCommand::Activate],
             vec![MenuCommand::Next, MenuCommand::Activate],
             vec![MenuCommand::TogglePause],
         ] {
@@ -992,8 +1010,27 @@ mod tests {
         }
         assert_eq!(
             seen.take(),
-            [RoomAction::Resume, RoomAction::End, RoomAction::Resume]
+            [RoomAction::Resume, RoomAction::Restart, RoomAction::Resume]
         );
+        assert!(rig.find("Restart game?").is_some());
+        assert!(rig.find("End game").is_none());
+        rig.press("Back");
+        settle();
+        assert!(rig.find("Resume").is_some());
+        // One player learns that the other restarted. The other one knows.
+        for (asked, says) in [
+            (Asked::Here, ""),
+            (Asked::There, "The other player restarted the game."),
+        ] {
+            rig.app.borrow_mut().told.0 = SharedString::default();
+            room.restarts += 1;
+            room.restarted = Some(asked);
+            play(&room);
+            assert_eq!(rig.ui.get_screen().told, says);
+        }
+        rig.app.borrow_mut().told.0 = SharedString::default();
+        play(&room);
+        assert_eq!(rig.ui.get_screen().told, "");
 
         room.waiting = true;
         play(&room);
@@ -1213,6 +1250,24 @@ mod tests {
                 assert!(!rig.ui.get_room().menu && rig.ui.get_game_focused());
             }
         }
+        guest.app.borrow_mut().request(&guest.ui, Intent::Pause);
+        until(&|| paused(&host) && paused(&guest));
+        guest.press("Restart game…");
+        settle();
+        assert!(paused(&host) && paused(&guest));
+        guest.press("Restart game");
+        let restarts = |rig: &Rig| rig.app.borrow().rooms.restarts;
+        until(&|| playing(&host) && playing(&guest) && restarts(&host) + restarts(&guest) == 2);
+        let told = |rig: &Rig| rig.ui.get_screen().notice.contains("restarted the game");
+        until(&|| told(&host));
+        assert!(!told(&guest));
+        // Both draw again.
+        until(&|| {
+            [&host, &guest]
+                .iter()
+                .all(|rig| rig.app.borrow().view.picture == pinch64_player::Picture::Shown)
+        });
+
         host.app.borrow_mut().request(&host.ui, Intent::Pause);
         until(&|| paused(&host) && paused(&guest));
         host.press("End game");
