@@ -23,7 +23,9 @@
 //!    learn it at the same request ([`Room::parted`]).
 //! 6. Either player can ask for a pause ([`Room::ask_pause`]). Both then stand
 //!    still after the same request, until either goes on.
-//! 7. When a player leaves or is lost, its ports stay connected with the
+//! 7. Either player can ask for a restart ([`Room::ask_restart`]). Both then
+//!    start their machine again after the same request.
+//! 8. When a player leaves or is lost, its ports stay connected with the
 //!    controllers at rest, and the other plays on.
 //!
 //! The link is QUIC with TLS 1.3. The invitation names the host's
@@ -498,6 +500,20 @@ impl Room {
     /// comes `delay` requests after that one.
     pub fn ask_pause(&mut self, ask: bool) {
         self.link.with(|ledger| ledger.pause = ask);
+    }
+
+    /// Ask in the next [`submit`](Self::submit) that both machines start
+    /// again, which comes `delay` requests after that one.
+    pub fn ask_restart(&mut self) {
+        self.link.with(|ledger| ledger.restart = true);
+    }
+
+    /// Who asked for the restart that comes now, between
+    /// [`take`](Self::take) and the next [`submit`](Self::submit). Run the
+    /// request that was taken, then start the machine again as after a
+    /// console reset. The other player does the same.
+    pub fn restarting(&self) -> Option<Asked> {
+        self.link.with(|ledger| ledger.restarted())
     }
 
     /// How many pauses came so far, with the one the game may stand in.

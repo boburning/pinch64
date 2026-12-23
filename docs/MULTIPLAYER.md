@@ -644,9 +644,10 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   given and at most 15. Over loopback that is 2. A link that is disturbed
   more often while it is measured gets a longer delay than it may need, and
   one that stands still now and then can get one that is too short. The
-  delay is then a term like any other and does not change in play. With 25 ms each way on loopback, a host at a fixed delay of
-  2 waited at every request, and with 50 ms both ran 49 requests a second. At
-  the fitted 5 and 8 neither waited in 369 requests.
+  delay is then a term like any other and does not change in play. With 25 ms
+  each way on loopback, a host at a fixed delay of 2 waited at every request,
+  and with 50 ms both ran 49 requests a second. At the fitted 5 and 8 neither
+  waited in 369 requests.
 - **Pause.** Either player can ask for one in an entry. Both stand still
   after the request where that entry applies, without another message. The
   first further entry of either player resumes both, so one that lags may
@@ -655,6 +656,12 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   pause asked for in one of those is the same pause. If the one who paused
   leaves, the game stays paused until the other resumes it. This needs no
   host's decision, unlike the [trial's](#quic-trial) pause for more players.
+- **Restart.** Either player can ask for one in an entry, also to go on from
+  a pause. Both reset their console after the request where that entry
+  applies. As after any reset, the cartridge keeps its save and clock, which
+  are the same on both sides. Asked for twice before it comes, it comes once.
+  The requests keep counting, so entries on the way apply after the reset,
+  and the checks go on from those before.
 - **Check.** Every entry also carries 32 bits that stand for what its
   player's machine did before it: the CPU's general registers, program
   counter and clock after each request, and all the sound it made. Two
@@ -667,8 +674,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   If only one does and no earlier check differed, the other player goes on
   alone. The comparison finds faults and not cheating.
 - **Progress.** The player service starts every room without a save or Paks
-  and keeps nothing of it. Restart, save states, cheats and the speed
-  controls do not work in a room.
+  and keeps nothing of it. Save states, cheats and the speed controls do not
+  work in a room.
 - **Pace.** Each player runs at the game's own pace and repays a wait for
   the other's entry like any other lag. The one who is ahead waits, so both
   go at the speed of the slower.

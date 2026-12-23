@@ -102,8 +102,8 @@ longer `delay` if the link needs one. `RoomView::delay` has it in play.
 A room starts the game without a save or Paks, and with the memory and
 clock that every computer gives it. It never opens the profile, so ordinary
 progress stays as it was, and progress made in a room ends with it. In play
-only `Action::Return`, `Pause` and `Resume` are accepted. Frame advance,
-restart, save states, cheats and Pak changes would part the two machines
+only `Action::Return`, `Pause`, `Resume` and `Restart` are accepted. Frame
+advance, save states, cheats and Pak changes would part the two machines
 and are refused. Fast-forward, slow motion and the GameShark button do
 nothing. This player's controllers, from the first on, play its ports in
 order. `Player::set_room_menu` lets the primary gamepad move through a menu
@@ -115,6 +115,10 @@ asked, and `RoomView::paused` says who did. While the other player can't be
 heard it does not come, and `Resume` takes it back. A player who gets to a
 pause that is already over plays on, and `RoomView::pauses` counts it. A
 lost gamepad pauses as in any game.
+
+`Restart` works in play and while paused, and also acts for both: it goes on
+from a pause, and after the same request a moment later both machines start
+again. `RoomView::restarts` counts them and `restarted` says who asked.
 
 If the two machines are ever no longer the same, both players stop at the
 same request with `Phase::Interrupted` and

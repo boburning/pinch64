@@ -165,15 +165,30 @@ fn trace(player: &Player) -> Vec<(Ports, Option<[u8; 32]>)> {
     player.exchange.output.lock().unwrap().room_trace.clone()
 }
 
+fn restarts(player: &Player) -> Vec<usize> {
+    let output = player.exchange.output.lock().unwrap();
+    output.room_restarts.clone()
+}
+
 /// Run a machine of its own with the traced controllers.
 fn assert_plain_run_matches(game: &Path, trace: &[(Ports, Option<[u8; 32]>)]) {
+    assert_plain_runs_match(game, trace, &[]);
+}
+
+/// The same with a new machine for each run that `restarts` begins.
+fn assert_plain_runs_match(game: &Path, trace: &[(Ports, Option<[u8; 32]>)], restarts: &[usize]) {
     let hardware = LaunchHardware {
         expansion_pak: true, // What an unlisted game gets.
         ..LaunchHardware::default()
     };
     let bytes = std::fs::read(game).unwrap();
-    let mut plain = CartridgeSession::boot_with_accessory(bytes, None, hardware, None).unwrap();
+    let boot =
+        || CartridgeSession::boot_with_accessory(bytes.clone(), None, hardware, None).unwrap();
+    let mut plain = boot();
     for (request, (ports, state)) in trace.iter().enumerate() {
+        if restarts.contains(&request) {
+            plain = boot();
+        }
         plain.run_field_with_ports(*ports);
         if let Some(state) = state {
             assert_eq!(
@@ -318,7 +333,6 @@ fn nothing_but_the_controllers_moves_a_room() {
         player.set_gameshark(true);
         for action in [
             Action::ResumeForPaks,
-            Action::Restart,
             Action::CaptureState,
             Action::LoadState,
             Action::UndoLoad,
@@ -370,7 +384,6 @@ fn either_player_pauses_and_resumes_the_game_for_both() {
     let playing = |view: &Observation| view.phase == Phase::Playing;
     for player in [&mut host, &mut guest] {
         until(player, playing);
-        assert!(!player.request(Action::Restart));
     }
     for (host_asks, host_resumes) in [(true, false), (false, false), (false, true)] {
         hold(&mut host, A, 5);
@@ -431,6 +444,64 @@ fn either_player_pauses_and_resumes_the_game_for_both() {
     assert!(theirs.len() > 30);
     assert_eq!(ours[..theirs.len()], theirs);
     assert_plain_run_matches(&game, &ours);
+    end(&mut host);
+}
+
+#[test]
+fn either_player_restarts_the_game_for_both() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 2);
+    assert!(!host.request(Action::Restart), "no game yet");
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    let playing = |view: &Observation| view.phase == Phase::Playing;
+    let paused = |view: &Observation| view.phase == Phase::Paused;
+    until(&mut host, playing);
+    until(&mut guest, playing);
+    for (times, (host_asks, stands)) in (1..).zip([(true, false), (false, true), (true, true)]) {
+        hold(&mut host, A, 5);
+        hold(&mut guest, START, 20);
+        let before = requests(&host);
+        let timelines =
+            [host.observe(false), guest.observe(false)].map(|view| view.revision.timeline);
+        let asks = if host_asks { &mut host } else { &mut guest };
+        if stands {
+            assert!(asks.request(Action::Pause));
+            until(&mut host, paused);
+            until(&mut guest, paused);
+        }
+        let asks = if host_asks { &mut host } else { &mut guest };
+        assert!(asks.request(Action::Restart));
+        for (player, asked, timeline) in [
+            (&mut host, host_asks, timelines[0]),
+            (&mut guest, !host_asks, timelines[1]),
+        ] {
+            let asked = if asked { Asked::Here } else { Asked::There };
+            let view = until(player, |view| view.room.as_ref().unwrap().restarts == times);
+            assert_eq!(view.room.as_ref().unwrap().restarted, Some(asked));
+            assert_eq!((view.phase, view.pending), (Phase::Playing, Pending::None));
+            assert_eq!(view.revision.timeline, timeline + 1);
+        }
+        assert_eq!(restarts(&host), restarts(&guest));
+        assert!(*restarts(&host).last().unwrap() >= before);
+        until_ran(&host, before + 40);
+        until_ran(&guest, before + 40);
+    }
+
+    // It works alone too.
+    let theirs = trace(&guest);
+    end(&mut guest);
+    until(&mut host, |view| {
+        view.room.as_ref().unwrap().departed.is_some()
+    });
+    assert!(host.request(Action::Restart));
+    until(&mut host, |view| view.room.as_ref().unwrap().restarts == 4);
+    let ran = requests(&host);
+    until_ran(&host, ran + 40);
+    let ours = trace(&host);
+    assert!(theirs.len() > 120);
+    assert_eq!(ours[..theirs.len()], theirs);
+    assert_plain_runs_match(&game, &ours, &restarts(&host));
     end(&mut host);
 }
 

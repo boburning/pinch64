@@ -479,9 +479,9 @@ progress is not kept. Your own saves are not read or changed. A game that
 needs a patch or cheats can't be played this way yet.
 
 **Esc**, **Menu** or Back on the gamepad pauses the game for both players, and
-both get a small menu. Either player can resume it for both, or end the game
-for themselves. Losing your only gamepad pauses it too, if you kept that
-setting on. Save states, restart, frame advance, fast-forward, slow motion
+both get a small menu. Either player can resume it for both, restart it from
+the beginning for both, or end the game for themselves. Losing your only gamepad pauses it too, if you kept that
+setting on. Save states, frame advance, fast-forward, slow motion
 and the GameShark button do not work here. Screenshots and fullscreen do. If
 the connection stalls, the game waits for the other player. If they leave,
 you can keep playing, and their controller rests. Both computers run the

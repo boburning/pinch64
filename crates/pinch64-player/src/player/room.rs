@@ -140,6 +140,9 @@ pub struct RoomView {
     pub paused: Option<Asked>,
     /// How many pauses are over. One can be before this player got to it.
     pub pauses: u32,
+    /// How many times the game started again, and who asked the last time.
+    pub restarts: u32,
+    pub restarted: Option<Asked>,
 }
 
 pub(super) struct Request {
@@ -226,6 +229,20 @@ impl Machine {
             connected,
             timeline: Timeline::Delay(delay),
         })
+    }
+
+    /// Start again as after a console reset. `false` if it can't go on.
+    fn restart(&mut self) -> bool {
+        self.session.reset();
+        #[cfg(feature = "native-cpu")]
+        self.native.restart();
+        match self.session.halted() {
+            Some(halt) => {
+                report_error!("restart game: {halt:?}");
+                false
+            }
+            None => true,
+        }
     }
 
     fn run(&mut self, ports: Ports) -> CartridgeField {
@@ -444,7 +461,7 @@ pub(super) fn play(
     };
     let mut deadline = Instant::now();
     loop {
-        match run.stand(exchange, requests, wake, &room) {
+        match run.stand(exchange, requests, wake, &mut room) {
             Stand::No => {}
             Stand::Over => deadline = Instant::now(),
             Stand::Ended => break,
@@ -457,7 +474,14 @@ pub(super) fn play(
             },
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        match run.step(exchange, requests, wake, &mut machine, &mut room, ours) {
+        let step = run.step(exchange, requests, wake, &mut machine, &mut room, ours);
+        let step = match room.restarting() {
+            Some(asked) if matches!(step, Step::Next(_)) => {
+                run.restart(exchange, wake, &mut machine, asked)
+            }
+            _ => step,
+        };
+        match step {
             Step::Next(at) => deadline = at,
             Step::Ended => break,
             Step::Stopped => {
@@ -469,7 +493,7 @@ pub(super) fn play(
                 }
                 // The picture stays until this player ends the game. A
                 // pause can have been asked for before the player saw this.
-                while let Ok(Action::Pause | Action::Resume) = requests.recv() {}
+                while let Ok(Action::Pause | Action::Resume | Action::Restart) = requests.recv() {}
                 if let Some(room) = room {
                     room.leave();
                 }
@@ -513,6 +537,11 @@ impl Run {
         self.hold = match action {
             Action::Pause => true,
             Action::Resume => false,
+            // It also goes on, for both players.
+            Action::Restart => {
+                room.ask_restart();
+                false
+            }
             _ => return false,
         };
         // The pause it already stands in is enough.
@@ -527,9 +556,9 @@ impl Run {
         exchange: &Exchange,
         requests: &Receiver<Action>,
         wake: &Wake,
-        room: &Room,
+        room: &mut Room,
     ) -> Stand {
-        let over = |output: &mut Output| {
+        let over = |output: &mut Output, room: &Room| {
             if let Some(view) = &mut output.room {
                 view.paused = None;
                 view.pauses = room.pauses();
@@ -537,7 +566,7 @@ impl Run {
         };
         let asked = match room.paused() {
             None => {
-                over(&mut exchange.output.lock().unwrap());
+                over(&mut exchange.output.lock().unwrap(), room);
                 return Stand::No;
             }
             // Taken back too late, and not over before the next request:
@@ -563,6 +592,10 @@ impl Run {
             match requests.recv_timeout(PAUSED_LOOK) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(Action::Resume) => break,
+                Ok(Action::Restart) => {
+                    room.ask_restart();
+                    break;
+                }
                 // Asked for before this player saw the pause.
                 Ok(Action::Pause) => {}
                 Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => return Stand::Ended,
@@ -576,13 +609,52 @@ impl Run {
             let mut output = exchange.output.lock().unwrap();
             output.phase = Phase::Playing;
             output.reset_worker_run();
-            over(&mut output);
+            over(&mut output, room);
         }
         wake();
         self.hold = false;
         self.pacer = Pacer::new(60.0);
         self.repaying = false;
         Stand::Over
+    }
+
+    /// Start the game again, as the other player does after this request.
+    fn restart(
+        &mut self,
+        exchange: &Exchange,
+        wake: &Wake,
+        machine: &mut Machine,
+        asked: Asked,
+    ) -> Step {
+        // The renderer's device can go away.
+        exchange.output.lock().unwrap().vulkan = None;
+        self.mixer.clear(&exchange.audio);
+        let ready = machine.restart();
+        self.pacer = Pacer::new(60.0);
+        self.repaying = false;
+        let mut output = exchange.output.lock().unwrap();
+        output.vulkan = VulkanDevice::attached(&machine.session);
+        output.retire_frame(&machine.session);
+        if let Some(view) = &mut output.room {
+            view.restarts += 1;
+            view.restarted = Some(asked);
+        }
+        #[cfg(test)]
+        {
+            let ran = output.room_trace.len();
+            output.room_restarts.push(ran);
+        }
+        if !ready {
+            output.phase = Phase::Interrupted;
+            output.problem = Problem::Renderer;
+        }
+        drop(output);
+        wake();
+        if ready {
+            Step::Next(Instant::now())
+        } else {
+            Step::Stopped
+        }
     }
 
     /// Run one request in real time.
@@ -776,12 +848,12 @@ mod tests {
                 .unwrap()
                 .pauses
         };
-        let stood = run.stand(&exchange, &requests, wake, &room);
+        let stood = run.stand(&exchange, &requests, wake, &mut room);
         assert!(matches!(stood, Stand::No));
         assert_eq!(pauses(), 0);
         assert!(run.asked(&Action::Pause, &mut room));
         sender.send(Action::Resume).unwrap();
-        let stood = run.stand(&exchange, &requests, wake, &room);
+        let stood = run.stand(&exchange, &requests, wake, &mut room);
         assert!(matches!(stood, Stand::Over));
         assert_eq!(pauses(), 1);
     }

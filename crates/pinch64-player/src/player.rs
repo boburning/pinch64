@@ -1026,6 +1026,9 @@ struct Output {
     /// sixteenth, the machine.
     #[cfg(test)]
     room_trace: Vec<(Ports, Option<[u8; 32]>)>,
+    /// The lengths that it had when the game started again.
+    #[cfg(test)]
+    room_restarts: Vec<usize>,
 }
 
 /// Whether the current run has started a picture.
@@ -1919,7 +1922,10 @@ impl Player {
             let asked = match action {
                 Action::Pause => output.phase == Phase::Playing,
                 // Also takes back a pause that has not come yet.
-                Action::Resume => matches!(output.phase, Phase::Playing | Phase::Paused),
+                // A restart comes a moment later, for both.
+                Action::Resume | Action::Restart => {
+                    matches!(output.phase, Phase::Playing | Phase::Paused)
+                }
                 _ => false,
             };
             return asked
