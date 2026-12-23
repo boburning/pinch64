@@ -505,7 +505,8 @@ impl Desktop {
             self.told = (both.clone(), !self.told.1);
             self.rooms.view.joined = joined;
             self.rooms.compare = Some((both, Instant::now() + COMPARE));
-        } else if begins && live && !self.rooms.view.players.is_empty() {
+        } else if begins && self.view.phase == Phase::Playing && !self.rooms.view.players.is_empty()
+        {
             self.tell_for(self.rooms.view.players.clone(), super::quick::OFFER);
         }
         if let Some(reason) = left {
@@ -1222,6 +1223,13 @@ mod tests {
             let room = rig.ui.get_room();
             assert!(rig.find(&row("this computer", room.here)).is_some());
             assert!(rig.find(&row("the other computer", room.there)).is_some());
+            // One press can change both, so both are announced.
+            let both = format!(
+                "{}. {}.",
+                row("this computer", room.here),
+                row("the other computer", room.there)
+            );
+            assert!(rig.find(&both).is_some());
             (room.here, room.there)
         };
         let seats = |rig: &Rig| {
@@ -1459,7 +1467,7 @@ mod tests {
             settle();
             assert!(guest.find("Restart game…").is_none());
             // Controls are a matter of the profile.
-            guest.press("Controller 2 controls");
+            guest.press("Controller 2 on this computer");
             let gamepads = guest.ui.get_gamepads();
             assert!(gamepads.status == crate::GamepadStatus::NotTogether);
             assert!(gamepads.page == crate::GamepadPage::Assignments);

@@ -491,8 +491,9 @@ needs a patch or cheats can't be played this way yet.
 
 **Esc**, **Menu** or Back on the gamepad pauses the game on both computers, and
 both get a small menu. Either can resume or restart the game for everyone, or
-end it for the players on that computer. Losing your only gamepad pauses it
-too, if you kept that setting on. Save states, frame advance, fast-forward,
+end it for the players on that computer. Losing the gamepad of controller 1
+pauses it too, if it was the only gamepad on that computer and you kept that
+setting on. Save states, frame advance, fast-forward,
 slow motion and the GameShark button do not work here. Screenshots and
 fullscreen do. If the connection stalls, the game waits for the other
 computer. If its players leave, you can keep playing, and their controllers
@@ -500,7 +501,7 @@ rest. Both computers run the
 game themselves. Should the two games ever stop matching, both stop and say
 so; host it again to go on.
 
-Both players' controls answer about 33 ms late, so that they reach the other
+Everyone's controls answer about 33 ms late, so that they reach the other
 computer in time. On a slow connection, measured before the game starts, that
 is longer, and the pause menu says how much. It does not change during a
 game.

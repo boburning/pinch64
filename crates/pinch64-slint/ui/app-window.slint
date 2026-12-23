@@ -665,6 +665,7 @@ export component AppWindow inherits Window {
                     width: min(stage.width - 32px, 580px);
                     height: min(stage.height - 24px, 610px);
                     gamepads: root.gamepads;
+                    in-room: root.room.playing;
                     command(cmd) => { root.gamepad-command(cmd); }
                 }
                 if root.library.showing : LibraryPanel {
