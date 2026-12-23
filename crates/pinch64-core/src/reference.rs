@@ -1562,7 +1562,11 @@ impl Machine {
         request: &RunRequest,
         retired_in_request: u64,
     ) -> (u64, Option<ExecutionExit>) {
+        #[cfg(not(feature = "e20-research"))]
         const MAX_TICKS: u64 = 4096;
+        // E20 tuning: longer idle windows with the CPU parked.
+        #[cfg(feature = "e20-research")]
+        const MAX_TICKS: u64 = 1 << 16;
         let branch = self.cpu.pc;
         let slot = VirtualAddress(branch.0.wrapping_add(4));
         if self.devices.is_some()
@@ -1978,6 +1982,11 @@ impl Machine {
 
     fn mi_interrupt_sources(&self) -> u8 {
         self.immediate_mi_interrupt_sources() | self.scheduled_mi_interrupt_sources()
+    }
+
+    #[cfg(feature = "e20-research")]
+    pub(crate) fn e20_mi_sources(&self) -> u8 {
+        self.mi_interrupt_sources()
     }
 
     pub(crate) fn rcp_interrupt_requested(&self) -> bool {

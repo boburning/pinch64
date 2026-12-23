@@ -115,6 +115,16 @@ impl Machine {
     /// delivery, RDP output or CPU fault can occur first; calling again
     /// continues without changing guest behavior. Returns `None` for profiles
     /// without a video interface.
+    /// E20 research: the next VI field start as a request event.
+    #[cfg(feature = "e20-research")]
+    pub fn e20_next_field(&self) -> Option<GuestTime> {
+        self.devices
+            .as_ref()?
+            .vi
+            .next_field()
+            .map(GuestTime::from_ticks)
+    }
+
     pub fn run_to_field(&mut self, instruction_budget: u64) -> Option<RunReport> {
         if self.devices.is_none() {
             return self.run_to_vi_field(instruction_budget);

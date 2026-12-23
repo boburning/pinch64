@@ -1664,6 +1664,23 @@ impl CartridgeSession {
         })
     }
 
+    /// E20 research: the session's machine, mutably. Research branch only.
+    #[cfg(feature = "e20-research")]
+    pub fn e20_machine_mut(&mut self) -> &mut Machine {
+        &mut self.machine
+    }
+
+    /// E20 research: run one request with a caller-supplied machine step,
+    /// under the ordinary field loop's renderer and exit handling.
+    #[cfg(feature = "e20-research")]
+    pub fn e20_run_field_with(
+        &mut self,
+        ports: [Option<ControllerState>; 4],
+        run: impl FnMut(&mut Machine, u64) -> Option<pinch64_core::RunReport>,
+    ) -> CartridgeField {
+        self.run_field_with_cpu::<true>(ports, None, run)
+    }
+
     fn run_field_with_cpu<const EXTEND_DRAWS: bool>(
         &mut self,
         ports: [Option<ControllerState>; 4],

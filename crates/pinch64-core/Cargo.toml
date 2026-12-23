@@ -9,6 +9,8 @@ publish.workspace = true
 native-cpu = ["dep:pinch64-native"]
 native-rsp = ["dep:pinch64-native"]
 rdp-output-window = []
+# E20 research hooks (#4). Research branch only; never enabled by a product.
+e20-research = []
 
 [build-dependencies]
 sha2.workspace = true

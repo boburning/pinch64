@@ -30,3 +30,6 @@ native-cpu = ["pinch64-host/native-cpu"]
 native-rsp = ["pinch64-host/native-rsp"]
 # Render and scan out cartridge fields with paraLLEl-RDP (Vulkan) in `cartridge run`.
 rdp = ["pinch64-host/rdp"]
+# E20 (#4) research only: E20_PCM_OUT appends the big-endian PCM of every
+# request to a file for the audio content check. Never in product builds.
+e20-research = ["pinch64-host/e20-research"]

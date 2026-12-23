@@ -372,6 +372,18 @@ impl Rsp {
         self.memory.write_word(address, value)
     }
 
+    /// E20 research: a DMEM/IMEM word at an SP physical address.
+    #[cfg(feature = "e20-research")]
+    pub(crate) fn e20_local_word(&self, address: PhysicalAddress) -> Option<u32> {
+        self.memory.read_word(address)
+    }
+
+    /// E20 research: SP_STATUS as the CPU would read it.
+    #[cfg(feature = "e20-research")]
+    pub(crate) fn e20_status(&self) -> u16 {
+        self.status()
+    }
+
     fn status(&self) -> u16 {
         u16::from(self.halted)
             | (u16::from(self.broke) << 1)
