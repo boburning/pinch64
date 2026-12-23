@@ -108,7 +108,7 @@ fn triangle(edges: &[[u32; 2]; 4], clip: &Clip) -> (u64, u64) {
         line(edges[0][1]),
     );
     let at = |[x, slope]: [u32; 2], origin: i64, y: i64| {
-        i64::from(x as i32) + (i64::from(slope as i32) * (y - origin) >> 2)
+        i64::from(x as i32) + ((i64::from(slope as i32) * (y - origin)) >> 2)
     };
     let top = high & !3;
     let bounds = [clip.x[0] << 16, clip.x[1] << 16];
@@ -152,7 +152,7 @@ mod tests {
     /// N64Research's right triangle: legs of `size` pixels from the origin.
     fn right_triangle(size: u32) -> [[u32; 2]; 4] {
         [
-            [0x0880_0000 | size * 4, 0],
+            [0x0880_0000 | (size * 4), 0],
             [size << 16, 0xffff_0000],
             [0, 0],
             [size << 16, 0],
@@ -160,7 +160,7 @@ mod tests {
     }
 
     fn rectangle(x: [u32; 2], y: [u32; 2]) -> [[u32; 2]; 4] {
-        let point = |x: u32, y: u32| x << 14 | y << 2;
+        let point = |x: u32, y: u32| (x << 14) | (y << 2);
         let far = 0xf600_0000 | point(x[1], y[1]);
         [[far, point(x[0], y[0])], [0; 2], [0; 2], [0; 2]]
     }
@@ -197,11 +197,9 @@ mod tests {
         // each nearer than the last, 64 pixels wide at the top. The
         // contrasts in Count remove the clears and the rest of the list.
         let draws = |rows: u32, modes: u32| {
+            let end = (16 + rows) * 4;
             let triangle = [
-                [
-                    0x0f80_0000 | (16 + rows) * 4,
-                    (16 + rows) * 4 << 16 | 16 * 4,
-                ],
+                [0x0f80_0000 | end, (end << 16) | (16 * 4)],
                 [8 << 16, 0],
                 [8 << 16, 0],
                 [72 << 16, 0u32.wrapping_sub((64 << 16) / rows)],
@@ -216,7 +214,7 @@ mod tests {
 
     #[test]
     fn only_lines_and_pixels_inside_the_scissor_cost_time() {
-        let clip = [0xed00_0000 | 32 << 14 | 16 << 2, 64 << 14 | 48 << 2];
+        let clip = [0xed00_0000 | (32 << 14) | (16 << 2), (64 << 14) | (48 << 2)];
         let cost = |edges, modes, scissor| extra_ticks(&edges, RGBA16, modes, scissor);
         let whole = rectangle([0, 320], [0, 240]);
         let inside = rectangle([32, 64], [16, 48]);
@@ -230,7 +228,7 @@ mod tests {
         assert_eq!(cost(right_triangle(240), OPAQUE, clip), expected);
         // Interlace draws every other line.
         for odd in 0..2 {
-            let field = [clip[0], clip[1] | 1 << 25 | odd << 24];
+            let field = [clip[0], clip[1] | (1 << 25) | (odd << 24)];
             assert_eq!(cost(whole, OPAQUE, field) * 2, expected);
         }
         for outside in [
@@ -248,14 +246,14 @@ mod tests {
         let cost = |edges| extra_ticks(&edges, RGBA16, OPAQUE, SCREEN);
         // Major edge on the right, its other side widening to the left.
         let right_major = [
-            [0x0800_0000 | 64 * 4, 64 * 4 << 16],
+            [0x0800_0000 | (64 * 4), (64 * 4) << 16],
             [0, 0],
             [100 << 16, 0],
             [100 << 16, 0xffff_0000],
         ];
         // The same picture mirrored, with the same slope below YM = 32.
         let left_major = [
-            [0x0880_0000 | 64 * 4, 32 * 4 << 16],
+            [0x0880_0000 | (64 * 4), (32 * 4) << 16],
             [132 << 16, 0x0001_0000],
             [100 << 16, 0],
             [100 << 16, 0x0001_0000],
@@ -284,7 +282,7 @@ mod tests {
             let mut write = |register, value, tick| {
                 let fetch = |at: u32, _| {
                     let [high, low] = list[at as usize / 8];
-                    Some((u64::from(high) << 32 | u64::from(low)).to_be_bytes())
+                    Some(((u64::from(high) << 32) | u64::from(low)).to_be_bytes())
                 };
                 let time = GuestTime::from_ticks(tick);
                 let from = Submitter::Cpu.into();

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Incremental guest time to raw MI.DP: issue, PipeSync, fill rectangles,
+//! Incremental guest time to raw MI.DP: issue, PipeSync, draws,
 //! ordinary 16-bit texture uploads and the SyncFull drain. Command fetch
 //! and RDRAM publication still happen at the submitting write.
 //! Keep this estimate separate from both host work and DPC_TMEM, which
@@ -27,7 +27,7 @@ const MAX_PENDING_SYNCS: usize = (1 << 24) / 8;
 /// the SyncFull brackets below, that allows 3.71..4.08 ticks per command,
 /// and 4 is the only whole value. In LBI1 the no-upload LBC1 and LBL1
 /// masks refill past 240 bytes at +58..98 Count, as 30 commands at 4
-/// ticks would. For unmodeled draws this is only a lower bound.
+/// ticks would. Draws add their own service.
 pub(super) const COMMAND_TICKS: u64 = 4;
 
 /// N64Research ac4def44, rdp_timing_005 cases 405 and 418. For both
