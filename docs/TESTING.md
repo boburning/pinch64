@@ -2204,7 +2204,14 @@ end 200
   request `j` after the wait's field (`j` from 0) has the input the
   segment's script gives for field `L + j mod (F - L)`, on every
   controller. For example, `0 0x8000 0 0`, `1 0x0000 0 0` and `2 wait …
-  loop 0 …` hold A on every even request and nothing on every odd one.
+  loop 0 …` hold A on the segment's even fields and nothing on its odd
+  ones, counted from the segment's first request, which is request 0
+  only in the first segment. Everything in the looped fields repeats
+  each round, a line that plugs a controller in or takes it out
+  included: a pad plugged in at a field inside the loop and absent
+  before it is absent again at the start of each round and plugged in
+  again at that field. A route's lines change no accessory: a Pak stays
+  as the run mounted it, and `--pak-change` does not go with a route.
   When the wait is satisfied the loop stops wherever it is, and the next
   segment starts at rest as after any wait. A script line at field `F`
   itself would never apply and is refused. A mark takes no `loop`.
@@ -2233,6 +2240,14 @@ end 200
   matches.
 - A name is 1 to 32 of the characters `a-z`, `0-9`, `_` and `-`, and
   names an action once in the file.
+- A number of the route has one spelling: decimal digits with no sign
+  and no leading zero, so `0` and `10` and neither `00` nor `010`. That
+  holds for the field that starts any line, `end`, `hold`, `loop`,
+  `max`, the corners of a `region`, the sides of the `grid` and the whole
+  part of `tol`. The buttons and stick values of a script line are the
+  shared script format's.
+- One field gives a controller once: a second line for the same
+  controller at the same field is refused at that line.
 
 `--fields` is the most requests the run may take, as with
 `--until-memory`, and the report has the requests performed. The route
@@ -2351,7 +2366,10 @@ that taps A in a loop until the answer shows answers on both machines,
 and its resolved script, whose taps the test writes out from the loop's
 rule, repeats each run. A route with two waits that hold, input on
 controllers 2 to 4, tabs and carriage returns resolves to a script the
-test writes out by hand. The route
+test writes out by hand. The reports of one
+route on both machines are also saved and given to
+[`route_compare.py`](../tools/bench/README.md#compare-one-route-on-two-machines), whose counts the test
+derives from the eight requests between the machines. The route
 state machine and parser have unit tests on hand-written signatures. Not
 covered: a route on two different Vulkan devices, a request without a
 picture in a rendered run, a halt under a route (unit tests only for

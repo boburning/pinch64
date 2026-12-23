@@ -2078,6 +2078,18 @@ JSON name the route's actions and digests, so keep them private. Report
 only the `--counts-only` line or object, which has no action name and no
 digest, as an authorized aggregate count.
 
+The tool's own tests compare hand-written reports. The headless test
+`the_route_comparison_reads_the_reports_of_two_machines`
+([route tests](../../crates/pinch64-headless/tests/cartridge_run/route.rs),
+in the rendered test run) saves the reports the command prints for one
+route on the public question guest and on the same guest with a cheat
+that makes it ask eight fields later, and runs this tool on the files in
+each mode. Its expected counts follow from that difference of eight: the
+actions after the question are eight requests apart, so a window of 8
+passes and a window of 7 fails. It needs `python3` on the path. Without
+one it prints `SKIPPED` and compares nothing, except in CI, where it
+fails.
+
 ### Check one cartridge against No-Intro
 
 Use an authorized local image when a catalog entry is missing SHA-256 or

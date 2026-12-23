@@ -52,6 +52,12 @@
 //! only the controllers of the next one. It reads nothing of the guest and
 //! advances no time.
 //!
+//! A number the route parser reads has one spelling: decimal digits with
+//! no sign and no leading zero. That is every field that starts a line,
+//! `end`, `hold`, `loop`, `max`, the corners of a `region`, the sides of
+//! the `grid` and the whole part of `tol`. The other words of a script
+//! line are the shared parser's.
+//!
 //! A refusal names a line by its number and never repeats the line: a
 //! route made for a private game is private, its signatures included.
 
@@ -207,11 +213,12 @@ impl RouteOptions {
     }
 }
 
-/// Unsigned decimal digits.
+/// A number as a route writes it: decimal digits with no sign and no
+/// leading zero, so that a number has one spelling. `0` is itself.
 fn decimal(text: &str) -> Option<u32> {
-    (!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| text.parse().ok())
-        .flatten()
+    let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let canonical = digits && (text == "0" || !text.starts_with('0'));
+    canonical.then(|| text.parse().ok()).flatten()
 }
 
 /// What an action does once its picture is seen.
@@ -314,21 +321,21 @@ impl Action {
                 .and_then(|corners| Region::new(grid, corners))
                 .ok_or_else(|| {
                     format!(
-                        "expected `region X0,Y0,X1,Y1` with X0 below X1 and Y0 below Y1, inside the {grid} grid"
+                        "expected `region X0,Y0,X1,Y1` with X0 below X1 and Y0 below Y1, inside the {grid} grid, each without a leading zero"
                     )
                 })?,
             None => Region::whole(grid),
         };
         let tolerance = hundredths(tolerance)
             .filter(|&tolerance| tolerance <= MAX_TOLERANCE)
-            .ok_or("expected `tol` as a decimal with two places, from 0.00 to 255.00")?;
+            .ok_or("expected `tol` as a decimal with two places, from 0.00 to 255.00, without a leading zero")?;
         let max = decimal(max)
             .filter(|&max| max > 0)
-            .ok_or("expected `max` as a count of requests, from 1")?;
+            .ok_or("expected `max` as a count of requests, from 1, without a leading zero")?;
         let hold = match hold {
             Some(hold) => decimal(hold)
                 .filter(|hold| (1..=max).contains(hold))
-                .ok_or("expected `hold` as a count of requests, from 1 to `max`")?,
+                .ok_or("expected `hold` as a count of requests, from 1 to `max`, without a leading zero")?,
             None => 1,
         };
         let repeat = match (repeat, kind) {
@@ -339,7 +346,7 @@ impl Action {
             (Some(from), Kind::Wait) => {
                 Some(decimal(from).filter(|&from| from < field).ok_or_else(|| {
                     format!(
-                        "expected `loop` as a field of the segment before the wait's field {field}"
+                        "expected `loop` as a field of the segment before the wait's field {field}, without a leading zero"
                     )
                 })?)
             }
@@ -369,15 +376,17 @@ fn corners(text: &str) -> Option<[u32; 4]> {
     parts.next().is_none().then_some(corners)
 }
 
-/// A decimal with exactly two places, such as `6.00`, in hundredths.
+/// A decimal with exactly two places, such as `6.00`, in hundredths. Its
+/// whole part is a [`decimal`].
 fn hundredths(text: &str) -> Option<u32> {
     let (whole, places) = text.split_once('.')?;
-    if places.len() != 2 {
-        return None;
-    }
-    decimal(whole)?
-        .checked_mul(100)?
-        .checked_add(decimal(places)?)
+    let places = match places.as_bytes() {
+        [tenths @ b'0'..=b'9', units @ b'0'..=b'9'] => {
+            u32::from(tenths - b'0') * 10 + u32::from(units - b'0')
+        }
+        _ => return None,
+    };
+    decimal(whole)?.checked_mul(100)?.checked_add(places)
 }
 
 /// How a segment ends.
@@ -414,9 +423,13 @@ struct Body {
     marks: Vec<(u32, usize)>,
     /// The field of the latest line.
     latest: Option<u32>,
-    /// The field of the latest change line.
-    changed: Option<u32>,
+    /// The field of the latest change line of each controller.
+    changed: [Option<u32>; 4],
 }
+
+/// What a field must be, as every number the route parser reads.
+const FIELD_NUMBER: &str =
+    "expected a field number: decimal digits without a leading zero, at most 4294967295";
 
 /// What a line that starts with a field and is no action must be.
 const SCRIPT_LINE: &str = "expected a script line (`FIELD 0xBUTTONS X Y`, `FIELD none`, `FIELD port P 0xBUTTONS X Y` or `FIELD port P none`) or `FIELD wait|mark NAME picture ...`";
@@ -447,10 +460,25 @@ impl Body {
         if Script::parse(&line).is_err() {
             return Err(SCRIPT_LINE.into());
         }
+        // The lines come in field order, so a controller's fields go up
+        // unless one field gives it twice. The shared parser would say
+        // so at the segment's end: say it at the line.
+        let controller = match words {
+            [_, "port", "2", ..] => 1,
+            [_, "port", "3", ..] => 2,
+            [_, "port", "4", ..] => 3,
+            _ => 0,
+        };
+        if self.changed[controller] == Some(field) {
+            return Err(format!(
+                "controller {} is given twice at field {field}",
+                controller + 1
+            ));
+        }
+        self.changed[controller] = Some(field);
         self.text.push_str(&line);
         self.text.push('\n');
         self.lines.push(number);
-        self.changed = Some(field);
         Ok(())
     }
 
@@ -542,11 +570,7 @@ impl Route {
                 return Err(fail("nothing may follow `end`".into()));
             }
             let words: Vec<&str> = line.split_whitespace().collect();
-            let field = |text: &str| {
-                decimal(text).ok_or_else(|| {
-                    fail("expected a field number: decimal digits, at most 4294967295".into())
-                })
-            };
+            let field = |text: &str| decimal(text).ok_or_else(|| fail(FIELD_NUMBER.into()));
             match words[..] {
                 ["program" | "grid", ..] if started => {
                     return Err(fail(
@@ -599,7 +623,7 @@ impl Route {
                     if !names.insert(action.name.clone()) {
                         return Err(fail(format!("the name {} is given twice", action.name)));
                     }
-                    if repeat_from.is_some() && body.changed == Some(at) {
+                    if repeat_from.is_some() && body.changed.contains(&Some(at)) {
                         return Err(fail(format!(
                             "a script line at the wait's field {at} never applies under `loop`, which repeats the fields before it"
                         )));
@@ -1833,6 +1857,68 @@ mod tests {
     }
 
     #[test]
+    fn a_number_of_the_route_has_one_spelling() {
+        // Every number the route parser reads, as it is written.
+        let lines = "\
+            0 0x0001 0 0\n\
+            9 0x0002 0 0\n\
+            10 mark light picture 2x1:c8c8 region 0,0,1,1 tol 0.05 hold 1 max 10\n\
+            10 wait door picture 2x1:6464 region 1,0,2,1 tol 10.50 hold 2 loop 0 max 20\n\
+            end 100\n";
+        let route = route(lines);
+        assert_eq!(route.actions[0].tolerance, 5);
+        assert_eq!(route.actions[1].tolerance, 1050);
+        // The same route with one number spelt another way. The line of
+        // each is counted from the file's first, which is line 1.
+        let number = FIELD_NUMBER;
+        let zeros = format!("{}9 0x0002", "0".repeat(900));
+        for (canonical, other, line, reason) in [
+            ("0 0x0001", "00 0x0001", 4, number),
+            ("0 0x0001", "+0 0x0001", 4, "expected `program SHA256`"),
+            ("9 0x0002", "09 0x0002", 5, number),
+            ("9 0x0002", zeros.as_str(), 5, number),
+            ("10 mark", "010 mark", 6, number),
+            ("10 mark", "1_0 mark", 6, number),
+            ("10 wait", "0010 wait", 7, number),
+            ("end 100", "end 0100", 8, number),
+            ("end 100", "end +100", 8, number),
+            ("end 100", "end 1e2", 8, number),
+            ("region 0,0,1,1", "region 00,0,1,1", 6, "expected `region"),
+            ("region 0,0,1,1", "region 0,0,01,1", 6, "expected `region"),
+            ("region 1,0,2,1", "region 1,0,2,+1", 7, "expected `region"),
+            ("tol 0.05", "tol 00.05", 6, "expected `tol`"),
+            ("tol 10.50", "tol 010.50", 7, "expected `tol`"),
+            ("tol 10.50", "tol 10.5", 7, "expected `tol`"),
+            ("tol 10.50", "tol 10.+5", 7, "expected `tol`"),
+            ("hold 1 max", "hold 01 max", 6, "expected `hold`"),
+            ("hold 2", "hold 02", 7, "expected `hold`"),
+            ("loop 0", "loop 00", 7, "expected `loop`"),
+            ("loop 0", "loop -0", 7, "expected `loop`"),
+            ("max 10", "max 010", 6, "expected `max`"),
+            ("max 20", "max 020", 7, "expected `max`"),
+            ("max 20", "max 0x14", 7, "expected `max`"),
+        ] {
+            assert_eq!(lines.matches(canonical).count(), 1, "{canonical}");
+            let refused = refusal(&text(&lines.replace(canonical, other)));
+            assert!(
+                refused.starts_with(&format!("line {line}: {reason}")),
+                "{other}: {refused}"
+            );
+        }
+        // The grid, and the version of the first line.
+        let other = text(lines).replace("grid 2x1", "grid 02x1");
+        assert!(refusal(&other).starts_with("line 3: expected `grid"));
+        let other = text(lines).replace("grid 2x1", "grid 2x01");
+        assert!(refusal(&other).starts_with("line 3: expected `grid"));
+        let other = text(lines).replace("pinch64-route 1", "pinch64-route 01");
+        assert_eq!(refusal(&other), "not a Pinch64 route file");
+        // The other words of a script line are the shared parser's.
+        let shared = lines.replace("9 0x0002 0 0", "9 0x2 +0 -0");
+        let route = Route::parse(&text(&shared), String::new()).unwrap();
+        assert_eq!(route.actions.len(), 2);
+    }
+
+    #[test]
     fn a_malformed_route_names_its_line() {
         let wait = "wait door picture 2x1:6464 tol 0.50 max 9";
         let usage = |kind: &str| {
@@ -1842,15 +1928,17 @@ mod tests {
             )
         };
         let line = "expected `program SHA256`, `grid COLUMNSxROWS`, a script line such as `FIELD 0xBUTTONS X Y`, `FIELD wait|mark NAME picture ...` or `end FIELD`";
-        let number = "expected a field number: decimal digits, at most 4294967295";
+        let number = FIELD_NUMBER;
         let repeat = |field: u32| {
-            format!("expected `loop` as a field of the segment before the wait's field {field}")
+            format!(
+                "expected `loop` as a field of the segment before the wait's field {field}, without a leading zero"
+            )
         };
-        let region =
-            "expected `region X0,Y0,X1,Y1` with X0 below X1 and Y0 below Y1, inside the 2x1 grid";
-        let tolerance = "expected `tol` as a decimal with two places, from 0.00 to 255.00";
-        let hold = "expected `hold` as a count of requests, from 1 to `max`";
-        let max = "expected `max` as a count of requests, from 1";
+        let region = "expected `region X0,Y0,X1,Y1` with X0 below X1 and Y0 below Y1, inside the 2x1 grid, each without a leading zero";
+        let tolerance = "expected `tol` as a decimal with two places, from 0.00 to 255.00, without a leading zero";
+        let hold =
+            "expected `hold` as a count of requests, from 1 to `max`, without a leading zero";
+        let max = "expected `max` as a count of requests, from 1, without a leading zero";
         let name = "a name is 1 to 32 of the characters a-z, 0-9, `_` and `-`";
         let order = |field, latest| {
             format!(
@@ -1884,7 +1972,12 @@ mod tests {
             // What the shared parser refuses, at the route's line and
             // without the line.
             (format!("0 {wait}\n# press\n2 0x1000 0\nend 9\n"), 6, SCRIPT_LINE.into()),
-            (format!("0 {wait}\n2 0x1000 0 0\n2 0x2000 0 0\nend 9\n"), 6, "field 2 does not increase".into()),
+            // One controller twice at a field, at the second line and
+            // before a later line that is wrong too.
+            (format!("0 {wait}\n2 0x1000 0 0\n2 0x2000 0 0\nend 9\n"), 6, "controller 1 is given twice at field 2".into()),
+            ("2 0x1 0 0\n2 0x2 0 0\n3 wait door picture 2x1:6464 tol 6 max 9\nend 9\n".into(), 5, "controller 1 is given twice at field 2".into()),
+            ("2 port 3 0x1 0 0\n2 0x2 0 0\n2 port 3 none\nend 9\n".into(), 6, "controller 3 is given twice at field 2".into()),
+            ("2 none\n2 port 2 none\n2 port 4 0x0 0 0\n2\tnone\nend 9\n".into(), 7, "controller 1 is given twice at field 2".into()),
             ("0 port 5 0x0 0 0\nend 9\n".into(), 4, SCRIPT_LINE.into()),
             ("0 8000 0 0\nend 9\n".into(), 4, SCRIPT_LINE.into()),
             ("99999999999 0x0 0 0\nend 9\n".into(), 4, number.into()),
