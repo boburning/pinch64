@@ -134,7 +134,22 @@ def build_environment(work, epoch, offline, environ):
     return env
 
 
-def map_paths(env, source, registry):
+def short_path(path):
+    """The 8.3 form of an existing Windows path, or the path itself where the
+    volume keeps none."""
+    if sys.platform != "win32":
+        return path
+    import ctypes
+
+    convert = ctypes.windll.kernel32.GetShortPathNameW
+    size = convert(str(path), None, 0)
+    name = ctypes.create_unicode_buffer(size)
+    if not size or not convert(str(path), name, size):
+        return path
+    return Path(name.value)
+
+
+def map_paths(env, source, registry, aws_lc):
     """Give registry and vendor sources the same paths in the resulting image."""
     target, home = Path(env["CARGO_TARGET_DIR"]), Path(env["CARGO_HOME"])
     # rustc and GCC use the last matching prefix. This maps vendor/ before
@@ -145,7 +160,10 @@ def map_paths(env, source, registry):
         rust += ["-Clink-arg=/Brepro", "-Clink-arg=/DEBUG:NONE"]
         # Trim disjoint roots. In particular SDL's __FILE__ suffix must
         # agree between registry/src/<index>/ and the archive's vendor/.
-        native = (source / "crates", source / "third_party", target, registry)
+        native = [source / "crates", source / "third_party", target, registry]
+        # The build script of aws-lc-sys names its sources by their 8.3 path.
+        # The crate's own short name depends on its neighbors, so trim it too.
+        native.append(short_path(aws_lc))
         env["CL"] = subprocess.list2cmdline([f"/d1trimfile:{path}{os.sep}" for path in native])
         if len(env["CL"]) > 1024:
             raise Failure("use shorter Cargo and build paths for the MSVC CL limit")
@@ -156,7 +174,11 @@ def map_paths(env, source, registry):
             f"-ffile-prefix-map={path}={label}" for path, label in roots
         )
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(rust)
-    return roots
+    # An 8.3 path names the same local folder.
+    return roots + [
+        (short, label) for path, label in roots
+        if path.exists() and (short := short_path(path)) != path
+    ]
 
 
 def check_paths(image, roots):
@@ -322,7 +344,7 @@ def build(source, work, commit, renderer, epoch, offline, pgo=False):
         for pkg in packages:
             if pkg["source"] and Path(pkg["manifest_path"]).resolve().parent.parent != vendor:
                 raise Failure(f"{pkg['name']} must come from the archived vendor directory")
-    roots = map_paths(env, source, registry)
+    roots = map_paths(env, source, registry, package(packages, "aws-lc-sys")[1])
     features = player_features(run(
         ["cargo", "tree", "--frozen", *PACKAGE_ARGS, "-e", "normal,no-proc-macro",
          "--target", TARGET, "--prefix", "none", "-f", "{p}|{f}"],
@@ -470,6 +492,12 @@ def archive(stage, entries, out, epoch):
                     tar.addfile(item, file)
 
 
+def differing_text(first, second, limit=20):
+    """Text that only one of two images holds, to explain why they differ."""
+    texts = [set(re.findall(rb"[ -~]{8,}", image)) for image in (first, second)]
+    return [sorted(one - other)[:limit] for one, other in (texts, reversed(texts))]
+
+
 def compare_entries(expected, found):
     # Report an altered payload before the changed metadata digest it causes.
     names = expected.keys() | found.keys()
@@ -578,6 +606,10 @@ def candidate(repo, revision, work, with_source, verify, tests=False, pgo=False)
             other / "src", other, commit, renderer, epoch, offline=with_source, pgo=pgo
         )
         if sha256(first) != sha256(second):
+            images = [(tree / "unpacked" / PLAYER).read_bytes() for tree in (work, other)]
+            for which, texts in zip(("first", "second"), differing_text(*images)):
+                for text in texts:
+                    print(f"only in the {which} player: {text.decode()[:200]}", flush=True)
             compare_entries(inventory(work / "unpacked"), inventory(other / "unpacked"))
             raise Failure(f"second archive differs from {first.name}")
         if with_source:
