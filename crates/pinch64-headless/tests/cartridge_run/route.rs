@@ -916,6 +916,241 @@ mod rendered {
         assert!(later_ticks > soon_ticks);
     }
 
+    /// Run `tools/bench/route_compare.py` on two saved reports. Returns
+    /// its exit status and what it printed, or `None` where there is no
+    /// `python3` to run it with.
+    fn compare(reference: &Path, candidate: &Path, options: &[&str]) -> Option<(i32, String)> {
+        let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/bench/route_compare.py");
+        assert!(tool.is_file(), "{}", tool.display());
+        let output = Command::new("python3")
+            .args(["-I", "-B"])
+            .arg(&tool)
+            .args(options)
+            .args([reference, candidate])
+            .output();
+        let output = match output {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => panic!("python3: {error}"),
+        };
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.is_empty(), "{options:?}: {stderr}");
+        let printed = String::from_utf8(output.stdout).unwrap();
+        Some((output.status.code().expect("an exit status"), printed))
+    }
+
+    /// The comparer's last line: see its README section. `statuses` are
+    /// the route statuses of the reference and the candidate. `judged` is
+    /// the actions judged and, of those, within, outside, not reached and
+    /// missing in the reference. `noted` is what is reported and not
+    /// judged: actions left out, actions matched at arming, pairs in
+    /// another order and launch settings that differ.
+    fn counts(
+        verdict: &str,
+        statuses: [&str; 2],
+        judged: [u32; 5],
+        largest: Option<u32>,
+        noted: [u32; 4],
+        window: u32,
+    ) -> String {
+        let [reference, candidate] = statuses;
+        let [judged, within, outside, not_reached, missing] = judged;
+        let [left_out, arming, inversions, setup] = noted;
+        let largest = largest.map_or(String::from("none"), |largest| largest.to_string());
+        format!(
+            "Route comparison {verdict}: reference {reference}, candidate {candidate}, \
+             judged {judged}, within {within}, outside {outside}, not reached {not_reached}, \
+             reference missing {missing}, not judged {left_out}, largest difference {largest}, \
+             matched at arming {arming}, order inversions {inversions}, \
+             setup differences {setup}, window {window}\n"
+        )
+    }
+
+    #[test]
+    fn the_route_comparison_reads_the_reports_of_two_machines() {
+        let scratch = Scratch::new("route-compare");
+        let image = question_image();
+        let rom = scratch.file("question.z64", &image);
+        let later = scratch.file("later.cht", LATER.as_bytes());
+        let later = ["--cheats", later.to_str().unwrap()];
+        // Four actions: `counting`, which shows from request 0 where it
+        // is armed, `asked` and the wait `question`, and `answered`.
+        let text = question_route(&image, "");
+        let route = scratch.file("question.route", text.as_bytes());
+        // The same route without `counting`: its first action is `asked`,
+        // armed at request 2, before either machine asks.
+        let unmarked: String = text
+            .split_inclusive('\n')
+            .filter(|line| !line.contains(" mark counting "))
+            .collect();
+        assert_eq!(unmarked.lines().count() + 1, text.lines().count());
+        let unmarked = scratch.file("unmarked.route", unmarked.as_bytes());
+        // The report as the command prints it, saved as its user would.
+        let report = |name: &str, route: &Path, budget: &str, machine: &[&str]| {
+            let arguments = [
+                &["--fields", budget, "--render"],
+                &["--route", route.to_str().unwrap()][..],
+                machine,
+            ]
+            .concat();
+            let (output, _) = run_json(&rom, &arguments);
+            (output.status.code(), scratch.file(name, &output.stdout))
+        };
+        let (status, soon) = report("soon.json", &route, "40", &[]);
+        assert_eq!(status, Some(0));
+        let (status, late) = report("later.json", &route, "40", &later);
+        assert_eq!(status, Some(0));
+        // The later machine with too few requests for its question, which
+        // it asks after request 6: `counting` alone is matched.
+        let (status, short) = report("short.json", &route, "6", &later);
+        assert_eq!(status, Some(1));
+        let (status, soon_unmarked) = report("soon-unmarked.json", &unmarked, "40", &[]);
+        assert_eq!(status, Some(0));
+        let (status, late_unmarked) = report("later-unmarked.json", &unmarked, "40", &later);
+        assert_eq!(status, Some(0));
+
+        let Some((status, printed)) = compare(&soon, &late, &[]) else {
+            // Not a pass: nothing was compared.
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "python3 is needed to run tools/bench/route_compare.py"
+            );
+            eprintln!("SKIPPED: no python3 to run tools/bench/route_compare.py with");
+            return;
+        };
+        // The machines differ by the eight more fields the later one
+        // counts before it asks. `counting` is the earliest action that
+        // both matched, at request 0 on both, where it was armed: that
+        // is no time to align at, and the comparison fails for it alone.
+        // The other three are eight requests later on the later machine,
+        // in the same order. The later machine is the same image with a
+        // cheat file, which is the one launch setting that differs.
+        const COMPLETED: [&str; 2] = ["completed"; 2];
+        const AT_ARMING: &str = "fail (alignment_at_arming)";
+        let noted = [0, 1, 0, 1];
+        let within = [3, 3, 0, 0, 0];
+        let armed = counts(AT_ARMING, COMPLETED, within, Some(LATE_BY), noted, 30);
+        assert_eq!(status, 1, "{printed}");
+        assert!(printed.ends_with(&armed), "{printed}");
+        assert!(
+            printed.contains("\nSetup differs, not judged: cheats\n"),
+            "{printed}"
+        );
+        let digests = [sha256_hex(&image), sha256_hex(text.as_bytes())];
+        let names = ["counting", "asked", "question", "answered"];
+        for shown in digests.iter().map(String::as_str).chain(names) {
+            assert!(printed.contains(shown), "{shown}: {printed}");
+        }
+        // The counts alone name no action and no digest.
+        let (status, printed) = compare(&soon, &late, &["--counts-only"]).unwrap();
+        assert_eq!((status, printed.as_str()), (1, armed.as_str()));
+        // A window of the difference holds the three, and one request
+        // less does not.
+        let (status, printed) = compare(&soon, &late, &["--counts-only", "--window", "8"]).unwrap();
+        let expected = counts(AT_ARMING, COMPLETED, within, Some(LATE_BY), noted, 8);
+        assert_eq!((status, printed), (1, expected));
+        let (status, printed) = compare(&soon, &late, &["--counts-only", "--window", "7"]).unwrap();
+        let expected = counts(
+            "fail (alignment_at_arming, outside_window)",
+            COMPLETED,
+            [3, 0, 3, 0, 0],
+            Some(LATE_BY),
+            noted,
+            7,
+        );
+        assert_eq!((status, printed), (1, expected));
+        // Aligned at the question, the answer comes at the same request
+        // after it on both machines. `counting` is left out: the
+        // reference matched it before the question. `asked` is not, though
+        // it is above the question in the file: both look for the white
+        // picture, so the reference matched it at the question's own
+        // request, and it is judged. Neither was armed at that request.
+        let aligned = ["--counts-only", "--align", "question", "--window", "0"];
+        let (status, printed) = compare(&soon, &late, &aligned).unwrap();
+        let expected = counts("pass", COMPLETED, [2, 2, 0, 0, 0], Some(0), [1, 0, 0, 1], 0);
+        assert_eq!((status, printed), (0, expected));
+        // The later machine as the reference: the same, eight earlier.
+        let (status, printed) = compare(&late, &soon, &["--counts-only"]).unwrap();
+        assert_eq!((status, printed), (1, armed));
+        // Without `counting`, `asked` is the earliest action that both
+        // matched, and the first in the file of the two at that request.
+        // Neither machine had asked when it was armed, so the default
+        // alignment on it passes: the question and the answer are at the
+        // same request after it on both machines.
+        let exact = ["--counts-only", "--window", "0"];
+        let expected = counts("pass", COMPLETED, [2, 2, 0, 0, 0], Some(0), [0, 0, 0, 1], 0);
+        let (status, printed) = compare(&soon_unmarked, &late_unmarked, &exact).unwrap();
+        assert_eq!((status, printed), (0, expected.clone()));
+        let (status, printed) = compare(&late_unmarked, &soon_unmarked, &exact).unwrap();
+        assert_eq!((status, printed), (0, expected));
+
+        // The same facts as JSON.
+        let (status, printed) = compare(&soon, &late, &["--json", "--align", "question"]).unwrap();
+        assert_eq!(status, 0, "{printed}");
+        let result: Value = serde_json::from_str(&printed).unwrap();
+        assert_eq!(result["format"], "pinch64-route-comparison");
+        assert_eq!(result["verdict"], "pass");
+        assert_eq!(result["program_sha256"], digests[0]);
+        assert_eq!(result["route_sha256"], digests[1]);
+        assert_eq!(result["alignment"]["name"], "question");
+        assert_eq!(result["alignment"]["offset"], LATE_BY);
+        assert_eq!(result["setup_differences"], serde_json::json!(["cheats"]));
+        assert_eq!(result["counts"]["order_inversions"], 0);
+        assert_eq!(result["order_pair"], Value::Null);
+        let rows: Vec<_> = result["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["name"].as_str().unwrap(),
+                    row["verdict"].as_str().unwrap(),
+                    row["difference"].as_i64(),
+                    row["at_arming"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                // Offset by the question's eight, request 0 is eight early.
+                (
+                    "counting",
+                    "not_judged",
+                    Some(-i64::from(LATE_BY)),
+                    Some("both")
+                ),
+                ("asked", "within", Some(0), None),
+                ("question", "aligned", Some(0), None),
+                ("answered", "within", Some(0), None),
+            ]
+        );
+
+        // A candidate that ran out of requests fails, with the three
+        // actions it did not match. `counting` is still the alignment.
+        let (status, printed) = compare(&soon, &short, &["--counts-only"]).unwrap();
+        let expected = counts(
+            "fail (candidate_budget_exhausted, alignment_at_arming, not_reached)",
+            ["completed", "budget_exhausted"],
+            [3, 0, 0, 3, 0],
+            None,
+            noted,
+            30,
+        );
+        assert_eq!((status, printed), (1, expected));
+        // As the reference it is no scoring run.
+        let (status, printed) = compare(&short, &soon, &["--counts-only"]).unwrap();
+        let expected = counts(
+            "fail (reference_not_completed, alignment_at_arming, reference_missing)",
+            ["budget_exhausted", "completed"],
+            [3, 0, 0, 0, 3],
+            None,
+            noted,
+            30,
+        );
+        assert_eq!((status, printed), (1, expected));
+    }
+
     #[test]
     fn a_tap_in_a_loop_answers_the_question_on_two_machines() {
         let scratch = Scratch::new("route-loop");
