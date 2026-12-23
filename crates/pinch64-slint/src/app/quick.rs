@@ -18,7 +18,7 @@ use crate::{AppWindow, Intent, PlayerMessages, StateSlotText};
 /// How long a notice stays over the game.
 const NOTICE: Duration = Duration::from_secs(2);
 /// The same for one that offers something to do.
-const OFFER: Duration = Duration::from_secs(6);
+pub(super) const OFFER: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {

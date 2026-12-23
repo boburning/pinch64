@@ -7,7 +7,7 @@ import { Theme } from "theme.slint";
 export component SearchField inherits Rectangle {
     in property <string> label;
     in property <bool> enabled;
-    out property <string> text: input.text;
+    in-out property <string> text <=> input.text;
     out property <bool> composing: input.preedit-text != "";
     callback edited(string);
     callback leave();
@@ -15,6 +15,13 @@ export component SearchField inherits Rectangle {
     public function start() {
         input.focus();
         input.select-all();
+    }
+
+    // Replace the text with the clipboard's.
+    public function paste() {
+        input.select-all();
+        input.paste();
+        root.edited(input.text);
     }
 
     public function clear() {

@@ -245,7 +245,11 @@ impl Editor {
             super::Launch::Cheats | super::Launch::CheatGame => Some(Action::OpenCheats),
             super::Launch::Paused => Some(Action::OpenPaused),
             super::Launch::Buffered => Some(Action::OpenBuffered),
-            super::Launch::Play | super::Launch::Cards | super::Launch::GameBoy(_) => None,
+            super::Launch::Play
+            | super::Launch::Cards
+            | super::Launch::GameBoy(_)
+            | super::Launch::HostRoom
+            | super::Launch::JoinRoom => None,
             super::Launch::Import => Some(Action::ImportSave),
             super::Launch::Restore => Some(Action::RestoreCard),
         };

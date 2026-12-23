@@ -403,7 +403,9 @@ fn a_player_who_waits_is_told_and_can_still_end_the_game() {
     let view = until(&mut host, |view| view.room.as_ref().unwrap().waiting);
     assert_eq!(view.room.unwrap().departed, None);
     drop(held);
-    until(&mut host, |view| !view.room.as_ref().unwrap().waiting);
+    // The schedule counts the wait, so that it is made up for.
+    let view = until(&mut host, |view| !view.room.as_ref().unwrap().waiting);
+    assert!(view.pacing_health.max_late_ns > 200_000_000);
     let held = stall.output.lock().unwrap();
     until(&mut host, |view| view.room.as_ref().unwrap().waiting);
     end(&mut host);

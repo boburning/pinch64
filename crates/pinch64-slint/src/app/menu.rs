@@ -63,6 +63,12 @@ fn press(ui: &AppWindow, key: Key) {
 /// action can synchronously present a different menu. End the batch there.
 pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands: Vec<MenuCommand>) {
     for command in commands {
+        // This menu covers a game that goes on.
+        let phase = if ui.get_room().menu {
+            Phase::Paused
+        } else {
+            phase
+        };
         // Up and down read a long warning. Left and right keep navigating.
         let reading = || {
             let progress = ui.get_progress();

@@ -291,9 +291,8 @@ fn of_two_guests_at_once_one_hears_that_the_host_is_busy() {
     }
 }
 
-/// A host that greets a guest and then says nothing more.
-#[test]
-fn a_guest_does_not_wait_for_a_mute_host() {
+/// A host that makes its offer and then says nothing more.
+fn mute_host() -> (Invite, std::thread::JoinHandle<()>) {
     let (config, pin) = tls::server().unwrap();
     let (sender, at) = std::sync::mpsc::channel();
     let mute = alone(async move || {
@@ -313,10 +312,31 @@ fn a_guest_does_not_wait_for_a_mute_host() {
         pin,
         secret: [0; 16],
     };
+    (invite, mute)
+}
+
+#[test]
+fn a_guest_does_not_wait_for_a_mute_host() {
+    let (invite, mute) = mute_host();
     let guest = Guest::join(&invite, SOON).unwrap();
     let begun = Instant::now();
     assert_eq!(refusal(guest.accept(&agreed(2))), Error::TooLate);
     assert!(begun.elapsed() < SOON);
+    mute.join().unwrap();
+}
+
+#[test]
+fn a_guest_can_give_up_on_a_mute_host() {
+    let (invite, mute) = mute_host();
+    let guest = Guest::join(&invite, SOON).unwrap();
+    // It gives up once the host already had its answer.
+    let looks = std::cell::Cell::new(0);
+    let stop = || {
+        looks.set(looks.get() + 1);
+        looks.get() > 3
+    };
+    assert!(guest.accept_unless(&agreed(2), stop).unwrap().is_none());
+    assert_eq!(looks.get(), 4);
     mute.join().unwrap();
 }
 

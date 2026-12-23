@@ -14,7 +14,7 @@ use slint::{ComponentHandle, SharedString, winit_030::WinitWindowAccessor};
 use pinch64_player::{AddOn, CheatFile, Pending, Phase, Played, Problem};
 
 use super::Desktop;
-use crate::{AppWindow, PlayerMessages, SetupAction};
+use crate::{AppWindow, PlayerMessages, RoomMessages, SetupAction};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Launch {
@@ -30,9 +30,24 @@ pub(super) enum Launch {
     Cards,
     // The controller whose Transfer Pak receives the cartridge, from 0.
     GameBoy(usize),
+    // The game for a room with another player.
+    HostRoom,
+    JoinRoom,
+}
+
+/// What asked for a file.
+pub(super) enum Pick {
+    Play,
+    Setup(SetupAction, SharedString),
+    /// The room panel, which holds the room to open.
+    Room(Launch),
 }
 
 impl Launch {
+    fn room(self) -> bool {
+        matches!(self, Self::HostRoom | Self::JoinRoom)
+    }
+
     /// Starts playing, and Home lists the game after that.
     fn ordinary(self) -> bool {
         matches!(
@@ -193,6 +208,8 @@ async fn choose(
         Launch::Play => text.get_open_title(),
         Launch::Paused => text.get_paused_title(),
         Launch::Buffered => text.get_buffered_title(),
+        Launch::HostRoom => ui.global::<RoomMessages>().get_host_title(),
+        Launch::JoinRoom => ui.global::<RoomMessages>().get_join_title(),
         Launch::Cards => {
             let file = dialog(
                 text.get_cards_title(),
@@ -294,7 +311,7 @@ async fn choose(
     })
 }
 
-fn file_name(path: &Path) -> String {
+pub(super) fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or_default()
         .to_string_lossy()
@@ -380,25 +397,22 @@ impl Desktop {
         accepted
     }
 
-    pub(super) fn pick(
-        state: &Rc<RefCell<Self>>,
-        ui: &AppWindow,
-        setup: Option<(SetupAction, SharedString)>,
-    ) {
+    pub(super) fn pick(state: &Rc<RefCell<Self>>, ui: &AppWindow, asked: Pick) {
         let mut desktop = state.borrow_mut();
         if desktop.closing || desktop.picking {
             return;
         }
-        let mode = if let Some((action, key)) = setup {
-            let desktop = &mut *desktop;
-            let Some(mode) = desktop.setup.begin_launch(&desktop.view, action, key) else {
-                return;
-            };
-            mode
-        } else if desktop.idle() {
-            Launch::Play
-        } else {
-            return;
+        let mode = match asked {
+            Pick::Setup(action, key) => {
+                let desktop = &mut *desktop;
+                let Some(mode) = desktop.setup.begin_launch(&desktop.view, action, key) else {
+                    return;
+                };
+                mode
+            }
+            Pick::Play if desktop.idle() => Launch::Play,
+            Pick::Play => return,
+            Pick::Room(mode) => mode,
         };
         desktop.picking = true;
         // A canceled chooser must not dismiss a storage warning. Replace
@@ -429,7 +443,17 @@ impl Desktop {
     fn finish_pick(&mut self, ui: &AppWindow, mode: Launch, file: Result<Option<Selection>, ()>) {
         self.picking = false;
         self.menu.invalidate();
-        if !self.closing && (mode == Launch::Play || self.setup.finish_launch(&self.view, &file)) {
+        if mode.room() {
+            if !self.closing {
+                let game = file.map(|file| match file {
+                    Some(Selection::Game(path)) => Some(path),
+                    _ => None,
+                });
+                self.finish_room_pick(ui, game);
+            }
+        } else if !self.closing
+            && (mode == Launch::Play || self.setup.finish_launch(&self.view, &file))
+        {
             match file {
                 Ok(Some(Selection::Cards(source))) => self.import_cards(source),
                 Ok(Some(Selection::GameBoy(rom))) => self.insert_game_boy(rom),

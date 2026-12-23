@@ -2715,7 +2715,10 @@ fn desktop_controls_on_the_semantic_backend() {
     assert!(failed.status.contains("file chooser"));
     assert!(failed.home && !failed.modal && !failed.waiting);
     assert_eq!(button(&ui, "Open game").accessible_enabled(), Some(true));
+    // Room for the Controls row without scrolling.
+    ui.window().set_size(LogicalSize::new(420., 480.));
     home_controls(&ui);
+    ui.window().set_size(LogicalSize::new(420., 400.));
     gamepad_controls(&ui);
     report_preview(&ui);
     assert!(!profile.exists());
@@ -3850,8 +3853,9 @@ fn recent_games_on_home() {
     beta.invoke_accessible_default_action();
     forget.invoke_accessible_default_action();
     assert_eq!(calls.take(), [("open", 0), ("open", 1), ("forget", 1)]);
-    // Past Games folder, Tab reaches every row, found or not, and its
-    // Forget button.
+    // Past Games folder and Play with another player, Tab reaches every
+    // row, found or not, and its Forget button.
+    tap(Key::Tab);
     tap(Key::Tab);
     tap(Key::Tab);
     tap(Key::Tab);

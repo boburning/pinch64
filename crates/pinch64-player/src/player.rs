@@ -1382,6 +1382,8 @@ pub struct Player {
     sampled_menu: Option<ControllerMenu>,
     reserve_menu_buttons: bool,
     home_activate: bool,
+    /// A menu covers a room's game, which goes on.
+    room_menu: bool,
 }
 
 impl Player {
@@ -1440,6 +1442,7 @@ impl Player {
             sampled_menu: None,
             reserve_menu_buttons: false,
             home_activate: false,
+            room_menu: false,
         })
     }
 
@@ -2163,6 +2166,7 @@ impl Player {
             (Phase::Playing, Pending::None | Pending::CapturingState) if self.input_active => {
                 Some(ControllerMenu::Game)
             }
+            (Phase::Playing, Pending::None) if self.room_menu => Some(ControllerMenu::Pause),
             (Phase::Paused | Phase::Interrupted, Pending::None) => Some(ControllerMenu::Pause),
             (Phase::Home, Pending::Choosing) => Some(ControllerMenu::Archive),
             (Phase::Home, Pending::ConfirmingRecovery) => Some(ControllerMenu::Recovery),
@@ -2188,6 +2192,12 @@ impl Player {
     /// something there that a gamepad must be able to leave.
     pub fn set_home_activate(&mut self, on: bool) {
         self.home_activate = on;
+    }
+
+    /// Let the primary gamepad move through a menu that covers a room's
+    /// game, which goes on, once the game no longer has the controls.
+    pub fn set_room_menu(&mut self, on: bool) {
+        self.room_menu = on;
     }
 
     /// Fast-forward while `on` from the keyboard, uncapped unless the
@@ -6511,6 +6521,24 @@ mod tests {
         for _ in 0..2 {
             assert!(player.sample_menu(Phase::Home, Pending::None).0.is_none());
         }
+    }
+
+    #[test]
+    fn a_gamepad_moves_through_the_menu_over_a_room() {
+        let mut player = Player::new(|| {}).unwrap();
+        let sample = |player: &mut Player| player.sample_menu(Phase::Playing, Pending::None).0;
+        player.set_keys(0, false, true);
+        for _ in 0..2 {
+            assert!(sample(&mut player).is_none());
+        }
+        player.set_room_menu(true);
+        assert!(sample(&mut player).is_none());
+        assert_eq!(sample(&mut player), Some(ControllerMenu::Pause));
+        // Back in the game, its buttons are the game's again.
+        player.set_room_menu(false);
+        player.set_keys(0, true, true);
+        sample(&mut player);
+        assert_eq!(sample(&mut player), Some(ControllerMenu::Game));
     }
 
     #[test]

@@ -4038,12 +4038,21 @@ run two whole players in real time over loopback, without a renderer. Both
 must record the same controllers for every request and the same machine
 after every sixteenth, and a separate machine given those controllers must
 match. They also cover refused actions, another game, giving up on either
-side, a stalled player, one who leaves and a game that halts. On December 23, 2026 (Linux
+side, a stalled player, one who leaves and a game that halts. On December
+23, 2026 (Linux
 x86-64 container, 4 vCPUs, release build), two players of the authored guest
 kept 59.8 requests a second at delays 0, 1 and 3, and two of a private
 commercial game rendered on lavapipe matched for 1,107 requests at 24 a
 second, all that the container's CPU could draw. Real-time play with
 rendering at full speed and audible sound have not been observed.
+
+The [Slint player's room tests](../crates/pinch64-slint/src/app/room.rs) drive
+the panel and the menu over a room with observations made for the test. On
+the same day, two release players on one X11 desktop hosted, copied and
+pasted the invitation, joined, showed the same picture, refused another
+game and went on after one left. Their profiles kept only the window's
+place and a screenshot. A gamepad in that menu was tested without a device.
+Wayland, Windows, macOS and a screen reader were not tried there.
 
 ### Focused regression cases
 
