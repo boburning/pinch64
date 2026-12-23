@@ -512,6 +512,10 @@ needs its own decision. This authorizes no other graphics work. The order, the m
 experiment are recorded on #4, [here](https://github.com/boburning/pinch64/issues/4#issuecomment-7977941146)
 and [here](https://github.com/boburning/pinch64/issues/4#issuecomment-7979494425).
 
+A Steam Deck session ran that experiment on December 23. Guest output was byte-identical in all six
+games, and by the rule fixed before the run it is worth a proposal at one of its two settings. The
+proposal's section 5 records the figures. Nothing is adopted.
+
 ## Graphics portability
 
 D07–D09 and D13–D14 remain the PC direction. D15/D16 and E04 remain bounded
