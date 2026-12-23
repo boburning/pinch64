@@ -1947,7 +1947,8 @@ a `--state-out` request given twice, a `--state-out`, `--roundtrip-after` or
 `--cpu-interval` request outside the requests the run performs,
 `--state-out` with a movie that plugs in a Voice Recognition Unit,
 a `--route` file that cannot be read, is not a route of this version, has
-a malformed line (the message names it), a picture of another grid than
+a malformed line (the message names it by number and never repeats it),
+a picture of another grid than
 the route's, a name given twice, a line out of field order such as a
 script line after its segment's wait field, or names another program,
 or `--route-script-out` with hardware that a declared start excludes),
@@ -2173,7 +2174,8 @@ grid 32x24
 end 200
 ```
 
-- The first line names the grammar. `program` is required and must name
+- The first line names the grammar and is exactly `pinch64-route 1`.
+  `program` is required and must name
   the booted image. `grid COLUMNSxROWS` is optional and defaults to
   `32x24`; each side is from 1 to 64. Every picture in the file is a
   [signature](#headless-cartridge-field-runs) of that grid, as `--shots`
@@ -2184,16 +2186,32 @@ end 200
   segment's first request, and it starts as a script does, with
   controller 1 at rest and ports 2–4 empty, whatever the segment before
   held. The first segment starts at request 0. The lines of a segment
-  come in field order.
-- `F wait NAME picture SIG [region X0,Y0,X1,Y1] tol T [hold K] max N` is
-  the last line of its segment. The wait is armed at the segment's field
-  `F`. From that request on, the segment's input holds and each request's
-  picture is compared with `SIG`. The wait is satisfied by the `K`th
-  request in a row that matches (`hold`, 1 if omitted). The next
-  segment's field 0 is the request after that one. If the `N` requests
-  from the armed one on do not satisfy it, the run stops after the last
-  of them with `wait_timed_out`, and no later input is used. `K` is at
-  most `N`.
+  come in field order. To keep a button held across a wait, give it again
+  at the next segment's field 0, which is the very next request.
+- `F wait NAME picture SIG [region X0,Y0,X1,Y1] tol T [hold K] [loop L]
+  max N` is the last line of its segment, with its parts in this order.
+  The wait is armed at the segment's field `F`. From that request on, the
+  segment's input holds and each request's picture is compared with
+  `SIG`. The wait is satisfied by the `K`th request in a row that matches
+  (`hold`, 1 if omitted). The next segment's field 0 is the request after
+  that one. If the `N` requests from the armed one on do not satisfy it,
+  the run stops after the last of them with `wait_timed_out`, and no
+  later input is used. `K` is at most `N`.
+- `loop L`, with `0 <= L < F`, repeats input while the wait is pending,
+  so that "tap A until the picture shows" needs no picture of each page
+  in between. The segment's fields `L` to `F - 1` then go round: the
+  request `j` after the wait's field (`j` from 0) has the input the
+  segment's script gives for field `L + j mod (F - L)`, on every
+  controller. For example, `0 0x8000 0 0`, `1 0x0000 0 0` and `2 wait …
+  loop 0 …` hold A on every even request and nothing on every odd one.
+  When the wait is satisfied the loop stops wherever it is, and the next
+  segment starts at rest as after any wait. A script line at field `F`
+  itself would never apply and is refused. A mark takes no `loop`.
+  A looped tap answers at the first round that lands, so the moment
+  depends on the loop's period: two machines that differ by one field
+  can come to differ by up to one period at each such wait, and the
+  difference carries into every later request. Keep loops short, and use
+  a wait without a loop where the exact moment matters.
 - `F mark NAME picture ...`, with the same parts, steers nothing. It is
   armed at its segment's field `F` and stays armed through later
   segments, until `K` requests in a row match or `N` requests have
@@ -2223,30 +2241,61 @@ time. Take signatures for a route from `--shots` of a run on the machine
 you author on, and tolerances from `--picture-stats` and from the `best`
 distances of a failed run.
 
+An action sees only the requests from its armed one on. If its picture
+already shows when it is armed, it matches at once and its `request`
+equals its `armed_request`. That says "already showing", not when the
+picture appeared: two machines on which it appeared at different
+requests both report the armed request. To record when a picture
+appears, arm its action before the earliest request at which it can
+show, and treat a match at the armed request as no measurement.
+
+What else an author runs into:
+
+- A route is one line of segments. It has no branch, no choice between
+  two pictures and no wait for a picture to go away: an action waits for
+  one picture to show.
+- A wait's match is known after its last matching request, so the first
+  input that follows it is on the next request. Nothing reacts within
+  the request that shows the picture.
+- The requests of `--state-out`, `--shot-fields` and `--cpu-interval`
+  are counted from the run's first request, as without a route, and not
+  from a segment's. After a wait, the request they name is not the same
+  moment of the game on two machines.
+- A side of the grid is at most 64 cells, a route file at most 16 MiB
+  and a field or count at most 4294967295.
+- A refusal names the line by its number and what was expected there.
+  It never repeats the line or a signature.
+
 JSON `route` has the file's `sha256`, the `grid`, a `status` and
 `actions[]` in file order. Each action has `name`, `kind` (`wait` or
 `mark`), `status`, `armed_request` (`null` if the run stopped before its
 field) and `best`: the `request` and `distance` of the closest picture it
 was compared with, the first such, or `null` if it saw none. A `matched`
 action also has `request`, the first request of its matching row,
-`ticks`, that request's `fields[].ticks`, and its `distance`. Requests
+`ticks`, that request's `fields[].ticks`, its `distance`, and
+`last_request`, the last request of the row: `request + K - 1`, and
+`request` itself without a `hold`. A wait's next segment starts at its
+`last_request + 1`. Requests
 count from 0 like script fields, so request 12 is the `fields[]` entry
 with `index` 13. An action's `status` is `matched`, `timed_out` (a wait),
 `missed` (a mark), `pending` (armed when the run stopped short of the
 route's end) or `not_armed`. The route's `status` is `completed`,
 `wait_timed_out`, `mark_missed`, `budget_exhausted` (`--fields` ended
-first), `halted` or `interrupted` (something else stopped the run, such
+first), `halted` (the machine halted, even in the route's last request)
+or `interrupted` (something else stopped the run, such
 as a state or picture that could not be written). Only `completed`
 succeeds. JSON `input` is `{"source": "route", "route_sha256": …}`. Text
 prints `Route STATUS grid G SHA-256 …`, then one line per action:
 `Action NAME KIND request N ticks T distance D` for a match, `Action NAME
 KIND STATUS armed N best request N distance D` (or `best none`)
-otherwise, and `Action NAME KIND not_armed`.
+otherwise, and `Action NAME KIND not_armed`. `last_request` is in JSON
+only.
 
 `--route-script-out FILE` writes the controllers the route applied as a
 script for `--input`, to a new file with mode 0600 on Unix subject to
 umask: `program`, the `start boot` line of this run, one line per change
-at its request and `end` at the number of requests performed. It is
+at its request and `end` at the number of requests performed. The
+changes are those applied, a loop's rounds included. It is
 written however the run ended. An `--input` run of that many `--fields`
 with the same image and options performs the same requests and ends in
 the same state on the same machine:
@@ -2269,7 +2318,12 @@ refused with what a declared start excludes, such as `--is-viewer` and
 run: `--input`, `--poll-input`, `--movie`, `--movie-out`,
 `--verify-trace` and `--roundtrip-after`. It excludes the other stop
 rules, `--until-memory` and `--until-output`. It excludes `--state`: a
-state file does not say where in a route it was taken. `--state-out`,
+state file does not say where in a route it was taken. It excludes
+`--pak-change`, `--disk-change`, `--say` and `--gameshark-press`, which
+change the machine before a request named by its number: after a wait
+that number is another moment of the game, and the resolved script
+would not carry the change. `--route-script-out` excludes the same
+options. `--state-out`,
 `--shots`, `--picture-stats` and `--input-digest` work with a route, and
 a state written under a route goes on with `--state` and the resolved
 script as `--input`.
@@ -2286,12 +2340,21 @@ and the route's lines. The route's pictures are written by hand from the
 guest's colours, compared inside the scan-out's border, so no expected
 picture or request comes from the route code. They also check a mark
 with `hold`, a region whose picture differs outside it, a wait that
-times out, missed marks, too few `--fields`, each refusal above, that
-the resolved script repeats the run's fields and final state digest, and
-that a state written under a route goes on with that script. The route
+times out, missed marks, too few `--fields`, a resolved script that
+cannot be written, each refusal above, that no refusal repeats a
+signature, that
+the resolved script repeats the run's fields and final state digest on
+both machines, and
+that a state written under a route goes on with that script. A route
+that taps A in a loop until the answer shows answers on both machines,
+and its resolved script, whose taps the test writes out from the loop's
+rule, repeats each run. A route with two waits that hold, input on
+controllers 2 to 4, tabs and carriage returns resolves to a script the
+test writes out by hand. The route
 state machine and parser have unit tests on hand-written signatures. Not
 covered: a route on two different Vulkan devices, a request without a
-picture in a rendered run (unit tests only) and pictures that are close
+picture in a rendered run, a halt under a route (unit tests only for
+both) and pictures that are close
 but not equal to their signature, since the public guest's are exact.
 
 ## nemu64-test baseline

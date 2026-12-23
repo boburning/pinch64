@@ -25,13 +25,16 @@
 //! and controllers 2 to 4 empty. The first segment starts at request 0.
 //! Lines of a segment come in field order.
 //!
-//! `F wait NAME picture SIG [region X0,Y0,X1,Y1] tol T [hold K] max N` is
-//! the last line of its segment. From the segment's field `F` on, the
-//! picture of each request is compared with `SIG`, while the segment's
-//! input holds. The wait is satisfied by the `K`th request in a row whose
-//! picture is within `T` of `SIG`: the next segment's field 0 is the
-//! request after it. If the `N` requests from field `F` on do not satisfy
-//! it, the run stops after the last of them.
+//! `F wait NAME picture SIG [region X0,Y0,X1,Y1] tol T [hold K] [loop L]
+//! max N` is the last line of its segment. From the segment's field `F`
+//! on, the picture of each request is compared with `SIG`, while the
+//! segment's input holds, or with `loop L` while the input of the
+//! segment's fields `L` to `F - 1` repeats: the request `j` after field
+//! `F` has the input of field `L + j mod (F - L)`. The wait is satisfied
+//! by the `K`th request in a row whose picture is within `T` of `SIG`: the
+//! next segment's field 0 is the request after it. If the `N` requests
+//! from field `F` on do not satisfy it, the run stops after the last of
+//! them.
 //!
 //! `F mark NAME picture ...`, with the same parts, steers nothing. It is
 //! compared from its segment's field `F` on, through later segments, for
@@ -48,12 +51,16 @@
 //! The route reads each request's scan-out after the request and chooses
 //! only the controllers of the next one. It reads nothing of the guest and
 //! advances no time.
+//!
+//! A refusal names a line by its number and never repeats the line: a
+//! route made for a private game is private, its signatures included.
 
 use super::Scanout;
 use super::picture::{Grid, Region, Signature};
 use pinch64_core::ControllerState;
 use pinch64_host::script::{Recorder, Script, Start};
 use pinch64_host::sha256_hex;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// The name on the first line of a route file.
@@ -67,6 +74,26 @@ const ROUTE_LIMIT: u64 = 16 * 1024 * 1024;
 const NAME_LIMIT: usize = 32;
 /// The largest `tol`, in hundredths: the largest distance there is.
 const MAX_TOLERANCE: u32 = 25_500;
+/// The options a route does not go with: those that fix the input or the
+/// request count before the run, the other stop rules, a state file,
+/// which does not say where in a route it was taken, and those that act
+/// on the machine before a request named by its number, which a wait
+/// moves.
+const EXCLUDED: [&str; 13] = [
+    "input",
+    "poll_input",
+    "movie",
+    "movie_out",
+    "verify_trace",
+    "roundtrip_after",
+    "state",
+    "until_memory",
+    "until_output",
+    "pak_change",
+    "disk_change",
+    "say",
+    "gameshark_presses",
+];
 
 #[derive(clap::Args)]
 pub struct RouteOptions {
@@ -81,11 +108,16 @@ pub struct RouteOptions {
     /// distance. A wait retimes input to follow the picture, so a route's
     /// results are evidence within its tolerances only, never exact or
     /// accuracy evidence. Excludes options that fix the input or the
-    /// request count before the run, and --state.
-    #[arg(long, value_name = "FILE", requires = "render", conflicts_with_all = [
-        "input", "poll_input", "movie", "movie_out", "verify_trace", "roundtrip_after",
-        "state", "until_memory", "until_output",
-    ])]
+    /// request count before the run, --state, and --pak-change,
+    /// --disk-change, --say and --gameshark-press, which act before a
+    /// numbered request. --state-out and --shot-fields still count
+    /// requests from the run's first.
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "render",
+        conflicts_with_all = EXCLUDED
+    )]
     route: Option<PathBuf>,
     /// After the run, write the controllers the route applied as a script
     /// for --input to this new file: the `program` and `start` lines, one
@@ -95,10 +127,12 @@ pub struct RouteOptions {
     /// the run ended.
     // The conflicts are those of --route: clap drops a requirement that
     // conflicts with an option given, and would then accept this alone.
-    #[arg(long, value_name = "FILE", requires = "route", conflicts_with_all = [
-        "input", "poll_input", "movie", "movie_out", "verify_trace", "roundtrip_after",
-        "state", "until_memory", "until_output",
-    ])]
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "route",
+        conflicts_with_all = EXCLUDED
+    )]
     route_script_out: Option<PathBuf>,
 }
 
@@ -215,12 +249,25 @@ struct Action {
 }
 
 impl Action {
-    /// Parse the words of an action line after its field and kind.
-    fn parse(kind: Kind, words: &[&str], grid: Grid) -> Result<Self, String> {
+    /// Parse the words of an action line at `field` after its field and
+    /// kind. Returns the action and, for a wait with `loop L`, `L`: the
+    /// field of its segment from which the input repeats while it waits.
+    ///
+    /// No error repeats a word of the line: see the module's last rule.
+    fn parse(
+        kind: Kind,
+        field: u32,
+        words: &[&str],
+        grid: Grid,
+    ) -> Result<(Self, Option<u32>), String> {
         let usage = || {
             format!(
-                "expected `FIELD {} NAME picture SIG [region X0,Y0,X1,Y1] tol T [hold K] max N`",
-                kind.name()
+                "expected `FIELD {} NAME picture SIG [region X0,Y0,X1,Y1] tol T [hold K] {}max N`",
+                kind.name(),
+                match kind {
+                    Kind::Wait => "[loop L] ",
+                    Kind::Mark => "",
+                }
             )
         };
         let [name, "picture", picture, rest @ ..] = words else {
@@ -235,6 +282,10 @@ impl Action {
         };
         let (hold, rest) = match rest {
             ["hold", hold, rest @ ..] => (Some(*hold), rest),
+            _ => (None, rest),
+        };
+        let (repeat, rest) = match rest {
+            ["loop", from, rest @ ..] => (Some(*from), rest),
             _ => (None, rest),
         };
         let ["max", max] = rest else {
@@ -280,7 +331,20 @@ impl Action {
                 .ok_or("expected `hold` as a count of requests, from 1 to `max`")?,
             None => 1,
         };
-        Ok(Self {
+        let repeat = match (repeat, kind) {
+            (None, _) => None,
+            (Some(_), Kind::Mark) => {
+                return Err("`loop` goes with a `wait`: a mark steers no input".into());
+            }
+            (Some(from), Kind::Wait) => {
+                Some(decimal(from).filter(|&from| from < field).ok_or_else(|| {
+                    format!(
+                        "expected `loop` as a field of the segment before the wait's field {field}"
+                    )
+                })?)
+            }
+        };
+        let action = Self {
             name: (*name).to_owned(),
             kind,
             picture,
@@ -288,7 +352,8 @@ impl Action {
             tolerance,
             hold,
             max,
-        })
+        };
+        Ok((action, repeat))
     }
 }
 
@@ -319,8 +384,13 @@ fn hundredths(text: &str) -> Option<u32> {
 #[derive(Debug)]
 enum Exit {
     /// The wait `action` is armed at `field`, and the next segment starts
-    /// after its match.
-    Wait { field: u32, action: usize },
+    /// after its match. Until then the segment's input holds, or that of
+    /// the fields from `repeat_from` up to but not `field` repeats.
+    Wait {
+        field: u32,
+        action: usize,
+        repeat_from: Option<u32>,
+    },
     /// The run performs the requests before `field` and stops.
     End(u32),
 }
@@ -344,7 +414,12 @@ struct Body {
     marks: Vec<(u32, usize)>,
     /// The field of the latest line.
     latest: Option<u32>,
+    /// The field of the latest change line.
+    changed: Option<u32>,
 }
+
+/// What a line that starts with a field and is no action must be.
+const SCRIPT_LINE: &str = "expected a script line (`FIELD 0xBUTTONS X Y`, `FIELD none`, `FIELD port P 0xBUTTONS X Y` or `FIELD port P none`) or `FIELD wait|mark NAME picture ...`";
 
 impl Body {
     /// Take a line at `field`, which must not come before an earlier one.
@@ -360,6 +435,25 @@ impl Body {
         }
     }
 
+    /// Take the change line of `words` at `field`, the route's line
+    /// `number`.
+    fn change(&mut self, number: usize, field: u32, words: &[&str]) -> Result<(), String> {
+        self.advance(field)?;
+        // One spelling, whatever separated the words.
+        let line = words.join(" ");
+        // The shared parser decides what a change line is. Its refusal
+        // repeats the line, so it is asked about each line alone and its
+        // answer is not passed on.
+        if Script::parse(&line).is_err() {
+            return Err(SCRIPT_LINE.into());
+        }
+        self.text.push_str(&line);
+        self.text.push('\n');
+        self.lines.push(number);
+        self.changed = Some(field);
+        Ok(())
+    }
+
     /// The segment these lines make, ended by `exit`.
     fn finish(&mut self, exit: Exit) -> Result<Segment, String> {
         let body = std::mem::take(self);
@@ -372,21 +466,28 @@ impl Body {
     }
 
     /// [`Script::parse`] names a line of the text it was given: name the
-    /// route's line instead.
+    /// route's line instead. Each line passed alone, so what is left is
+    /// how they follow each other, such as one controller given twice at
+    /// a field. A refusal that repeats a line is replaced: no route
+    /// refusal does.
     fn renumber(&self, error: &str) -> String {
-        error
+        let line = error
             .strip_prefix("line ")
             .and_then(|rest| rest.split_once(':'))
             .and_then(|(number, rest)| {
                 let line = self
                     .lines
                     .get(number.parse::<usize>().ok()?.checked_sub(1)?)?;
-                Some(format!("line {line}:{rest}"))
-            })
-            .unwrap_or_else(|| match self.lines.first() {
-                Some(first) => format!("the segment at line {first}: {error}"),
-                None => error.to_owned(),
-            })
+                Some((line, rest))
+            });
+        let repeats = self.text.lines().any(|line| error.contains(line));
+        match (line, self.lines.first()) {
+            (Some((line, rest)), _) if !repeats => format!("line {line}:{rest}"),
+            (Some((line, _)), _) => format!("line {line}: {SCRIPT_LINE}"),
+            (None, Some(first)) if !repeats => format!("the segment at line {first}: {error}"),
+            (None, Some(first)) => format!("the segment at line {first}: {SCRIPT_LINE}"),
+            (None, None) => String::from("the segment is not a script"),
+        }
     }
 }
 
@@ -413,7 +514,8 @@ impl Route {
             .next()
             .and_then(|first| first.strip_prefix(TAG)?.strip_prefix(' '))
             .ok_or_else(invalid)?;
-        match decimal(version) {
+        // A version has one spelling: `01` is no version.
+        match decimal(version).filter(|_| !version.starts_with('0')) {
             Some(VERSION) => {}
             Some(other) => {
                 return Err(format!(
@@ -424,6 +526,7 @@ impl Route {
         }
         let (mut program, mut grid) = (None, None);
         let mut actions: Vec<Action> = Vec::new();
+        let mut names = HashSet::new();
         let mut segments = Vec::new();
         let mut body = Body::default();
         // Whether a segment line was read: identity lines come before.
@@ -440,7 +543,9 @@ impl Route {
             }
             let words: Vec<&str> = line.split_whitespace().collect();
             let field = |text: &str| {
-                decimal(text).ok_or_else(|| fail(format!("{text:?} is not a field number")))
+                decimal(text).ok_or_else(|| {
+                    fail("expected a field number: decimal digits, at most 4294967295".into())
+                })
             };
             match words[..] {
                 ["program" | "grid", ..] if started => {
@@ -488,10 +593,16 @@ impl Route {
                     } else {
                         Kind::Mark
                     };
-                    let action =
-                        Action::parse(kind, rest, grid.unwrap_or(Grid::DEFAULT)).map_err(fail)?;
-                    if actions.iter().any(|other| other.name == action.name) {
+                    let (action, repeat_from) =
+                        Action::parse(kind, at, rest, grid.unwrap_or(Grid::DEFAULT))
+                            .map_err(fail)?;
+                    if !names.insert(action.name.clone()) {
                         return Err(fail(format!("the name {} is given twice", action.name)));
+                    }
+                    if repeat_from.is_some() && body.changed == Some(at) {
+                        return Err(fail(format!(
+                            "a script line at the wait's field {at} never applies under `loop`, which repeats the fields before it"
+                        )));
                     }
                     let index = actions.len();
                     actions.push(action);
@@ -499,16 +610,15 @@ impl Route {
                         Kind::Wait => segments.push(body.finish(Exit::Wait {
                             field: at,
                             action: index,
+                            repeat_from,
                         })?),
                         Kind::Mark => body.marks.push((at, index)),
                     }
                 }
                 [at, ..] if at.bytes().all(|byte| byte.is_ascii_digit()) => {
                     started = true;
-                    body.advance(field(at)?).map_err(fail)?;
-                    body.text.push_str(raw);
-                    body.text.push('\n');
-                    body.lines.push(index + 1);
+                    let at = field(at)?;
+                    body.change(index + 1, at, &words).map_err(fail)?;
                 }
                 _ => {
                     return Err(fail(
@@ -531,12 +641,26 @@ impl Route {
 }
 
 /// A request whose picture matched an action's.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Sighting {
     request: u32,
     /// The machine's guest time after the request.
     ticks: u64,
     distance: u32,
+}
+
+/// The row of requests that satisfied an action.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+struct Match {
+    /// The first request of the row.
+    request: u32,
+    /// The machine's guest time after that request.
+    ticks: u64,
+    /// That request's distance.
+    distance: u32,
+    /// The last request of the row, `request` itself without a `hold`. A
+    /// wait's next segment starts at the request after it.
+    last_request: u32,
 }
 
 /// The closest picture an action was compared with.
@@ -549,8 +673,8 @@ struct Best {
 /// How an armed action ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Outcome {
-    /// Enough requests in a row matched, from this one on.
-    Matched(Sighting),
+    /// Enough requests in a row matched.
+    Matched(Match),
     /// Its `max` requests passed without that.
     Expired,
 }
@@ -595,7 +719,12 @@ impl Progress {
                 let (first, length) = self.row.get_or_insert((seen, 0));
                 *length += 1;
                 if *length == action.hold {
-                    self.outcome = Some(Outcome::Matched(*first));
+                    self.outcome = Some(Outcome::Matched(Match {
+                        request: first.request,
+                        ticks: first.ticks,
+                        distance: first.distance,
+                        last_request: request,
+                    }));
                 }
             }
             None => self.row = None,
@@ -644,7 +773,17 @@ impl Runner {
     /// Controllers 1 to 4 for `request`, which is the next one.
     fn ports(&self, request: u32) -> [Option<ControllerState>; 4] {
         let segment = &self.route.segments[self.segment];
-        segment.script.ports_at(u64::from(request - self.start))
+        let field = request - self.start;
+        let field = match segment.exit {
+            // A pending wait with a loop goes round the fields before it.
+            Exit::Wait {
+                field: wait,
+                repeat_from: Some(from),
+                ..
+            } if field >= wait => from + (field - wait) % (wait - from),
+            Exit::Wait { .. } | Exit::End(_) => field,
+        };
+        segment.script.ports_at(u64::from(field))
     }
 
     /// Take the signature of the picture that `request` scanned out, if
@@ -657,7 +796,7 @@ impl Runner {
         let segment = &self.route.segments[self.segment];
         let field = request - self.start;
         let wait = match segment.exit {
-            Exit::Wait { field, action } => Some((field, action)),
+            Exit::Wait { field, action, .. } => Some((field, action)),
             Exit::End(_) => None,
         };
         let due = segment.marks.iter().copied().chain(wait);
@@ -689,11 +828,12 @@ impl Runner {
     }
 
     /// What the report says of the route after a run of `ran` requests
-    /// out of at most `budget`, which a halt ended if `halted`. A route
-    /// that neither reached its end nor timed out was cut short: by the
-    /// halt, by the budget or by something else that stopped the run.
+    /// out of at most `budget`, which a halt ended if `halted`. A halt
+    /// is the run's end whatever the route had reached. A route that
+    /// neither reached its end nor timed out was cut short by the budget
+    /// or by something else that stopped the run.
     fn report(&self, ran: u32, budget: u32, halted: bool) -> Report {
-        let ended = self.stop == Some(Stop::Ended);
+        let ended = self.stop == Some(Stop::Ended) && !halted;
         let actions: Vec<_> = self
             .route
             .actions
@@ -701,13 +841,13 @@ impl Runner {
             .zip(&self.progress)
             .map(|(action, progress)| {
                 let status = match (progress.outcome, progress.armed, action.kind) {
-                    (Some(Outcome::Matched(_)), ..) => "matched",
-                    (Some(Outcome::Expired), _, Kind::Wait) => "timed_out",
-                    (Some(Outcome::Expired), _, Kind::Mark) => "missed",
+                    (Some(Outcome::Matched(_)), ..) => ActionStatus::Matched,
+                    (Some(Outcome::Expired), _, Kind::Wait) => ActionStatus::TimedOut,
+                    (Some(Outcome::Expired), _, Kind::Mark) => ActionStatus::Missed,
                     // A route that reached its end leaves no time to see it.
-                    (None, Some(_), Kind::Mark) if ended => "missed",
-                    (None, Some(_), _) => "pending",
-                    (None, None, _) => "not_armed",
+                    (None, Some(_), Kind::Mark) if ended => ActionStatus::Missed,
+                    (None, Some(_), _) => ActionStatus::Pending,
+                    (None, None, _) => ActionStatus::NotArmed,
                 };
                 ActionReport {
                     name: action.name.clone(),
@@ -715,7 +855,7 @@ impl Runner {
                     status,
                     armed_request: progress.armed,
                     matched: match progress.outcome {
-                        Some(Outcome::Matched(first)) => Some(first),
+                        Some(Outcome::Matched(matched)) => Some(matched),
                         _ => None,
                     },
                     best: progress.best,
@@ -724,15 +864,16 @@ impl Runner {
                 }
             })
             .collect();
+        let missed = actions
+            .iter()
+            .any(|action| action.status == ActionStatus::Missed);
         let status = match self.stop {
-            Some(Stop::TimedOut) => "wait_timed_out",
-            Some(Stop::Ended) if actions.iter().any(|action| action.status == "missed") => {
-                "mark_missed"
-            }
-            Some(Stop::Ended) => "completed",
-            None if halted => "halted",
-            None if ran >= budget => "budget_exhausted",
-            None => "interrupted",
+            _ if halted => RouteStatus::Halted,
+            Some(Stop::TimedOut) => RouteStatus::WaitTimedOut,
+            Some(Stop::Ended) if missed => RouteStatus::MarkMissed,
+            Some(Stop::Ended) => RouteStatus::Completed,
+            None if ran >= budget => RouteStatus::BudgetExhausted,
+            None => RouteStatus::Interrupted,
         };
         Report {
             sha256: self.route.sha256.clone(),
@@ -799,19 +940,83 @@ impl Run<'_> {
     }
 }
 
+/// What became of an action, by the name the report gives it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ActionStatus {
+    Matched,
+    /// A wait whose `max` requests passed.
+    TimedOut,
+    /// A mark whose `max` requests passed, or that was armed at the
+    /// route's end.
+    Missed,
+    /// Armed when the run stopped short of the route's end.
+    Pending,
+    NotArmed,
+}
+
+impl ActionStatus {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Matched => "matched",
+            Self::TimedOut => "timed_out",
+            Self::Missed => "missed",
+            Self::Pending => "pending",
+            Self::NotArmed => "not_armed",
+        }
+    }
+}
+
+impl serde::Serialize for ActionStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
+    }
+}
+
+/// How a route ended, by the name the report gives it. Only `Completed`
+/// succeeds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RouteStatus {
+    Completed,
+    WaitTimedOut,
+    MarkMissed,
+    /// The requests of `--fields` ended before the route did.
+    BudgetExhausted,
+    /// The machine halted.
+    Halted,
+    /// Something else stopped the run before the route's end.
+    Interrupted,
+}
+
+impl RouteStatus {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::WaitTimedOut => "wait_timed_out",
+            Self::MarkMissed => "mark_missed",
+            Self::BudgetExhausted => "budget_exhausted",
+            Self::Halted => "halted",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
+impl serde::Serialize for RouteStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
+    }
+}
+
 /// What the report says of one action.
 #[derive(Debug, serde::Serialize)]
 struct ActionReport {
     name: String,
     kind: &'static str,
-    /// `matched`, `timed_out` (a wait), `missed` (a mark), `pending`
-    /// (armed when the run stopped short of the route's end) or
-    /// `not_armed`.
-    status: &'static str,
+    status: ActionStatus,
     armed_request: Option<u32>,
-    /// The first request of the matching row, its ticks and distance.
+    /// The matching row: `request`, `ticks`, `distance` and
+    /// `last_request`.
     #[serde(flatten)]
-    matched: Option<Sighting>,
+    matched: Option<Match>,
     /// The closest picture seen while armed.
     best: Option<Best>,
     /// Its `max`, if that many requests passed without a match.
@@ -836,9 +1041,7 @@ pub struct Report {
     /// SHA-256 of the route file. The report never has its path or lines.
     sha256: String,
     grid: String,
-    /// `completed`, `wait_timed_out`, `mark_missed`, `budget_exhausted`,
-    /// `halted` or `interrupted`.
-    status: &'static str,
+    status: RouteStatus,
     actions: Vec<ActionReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     script_out: Option<ScriptOut>,
@@ -853,9 +1056,9 @@ impl Report {
     /// Why the run fails, if the route did not complete or its resolved
     /// script was not written.
     pub fn problems(&self) -> Vec<String> {
-        let status = self.status;
+        let status = self.status.name();
         let mut problems = Vec::new();
-        let unseen = |wanted: &'static str| {
+        let unseen = |wanted: ActionStatus| {
             self.actions
                 .iter()
                 .filter(move |action| action.status == wanted)
@@ -872,14 +1075,19 @@ impl Report {
                     )
                 })
         };
-        match status {
-            "completed" => {}
-            "wait_timed_out" => problems.extend(unseen("timed_out")),
-            "mark_missed" => problems.extend(unseen("missed")),
-            "budget_exhausted" => problems.push(format!(
+        match self.status {
+            RouteStatus::Completed => {}
+            RouteStatus::WaitTimedOut => problems.extend(unseen(ActionStatus::TimedOut)),
+            RouteStatus::MarkMissed => problems.extend(unseen(ActionStatus::Missed)),
+            RouteStatus::BudgetExhausted => problems.push(format!(
                 "--route: {status}: the requests of --fields ended before the route's end"
             )),
-            _ => problems.push(format!(
+            RouteStatus::Halted => {
+                problems.push(format!(
+                    "--route: {status}: the machine halted during the route"
+                ));
+            }
+            RouteStatus::Interrupted => problems.push(format!(
                 "--route: {status}: the run stopped before the route's end"
             )),
         }
@@ -892,7 +1100,9 @@ impl Report {
     pub fn lines(&self) -> Vec<String> {
         let mut lines = vec![format!(
             "Route {} grid {} SHA-256 {}",
-            self.status, self.grid, self.sha256
+            self.status.name(),
+            self.grid,
+            self.sha256
         )];
         lines.extend(self.actions.iter().map(|action| {
             let mut line = format!("Action {} {}", action.name, action.kind);
@@ -904,7 +1114,7 @@ impl Report {
                     );
                 }
                 (None, Some(armed)) => {
-                    line += &format!(" {} armed {armed}", action.status);
+                    line += &format!(" {} armed {armed}", action.status.name());
                     match &action.best {
                         Some(best) => {
                             line += &format!(
@@ -915,7 +1125,7 @@ impl Report {
                         None => line += " best none",
                     }
                 }
-                (None, None) => line += &format!(" {}", action.status),
+                (None, None) => line += &format!(" {}", action.status.name()),
             }
             line
         }));
@@ -1029,6 +1239,7 @@ mod tests {
                         "request": door,
                         "ticks": 1000 + 10 * door,
                         "distance": 0,
+                        "last_request": door,
                         "best": {"request": door, "distance": 0},
                     }],
                 }),
@@ -1075,6 +1286,8 @@ mod tests {
             assert_eq!(report["status"], "completed", "{breaker:?}");
             assert_eq!(report["actions"][0]["request"], 7, "{breaker:?}");
             assert_eq!(report["actions"][0]["ticks"], 1070, "{breaker:?}");
+            // The row's last request: the press is the one after it.
+            assert_eq!(report["actions"][0]["last_request"], 9, "{breaker:?}");
             // The first closest picture was in the broken row.
             assert_eq!(report["actions"][0]["best"]["request"], 4, "{breaker:?}");
         }
@@ -1252,6 +1465,9 @@ mod tests {
         // Still armed when the route ends, after requests 9 to 11.
         assert_eq!(action(4), ("never", "missed", Some(9), None, Some(9)));
         assert_eq!(json["actions"][1]["ticks"], 1070);
+        // The light's row of two is requests 7 and 8.
+        assert_eq!(json["actions"][1]["last_request"], 8);
+        assert_eq!(json["actions"][2]["last_request"], 5);
         assert_eq!(json["status"], "mark_missed");
         assert_eq!(
             report.problems(),
@@ -1289,8 +1505,8 @@ mod tests {
                 "budget_exhausted",
                 "the requests of --fields ended before the route's end",
             ),
-            (4, true, "halted", "the run stopped before the route's end"),
-            (9, true, "halted", "the run stopped before the route's end"),
+            (4, true, "halted", "the machine halted during the route"),
+            (9, true, "halted", "the machine halted during the route"),
             (
                 9,
                 false,
@@ -1337,6 +1553,116 @@ mod tests {
             })
         );
         assert_eq!(runner.report(3, 3, false).problems(), [""; 0]);
+    }
+
+    #[test]
+    fn a_halt_is_the_end_of_the_run_whatever_the_route_reached() {
+        // The route's last request, or the wait's last one, halts.
+        let lines = "\
+            0 mark light picture 2x1:c8c8 tol 0.50 max 9\n\
+            1 wait door picture 2x1:6464 tol 0.50 max 2\n\
+            end 0\n";
+        for (pictures, stop, wait) in [
+            (shown(DOOR, 2), Stop::Ended, "matched"),
+            (shown(DARK, 3), Stop::TimedOut, "timed_out"),
+        ] {
+            let (buttons, runner) = follow(route(lines), &pictures);
+            assert_eq!(runner.stop, Some(stop));
+            let report = runner.report(buttons.len() as u32, 1000, true);
+            let json = report.json();
+            assert_eq!(json["status"], "halted", "{stop:?}");
+            // The mark is not missed: the halt left no time to see it.
+            assert_eq!(json["actions"][0]["status"], "pending", "{stop:?}");
+            assert_eq!(json["actions"][1]["status"], wait, "{stop:?}");
+            assert_eq!(
+                report.problems(),
+                ["--route: halted: the machine halted during the route"],
+                "{stop:?}"
+            );
+        }
+    }
+
+    /// The buttons of the three-field loop below: A, nothing and B.
+    const TAPS: &str = "\
+        2 0x8000 0 0\n\
+        3 0x0000 0 0\n\
+        4 0x4000 0 0\n\
+        4 port 2 0x0001 0 0\n\
+        5 wait door picture 2x1:6464 tol 0.50 loop 2 max 20\n\
+        1 0x1000 0 0\n\
+        end 3\n";
+
+    #[test]
+    fn a_loop_repeats_the_fields_before_a_pending_wait() {
+        // The door shows at request 9. The segment's fields 0 to 4 are
+        // requests 0 to 4: nothing, nothing, A, nothing, B. The wait is
+        // pending from request 5, and fields 2, 3 and 4 repeat: A at
+        // requests 5 and 8, nothing at 6 and 9, B at 7. The door ends
+        // the loop in the middle of its second round, so request 10 is
+        // the second segment's field 0, at rest, and not the loop's B.
+        // Start is held from that segment's field 1 to its end.
+        let pictures = [shown(DARK, 9), shown(DOOR, 6)].concat();
+        let (buttons, runner) = follow(route(TAPS), &pictures);
+        assert_eq!(
+            buttons,
+            [
+                0, 0, 0x8000, 0, 0x4000, 0x8000, 0, 0x4000, 0x8000, 0, 0, 0x1000, 0x1000
+            ]
+        );
+        assert_eq!(runner.stop, Some(Stop::Ended));
+        let report = report(&runner, buttons.len());
+        assert_eq!(report["status"], "completed");
+        assert_eq!(report["actions"][0]["armed_request"], 5);
+        assert_eq!(report["actions"][0]["request"], 9);
+        assert_eq!(report["actions"][0]["last_request"], 9);
+
+        // A door one request later is met by the loop's B, and the rest
+        // follows one request later.
+        let pictures = [shown(DARK, 10), shown(DOOR, 6)].concat();
+        let (buttons, _) = follow(route(TAPS), &pictures);
+        assert_eq!(
+            buttons,
+            [
+                0, 0, 0x8000, 0, 0x4000, 0x8000, 0, 0x4000, 0x8000, 0, 0x4000, 0, 0x1000, 0x1000
+            ]
+        );
+
+        // The other controllers go round with the first: controller 2
+        // is plugged in at field 4 and is absent again at fields 2 and 3.
+        let mut runner = Runner::new(route(TAPS));
+        let second: Vec<bool> = (0..9)
+            .map(|request| {
+                let [_, second, ..] = runner.ports(request);
+                runner.observe(request, 0, None);
+                second.is_some()
+            })
+            .collect();
+        assert_eq!(
+            second,
+            [false, false, false, false, true, false, false, true, false]
+        );
+    }
+
+    #[test]
+    fn a_loop_of_one_field_and_a_wait_without_one_hold_their_input() {
+        // `loop 1` before a wait at field 2 repeats field 1 alone.
+        for part in ["loop 1 ", ""] {
+            let lines = format!(
+                "0 0x0001 0 0\n1 0x0002 0 0\n2 wait door picture 2x1:6464 tol 0.50 {part}max 9\nend 0\n"
+            );
+            let pictures = [shown(DARK, 5), shown(DOOR, 1)].concat();
+            let (buttons, _) = follow(route(&lines), &pictures);
+            assert_eq!(buttons, [1, 2, 2, 2, 2, 2], "{part:?}");
+        }
+        // `loop 0` goes round the whole segment before the wait.
+        let lines = "0 0x0001 0 0\n1 0x0002 0 0\n2 wait door picture 2x1:6464 tol 0.50 loop 0 max 9\nend 0\n";
+        let pictures = [shown(DARK, 6), shown(DOOR, 1)].concat();
+        let (buttons, _) = follow(route(lines), &pictures);
+        assert_eq!(buttons, [1, 2, 1, 2, 1, 2, 1]);
+        // A wait that is satisfied at its own field never goes round.
+        let (buttons, runner) = follow(route(lines), &shown(DOOR, 4));
+        assert_eq!(buttons, [1, 2, 1]);
+        assert_eq!(report(&runner, 3)["actions"][0]["request"], 2);
     }
 
     #[test]
@@ -1401,6 +1727,14 @@ mod tests {
         ] {
             assert_eq!(refusal(file), "not a Pinch64 route file", "{file:?}");
         }
+        // A version has one spelling.
+        for file in [
+            "pinch64-route 01\n",
+            "pinch64-route 1 \n",
+            "pinch64-route 1.0\n",
+        ] {
+            assert_eq!(refusal(file), "not a Pinch64 route file", "{file:?}");
+        }
         assert_eq!(
             refusal("pinch64-route 2\nanything"),
             "route version 2, but this build reads version 1"
@@ -1408,14 +1742,110 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_is_a_part_of_a_wait_between_hold_and_max() {
+        let lines = "\
+            1 0x8000 0 0\n\
+            2 0x0000 0 0\n\
+            3 mark light picture 2x1:c8c8 tol 0.50 max 9\n\
+            3 wait door picture 2x1:6464 region 0,0,1,1 tol 0.50 hold 2 loop 1 max 9\n\
+            4 wait gate picture 2x1:6464 tol 0.50 max 9\n\
+            end 2\n";
+        let route = route(lines);
+        let exits: Vec<_> = route
+            .segments
+            .iter()
+            .map(|segment| match segment.exit {
+                Exit::Wait {
+                    field, repeat_from, ..
+                } => (field, repeat_from),
+                Exit::End(end) => (end, None),
+            })
+            .collect();
+        assert_eq!(exits, [(3, Some(1)), (4, None), (2, None)]);
+        assert_eq!(route.actions[1].hold, 2);
+    }
+
+    /// The cells of a picture no refusal may repeat.
+    const SECRET: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+
+    #[test]
+    fn no_refusal_repeats_a_line_or_a_picture() {
+        let picture = format!("16x1:{SECRET}");
+        let good = format!("wait door picture {picture} tol 1.00 max 9");
+        // Each case is the lines after `program`, of a route with no
+        // `grid` line unless the case has one.
+        let cases = [
+            // The kind misspelt, so that the line is taken for a script's.
+            format!("grid 16x1\n3 Wait door picture {picture} tol 1.00 max 9\nend 9\n"),
+            format!("grid 16x1\n3 wait: door picture {picture} tol 1.00 max 9\nend 9\n"),
+            format!("grid 16x1\n3 port 2 {SECRET} 0 0\nend 9\n"),
+            format!("grid 16x1\n3 0x{SECRET} 0 0\nend 9\n"),
+            // Words out of place.
+            format!("grid 16x1\n{picture} {good}\nend 9\n"),
+            format!("grid 16x1\n3 wait {SECRET}00 picture {picture} tol 1.00 max 9\nend 9\n"),
+            format!("grid 16x1\n3 wait door {picture} tol 1.00 max 9\nend 9\n"),
+            format!("grid 16x1\n3 wait door picture {picture} {picture} tol 1.00 max 9\nend 9\n"),
+            format!("grid 16x1\n3 wait door picture {picture} tol {SECRET} max 9\nend 9\n"),
+            format!(
+                "grid 16x1\n3 wait door picture {picture} region {SECRET} tol 1.00 max 9\nend 9\n"
+            ),
+            format!(
+                "grid 16x1\n3 wait door picture {picture} tol 1.00 hold {SECRET} max 9\nend 9\n"
+            ),
+            format!(
+                "grid 16x1\n3 wait door picture {picture} tol 1.00 loop {SECRET} max 9\nend 9\n"
+            ),
+            format!("grid 16x1\n3 wait door picture {picture} tol 1.00 max {SECRET}\nend 9\n"),
+            format!("grid 16x1\n3 mark door picture {picture} tol 1.00 loop 1 max 9\nend 9\n"),
+            // The picture itself: its grid, its cells and its length.
+            format!("3 {good}\nend 9\n"),
+            format!("grid 4x4\n3 {good}\nend 9\n"),
+            format!(
+                "grid 16x1\n3 wait door picture 16x1:{}G tol 1.00 max 9\nend 9\n",
+                &SECRET[..31]
+            ),
+            format!("grid 16x1\n3 wait door picture 16x1:{SECRET}00 tol 1.00 max 9\nend 9\n"),
+            format!("grid 16x1\n3 wait door picture 99x1:{SECRET} tol 1.00 max 9\nend 9\n"),
+            format!("grid 16x1\n3 wait door picture {SECRET} tol 1.00 max 9\nend 9\n"),
+            // Lines that are right alone and wrong together.
+            format!("grid 16x1\n3 {good}\n3 {good}\nend 9\n"),
+            format!("grid 16x1\n5 0x8000 0 0\n3 {good}\nend 9\n"),
+            format!("grid 16x1\n3 {good}\nend {SECRET}\n"),
+            format!("grid 16x1\n3 {good}\nend 9\n3 {good}\n"),
+            format!("grid 16x1\n3 {good}\ngrid {picture}\nend 9\n"),
+            format!("grid {picture}\n3 {good}\nend 9\n"),
+            format!("grid 16x1\n3 {good}\n"),
+        ];
+        for lines in cases {
+            let text = format!("{TAG} 1\nprogram {PROGRAM}\n{lines}");
+            let refused = refusal(&text);
+            // Not the cells, and no run of them that a line holds.
+            for window in SECRET.as_bytes().windows(6) {
+                let part = std::str::from_utf8(window).unwrap();
+                assert!(!refused.contains(part), "{lines}: {refused}");
+            }
+            assert!(!refused.contains("16x1:"), "{lines}: {refused}");
+        }
+        // A first line that is no route's is not repeated either.
+        for text in [format!("{TAG} {SECRET}\n"), format!("{picture}\n")] {
+            assert_eq!(refusal(&text), "not a Pinch64 route file");
+        }
+    }
+
+    #[test]
     fn a_malformed_route_names_its_line() {
         let wait = "wait door picture 2x1:6464 tol 0.50 max 9";
         let usage = |kind: &str| {
+            let repeat = if kind == "wait" { "[loop L] " } else { "" };
             format!(
-                "expected `FIELD {kind} NAME picture SIG [region X0,Y0,X1,Y1] tol T [hold K] max N`"
+                "expected `FIELD {kind} NAME picture SIG [region X0,Y0,X1,Y1] tol T [hold K] {repeat}max N`"
             )
         };
         let line = "expected `program SHA256`, `grid COLUMNSxROWS`, a script line such as `FIELD 0xBUTTONS X Y`, `FIELD wait|mark NAME picture ...` or `end FIELD`";
+        let number = "expected a field number: decimal digits, at most 4294967295";
+        let repeat = |field: u32| {
+            format!("expected `loop` as a field of the segment before the wait's field {field}")
+        };
         let region =
             "expected `region X0,Y0,X1,Y1` with X0 below X1 and Y0 below Y1, inside the 2x1 grid";
         let tolerance = "expected `tol` as a decimal with two places, from 0.00 to 255.00";
@@ -1437,12 +1867,12 @@ mod tests {
             ("end 3\n0 0x0 0 0\n".into(), 5, "nothing may follow `end`".into()),
             ("end\n".into(), 4, line.into()),
             ("end 3 4\n".into(), 4, line.into()),
-            ("end x\n".into(), 4, "\"x\" is not a field number".into()),
-            ("end -3\n".into(), 4, "\"-3\" is not a field number".into()),
-            ("end 4294967296\n".into(), 4, "\"4294967296\" is not a field number".into()),
+            ("end x\n".into(), 4, number.into()),
+            ("end -3\n".into(), 4, number.into()),
+            ("end 4294967296\n".into(), 4, number.into()),
             ("start fresh\nend 3\n".into(), 4, line.into()),
             ("wait door\nend 3\n".into(), 4, line.into()),
-            ("x wait door\nend 3\n".into(), 4, "\"x\" is not a field number".into()),
+            ("x wait door\nend 3\n".into(), 4, number.into()),
             ("5 0x0 0 0\n\nend 5\n".into(), 6, "the end precedes an earlier line's field".into()),
             ("5 mark a picture 2x1:6464 tol 0.50 max 9\nend 5\n".into(), 5, "the end precedes an earlier line's field".into()),
             // Script lines after the segment's wait field, and other
@@ -1451,10 +1881,30 @@ mod tests {
             (format!("7 mark a picture 2x1:6464 tol 0.50 max 9\n6 {wait}\nend 3\n"), 5, order(6, 7)),
             ("7 mark a picture 2x1:6464 tol 0.50 max 9\n6 0x1000 0 0\nend 9\n".into(), 5, order(6, 7)),
             (format!("0 {wait}\n3 0x1000 0 0\n2 mark a picture 2x1:6464 tol 0.50 max 9\nend 9\n"), 6, order(2, 3)),
-            // The shared parser's own refusals, at the route's line.
-            (format!("0 {wait}\n# press\n2 0x1000 0\nend 9\n"), 6, "expected `FIELD 0xBUTTONS X Y`, `FIELD none`, `FIELD port P 0xBUTTONS X Y` or `FIELD port P none`: 2 0x1000 0".into()),
+            // What the shared parser refuses, at the route's line and
+            // without the line.
+            (format!("0 {wait}\n# press\n2 0x1000 0\nend 9\n"), 6, SCRIPT_LINE.into()),
             (format!("0 {wait}\n2 0x1000 0 0\n2 0x2000 0 0\nend 9\n"), 6, "field 2 does not increase".into()),
-            ("0 port 5 0x0 0 0\nend 9\n".into(), 4, "expected `FIELD 0xBUTTONS X Y`, `FIELD none`, `FIELD port P 0xBUTTONS X Y` or `FIELD port P none`: 0 port 5 0x0 0 0".into()),
+            ("0 port 5 0x0 0 0\nend 9\n".into(), 4, SCRIPT_LINE.into()),
+            ("0 8000 0 0\nend 9\n".into(), 4, SCRIPT_LINE.into()),
+            ("99999999999 0x0 0 0\nend 9\n".into(), 4, number.into()),
+            // An action whose kind is misspelt is no script line.
+            ("0 Wait door picture 2x1:6464 tol 0.50 max 9\nend 9\n".into(), 4, SCRIPT_LINE.into()),
+            ("0 wait: door picture 2x1:6464 tol 0.50 max 9\nend 9\n".into(), 4, SCRIPT_LINE.into()),
+            ("0 marks door picture 2x1:6464 tol 0.50 max 9\nend 9\n".into(), 4, SCRIPT_LINE.into()),
+            // The first line that is wrong, not the first action.
+            ("1 0x1000 0\n2 wait door picture 2x1:64 tol 0.50 max 9\nend 9\n".into(), 4, SCRIPT_LINE.into()),
+            // A loop: of a wait, from a field before the wait's own.
+            ("3 wait door picture 2x1:6464 tol 0.50 loop 3 max 9\nend 9\n".into(), 4, repeat(3)),
+            ("3 wait door picture 2x1:6464 tol 0.50 loop 4 max 9\nend 9\n".into(), 4, repeat(3)),
+            ("0 wait door picture 2x1:6464 tol 0.50 loop 0 max 9\nend 9\n".into(), 4, repeat(0)),
+            ("3 wait door picture 2x1:6464 tol 0.50 loop x max 9\nend 9\n".into(), 4, repeat(3)),
+            ("3 wait door picture 2x1:6464 tol 0.50 loop -1 max 9\nend 9\n".into(), 4, repeat(3)),
+            ("3 wait door picture 2x1:6464 tol 0.50 loop max 9\nend 9\n".into(), 4, usage("wait")),
+            ("3 wait door picture 2x1:6464 tol 0.50 loop 1 hold 2 max 9\nend 9\n".into(), 4, usage("wait")),
+            ("3 wait door picture 2x1:6464 tol 0.50 max 9 loop 1\nend 9\n".into(), 4, usage("wait")),
+            ("3 mark door picture 2x1:6464 tol 0.50 loop 1 max 9\nend 9\n".into(), 4, "`loop` goes with a `wait`: a mark steers no input".into()),
+            ("1 0x1000 0 0\n3 0x0000 0 0\n3 wait door picture 2x1:6464 tol 0.50 loop 1 max 9\nend 9\n".into(), 6, "a script line at the wait's field 3 never applies under `loop`, which repeats the fields before it".into()),
             // Names.
             (format!("0 {wait}\n0 {wait}\nend 9\n"), 5, "the name door is given twice".into()),
             (format!("0 mark door picture 2x1:6464 tol 0.50 max 9\n0 {wait}\nend 9\n"), 5, "the name door is given twice".into()),

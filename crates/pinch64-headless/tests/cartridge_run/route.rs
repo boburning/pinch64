@@ -54,7 +54,7 @@ fn a_route_that_cannot_run_is_refused_before_the_first_request() {
         // Bad grammar, with its line.
         (
             small_route(&image, "0 wait door picture 2x1:6464 max 9\nend 3\n").into(),
-            "line 4: expected `FIELD wait NAME picture SIG [region X0,Y0,X1,Y1] tol T [hold K] max N`".into(),
+            "line 4: expected `FIELD wait NAME picture SIG [region X0,Y0,X1,Y1] tol T [hold K] [loop L] max N`".into(),
         ),
         (
             small_route(&image, &format!("0 {DOOR}\n")).into(),
@@ -79,10 +79,19 @@ fn a_route_that_cannot_run_is_refused_before_the_first_request() {
             small_route(&image, &format!("7 0x8000 0 0\n6 {DOOR}\nend 3\n")).into(),
             "line 5: field 6 comes before an earlier line's field 7".into(),
         ),
-        // The shared script parser's refusal, at the route's line.
+        // What the shared script parser refuses, at the route's line.
         (
             small_route(&image, &format!("0 {DOOR}\n# press\n2 0x8000 0\nend 3\n")).into(),
-            "line 6: expected `FIELD 0xBUTTONS X Y`".into(),
+            "line 6: expected a script line (`FIELD 0xBUTTONS X Y`".into(),
+        ),
+        // A loop from the wait's own field.
+        (
+            small_route(
+                &image,
+                "2 wait door picture 2x1:6464 tol 0.50 loop 2 max 9\nend 3\n",
+            )
+            .into(),
+            "line 4: expected `loop` as a field of the segment before the wait's field 2".into(),
         ),
         // Another program.
         (
@@ -140,6 +149,128 @@ fn a_route_that_cannot_run_is_refused_before_the_first_request() {
 }
 
 #[test]
+fn a_refused_route_is_named_by_its_line_and_never_repeated() {
+    let scratch = Scratch::new("route-private");
+    let image = green_image();
+    let rom = scratch.file("green.z64", &image);
+    // A picture whose cells are in no message of this command.
+    let cells = "5a3c".repeat(32 * 24 / 2);
+    let picture = format!("32x24:{cells}");
+    let program = sha256_hex(&image);
+    let head = format!("pinch64-route 1\nprogram {program}\n");
+    let good = format!("wait question picture {picture} tol 1.00 max 40");
+    let cases = [
+        // The kind misspelt: the line is then read as a script's.
+        (
+            format!("3 Wait question picture {picture} tol 1.00 max 40\nend 9\n"),
+            3,
+        ),
+        (
+            format!("3 wait: question picture {picture} tol 1.00 max 40\nend 9\n"),
+            3,
+        ),
+        (
+            format!("3\twait_ question picture {picture} tol 1.00 max 40\r\nend 9\r\n"),
+            3,
+        ),
+        // Parts missing, misplaced or wrong.
+        (
+            format!("3 wait question {picture} tol 1.00 max 40\nend 9\n"),
+            3,
+        ),
+        (
+            format!("3 wait question picture {picture} tol 1.0 max 40\nend 9\n"),
+            3,
+        ),
+        (
+            format!("3 wait question picture {picture} region {cells} tol 1.00 max 40\nend 9\n"),
+            3,
+        ),
+        (
+            format!("3 wait question picture {picture} tol 1.00 loop 3 max 40\nend 9\n"),
+            3,
+        ),
+        (
+            format!("3 mark question picture {picture} tol 1.00 loop 1 max 40\nend 9\n"),
+            3,
+        ),
+        (
+            format!("3 wait question picture {picture}5a tol 1.00 max 40\nend 9\n"),
+            3,
+        ),
+        (
+            format!("3 wait question picture 16x48:{cells} tol 1.00 max 40\nend 9\n"),
+            3,
+        ),
+        (
+            format!("3 wait question picture {cells} tol 1.00 max 40\nend 9\n"),
+            3,
+        ),
+        (format!("{picture} {good}\nend 9\n"), 3),
+        (format!("3 0x{cells} 0 0\nend 9\n"), 3),
+        // Right alone and wrong where they stand.
+        (format!("grid 16x48\n3 {good}\nend 9\n"), 4),
+        (format!("3 {good}\n3 {good}\nend 9\n"), 4),
+        (format!("5 0x8000 0 0\n3 {good}\nend 9\n"), 4),
+        (format!("3 {good}\nend 9\n3 {good}\n"), 5),
+        (format!("3 {good}\ngrid {picture}\nend 9\n"), 4),
+    ];
+    for (lines, number) in cases {
+        let file = scratch.file("private.route", format!("{head}{lines}").as_bytes());
+        let arguments = [
+            "--fields",
+            "20",
+            "--render",
+            "--route",
+            file.to_str().unwrap(),
+        ];
+        let (output, json) = run_json(&rom, &arguments);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(1), "{lines}: {stderr}");
+        assert_eq!(json["stage"], "input", "{lines}: {stdout}");
+        assert!(
+            stderr.contains(&format!(": line {number}: ")),
+            "{lines}: {stderr}"
+        );
+        for said in [&stderr, &stdout] {
+            assert!(
+                !said.contains("5a3c5a") && !said.contains("3c5a3c"),
+                "{lines}: {said}"
+            );
+        }
+    }
+    let text = run_text_refusal(
+        &rom,
+        &scratch,
+        &format!("{head}3 Wait question picture {picture} tol 1.00 max 40\nend 9\n"),
+    );
+    assert!(!text.contains("5a3c5a"), "{text}");
+}
+
+/// What `cartridge run` in text mode writes, to both streams, for a route
+/// of `text` that it refuses.
+fn run_text_refusal(rom: &Path, scratch: &Scratch, text: &str) -> String {
+    let file = scratch.file("text.route", text.as_bytes());
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "20",
+        "--render",
+        "--route",
+        file.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+#[test]
 fn route_options_exclude_other_inputs_and_stop_rules() {
     let scratch = Scratch::new("route-usage");
     let image = green_image();
@@ -153,30 +284,107 @@ fn route_options_exclude_other_inputs_and_stop_rules() {
     let other = other.to_str().unwrap();
     let new = scratch.0.join("new");
     let new = new.to_str().unwrap();
-    for arguments in [
+    let cheats = scratch.file("press.cht", b"D0000000 0000\n");
+    let cheats = cheats.to_str().unwrap();
+    let requires = "required arguments were not provided";
+    let conflict = "cannot be used with";
+    for (arguments, usage) in [
         // Without --render no request has a picture.
-        &["--route", route][..],
-        &["--render", "--route", route, "--input", other],
-        &["--render", "--route", route, "--poll-input", other],
-        &["--render", "--route", route, "--movie", other],
-        &["--render", "--route", route, "--movie-out", new],
-        &["--render", "--route", route, "--verify-trace", other],
-        &["--render", "--route", route, "--roundtrip-after", "1"],
+        (&["--route", route][..], requires),
+        (&["--render", "--route", route, "--input", other], conflict),
+        (
+            &["--render", "--route", route, "--poll-input", other],
+            conflict,
+        ),
+        (&["--render", "--route", route, "--movie", other], conflict),
+        (
+            &["--render", "--route", route, "--movie-out", new],
+            conflict,
+        ),
+        (
+            &["--render", "--route", route, "--verify-trace", other],
+            conflict,
+        ),
+        (
+            &["--render", "--route", route, "--roundtrip-after", "1"],
+            conflict,
+        ),
         // A state file does not say where in a route it was taken.
-        &["--render", "--route", route, "--state", other],
+        (&["--render", "--route", route, "--state", other], conflict),
         // One rule ends a run.
-        &["--render", "--route", route, "--until-memory", "0x400:00"],
-        &[
-            "--render",
-            "--route",
-            route,
-            "--is-viewer",
-            "--until-output",
-            "x",
-        ],
+        (
+            &["--render", "--route", route, "--until-memory", "0x400:00"],
+            conflict,
+        ),
+        (
+            &[
+                "--render",
+                "--route",
+                route,
+                "--is-viewer",
+                "--until-output",
+                "x",
+            ],
+            conflict,
+        ),
+        // What acts before a request named by its number, which a wait
+        // moves.
+        (
+            &["--render", "--route", route, "--pak-change", "1:1=rumble"],
+            conflict,
+        ),
+        (
+            &[
+                "--render",
+                "--route",
+                route,
+                "--disk-drive-ipl",
+                other,
+                "--disk-change",
+                "1:none",
+            ],
+            conflict,
+        ),
+        (
+            &[
+                "--render",
+                "--route",
+                route,
+                "--voice-unit",
+                "4",
+                "--say",
+                "1=none",
+            ],
+            conflict,
+        ),
+        (
+            &[
+                "--render",
+                "--route",
+                route,
+                "--cheats",
+                cheats,
+                "--gameshark-press",
+                "1",
+            ],
+            conflict,
+        ),
         // A resolved script is of a route.
-        &["--render", "--route-script-out", new],
-        &["--render", "--input", other, "--route-script-out", new],
+        (&["--render", "--route-script-out", new], requires),
+        (
+            &["--render", "--input", other, "--route-script-out", new],
+            conflict,
+        ),
+        (
+            &[
+                "--render",
+                "--pak-change",
+                "1:1=rumble",
+                "--route-script-out",
+                new,
+            ],
+            conflict,
+        ),
     ] {
         let arguments = [
             &["cartridge", "run", "--fields", "2"],
@@ -187,6 +395,8 @@ fn route_options_exclude_other_inputs_and_stop_rules() {
         let output = pinch64(&arguments);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{arguments:?}: {stderr}");
+        assert!(stderr.contains(usage), "{arguments:?}: {stderr}");
+        assert!(stderr.contains("--route"), "{arguments:?}: {stderr}");
     }
     assert!(!Path::new(new).exists());
 }
@@ -488,9 +698,16 @@ mod rendered {
         fields(report)[request as usize]["ticks"].as_u64().unwrap()
     }
 
-    /// The report of an action that matched a picture exactly at
-    /// `request`, after it was armed at `armed`.
-    fn matched(report: &Value, name: &str, kind: &str, armed: u32, request: u32) -> Value {
+    /// The report of an action that was armed at `armed` and matched
+    /// pictures exactly from `request`, for `hold` requests.
+    fn matched(
+        report: &Value,
+        name: &str,
+        kind: &str,
+        armed: u32,
+        request: u32,
+        hold: u32,
+    ) -> Value {
         serde_json::json!({
             "name": name,
             "kind": kind,
@@ -499,8 +716,29 @@ mod rendered {
             "request": request,
             "ticks": ticks(report, request),
             "distance": 0,
+            "last_request": request + hold - 1,
             "best": {"request": request, "distance": 0},
         })
+    }
+
+    /// Run `rom` under the script `script` for `requests` requests with
+    /// `machine`'s options, and expect the fields, the delivered input
+    /// and the final state of the route run that reported `report`.
+    fn replays(rom: &Path, script: &Path, requests: u32, machine: &[&str], report: &Value) {
+        let count = requests.to_string();
+        let replay = [
+            &["--fields", &count, "--render", "--input-digest"][..],
+            &["--input", script.to_str().unwrap()],
+            machine,
+        ]
+        .concat();
+        let (output, replayed) = run_json(rom, &replay);
+        assert!(output.status.success(), "{replayed}");
+        assert_eq!(fields(&replayed), fields(report));
+        assert_eq!(replayed["input_sha256"], report["input_sha256"]);
+        assert!(replayed["input_sha256"].is_string(), "{replayed}");
+        assert_eq!(replayed["state_digest"], report["state_digest"]);
+        assert!(replayed.get("route").is_none(), "{replayed}");
     }
 
     #[test]
@@ -614,10 +852,10 @@ mod rendered {
                     "grid": "32x24",
                     "status": "completed",
                     "actions": [
-                        matched(report, "counting", "mark", 0, 0),
-                        matched(report, "asked", "mark", 2, asked),
-                        matched(report, "question", "wait", 3, asked),
-                        matched(report, "answered", "mark", asked + 2, right),
+                        matched(report, "counting", "mark", 0, 0, 1),
+                        matched(report, "asked", "mark", 2, asked, 3),
+                        matched(report, "question", "wait", 3, asked, 2),
+                        matched(report, "answered", "mark", asked + 2, right, 1),
                     ],
                     "script_out": {
                         "requests": requests,
@@ -638,13 +876,11 @@ mod rendered {
                 machine,
             ]
             .concat();
-            if name == "soon" {
-                let (output, replayed) = run_json(&rom, &replay);
-                assert!(output.status.success(), "{replayed}");
-                assert_eq!(fields(&replayed), fields(report));
-                assert_eq!(replayed["state_digest"], report["state_digest"]);
-                assert!(replayed.get("route").is_none(), "{replayed}");
-            }
+            let (output, replayed) = run_json(&rom, &replay);
+            assert!(output.status.success(), "{name}: {replayed}");
+            assert_eq!(fields(&replayed), fields(report), "{name}");
+            assert_eq!(replayed["state_digest"], report["state_digest"], "{name}");
+            assert!(replayed.get("route").is_none(), "{name}: {replayed}");
             // A state written under the route goes on with that script.
             let resume = [&replay[..], &["--state", state.to_str().unwrap()]].concat();
             let (output, resumed) = run_json(&rom, &resume);
@@ -678,6 +914,159 @@ mod rendered {
         assert_eq!(later_asked - soon_asked, u64::from(LATE_BY));
         assert_eq!(later_right - soon_right, LATE_BY);
         assert!(later_ticks > soon_ticks);
+    }
+
+    #[test]
+    fn a_tap_in_a_loop_answers_the_question_on_two_machines() {
+        let scratch = Scratch::new("route-loop");
+        let image = question_image();
+        let rom = scratch.file("question.z64", &image);
+        let later = scratch.file("later.cht", LATER.as_bytes());
+        let later = ["--cheats", later.to_str().unwrap()];
+        // A for one request and nothing for one, again and again until
+        // the answer shows, with no picture of the question.
+        let text = format!(
+            "pinch64-route 1\n\
+             program {}\n\
+             0 0x8000 0 0\n\
+             1 0x0000 0 0\n\
+             2 wait answered picture {} {UPPER} tol 1.00 loop 0 max 40\n\
+             end 3\n",
+            sha256_hex(&image),
+            flat(GREEN_LUMA)
+        );
+        let route = scratch.file("tap.route", text.as_bytes());
+        let mut answered = Vec::new();
+        for (name, machine) in [("soon", &[][..]), ("later", &later[..])] {
+            let script = scratch.0.join(format!("{name}.script"));
+            let extra = [
+                &["--route", route.to_str().unwrap()],
+                &["--route-script-out", script.to_str().unwrap()],
+                &["--input-digest"][..],
+                machine,
+            ]
+            .concat();
+            let played = play(&scratch, name, &rom, 60, &extra);
+            let report = &played.report;
+            assert!(played.output.status.success(), "{name}: {report}");
+            // The answer is right, and the run goes on for the three
+            // requests of the second segment.
+            let timeline = &played.timeline;
+            let right = first(timeline, Shown::Right);
+            assert_eq!(timeline.len() as u32, right + 1 + 3, "{name}: {timeline:?}");
+            assert!(!timeline.contains(&Shown::TooLate), "{name}: {timeline:?}");
+            assert_eq!(
+                report["route"]["actions"],
+                serde_json::json!([matched(report, "answered", "wait", 2, right, 1)]),
+                "{name}"
+            );
+            assert_eq!(report["route"]["status"], "completed", "{name}");
+            // The segment's fields 0 and 1 are requests 0 and 1, and from
+            // request 2 the wait is pending and they repeat: A on each
+            // even request and nothing on each odd one, up to the request
+            // that shows the answer. The second segment is at rest.
+            let mut expected = format!("program {}\nstart boot\n", sha256_hex(&image));
+            for request in 0..=right {
+                let buttons = if request.is_multiple_of(2) { 0x8000 } else { 0 };
+                expected += &format!("{request} 0x{buttons:04X} 0 0\n");
+            }
+            if right.is_multiple_of(2) {
+                expected += &format!("{} 0x0000 0 0\n", right + 1);
+            }
+            expected += &format!("end {}\n", right + 4);
+            assert_eq!(
+                std::fs::read_to_string(&script).unwrap(),
+                expected,
+                "{name}"
+            );
+            replays(&rom, &script, right + 4, machine, report);
+            answered.push(right);
+        }
+        // The later machine asks eight requests later, a whole number of
+        // the loop's two requests, so the same tap of the loop answers.
+        assert_eq!(answered[1] - answered[0], LATE_BY);
+    }
+
+    #[test]
+    fn two_waits_hold_and_drive_every_controller() {
+        let scratch = Scratch::new("route-ports");
+        let image = question_image();
+        let rom = scratch.file("question.z64", &image);
+        let (white, green) = (flat(WHITE_LUMA), flat(GREEN_LUMA));
+        // Tabs between words and a carriage return before each line
+        // feed, as an editor elsewhere may leave them.
+        let text = format!(
+            "pinch64-route 1\n\
+             program {}\n\
+             # Controller 2 holds B, and controller 3 comes and goes.\n\
+             0 port 2 0x4000 0 0\n\
+             1 port\t3 0x0020\t-7 9\n\
+             2\tport 3 none\t# unplugged\n\
+             2 wait question picture {white} {INSIDE} tol 1.00 hold 2 max 40\n\
+             0 port 4 0x1000 0 0\n\
+             1 0x8000 0 0\n\
+             2\twait\tanswered\tpicture\t{green}\t{UPPER}\ttol\t1.00\thold\t3\tmax\t10\n\
+             1 port 2 0x0010 0 0\n\
+             end 3\n",
+            sha256_hex(&image)
+        )
+        .replace('\n', "\r\n");
+        let route = scratch.file("ports.route", text.as_bytes());
+        let script = scratch.0.join("ports.script");
+        let extra = [
+            "--route",
+            route.to_str().unwrap(),
+            "--route-script-out",
+            script.to_str().unwrap(),
+            "--input-digest",
+        ];
+        let played = play(&scratch, "shots", &rom, 60, &extra);
+        let report = &played.report;
+        assert!(played.output.status.success(), "{report}");
+        let timeline = &played.timeline;
+        let asked = first(timeline, Shown::Question);
+        let right = first(timeline, Shown::Right);
+        // The question shows for two requests, and the second segment
+        // starts after them. Its wait is armed at its field 2, when the
+        // answer may already show, and holds for three requests. The
+        // third segment starts after those and runs three requests.
+        let second = asked + 2;
+        let answered = right.max(second + 2);
+        let third = answered + 3;
+        assert_eq!(timeline.len() as u32, third + 3, "{timeline:?}");
+        assert_eq!(
+            report["route"]["actions"],
+            serde_json::json!([
+                matched(report, "question", "wait", 2, asked, 2),
+                matched(report, "answered", "wait", second + 2, answered, 3),
+            ])
+        );
+        assert_eq!(report["route"]["sha256"], sha256_hex(text.as_bytes()));
+        // Each segment starts with controller 1 at rest and no other,
+        // and holds its last input while its wait is pending.
+        assert_eq!(
+            std::fs::read_to_string(&script).unwrap(),
+            format!(
+                "program {}\n\
+                 start boot\n\
+                 0 0x0000 0 0\n\
+                 0 port 2 0x4000 0 0\n\
+                 1 port 3 0x0020 -7 9\n\
+                 2 port 3 none\n\
+                 {second} port 2 none\n\
+                 {second} port 4 0x1000 0 0\n\
+                 {} 0x8000 0 0\n\
+                 {third} 0x0000 0 0\n\
+                 {third} port 4 none\n\
+                 {} port 2 0x0010 0 0\n\
+                 end {}\n",
+                sha256_hex(&image),
+                second + 1,
+                third + 1,
+                third + 3
+            )
+        );
+        replays(&rom, &script, third + 3, &[], report);
     }
 
     #[test]
@@ -770,7 +1159,15 @@ mod rendered {
         assert_eq!(replayed["state_digest"], report["state_digest"]);
 
         // Fewer --fields than the route needs: the wait is still armed.
-        let played = play(&scratch, "short", &rom, 3, &extra[..2]);
+        // The resolved script's directory does not exist, so the script
+        // is not written, which is a failure of its own.
+        let unwritten = scratch.0.join("missing").join("short.script");
+        let short = [
+            &extra[..2],
+            &["--route-script-out", unwritten.to_str().unwrap()],
+        ]
+        .concat();
+        let played = play(&scratch, "short", &rom, 3, &short);
         let report = &played.report;
         assert_eq!(played.output.status.code(), Some(1), "{report}");
         assert_eq!(played.timeline, [Shown::Counting; 3]);
@@ -778,7 +1175,13 @@ mod rendered {
         assert_eq!(report["route"]["actions"][0]["status"], "pending");
         assert_eq!(report["route"]["actions"][0]["armed_request"], 1);
         assert_eq!(report["route"]["actions"][1]["status"], "not_armed");
+        assert_eq!(
+            report["route"]["script_out"],
+            serde_json::json!({"requests": 3, "written": false, "sha256": null})
+        );
+        assert!(!unwritten.exists());
         let stderr = String::from_utf8_lossy(&played.output.stderr);
+        assert!(stderr.contains("--route-script-out"), "{stderr}");
         assert!(
             stderr.contains(
                 "--route: budget_exhausted: the requests of --fields ended before the route's end"
