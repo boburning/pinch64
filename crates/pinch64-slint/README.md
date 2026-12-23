@@ -652,6 +652,17 @@ stay live during a quick save, and a Back tap or Esc during the brief capture
 is not taken. On the gamepad, a quick save while holding Back with a trigger
 keeps that speed.
 
+**Continue where you left off** on the pause menu goes back to the point where
+you ended this game last, or closed the window, and plays on from there. A
+notice at the start says when there is one. Pinch64 keeps that point by itself,
+apart from the slots, for the eight games you ended last, and for each game you
+opened with a cheat file. A game that ended in
+its first minute keeps the earlier point. The row is there only while the point
+can load, by the same rules as a state below: not after an update that changed
+the emulation core, after newer saves, or with other Paks or cards. Nothing new
+is kept if the game stopped by itself, ended during a save, or ended with
+saves that couldn't be written. **Undo load state** also takes a continue back.
+
 Loaded a state by mistake? **Undo load state** in **Game progress…** returns
 to where you were just before the last load, and **Redo load state** then
 takes that back. Only the last load can be undone. It uses none of the slots,
@@ -672,7 +683,7 @@ earlier session the clock keeps its current time.
 
 States are files of about 6 to 13 MB in the profile's `states` folder, or in
 the game's folder in `cheats`, named by the SHA-256 of the game, with the slot
-number after it from slot 2 on. You can delete them while the game isn't open.
+number after it from slot 2 on, or `-end` for where the game ended last. You can delete them while the game isn't open.
 Do not load one from somebody else: a changed file can crash Pinch64. If a
 state can't be written, Pinch64 says so and it lasts until you end the game.
 Closing the window in the first moment after saving leaves no time to say so,

@@ -2935,6 +2935,26 @@ fn desktop_controls_on_the_semantic_backend() {
     });
     button(&ui, "Restart game…").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::Restart);
+    // The first page offers where the game ended last, unless a card
+    // warning comes first.
+    let showing = ui.get_progress();
+    let row = "Continue where you left off · 2026-12-22 17:05";
+    ui.set_progress(ProgressView::default());
+    assert!(!shown("Continue where you left off · "));
+    ui.set_progress(ProgressView {
+        left_off: "2026-12-22 17:05".into(),
+        ..ProgressView::default()
+    });
+    button(&ui, row).invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::ContinueGame);
+    let screen = ui.get_screen();
+    ui.set_screen(Screen {
+        can_resume: false,
+        ..screen.clone()
+    });
+    assert_eq!(button(&ui, row).accessible_enabled(), Some(false));
+    ui.set_screen(screen);
+    ui.set_progress(showing);
     // The row is there only with a load to undo, or an undo to take back.
     let undo = |label| {
         ElementHandle::find_by_accessible_label(&ui, label)

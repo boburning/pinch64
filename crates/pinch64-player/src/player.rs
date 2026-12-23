@@ -485,6 +485,9 @@ pub struct Observation {
     /// Whether that is so for the current slot.
     pub slot_unkept: bool,
     pub undo_load: UndoLoad,
+    /// When the game ended last, if [`Action::Continue`] can go on from
+    /// there. Decided at the open and at each pause.
+    pub left_off: Option<Arc<str>>,
     pub state_result: StateResult,
     pub pak_result: PakResult,
     pub recovery: Recovery,
@@ -638,6 +641,8 @@ pub enum Action {
     /// Return to where the game was before the last load, or before the
     /// last undo. Only this session has that point.
     UndoLoad,
+    /// Go on from where this game ended last.
+    Continue,
     /// While playing, hold timed play, or run one guest request if already
     /// held. Game input stays live, so the step uses the controls held now.
     Advance,
@@ -943,6 +948,7 @@ struct Output {
     /// Set by the state writer, beside the worker.
     state_unkept: Arc<Unkept>,
     undo_load: UndoLoad,
+    left_off: Option<Arc<str>>,
     state_result: StateResult,
     pak_result: PakResult,
     recovery: Recovery,
@@ -1943,6 +1949,9 @@ impl Player {
             {
                 Pending::LoadingState
             }
+            (Action::Continue, Phase::Paused, Pending::None) if output.left_off.is_some() => {
+                Pending::LoadingState
+            }
             (Action::LoadState, Phase::Interrupted, Pending::None)
                 if output.state_result == StateResult::RecoverRenderer =>
             {
@@ -2361,6 +2370,7 @@ impl Player {
                     state_slot: output.state_slot,
                     has_state: output.states[output.state_slot].is_some(),
                     undo_load: output.undo_load,
+                    left_off: output.left_off.clone(),
                     state_saved: output.states[output.state_slot].clone().unwrap_or_default(),
                     state_unkept: output
                         .state_unkept
@@ -3224,6 +3234,7 @@ impl Opened {
         output.states = self.active.state_files.found.clone();
         output.state_slot = self.active.state_files.newest;
         output.state_unkept = self.active.state_files.failed();
+        output.left_off = self.active.continues_from();
         self.active
     }
 }
@@ -3262,6 +3273,8 @@ struct Active {
     /// Where the game was before the last load, or before its undo.
     undo: Option<State>,
     undo_load: UndoLoad,
+    /// Where this game ended last, and when, until it goes on from there.
+    left_off: Option<(Arc<str>, State)>,
     state_files: StateFiles,
     pacer: Pacer,
     fast: Option<FastRun>,
@@ -3416,6 +3429,7 @@ impl Active {
             return Err(failure);
         }
         let state_files = StateFiles::new(&progress, &session);
+        let left_off = state_files.left_off(&session, Mounted::new(&session, &progress));
         Ok(Opened {
             active: Self {
                 presence,
@@ -3426,6 +3440,7 @@ impl Active {
                 states: Default::default(),
                 undo: None,
                 undo_load: UndoLoad::Nothing,
+                left_off,
                 state_files,
                 pacer: Pacer::new(60.0),
                 fast: None,
@@ -3643,20 +3658,60 @@ impl Active {
         }
     }
 
+    /// When the game ended last, if it can go on from there now.
+    fn continues_from(&self) -> Option<Arc<str>> {
+        let (at, state) = self.left_off.as_ref()?;
+        (!self.save_blocked && self.refusal(state).is_none()).then(|| at.clone())
+    }
+
+    fn continue_game(&mut self) -> StateResult {
+        if self.save_blocked {
+            return StateResult::SavePending;
+        }
+        let Some((at, state)) = self.left_off.take() else {
+            return StateResult::LoadFailed;
+        };
+        match self.enter(&state) {
+            Ok(before) => {
+                self.keep_undo(before, UndoLoad::Undo);
+                StateResult::Loaded
+            }
+            Err(refused) => {
+                self.left_off = Some((at, state));
+                refused
+            }
+        }
+    }
+
+    /// Keep where the game ends, once its progress is written.
+    fn keep_left_off(&self) {
+        let time = self.session.machine().observe_cpu().time;
+        // A game opened for a moment has nothing to come back to.
+        if time.ticks() >= 60 * pinch64_host::GUEST_TICKS_PER_SECOND {
+            self.keep_end();
+        }
+    }
+
+    /// The point is only a convenience, so anything in the way leaves the
+    /// earlier one.
+    fn keep_end(&self) {
+        if self.session.halted().is_some() || self.session.machine().cartridge_save_busy() {
+            return;
+        }
+        if let Some(state) = self.point() {
+            self.state_files.keep_left_off(&state);
+        }
+    }
+
     fn keep_undo(&mut self, before: Option<State>, next: UndoLoad) {
         self.undo_load = before.as_ref().map_or(UndoLoad::Nothing, |_| next);
         self.undo = before;
     }
 
-    /// Continue from a state and return where the game was, if that could be
-    /// kept. A refused state changes nothing.
-    fn enter(&mut self, state: &State) -> Result<Option<State>, StateResult> {
-        let now = Mounted::new(&self.session, &self.progress);
+    /// Why the game can't go on from a state now, if so.
+    fn refusal(&self, state: &State) -> Option<StateResult> {
         let State {
-            snapshot: state,
-            mounted,
-            cheats,
-            earlier,
+            snapshot, mounted, ..
         } = state;
         // A cartridge clock's control and block 1 are progress. Its time
         // goes back with a state of this session, and the file keeps that
@@ -3665,22 +3720,35 @@ impl Active {
         let steady = |clock: Option<pinch64_core::CartridgeClock>| {
             clock.map(|clock| (clock.control, clock.block1))
         };
-        if !state.matches_save(&self.session)
-            || steady(state.cartridge_clock()) != steady(self.session.cartridge_clock())
+        if !snapshot.matches_save(&self.session)
+            || steady(snapshot.cartridge_clock()) != steady(self.session.cartridge_clock())
         {
-            return Err(StateResult::ProtectProgress);
+            return Some(StateResult::ProtectProgress);
         }
-        if *mounted != now {
-            return Err(StateResult::DifferentPaks);
+        if *mounted != Mounted::new(&self.session, &self.progress) {
+            return Some(StateResult::DifferentPaks);
         }
         // A Game Boy cartridge's RAM is progress, and so is its timer,
         // which matches only at the same guest tick.
-        if !state.matches_transfer_pak_saves(&self.session) {
-            return Err(StateResult::ProtectProgress);
+        if !snapshot.matches_transfer_pak_saves(&self.session) {
+            return Some(StateResult::ProtectProgress);
         }
-        if !state.matches_controller_paks(&self.session) {
-            return Err(StateResult::ProtectControllerPak);
+        (!snapshot.matches_controller_paks(&self.session))
+            .then_some(StateResult::ProtectControllerPak)
+    }
+
+    /// Continue from a state and return where the game was, if that could be
+    /// kept. A refused state changes nothing.
+    fn enter(&mut self, state: &State) -> Result<Option<State>, StateResult> {
+        if let Some(refused) = self.refusal(state) {
+            return Err(refused);
         }
+        let State {
+            snapshot: state,
+            cheats,
+            earlier,
+            ..
+        } = state;
         // A state goes back into a session with the cheats it was saved
         // with. Play then goes on with those chosen since, as if they had
         // changed right after the load.
@@ -4336,6 +4404,7 @@ fn run(
                 }
                 let mut output = exchange.output.lock().unwrap();
                 if let Some(active) = &active {
+                    output.left_off = active.continues_from();
                     output.inspect_progress(&active.session, None);
                     output.audio_health = active.mixer.health;
                 }
@@ -4476,6 +4545,7 @@ fn run(
                 output.writes = active.writes;
                 output.installed_paks = PakChoice::installed(&active.session);
                 output.cards = active.progress.cards();
+                output.left_off = active.continues_from();
                 let inserted = (result == PakResult::Inserted).then_some(port);
                 output.inspect_progress(&active.session, inserted);
                 if matches!(result, PakResult::Inserted | PakResult::Removed) {
@@ -4520,7 +4590,7 @@ fn run(
                 }
                 output.pending = Pending::None;
             }
-            Action::CaptureState | Action::LoadState | Action::UndoLoad => {
+            Action::CaptureState | Action::LoadState | Action::UndoLoad | Action::Continue => {
                 if let Some(active) = &mut active {
                     // A step can halt the game after a capture was admitted
                     // in play. Keep the previous state then.
@@ -4536,6 +4606,7 @@ fn run(
                         }
                         Action::CaptureState => active.capture_state(slot),
                         Action::UndoLoad => active.undo_load(),
+                        Action::Continue => active.continue_game(),
                         _ => active.load_state(slot),
                     };
                     if result.moved() {
@@ -4561,6 +4632,7 @@ fn run(
                     }
                     output.finish_state_action(result, active.session.halted().is_some());
                     output.undo_load = active.undo_load;
+                    output.left_off = active.continues_from();
                     if result.moved() {
                         output.retire_frame(&active.session);
                         output.inspect_progress(&active.session, None);
@@ -4576,6 +4648,9 @@ fn run(
                     active.prepare_return(discard_programming)
                 });
                 if finished {
+                    if let Some(active) = &active {
+                        active.keep_left_off();
+                    }
                     let state_unkept = Active::end(active.take());
                     *exchange.output.lock().unwrap() = Output {
                         state_unkept,
@@ -4589,6 +4664,7 @@ fn run(
                     }
                     output.hold = None;
                     let game = active.as_mut().unwrap();
+                    output.left_off = game.continues_from();
                     if game.fast.is_some() || game.slow {
                         output.reset_worker_run();
                         game.end_fast(&mut output);
@@ -4613,12 +4689,13 @@ fn run(
     }
     // A stopped UI can no longer offer a retry. Apply the same published-file
     // and guest-programming checks as End, with no implicit discard.
-    if let Some(mut active) = active
-        && !active.prepare_return(false)
-    {
-        return Err(std::io::Error::other(
-            "Game progress may be incomplete after shutdown.",
-        ));
+    if let Some(mut active) = active {
+        if !active.prepare_return(false) {
+            return Err(std::io::Error::other(
+                "Game progress may be incomplete after shutdown.",
+            ));
+        }
+        active.keep_left_off();
     }
     Ok(())
 }

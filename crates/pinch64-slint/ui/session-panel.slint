@@ -246,6 +246,13 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(root.card-alert ? Intent.review-card : Intent.resume); }
                 }
+                if !root.asking && !root.progress.showing && root.screen.paused && root.progress.left-off != "" : MenuButton {
+                    caption: @tr("Continue where you left off · {}", root.progress.left-off);
+                    enabled: root.idle && root.screen.can-resume;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.continue-game); }
+                }
                 if !root.asking && !root.progress.showing && root.screen.can-retry : MenuButton {
                     caption: @tr("Retry");
                     enabled: root.idle;
