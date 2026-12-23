@@ -446,8 +446,8 @@ toggles. **Hold every button again** clears the port's toggles.
 
 ## Play with another player
 
-Two people can play one game from two computers on the same network. Both
-need the same game file and the same Pinch64 download.
+Up to four people can play one game from two computers on the same network.
+Both computers need the same game file and the same Pinch64 download.
 
 1. One player chooses **Play with another player…** on Home, then **Host a
    game…** and a game, and waits.
@@ -469,10 +469,16 @@ chooses **Paste invitation** and **Join a game…**. No code is needed.
 Whoever has the invitation can join while the host waits, so send it only to
 the other player. Every room has a new one.
 
-The game starts once both are ready. The host is player 1 and the guest
-player 2, each with the keyboard and gamepad that they use for controller 1.
-If a game file or download differs, both are told, and the guest can try
-again.
+Before **Host a game…**, the host can set **Players on this computer** and
+**Players on the other computer**, up to four in all. The host's players come
+first, so with two on each, the guest computer has players 3 and 4. The game
+says at its start who plays where, and the pause menu keeps it. On each
+computer, the first player uses the keyboard and gamepad of controller 1, the
+second the gamepad of controller 2, and so on. The controller of a player
+without a gamepad rests.
+
+The game starts once both are ready. If a game file or download differs, both
+are told, and the guest can try again.
 
 The game always starts from the beginning, with no Controller Pak, and its
 progress is not kept. Your own saves are not read or changed. A game that

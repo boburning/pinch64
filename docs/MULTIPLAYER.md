@@ -689,7 +689,7 @@ Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
 the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64
 only. Two real machines over IPv4 and IPv6 stay open, as does building the
 provider for Android. Also left for later slices: changing the delay during a
-game, three and four players, rejoin, and saves and Paks.
+game, more than two computers, rejoin, and saves and Paks.
 
 ### Observed envelope
 
