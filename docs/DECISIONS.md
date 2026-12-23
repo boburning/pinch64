@@ -495,7 +495,11 @@ Project64's files and decides before any is shipped. Phases B to E of the propos
 are not authorized here.
 
 A paired run on a real GPU is a confirmation and not a gate. The proposal's order of graphics work
-before CPU work is provisional until the emulation thread's time is split on a hardware GPU.
+before CPU work was provisional until the emulation thread's time was split on a hardware GPU. A
+Steam Deck session reported that split on December 23, in the proposal's [section 5](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test),
+and the owner then confirmed the order. The owner also agreed to one more measurement on a throwaway
+branch: what the emulation thread waits for while it publishes drawn output. Confirming the order
+authorizes no graphics work.
 
 ## Graphics portability
 
