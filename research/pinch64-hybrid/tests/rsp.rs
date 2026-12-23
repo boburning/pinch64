@@ -497,3 +497,140 @@ fn tangled_programs_match_the_core_while_code_arrives() {
     assert_eq!(counters.compile_failures, 0);
     assert!(counters.rsp_native > 500_000, "{counters:?}");
 }
+
+/// A word that the compiler leaves to the core.
+fn device_word(random: &mut Random) -> u32 {
+    let target = random.word() & 0x001f_0000;
+    // MTC0 to SP_MEM_ADDR, SP_DRAM_ADDR and the semaphore, and MFC0 from it.
+    target | [0x4080_0000, 0x4080_0800, 0x4080_3800, 0x4000_3800][random.word() as usize % 4]
+}
+
+/// Every kind of transfer from word `from` to word `to`, some of which read
+/// the register they link.
+fn any_transfer(random: &mut Random, from: usize, to: usize) -> u32 {
+    let fields = random.word();
+    let relative = (to as u32).wrapping_sub(from as u32 + 1) & 0xffff;
+    let (rs, rt) = (fields & 0x03e0_0000, fields & 0x001f_0000);
+    match random.word() % 12 {
+        0 => 0x1000_0000 | rs | rt | relative,
+        1 => 0x1400_0000 | rs | rt | relative,
+        2 => 0x1800_0000 | rs | relative,
+        3 => 0x1c00_0000 | rs | relative,
+        4 => 0x0400_0000 | rs | relative,
+        5 => 0x0401_0000 | rs | relative,
+        6 => 0x0410_0000 | rs | relative,
+        7 => 0x07f1_0000 | relative,
+        8 => 0x0800_0000 | to as u32,
+        9 => 0x0c00_0000 | to as u32,
+        10 => 0x0000_0008 | rs,
+        _ if fields & 1 != 0 => 0x0000_0009 | rs | rs >> 10,
+        _ => 0x0000_0009 | rs | fields & 0xf800,
+    }
+}
+
+#[test]
+fn transfers_whose_slot_the_core_runs_match_it() {
+    let mut random = Random(0x9999_1234_5678_1111);
+    let mut engine = Hybrid::new(Options {
+        prepare: true,
+        compiler: Compiler::Cranelift,
+        ..Options::default()
+    });
+    for case in 0..120 {
+        let mut memory = [0; 0x2000];
+        let mut put = |index: usize, word: u32| {
+            memory[0x1000 + 4 * index..][..4].copy_from_slice(&word.to_be_bytes());
+        };
+        // Half of the programs continue from the end of IMEM at its start.
+        let words = random.word() as usize % 40 + 8;
+        let base = if case % 2 == 0 {
+            1024 - random.word() as usize % words
+        } else {
+            random.word() as usize % 900
+        };
+        let at = |index: usize| (base + index) % 1024;
+        let mut index = 0;
+        while index < words {
+            if random.word().is_multiple_of(5) {
+                let to = at(random.word() as usize % words);
+                put(at(index), any_transfer(&mut random, at(index), to));
+                index += 1;
+                let slot = if random.word().is_multiple_of(4) {
+                    // Code is only learned where a run gets past a transfer.
+                    accepted_word(&mut random)
+                } else {
+                    device_word(&mut random)
+                };
+                put(at(index), slot);
+            } else if random.word().is_multiple_of(8) {
+                put(at(index), device_word(&mut random));
+            } else {
+                put(at(index), accepted_word(&mut random));
+            }
+            index += 1;
+        }
+        put(at(index), 0x0800_0000 | at(0) as u32);
+        put(at(index + 1), device_word(&mut random));
+        for round in 0..90 {
+            if round == 20 || round == 40 {
+                engine.finish();
+            }
+            let mut probe = seeded(&mut random, &memory);
+            for register in &mut probe.view(0).registers[1..] {
+                match random.word() % 4 {
+                    0 => *register = 0,
+                    1 => {}
+                    _ => *register = 4 * at(random.word() as usize % words) as u32,
+                }
+            }
+            let start = if round % 3 == 0 {
+                at(random.word() as usize % words)
+            } else {
+                at(0)
+            };
+            probe.set_position(4 * start as u16, None, false);
+            let budget = if round < 40 {
+                u64::from(random.word() % 1500 + 1)
+            } else {
+                round - 39
+            };
+            let context = format!("case {case}, round {round}");
+            compare(&mut engine, &probe, budget, &context);
+        }
+    }
+    let counters = engine.counters();
+    assert_eq!(counters.compile_failures, 0);
+    assert!(counters.rsp_native > 200_000, "{counters:?}");
+}
+
+#[test]
+fn a_loop_with_device_words_mostly_runs_prepared() {
+    // Code is only learned where a run gets past a transfer, so start with
+    // one. The core runs two of the 18 words of the loop, one in a slot.
+    let mut program = [0x2421_0001_u32; 20];
+    program[0] = 0x0800_0003;
+    program[12] = 0x4081_0000;
+    program[18] = 0x1000_ffed;
+    program[19] = 0x4081_0800;
+    let mut memory = [0; 0x2000];
+    for (bytes, word) in memory[0x1000..]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(program)
+    {
+        *bytes = word.to_be_bytes();
+    }
+    let mut engine = Hybrid::new(Options {
+        prepare: true,
+        compiler: Compiler::Cranelift,
+        ..Options::default()
+    });
+    let probe = RspProbe::new(&memory);
+    compare(&mut engine, &probe, 2000, "learning");
+    engine.finish();
+    let before = engine.counters().rsp_native;
+    compare(&mut engine, &probe, 1800, "prepared");
+    let native = engine.counters().rsp_native - before;
+    assert!(native >= 1550, "{native}");
+}
