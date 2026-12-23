@@ -33,7 +33,9 @@ use crate::{Error, Offer, Reason, tls};
 /// every patch.
 const MESSAGE_LIMIT: usize = 64 * 1024;
 /// How long a stranger may take to connect and show the invitation, and how
-/// many may try at once.
+/// many may try at once. As many as that can keep the invited guest out for
+/// as long as they come back. A guest gives the host as long to open the room
+/// after it answered.
 const ADMISSION: Duration = Duration::from_secs(5);
 const STRANGERS: usize = 8;
 /// How long a guest may take to compare the offer and answer.
@@ -49,6 +51,7 @@ const LEFT: u32 = 0;
 const BROKEN: u32 = 1;
 const NOT_INVITED: u32 = 2;
 const DIFFERS: u32 = 3;
+const TOO_LATE: u32 = 4;
 
 /// What the thread tells the player before the room is open.
 pub enum Answer {
@@ -159,36 +162,49 @@ impl Link {
                     return;
                 }
             };
+            let answered = std::cell::Cell::new(false);
             let joined = async {
                 let door = async {
-                    let connection = endpoint
-                        .connect_with(config, address, "pinch64-room")
-                        .map_err(|error| Error::Setup(error.to_string()))?
-                        .await
-                        .map_err(|error| {
-                            if other_host.load(Ordering::Relaxed) {
-                                Error::OtherHost
-                            } else if no_common_version(&error) {
-                                Error::OtherVersion
-                            } else if turned_away(&error) {
-                                Error::NotInvited
-                            } else {
-                                Error::NoAnswer
-                            }
-                        })?;
+                    let connection = loop {
+                        let error = match endpoint
+                            .connect_with(config.clone(), address, "pinch64-room")
+                            .map_err(|error| Error::Setup(error.to_string()))?
+                            .await
+                        {
+                            Ok(connection) => break connection,
+                            Err(error) => error,
+                        };
+                        if other_host.load(Ordering::Relaxed) {
+                            return Err(Error::OtherHost);
+                        } else if no_common_version(&error) {
+                            return Err(Error::OtherVersion);
+                        } else if turned_away(&error) {
+                            return Err(Error::Busy);
+                        } else if error != ConnectionError::TimedOut {
+                            return Err(Error::NoAnswer);
+                        }
+                    };
+                    answered.set(true);
                     let offered = ask(&connection, secret).await;
                     let (stream, offer) = offered.ok_or(()).or_else(|()| refused(&connection))?;
                     Ok::<_, Error>((connection, stream, offer))
                 };
-                let (connection, stream, offer) = tokio::time::timeout(wait, door)
-                    .await
-                    .map_err(|_| Error::NoAnswer)??;
+                let (connection, stream, offer) =
+                    tokio::time::timeout(wait, door).await.map_err(|_| {
+                        match answered.get() {
+                            true => Error::Busy,
+                            false => Error::NoAnswer,
+                        }
+                    })??;
                 let _ = answers.send(Answer::Offer(Box::new(offer.clone())));
                 // The player's answer, unless it leaves, which drops this.
                 let Ok(ours) = contract.await else {
                     return std::future::pending().await;
                 };
-                let stream = settle(&connection, stream, &offer, &ours).await?;
+                let settled = settle(&connection, stream, &offer, &ours);
+                let stream = tokio::time::timeout(ADMISSION, settled)
+                    .await
+                    .map_err(|_| Error::TooLate)??;
                 Ok::<_, Error>((connection, stream, offer))
             };
             tokio::select! {
@@ -335,7 +351,7 @@ async fn welcome(
     secret: [u8; 16],
     answers: &mpsc::Sender<Answer>,
 ) -> (Connection, (SendStream, RecvStream)) {
-    // Strangers connect beside each other, so that one who stalls keeps
+    // Strangers connect beside each other, so that a few who stall keep
     // nobody out.
     let mut strangers = JoinSet::new();
     loop {
@@ -361,14 +377,18 @@ async fn welcome(
                     continue;
                 };
                 let settled = tokio::time::timeout(DECISION, propose(&connection, stream, offer));
-                match settled.await {
+                let settled = tokio::select! {
+                    settled = settled => settled,
+                    () = turn_away(endpoint) => return std::future::pending().await,
+                };
+                match settled {
                     Ok(Ok(stream)) => return (connection, stream),
                     Ok(Err(error)) => {
                         let _ = answers.send(Answer::Refused(error));
                     }
                     Err(_) => {
-                        connection.close(NOT_INVITED.into(), b"");
-                        let _ = answers.send(Answer::Refused(Error::Gone(Reason::Lost)));
+                        connection.close(TOO_LATE.into(), b"");
+                        let _ = answers.send(Answer::Refused(Error::TooLate));
                     }
                 }
             }
@@ -376,7 +396,8 @@ async fn welcome(
     }
 }
 
-/// The room is taken: refuse whoever comes, for as long as this runs.
+/// Refuse whoever comes while the host is busy with a guest or a room. Ends
+/// only when the endpoint is closed.
 async fn turn_away(endpoint: &Endpoint) {
     while let Some(incoming) = endpoint.accept().await {
         incoming.refuse();
@@ -466,12 +487,16 @@ async fn settle(
 
 /// Why a guest's connection closed before the room opened.
 fn refused<T>(connection: &Connection) -> Result<T, Error> {
-    let not_invited = matches!(
-        connection.close_reason(),
-        Some(ConnectionError::ApplicationClosed(close)) if close.error_code == NOT_INVITED.into()
-    );
-    Err(if not_invited {
+    let closed_with = |code: u32| {
+        matches!(
+            connection.close_reason(),
+            Some(ConnectionError::ApplicationClosed(close)) if close.error_code == code.into()
+        )
+    };
+    Err(if closed_with(NOT_INVITED) {
         Error::NotInvited
+    } else if closed_with(TOO_LATE) {
+        Error::TooLate
     } else {
         Error::Gone(gone(connection))
     })
@@ -499,7 +524,12 @@ fn mask(ports: [bool; 4]) -> u8 {
     (0..4).map(|port| u8::from(ports[port]) << port).sum()
 }
 
+/// The other player's contract. Its lines can end up in a message to this
+/// player, so only plain text is taken.
 fn contract(text: &[u8]) -> Option<Contract> {
+    if !text.iter().all(|byte| matches!(byte, b'\n' | b' '..=b'~')) {
+        return None;
+    }
     Contract::parse(std::str::from_utf8(text).ok()?).ok()
 }
 
@@ -584,8 +614,8 @@ async fn play(connection: &Connection, shared: &Shared) {
                     continue;
                 }
             }
-            // A datagram the link cannot take now is a lost one; a closed
-            // link says so on the next read.
+            // The link keeps only the newest it cannot send yet, and a
+            // closed one says so on the next read.
             let _ = connection.send_datagram(datagram.into());
         }
     };

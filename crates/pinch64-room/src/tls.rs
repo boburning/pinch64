@@ -49,6 +49,9 @@ fn transport() -> Arc<quinn::TransportConfig> {
         .max_idle_timeout(Some(SILENCE.try_into().expect("a bounded idle timeout")))
         .keep_alive_interval(Some(KEEP_ALIVE))
         .datagram_receive_buffer_size(Some(64 * 1024))
+        // About two of the largest: each repeats what an older one said, so
+        // a slow link drops the old ones instead of queueing them.
+        .datagram_send_buffer_size(1024)
         .max_concurrent_uni_streams(0u8.into())
         .max_concurrent_bidi_streams(1u8.into());
     Arc::new(transport)
@@ -72,7 +75,12 @@ pub fn server() -> Result<(quinn::ServerConfig, [u8; 32]), String> {
     tls.alpn_protocols = vec![ALPN.to_vec()];
     let tls = QuicServerConfig::try_from(tls).map_err(|error| error.to_string())?;
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(tls));
-    config.transport_config(transport());
+    config
+        .transport_config(transport())
+        // Connections that wait to be looked at.
+        .max_incoming(16)
+        .incoming_buffer_size(16 * 1024)
+        .incoming_buffer_size_total(64 * 1024);
     Ok((config, pin))
 }
 
@@ -152,6 +160,7 @@ impl ServerCertVerifier for Pinned {
             signature,
             &self.provider.signature_verification_algorithms,
         )
+        .inspect_err(|_| self.other.store(true, Ordering::Relaxed))
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {

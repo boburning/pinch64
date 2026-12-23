@@ -199,7 +199,155 @@ fn only_the_invited_player_joins_and_only_the_host_is_joined() {
     let _theirs = theirs.accept(&agreed(2)).unwrap();
     let _ours = joined(&mut host);
     // The room is taken: the invitation is spent.
-    assert_eq!(refusal(Guest::join(&invite, SOON)), Error::NotInvited);
+    assert_eq!(refusal(Guest::join(&invite, SOON)), Error::Busy);
+}
+
+/// Run `task` to its end on a thread of its own.
+fn alone<T: Send + 'static>(
+    task: impl AsyncFnOnce() -> T + Send + 'static,
+) -> std::thread::JoinHandle<T> {
+    std::thread::spawn(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(task())
+    })
+}
+
+#[test]
+fn strangers_who_stall_keep_the_guest_out_only_when_many() {
+    let (mut host, invite) = host(agreed(2));
+    let stall = |count: usize| {
+        let invite = invite.clone();
+        let (sender, connected) = std::sync::mpsc::channel();
+        let strangers = alone(async move || {
+            let endpoint = quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+            let (config, _) = tls::client(invite.pin).unwrap();
+            let mut connections = Vec::new();
+            for _ in 0..count {
+                let connecting = endpoint
+                    .connect_with(config.clone(), invite.address, "pinch64-room")
+                    .unwrap();
+                connections.push(connecting.await.unwrap());
+            }
+            sender.send(()).unwrap();
+            for connection in connections {
+                connection.closed().await;
+            }
+        });
+        connected.recv().unwrap();
+        strangers
+    };
+    let some = stall(7);
+    drop(Guest::join(&invite, SOON).unwrap());
+    let more = stall(1);
+    assert_eq!(refusal(Guest::join(&invite, SOON)), Error::Busy);
+    // Their time runs out.
+    some.join().unwrap();
+    more.join().unwrap();
+    assert!(matches!(
+        host.wait(SOON).unwrap(),
+        Arrival::Refused(Error::Gone(Reason::Left))
+    ));
+    let theirs = Guest::join(&invite, SOON).unwrap();
+    let _theirs = theirs.accept(&agreed(2)).unwrap();
+    joined(&mut host);
+}
+
+/// Lines of the other player's contract are shown to this one.
+#[test]
+fn a_contract_with_control_characters_is_not_shown() {
+    let (mut host, invite) = host(agreed(2));
+    let guest = Guest::join(&invite, SOON).unwrap();
+    let hostile = contract("cd", "1 2", "delay 2\u{1b}[2J");
+    assert!(guest.accept(&hostile).is_err());
+    assert!(matches!(
+        host.wait(SOON).unwrap(),
+        Arrival::Refused(Error::Gone(Reason::Broken))
+    ));
+}
+
+#[test]
+fn a_second_guest_hears_that_the_host_is_busy() {
+    let (_host, invite) = host(agreed(2));
+    let _first = Guest::join(&invite, SOON).unwrap();
+    assert_eq!(refusal(Guest::join(&invite, SOON)), Error::Busy);
+}
+
+/// A host that greets a guest and then says nothing more.
+#[test]
+fn a_guest_does_not_wait_for_a_mute_host() {
+    let (config, pin) = tls::server().unwrap();
+    let (sender, at) = std::sync::mpsc::channel();
+    let mute = alone(async move || {
+        let endpoint = quinn::Endpoint::server(config, (Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        sender.send(endpoint.local_addr().unwrap()).unwrap();
+        let connection = endpoint.accept().await.unwrap().await.unwrap();
+        let (mut send, _receive) = connection.accept_bi().await.unwrap();
+        let text = agreed(2).to_text();
+        let length = (text.len() as u32 + 1).to_le_bytes();
+        send.write_all(&length).await.unwrap();
+        send.write_all(&[0b10]).await.unwrap();
+        send.write_all(text.as_bytes()).await.unwrap();
+        connection.closed().await;
+    });
+    let invite = Invite {
+        address: at.recv().unwrap(),
+        pin,
+        secret: [0; 16],
+    };
+    let guest = Guest::join(&invite, SOON).unwrap();
+    let begun = Instant::now();
+    assert_eq!(refusal(guest.accept(&agreed(2))), Error::TooLate);
+    assert!(begun.elapsed() < SOON);
+    mute.join().unwrap();
+}
+
+/// Anyone who connects sees the host's certificate, so showing it is not
+/// enough.
+#[test]
+fn a_host_without_the_certificates_key_is_refused() {
+    #[derive(Debug)]
+    struct Stolen(std::sync::Arc<rustls::sign::CertifiedKey>);
+    impl rustls::server::ResolvesServerCert for Stolen {
+        fn resolve(
+            &self,
+            _: rustls::server::ClientHello<'_>,
+        ) -> Option<std::sync::Arc<rustls::sign::CertifiedKey>> {
+            Some(self.0.clone())
+        }
+    }
+    let made = || rcgen::generate_simple_self_signed(vec![String::from("pinch64-room")]).unwrap();
+    let certificate = made().cert.der().clone();
+    let other_key = rustls::pki_types::PrivatePkcs8KeyDer::from(made().signing_key.serialize_der());
+    let key = tls::provider()
+        .key_provider
+        .load_private_key(other_key.into())
+        .unwrap();
+    let pin = tls::pin_of(&certificate);
+    let stolen = rustls::sign::CertifiedKey::new(vec![certificate], key);
+    let mut config = rustls::ServerConfig::builder_with_provider(tls::provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(std::sync::Arc::new(Stolen(stolen.into())));
+    config.alpn_protocols = vec![b"pinch64-room/1".to_vec()];
+    let config = quinn::crypto::rustls::QuicServerConfig::try_from(config).unwrap();
+    let config = quinn::ServerConfig::with_crypto(std::sync::Arc::new(config));
+    let (sender, at) = std::sync::mpsc::channel();
+    let thief = alone(async move || {
+        let endpoint = quinn::Endpoint::server(config, (Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        sender.send(endpoint.local_addr().unwrap()).unwrap();
+        endpoint.accept().await.unwrap().await.is_err()
+    });
+    let invite = Invite {
+        address: at.recv().unwrap(),
+        pin,
+        secret: [0; 16],
+    };
+    assert_eq!(refusal(Guest::join(&invite, SOON)), Error::OtherHost);
+    assert!(thief.join().unwrap());
 }
 
 #[test]
@@ -207,9 +355,11 @@ fn a_host_that_closed_or_never_was_does_not_answer() {
     let (host, invite) = host(agreed(2));
     drop(host);
     let begun = Instant::now();
-    let wait = Duration::from_millis(300);
+    // Longer than one attempt lasts.
+    let wait = Duration::from_millis(6500);
     assert_eq!(refusal(Guest::join(&invite, wait)), Error::NoAnswer);
-    assert!(begun.elapsed() < Duration::from_secs(3));
+    let waited = begun.elapsed();
+    assert!((wait..wait * 2).contains(&waited), "{waited:?}");
 }
 
 #[test]

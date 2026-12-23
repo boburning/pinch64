@@ -607,9 +607,11 @@ the `room` feature, hosts or joins with a controller script
   with the controllers at rest. With two players no agreement is needed:
   the one that is left is the only machine that goes on. If the link is cut
   while both still run, each goes on alone.
-- **Bounds.** Setup messages, guests waiting to be admitted, entries held
-  and every wait are limited. A datagram that no player sends ends the
-  link.
+- **Bounds.** Setup messages, connections waiting to be admitted, entries
+  held and every step of the setup are limited. A datagram that no player
+  sends ends the link. Eight connections without the invitation, renewed
+  every 5 seconds, can still keep the guest out; the guest then hears that
+  the host is busy.
 
 Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
 the [maintained default](DEPENDENCIES.md#cargo-graph). Built and run on Linux x86-64 only. Building the provider

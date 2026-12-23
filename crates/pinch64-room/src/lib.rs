@@ -71,8 +71,13 @@ pub enum Error {
     OtherHost,
     /// The host runs another version of the room protocol.
     OtherVersion,
-    /// The host does not know the invitation, or its room is taken.
+    /// The host does not know the invitation.
     NotInvited,
+    /// The host takes nobody now: its room has started, it is settling with
+    /// another guest, or too many are at its door.
+    Busy,
+    /// The players did not settle the terms in time.
+    TooLate,
     /// The players would boot different machines: every difference, as
     /// [`Contract::differences`] gives them.
     Differs(Vec<String>),
@@ -91,6 +96,8 @@ impl fmt::Display for Error {
             ),
             Self::OtherVersion => f.write_str("the host runs another version of Pinch64"),
             Self::NotInvited => f.write_str("the host did not accept the invitation"),
+            Self::Busy => f.write_str("the host is taking nobody else right now"),
+            Self::TooLate => f.write_str("agreeing on the room took too long"),
             Self::Differs(differences) => write!(
                 f,
                 "the other player would boot another machine, so the room does not start:\n- {}",
@@ -250,7 +257,8 @@ pub struct Guest {
 }
 
 impl Guest {
-    /// Reach the host an invitation names, within `wait`.
+    /// Reach the host an invitation names, trying again until `wait` has
+    /// passed while nothing answers.
     pub fn join(invite: &Invite, wait: Duration) -> Result<Self, Error> {
         let link = Link::guest(invite, wait)?;
         // The link gives up by itself after `wait`.
@@ -274,7 +282,8 @@ impl Guest {
     }
 
     /// Answer with the contract of what this player would boot. The room
-    /// opens only if it equals the host's.
+    /// opens only if it equals the host's. The host waits two minutes for
+    /// this, and answers it within seconds.
     pub fn accept(self, ours: &Contract) -> Result<Room, Error> {
         self.link.accept(ours);
         loop {
