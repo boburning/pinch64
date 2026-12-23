@@ -325,13 +325,20 @@ impl Contract {
     }
 
     /// Why a session between this peer and `peer` must not start: one
-    /// sentence per line that differs, or nothing when they agree.
+    /// sentence per line that differs, or nothing when they agree. Of a line
+    /// with many cheats or patches it has only the start.
     pub fn differences(&self, peer: &Self) -> Vec<String> {
+        const SHOWN: usize = 400;
+        let short = |line: &str| match line.char_indices().nth(SHOWN) {
+            Some((end, _)) => format!("{}… ({} bytes)", &line[..end], line.len()),
+            None => line.to_owned(),
+        };
         LINES
             .iter()
             .zip(self.lines.iter().zip(&peer.lines))
             .filter(|(_, (ours, theirs))| ours != theirs)
             .map(|((_, what), (ours, theirs))| {
+                let (ours, theirs) = (short(ours), short(theirs));
                 format!("{what}: here `{ours}`, the peer `{theirs}`")
             })
             .collect()
@@ -447,6 +454,17 @@ mod tests {
             differences[1].ends_with("the peer `start boot expansion-pak rumble port 3 rumble`")
         );
         assert!(differences[2].starts_with("other connected controllers: here `ports 1 2`"));
+    }
+
+    #[test]
+    fn a_long_difference_is_cut() {
+        let start = start(false, None);
+        let ours = contract(&start, &["01".repeat(32)], [true; 4]);
+        let theirs = contract(&start, &vec!["01".repeat(32); 1000], [true; 4]);
+        let [difference] = &ours.differences(&theirs)[..] else {
+            panic!("only the patches differ");
+        };
+        assert!(difference.ends_with("… (65007 bytes)`") && difference.len() < 1000);
     }
 
     #[test]

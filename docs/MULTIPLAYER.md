@@ -691,7 +691,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   them from there: it needs no cheat file, and its own would not count. Both
   apply them before every request, as in play alone, also after a restart.
   The guest checks each code as if it came from a file, so it can only write
-  to the memory of the game, and `RoomView::cheats` tells its player.
+  to the memory of the game. A host can still send so many that the game runs
+  slowly. `RoomView::cheats` tells the guest's player that there are any.
   Nobody has a GameShark button in a room.
 - **Pace.** Each player runs at the game's own pace and repays a wait for
   the other's entry like any other lag. The one who is ahead waits, so both

@@ -730,8 +730,8 @@ fn the_cheats_of_the_host_act_for_both_players() {
     assert!(enter_with(&mut host, &game, cheats, plan()));
     let invite = invitation(&mut host);
     assert!(host.observe(false).room.unwrap().cheats);
-    // The guest's own don't count.
-    let own = file("guest.txt", &list("80003400 0001\n"));
+    // The guest's own don't count, not even if they can't be used.
+    let own = file("guest.txt", &list("2A000000 0000\n"));
     let mut guest = Player::new(|| {}).unwrap();
     let join = RoomPlan::Join(invite);
     assert!(enter_with(&mut guest, &game, own, join));

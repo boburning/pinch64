@@ -162,8 +162,8 @@ impl Offer {
     /// [`MAX_DELAY`], that both players have a connected port and that the
     /// contract fits a message.
     pub fn new(contract: Contract, guest_ports: [bool; 4]) -> Result<Self, Error> {
-        // With a byte for the guest's ports.
-        if contract.to_text().len() >= MESSAGE_LIMIT {
+        // With a byte for the guest's ports, and one more for a fitted delay.
+        if contract.to_text().len() > MESSAGE_LIMIT - 2 {
             return Err(Error::Terms("too many patches or cheat codes"));
         }
         let connected = contract
