@@ -15,7 +15,7 @@
 //! * each engine instruction takes [`Contract::cpu_quarter_ticks`]. One whose
 //!   line is not among those that the VR4300's instruction cache would hold
 //!   ([`FETCH_LINES`]) also takes the time of [`Contract::fill_instructions`].
-//!   Reference steps and CACHE neither read nor change that record. Loads,
+//!   Uncached code counts as cached. Reference steps and CACHE neither read nor change that record. Loads,
 //!   stores, multiplies and floating point have no cost of their own;
 //! * the FPU Inexact flag is not maintained by the engine;
 //! * the CPU runs a slice of up to [`Contract::slice`] ticks, then the RSP
@@ -52,9 +52,11 @@ pub struct Contract {
     /// Longest time in CPU ticks that the CPU runs ahead of the RSP. At least 1.
     pub slice: u32,
     /// Cost of an engine instruction in quarter CPU ticks. At least 4, so that
-    /// a resumed delay slot always ends the slice that its branch ended.
+    /// a resumed delay slot always ends the slice that its branch ended. At
+    /// most 65,536.
     pub cpu_quarter_ticks: u32,
-    /// Cost of an instruction line fill, in engine instructions.
+    /// Cost of an instruction line fill, in engine instructions. At most
+    /// 65,536, so that a burst's time cannot overflow.
     pub fill_instructions: u32,
     /// Cost of an RSP word in half CPU ticks. At least 1.
     pub rsp_half_ticks: u32,
@@ -62,7 +64,10 @@ pub struct Contract {
 
 impl Contract {
     fn valid(self) -> bool {
-        self.slice != 0 && self.cpu_quarter_ticks >= 4 && self.rsp_half_ticks != 0
+        self.slice != 0
+            && (4..=1 << 16).contains(&self.cpu_quarter_ticks)
+            && self.fill_instructions <= 1 << 16
+            && self.rsp_half_ticks != 0
     }
 }
 
@@ -122,7 +127,8 @@ pub struct FlatBurst<'a> {
     pub slot: Option<(u64, u64)>,
     /// Time left, in instructions. A final delay slot or fill can pass zero.
     pub left: i64,
-    /// The physical line, plus one, that each instruction cache line holds.
+    /// The physical line, plus one, that each instruction cache line holds,
+    /// indexed by virtual address.
     /// An instruction from another line replaces it once it completes.
     pub fetched: &'a mut [u32; FETCH_LINES],
     /// What each replacement takes from `left`.
@@ -273,7 +279,7 @@ impl FlatMode {
         }
     }
 
-    pub(crate) fn hash_state(&self, hash: &mut sha2::Sha256) {
+    pub(crate) fn hash_state(&self, now: crate::GuestTime, hash: &mut sha2::Sha256) {
         use sha2::Digest;
         if self.engaged {
             hash.update(b"FLAT\0");
@@ -281,7 +287,10 @@ impl FlatMode {
             hash.update(self.contract.cpu_quarter_ticks.to_be_bytes());
             hash.update(self.contract.fill_instructions.to_be_bytes());
             hash.update(self.contract.rsp_half_ticks.to_be_bytes());
-            hash.update(self.slice_end.to_be_bytes());
+            // Where a slice that is over ended does not matter, and a drawing
+            // pause can move it.
+            let rest = self.slice_end.saturating_sub(now.ticks());
+            hash.update(rest.to_be_bytes());
             hash.update(self.rsp_time.to_be_bytes());
             hash.update(self.cpu_carry.to_be_bytes());
             for line in &self.fetched {

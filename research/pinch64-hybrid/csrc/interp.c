@@ -42,7 +42,7 @@ int hybrid_interpret(Ctx *c) {
     if (kind == NOT_BRANCH) {
       if (UNLIKELY(!op(c, r, w, 1))) { why = STEP; break; }
       c->left--;
-      fetched(c, (u32)(p - c->ram));
+      fetched(c, (u32)pc, (u32)(p - c->ram));
       pc += 4;
       continue;
     }
@@ -77,7 +77,7 @@ int hybrid_interpret(Ctx *c) {
       break;
     }
     c->left--;
-    fetched(c, (u32)(p - c->ram));
+    fetched(c, (u32)pc, (u32)(p - c->ram));
     if (run_slot) {
       const u32 s = q ? be32(q) : 0;
       if (UNLIKELY(!q || branch_kind(s) != NOT_BRANCH || !op(c, r, s, 1))) {
@@ -89,7 +89,7 @@ int hybrid_interpret(Ctx *c) {
         break;
       }
       c->left--;
-      fetched(c, (u32)(q - c->ram));
+      fetched(c, (u32)pc + 4, (u32)(q - c->ram));
     }
     pc = target;
     if (arrive(c, pc)) { why = NEXT; break; }
@@ -106,9 +106,9 @@ static int run_burst(Ctx *c, Region (*find)(void *, u32)) {
     const u32 w = p ? be32(p) : 0;
     if (!p || branch_kind(w) != NOT_BRANCH || !op(c, c->r, w, 1)) return STEP;
     c->slot = 0;
-    c->pc = c->resume_pc;
     c->left--;
-    fetched(c, (u32)(p - c->ram));
+    fetched(c, (u32)c->pc, (u32)(p - c->ram));
+    c->pc = c->resume_pc;
     c->interpreted++;
   }
   arrive(c, c->pc);

@@ -654,6 +654,12 @@ fn guest_after(first: impl FnOnce(&mut Vec<u32>)) -> Vec<u32> {
         immediate(SW, T1, T2, 4),
     ]);
     words.extend(wait(0xff, 3));
+    let evict = words.len();
+    words.extend([0, 0]);
+    // The call ends a cache line and its slot starts the next one.
+    while words.len() % 8 != 5 {
+        words.push(0);
+    }
     words.extend([immediate(LUI, 0, T4, 0x8020), immediate(SW, T4, S0, 3096)]);
     let call = words.len();
     words.extend([0, immediate(LW, T4, T5, 16), addu(S0, S0, T5)]);
@@ -666,11 +672,16 @@ fn guest_after(first: impl FnOnce(&mut Vec<u32>)) -> Vec<u32> {
     ]);
     let branch = words.len() as u32;
     words.extend([immediate(BEQ, 0, 0, pass as u32 - branch - 1), 0]);
-    // The function replaces the cache line that holds the call.
+    let link = |word: usize| 3 << 26 | (LOAD / 4 + word as u32) & 0x03ff_ffff;
+    // The function replaces the cache line that holds the call, and an empty
+    // one, called earlier in the pass, the line that holds the call's slot.
+    // So both take a fill in every pass, and drawing can pause between them.
     words.resize(call + 0x1000, 0);
-    let function = LOAD + 4 * words.len() as u32;
-    words[call] = 3 << 26 | (function >> 2 & 0x03ff_ffff);
+    words[call] = link(words.len());
     words.extend([immediate(LW, T4, T6, 64), JR_RA, addu(S0, S0, T6)]);
+    words.resize(call + 1 + 0x2000, 0);
+    words[evict] = link(words.len());
+    words.extend([JR_RA, 0]);
     words
 }
 

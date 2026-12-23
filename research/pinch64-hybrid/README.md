@@ -63,7 +63,7 @@ From then on:
 
 | Topic | Contract |
 | --- | --- |
-| CPU time | 1.5 CPU ticks per instruction that this crate runs (`PINCH64_HYBRID_CPU`, in quarter ticks, at least 4), and the time of 29 instructions, about 44 ticks, for each instruction cache line filled (`PINCH64_HYBRID_FILL`, in instructions), for every title. Accu64 measures 44 ticks for a fill. The 1.5 was fitted to how far games had loaded on the ordinary machine. The line record is 16 KiB, direct mapped, in lines of 32 bytes. It holds no contents, and CACHE does not change it. There is no data cache, interlock or multiply cost. Parts of a tick are carried to the next instruction. An instruction that takes the reference step pays the core's own cost, without cache fills. That covers devices, COP0, LL, SC and refused floating-point cases. A CPU that only waits for an interrupt goes on to the next edge, which can be past the slice's end. |
+| CPU time | 1.5 CPU ticks per instruction that this crate runs (`PINCH64_HYBRID_CPU`, in quarter ticks, at least 4), and the time of 29 instructions, about 44 ticks, for each instruction cache line filled (`PINCH64_HYBRID_FILL`, in instructions), for every title. Accu64 measures 44 ticks for a fill. The 1.5 was fitted to how far games had loaded on the ordinary machine. The line record is 16 KiB, direct mapped, in lines of 32 bytes, indexed by virtual address and tagged by physical address. Code that runs uncached counts as cached. A loop that stays in the cache still runs at 1.5 ticks: at that cost without fills, one game read the clock twice within a microsecond and divided by the difference. It holds no contents, and CACHE does not change it. There is no data cache, interlock or multiply cost. Parts of a tick are carried to the next instruction. An instruction that takes the reference step pays the core's own cost, without cache fills. That covers devices, COP0, LL, SC and refused floating-point cases. A CPU that only waits for an interrupt goes on to the next edge, which can be past the slice's end. |
 | Interleaving | The CPU runs a slice of up to 3,072 ticks (`PINCH64_HYBRID_SLICE`), ending early at a timer, video line, interrupt, transfer completion or audio buffer end. Then the RSP runs to the same time, then the devices due by then act. An instruction that needs the reference step first brings the RSP and the devices to the CPU's time, and ends the slice. One that only the CPU can see does neither, unless it lets a waiting interrupt in: a read of Count, a word move of Index, EntryLo0, EntryLo1, PageMask, EntryHi, Status or EPC, TLBR, TLBWI, TLBP, ERET, a refused COP1 operation, and a load or store of MI_INTR_MASK. |
 | RSP | 1.5 ticks for each word (`PINCH64_HYBRID_RSP`, in half ticks), with no pipeline or stalls. SP DMA copies at once and is never busy. |
 | Memory | Coherent. Neither cache holds data and CACHE only checks its address. |
@@ -114,7 +114,8 @@ PINCH64_HYBRID=interpret python3 -I conformance/nemu64-test/walk.py SUITE PINCH6
 ```
 
 `tests/semantics.rs` compares random programs, interpreted and prepared, with
-the reference CPU after each program, masking Inexact. It covers paired FPU
+the reference CPU after each program, masking Inexact, and the time and line
+record after each burst with a separate cache model. It covers paired FPU
 registers, COP1 off and every rounding mode. Other tests there have expected
 values written by hand: code replaced by DMA, code that stores over itself while
 prepared, a withheld region, and code beside and under deferred RDP output.

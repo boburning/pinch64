@@ -89,9 +89,10 @@ AI u32 page(Ctx *c, u64 va, u32 refuse) {
   return e;
 }
 
-// An instruction at physical address PA completed: fill its line if absent.
-AI void fetched(Ctx *c, u32 pa) {
-  u32 *held = &c->fetched[pa >> 5 & 511];
+// The instruction at VA, physical address PA, completed: fill its line if
+// absent. The index is virtual and the tag physical, as in the VR4300.
+AI void fetched(Ctx *c, u32 va, u32 pa) {
+  u32 *held = &c->fetched[va >> 5 & 511];
   const u32 line = (pa >> 5) + 1;
   if (UNLIKELY(*held != line)) {
     *held = line;

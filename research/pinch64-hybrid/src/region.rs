@@ -10,7 +10,7 @@ const LINE: usize = pinch64_core::flat::FETCH_LINE;
 
 /// The C statement for a completed instruction in KSEG0.
 fn fetched(pc: u32) -> String {
-    format!("fetched(c, {:#x}u);", pc & 0x1fff_ffff)
+    format!("fetched(c, {pc:#x}u, {:#x}u);", pc & 0x1fff_ffff)
 }
 
 const MAX_WORDS: usize = 2048;

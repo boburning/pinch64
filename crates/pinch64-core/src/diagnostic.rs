@@ -1181,7 +1181,7 @@ impl Machine {
             crate::dcache::DataCache::hash_state(self.dcache.as_deref(), &mut hash);
         }
         #[cfg(feature = "flat-runtime")]
-        self.flat_mode.hash_state(&mut hash);
+        self.flat_mode.hash_state(self.cpu.time, &mut hash);
         if let Some(cartridge) = &self.cartridge {
             hash.update(cartridge.sha256());
         }

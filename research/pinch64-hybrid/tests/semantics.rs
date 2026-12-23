@@ -376,9 +376,7 @@ fn compare(bench: &mut Bench, rng: &mut Rng, first: &FlatProbe, words: &[u32]) -
     let mut hybrid = first.clone();
     let mut retired = 0;
     // Lines of the program that an earlier one left, as well as others.
-    for line in &mut bench.fetched {
-        *line = 0;
-    }
+    bench.fetched.fill(0);
     let line = (first.pc as u32 & 0x1fff_ffff) / FETCH_LINE as u32;
     for line in line..line + 8 {
         bench.fetched[line as usize % FETCH_LINES] =
@@ -661,6 +659,28 @@ fn prepared_code_stops_at_a_page_closed_to_reads() {
     );
     bench.map[page] &= !NO_READ;
     assert_eq!(sum(&mut bench, &probe, 10), (30, true));
+}
+
+/// The VR4300 indexes the cache with the virtual address and compares the
+/// physical one.
+#[test]
+fn mapped_code_is_indexed_by_its_virtual_address() {
+    let mut bench = Bench::new(false, None);
+    let mut probe = blank(0x0040_3000);
+    let words = [
+        i(ADDIU, 6, 6, 3),
+        i(ADDIU, 5, 5, 0xffff),
+        i(5, 5, 0, -3i32 as u32),
+        0,
+        0x1000_ffff,
+        0,
+    ];
+    write(&mut probe.ram, CODE, &words);
+    bench.map[0x403] = CODE & 0x1fff_ffff;
+    assert_eq!(sum(&mut bench, &probe, 10), (30, false));
+    let mut expected = [0; FETCH_LINES];
+    expected[0x3000 / FETCH_LINE] = (CODE & 0x1fff_ffff) / FETCH_LINE as u32 + 1;
+    assert_eq!(bench.fetched, expected);
 }
 
 #[test]
