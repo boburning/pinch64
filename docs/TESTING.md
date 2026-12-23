@@ -1181,6 +1181,49 @@ leaves other hard links on the prior frame. On Unix, new captures use mode
 does not guarantee ownership or ACL preservation. A directory sync error
 fails the command even if the new frame is already visible.
 
+To look at more than the last field, add `--shots DIR --shot-fields SPEC`
+with `--render`. `SPEC` is a comma list over request numbers, counted from
+0 like script fields: `N`, `A..B` (from `A` up to but not `B`),
+`A..B:STEP` (every `STEP` from `A`) and `every:STEP` (0, `STEP`, twice
+`STEP` and so on). For example, `0,60..120:10,every:300`. Each selected
+request that scans out a picture writes `DIR/field-NNNNNN.ppm`, where
+`NNNNNN` is the request number: request 12 is `field-000012.ppm` and the
+`fields[]` entry with `index` 13. The file is a binary PPM whose pixel
+bytes are exactly that field's `rgb_sha256` bytes. A selected request that
+the run does not perform, or that scans out no picture (`no_field`,
+`halted` or a scanout without pixels), has no file and is not a failure.
+`DIR` must exist when the run starts. Files are always new, with mode 0600
+on Unix subject to umask. If one exists or cannot be written, the run
+stops after that request and fails; use a new directory for each run.
+JSON `shots[]` lists each written picture's `request`, `file` name
+(without the directory) and `signature`. Text prints `Shot request N FILE
+SIGNATURE`.
+
+A `signature` describes a picture in 32 columns by 24 rows of cells, so
+that pictures can be compared without reading pixels. Cell `(i, j)` of a
+`W` by `H` picture covers the pixels with `i*W/32 <= x < (i+1)*W/32` and
+`j*H/24 <= y < (j+1)*H/24` in integer arithmetic, or the one pixel at the
+start of a range that is empty. Its value is the mean, rounded down, of
+those pixels' luma `(77*R + 150*G + 29*B) >> 8`. The text is `32x24:` and
+two lowercase hexadecimal digits per cell, row by row from the top left.
+The distance between two signatures is 100 times the mean absolute
+difference of their cells, rounded up: 0 only for equal signatures, 25500
+between black and white. The same pixels give the same signature on every
+host, and the same scene at another scanout size gives the same or a close
+one. The pixels come from the renderer, so compare signatures only between
+runs on the same Vulkan device and paraLLEl-RDP revision.
+
+`--picture-stats` (with `--render`) adds `picture` to each JSON field that
+has such a picture: `luma`, the mean of its signature's cells rounded
+down, and `delta`, the distance from the previous picture of the run
+(`null` for the first). The text field line gains `picture luma L delta
+D` after its scanout (`delta none` for the first). A delta of 0 means a
+still screen at this resolution: a change smaller than a cell can leave
+every cell's rounded mean as it was. A delta above 0 means other pixels.
+Use it to find where a screen settles or starts to move, then look at the
+shots there. It reads the scanout after the request and nothing of the
+guest, so it changes no other part of the report.
+
 `--memory PHYSICAL:LENGTH`
 (repeatable) adds the SHA-256 of a guest physical range after the last
 request. It reads RDRAM as the VI, RDP and DMA see it, so dirty CPU data-cache
@@ -1602,6 +1645,73 @@ Check the command exit status as well as the traces. A successful restore
 alone cannot establish equivalent continuation, fresh-process compatibility
 or durable writes.
 
+To go on from the middle of a run in another process, write a state file
+and start from it. `--state-out REQUEST=FILE` (repeatable, one per
+request, `REQUEST` less than `--fields`) writes the session's state
+before that request, counted from 0 like script fields, to a new file.
+`--state FILE` boots the same image with the same memory choices, save,
+Paks, other media, cheats and `--render` choice, restores the state and
+goes on at that request. `--fields`, `--input` fields and every request
+number in the report still count from the first request of the run that
+wrote the file, so the same `--input` and `--fields` give the fields an
+uninterrupted run gives.
+
+```sh
+pinch64 cartridge run --fields 600 --input route.script --render \
+  --state-out 480=menu.state --format json IMAGE.z64
+pinch64 cartridge run --fields 900 --input route.script --render \
+  --state menu.state --shots shots --shot-fields 480..900:30 --format json IMAGE.z64
+```
+
+The second run performs requests 480 to 899 only. Its `fields[]` starts at
+`index` 481 and its trace rows at 480. Its `audio` totals, `save` and
+`paks` initial digests, native and RSP counters, `--until-*` objectives,
+IS-Viewer text and the first `picture.delta` describe this process: the
+requests it ran and the media it booted with before the restore. Its
+`state_digest` and later fields equal the uninterrupted run's. A request
+number below the state's is never reached: a `--state-out` there is refused,
+a `--shot-fields` selection or `--gameshark-press` there does nothing, and
+a `--roundtrip-after` or `--cpu-interval` there fails as not reached.
+
+A file is the line `pinch64-cartridge-state 1`, the line `request N` and
+then the session's encoded checkpoint, the same bytes `--roundtrip-after`
+exercises. It holds all of guest memory, so a file made from a private
+game is private: keep it out of Git and out of shared reports. It names
+the cartridge by digest and restores only in a build of the same core
+sources, with the same launch hardware, Pak types, Game Boy ROMs, SD card
+and 64DD media, cheats and renderer choice. It holds the save, Controller
+Pak and Game Boy RAM contents of its moment, which replace what the
+second run booted with. The values inside it are trusted to come from
+this build's encoder, and only a checksum guards them: load only files
+you wrote yourself, and write them again after a rebuild. The file is
+created with mode 0600 on Unix subject to umask, is never a replacement
+for an existing file, and is refused above 64 MiB.
+
+JSON `states[]` lists each `--state-out` in request order with
+`before_request` and `status`: `written`, with the file's `bytes` and
+`sha256` (header included), `failed` or `not_reached`. Text prints `State
+file written before request N BYTES bytes SHA-256 …`, or `not written` or
+`not reached`. A state is taken before anything of its request changes
+the session, including that request's cheats and input. If none can be
+taken there, because RDP output is pending or the renderer stopped, or
+the file cannot be written, the run stops before that request with
+`failed`; it does not wait for a later request, as `--roundtrip-after`
+does not. The public guests have a state before every request they reach,
+because the renderer finishes a request's RDP output within it and a halt
+ends the run. A halt or a matched objective before the request gives
+`not_reached`. Both fail the run. With `--state`, JSON `state` gives the
+file's `before_request`, `bytes` and `sha256` (text line `State file
+restored before request N …`).
+
+`--state` excludes what describes a run from its first request or keeps
+its own place in it: `--movie`, `--movie-out`, `--poll-input`,
+`--verify-trace`, `--input-digest`, `--voice-unit`, `--snap-station`,
+`--pak-change`, `--disk-change` and `--code-record`. A state written
+after a Pak or disk change restores only into a run that boots with the
+Paks and disk it held then. `--state-out` has no exclusions. Neither
+changes the shared script format, and a state is not a movie: it carries
+no input, so keep the script with it.
+
 Use `--input-digest` to compare the controller states delivered to the
 worker across runs. Text reports `Input SHA-256` and JSON adds
 `input_sha256`. Hash the requests in order, including those that produce
@@ -1768,7 +1878,10 @@ was not written, because the image has no save board or the write failed
 (`save_written` is `false`), a `--code-record` file that was not
 written (`code_record.written` is `false`), or a `--code-replay-out` file
 that was not written because the replay was not clean or the write failed
-(`code_replay.out` is absent); the reason is also written to stderr.
+(`code_replay.out` is absent), a `--state-out` file that was not written
+(its `states[]` `status` is `failed` or `not_reached`), or a `--shots`
+picture that could not be written, which also ends the run after its
+request; the reason is also written to stderr.
 
 A failure before the first request also exits 1. Text mode writes only to
 stderr. With `--format json`, stdout contains a separate startup result.
@@ -1780,12 +1893,17 @@ For example, when the build lacks the requested renderer, the result is
 
 Check `format` before interpreting a report. Startup stages are
 `output_paths` (destination checks, including an existing
-`--sd-card-out`, `--disk-out`, `--code-record` or `--movie-out`), `read_image` (also the `--sd-card` image and 64DD IPL and disk images), `read_save`,
+`--sd-card-out`, `--disk-out`, `--code-record`, `--movie-out` or `--state-out` file and a `--shots` directory that does not exist), `read_image` (also the `--sd-card` image and 64DD IPL and disk images), `read_save`,
 `read_pak` (Pak files or conflicting assignments), `boot`
 (including image or save rejection), `input` (script or movie loading or validation, a movie whose request
-count differs from `--fields`, or a roundtrip boundary outside the request budget),
+count differs from `--fields`, a roundtrip boundary outside the request budget,
+or a `--state-out` request given twice or outside the requests the run performs),
 `contract` (`cartridge rollback` writing its session contract or refusing
-another peer's), `room` (`cartridge room` not meeting the other player or its
+another peer's), `resume` (a `--state` file that cannot be read, is not a
+state file of this version, does not precede the last request, or that the
+booted session refuses: another image, build, memory size or other launch
+hardware, Paks, cheats or `--render` choice, or damaged bytes; also
+`cartridge rollback --resume`), `room` (`cartridge room` not meeting the other player or its
 terms) and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
 Other startup failures, including Vulkan initialization failures, give
 `error`. Details on stderr can include local paths. A halt during the first
@@ -1815,9 +1933,12 @@ and `program`/`start`/`end` lines; `movie` with `--movie`, plus
 `movie_sha256`; or `default` for controller 1 connected
 with nothing held and ports 2–4 empty. `input_sha256` (`--input-digest`)
 instead hashes the states delivered; more `source` values may be added),
-`fields[]` (`index`, `outcome`, `ticks`, `scanout`:
+`fields[]` (`index`, counted from 1 at the first request of the whole run
+even after `--state`, `outcome`, `ticks`, `scanout`:
 `null` or `{capture_stage, width, height, rgb_sha256}`, `audio`: `null` or `{frames,
-clock_hz, clocks_per_sample, segments, pcm_sha256, incomplete}`), `audio` (`frames`,
+clock_hz, clocks_per_sample, segments, pcm_sha256, incomplete}`, and
+`picture`: `{luma, delta}` with `--picture-stats` for a field with a
+picture), `audio` (`frames`,
 `pcm_sha256`, `incomplete` for the whole run), `halt` (`null` or `{kind,
 detail, pc, ticks}`; `ticks` is the guest time in nominal CPU ticks, memory
 stalls included, where the session stopped and `pc` is the CPU's next, unexecuted instruction: the faulting
@@ -1837,6 +1958,9 @@ drive with them applied, and `written` when export was requested) with
 `--disk`, `--disk-change` or `--disk-out`, `disk_changes` after a `--disk-change`,
 `disk_drive` (`ipl_sha256`) with a 64DD attached,
 and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, `code_replay_out` after a written `--code-replay-out`, and `code_verify` with `--code-verify`.
+`--state` adds `state` (`before_request`, `bytes`, `sha256`), `--state-out`
+adds `states[]` (`before_request`, `status`, and `bytes` and `sha256` once
+written) and `--shots` adds `shots[]` (`request`, `file`, `signature`).
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). With `--cpu-requests`, each field
 also has [per-request `execution`](#measure-a-native-cpu-interval). Consumers ignore
@@ -1931,6 +2055,13 @@ list. It checks the scanout pixels inside and outside the rectangle. It also
 checks that every field and a second process give the same digests.
 Without a renderer, the RDP guest halts at the DPC_END store and the command
 exits with status 1.
+The state-file tests take the uninterrupted run as the expectation: a
+second process that starts from a state must report the same later fields,
+trace rows, pictures and final state digest. Their guests fold every poll
+reply into RDRAM, sound and the picture, so the result depends on the
+whole input history. They also check each refusal above. The picture tests
+recompute each signature, `luma` and `delta` from the written PPM pixels by
+the rule above; the pixels themselves are the renderer's.
 A third guest plays one 64-frame AI buffer from its own payload at the
 slowest rate, so it spans field requests. The test expects those exact
 frames, in order, at the programmed rate, from the field digests and the run
