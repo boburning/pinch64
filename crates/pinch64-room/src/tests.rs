@@ -702,11 +702,6 @@ fn an_offer_needs_two_players_and_a_delay_a_room_can_run() {
     assert!(refused("1", "delay 2", GUEST).contains("no controller"));
     assert!(refused("1 2", "delay 2", [false; 4]).contains("the guest has no port"));
     assert!(refused("2", "delay 2", GUEST).contains("the host has no port"));
-    let long = contract(&"cd".repeat(4096), "1 2", "delay 2");
-    let Err(Error::Terms(why)) = Offer::new(long, GUEST) else {
-        panic!("sent more than a guest reads");
-    };
-    assert!(why.contains("too many"));
     assert!(
         Offer::new(
             contract("cd", "1 2 3 4", "delay 15"),
@@ -714,6 +709,30 @@ fn an_offer_needs_two_players_and_a_delay_a_room_can_run() {
         )
         .is_ok()
     );
+}
+
+#[test]
+fn a_host_opens_with_the_longest_terms_that_a_guest_reads() {
+    let longest = link::MESSAGE_LIMIT - link::proposal(&offer().with_delay(MAX_DELAY)).len();
+    let open = |delay, more: usize| {
+        let patches = format!("patches none{}", "0".repeat(more));
+        let text = agreed(delay).to_text().replace("patches none", &patches);
+        let contract = Contract::parse(&text).unwrap();
+        let offer = Offer::new(contract.clone(), GUEST).unwrap();
+        Host::open(&[HERE], 0, offer, Door::Invited).map(|host| (host, contract))
+    };
+    let (mut host, contract) = open(MAX_DELAY, longest).unwrap();
+    let invite = host.invite();
+    let guest = std::thread::spawn(move || {
+        let guest = Guest::join(&invite, SOON).unwrap();
+        guest.accept(&contract).unwrap()
+    });
+    joined(&mut host);
+    guest.join().unwrap();
+    // The link could make this delay longer.
+    for delay in [2, MAX_DELAY] {
+        assert!(matches!(open(delay, longest + 1), Err(Error::Terms(_))));
+    }
 }
 
 /// A player that follows the setup but speaks out of turn in the room.

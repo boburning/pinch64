@@ -717,6 +717,13 @@ async fn probe((send, receive): &mut Stream) -> Option<[Duration; PROBES]> {
     Some(round_trips)
 }
 
+/// The message with a host's terms.
+pub fn proposal(offer: &Offer) -> Vec<u8> {
+    let mut message = vec![mask(offer.guest_ports())];
+    message.extend(offer.contract().to_text().bytes());
+    message
+}
+
 /// The host's side of the terms: send them and compare the guest's.
 async fn propose(
     connection: &Connection,
@@ -731,9 +738,7 @@ async fn propose(
         offer = offer.with_delay(fitting(round_trips, offer.delay));
     }
     let (mut send, mut receive) = stream;
-    let mut message = vec![mask(offer.guest_ports())];
-    message.extend(offer.contract().to_text().bytes());
-    write(&mut send, &message).await;
+    write(&mut send, &proposal(&offer)).await;
     let Some(theirs) = read(&mut receive).await else {
         return Err(Error::Gone(gone(connection)));
     };

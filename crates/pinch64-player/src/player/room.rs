@@ -841,11 +841,11 @@ mod tests {
         };
         let codes = "D0001000 0001\n817FFFFE 0063";
         assert_eq!(taken(codes), codes);
-        // Beyond the memory, of no known kind, and nothing. In another
-        // spelling, they still differ from the host's.
+        // Beyond the memory, of no known kind, and nothing.
         for codes in ["81800000 0063", "2A000000 0000", ""] {
             assert_eq!(taken(codes), "");
         }
+        // So these still differ from the host's.
         assert_eq!(taken("80001abc 0063"), "80001ABC 0063");
     }
 
