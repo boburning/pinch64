@@ -51,6 +51,7 @@ export global RoomMessages {
     out property <string> busy: @tr("Someone else is already joining this game. Try again in a moment.");
     out property <string> differs: @tr("The two computers don’t have the same game file or the same Pinch64 download. Use the same of both.");
     out property <string> gone: @tr("The other player went away before the game started. Try again.");
+    out property <string> parted: @tr("The two games no longer matched, so the game stopped for both of you. Host it again to go on playing together.");
     out property <string> refused-version: @tr("Someone tried to join with a different version of Pinch64. Install the same version on both computers.");
     out property <string> refused-differs: @tr("Someone tried to join, but with a different game file or Pinch64 download. Use the same of both.");
     out property <string> refused: @tr("Someone tried to join and couldn’t. Check that they have this invitation.");
@@ -142,6 +143,7 @@ export component RoomPanel inherits Frame {
 
     private property <bool> choosing: root.room.step == RoomStep.choose;
     private property <bool> ready: root.room.step == RoomStep.hosting && root.room.invitation != "";
+    changed ready => { if (!self.ready) { self.settled = false; } }
     private property <string> typed;
     // Where focus returns when there was no room.
     private property <bool> joined;
@@ -215,6 +217,8 @@ export component RoomPanel inherits Frame {
             if root.choosing : Action {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
+                private property <length> place: self.y;
+                changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
                 caption: @tr("Find a game nearby…");
                 description: @tr("Look for a player who hosts a game on this network. You are player 2.");
                 enabled: root.enabled;
@@ -249,7 +253,7 @@ export component RoomPanel inherits Frame {
             if root.choosing : Line {
                 text: @tr("Or join with an invitation: paste the one that the other player sent you.");
             }
-            if root.choosing : VerticalLayout {
+            if root.choosing : entry := VerticalLayout {
                 spacing: 10px;
                 field := SearchField {
                     label: @tr("Invitation");
@@ -261,6 +265,8 @@ export component RoomPanel inherits Frame {
                 paste := Action {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
+                    private property <length> place: entry.y;
+                    changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
                     caption: @tr("Paste invitation");
                     enabled: root.enabled;
                     clicked => {
@@ -271,6 +277,8 @@ export component RoomPanel inherits Frame {
                 join := Action {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
+                    private property <length> place: entry.y;
+                    changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
                     caption: @tr("Join a game…");
                     description: root.room.note != "" ? root.room.note
                         : @tr("Choose the same game, then join the other player. You are player 2.");

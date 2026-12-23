@@ -78,6 +78,9 @@ pub enum RoomProblem {
     Differs,
     /// The other player went away, or took too long.
     Gone,
+    /// In play: the two machines are no longer the same, so the game stopped
+    /// for both players.
+    Parted,
 }
 
 impl From<&Error> for RoomProblem {
@@ -449,11 +452,19 @@ pub(super) fn play(
         match run.step(exchange, requests, wake, &mut machine, &mut room, ours) {
             Step::Next(at) => deadline = at,
             Step::Ended => break,
-            Step::Halted => {
-                room.leave();
+            Step::Stopped => {
+                let mut room = Some(room);
+                // A player whose machine differs stops by itself, and must
+                // not hear first that this one left.
+                if let Some(room) = room.take_if(|room| room.parted().is_none()) {
+                    room.leave();
+                }
                 // The picture stays until this player ends the game. A
                 // pause can have been asked for before the player saw this.
                 while let Ok(Action::Pause | Action::Resume) = requests.recv() {}
+                if let Some(room) = room {
+                    room.leave();
+                }
                 return Ok(());
             }
         }
@@ -467,7 +478,8 @@ enum Step {
     Next(Instant),
     /// This player ended the game while the other one was awaited.
     Ended,
-    Halted,
+    /// The game can't go on.
+    Stopped,
 }
 
 enum Stand {
@@ -588,11 +600,33 @@ impl Run {
                 None => return Step::Ended,
             },
         };
+        if let Some(request) = room.parted() {
+            report_error!("room: the two machines differ since before request {request}");
+            self.mixer.clear(&exchange.audio);
+            let mut output = exchange.output.lock().unwrap();
+            output.phase = Phase::Interrupted;
+            output.problem = Problem::Room(RoomProblem::Parted);
+            if let Some(view) = &mut output.room {
+                view.waiting = false;
+            }
+            drop(output);
+            wake();
+            return Step::Stopped;
+        }
+        #[cfg(test)]
+        let ports = {
+            let mut ports = ports;
+            if exchange.tamper.load(Ordering::Relaxed) {
+                ports[0].as_mut().unwrap().buttons ^= 1;
+            }
+            ports
+        };
         let start = Instant::now();
         let before = machine.session.machine().observe_cpu().time.ticks();
         let outcome = machine.run(ports);
         let ticks = machine.session.machine().observe_cpu().time.ticks();
         let batches = machine.session.take_audio();
+        room.ran(&machine.session.machine().observe_cpu(), &batches);
         let halted = matches!(outcome, CartridgeField::Halted(_));
         if halted {
             self.mixer.clear(&exchange.audio);
@@ -643,7 +677,7 @@ impl Run {
             wake();
         }
         if halted {
-            Step::Halted
+            Step::Stopped
         } else {
             Step::Next(end + decision.delay)
         }

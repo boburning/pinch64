@@ -644,6 +644,17 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   pause asked for in one of those is the same pause. If the one who paused
   leaves, the game stays paused until the other resumes it. This needs no
   host's decision, unlike the [trial's](#quic-trial) pause for more players.
+- **Check.** Every entry also carries 32 bits that stand for what its
+  player's machine did before it: the CPU's general registers, program
+  counter and clock after each request, and all the sound it made. Two
+  machines that differ once keep different checks. Both players compare the
+  same two entries at the same request, so both learn there that their games
+  no longer match, and the player stops for both. This is not the
+  [canonical state hash](#deterministic-session-contract): it costs
+  microseconds and never waits for a GPU, but a difference in RDRAM counts
+  only once the game acts on it. A machine that halts sends no more checks.
+  If only one does and no earlier check differed, the other player goes on
+  alone. The comparison finds faults and not cheating.
 - **Progress.** The player service starts every room without a save or Paks
   and keeps nothing of it. Restart, save states, cheats and the speed
   controls do not work in a room.
@@ -659,8 +670,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
 Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
 the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64
 only. Two real machines over IPv4 and IPv6 stay open, as does building the
-provider for Android. Also left for later slices: choosing the delay from the link, three and four players, rejoin,
-saves and Paks, and detecting machines that diverge.
+provider for Android. Also left for later slices: choosing the delay from the
+link, three and four players, rejoin, and saves and Paks.
 
 ### Observed envelope
 

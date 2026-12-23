@@ -18,20 +18,24 @@
 //!    ([`Room::submit`]) and gets everybody's for the same request
 //!    ([`Room::take`]), which on both sides are the ones given `delay`
 //!    requests earlier.
-//! 5. Either player can ask for a pause ([`Room::ask_pause`]). Both then stand
+//! 5. After each request, each player says what its machine did
+//!    ([`Room::ran`]). When the two machines are no longer the same, both
+//!    learn it at the same request ([`Room::parted`]).
+//! 6. Either player can ask for a pause ([`Room::ask_pause`]). Both then stand
 //!    still after the same request, until either goes on.
-//! 6. When a player leaves or is lost, its ports stay connected with the
+//! 7. When a player leaves or is lost, its ports stay connected with the
 //!    controllers at rest, and the other plays on.
 //!
 //! The link is QUIC with TLS 1.3. The invitation names the host's
 //! certificate, and its secret admits the guest; the code stands for that
-//! certificate when there is no invitation. Nothing here knows the
-//! machine, a public service, or how a request is paced. A thread of the
+//! certificate when there is no invitation. Nothing here runs the
+//! machine, knows a public service, or how a request is paced. A thread of the
 //! room's own keeps the link alive whatever the caller does.
 //!
 //! A peer inside the room is trusted to play its own controllers, not to
 //! behave: what it sends is bounded and checked, and a message no player
-//! sends ends the link. Nothing here detects two machines that diverge.
+//! sends ends the link. The comparison of the machines finds faults, not a
+//! player who cheats.
 
 #![forbid(unsafe_code)]
 
@@ -43,12 +47,13 @@ mod nearby;
 #[cfg(test)]
 mod tests;
 mod tls;
+mod witness;
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use pinch64_core::ControllerState;
+use pinch64_core::{AudioBatch, ControllerState, CpuObservation};
 use pinch64_host::session::{Contract, Timeline};
 
 pub use invite::{Invite, NotAnInvite};
@@ -57,6 +62,7 @@ use ledger::Ledger;
 pub use ledger::MAX_DELAY;
 use link::{Answer, Link, Way};
 pub use nearby::{Announcement, Search};
+use witness::Witness;
 
 /// Why the other player is gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,7 +310,9 @@ impl Host {
             Some(Answer::Knock(code)) => Arrival::Knock(code),
             Some(Answer::Withdrawn) => Arrival::Withdrawn,
             Some(Answer::Refused(error)) => Arrival::Refused(error),
-            Some(Answer::Open) => Arrival::Joined(Room(self.link.take().expect("checked above"))),
+            Some(Answer::Open) => {
+                Arrival::Joined(Room::new(self.link.take().expect("checked above")))
+            }
             Some(Answer::Offer(_)) => unreachable!("only a guest gets an offer"),
         })
     }
@@ -405,7 +413,7 @@ impl Guest {
         while !stop() {
             match self.link.answer(Duration::from_millis(100))? {
                 None => {}
-                Some(Answer::Open) => return Ok(Some(Room(self.link))),
+                Some(Answer::Open) => return Ok(Some(Room::new(self.link))),
                 Some(Answer::Refused(error)) => return Err(error),
                 Some(Answer::Offer(_) | Answer::Knock(_) | Answer::Withdrawn) => {
                     unreachable!("one offer per guest")
@@ -419,12 +427,23 @@ impl Guest {
 /// A running room, from the first request on.
 ///
 /// For each request, [`submit`](Self::submit) this player's controllers
-/// once, then [`take`](Self::take) everybody's. Dropping the room leaves it
+/// once, [`take`](Self::take) everybody's, and once it ran, say what it did
+/// with [`ran`](Self::ran). Dropping the room leaves it
 /// at once; [`leave`](Self::leave) first makes sure that the other player
 /// has all of this one's entries.
-pub struct Room(Link);
+pub struct Room {
+    link: Link,
+    witness: Witness,
+}
 
 impl Room {
+    fn new(link: Link) -> Self {
+        Self {
+            link,
+            witness: Witness::default(),
+        }
+    }
+
     /// Give this player's controllers for the next request. Ports that are
     /// not its own are ignored.
     ///
@@ -432,20 +451,34 @@ impl Room {
     ///
     /// Before the last request's controllers were taken.
     pub fn submit(&mut self, ports: [ControllerState; 4]) {
-        self.0.with(|ledger| ledger.submit(ports));
-        self.0.wake();
+        let check = self.witness.check();
+        self.link.with(|ledger| ledger.submit(ports, check));
+        self.link.wake();
+    }
+
+    /// Say what the last request did: the CPU after it, and all the sound the
+    /// machine made in it.
+    pub fn ran(&mut self, cpu: &CpuObservation, sound: &[AudioBatch]) {
+        self.witness.record(cpu, sound);
+    }
+
+    /// The first request, counted from 0, before which the two machines
+    /// differed. Both players learn it from the same [`take`](Self::take),
+    /// `delay` requests later. From then on they play different games.
+    pub fn parted(&self) -> Option<u32> {
+        self.link.with(|ledger| ledger.parted)
     }
 
     /// Whether the next [`submit`](Self::submit) asks for a pause, which
     /// comes `delay` requests after that one.
     pub fn ask_pause(&mut self, ask: bool) {
-        self.0.with(|ledger| ledger.pause = ask);
+        self.link.with(|ledger| ledger.pause = ask);
     }
 
     /// How many pauses came so far, with the one the game may stand in.
     /// One that the other player ended before this one got there counts.
     pub fn pauses(&self) -> u32 {
-        self.0.with(|ledger| ledger.pauses)
+        self.link.with(|ledger| ledger.pauses)
     }
 
     /// Who asked for the pause the game stands in, between
@@ -453,7 +486,7 @@ impl Room {
     /// in it, do not submit. Submitting goes on, for both players, and
     /// this gives `None` soon after the other one did so.
     pub fn paused(&self) -> Option<Asked> {
-        self.0.with(|ledger| ledger.paused())
+        self.link.with(|ledger| ledger.paused())
     }
 
     /// The controllers to run the next request with, or `None` when the
@@ -464,25 +497,25 @@ impl Room {
     ///
     /// Before this request's [`submit`](Self::submit).
     pub fn take(&mut self, wait: Duration) -> Option<[Option<ControllerState>; 4]> {
-        self.0.wait_for(Instant::now() + wait, Ledger::take)
+        self.link.wait_for(Instant::now() + wait, Ledger::take)
     }
 
     /// Why the other player is gone, if it is. Its last entries may still
     /// be applied for a few requests after that.
     pub fn departed(&self) -> Option<Reason> {
-        self.0.with(|ledger| ledger.gone)
+        self.link.with(|ledger| ledger.gone)
     }
 
     /// The first request, counted from 0, that ran with the other player's
     /// controllers at rest because that player was gone.
     pub fn rests_from(&self) -> Option<u32> {
-        self.0.with(|ledger| ledger.rests_from)
+        self.link.with(|ledger| ledger.rests_from)
     }
 
     /// Leave once the other player holds every entry of this one's, or
     /// after two seconds.
     pub fn leave(self) {
-        self.0
+        self.link
             .wait_for(Instant::now() + Duration::from_secs(2), |ledger| {
                 ledger.flushed().then_some(())
             });

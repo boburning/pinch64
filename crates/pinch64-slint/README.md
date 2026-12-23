@@ -460,8 +460,8 @@ need the same game file and the same Pinch64 download.
 The list shows a network address, because a waiting game does not tell the
 network who plays what. It is up to the host to check the code. The guest
 still sees it for 20 seconds after the game starts, and in the menu after
-that; end the game if the host did not see that code. A host can be asked ten times, then takes only an
-invitation.
+that; end the game if the host did not see that code. A host can be asked
+ten times, then takes only an invitation.
 
 If the game does not show up, use an invitation. The host chooses **Copy
 invitation** and sends it, for example in a message, and the other player
@@ -484,7 +484,9 @@ for themselves. Losing your only gamepad pauses it too, if you kept that
 setting on. Save states, restart, frame advance, fast-forward, slow motion
 and the GameShark button do not work here. Screenshots and fullscreen do. If
 the connection stalls, the game waits for the other player. If they leave,
-you can keep playing, and their controller rests.
+you can keep playing, and their controller rests. Both computers run the
+game themselves. Should the two games ever stop matching, both stop and say
+so; host it again to go on.
 
 The computers connect directly and nothing goes through a server. Pinch64
 looks for games only while that list is open, and can be found only while it

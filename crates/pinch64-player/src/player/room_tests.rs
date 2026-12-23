@@ -247,6 +247,29 @@ fn two_players_play_one_game_in_real_time() {
 }
 
 #[test]
+fn both_players_stop_when_their_machines_differ() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 2);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    until_ran(&host, 20);
+    until_ran(&guest, 20);
+    guest.exchange.tamper.store(true, Ordering::Relaxed);
+    for player in [&mut host, &mut guest] {
+        let view = until(player, |view| view.phase == Phase::Interrupted);
+        assert_eq!(view.problem, Problem::Room(RoomProblem::Parted));
+        assert_eq!(view.room.unwrap().departed, None);
+    }
+    let [ours, theirs] = [trace(&host), trace(&guest)];
+    assert_eq!(ours.len(), theirs.len());
+    let first = ours.iter().zip(&theirs).position(|(a, b)| a.0 != b.0);
+    // Told after that request, and heard two requests later.
+    assert_eq!(first, Some(ours.len() - 3));
+    end(&mut host);
+    end(&mut guest);
+}
+
+#[test]
 fn nothing_but_the_controllers_moves_a_room() {
     let table = Table::new();
     let game = table.game(0);

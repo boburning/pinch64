@@ -113,6 +113,13 @@ heard it does not come, and `Resume` takes it back. A player who gets to a
 pause that is already over plays on, and `RoomView::pauses` counts it. A
 lost gamepad pauses as in any game.
 
+If the two machines are ever no longer the same, both players stop at the
+same request with `Phase::Interrupted` and
+`Problem::Room(RoomProblem::Parted)`. Nothing can bring them together
+again, so the game can only be ended. If only one of them halts, its player
+sees a stopped game. The other one stops as above if an earlier check already
+differed, and otherwise sees a player who left.
+
 [The worker](src/player/room.rs) runs requests at the guest's own pace. A
 wait for the other player's controllers is repaid like any other lag.
 `RoomView::waiting` reports a wait of a quarter second or more, and

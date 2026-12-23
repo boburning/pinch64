@@ -278,6 +278,13 @@ pub fn run(args: &RoomArgs) -> Result<ExitCode, String> {
             ));
             break;
         };
+        if let Some(request) = room.parted() {
+            problem = Some(format!(
+                "the two machines differ since before request {}",
+                request + 1
+            ));
+            break;
+        }
         let (outcome, image) = match session.run_field_with_ports(ports) {
             CartridgeField::Field => ("field", super::scanout(session)),
             CartridgeField::NoField => ("no_field", None),
@@ -287,6 +294,7 @@ pub fn run(args: &RoomArgs) -> Result<ExitCode, String> {
             }
         };
         let batches = session.take_audio();
+        room.ran(&session.machine().observe_cpu(), &batches);
         fields.push(serde_json::json!({
             "index": request + 1,
             "outcome": outcome,
