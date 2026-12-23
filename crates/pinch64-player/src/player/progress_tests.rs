@@ -79,6 +79,7 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
     )
     .unwrap();
     let state_files = StateFiles::new(&progress, &session);
+    let left_off = state_files.left_off(&session, Mounted::new(&session, &progress));
     Active {
         #[cfg(feature = "native-cpu")]
         native: pinch64_core::NativeCpu::default(),
@@ -88,6 +89,7 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         states: Default::default(),
         undo: None,
         undo_load: UndoLoad::Nothing,
+        left_off,
         state_files,
         pacer: Pacer::new(60.0),
         fast: None,
@@ -2104,5 +2106,185 @@ fn a_paused_game_undoes_a_load_until_it_restarts() {
     let restarted = (StateResult::Restarted, UndoLoad::Nothing);
     assert_eq!(act(&mut player, Action::Restart), restarted);
     assert!(!player.request(Action::UndoLoad));
+    player.finish().unwrap();
+}
+
+/// A game that only waits, so a minute of it passes quickly.
+fn waiting_game(profile: &Path) -> Active {
+    let mut code = guest::vi_ntsc(0x2000);
+    code.extend([0x1000_ffff, 0]);
+    let mut bytes = guest::rom(code);
+    bytes[0x3f] = 0x50; // libdragon's header for Matsushita FlashRAM
+    boot(profile, "wait.z64", bytes)
+}
+
+fn play_a_minute(active: &mut Active) {
+    for _ in 0..61 * 60 {
+        let field = active.session.run_field_with_ports([None; gamepad::PORTS]);
+        assert_eq!(field, CartridgeField::Field);
+    }
+}
+
+fn end_here(active: &Active) {
+    active.state_files.keep_left_off(&active.point().unwrap());
+}
+
+#[test]
+fn a_game_goes_on_from_where_it_ended() {
+    let scratch = Scratch::new("left-off");
+    let digest = |active: &Active| active.session.machine().state_digest();
+    let mut active = waiting_game(&scratch.0);
+    assert!(active.continues_from().is_none());
+    play_a_minute(&mut active);
+    assert!(active.prepare_return(false));
+    active.keep_left_off();
+    let ended = digest(&active);
+    drop(active);
+    assert!(
+        kept_state(&scratch.0)
+            .to_str()
+            .unwrap()
+            .ends_with("-end.state")
+    );
+
+    let mut active = waiting_game(&scratch.0);
+    assert!(active.state_files.found.iter().all(Option::is_none));
+    assert!(active.continues_from().is_some());
+    step(&mut active);
+    let opened = digest(&active);
+    // A moment's look at the game leaves the point for the next time.
+    active.keep_left_off();
+    assert_eq!(active.continue_game(), StateResult::Loaded);
+    assert_eq!(digest(&active), ended);
+    assert!(active.continues_from().is_none());
+    assert_eq!(active.continue_game(), StateResult::LoadFailed);
+    assert_eq!(active.undo_load(), StateResult::Undone);
+    assert_eq!(digest(&active), opened);
+    drop(active);
+    let mut active = waiting_game(&scratch.0);
+    assert_eq!(active.continue_game(), StateResult::Loaded);
+    assert_eq!(digest(&active), ended);
+
+    // From there on, each end is a new point.
+    step(&mut active);
+    active.keep_left_off();
+    let ended = digest(&active);
+    drop(active);
+    let mut active = waiting_game(&scratch.0);
+    assert_eq!(active.continue_game(), StateResult::Loaded);
+    assert_eq!(digest(&active), ended);
+}
+
+#[test]
+fn a_game_with_newer_progress_starts_over() {
+    let scratch = Scratch::new("left-off-progress");
+    let mut active = waiting_game(&scratch.0);
+    step(&mut active);
+    end_here(&active);
+    let save = |active: &mut Active, fill| {
+        let save = vec![fill; FLASH_BYTES].into_boxed_slice();
+        active.session.reset_with_save(save).unwrap();
+    };
+    save(&mut active, 0x31);
+    assert!(active.sync_save());
+    drop(active);
+
+    let mut active = waiting_game(&scratch.0);
+    assert!(active.continues_from().is_none());
+    let before = active.session.machine().state_digest();
+    assert_eq!(active.continue_game(), StateResult::ProtectProgress);
+    assert_eq!(active.session.machine().state_digest(), before);
+
+    // A damaged point is only not offered.
+    let file = kept_state(&scratch.0);
+    let mut bytes = fs::read(&file).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    drop(active);
+    fs::write(&file, bytes).unwrap();
+    let active = waiting_game(&scratch.0);
+    assert!(active.left_off.is_none() && !active.save_blocked);
+}
+
+#[test]
+fn only_the_games_that_ended_last_keep_a_point() {
+    let scratch = Scratch::new("left-off-games");
+    let active = waiting_game(&scratch.0);
+    let states = scratch.0.join("states");
+    fs::create_dir(&states).unwrap();
+    let hour = Duration::from_secs(3600);
+    let old = |name: &str, age: u32| {
+        let file = fs::File::create(states.join(name)).unwrap();
+        file.set_modified(SystemTime::now() - hour * age).unwrap();
+    };
+    for age in 1..=9 {
+        old(&format!("{age}-end.state"), age);
+        // Slots last until the player deletes them.
+        old(&format!("{age}.state"), 100 + age);
+    }
+    end_here(&active);
+    let left = |name: String| states.join(name).exists();
+    for age in 1..=9 {
+        assert_eq!(left(format!("{age}-end.state")), age <= 7, "{age}");
+        assert!(left(format!("{age}.state")));
+    }
+    assert!(
+        active
+            .state_files
+            .left_off(
+                &active.session,
+                Mounted::new(&active.session, &active.progress)
+            )
+            .is_some()
+    );
+}
+
+#[test]
+fn the_pause_menu_offers_where_the_game_ended() {
+    let scratch = Scratch::new("left-off-menu");
+    let mut first = waiting_game(&scratch.0);
+    play_a_minute(&mut first);
+    first.keep_left_off();
+    drop(first);
+    let profile = scratch.0.clone();
+    let mut player = Player::spawn(move |exchange, requests| {
+        let opened = Opened {
+            active: waiting_game(&profile),
+            game_ports: None,
+            game_display: GameDisplay::default(),
+            cheats: None,
+        };
+        let active = {
+            let mut output = exchange.output.lock().unwrap();
+            let active = opened.publish(&mut output);
+            output.phase = Phase::Playing;
+            active
+        };
+        run(exchange, requests, &|| {}, Some(active))
+    })
+    .unwrap();
+    let idle = |view: &Observation| view.pending == Pending::None;
+    let view = wait_for(&mut player, &|view| view.phase == Phase::Playing);
+    assert!(view.left_off.is_some());
+    assert!(!player.request(Action::Continue), "only while paused");
+    assert!(player.request(Action::Pause));
+    let paused = wait_for(&mut player, &idle);
+    assert!(paused.left_off.is_some());
+    assert!(player.request(Action::Continue));
+    let view = wait_for(&mut player, &idle);
+    assert_eq!(view.state_result, StateResult::Loaded);
+    assert_eq!(
+        (view.left_off.clone(), view.undo_load),
+        (None, UndoLoad::Undo)
+    );
+    assert!(view.guest_ticks > paused.guest_ticks);
+    assert!(!player.request(Action::Continue));
+    // Ending keeps the new point before Home shows.
+    let file = kept_state(&scratch.0);
+    fs::remove_file(&file).unwrap();
+    assert!(player.request(Action::Return {
+        discard_programming: false
+    }));
+    wait_for(&mut player, &|view| view.phase == Phase::Home);
+    assert!(file.exists());
     player.finish().unwrap();
 }

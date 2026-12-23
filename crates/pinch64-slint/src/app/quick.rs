@@ -4,7 +4,8 @@
 //! keys (F2 and F1 by default) or Back with a bumper, and the next slot,
 //! from F3 or Back with the left face button. A save during play
 //! keeps playing. A load from play pauses, loads and resumes, with the
-//! pause menu hidden meanwhile.
+//! pause menu hidden meanwhile. Continuing from where the game ended last
+//! is such a load that starts on the pause menu.
 
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,16 @@ use crate::{AppWindow, Intent, PlayerMessages, StateSlotText};
 
 /// How long a notice stays over the game.
 const NOTICE: Duration = Duration::from_secs(2);
+/// The same for one that offers something to do.
+pub(super) const OFFER: Duration = Duration::from_secs(6);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Save,
+    Load,
+    /// Go on from where the game ended last.
+    Continue,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -23,32 +34,34 @@ enum Stage {
     Pausing,
     /// The capture or load is queued.
     Acting,
-    /// The resume after a load from play.
+    /// The resume after a load.
     Resuming,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct QuickRun {
-    save: bool,
-    /// A load from play: pause, load, then resume with the menu hidden.
-    from_play: bool,
+    kind: Kind,
+    /// A load from play or a continue: play follows, with the menu hidden
+    /// until then.
+    resumes: bool,
     /// The primary pad was already missing, with pause on disconnect on.
     primary_missing: bool,
     stage: Stage,
 }
 
 impl QuickRun {
-    /// The pause menu stays hidden for a load from play.
+    /// The pause menu stays hidden for a load that ends in play.
     pub(super) fn hides_menu(self) -> bool {
-        self.from_play
+        self.resumes
     }
 
     /// The request that starts the run.
     fn first_action(self) -> Action {
-        match (self.save, self.stage) {
-            (true, _) => Action::CaptureState,
-            (false, Stage::Pausing) => Action::Pause,
-            (false, _) => Action::LoadState,
+        match (self.kind, self.stage) {
+            (Kind::Save, _) => Action::CaptureState,
+            (_, Stage::Pausing) => Action::Pause,
+            (Kind::Load, _) => Action::LoadState,
+            (Kind::Continue, _) => Action::Continue,
         }
     }
 }
@@ -87,10 +100,10 @@ enum Next {
     Load,
     Saved,
     Loaded,
-    /// A load from play during which the primary pad went missing stays
+    /// A load that ends in play during which the primary pad went missing stays
     /// paused, as the disconnect pause would have.
     LoadedPadLost,
-    /// Play continues after a load from play.
+    /// Play goes on after a load.
     Resumed,
     /// A save during play was refused; play goes on.
     NotSaved,
@@ -110,9 +123,13 @@ impl QuickRun {
             Stage::Resuming if view.phase == Phase::Playing => Next::Resumed,
             Stage::Pausing | Stage::Resuming => Next::Stop,
             Stage::Acting => match (view.state_result, view.phase) {
-                (StateResult::Captured, Phase::Playing | Phase::Paused) if self.save => Next::Saved,
-                (StateResult::Loaded, _) if !self.save => {
-                    if self.from_play && view.primary_missing && !self.primary_missing {
+                (StateResult::Captured, Phase::Playing | Phase::Paused)
+                    if self.kind == Kind::Save =>
+                {
+                    Next::Saved
+                }
+                (StateResult::Loaded, _) if self.kind != Kind::Save => {
+                    if self.resumes && view.primary_missing && !self.primary_missing {
                         Next::LoadedPadLost
                     } else {
                         Next::Loaded
@@ -161,27 +178,31 @@ enum Plan {
 }
 
 impl Start {
-    fn plan(self, save: bool) -> Plan {
+    fn plan(self, kind: Kind) -> Plan {
         let playing = match self.phase {
             Phase::Playing => true,
             Phase::Paused => false,
             _ => return Plan::Ignore,
         };
+        // Only the pause menu offers it.
+        if playing && kind == Kind::Continue {
+            return Plan::Ignore;
+        }
         if playing && self.held {
             return Plan::Refuse;
         }
-        if !save && !self.has_state {
+        if kind == Kind::Load && !self.has_state {
             return Plan::NoState;
         }
-        let from_play = playing && !save;
-        let stage = if from_play {
+        let load = kind != Kind::Save;
+        let stage = if playing && load {
             Stage::Pausing
         } else {
             Stage::Acting
         };
         Plan::Request(QuickRun {
-            save,
-            from_play,
+            kind,
+            resumes: load && (playing || kind == Kind::Continue),
             primary_missing: self.primary_missing,
             stage,
         })
@@ -193,9 +214,14 @@ impl super::Desktop {
         if self.quick.is_some() || self.view.pending != Pending::None {
             return false;
         }
-        let save = intent == Intent::QuickSave;
+        let kind = match intent {
+            Intent::QuickSave => Kind::Save,
+            Intent::ContinueGame => Kind::Continue,
+            _ => Kind::Load,
+        };
+        let save = kind == Kind::Save;
         let text = ui.global::<PlayerMessages>();
-        let (action, run) = match Start::from(&self.view).plan(save) {
+        let (action, run) = match Start::from(&self.view).plan(kind) {
             Plan::Ignore => return false,
             // A refusal explains itself, so the request counts as handled.
             Plan::Refuse => {
@@ -221,8 +247,9 @@ impl super::Desktop {
         }
         self.quick = Some(run);
         // The menu rows wait while paused. Leave focus on the row it was on
-        // instead of returning it to Resume, so the result is heard.
-        if self.view.phase == Phase::Paused {
+        // instead of returning it to Resume, so the result is heard. A
+        // continued game has no such row to come back to.
+        if self.view.phase == Phase::Paused && kind != Kind::Continue {
             self.progress.focus = intent;
         }
         true
@@ -237,6 +264,10 @@ impl super::Desktop {
         }
         let text = ui.global::<PlayerMessages>();
         let stage = |stage| Some(QuickRun { stage, ..run });
+        let loaded = match run.kind {
+            Kind::Continue => text.get_continued(),
+            _ => text.invoke_state_loaded(self.state_slot()),
+        };
         match run.next(View::from(&self.view)) {
             Next::Wait => self.quick = Some(run),
             Next::Load => {
@@ -245,16 +276,14 @@ impl super::Desktop {
                 }
             }
             Next::Saved => self.tell(text.invoke_state_saved(self.state_slot())),
-            Next::Loaded if run.from_play && self.can_resume() => {
+            Next::Loaded if run.resumes && self.can_resume() => {
                 if self.player.request(Action::Resume) {
                     self.quick = stage(Stage::Resuming);
                 } else {
-                    self.tell(text.invoke_state_loaded(self.state_slot()));
+                    self.tell(loaded);
                 }
             }
-            Next::Loaded | Next::LoadedPadLost | Next::Resumed => {
-                self.tell(text.invoke_state_loaded(self.state_slot()))
-            }
+            Next::Loaded | Next::LoadedPadLost | Next::Resumed => self.tell(loaded),
             Next::NotSaved => self.tell(text.get_state_not_saved()),
             Next::Explain => {
                 self.progress.page = progress::Page::Progress;
@@ -317,9 +346,13 @@ impl super::Desktop {
 
     /// A notice over the game during play, or the pause menu's status.
     pub(super) fn tell(&mut self, text: SharedString) {
+        self.tell_for(text, NOTICE);
+    }
+
+    pub(super) fn tell_for(&mut self, text: SharedString, time: Duration) {
         self.told = (text.clone(), !self.told.1);
         if self.view.phase == Phase::Playing {
-            self.notice = Some((text, Instant::now() + NOTICE));
+            self.notice = Some((text, Instant::now() + time));
         } else {
             self.message = text;
         }
@@ -350,10 +383,10 @@ mod tests {
         }
     }
 
-    fn run(save: bool, from_play: bool, stage: Stage) -> QuickRun {
+    fn run(kind: Kind, resumes: bool, stage: Stage) -> QuickRun {
         QuickRun {
-            save,
-            from_play,
+            kind,
+            resumes,
             primary_missing: false,
             stage,
         }
@@ -362,7 +395,7 @@ mod tests {
     #[test]
     fn a_save_reports_its_result_only_while_the_game_runs_or_pauses() {
         use {Pending::*, Phase::*, StateResult::*};
-        let save = run(true, false, Stage::Acting);
+        let save = run(Kind::Save, false, Stage::Acting);
         assert!(!save.hides_menu());
         assert_eq!(save.next(view(Playing, CapturingState, Idle)), Next::Wait);
         assert_eq!(save.next(view(Playing, None, Captured)), Next::Saved);
@@ -389,51 +422,77 @@ mod tests {
             held,
             primary_missing: false,
         };
-        for save in [true, false] {
-            assert_eq!(start(Phase::Playing, true, true).plan(save), Plan::Refuse);
-            assert_eq!(start(Phase::Home, true, false).plan(save), Plan::Ignore);
+        for kind in [Kind::Save, Kind::Load] {
+            assert_eq!(start(Phase::Playing, true, true).plan(kind), Plan::Refuse);
+            assert_eq!(start(Phase::Home, true, false).plan(kind), Plan::Ignore);
             assert_eq!(
-                start(Phase::Interrupted, true, false).plan(save),
+                start(Phase::Interrupted, true, false).plan(kind),
                 Plan::Ignore
             );
         }
         assert_eq!(
-            start(Phase::Playing, true, false).plan(true),
-            Plan::Request(run(true, false, Stage::Acting))
+            start(Phase::Playing, true, false).plan(Kind::Save),
+            Plan::Request(run(Kind::Save, false, Stage::Acting))
         );
         assert_eq!(
-            start(Phase::Playing, true, false).plan(false),
-            Plan::Request(run(false, true, Stage::Pausing))
+            start(Phase::Playing, true, false).plan(Kind::Load),
+            Plan::Request(run(Kind::Load, true, Stage::Pausing))
         );
         assert_eq!(
-            start(Phase::Playing, false, false).plan(false),
+            start(Phase::Playing, false, false).plan(Kind::Load),
             Plan::NoState
         );
         assert!(matches!(
-            run(false, true, Stage::Pausing).first_action(),
+            run(Kind::Load, true, Stage::Pausing).first_action(),
             Action::Pause
         ));
         assert!(matches!(
-            run(true, false, Stage::Acting).first_action(),
+            run(Kind::Save, false, Stage::Acting).first_action(),
             Action::CaptureState
         ));
         // Once paused, the hold is gone and the menu's load applies.
         assert_eq!(
-            start(Phase::Paused, true, false).plan(false),
-            Plan::Request(run(false, false, Stage::Acting))
+            start(Phase::Paused, true, false).plan(Kind::Load),
+            Plan::Request(run(Kind::Load, false, Stage::Acting))
         );
+    }
+
+    #[test]
+    fn a_continue_starts_on_the_pause_menu_and_ends_in_play() {
+        use {Pending::*, Phase::*, StateResult::*};
+        let plan = |phase| {
+            let start = Start {
+                phase,
+                has_state: false,
+                held: false,
+                primary_missing: false,
+            };
+            start.plan(Kind::Continue)
+        };
+        for phase in [Playing, Home, Interrupted] {
+            assert_eq!(plan(phase), Plan::Ignore);
+        }
+        let loading = run(Kind::Continue, true, Stage::Acting);
+        assert_eq!(plan(Paused), Plan::Request(loading));
+        assert!(matches!(loading.first_action(), Action::Continue));
+        assert!(loading.hides_menu());
+        assert_eq!(loading.next(view(Paused, None, Loaded)), Next::Loaded);
+        let refused = view(Paused, None, ProtectProgress);
+        assert_eq!(loading.next(refused), Next::Explain);
+        let resuming = run(Kind::Continue, true, Stage::Resuming);
+        assert_eq!(resuming.next(view(Playing, None, Idle)), Next::Resumed);
     }
 
     #[test]
     fn a_load_from_play_pauses_loads_then_resumes() {
         use {Pending::*, Phase::*, StateResult::*};
-        let pausing = run(false, true, Stage::Pausing);
+        let pausing = run(Kind::Load, true, Stage::Pausing);
         assert!(pausing.hides_menu());
         assert_eq!(pausing.next(view(Playing, Pausing, Idle)), Next::Wait);
         assert_eq!(pausing.next(view(Paused, None, Idle)), Next::Load);
         // The game stopped instead of pausing.
         assert_eq!(pausing.next(view(Interrupted, None, Idle)), Next::Stop);
-        let loading = run(false, true, Stage::Acting);
+        let loading = run(Kind::Load, true, Stage::Acting);
         assert_eq!(loading.next(view(Paused, LoadingState, Idle)), Next::Wait);
         assert_eq!(loading.next(view(Paused, None, Loaded)), Next::Loaded);
         // A refused load stays paused and explains itself, as from the menu.
@@ -452,12 +511,12 @@ mod tests {
             ..loading
         };
         assert_eq!(already.next(lost), Next::Loaded);
-        let resuming = run(false, true, Stage::Resuming);
+        let resuming = run(Kind::Load, true, Stage::Resuming);
         assert_eq!(resuming.next(view(Paused, Resuming, Loaded)), Next::Wait);
         assert_eq!(resuming.next(view(Playing, None, Idle)), Next::Resumed);
         assert_eq!(resuming.next(view(Paused, None, Loaded)), Next::Stop);
         // From the pause menu, the menu stays and the game stays paused.
-        let from_menu = run(false, false, Stage::Acting);
+        let from_menu = run(Kind::Load, false, Stage::Acting);
         assert!(!from_menu.hides_menu());
         assert_eq!(from_menu.next(view(Paused, None, Loaded)), Next::Loaded);
     }

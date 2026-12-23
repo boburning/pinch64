@@ -844,7 +844,9 @@ impl Desktop {
             Intent::Retry if self.view.state_result == StateResult::RecoverRenderer => {
                 self.player.request(Action::LoadState)
             }
-            Intent::QuickSave | Intent::QuickLoad => self.start_quick(ui, intent),
+            Intent::QuickSave | Intent::QuickLoad | Intent::ContinueGame => {
+                self.start_quick(ui, intent)
+            }
             Intent::NextSlot => self.next_slot(ui),
             Intent::Screenshot => self.take_screenshot(ui),
             Intent::Fullscreen if self.view.phase != Phase::Home => {
@@ -1064,7 +1066,14 @@ impl Desktop {
         let enter_game = next.phase == Phase::Playing
             && next.pending == Pending::None
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
+        let opened = self.view.phase == Phase::Home && next.phase == Phase::Playing;
         self.view = next;
+        if opened && self.view.left_off.is_some() {
+            self.tell_for(
+                ui.global::<crate::PlayerMessages>().get_left_off(),
+                quick::OFFER,
+            );
+        }
         if self.listed_open
             && (self.view.phase != Phase::Home || self.view.pending == Pending::None)
         {

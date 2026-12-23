@@ -2,7 +2,8 @@
 
 //! The save states of a game, kept in the profile so that they outlast the
 //! session: `states/<SHA-256 of the image as played>.state` is slot 1, and
-//! `states/<SHA-256>-<slot>.state` the others.
+//! `states/<SHA-256>-<slot>.state` the others. `states/<SHA-256>-end.state`
+//! is where the game ended last, for the few games played last.
 //!
 //! The file is [`TAG`], the SHA-256 of everything after it as 64 hexadecimal
 //! digits, what was [`Mounted`], the length of the cheats as a little-endian u32, the cheats
@@ -37,6 +38,10 @@ use crate::{
 
 /// The states a game can have.
 pub const STATE_SLOTS: usize = 5;
+
+/// The games that keep where they ended.
+const ENDS: usize = 8;
+const END: &str = "-end.state";
 
 const KIND: &[u8; 6] = b"P64QST";
 const TAG: &[u8; 7] = b"P64QST\x01";
@@ -158,6 +163,8 @@ pub(crate) type Unkept = [AtomicU32; STATE_SLOTS];
 /// never pile up in memory. Dropping it waits for the newest ones.
 pub(crate) struct StateFiles {
     paths: [PathBuf; STATE_SLOTS],
+    /// Where the game ended last.
+    end: PathBuf,
     queue: Arc<Mutex<Queue>>,
     writer: Option<JoinHandle<()>>,
     failed: Arc<Unkept>,
@@ -213,6 +220,7 @@ impl StateFiles {
         // The first of equal times.
         let newest = (0..STATE_SLOTS).rev().max_by_key(|&slot| times[slot]);
         Self {
+            end: folder.join(format!("{name}{END}")),
             found: times.map(|time| time.map(saved_at)),
             newest: newest.unwrap_or(0),
             paths,
@@ -232,11 +240,30 @@ impl StateFiles {
         session: &CartridgeSession,
         mounted: Mounted,
     ) -> Result<State, StateResult> {
-        let bytes = progress::read_file(&self.paths[slot], LIMIT).map_err(|error| {
-            report_error!("read save state: {error}");
-            StateResult::Unreadable
-        })?;
-        State::decode(&bytes, session, mounted)
+        read(&self.paths[slot], session, mounted)
+    }
+
+    /// Where the game ended last and when, if this session can use it.
+    pub(crate) fn left_off(
+        &self,
+        session: &CartridgeSession,
+        mounted: Mounted,
+    ) -> Option<(Arc<str>, State)> {
+        let time = fs::metadata(&self.end).ok()?.modified().ok()?;
+        let state = read(&self.end, session, mounted).ok()?;
+        Some((saved_at(time), state))
+    }
+
+    /// Replace where the game ended last, and forget the games that ended
+    /// longest ago.
+    pub(crate) fn keep_left_off(&self, state: &State) {
+        let kept = store(&self.end, &state.encode()).and_then(|()| {
+            let folder = self.end.parent().expect("states have a folder");
+            forget_ends(folder)
+        });
+        if let Err(error) = kept {
+            report_error!("keep where the game ended: {error}");
+        }
     }
 
     pub(crate) fn write(&mut self, slot: usize, state: Arc<State>) {
@@ -293,6 +320,29 @@ impl Drop for StateFiles {
     fn drop(&mut self) {
         self.finish();
     }
+}
+
+fn read(path: &Path, session: &CartridgeSession, mounted: Mounted) -> Result<State, StateResult> {
+    let bytes = progress::read_file(path, LIMIT).map_err(|error| {
+        report_error!("read save state: {error}");
+        StateResult::Unreadable
+    })?;
+    State::decode(&bytes, session, mounted)
+}
+
+fn forget_ends(folder: &Path) -> io::Result<()> {
+    let mut ends = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().ends_with(END) {
+            ends.push((entry.metadata()?.modified()?, entry.path()));
+        }
+    }
+    ends.sort_unstable_by(|a, b| b.cmp(a));
+    for (_, path) in ends.iter().skip(ENDS) {
+        fs::remove_file(path)?;
+    }
+    Ok(())
 }
 
 fn store(path: &Path, bytes: &[u8]) -> io::Result<()> {

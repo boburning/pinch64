@@ -295,8 +295,10 @@ M4-03 remains the single progress/state owner. M4-09 distinguishes ordinary game
 saves from save states and exposes the qualified save/load/resume actions.
 The Slint player keeps five save state slots for each game in its profile, bound to
 one core build (D31), and refuses a state over newer progress. The last load
-can be undone, from memory only, until the session ends.
-Optional thumbnails/history and automatic resume need bounded
+can be undone, from memory only, until the session ends or restarts. It also
+keeps where each of the last eight games ended, by the same rules and without
+delaying progress, and the pause menu offers to continue from there.
+Optional thumbnails/history and resuming without being asked need bounded
 retention, interrupted-write/recovery and compatibility evidence; they must not
 turn an incompatible snapshot into loss of ordinary progress. Rewind/run-ahead
 stay conditional under M4-07, with confirmed save/rumble/audio effects and
