@@ -407,7 +407,9 @@ impl Flash {
             (Mode::Array, FlashRead::WordIndexed { start }) => {
                 self.copy_burst(offset, usize::from(start), 2, page_bytes, out);
             }
-            (Mode::SiliconId, FlashRead::Linear) => out.copy_from_slice(self.model.id()),
+            (Mode::SiliconId, FlashRead::Linear) => {
+                out.copy_from_slice(&self.model.id()[offset..offset + out.len()]);
+            }
             _ => unreachable!("preflighted FlashRAM DMA source mode"),
         }
         if self.model == Model::Mx29l1100 {
