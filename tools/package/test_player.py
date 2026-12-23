@@ -96,7 +96,7 @@ class Recipe(TemporaryFiles):
         for key in ("CARGO_BUILD_BUILD_DIR", "CARGO_TARGET_DIR"):
             self.assertEqual(Path(env[key]), self.root / "target")
         source = self.root / "src"
-        player.map_paths(env, source, source / "vendor", source / "vendor/aws-lc-sys-1")
+        player.map_paths(env, source, source / "vendor", [source / "vendor/aws-lc-sys-1"])
         mapped = env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
         self.assertLess(mapped.index(f"--remap-path-prefix={source}=/pinch64"),
                         mapped.index(f"--remap-path-prefix={source / 'vendor'}=/vendor"))
@@ -109,17 +109,18 @@ class Recipe(TemporaryFiles):
         source = self.root / "new build/src"
         for registry in (self.root / "home/registry/src/index", source / "vendor"):
             env = player.build_environment(self.root, EPOCH, False, {})
+            sdl, aws_lc = registry / "sdl3-src-3.4.22", registry / "aws-lc-sys-0.48.0"
             # Its build script names its sources by an 8.3 path, in which the
-            # crate's own name depends on its neighbors.
-            short = self.root / "INDEX~1/AWS-LC~2.0"
-            aws_lc = registry / "aws-lc-sys-0.48.0"
-            with patch.object(player, "short_path", lambda p: short if p == aws_lc else p):
-                player.map_paths(env, source, registry, aws_lc)
-            self.assertIn("/d1trimfile:" + str(registry), env["CL"])
-            # Whichever of two matching prefixes MSVC takes.
-            trims = env["CL"].split("/d1trimfile:")[1:]
-            for trim in (trims[0], trims[-1]):
-                self.assertTrue(trim.strip(' "').startswith(str(short)))
+            # crate's own name depends on its neighbors. A volume without
+            # those names returns the path itself.
+            for short in (self.root / "INDEX~1/AWS-LC~2.0", registry / "AWS-LC~2.0", aws_lc):
+                with patch.object(player, "short_path", lambda p: short if p == aws_lc else p):
+                    player.map_paths(env, source, registry, [sdl, aws_lc])
+                trims = [t.strip(' "') for t in env["CL"].split("/d1trimfile:")[1:]]
+                for crate in (sdl, aws_lc, short):
+                    file = str(crate / "src/file.c")
+                    # One match, so that MSVC has no choice.
+                    self.assertEqual([t for t in trims if file.startswith(t)], [f"{crate}{os.sep}"])
             self.assertIn("-Clink-arg=/Brepro", env["CARGO_ENCODED_RUSTFLAGS"])
             self.assertIn("-Clink-arg=/DEBUG:NONE", env["CARGO_ENCODED_RUSTFLAGS"])
             self.assertEqual(env["CMAKE_GENERATOR"], "Ninja")

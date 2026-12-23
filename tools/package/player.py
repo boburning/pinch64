@@ -149,7 +149,11 @@ def short_path(path):
     return Path(name.value)
 
 
-def map_paths(env, source, registry, aws_lc):
+# Crates from the registry whose build scripts compile C or C++.
+NATIVE_CRATES = ("sdl3-src", "sdl3-sys", "aws-lc-sys")
+
+
+def map_paths(env, source, registry, native_crates):
     """Give registry and vendor sources the same paths in the resulting image."""
     target, home = Path(env["CARGO_TARGET_DIR"]), Path(env["CARGO_HOME"])
     # rustc and GCC use the last matching prefix. This maps vendor/ before
@@ -158,14 +162,13 @@ def map_paths(env, source, registry, aws_lc):
     rust = [f"--remap-path-prefix={path}={label}" for path, label in roots]
     if WINDOWS:
         rust += ["-Clink-arg=/Brepro", "-Clink-arg=/DEBUG:NONE"]
-        # The build script of aws-lc-sys names its sources by their 8.3 path.
-        # The crate's own short name depends on its neighbors, so trim it too.
-        # This path can lie in the registry's. MSVC does not document which
-        # of two matching prefixes it trims, so give it first and last.
-        crate = short_path(aws_lc)
-        # Trim otherwise disjoint roots. In particular SDL's __FILE__ suffix must
-        # agree between registry/src/<index>/ and the archive's vendor/.
-        native = [crate, source / "crates", source / "third_party", target, registry, crate]
+        # Trim disjoint roots, since MSVC does not take the longest of two that
+        # match. In particular SDL's __FILE__ suffix must agree between
+        # registry/src/<index>/ and the archive's vendor/. The build script of
+        # aws-lc-sys names its sources by their 8.3 path, where the crate's
+        # own name depends on its neighbors. So trim whole crates, both ways.
+        native = [source / "crates", source / "third_party", target]
+        native += dict.fromkeys(form for crate in native_crates for form in (crate, short_path(crate)))
         env["CL"] = subprocess.list2cmdline([f"/d1trimfile:{path}{os.sep}" for path in native])
         if len(env["CL"]) > 1024:
             raise Failure("use shorter Cargo and build paths for the MSVC CL limit")
@@ -343,7 +346,7 @@ def build(source, work, commit, renderer, epoch, offline, pgo=False):
         for pkg in packages:
             if pkg["source"] and Path(pkg["manifest_path"]).resolve().parent.parent != vendor:
                 raise Failure(f"{pkg['name']} must come from the archived vendor directory")
-    roots = map_paths(env, source, registry, package(packages, "aws-lc-sys")[1])
+    roots = map_paths(env, source, registry, [package(packages, name)[1] for name in NATIVE_CRATES])
     features = player_features(run(
         ["cargo", "tree", "--frozen", *PACKAGE_ARGS, "-e", "normal,no-proc-macro",
          "--target", TARGET, "--prefix", "none", "-f", "{p}|{f}"],
