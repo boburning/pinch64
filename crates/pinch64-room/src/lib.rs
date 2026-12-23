@@ -149,6 +149,8 @@ pub struct Offer {
     guest_ports: [bool; 4],
     connected: [bool; 4],
     delay: u32,
+    /// The link to the guest can make the delay longer.
+    fitting: bool,
 }
 
 impl Offer {
@@ -181,7 +183,25 @@ impl Offer {
             guest_ports,
             connected,
             delay,
+            fitting: false,
         })
+    }
+
+    /// Before a guest gets this offer, measure the link to it and offer a
+    /// longer delay, up to [`MAX_DELAY`], if entries would come too late
+    /// without. The contract's own delay is then the least.
+    pub fn fitting(mut self) -> Self {
+        self.fitting = true;
+        self
+    }
+
+    fn with_delay(&self, delay: u32) -> Self {
+        Self {
+            contract: self.contract.clone().with_timeline(Timeline::Delay(delay)),
+            delay,
+            fitting: false,
+            ..self.clone()
+        }
     }
 
     pub fn contract(&self) -> &Contract {
@@ -460,6 +480,11 @@ impl Room {
     /// machine made in it.
     pub fn ran(&mut self, cpu: &CpuObservation, sound: &[AudioBatch]) {
         self.witness.record(cpu, sound);
+    }
+
+    /// How many requests later both machines get a controller's state.
+    pub fn delay(&self) -> u32 {
+        self.link.with(|ledger| ledger.delay)
     }
 
     /// The first request, counted from 0, before which the two machines

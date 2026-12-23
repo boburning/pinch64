@@ -207,6 +207,12 @@ impl Contract {
         }
     }
 
+    /// The same session with another timeline.
+    pub fn with_timeline(mut self, timeline: Timeline) -> Self {
+        *self.lines.last_mut().expect("the timeline's line") = format!("timeline {timeline}");
+        self
+    }
+
     pub fn to_text(&self) -> String {
         let mut text = format!("{MAGIC}\n");
         for line in &self.lines {

@@ -126,6 +126,7 @@ fn host(game: &Path, ports: [RoomSeat; 4], delay: u32) -> (Player, Invite) {
             address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             ports,
             delay,
+            fit_delay: false,
             nearby: false,
         },
     );
@@ -483,6 +484,7 @@ fn a_player_without_an_invitation_is_let_in_or_turned_away() {
             address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             ports: ONE_EACH,
             delay: 1,
+            fit_delay: false,
             nearby: true,
         },
     );
@@ -558,6 +560,7 @@ fn a_host_takes_only_so_many_knocks() {
             address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             ports: ONE_EACH,
             delay: 1,
+            fit_delay: false,
             nearby: true,
         },
     );
@@ -618,6 +621,7 @@ fn either_side_can_give_up_before_the_room_opens() {
         address,
         ports,
         delay: 1,
+        fit_delay: false,
         nearby: false,
     };
     // Nor can an invitation name every address at once.
@@ -625,6 +629,7 @@ fn either_side_can_give_up_before_the_room_opens() {
         address: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
         ports: ONE_EACH,
         delay: 1,
+        fit_delay: false,
         nearby: false,
     };
     for refused in [plan(ports), everywhere] {

@@ -815,3 +815,71 @@ fn a_silent_player_is_lost_after_some_seconds() {
         "{waited:?}"
     );
 }
+
+/// Carry every datagram between a guest and `inside` `late` later, until the
+/// result is dropped.
+fn slow_way(inside: SocketAddr, late: Duration) -> (SocketAddr, impl Drop) {
+    struct Way(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Way {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let front = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = front.local_addr().unwrap();
+    front
+        .set_read_timeout(Some(Duration::from_millis(1)))
+        .unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stops = stop.clone();
+    std::thread::spawn(move || {
+        let mut outside = None;
+        let mut held = std::collections::VecDeque::<(Instant, SocketAddr, Vec<u8>)>::new();
+        let mut bytes = [0; 2048];
+        while !stops.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok((length, from)) = front.recv_from(&mut bytes) {
+                let to = if from == inside {
+                    outside.expect("the guest spoke first")
+                } else {
+                    outside = Some(from);
+                    inside
+                };
+                held.push_back((Instant::now() + late, to, bytes[..length].to_vec()));
+            }
+            while let Some((_, to, bytes)) = held.pop_front_if(|(due, ..)| *due <= Instant::now()) {
+                // One side can be gone.
+                let _ = front.send_to(&bytes, to);
+            }
+        }
+    });
+    (address, Way(stop))
+}
+
+#[test]
+fn a_host_fits_the_delay_to_the_way() {
+    // Requests that a round trip takes: none, 3.6 and 30.
+    for (late, least, most) in [(0, 2, 6), (30, 5, 10), (250, MAX_DELAY, MAX_DELAY)] {
+        let offer = Offer::new(agreed(2), GUEST).unwrap().fitting();
+        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let mut host = Host::open(at, offer, Door::Invited).unwrap();
+        let mut invite = host.invite(at.ip());
+        let (address, _way) = slow_way(invite.address, Duration::from_millis(late));
+        invite.address = address;
+        let guest = std::thread::spawn(move || {
+            let guest = Guest::join(&invite, SOON).unwrap();
+            let delay = guest.offer().delay();
+            assert_eq!(guest.offer().contract(), &agreed(delay));
+            guest.accept(&agreed(delay)).unwrap()
+        });
+        let mut ours = joined(&mut host);
+        let mut theirs = guest.join().unwrap();
+        let delay = ours.delay();
+        assert_eq!(theirs.delay(), delay);
+        assert!((least..=most).contains(&delay), "{late} ms: {delay}");
+        for request in 0..delay + 3 {
+            ours.submit(std::array::from_fn(|port| pad(port, request)));
+            assert_eq!(step(&mut theirs, request), expected(request, delay));
+            assert_eq!(ours.take(SOON), Some(expected(request, delay)));
+        }
+    }
+}

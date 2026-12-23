@@ -96,6 +96,9 @@ invitation works all along.
 `Problem::Room` says why there was no room, and the error log names every
 difference between the players.
 
+With `fit_delay`, the host measures the link to the guest first and takes a
+longer `delay` if the link needs one. `RoomView::delay` has it in play.
+
 A room starts the game without a save or Paks, and with the memory and
 clock that every computer gives it. It never opens the profile, so ordinary
 progress stays as it was, and progress made in a room ends with it. In play

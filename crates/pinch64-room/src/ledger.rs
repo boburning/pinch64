@@ -70,7 +70,7 @@ pub struct Ledger {
     connected: [bool; 4],
     /// The other player's ports; the other connected ones are this player's.
     theirs: [bool; 4],
-    delay: u32,
+    pub delay: u32,
     /// Entries this player took.
     submitted: u32,
     /// Requests whose controllers were handed out.

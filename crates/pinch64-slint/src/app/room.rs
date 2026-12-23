@@ -246,6 +246,7 @@ impl Desktop {
                         address: SocketAddr::new(ip, 0),
                         ports: [Host, Guest, Empty, Empty],
                         delay: DELAY,
+                        fit_delay: true,
                         nearby: true,
                     });
                     drop(desktop);
@@ -395,6 +396,10 @@ impl Desktop {
             self.rooms.compare = None;
         }
         self.rooms.view.waiting = waiting;
+        // Only what is more than usual, and only while there are two.
+        self.rooms.view.late = room
+            .filter(|room| room.delay > DELAY && !departed)
+            .map_or(0, |room| (room.delay * 1000 / 60) as i32);
         self.rooms.view.departed = departed;
         self.rooms.view.theirs = room.is_some_and(|room| room.paused == Some(Asked::There));
         let paused = room.is_some() && self.view.phase == Phase::Paused;
@@ -884,7 +889,12 @@ mod tests {
         play(&room);
         assert!(rig.find("Waiting for the other player…").is_some());
         room.waiting = false;
+        room.delay = DELAY;
         play(&room);
+        assert_eq!(rig.ui.get_room().late, 0);
+        room.delay = 6;
+        play(&room);
+        assert_eq!(rig.ui.get_room().late, 100);
 
         // These would part the two machines.
         for intent in [
@@ -901,6 +911,8 @@ mod tests {
         assert_eq!(ask(Intent::Pause), (Some(true), true));
         settle();
         assert!(rig.find("Pausing for both players…").is_some());
+        let late = "The connection is slow, so your controls answer about 100 ms late.";
+        assert!(rig.find(late).is_some());
         // The other player can be the one who pauses, and who goes on.
         let mut pauses = 0;
         for (asked, says) in [
@@ -1081,6 +1093,7 @@ mod tests {
                     RoomSeat::Empty,
                 ],
                 delay: DELAY,
+                fit_delay: true,
                 nearby: true,
             };
             choose(&host, plan, game);

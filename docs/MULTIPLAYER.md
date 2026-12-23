@@ -586,7 +586,7 @@ slice of these rooms: two players, delay mode, one or more ports each. The
 [player service](../crates/pinch64-player/README.md#rooms) hosts, joins and
 plays a room in real time, and the desktop player has [screens for
 it](../crates/pinch64-slint/README.md#play-with-another-player), where the
-host plays port 1, the guest port 2, and the delay is 2 requests. `pinch64
+host plays port 1, the guest port 2, and the delay is 2 requests or what the link needs. `pinch64
 cartridge room`, in headless builds with the `room` feature, hosts or joins
 with a controller script ([qualification](TESTING.md#network-rooms)).
 
@@ -636,6 +636,14 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   with the controllers at rest. With two players no agreement is needed:
   the one that is left is the only machine that goes on. If the link is cut
   while both still run, each goes on alone.
+- **Delay.** A host can fit the delay to its guest's link. Before it sends
+  the terms it measures ten round trips, leaves out the worst, and takes
+  their length in requests plus one, as the [trial](#host-routed-and-direct-rooms)
+  did, but no less than the delay it was given and at most 15. On a local
+  network that is 2. The delay is then a term like any other and does not
+  change in play. With 25 ms each way on loopback, a host at a fixed delay of
+  2 waited at every request, and with 50 ms both ran 49 requests a second. At
+  the fitted 5 and 8 neither waited in 369 requests.
 - **Pause.** Either player can ask for one in an entry. Both stand still
   after the request where that entry applies, without another message. The
   first further entry of either player resumes both, so one that lags may
@@ -670,8 +678,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
 Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
 the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64
 only. Two real machines over IPv4 and IPv6 stay open, as does building the
-provider for Android. Also left for later slices: choosing the delay from the
-link, three and four players, rejoin, and saves and Paks.
+provider for Android. Also left for later slices: changing the delay during a
+game, three and four players, rejoin, and saves and Paks.
 
 ### Observed envelope
 

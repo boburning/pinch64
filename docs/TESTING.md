@@ -4037,7 +4037,8 @@ contracts, a silent player, and datagrams no player sends. They also cover a
 player who knocks without an invitation, is let in, turned away, gives up or
 is overtaken by the invited one, a computer between two players that passes
 on their numbers, one that tries for a code that fits, and rooms that are
-announced, found and gone again over the loopback interface. They do not
+announced, found and gone again over the loopback interface, and the delay
+that a host takes over a way that is 0, 30 or 250 ms long. They do not
 cover two computers, a real network's multicast, IPv6, a save or Pak, or a halt.
 
 The [player service's room
