@@ -12,7 +12,7 @@
 //!
 //! The declared contract (C2) differs from the reference one:
 //! * no guest cache is modeled, so memory is coherent and CACHE does nothing;
-//! * each engine instruction takes [`TICKS`] CPU ticks;
+//! * each engine instruction takes [`Contract::cpu_half_ticks`];
 //! * the FPU Inexact flag is not maintained by the engine;
 //! * the CPU runs a slice of up to [`Contract::slice`] ticks, then the RSP
 //!   runs to the same time, then the devices due by then act. A slice ends
@@ -20,6 +20,9 @@
 //! * every reference step (a device access, COP0 operation or exception)
 //!   first brings the RSP and then the devices to the CPU's time, and ends
 //!   the slice. It costs the reference step's own tick and stall time;
+//! * a reference step that only the CPU can see ([`cpu_local`]) costs the
+//!   same, but the RSP and the devices stay where they are and the slice
+//!   goes on. It ends there if the step lets a waiting interrupt in;
 //! * a CPU that only waits for an interrupt goes on to the next edge above,
 //!   which can be past the slice's end;
 //! * an RSP word costs [`Contract::rsp_half_ticks`] with no pipeline, and SP
@@ -38,14 +41,13 @@
 
 use super::*;
 
-/// CPU ticks per burst instruction, fixed for every title.
-pub const TICKS: u32 = 2;
-
-/// The timing parameters under test, one pair of values for every title.
+/// The timing parameters under test, one set of values for every title.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Contract {
     /// Longest time in CPU ticks that the CPU runs ahead of the RSP.
     pub slice: u32,
+    /// Cost of an engine instruction in half CPU ticks.
+    pub cpu_half_ticks: u32,
     /// Cost of an RSP word in half CPU ticks.
     pub rsp_half_ticks: u32,
 }
@@ -54,6 +56,7 @@ impl Default for Contract {
     fn default() -> Self {
         Self {
             slice: 3072,
+            cpu_half_ticks: 3,
             rsp_half_ticks: 3,
         }
     }
@@ -213,6 +216,11 @@ pub(crate) struct FlatMode {
     slice_end: u64,
     /// Time the running RSP has reached, in half ticks.
     rsp_time: u64,
+    /// Half ticks of engine instructions that guest time does not show yet.
+    cpu_half: u64,
+    /// A CPU-local reference step is running, so no device may advance.
+    #[serde(skip)]
+    local: bool,
 }
 
 impl FlatMode {
@@ -220,9 +228,16 @@ impl FlatMode {
         self.engaged
     }
 
+    pub(crate) fn holds_devices(&self) -> bool {
+        self.local
+    }
+
     /// Whether a restored contract lets time pass.
     pub(crate) fn valid(&self) -> bool {
-        !self.engaged || self.contract.slice != 0 && self.contract.rsp_half_ticks != 0
+        !self.engaged
+            || self.contract.slice != 0
+                && self.contract.cpu_half_ticks != 0
+                && self.contract.rsp_half_ticks != 0
     }
 
     /// The earliest time at which the guest can next observe the DPC. The
@@ -240,10 +255,33 @@ impl FlatMode {
         if self.engaged {
             hash.update(b"FLAT\0");
             hash.update(self.contract.slice.to_be_bytes());
+            hash.update(self.contract.cpu_half_ticks.to_be_bytes());
             hash.update(self.contract.rsp_half_ticks.to_be_bytes());
             hash.update(self.slice_end.to_be_bytes());
             hash.update(self.rsp_time.to_be_bytes());
+            hash.update(self.cpu_half.to_be_bytes());
         }
+    }
+}
+
+/// Whether the RSP and the devices can neither see nor influence this
+/// instruction: a move of a COP0 register that is not Random, Count, Compare
+/// or Cause, a TLB operation, ERET, any COP1 operation but a load or store,
+/// or LW and SW of MI_INTR_MASK, which only the CPU reads and writes. A read
+/// of Count is one too, since Count follows the CPU's own time.
+fn cpu_local(word: u32, gpr: &[u64; 32]) -> bool {
+    const MI_INTR_MASK: u64 = 0xffff_ffff_a430_000c;
+    match word >> 21 {
+        0x200 if word & 0xffff == 9 << 11 => true,
+        0x200 | 0x204 => {
+            word & 0x7ff == 0 && matches!(word >> 11 & 31, 0 | 2 | 3 | 5 | 10 | 12 | 14)
+        }
+        0x210 => matches!(word, 0x4200_0001 | 0x4200_0002 | 0x4200_0008 | 0x4200_0018),
+        _ if matches!(word >> 26, 0x23 | 0x2b) => {
+            let base = gpr[(word >> 21 & 31) as usize];
+            base.wrapping_add(word as i16 as u64) == MI_INTR_MASK
+        }
+        _ => word >> 26 == 0x11,
     }
 }
 
@@ -252,6 +290,9 @@ pub(crate) struct Flat {
     map: Box<[u32]>,
     mapped: Vec<u32>,
     pub(crate) tlb_dirty: bool,
+    /// The engine left the instruction at the PC to the reference step, and
+    /// it is [`cpu_local`].
+    at_local: bool,
     /// Pages whose map entries now refuse loads and stores because deferred
     /// RDP output may depend on them.
     guarded: Vec<(u64, u64)>,
@@ -283,6 +324,7 @@ impl Flat {
             map: Self::direct_map(ram_bytes),
             mapped: Vec::new(),
             tlb_dirty: false,
+            at_local: false,
             guarded: vec![(0, 0); (ram_bytes / 0x1000).div_ceil(64)],
             any_guarded: false,
             current: crate::dp::CurrentView::default(),
@@ -450,6 +492,8 @@ impl Machine {
             engaged: true,
             slice_end: 0,
             rsp_time: 2 * now,
+            cpu_half: 0,
+            local: false,
         };
         if let Some(flat) = self.flat.as_mut() {
             flat.stats.engaged_at = Some(now);
@@ -706,14 +750,29 @@ impl Machine {
                 retired += count;
                 continue;
             }
-            match self.sync_flat() {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(exit) => break exit,
+            let local = use_engine
+                && self
+                    .flat
+                    .as_mut()
+                    .is_some_and(|flat| std::mem::take(&mut flat.at_local));
+            if !local {
+                match self.sync_flat() {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(exit) => break exit,
+                }
             }
             self.count_flat_step(self.cpu.pc.0);
+            self.flat_mode.local = local;
             let stepped = self.step::<false, false>(None);
-            if !matches!(stepped, Err(ExecutionExit::RdpOutputPending)) {
+            self.flat_mode.local = false;
+            let goes_on = local
+                && stepped.is_ok()
+                && !self
+                    .cop0
+                    .as_ref()
+                    .is_some_and(|cop0| cop0.interrupt_ready(self.rcp_interrupt_requested()));
+            if !goes_on && !matches!(stepped, Err(ExecutionExit::RdpOutputPending)) {
                 // A refused step runs again after the host has drawn. Until
                 // then its slice goes on, so that no interrupt comes first.
                 self.flat_mode.slice_end = 0;
@@ -793,10 +852,16 @@ impl Machine {
         let pc = self.cpu.pc.0;
         self.flat.as_ref()?;
         let displaced = self.displaced_slot();
+        // The instruction after a read of Count may see it a tick later, which
+        // the reference step resolves. Only register arithmetic and stores to
+        // memory are such instructions, so no device sees it.
+        if self.cpu_stall.as_ref()?.count_writeback.is_some() {
+            self.flat.as_mut()?.at_local = true;
+            return None;
+        }
         let cop0 = self.cop0.as_ref()?;
         let stall = self.cpu_stall.as_mut()?;
-        if stall.count_writeback.is_some()
-            || stall.invalidated_fetch
+        if stall.invalidated_fetch
             || stall.interrupt_delay
             || displaced
             || cop0.address_mode().0 != OperatingMode::Kernel
@@ -810,7 +875,8 @@ impl Machine {
             return None;
         }
         let now = self.cpu.time.ticks();
-        let slice = (self.flat_mode.slice_end - now).div_ceil(u64::from(TICKS));
+        let cost = u64::from(self.flat_mode.contract.cpu_half_ticks);
+        let slice = (2 * (self.flat_mode.slice_end - now) - self.flat_mode.cpu_half).div_ceil(cost);
         // A burst can end one instruction late, after a delay slot.
         let budget = request.instruction_budget - retired;
         let left = if request.stop_at.is_some() {
@@ -886,7 +952,9 @@ impl Machine {
         if count != 0 {
             self.cop0.as_mut().expect("checked").tlb.advance_by(count);
             self.cpu_stall.as_mut().expect("checked").cop1_result = None;
-            self.pass_flat_time(now + count * u64::from(TICKS));
+            let halves = self.flat_mode.cpu_half + count * cost;
+            self.flat_mode.cpu_half = halves % 2;
+            self.pass_flat_time(now + halves / 2);
         }
         match exit {
             FlatExit::Publish { physical, store } => {
@@ -931,16 +999,35 @@ impl Machine {
                 self.pass_flat_time(end);
                 Some(0)
             }
-            FlatExit::Step if count == 0 => None,
+            FlatExit::Step if count == 0 => {
+                let local = self
+                    .flat_word(self.cpu.pc.0)
+                    .is_some_and(|word| cpu_local(word, &self.cpu.gpr));
+                self.flat.as_mut().expect("restored").at_local = local;
+                None
+            }
             _ => Some(count),
         }
     }
 
+    /// The instruction at an address that the engine has just looked at.
+    /// Deferred RDP output does not matter, since the engine had it drawn.
+    fn flat_word(&self, pc: u64) -> Option<u32> {
+        let entry = self.flat.as_ref()?.map[(pc as u32 >> 12) as usize];
+        if pc as i32 as i64 as u64 != pc
+            || pc & 3 != 0
+            || entry & UNFILLED != 0
+            || entry & (NO_READ | GUARD_READ) == NO_READ
+        {
+            return None;
+        }
+        let at = (entry & !0xfff | pc as u32 & 0xfff) as usize;
+        let bytes = self.ram.get(at..)?.first_chunk::<4>()?;
+        Some(u32::from_be_bytes(*bytes))
+    }
+
     fn count_flat_step(&mut self, pc: u64) {
-        let word = VirtualAddress(pc)
-            .direct_physical(true)
-            .and_then(|physical| self.ram.get(physical.0 as usize..)?.first_chunk::<4>())
-            .map_or(0, |bytes| u32::from_be_bytes(*bytes));
+        let word = self.flat_word(pc).unwrap_or(0);
         let Some(flat) = self.flat.as_mut() else {
             return;
         };

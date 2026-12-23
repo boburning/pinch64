@@ -899,6 +899,10 @@ impl Machine {
         if let Some(cop0) = self.cop0.as_mut() {
             cop0.advance(time, retirement);
         }
+        #[cfg(feature = "flat-runtime")]
+        if self.flat_mode.holds_devices() {
+            return;
+        }
         if time.ticks() < self.device_deadlines.next {
             debug_assert!(
                 !self.any_device_due(time),

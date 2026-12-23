@@ -117,7 +117,8 @@ impl Options {
     /// `PINCH64_HYBRID=interpret|rsp|prepare`, `PINCH64_HYBRID_CACHE=DIR`,
     /// `PINCH64_HYBRID_FIXED=1`, `PINCH64_HYBRID_COMPILER=clang|cranelift`,
     /// `PINCH64_HYBRID_WITHHOLD=N`, `PINCH64_HYBRID_SLICE=TICKS`,
-    /// `PINCH64_HYBRID_RSP=HALF_TICKS` and `PINCH64_HYBRID_EVERY_LAP=1`.
+    /// `PINCH64_HYBRID_CPU=HALF_TICKS`, `PINCH64_HYBRID_RSP=HALF_TICKS` and
+    /// `PINCH64_HYBRID_EVERY_LAP=1`.
     /// `None` when the runtime is not requested.
     pub fn from_environment() -> Option<Self> {
         let mode = std::env::var("PINCH64_HYBRID").ok()?;
@@ -134,6 +135,9 @@ impl Options {
         let mut contract = Contract::default();
         if let Some(slice) = number("PINCH64_HYBRID_SLICE") {
             contract.slice = slice;
+        }
+        if let Some(cost) = number("PINCH64_HYBRID_CPU") {
+            contract.cpu_half_ticks = cost;
         }
         if let Some(cost) = number("PINCH64_HYBRID_RSP") {
             contract.rsp_half_ticks = cost;

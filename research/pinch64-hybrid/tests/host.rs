@@ -269,6 +269,64 @@ fn slot_guest() -> Vec<u32> {
     words
 }
 
+/// Each pass turns interrupts off, reads Count, reads and writes
+/// MI_INTR_MASK, and turns them on again, with odd instruction counts between. The timer often
+/// matches while they are off, so that the write to Status lets it in. S2
+/// sums the addresses at which interrupts arrive.
+fn masking_guest() -> Vec<u32> {
+    let mut words = vec![mtc0(ZERO, STATUS)];
+    let handler = [
+        mfc0(K0, 14),
+        addu(S2, S2, K0),
+        mfc0(K0, COUNT),
+        immediate(ADDIU, K0, K0, 751),
+        mtc0(K0, COMPARE),
+        immediate(ADDIU, S4, S4, 1),
+        0,
+        0,
+        0,
+        ERET,
+        0,
+    ];
+    put(&mut words, 0x8000, 0x180, &handler);
+    put(&mut words, 0x8010, 0, FILL.as_flattened());
+    words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
+    words.extend([
+        mfc0(K0, COUNT),
+        immediate(ADDIU, K0, K0, 751),
+        mtc0(K0, COMPARE),
+        immediate(ORI, 0, T0, 0x8001),
+        mtc0(T0, STATUS),
+        immediate(LUI, 0, T4, 0xa430),
+        immediate(LUI, 0, T6, 0x8020),
+    ]);
+    let pass = words.len();
+    words.extend([
+        immediate(ADDIU, S1, S1, 1),
+        mfc0(T0, STATUS),
+        immediate(ANDI, T0, T1, 0xfffe),
+        mtc0(T1, STATUS),
+        immediate(LW, T4, T5, 12),
+        addu(S0, S0, T5),
+        mfc0(T5, COUNT),
+        addu(S0, S0, T5),
+        immediate(SW, T4, S1, 12),
+        immediate(ANDI, S1, T2, 7),
+        immediate(ADDIU, T2, T2, 1),
+    ]);
+    words.extend(delay(T2));
+    words.extend([
+        mtc0(T0, STATUS),
+        immediate(ANDI, S1, T3, 0xf),
+        immediate(BNE, T3, 0, SUBMIT_FILL.len() as u32 + 2),
+        immediate(LW, T6, T5, 0),
+    ]);
+    words.extend(SUBMIT_FILL);
+    words.extend([immediate(ADDIU, 0, T2, 50), addu(S0, S0, T5)]);
+    again(&mut words, pass);
+    words
+}
+
 /// The RSP submits long lists and sums DPC_CURRENT and DPC_STATUS. The CPU
 /// only counts, so that it runs whole slices.
 fn list_guest() -> Vec<u32> {
@@ -653,6 +711,68 @@ fn events_keep_their_order_around_drawing_pauses() {
                 .position(|(a, b)| a != b);
             assert_eq!(first, None, "{name}: deferral {defer}, request {request:?}");
         }
+    }
+}
+
+/// Steps that only the CPU can see do not end a slice, and what lets an
+/// interrupt in lets it in at the same instruction for every host.
+#[test]
+fn steps_within_a_slice_do_not_depend_on_the_host() {
+    let digests = |defer, request, restore_every| {
+        let mut run = Run::new(Host {
+            guest: masking_guest,
+            defer,
+            request,
+            restore_every,
+            ..Host::default()
+        });
+        let digests = run.digests();
+        assert!(run.register(S4) > 1000, "{} timers", run.register(S4));
+        assert!(run.pauses > 200, "{} drawing pauses", run.pauses);
+        let (_, stats) = run.machine.flat_engine().unwrap();
+        // Interrupts, submissions and a fill's arrival end slices.
+        assert!(
+            stats.slices < stats.steps / 4,
+            "{} slices, {} steps",
+            stats.slices,
+            stats.steps
+        );
+        digests
+    };
+    let expected = digests(false, None, None);
+    for (defer, request, restore_every) in [
+        (true, None, None),
+        (true, Some(1), None),
+        (false, Some(97), None),
+        (true, Some(13), Some(3)),
+    ] {
+        assert!(
+            digests(defer, request, restore_every) == expected,
+            "deferral {defer}, request {request:?}, restore {restore_every:?}"
+        );
+    }
+}
+
+/// An odd half tick is carried, so that code costs the same however slices,
+/// requests and snapshots divide it.
+#[test]
+fn instructions_cost_one_and_a_half_ticks() {
+    for request in [None, Some(1), Some(7)] {
+        let mut run = Run::new(Host {
+            guest: list_guest,
+            request,
+            ..Host::default()
+        });
+        run.run_until(GuestTime::from_ticks(4_000_000));
+        let start = (run.machine.observe_cpu().time, run.register(S1));
+        run.run_until(GuestTime::from_ticks(5_000_000));
+        let ticks = run.machine.observe_cpu().time.ticks() - start.0.ticks();
+        // A pass is six instructions, and each end can be within a pass.
+        let passes = run.register(S1) - start.1;
+        assert!(
+            ticks.abs_diff(9 * passes) <= 9,
+            "{ticks} in {passes} passes"
+        );
     }
 }
 

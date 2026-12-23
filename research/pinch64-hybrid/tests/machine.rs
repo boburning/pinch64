@@ -152,8 +152,9 @@ fn a_new_machine_continues_from_any_instruction() {
     let mut running = machine(Options::default());
     run_to_pass(&mut running, 100);
     let mut vector = 0;
-    for _ in 0..60 {
-        run(&mut running, 37);
+    for index in 0..60 {
+        // An uneven step, so that checkpoints fall all over the guest's pass.
+        run(&mut running, 37 + index);
         let cpu = running.observe_cpu();
         vector += u32::from(cpu.pc.0 < 0xffff_ffff_8000_0400);
 
