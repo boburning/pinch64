@@ -388,7 +388,8 @@ change to phase A.
 
 **Order of work.** The supplied review's packages are not a schedule. D33
 authorizes two things, as headless research: the factory test and the base
-runtime's gate. Against that:
+runtime's gate. It also bounds one experiment on the publishing wait, in row E
+below. Against that:
 
 | Package in the supplied review | Standing |
 | --- | --- |
@@ -396,7 +397,7 @@ runtime's gate. Against that:
 | B. Resumable prepared CPU execution | The factory test's native-build question exercises interrupts and resumed threads in its replay and live run. The checkpoint with compiled code withheld is not in that question and is not added. No separate start |
 | C. Knowledge connected to one consumer | The factory test's code map is that consumer |
 | D. The runtime in the player | Not authorized. It needs the gate's result and the owner's approval of coarse timing |
-| E. Graphics and output measured and improved | A Steam Deck session reported the split on December 23, and the proposal's [section 5](2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) records it. The owner then confirmed the order of graphics work before CPU work, as [D33](../DECISIONS.md#d33-delivery-boundaries) records. An improvement needs its own decision |
+| E. Graphics and output measured and improved | A Steam Deck session reported the split on December 23, and the proposal's [section 5](2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) records it. The owner then confirmed the order of graphics work before CPU work, as [D33](../DECISIONS.md#d33-delivery-boundaries) records. D33 also bounds one research-only experiment on the publishing wait. Any other improvement, and adopting that one, needs its own decision |
 | F. More games, profiles, platforms and enhancements | Not authorized. Phases B to E of the proposal cover it |
 
 **Deferred.** Whole functions ahead of time as the only unit. A universal IR.
