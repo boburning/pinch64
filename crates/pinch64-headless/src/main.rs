@@ -634,6 +634,8 @@ enum CartridgeAction {
         #[command(flatten)]
         pictures: Box<run::PictureOptions>,
         #[command(flatten)]
+        routes: Box<run::RouteOptions>,
+        #[command(flatten)]
         paks: Box<run::PakOptions>,
         #[command(flatten)]
         voice: Box<run::VoiceOptions>,
@@ -997,6 +999,7 @@ fn main() -> ExitCode {
                     save_out,
                     states,
                     pictures,
+                    routes,
                     paks,
                     voice,
                     mouse,
@@ -1050,6 +1053,7 @@ fn main() -> ExitCode {
                     scanout: scanout.as_ref(),
                     states: &states,
                     pictures: &pictures,
+                    routes: &routes,
                     save: save.as_deref(),
                     save_out: save_out.as_deref(),
                     paks: &paks,

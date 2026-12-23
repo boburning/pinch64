@@ -238,7 +238,30 @@ fn parse(bytes: &[u8]) -> Result<(Header, &[u8]), String> {
             Some((scale, rest))
         })
         .ok_or_else(damaged)?;
+    // The machine state follows the header at once. A further line of the
+    // header's kind is one this build does not write: say so here, before
+    // the machine state's decoder takes it for another build's bytes.
+    if let Some(extra) = header_line(snapshot) {
+        return Err(format!(
+            "the state file's header has a line this build does not read, `{extra}`, after `render-scale`"
+        ));
+    }
     Ok((Header { request, scale }, snapshot))
+}
+
+/// The first line of `bytes`, if it reads as a header line: a name of
+/// lowercase letters and hyphens, a space and a value. The machine state's
+/// own tag does not: it has no space before its first byte that is neither
+/// a letter nor a hyphen.
+fn header_line(bytes: &[u8]) -> Option<&str> {
+    let end = bytes.iter().position(|&byte| byte == b'\n')?;
+    let line = std::str::from_utf8(&bytes[..end]).ok()?;
+    let (name, _) = line.split_once(' ')?;
+    let named = !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'-');
+    named.then_some(line)
 }
 
 /// What the report says of one state file.
@@ -533,6 +556,49 @@ mod tests {
                 damaged,
                 "{:?}",
                 String::from_utf8_lossy(covered)
+            );
+        }
+    }
+
+    #[test]
+    fn a_further_header_line_is_named_and_not_taken_for_machine_state() {
+        // A digest that holds, over a header with a line too many.
+        for extra in [
+            "render-scale 1",
+            "render-scale 2",
+            "request 2",
+            "cheats none",
+            "x ",
+        ] {
+            let covered = format!("request 2\nrender-scale 2\n{extra}\nsnapshot bytes");
+            let mut file = format!("{TAG} 1\nsha256 {}\n", sha256_hex(covered.as_bytes()));
+            file.push_str(&covered);
+            assert_eq!(
+                parse(file.as_bytes()),
+                Err(format!(
+                    "the state file's header has a line this build does not read, `{extra}`, after `render-scale`"
+                )),
+                "{extra:?}"
+            );
+        }
+        // Machine state is not a header line, whatever its first bytes.
+        for snapshot in [
+            &b"pinch64/cartridge-snapshot/v5\0 and more\n"[..],
+            b"snapshot\nbytes\0",
+            b"snapshot bytes",
+            b"Snapshot bytes\n",
+            b"render-scale\n",
+            b" 2\n",
+            b"render_scale 2\n",
+            b"\xff\xfe 2\n",
+            b"",
+        ] {
+            let file = encode(&rendered(2), snapshot);
+            assert_eq!(
+                parse(&file),
+                Ok((rendered(2), snapshot)),
+                "{:?}",
+                String::from_utf8_lossy(snapshot)
             );
         }
     }
