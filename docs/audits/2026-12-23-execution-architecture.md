@@ -1,8 +1,10 @@
 # Execution architecture — December 23, 2026
 
-**Agreed design direction.** The owner agreed this on December 23, 2026 as the
-architecture that prepared and native execution work follows. It authorizes no
-work and changes no [decision](../DECISIONS.md). [D29](../DECISIONS.md#d29-delivery-boundaries),
+**Design direction, recorded at the owner's request.** On December 23, 2026 the
+owner asked for the supplied review and the second review's adjustments to be
+consolidated as the agreed architecture for prepared and native execution. The
+owner has not reviewed this wording. It authorizes no work and changes no
+[decision](../DECISIONS.md). [D29](../DECISIONS.md#d29-delivery-boundaries),
 [D30](../DECISIONS.md#d30-delivery-boundaries) and [D33](../DECISIONS.md#d33-delivery-boundaries)
 decide what may be built. The [architecture guide](../ARCHITECTURE.md) owns the
 contracts, and where this record and the guide differ the guide applies until
@@ -20,8 +22,8 @@ It consolidates two inputs:
   and each held. [Section 14](#14-what-was-checked) lists them.
 
 Most of what follows the guide already says. Each section names the guide's
-section and then says what is new. [Section 13](#13-where-the-two-inputs-differed)
-lists where the inputs differed and what was settled.
+section and, where it adds something, says what is new. [Section 13](#13-where-the-two-inputs-differed)
+lists where the inputs differed and the direction recorded for each.
 
 ## 1. Summary
 
@@ -32,8 +34,8 @@ lists where the inputs differed and what was settled.
 - **A contract is not a technique.** What a session promises about timing,
   memory and interrupts is chosen at launch. Interpreting, compiling on demand
   and compiling ahead are ways to keep that promise, and none may change it.
-- **Compiled code can stop and resume anywhere the guest can.** The unit of
-  compilation is free: a function, a loop or a region.
+- **Compiled code can stop and resume at every boundary the guest exposes.**
+  The unit of compilation is free: a function, a loop or a region.
 - **One owner for memory, devices and guest time.** A CPU engine borrows the
   machine. A renderer and a compiler worker never schedule the guest.
 - **Knowledge about a game is a set of small records** with a source and a
@@ -42,8 +44,9 @@ lists where the inputs differed and what was settled.
 - **Curated per-game data is optional.** It enters by the same checks as
   anything a tool derives.
 - **Boundaries are built when a consumer needs them,** not ahead of one.
-- **Coarse timing is qualified first.** It is the nearest gain and the one
-  link no exact check covers.
+- **Coarse timing is qualified ahead of any player work,** alongside the
+  factory test as D33 orders. It is the nearest gain and the one link no exact
+  check covers.
 
 ## 2. What stays
 
@@ -59,9 +62,10 @@ lists where the inputs differed and what was settled.
 | Headless tools and the compatibility inventory | Extend. A kit points to the inventory and adds no second rating |
 
 The guide already permits separately qualified runtimes with their own live
-layout and scheduler, and requires no universal IR, plugin framework or second
-permanent engine ([ownership](../ARCHITECTURE.md#ownership)). That restraint
-stays.
+layout and scheduler ([product and host boundary](../ARCHITECTURE.md#product-and-host-boundary)).
+It requires no universal IR ([ownership](../ARCHITECTURE.md#ownership)), and
+[D29](../DECISIONS.md#d29-delivery-boundaries) requires no plugin framework or
+second permanent engine. That restraint stays.
 
 ## 3. Structure
 
@@ -103,8 +107,9 @@ a timing-contract change can invalidate code whose bytes match
   returns to the core. **Which instructions fall in each class is part of the
   contract, with a version.** An emitter that could run more of them inline
   still charges and orders them as the contract says.
-- Exact stays the default. Coarse timing reaches a player only as a named,
-  opt-in mode after its gate, as D33 records.
+- Exact stays the default. The owner intends coarse timing only as a named,
+  opt-in mode. It needs its gate's result and then the owner's recorded
+  approval, as D33 says. D23 does not allow it today.
 - Fallback between compiled and interpreted code stays inside the active
   contract. Automatic quality control never selects a contract.
 - No promise that one coarse contract suits every title. Launch resolution
@@ -140,7 +145,7 @@ runtime to go on. The existing `RunRequest` and `ExecutionExit` are the model.
 6. **The unit is free:** functions, loops or larger regions, wherever they pay
    without weakening the points above.
 
-The cases a prepared CPU path shows before games depend on it: a timer or
+The cases a prepared CPU path has to show before it is adopted: a timer or
 exception entry, a return to a resume PC that is no function entry, an unknown
 indirect target that runs interpreted and returns to compiled code, and a
 checkpoint that continues with the compiled code withheld. Pending device
@@ -162,8 +167,10 @@ effects and delay-slot state are part of each.
   lives outside it is a separate runtime contract, as D30 says. It first shows
   a benefit that pays for its service, callback, scheduler and snapshot duties.
 
-The proposal's CPU switch says "whole functions compiled ahead of time". Read
-that as one unit among those above. Phase A's measures and gate are unchanged.
+The proposal's CPU switch says "whole functions compiled ahead of time". Phase
+A stays as written, including its measure of instructions that ran inside a
+compiled mapped function. For later work a whole function is one unit among
+those above.
 
 ## 6. One authority for memory, scheduling and effects
 
@@ -260,10 +267,11 @@ a budget, and publish only results whose inputs still hold.
 interfaces are extracted for what a gameplay proof actually consumes
 ([prepared native runtime](../ARCHITECTURE.md#prepared-native-runtime)).
 
-**Settled here:** the base runtime needs no new session interface. On the
+**Direction here:** the base runtime needs no new session interface. On the
 research branch it runs inside `Machine`, so the session that owns the machine
-already owns it. What it needs from the player is the runtime and contract
-named at launch and in reports.
+already owns it. It still needs runtime identity, contract version and
+qualified capabilities exposed to launch, progress, reports and controls, as
+the guide requires.
 
 Build the interface when a runtime that is not that machine exists, for
 example one with replaced kernel services. It would then expose only this:
@@ -332,9 +340,9 @@ are enough for early qualification, as [D31](../DECISIONS.md#d31-delivery-bounda
 "Fallback exists" does not mean any switch can be turned off in mid-game. One
 direction already happens in every run of the research runtime: the boot ROM
 runs on the unchanged core, and the runtime takes over at the game's first
-instruction from RDRAM. The other direction, coarse to Exact, is not proved.
-The coarse contract models no cache, so what the exact machine's caches should
-hold at that point is not defined.
+instruction from RDRAM. No coarse-to-Exact conversion exists on the branch.
+This record infers, untested, that it would have to invent state the coarse
+contract does not keep, such as cache contents and the FPU Inexact flag.
 
 ## 12. Evidence
 
@@ -368,11 +376,11 @@ change to phase A.
 
 ## 13. Where the two inputs differed
 
-| Point | The supplied review | Settled |
+| Point | The supplied review | Direction recorded |
 | --- | --- | --- |
 | Whether the work is worth doing | Qualitative acceptance for six packages, with no thresholds or stop rules | D33's two gates decide: the [factory test](2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) and the [base runtime's gate](2026-12-22-native-builds-proposal.md#7-the-base-runtime). This record adds none |
-| Qualifying coarse timing | Assumed done before its player package | First. It is the base runtime's gate and the nearest gain |
-| When compiled CPU work happens | Second package, before graphics measurement | Inside the factory test's native-build question. Beyond that, not ahead of the split of emulation-thread time on a hardware GPU. The CPU interpreter measured 18–35% of that thread with a software GPU |
+| Qualifying coarse timing | Assumed done before its player package | Ahead of any player work, alongside the factory test as D33 orders. It is the base runtime's gate and the nearest gain |
+| When compiled CPU work happens | Second package. Graphics is a later package, to be measured and improved independently | Inside the factory test's native-build question. Beyond that, not ahead of the split of emulation-thread time on a hardware GPU. The CPU interpreter measured 18–35% of that thread with a software GPU |
 | Session interface | Extract before integrating another runtime | Only when a runtime that is not `Machine` exists. [Section 9](#9-session-interface) |
 | Unit of compilation | Free, with resumability required | Adopted. The proposal's "whole functions" is one unit among others |
 | Replay | Check both directions | Adopted as design. The factory test is unchanged for now |
@@ -386,15 +394,16 @@ runtime's gate. Against that:
 | Package in the supplied review | Standing |
 | --- | --- |
 | A. Contracts and ownership made concrete | Small. The classification in [section 4](#4-contract-and-technique) belongs with work on the base runtime's gate |
-| B. Resumable prepared CPU execution | The factory test's native-build question covers it. No separate start |
+| B. Resumable prepared CPU execution | The factory test's native-build question exercises interrupts and resumed threads in its replay and live run. The checkpoint with compiled code withheld is not in that question and is not added. No separate start |
 | C. Knowledge connected to one consumer | The factory test's code map is that consumer |
 | D. The runtime in the player | Not authorized. It needs the gate's result and the owner's approval of coarse timing |
-| E. Graphics and output measured and improved | The split measurement is under way. An improvement needs its own decision |
+| E. Graphics and output measured and improved | A Steam Deck session reported the split on December 23. It is not yet recorded in the repository. An improvement needs its own decision |
 | F. More games, profiles, platforms and enhancements | Not authorized. Phases B to E of the proposal cover it |
 
 **Deferred.** Whole functions ahead of time as the only unit. A universal IR.
 A plugin interface or externally loaded game plugins. A service-replacement
-runtime without a measured benefit and a continuation proof. Switching
+runtime without a measured benefit and a continuation proof; phase A's one
+trial of the kernel switch in its outcome table is unchanged. Switching
 contracts during play. Universal checkpoint compatibility. Arbitrary
 combinations of timing, kernel, renderer and patch switches. Published code
 maps. A mandatory catalogue or complete map. Removing the frozen native CPU
