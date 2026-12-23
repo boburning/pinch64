@@ -188,6 +188,8 @@ jobs:
         run: |
           cargo clippy --locked -p pinch64-headless -p pinch64-core --all-targets -- -D warnings
           cargo clippy --locked -p pinch64-headless --features native-rsp --all-targets -- -D warnings
+      - name: Lint the opt-in network room command
+        run: cargo clippy --locked -p pinch64-headless --features room --all-targets -- -D warnings
 
       - name: Run the libretro native CPU and renderer checks
         # Here, not with the other rendered checks, to balance the jobs.
@@ -221,6 +223,8 @@ jobs:
         run: |
           cargo test --locked -p pinch64-core --lib
           cargo test --locked -p pinch64-headless --features native-rsp --test cartridge_run rsp_
+      - name: Play a network room between two processes
+        run: cargo test --locked -p pinch64-headless --features room --test cartridge_run room::
       - name: Build the headless executable
         run: cargo build --locked -p pinch64-headless
       - name: Run the workspace tests

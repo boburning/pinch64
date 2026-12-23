@@ -1785,7 +1785,8 @@ Check `format` before interpreting a report. Startup stages are
 (including image or save rejection), `input` (script or movie loading or validation, a movie whose request
 count differs from `--fields`, or a roundtrip boundary outside the request budget),
 `contract` (`cartridge rollback` writing its session contract or refusing
-another peer's) and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
+another peer's), `room` (`cartridge room` not meeting the other player or its
+terms) and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
 Other startup failures, including Vulkan initialization failures, give
 `error`. Details on stderr can include local paths. A halt during the first
 request still produces the ordinary run report. Usage errors exit 2 before
@@ -4002,6 +4003,35 @@ to its last confirmed request. The Rumble Pak guest checks motor
 publication the same way. The tests do not cover a repair that fails, a
 published request that runs again differently, a card whose bytes depend
 on its earlier contents, or Controller Paks in a delay session.
+
+### Network rooms
+
+`pinch64 cartridge room` (headless builds with `--features room`) plays a
+script with another process through [`pinch64-room`](MULTIPLAYER.md#two-player-rooms):
+
+```sh
+pinch64 cartridge room --host 192.0.2.7:0 --invite-out room.invite \
+  --guest-port 2 --delay 3 --fields 900 --input host.script game.z64
+pinch64 cartridge room --join room.invite --fields 900 --input guest.script game.z64
+```
+
+Each side reads only its own ports from its script and reports every
+request's [replay trace](#headless-cartridge-field-runs) line. The
+independent expectation is one `cartridge run --replay-trace` of both
+scripts merged, with every entry the delay later and the connected ports at
+rest before that. JSON reports also give why the other player left, the
+first request (counted from 1) with its controllers at rest, and the longest
+wait for its entry. Requests run as fast as both machines allow, so this
+says nothing about play at real time. The invitation file admits its
+reader. Keep it out of logs and delete it afterwards.
+
+The authored tests compare both processes over loopback with the plain run
+for several seat splits and delays 1, 2 and 15, each with other states
+scripted on the ports that are not its own, with a guest that leaves early,
+and with RDP work under `rdp`. The crate's own tests cover lost, repeated
+and reordered datagrams, wrong invitations, differing contracts, a silent
+player, and datagrams no player sends. They do not cover two computers,
+IPv6, a save or Pak, or a halt.
 
 ### Focused regression cases
 

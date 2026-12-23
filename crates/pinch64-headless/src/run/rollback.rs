@@ -825,17 +825,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     }
     let (script, _) =
         super::load_script(options.input, false).inspect_err(|_| fail(StartupStage::Input))?;
-    let [pak, second, third, fourth] = paks::identities(&session, &Default::default());
-    let mut start = Start::Boot {
-        expansion_pak: hardware.expansion_pak,
-        eeprom_mode: hardware.eeprom_mode,
-        save: save_id,
-        clock: session
-            .cartridge_clock()
-            .map(|clock| Start::clock_blocks(&clock)),
-        pak,
-        ports: [second, third, fourth],
-    };
+    let mut start = booted(&session, hardware, save_id);
     let label = options.input.display().to_string();
     let (script, clock) = super::check_script(
         &label,
@@ -887,24 +877,8 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             ));
         }
     }
-    let renderer = if options.render {
-        // The renderer is attached by this crate's own `rdp` feature, which
-        // pinch64-host's can be enabled without.
-        let available = if cfg!(feature = "rdp") {
-            pinch64_host::session::renderer_build()
-        } else {
-            None
-        };
-        let Some(renderer) = available else {
-            fail(StartupStage::Renderer);
-            return Err(String::from(
-                "--render: this build has no renderer; rebuild pinch64-headless with --features rdp",
-            ));
-        };
-        Some(renderer)
-    } else {
-        None
-    };
+    let renderer =
+        contract_renderer(options.render).inspect_err(|_| fail(StartupStage::Renderer))?;
     let contract = Contract::new(&ContractParts {
         core: &pinch64_core::snapshot_schema(),
         host: &pinch64_host::session::host_build(),
@@ -1249,6 +1223,43 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
     } else {
         ExitCode::FAILURE
     })
+}
+
+/// The boot of a session that has not run yet, for its contract.
+pub(super) fn booted(
+    session: &CartridgeSession,
+    hardware: LaunchHardware,
+    save: Option<String>,
+) -> Start {
+    let [pak, second, third, fourth] = paks::identities(session, &Default::default());
+    Start::Boot {
+        expansion_pak: hardware.expansion_pak,
+        eeprom_mode: hardware.eeprom_mode,
+        save,
+        clock: session
+            .cartridge_clock()
+            .map(|clock| Start::clock_blocks(&clock)),
+        pak,
+        ports: [second, third, fourth],
+    }
+}
+
+/// The renderer a contract names: none unless the session renders.
+pub(super) fn contract_renderer(render: bool) -> Result<Option<[u8; 32]>, String> {
+    if !render {
+        return Ok(None);
+    }
+    // The renderer is attached by this crate's own `rdp` feature, which
+    // pinch64-host's can be enabled without.
+    cfg!(feature = "rdp")
+        .then(pinch64_host::session::renderer_build)
+        .flatten()
+        .map(Some)
+        .ok_or_else(|| {
+            String::from(
+                "--render: this build has no renderer; rebuild pinch64-headless with --features rdp",
+            )
+        })
 }
 
 /// Read the Controller Pak of each port, refusing a port with two Paks and

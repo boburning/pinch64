@@ -38,7 +38,7 @@ fn with_sram(mut rom: Vec<u8>) -> Vec<u8> {
 /// audio whenever AI has room, so that RDRAM, the picture and the sound
 /// all depend on the whole input history. With `save`, also write the sum
 /// to SRAM after each poll.
-fn history_image(save: bool) -> Vec<u8> {
+pub(super) fn history_image(save: bool) -> Vec<u8> {
     let mut code = poll_four_ports();
     code.push(0x3c08_a450); // t0 = AI
     for (offset, value) in [(0x10, DACRATE), (0x14, 15), (0x08, 1)] {
@@ -86,7 +86,7 @@ fn history_image(save: bool) -> Vec<u8> {
 
 /// Four connected ports whose states change at different rates, so that
 /// repeating a late port's last state mispredicts often.
-fn history_script(fields: u32) -> String {
+pub(super) fn history_script(fields: u32) -> String {
     let mut script = String::new();
     for field in 0..fields {
         script.push_str(&format!("{field} {:#06x} 0 0\n", (field % 4) << 12));
@@ -130,7 +130,7 @@ fn rollback_json_with(command: &mut Command, image: &Path, extra: &[&str]) -> (O
     (output, json)
 }
 
-fn traces(report: &Value) -> Vec<String> {
+pub(super) fn traces(report: &Value) -> Vec<String> {
     report["fields"]
         .as_array()
         .unwrap()
@@ -289,7 +289,7 @@ fn a_rendered_rollback_session_reports_the_plain_runs_pictures() {
 /// `hot_loop`, port 2's byte is instead added to the colour 1024 times in
 /// a loop, so generated code computes the RDP's input.
 #[cfg(feature = "rdp")]
-fn input_rectangle_image(hot_loop: bool) -> Vec<u8> {
+pub(super) fn input_rectangle_image(hot_loop: bool) -> Vec<u8> {
     const DRAW: u32 = RDP_LIST + 128;
     const COUNTER: u32 = DRAW + 64;
     let mut code = poll_four_ports();
@@ -582,7 +582,7 @@ fn a_rollback_session_publishes_the_confirmed_save() {
 
 /// `script` (from [`history_script`]) with every entry `by` requests
 /// later and all four ports connected at rest before, cut at `fields`.
-fn delayed_script(script: &str, by: u32, fields: u32) -> String {
+pub(super) fn delayed_script(script: &str, by: u32, fields: u32) -> String {
     let mut delayed = String::from("0 0x0000 0 0\n");
     for port in 2..=4 {
         delayed.push_str(&format!("0 port {port} 0x0000 0 0\n"));
