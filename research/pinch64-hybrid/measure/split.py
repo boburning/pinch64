@@ -125,6 +125,45 @@ def split(directory, key):
         f"  whole field {per_field(off_field)}"
     )
     print(f"  loop runs {slot[26] / timed['fields']:.1f} a field")
+    if len(slot) > 112:
+        inside(slot, ns, per_field, timed["fields"])
+
+
+PHASES = [
+    "rotate the frame context",
+    "take the commands",
+    "sync: read the machine's RDRAM and compare",
+    "sync: get RDRAM access from the renderer",
+    "sync: write, release and hidden RDRAM",
+    "enqueue the commands",
+    "extend: flush, and run the machine to a joined draw",
+    "publish: get RDRAM access from the renderer",
+    "publish: read back and release",
+    "publish: read hidden RDRAM",
+    "publish: compare and build the writes",
+    "publish: read TMEM",
+    "publish: give the machine the result",
+]
+SITES = ["draw", "publish", "scan-out"]
+
+
+def inside(slot, ns, per_field, fields):
+    """Print where each host step that calls the renderer spends its time."""
+    print("inside the renderer calls, ms per field in the timed run, as CPU and off the CPU:")
+    for site, name in enumerate(SITES):
+        print(f"  {name}: {slot[110 + site] / fields:.1f} calls a field")
+        cpu_sum = wall_sum = 0
+        for at, label in enumerate(PHASES):
+            base = 32 + 2 * (site * len(PHASES) + at)
+            cpu, wall = slot[base], ns(base + 1)
+            cpu_sum += cpu
+            wall_sum += wall
+            if cpu or wall:
+                print(f"    {label:<52} {per_field(cpu)} {per_field(wall - cpu)}")
+        print(f"    {'sum of the phases':<52} {per_field(cpu_sum)} {per_field(wall_sum - cpu_sum)}")
+        if name == "scan-out":
+            cpu, wall = slot[27], ns(28)
+            print(f"    {'whole scan-out, with the phases above':<52} {per_field(cpu)} {per_field(wall - cpu)}")
 
 
 def main():

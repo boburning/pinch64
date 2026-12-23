@@ -976,13 +976,18 @@ pub struct CartridgeSession {
 
 // Measurement only: see `pinch64_core::flat::PROFILE`.
 #[cfg(feature = "flat-runtime")]
-use pinch64_core::flat::{profile_both_add, profile_both_now};
+pub(crate) use pinch64_core::flat::{profile_both_add, profile_both_now};
 #[cfg(not(feature = "flat-runtime"))]
-fn profile_both_now() -> (u64, u64) {
+pub(crate) fn profile_both_now() -> (u64, u64) {
     (0, 0)
 }
 #[cfg(not(feature = "flat-runtime"))]
-fn profile_both_add(_cpu: usize, _wall: usize, _since: (u64, u64)) {}
+pub(crate) fn profile_both_add(_cpu: usize, _wall: usize, _since: (u64, u64)) {}
+/// Measurement only: which host step calls the renderer. 0 is a draw the
+/// machine waits for, 1 a publication of deferred output, 2 a scan-out.
+#[cfg(feature = "rdp")]
+pub(crate) static RENDER_SITE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 impl CartridgeSession {
     /// Authenticate and cold-boot `image`. `save` restores committed bytes for the
@@ -1859,6 +1864,7 @@ impl CartridgeSession {
                         .renderer
                         .as_mut()
                         .expect("only an attached renderer selects host RDP output");
+                    RENDER_SITE.store(0, std::sync::atomic::Ordering::Relaxed);
                     let since = profile_both_now();
                     let completed = renderer.complete(
                         &mut self.machine,
@@ -1898,6 +1904,7 @@ impl CartridgeSession {
     /// machine or the request ends. Returns whether there was any.
     #[cfg(feature = "rdp")]
     fn publish_deferred(&mut self) -> Result<bool, CartridgeField> {
+        RENDER_SITE.store(1, std::sync::atomic::Ordering::Relaxed);
         let since = profile_both_now();
         let done = self.publish_deferred_inner();
         profile_both_add(20, 23, since);
@@ -1925,10 +1932,14 @@ impl CartridgeSession {
             return halted;
         }
         #[cfg(feature = "rdp")]
-        if let Some(renderer) = self.renderer.as_mut()
-            && let Err(error) = renderer.scan_out(&mut self.machine, self.pictures)
-        {
-            return self.halt(Halt::Render(error));
+        if let Some(renderer) = self.renderer.as_mut() {
+            RENDER_SITE.store(2, std::sync::atomic::Ordering::Relaxed);
+            let since = profile_both_now();
+            let scanned = renderer.scan_out(&mut self.machine, self.pictures);
+            profile_both_add(27, 28, since);
+            if let Err(error) = scanned {
+                return self.halt(Halt::Render(error));
+            }
         }
         CartridgeField::Field
     }

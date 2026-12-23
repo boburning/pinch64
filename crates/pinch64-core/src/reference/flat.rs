@@ -68,8 +68,8 @@ pub static RDP_WORDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 /// [burst_flat, engine.burst, engine.rsp, step, sync_flat, run_flat], then
 /// the counts of bursts and steps.
 pub static PROFILE_CLOCK: std::sync::OnceLock<fn() -> u64> = std::sync::OnceLock::new();
-pub static PROFILE: [std::sync::atomic::AtomicU64; 32] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 32];
+pub static PROFILE: [std::sync::atomic::AtomicU64; 128] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 128];
 /// The kind of the RSP task that started last: 1 graphics, 2 audio, 0 other.
 pub static TASK_KIND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn kind_offset() -> usize {

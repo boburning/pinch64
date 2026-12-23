@@ -32,6 +32,26 @@ use pinch64_rdp::{
     RenderScale, Scanout, ScanoutImage, ViRegister,
 };
 
+// Measurement only: see `pinch64_core::flat::PROFILE`. Thirteen phases for
+// each of three calling steps, as a CPU ns slot and then a tick slot, from
+// slot 32. Slots 110 to 112 count the calls of each step.
+const PHASES: usize = 13;
+fn phase(at: usize, since: (u64, u64)) -> (u64, u64) {
+    let site = crate::cartridge::RENDER_SITE.load(std::sync::atomic::Ordering::Relaxed);
+    let slot = 32 + 2 * (site * PHASES + at);
+    crate::cartridge::profile_both_add(slot, slot + 1, since);
+    crate::cartridge::profile_both_now()
+}
+fn count_site() {
+    let site = crate::cartridge::RENDER_SITE.load(std::sync::atomic::Ordering::Relaxed);
+    // A zero-length region adds nothing, so count through the tick slot of an
+    // unused pair instead: one tick per call would not be a count.
+    #[cfg(feature = "flat-runtime")]
+    pinch64_core::flat::PROFILE[110 + site].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "flat-runtime"))]
+    let _ = site;
+}
+
 mod readback;
 
 // Long fields can require thousands of separate GPU readbacks (#773).
@@ -377,6 +397,7 @@ impl Renderer {
         machine: &mut Machine,
         compare: impl FnOnce(&[u8], &[u8]),
     ) -> Result<bool, RenderError> {
+        let mut at = crate::cartridge::profile_both_now();
         let written = machine.take_rdram_writes_for_rdp();
         let check_storage = written.is_none();
         let full = 0..self.rdram.len() as u32;
@@ -398,9 +419,11 @@ impl Renderer {
         let filtered = check_storage
             && machine.observe_bytes(pinch64_core::PhysicalAddress(0), self.scratch.len())
                 != Some(self.scratch.as_slice());
+        at = phase(2, at);
         if !std::mem::take(&mut self.synced) {
             // The renderer's contents are unknown: send everything.
             let mut access = self.rdp.rdram().map_err(RenderError::Renderer)?;
+            at = phase(3, at);
             access
                 .write(0, &self.scratch)
                 .expect("renderer RDRAM has the machine's size");
@@ -413,6 +436,7 @@ impl Renderer {
             #[cfg(debug_assertions)]
             self.check_synced(machine)?;
             self.synced = true;
+            phase(4, at);
             return Ok(filtered);
         }
         // Both views are complete here. Compare before overwriting the
@@ -427,8 +451,10 @@ impl Renderer {
                     .map(|run| start + run.start..start + run.end),
             );
         }
+        at = phase(2, at);
         if !runs.is_empty() {
             let mut access = self.rdp.rdram().map_err(RenderError::Renderer)?;
+            at = phase(3, at);
             for run in &runs {
                 access
                     .write(run.start, &self.scratch[run.clone()])
@@ -457,6 +483,7 @@ impl Renderer {
         #[cfg(debug_assertions)]
         self.check_synced(machine)?;
         self.synced = true;
+        phase(4, at);
         Ok(filtered)
     }
 
@@ -500,16 +527,23 @@ impl Renderer {
         // The previous publication retired its GPU work and released all
         // mappings. Rotate before taking more commands so a failure leaves
         // the new submission pending. This never advances the VI.
+        count_site();
+        let mut at = crate::cartridge::profile_both_now();
         if self.publications_in_context == PUBLICATIONS_PER_CONTEXT {
             self.rotate_frame_context()?;
         }
+        at = phase(0, at);
         let capture = Self::take_capture(machine)?;
         let load_only = draw_budget.is_some() && capture.loads_only();
         let budget = draw_budget.filter(|&budget| {
             budget > 1 && (load_only || capture.draws_only()) && machine.can_extend_pending_draw()
         });
+        phase(1, at);
+        // The sync times its own phases 2 to 4.
         let filtered = self.sync(machine)?;
+        let at = crate::cartridge::profile_both_now();
         let mut targets = self.enqueue_capture(&capture)?;
+        let at = phase(5, at);
         let mut progress = RdpDrawProgress::default();
         if let Some(budget) = budget.filter(|_| load_only || !targets.is_empty()) {
             // Keep the pass boundary. The first pass reads the synchronized
@@ -526,7 +560,9 @@ impl Renderer {
                 targets = self.enqueue_capture(&next)?;
             }
         }
+        phase(6, at);
         // Unrelated DMA pages stay recorded for the next ordinary sync.
+        // The publication times its own phases 7 to 12.
         self.publish(machine, targets, filtered)?;
         self.publications_in_context += 1;
         if let Some(draws) = &mut self.draws {
@@ -651,19 +687,23 @@ impl Renderer {
         targets: Vec<Range<usize>>,
         filtered: bool,
     ) -> Result<(), RenderError> {
+        let mut at = crate::cartridge::profile_both_now();
         let access = self.rdp.rdram().map_err(RenderError::Renderer)?;
+        at = phase(7, at);
         for range in &targets {
             access
                 .read(range.start, &mut self.scratch[range.clone()])
                 .expect("targets lie within RDRAM");
         }
         access.finish().map_err(RenderError::Renderer)?;
+        at = phase(8, at);
         for range in &targets {
             let values = hidden_range(range);
             self.rdp
                 .read_hidden_rdram(values.start, &mut self.hidden_scratch[values.clone()])
                 .map_err(RenderError::Renderer)?;
         }
+        at = phase(9, at);
         #[cfg(debug_assertions)]
         self.check_targets(&targets)?;
         // The machine's own bound decides when deferred output is observed,
@@ -714,6 +754,7 @@ impl Renderer {
                 ),
             );
         }
+        at = phase(10, at);
         // Only loads change TMEM and each reads RDRAM, so every change ends a
         // submission here: returning it keeps the machine's record current.
         let tmem: Box<[u8; RDP_TMEM_BYTES]> = self
@@ -723,6 +764,7 @@ impl Renderer {
             .into_boxed_slice()
             .try_into()
             .expect("TMEM has its fixed size");
+        at = phase(11, at);
         machine
             .finish_rdp_submission(RdpCompletion {
                 writes: &writes,
@@ -736,6 +778,7 @@ impl Renderer {
             self.hidden[values.clone()].copy_from_slice(&self.hidden_scratch[values]);
         }
         self.synced = true;
+        phase(12, at);
         Ok(())
     }
 
@@ -779,6 +822,7 @@ impl Renderer {
         machine: &mut Machine,
         picture: bool,
     ) -> Result<(), RenderError> {
+        count_site();
         // Drop any earlier candidate if synchronization or publication fails.
         let mut readback = std::mem::take(&mut self.readback);
         let registers = machine

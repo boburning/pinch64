@@ -48,3 +48,18 @@ Shares are of the untimed run's thread CPU time from field 300 to the last.
 Regions inside the machine loop are timed with the time stamp counter. If the
 script reports that the thread was off the CPU for more than a few percent of
 the loop, those shares hold waiting time and are not CPU shares.
+
+## Inside the renderer calls
+
+A second set of timers splits the host steps that call the renderer: a draw
+the machine waits for, a publication of deferred output, and scan-out. Each is
+split into phases, and the script prints each phase's CPU time and the time
+the thread was off the CPU in it, per field. "Get RDRAM access from the
+renderer" is where the renderer retires all submitted work before the host may
+read or write guest memory.
+
+Read the phases from this build and the shares above from the build before it:
+the phase timers add cost that the script's correction does not remove, so
+this build's shares are slightly off. "Extend" runs guest code inside a draw,
+so its time is machine time counted under the draw.
+
