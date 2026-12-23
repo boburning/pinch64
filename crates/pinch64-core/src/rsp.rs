@@ -154,6 +154,21 @@ impl CurrentPoll {
     }
 }
 
+/// Whole laps of `lap` half ticks that fit in `room` half ticks and whose
+/// reads return what the read at half tick `read_at` did. The read `k` laps
+/// later runs at half tick `read_at + k * lap`, in tick half of that.
+#[cfg(feature = "flat-runtime")]
+fn flat_steady_laps(view: &crate::dp::CurrentView, read_at: u64, lap: u64, room: u64) -> u64 {
+    if !view.known() {
+        return 0;
+    }
+    let last = view
+        .steady_through(read_at / 2)
+        .saturating_mul(2)
+        .saturating_add(1);
+    (last.saturating_sub(read_at) / lap).min(room / lap)
+}
+
 #[cfg(test)]
 thread_local!(pub(crate) static SKIPPED_POLL_LAPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
 
@@ -605,6 +620,130 @@ impl Rsp {
     pub(crate) fn next_moves_dpc(&self) -> bool {
         let word = self.memory.instruction(self.pc);
         word >> 26 == 0x10 && word >> 11 & 0x18 == 8
+    }
+
+    /// The DPC_CURRENT read at the PC, as its address and word.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn flat_current_read(&self) -> Option<(u16, u32)> {
+        let word = self.memory.instruction(self.pc);
+        current_read(word).then_some((self.pc, word))
+    }
+
+    /// The half ticks to pass after the DPC_CURRENT `read` ran at half tick
+    /// `read_at` with words costing `cost`: the whole idle laps that end by
+    /// `target` and whose reads return the same value. `view` gives what
+    /// DPC_CURRENT reports and is asked only when the lap is idle. Also
+    /// returns the laps.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn flat_poll_pass<'a>(
+        &mut self,
+        read: (u16, u32),
+        read_at: u64,
+        target: u64,
+        cost: u64,
+        view: impl FnOnce() -> &'a crate::dp::CurrentView,
+    ) -> (u64, u64) {
+        let Some(words) = self.flat_idle_lap(read) else {
+            return (0, 0);
+        };
+        let lap = words * cost;
+        let room = target.saturating_sub(read_at + cost);
+        let laps = flat_steady_laps(view(), read_at, lap, room);
+        (laps * lap, laps)
+    }
+
+    /// The words in one lap after the DPC_CURRENT `read` that has just run,
+    /// when the words after it lead back to the read and leave everything
+    /// as it is now once the read returns the same value again. They may
+    /// change the register that the read sets, which the read sets again.
+    ///
+    /// This runs the words ahead with the ordinary step and then puts the
+    /// registers and the position back. It runs only words that can set
+    /// nothing but a scalar register or the position, so memory, vectors
+    /// and devices need no putting back, and the words see the same memory
+    /// on every lap. The words may be any such words: nothing about their
+    /// order or meaning is assumed.
+    #[cfg(feature = "flat-runtime")]
+    fn flat_idle_lap(&mut self, (pc, word): (u16, u32)) -> Option<u64> {
+        /// More words than any wait seen takes, and few enough to try often.
+        const LONGEST: u64 = 16;
+        // The read is no branch, so no slot is pending after it.
+        let pending = self.taken_slot || self.resume_pc.is_some();
+        let follows = self.pc == (pc + 4) & Self::PC_MASK;
+        if self.halted || self.single_step || pending || !follows {
+            return None;
+        }
+        let (registers, position) = (self.registers, self.pc);
+        let read_register = ((word >> 16) & 31) as usize;
+        let mut words = 1;
+        let lap = loop {
+            if self.pc == pc && self.resume_pc.is_none() {
+                // The read sets its own register again.
+                let same = (0..32).all(|index| {
+                    index == read_register || self.registers[index] == registers[index]
+                });
+                break same.then_some(words);
+            }
+            let next = self.memory.instruction(self.pc);
+            if words == LONGEST
+                || !Self::sets_only_scalars(next)
+                || self.step(next, &mut NoLocalDpc).is_err()
+            {
+                break None;
+            }
+            words += 1;
+        };
+        self.registers = registers;
+        self.pc = position;
+        self.resume_pc = None;
+        self.taken_slot = false;
+        lap
+    }
+
+    /// Whether `word`, if [`Self::step`] runs it, can change only scalar
+    /// registers and the position: arithmetic, loads, jumps and branches.
+    /// BREAK, stores and every coprocessor word are not such words. The
+    /// step may still refuse one of these, which sets nothing else either.
+    #[cfg(feature = "flat-runtime")]
+    fn sets_only_scalars(word: u32) -> bool {
+        match word >> 26 {
+            // The shifts, JR, JALR and ADD to SLTU.
+            0 => matches!(word & 63, 0 | 2..=4 | 6..=9 | 0x20..=0x27 | 0x2a | 0x2b),
+            1..=0x0f | 0x20 | 0x21 | 0x23..=0x25 | 0x27 => true,
+            _ => false,
+        }
+    }
+
+    /// Run words that each take `cost` half ticks from `time` until the RSP
+    /// halts or fewer than `cost` remain before `target`, as
+    /// [`crate::Machine`] does under the flat contract when every word takes
+    /// this step. A read sees
+    /// `view` at its tick. With `pass`, steady poll laps pass as they do
+    /// there. Returns the time reached and the laps passed.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn flat_run_polling(
+        &mut self,
+        view: &crate::dp::CurrentView,
+        mut time: u64,
+        target: u64,
+        cost: u64,
+        pass: bool,
+    ) -> (u64, u64) {
+        let mut passed = 0;
+        while !self.halted && target.saturating_sub(time) >= cost {
+            let read = self.flat_current_read();
+            let tick = time / 2;
+            self.flat_step(&mut CurrentDpc { view, tick })
+                .expect("a word that this step runs");
+            let read_at = time;
+            time += cost;
+            if pass && let Some(read) = read {
+                let (span, laps) = self.flat_poll_pass(read, read_at, target, cost, || view);
+                time += span;
+                passed += laps;
+            }
+        }
+        (time, passed)
     }
 
     /// Run the word at the PC with no pipeline model. An error leaves it to

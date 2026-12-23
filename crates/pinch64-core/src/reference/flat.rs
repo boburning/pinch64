@@ -6,7 +6,9 @@
 //! ordinary instructions over this machine's registers and RDRAM. Anything
 //! it does not implement, including every device register, COP0 operation,
 //! exception and unusual arithmetic case, returns to [`Machine::step`].
-//! No recognition of guest code is involved.
+//! Nothing recognizes a title, a library or a routine. On the RSP, the one
+//! word that is looked for is the read of DPC_CURRENT, for the wait described
+//! below.
 //!
 //! The declared contract (C2) differs from the reference one:
 //! * no guest cache is modeled, so memory is coherent and CACHE does nothing;
@@ -22,6 +24,15 @@
 //!   which can be past the slice's end;
 //! * an RSP word costs [`Contract::rsp_half_ticks`] with no pipeline, and SP
 //!   DMA copies at once.
+//!
+//! While DPC_CURRENT holds, whole laps of an RSP wait for it to change pass
+//! without running. That changes host time only: each lap would leave every
+//! register and memory byte as it found them. No shape of loop is looked
+//! for. After a read of DPC_CURRENT, the core's own step runs the next words
+//! ahead. If they lead back to the read and have set nothing but scalar
+//! registers, back to what these held, the lap is idle. The registers and
+//! the position are then put back. The words tried are bounded at a count
+//! above the waits seen in shipped microcode. A longer wait runs every lap.
 //!
 //! All guest state stays in [`Machine`], so a snapshot needs no engine state.
 
@@ -145,6 +156,11 @@ pub trait FlatEngine: Send {
     fn rsp(&mut self, rsp: &mut FlatRsp<'_>);
     /// RDRAM pages (a bitmap) written since the last burst other than by it.
     fn pages_written(&mut self, pages: &[u64]);
+    /// Whether steady DPC_CURRENT poll laps pass without running. Guest
+    /// state is the same either way, so refusing is only for comparing.
+    fn pass_polls(&self) -> bool {
+        true
+    }
     fn as_any(&mut self) -> &mut dyn std::any::Any;
 }
 
@@ -162,6 +178,8 @@ pub struct FlatStats {
     /// RSP words that took the core's own step.
     pub rsp_steps: u64,
     pub rsp_runs: u64,
+    /// DPC_CURRENT poll laps that passed without running.
+    pub rsp_poll_laps: u64,
     /// Guest time at which the caches were dropped.
     pub engaged_at: Option<u64>,
 }
@@ -178,6 +196,7 @@ impl Default for FlatStats {
             rsp_words: 0,
             rsp_steps: 0,
             rsp_runs: 0,
+            rsp_poll_laps: 0,
             engaged_at: None,
         }
     }
@@ -237,6 +256,8 @@ pub(crate) struct Flat {
     /// RDP output may depend on them.
     guarded: Vec<(u64, u64)>,
     any_guarded: bool,
+    /// Scratch for what DPC_CURRENT reports during a poll.
+    current: crate::dp::CurrentView,
     stats: FlatStats,
 }
 
@@ -264,6 +285,7 @@ impl Flat {
             tlb_dirty: false,
             guarded: vec![(0, 0); (ram_bytes / 0x1000).div_ceil(64)],
             any_guarded: false,
+            current: crate::dp::CurrentView::default(),
             stats: FlatStats::default(),
         }
     }
@@ -534,7 +556,12 @@ impl Machine {
                     return Ok(());
                 }
             }
-            let now = crate::GuestTime::from_ticks(self.flat_mode.rsp_time / 2);
+            let read = self
+                .rsp
+                .as_ref()
+                .and_then(crate::rsp::Rsp::flat_current_read);
+            let read_at = self.flat_mode.rsp_time;
+            let now = crate::GuestTime::from_ticks(read_at / 2);
             if self
                 .rsp
                 .as_ref()
@@ -558,7 +585,43 @@ impl Machine {
             if self.rdp_output_pending() {
                 return Ok(());
             }
+            if let Some(read) = read {
+                self.pass_steady_polls(read, read_at, target, cost);
+            }
         }
+    }
+
+    /// After the DPC_CURRENT `read` ran at half tick `read_at`, pass the
+    /// whole idle laps after it that end by `target` and read the same value.
+    /// Only a DPC write changes what CURRENT will report, and a lap makes
+    /// none, so the view taken now is what each passed read would have seen.
+    ///
+    /// Each passed read would also have advanced the RDP to its own tick,
+    /// which retires arrived commands and raises the interrupt of a due
+    /// Sync Full. Nothing sees that earlier than it sees the next advance:
+    /// a lap reads no other device register, and such a command is a
+    /// device deadline, so the devices advance to the CPU's time before
+    /// the CPU runs on. Digests and snapshots take the RDP at that time.
+    fn pass_steady_polls(&mut self, read: (u16, u32), read_at: u64, target: u64, cost: u64) {
+        let (Some(rsp), Some(dp), Some(flat)) =
+            (self.rsp.as_mut(), self.dp.as_ref(), self.flat.as_mut())
+        else {
+            return;
+        };
+        if !flat
+            .engine
+            .as_ref()
+            .is_some_and(|engine| engine.pass_polls())
+        {
+            return;
+        }
+        let current = &mut flat.current;
+        let (pass, laps) = rsp.flat_poll_pass(read, read_at, target, cost, || {
+            dp.current_view(current);
+            current
+        });
+        self.flat_mode.rsp_time += pass;
+        flat.stats.rsp_poll_laps += laps;
     }
 
     /// The next device edge that the CPU could observe through an interrupt
@@ -886,6 +949,18 @@ impl Machine {
     }
 }
 
+/// What DPC_CURRENT reports over time, for [`RspProbe::run_polling`].
+pub struct CurrentProbe(crate::dp::CurrentView);
+
+impl CurrentProbe {
+    /// `shown` until the first of the transfers `(tick, first address,
+    /// doublewords)`, which are in order. A transfer's doublewords arrive two
+    /// ticks apart from its tick, and CURRENT follows the last arrival.
+    pub fn new(shown: u32, transfers: &[(u64, u32, u32)]) -> Self {
+        Self(crate::dp::CurrentView::of(shown, transfers))
+    }
+}
+
 /// A bare running RSP, for comparing an engine with the core's own words.
 #[derive(Clone)]
 pub struct RspProbe(crate::rsp::Rsp);
@@ -907,6 +982,23 @@ impl RspProbe {
 
     pub fn set_position(&mut self, pc: u16, resume: Option<u16>, taken: bool) {
         self.0.set_flat_position(pc, resume, taken);
+    }
+
+    /// Run to `target` half ticks from `time` with every word taking the
+    /// core's step at `cost` half ticks, as the machine does for words that
+    /// an engine refuses. Reads of DPC_CURRENT see `current`. With `pass`,
+    /// steady poll laps pass as they do in the machine. Returns the time
+    /// reached and the laps passed.
+    pub fn run_polling(
+        &mut self,
+        current: &CurrentProbe,
+        time: u64,
+        target: u64,
+        cost: u64,
+        pass: bool,
+    ) -> (u64, u64) {
+        self.0
+            .flat_run_polling(&current.0, time, target, cost, pass)
     }
 
     /// Run one word as the core does. Returns false when it is refused.
