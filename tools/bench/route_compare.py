@@ -6,16 +6,21 @@ Each input is the JSON report of one `cartridge run --route FILE --format json`
 run, saved from its standard output. Both runs take the same route file and
 cartridge image. The first is the reference, the second the candidate.
 
-The alignment action is `--align NAME`, or else the first action in file order
-that both runs matched. Its offset, the candidate's request minus the
-reference's, is taken from every candidate request. Each later action must
-then be within `--window` requests of the reference, and the matched actions
-must come in the same order in both runs. A run that stopped before its
-route's end fails. An action matched at its armed request is noted as
-`at_arming`: its picture was already showing, so its request says when it
-was armed and not when the picture appeared.
+The alignment action is `--align NAME`, or else the action that both runs
+matched with the earliest request in the reference. Its offset, the
+candidate's request minus the reference's, is taken from every candidate
+request. Each other action must then be within `--window` requests of the
+reference. `--align` leaves out the actions that the reference matched at
+an earlier request than the alignment action, wherever they are in the
+file. Nothing else is left out. A run that stopped before its route's end
+fails.
 
-Only `format`, `version`, `cartridge_sha256`, `input` and `route` are read.
+Reported and never judged: the aligned difference in ticks, pairs of
+actions that changed order, launch settings that differ between the runs,
+and `at_arming`, an action matched at its armed request, whose picture was
+already showing, so that its request says when it was armed and not when
+the picture appeared.
+
 The result is evidence within the window only. It never shows that either
 machine is exact or accurate. Reports of a private game and the table are
 private. `--counts-only` prints no action name and no digest.
@@ -41,7 +46,10 @@ ROUTE_STATUSES = ("completed", "wait_timed_out", "mark_missed", "budget_exhauste
                   "halted", "interrupted")
 ACTION_STATUSES = {"wait": ("matched", "timed_out", "pending", "not_armed"),
                    "mark": ("matched", "missed", "pending", "not_armed")}
+WINDOW = re.compile("0|[1-9][0-9]{0,9}")
 JUDGED = ("within", "outside", "not_reached", "reference_missing")
+# The verdicts that rest on a request of each run.
+MEASURED = ("aligned", "within", "outside")
 # The run ended before the route did, so later input was not used.
 STOPPED = ("wait_timed_out", "budget_exhausted", "halted", "interrupted")
 
@@ -78,6 +86,8 @@ def load(path):
             data = source.read(LIMIT + 1)
     except Refusal:
         raise
+    except MemoryError:
+        raise Refusal("too large to read into memory") from None
     except (OSError, ValueError):
         raise Refusal("could not read the file") from None
     if len(data) > LIMIT:
@@ -86,6 +96,8 @@ def load(path):
         return json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=constant)
     except Refusal:
         raise
+    except MemoryError:
+        raise Refusal("too large to read into memory") from None
     except (ValueError, RecursionError):
         raise Refusal("not one valid JSON document in UTF-8") from None
 
@@ -127,7 +139,68 @@ def route_of(report):
     for (request, ticks), (later, after) in zip(seen, seen[1:]):
         if after < ticks or (later == request and after != ticks):
             raise Refusal("the ticks of the matched actions do not follow their requests")
-    return {"program": program, "route": digest, "grid": grid, "status": status, "actions": actions}
+    check_run(status, actions)
+    return {"program": program, "route": digest, "grid": grid, "status": status, "actions": actions,
+            "setup": setup_of(report)}
+
+
+def check_run(status, actions):
+    """Refuse what the route runner cannot report (`Runner::observe` and `report`)."""
+    # Only the current segment's actions are armed, and the next segment
+    # starts at the request after its wait's matching row.
+    start, over = 0, False
+    for number, action in enumerate(actions, 1):
+        if over:
+            if action["status"] != "not_armed":
+                raise Refusal(f"action {number}: armed after a wait that did not match")
+        elif action["armed_request"] is not None and action["armed_request"] < start:
+            raise Refusal(f"action {number}: armed before the wait before it was over")
+        elif action["kind"] == "wait":
+            if action["status"] == "matched":
+                start = action["last_request"] + 1
+            else:
+                over = True
+    statuses = [action["status"] for action in actions]
+    waits = [action["status"] for action in actions if action["kind"] == "wait"]
+    if status in ("completed", "mark_missed"):
+        # The route reached its end: past every wait, and an armed mark is missed.
+        agree = (all(wait == "matched" for wait in waits) and "pending" not in statuses
+                 and ("missed" in statuses) == (status == "mark_missed"))
+    elif status == "halted":
+        # A halt is reported whatever the route had reached.
+        agree = True
+    else:
+        # A wait that times out stops the route, and nothing else times one out.
+        agree = ("timed_out" in statuses) == (status == "wait_timed_out")
+    if not agree:
+        raise Refusal("the route status disagrees with its actions")
+
+
+def setup_of(report):
+    """What the run was started with, by member. Compared and never printed."""
+    def parts(value, keys):
+        return {key: value.get(key) for key in keys} if isinstance(value, dict) else value
+
+    paks = report.get("paks")
+    if isinstance(paks, list):
+        paks = [parts(pak, ("kind", "initial_sha256", "rom_sha256", "initial_ram_sha256"))
+                for pak in paks]
+    return {
+        "expansion_pak": report.get("expansion_pak"),
+        "buffered_eeprom": report.get("buffered_eeprom", False),
+        "render_scale": report.get("render_scale", 1),
+        "renderer": report.get("renderer"),
+        "cheats": parts(report.get("cheats"), ("sha256",)),
+        "patches": report.get("patches"),
+        "save": parts(report.get("save"), ("kind", "bytes", "initial_sha256")),
+        "paks": paks,
+        "disk_drive": report.get("disk_drive"),
+        "disk": parts(report.get("disk"), ("inserted",)),
+        "mouse": report.get("mouse"),
+        # Only whether these were attached is a setting. The rest is what happened.
+        **{member: member in report
+           for member in ("sd_card", "voice_unit", "snap_station", "is_viewer")},
+    }
 
 
 def action_of(action):
@@ -149,7 +222,7 @@ def action_of(action):
         raise Refusal("armed_request disagrees with the status")
     # A match is reported whole: its first request, ticks, distance and last request.
     row = [key in action for key in ("request", "ticks", "distance", "last_request")]
-    request = ticks = None
+    request = ticks = last = None
     if status == "matched":
         if not all(row):
             raise Refusal("matched without request, ticks, distance and last_request")
@@ -158,12 +231,52 @@ def action_of(action):
         unsigned(action["distance"], U32, "distance")
         if request < armed:
             raise Refusal("matched before it was armed")
-        if unsigned(action["last_request"], U32, "last_request") < request:
+        last = unsigned(action["last_request"], U32, "last_request")
+        if last < request:
             raise Refusal("last_request is before request")
     elif any(row):
         raise Refusal("request, ticks, distance or last_request without a match")
     return {"name": name, "kind": kind, "status": status, "armed_request": armed,
-            "request": request, "ticks": ticks}
+            "request": request, "ticks": ticks, "last_request": last}
+
+
+def inversions(measured):
+    """Count the pairs that the reference has in one order and the candidate in the other.
+
+    `measured` has `(reference request, candidate request, name)` in file
+    order. Equal requests in either run are no inversion. Also return the
+    first action in reference order that the candidate has before an
+    earlier one, after the earlier action that the candidate has last.
+    """
+    ranks = {request: rank for rank, request in
+             enumerate(sorted({candidate for _, candidate, _ in measured}), 1)}
+    tree = [0] * (len(ranks) + 1)
+    ordered = sorted(range(len(measured)), key=lambda index: (measured[index][0], index))
+    count, placed, latest, pair, group = 0, 0, None, None, []
+    for position, index in enumerate(ordered):
+        reference, candidate, name = measured[index]
+        # Those placed so far are earlier in the reference. Count the later candidates.
+        at, earlier = ranks[candidate], 0
+        while at:
+            earlier += tree[at]
+            at -= at & -at
+        count += placed - earlier
+        if pair is None and latest is not None and latest[0] > candidate:
+            pair = {"reference_first": latest[1], "candidate_first": name}
+        group.append((candidate, name))
+        last = position + 1 == len(ordered)
+        if last or measured[ordered[position + 1]][0] != reference:
+            # Place a whole group of equal reference requests at once.
+            for candidate, name in group:
+                at = ranks[candidate]
+                while at < len(tree):
+                    tree[at] += 1
+                    at += at & -at
+                if latest is None or candidate > latest[0]:
+                    latest = (candidate, name)
+            placed += len(group)
+            group = []
+    return count, pair
 
 
 def compare(reference, candidate, align, window):
@@ -180,14 +293,18 @@ def compare(reference, candidate, align, window):
     both = [first["request"] is not None and second["request"] is not None
             for first, second in pairs]
     if align is None:
-        # The first action that both runs matched, or past the end if none.
-        at = both.index(True) if True in both else len(pairs)
+        # The earliest in the reference that both runs matched, the first in
+        # the file of several, or past the end if there is none.
+        common = [(first["request"], index) for index, (first, _) in enumerate(pairs) if both[index]]
+        at = min(common)[1] if common else len(pairs)
     elif align in names:
         at = names.index(align)
     else:
         raise Refusal("--align: the route has no action of that name")
     aligned = at < len(pairs) and both[at]
     offset = base = None
+    # With a name, what the reference matched before this request is left out.
+    start = pairs[at][0]["request"] if align is not None else None
     if aligned:
         offset = pairs[at][1]["request"] - pairs[at][0]["request"]
         base = pairs[at][1]["ticks"] - pairs[at][0]["ticks"]
@@ -200,11 +317,10 @@ def compare(reference, candidate, align, window):
             tick_difference = second["ticks"] - base - first["ticks"]
         if index == at:
             verdict = "aligned" if aligned else "alignment_unmatched"
-        elif index < at and align is not None:
-            # A named alignment leaves the actions before it out.
-            verdict = "not_judged"
         elif first["request"] is None:
             verdict = "reference_missing"
+        elif start is not None and first["request"] < start:
+            verdict = "not_judged"
         elif second["request"] is None:
             verdict = "not_reached"
         elif not aligned:
@@ -225,21 +341,16 @@ def compare(reference, candidate, align, window):
 
     counts = {verdict: sum(row["verdict"] == verdict for row in rows) for verdict in JUDGED}
     # Of the actions whose requests the verdict uses.
-    noted = sum(row["at_arming"] is not None for row in rows
-                if row["verdict"] in ("aligned", "within", "outside"))
-    counts = {"judged": sum(counts.values()), **counts, "at_arming": noted}
+    measured = [row for row in rows if row["verdict"] in MEASURED]
+    swapped, pair = inversions([(row["reference"]["request"], row["candidate"]["request"],
+                                 row["name"]) for row in measured])
+    differing = [member for member, value in reference["setup"].items()
+                 if value != candidate["setup"][member]]
+    counts = {"judged": sum(counts.values()), **counts,
+              "not_judged": sum(row["verdict"] == "not_judged" for row in rows),
+              "at_arming": sum(row["at_arming"] is not None for row in measured),
+              "order_inversions": swapped, "setup_differences": len(differing)}
     differences = [abs(row["difference"]) for row in rows if row["verdict"] in ("within", "outside")]
-    order, pair = "not_checked", None
-    if aligned:
-        # From the alignment action on, by request, then by file order.
-        sequences = [
-            [names[index] for _, index in sorted(
-                (run[index]["request"], index) for index in range(at, len(pairs)) if both[index])]
-            for run in (reference["actions"], candidate["actions"])]
-        swapped = [found for found in zip(*sequences) if found[0] != found[1]]
-        order = "fail" if swapped else "pass"
-        if swapped:
-            pair = {"reference_first": swapped[0][0], "candidate_first": swapped[0][1]}
 
     failures = [reason for reason, failed in (
         ("reference_not_completed", reference["status"] != "completed"),
@@ -248,7 +359,6 @@ def compare(reference, candidate, align, window):
         ("outside_window", counts["outside"]),
         ("not_reached", counts["not_reached"]),
         ("reference_missing", counts["reference_missing"]),
-        ("order", order == "fail"),
         ("nothing_judged", aligned and not counts["judged"]),
     ) if failed]
     return {
@@ -256,31 +366,34 @@ def compare(reference, candidate, align, window):
         "verdict": "fail" if failures else "pass", "failures": failures,
         "window": window, "counts": counts,
         "largest_difference": max(differences, default=None),
-        "order": order, "order_pair": pair,
+        "reference_status": reference["status"], "candidate_status": candidate["status"],
+        "order_pair": pair, "setup_differences": differing,
         "program_sha256": reference["program"], "route_sha256": reference["route"],
         "grid": reference["grid"],
-        "reference_status": reference["status"], "candidate_status": candidate["status"],
         "alignment": {"name": names[at] if at < len(pairs) else None,
-                      "selected": "first_matched_in_both" if align is None else "named",
+                      "selected": "earliest_matched_in_both" if align is None else "named",
                       "offset": offset, "tick_offset": base},
         "actions": rows,
     }
 
 
 PUBLIC = ("format", "version", "verdict", "failures", "window", "counts", "largest_difference",
-          "order")
+          "reference_status", "candidate_status")
 
 
 def counts_line(result):
     """The one line without an action name or a digest."""
     counts, largest = result["counts"], result["largest_difference"]
     reasons = f" ({', '.join(result['failures'])})" if result["failures"] else ""
-    return (f"Route comparison {result['verdict']}{reasons}: judged {counts['judged']}, "
-            f"within {counts['within']}, outside {counts['outside']}, "
+    return (f"Route comparison {result['verdict']}{reasons}: "
+            f"reference {result['reference_status']}, candidate {result['candidate_status']}, "
+            f"judged {counts['judged']}, within {counts['within']}, outside {counts['outside']}, "
             f"not reached {counts['not_reached']}, reference missing {counts['reference_missing']}, "
+            f"not judged {counts['not_judged']}, "
             f"largest difference {'none' if largest is None else largest}, "
             f"matched at arming {counts['at_arming']}, "
-            f"window {result['window']}, order {result['order']}")
+            f"order inversions {counts['order_inversions']}, "
+            f"setup differences {counts['setup_differences']}, window {result['window']}")
 
 
 def text(result):
@@ -292,9 +405,8 @@ def text(result):
 
     alignment = result["alignment"]
     lines = [f"Route SHA-256 {result['route_sha256']} grid {result['grid']}",
-             f"Program SHA-256 {result['program_sha256']}",
-             f"Reference {result['reference_status']}, candidate {result['candidate_status']}"]
-    chosen = "named" if alignment["selected"] == "named" else "first matched in both"
+             f"Program SHA-256 {result['program_sha256']}"]
+    chosen = "named" if alignment["selected"] == "named" else "earliest matched in both"
     if alignment["offset"] is not None:
         lines.append(f"Alignment {alignment['name']} ({chosen}) offset {alignment['offset']:+d} "
                      f"ticks {alignment['tick_offset']:+d}")
@@ -312,8 +424,10 @@ def text(result):
                  for row in table)
     pair = result["order_pair"]
     if pair is not None:
-        lines.append(f"Order fail: reference has {pair['reference_first']} before "
+        lines.append(f"Order, not judged: first, reference has {pair['reference_first']} before "
                      f"{pair['candidate_first']}, candidate has them the other way round")
+    if result["setup_differences"]:
+        lines.append(f"Setup differs, not judged: {', '.join(result['setup_differences'])}")
     lines.append(counts_line(result))
     return "\n".join(lines)
 
@@ -325,15 +439,16 @@ def main(argv=None):
     parser.add_argument("candidate", type=Path, metavar="CANDIDATE.json",
                         help="report of the same route on the other machine")
     parser.add_argument("--align", metavar="NAME",
-                        help="alignment action (default: the first that both runs matched)")
-    parser.add_argument("--window", type=int, default=30, metavar="REQUESTS",
+                        help="alignment action (default: the earliest that both runs matched)")
+    parser.add_argument("--window", default="30", metavar="REQUESTS",
                         help="largest aligned difference that passes (default 30)")
     parser.add_argument("--json", action="store_true", help="print one JSON object")
     parser.add_argument("--counts-only", action="store_true",
                         help="print only the verdict and counts, without names or digests")
     args = parser.parse_args(argv)
-    if not 0 <= args.window <= U32:
-        parser.error("--window must be from 0 to 4294967295")
+    # One spelling: decimal digits with no sign and no leading zero.
+    if not WINDOW.fullmatch(args.window) or int(args.window) > U32:
+        parser.error("--window must be a decimal number from 0 to 4294967295")
     try:
         runs = []
         for role, path in (("reference", args.reference), ("candidate", args.candidate)):
@@ -341,9 +456,11 @@ def main(argv=None):
                 runs.append(route_of(load(path)))
             except Refusal as error:
                 raise Refusal(f"{role} report: {error}") from None
-        result = compare(*runs, args.align, args.window)
+        result = compare(*runs, args.align, int(args.window))
     except Refusal as error:
         parser.error(str(error))
+    except (MemoryError, RecursionError):
+        parser.error("the reports are too large or too deep to compare")
     if args.counts_only:
         result = {key: result[key] for key in PUBLIC}
     if args.json:

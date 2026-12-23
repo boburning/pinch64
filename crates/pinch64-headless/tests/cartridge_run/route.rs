@@ -939,20 +939,30 @@ mod rendered {
         Some((output.status.code().expect("an exit status"), printed))
     }
 
-    /// The comparer's last line for these counts: see its README section.
+    /// The comparer's last line: see its README section. `statuses` are
+    /// the route statuses of the reference and the candidate. `judged` is
+    /// the actions judged and, of those, within, outside, not reached and
+    /// missing in the reference. `noted` is what is reported and not
+    /// judged: actions left out, actions matched at arming, pairs in
+    /// another order and launch settings that differ.
     fn counts(
         verdict: &str,
+        statuses: [&str; 2],
         judged: [u32; 5],
         largest: Option<u32>,
-        arming: u32,
+        noted: [u32; 4],
         window: u32,
     ) -> String {
+        let [reference, candidate] = statuses;
         let [judged, within, outside, not_reached, missing] = judged;
+        let [left_out, arming, inversions, setup] = noted;
         let largest = largest.map_or(String::from("none"), |largest| largest.to_string());
         format!(
-            "Route comparison {verdict}: judged {judged}, within {within}, outside {outside}, \
-             not reached {not_reached}, reference missing {missing}, largest difference {largest}, \
-             matched at arming {arming}, window {window}, order pass\n"
+            "Route comparison {verdict}: reference {reference}, candidate {candidate}, \
+             judged {judged}, within {within}, outside {outside}, not reached {not_reached}, \
+             reference missing {missing}, not judged {left_out}, largest difference {largest}, \
+             matched at arming {arming}, order inversions {inversions}, \
+             setup differences {setup}, window {window}\n"
         )
     }
 
@@ -997,12 +1007,20 @@ mod rendered {
             return;
         };
         // The machines differ by the eight more fields the later one
-        // counts before it asks. `counting` is the first action that
+        // counts before it asks. `counting` is the earliest action that
         // both matched, at request 0 on both, where it was armed. The
-        // other three are eight requests later on the later machine.
-        let passed = counts("pass", [3, 3, 0, 0, 0], Some(LATE_BY), 1, 30);
+        // other three are eight requests later on the later machine, in
+        // the same order. The later machine is the same image with a
+        // cheat file, which is the one launch setting that differs.
+        const COMPLETED: [&str; 2] = ["completed"; 2];
+        let noted = [0, 1, 0, 1];
+        let passed = counts("pass", COMPLETED, [3, 3, 0, 0, 0], Some(LATE_BY), noted, 30);
         assert_eq!(status, 0, "{printed}");
         assert!(printed.ends_with(&passed), "{printed}");
+        assert!(
+            printed.contains("\nSetup differs, not judged: cheats\n"),
+            "{printed}"
+        );
         let digests = [sha256_hex(&image), sha256_hex(text.as_bytes())];
         let names = ["counting", "asked", "question", "answered"];
         for shown in digests.iter().map(String::as_str).chain(names) {
@@ -1013,23 +1031,27 @@ mod rendered {
         assert_eq!((status, printed.as_str()), (0, passed.as_str()));
         // A window of the difference passes, and one request less fails.
         let (status, printed) = compare(&soon, &late, &["--counts-only", "--window", "8"]).unwrap();
-        let expected = counts("pass", [3, 3, 0, 0, 0], Some(LATE_BY), 1, 8);
+        let expected = counts("pass", COMPLETED, [3, 3, 0, 0, 0], Some(LATE_BY), noted, 8);
         assert_eq!((status, printed), (0, expected));
         let (status, printed) = compare(&soon, &late, &["--counts-only", "--window", "7"]).unwrap();
         let expected = counts(
             "fail (outside_window)",
+            COMPLETED,
             [3, 0, 3, 0, 0],
             Some(LATE_BY),
-            1,
+            noted,
             7,
         );
         assert_eq!((status, printed), (1, expected));
         // Aligned at the question, the answer comes at the same request
-        // after it on both machines, and the two actions before the
-        // question are not judged.
+        // after it on both machines. `counting` is left out: the
+        // reference matched it before the question. `asked` is not, though
+        // it is above the question in the file: both look for the white
+        // picture, so the reference matched it at the question's own
+        // request, and it is judged. Neither was armed at that request.
         let aligned = ["--counts-only", "--align", "question", "--window", "0"];
         let (status, printed) = compare(&soon, &late, &aligned).unwrap();
-        let expected = counts("pass", [1, 1, 0, 0, 0], Some(0), 0, 0);
+        let expected = counts("pass", COMPLETED, [2, 2, 0, 0, 0], Some(0), [1, 0, 0, 1], 0);
         assert_eq!((status, printed), (0, expected));
         // The later machine as the reference: the same, eight earlier.
         let (status, printed) = compare(&late, &soon, &["--counts-only"]).unwrap();
@@ -1045,6 +1067,9 @@ mod rendered {
         assert_eq!(result["route_sha256"], digests[1]);
         assert_eq!(result["alignment"]["name"], "question");
         assert_eq!(result["alignment"]["offset"], LATE_BY);
+        assert_eq!(result["setup_differences"], serde_json::json!(["cheats"]));
+        assert_eq!(result["counts"]["order_inversions"], 0);
+        assert_eq!(result["order_pair"], Value::Null);
         let rows: Vec<_> = result["actions"]
             .as_array()
             .unwrap()
@@ -1068,7 +1093,7 @@ mod rendered {
                     Some(-i64::from(LATE_BY)),
                     Some("both")
                 ),
-                ("asked", "not_judged", Some(0), None),
+                ("asked", "within", Some(0), None),
                 ("question", "aligned", Some(0), None),
                 ("answered", "within", Some(0), None),
             ]
@@ -1079,9 +1104,10 @@ mod rendered {
         let (status, printed) = compare(&soon, &short, &["--counts-only"]).unwrap();
         let expected = counts(
             "fail (candidate_budget_exhausted, not_reached)",
+            ["completed", "budget_exhausted"],
             [3, 0, 0, 3, 0],
             None,
-            1,
+            noted,
             30,
         );
         assert_eq!((status, printed), (1, expected));
@@ -1089,9 +1115,10 @@ mod rendered {
         let (status, printed) = compare(&short, &soon, &["--counts-only"]).unwrap();
         let expected = counts(
             "fail (reference_not_completed, reference_missing)",
+            ["budget_exhausted", "completed"],
             [3, 0, 0, 0, 3],
             None,
-            1,
+            noted,
             30,
         );
         assert_eq!((status, printed), (1, expected));

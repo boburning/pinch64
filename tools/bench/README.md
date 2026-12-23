@@ -2003,17 +2003,25 @@ Each input is the whole report as `--format json` prints it, one JSON
 document of at most 64 MiB. A run whose route did not complete exits
 nonzero and still prints its report. The first file is the reference
 and the second the candidate. The tool takes that order from the command
-line. It reads only `format`, `version`, `cartridge_sha256`, `input` and
-`route`.
+line. From the report it reads `format`, `version`, `cartridge_sha256`,
+`input` and `route`, and the launch settings named below.
 
 `--align NAME` names the first action in play. Its offset is the
 candidate's request minus the reference's, and the tool takes it from
-every candidate request. Actions before a named alignment action are
-listed and not judged. Without `--align` the alignment action is the first
-action in file order that both runs matched. An action before it is then
-one that a run did not match, and it fails as below. What remains for
-each later action is its `difference`, positive when the candidate is
-later.
+every candidate request. What remains for each other action is its
+`difference`, positive when the candidate is later. A named alignment
+action leaves out the actions that happened before it in the reference:
+those the reference matched at an earlier request than the alignment
+action's, wherever their lines are in the route file. A mark above a wait
+in the file can be seen after it, and is then judged. An action that the
+reference matched at the alignment action's own request is judged, and so
+is one that the reference never matched, since it has no place in time.
+
+Without `--align` the alignment action is the one that both runs matched
+with the earliest request in the reference, the first of them in the file
+if several share it. Nothing is left out then: an action that the
+reference matched earlier is one the candidate did not match, and it
+fails as below.
 
 | Verdict | Meaning |
 | --- | --- |
@@ -2022,7 +2030,7 @@ later.
 | `outside` | Matched in both, and the difference is larger. |
 | `not_reached` | The reference matched it and the candidate did not. |
 | `reference_missing` | The reference did not match it. |
-| `not_judged` | Before a named alignment action, or matched in both when the alignment action was not. |
+| `not_judged` | Left out by a named alignment action, or matched in both when the alignment action was not. |
 | `alignment_unmatched` | The alignment action, not matched in both runs. |
 
 The comparison passes only when all of these hold:
@@ -2036,16 +2044,44 @@ The comparison passes only when all of these hold:
   reported and fails only through its actions;
 - the alignment action matched in both runs and at least one action is
   judged;
-- no judged action is `outside`, `not_reached` or `reference_missing`;
-- the actions matched in both runs, from the alignment action on, come in
-  the same order by request in both. Equal requests keep file order. A
-  failure names the first pair that changed places.
+- no judged action is `outside`, `not_reached` or `reference_missing`.
 
-The `ticks` column is the same aligned difference in guest ticks. It is
-reported and never judged. The last line has the verdict, the reasons for
-a failure, the counts and the largest absolute difference among `within`
-and `outside` actions. `--json` prints the same facts as one
-`pinch64-route-comparison` version 1 object.
+The rest is reported and never judged, because the gate this serves is
+the window alone:
+
+- The `ticks` column is the same aligned difference in guest ticks.
+- `order inversions` counts the pairs of actions that the reference has
+  in one order and the candidate in the other, among the alignment action
+  and the `within` and `outside` actions. Two actions at one request in
+  either run are no inversion. Two actions can change places and both
+  stay within the window, so a changed order does not fail. The table and
+  JSON `order_pair` name the first such pair: the first action in the
+  reference's order that the candidate has before an earlier one, and
+  the earlier action that the candidate has last.
+- `setup differences` counts the launch settings that differ between
+  the two reports, and the table and JSON `setup_differences` name
+  them: `expansion_pak`, `buffered_eeprom`, `render_scale`, `renderer`,
+  the `cheats` file, the `patches`, the starting `save`, each port's
+  Pak in `paks`, `disk_drive`, whether a `disk` is inserted, the `mouse`
+  port, and whether there is an `sd_card`, `voice_unit`, `snap_station`
+  or `is_viewer`. The image must be the same, but a cheat or a starting
+  save makes another machine of it, and the comparison goes on and says
+  so. The execution engine and the host are not settings here. Values
+  are compared and never printed.
+- `not judged` counts the actions with that verdict, so the last line
+  shows what a named alignment action left out.
+
+The last line has the verdict, the reasons for a failure, both route
+statuses, the counts, the largest absolute difference among `within` and
+`outside` actions and the window:
+
+```text
+Route comparison pass: reference completed, candidate completed, judged 3, within 3, outside 0, not reached 0, reference missing 0, not judged 1, largest difference 8, matched at arming 0, order inversions 0, setup differences 1, window 30
+```
+
+`--json` prints the same facts as one `pinch64-route-comparison` version
+1 object. `--counts-only` prints that line alone, or its JSON members
+alone.
 
 The note `at_arming reference`, `candidate` or `both` (JSON `at_arming`)
 marks an action whose `request` equals its `armed_request` in that
@@ -2062,16 +2098,23 @@ again.
 
 The exit status is 0 for a pass and 1 for a failed comparison. It is 2
 for a usage error or files that cannot be compared: a file that is not a
-version 2 report of a `--route` run, a member of the wrong type, a
-matched action without its `last_request` or with one before its
-`request`, reports of different route files, images or grids, different
-action names or order, or an `--align` name the route does not have. A refusal names the
-reference or candidate report and, where it applies, an action by its
-position. It prints no path, name or digest.
+version 2 report of a `--route` run, a member of the wrong type, reports
+of different route files, images or grids, different action names or
+order, an `--align` name the route does not have, or a `--window` that
+is not a decimal number without a sign or a leading zero. It is also 2
+for a report that the route runner cannot have written: a matched action
+without its `last_request` or with one before its `request`, ticks that
+go back, a route that reached its end with a wait unmatched or a mark
+pending, `completed` with a missed mark or `mark_missed` without one, a
+wait that timed out under a status other than `wait_timed_out` or
+`halted` or that status without one, an action armed after a wait that
+did not match, or one armed before the wait before it was over. A
+refusal names the reference or candidate report and, where it applies,
+an action by its position. It prints no path, name or digest.
 
 A pass is evidence within the window and the route's own picture
-tolerances only: these actions happened in this order, this many requests
-apart after alignment. It is never exact evidence and never evidence that
+tolerances only: these actions happened this many requests apart after
+alignment. It is never exact evidence and never evidence that
 either machine is accurate. A difference says that the machines differ,
 not which is right. The reports of a private game, the table and the full
 JSON name the route's actions and digests, so keep them private. Report
@@ -2086,7 +2129,9 @@ route on the public question guest and on the same guest with a cheat
 that makes it ask eight fields later, and runs this tool on the files in
 each mode. Its expected counts follow from that difference of eight: the
 actions after the question are eight requests apart, so a window of 8
-passes and a window of 7 fails. It needs `python3` on the path. Without
+passes and a window of 7 fails. Aligned at the question, the mark above
+it in the file that the reference matched at the same request is judged,
+and the cheat is the one launch setting that differs. It needs `python3` on the path. Without
 one it prints `SKIPPED` and compares nothing, except in CI, where it
 fails.
 
