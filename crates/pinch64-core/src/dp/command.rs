@@ -21,9 +21,9 @@
 //! #1023 (rdp-commands.md) reads `1A8`, CMD_BUSY clear, with
 //! CURRENT still at START. In the two-upload fixture the NoOps queued
 //! behind each upload keep CMD_BUSY set through it, as the console's `170`
-//! shows (see [`super::intake`]). The model still lacks general draw
-//! timing (#1023's and #1035's CMD_BUSY at END), #1124's list that settles
-//! with CMD_BUSY and DMA_BUSY held after a FullSync (the model runs on to
+//! shows (see [`super::intake`]). #1023's and #1035's CMD_BUSY at
+//! END has not been compared with the draw times ([`super::raster`]). The
+//! model still lacks #1124's list that settles with CMD_BUSY and DMA_BUSY held after a FullSync (the model runs on to
 //! END), and #1144's frozen offer that reads CMD_BUSY set because hardware
 //! fetched while frozen. The DPC_CMD_BUSY counter reads zero: no counter
 //! evidence fixes it against these intervals.

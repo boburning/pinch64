@@ -301,10 +301,9 @@ mod tests {
         }
         // Remove all rows.
         assert_eq!(cost(COLOR, clip, FILL, Some(0xf64f_c01c_0000_0000)), noop);
-        // Case 36 is the full 16-bit rectangle in one-cycle mode.
-        let screen = 0xf650_03c0_0000_0000;
-        let one_cycle = cost(COLOR, SCISSOR, 0xef00_0000_0000_0000, Some(screen)) - base;
-        bracket(one_cycle, 60_138 - 114, 60_165 - 81);
+        // Other cycle types have their own rates (see `raster`).
+        let one_cycle = cost(COLOR, SCISSOR, 0xef00_0000_0000_0000, Some(full));
+        assert!(one_cycle > base + rgba16);
     }
 
     #[test]

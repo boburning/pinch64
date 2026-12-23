@@ -4323,25 +4323,35 @@ and image read, all taken from the state at the command.
 
 - Each pair is the least squared relative error fit to the
   [`rect` and `copy` cases](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/1_parallel_fix/4_rdp_timing_v3/hardware/rdp_timing_005.txt)
-  8 to 320 pixels wide, NTSC with VI off, less the empty list. One- and
-  two-cycle rates stay within 12% of every such case, copy within 18%.
-- Shade, texture and filter commands add nothing measurable there. The
-  triangle cases were not fitted. Opaque ones are within 16%, and those
-  passing a depth test within 7%, or 19% at 8 pixels.
+  8 to 320 pixels wide that pass any depth test, NTSC with VI off, less
+  the empty list and four ticks of issue. One- and two-cycle rates stay
+  within 12% of every such case, copy within 18%. The one-pixel-wide
+  cases do not follow the line: the model gives 46% less to 27% more.
+- Shade, texture and filter commands add under 3% there. The triangle
+  cases were not fitted. Opaque ones are within 16%, and those passing a
+  depth test within 7%, or 20% less at 8 pixels.
 - Accu64 [#1131](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#repeated-opaque-triangles)
   and [#1132](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#framebuffer-reads-and-z-traffic)
-  are a second source. The model gives 23% less than the console for
-  their 16-line minus 4-line contrast and 25% less for image read. Their
-  own placements differ by about 12%.
+  are a second source of blended depth triangles. The model gives 23%
+  less than the console for their 16-line minus 4-line contrast, and 25%
+  and 31% less for image read at 16 and 4 lines. Small triangles of this
+  kind are therefore charged too little. Their own placements differ by
+  about 11%.
 - Lines and widths are clipped to the scissor, including its interlace
-  field. A triangle's span is taken at the middle of each line.
+  field. A triangle's span is taken at the middle of each line, or the
+  nearest quarter line covered. A line whose edges coincide costs the
+  fixed part, within 5% of Accu64's
+  [zero-width edges](https://github.com/rcombs/Accu64/blob/101949cebe2a980e9622cfc3bdb0ecc208d58188/docs/qualification/rdp-raster.md#zero-width-edge-service-by-height).
 
-Without the pixels, the model cannot tell which depth tests fail. It
-charges every test as a pass, so the cases that fail all of them take
-less than half the modeled time on hardware. Compare-only and update-only
-depth are charged as both, and 4- and 8-bit color images as 16-bit.
-Clipped lines and fill-cycle triangles cost nothing more. Active VI and
-other RDRAM traffic, which slow the console further, are not included.
+Without the pixels, the model cannot tell which depth tests fail and
+charges each as a pass. Of the modeled time, the cases that fail all of
+them mostly take 0.46 to 0.7 on hardware, and up to 0.86 in two cycles
+at 16 bits. Scenes with much hidden overdraw are charged too much.
+Compare-only and update-only depth are charged as both, and 4- and 8-bit
+color images as 16-bit. Lines outside the scissor or with crossed edges
+are charged nothing, which was not measured. In fill cycle, triangles and
+texture rectangles still take only issue time. Active VI and other RDRAM
+traffic, which slow the console further, are not included.
 
 **Status and command intake.** DMA_BUSY is set while fetched doublewords
 have not reached DPC_CURRENT, also while their fetch waits for the

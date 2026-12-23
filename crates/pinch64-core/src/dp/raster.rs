@@ -7,23 +7,24 @@
 type Row = (u64, u64);
 
 /// N64Research ac4def44 rdp_timing_005, NTSC, VI off, RDRAM lists: the
-/// `rect` cases less case 0's empty list, at widths 8, 32, 64, 128 and 320.
-/// Each pair is the line with the least squared relative error, which stays
-/// within 12% of every one of those cases. `zpass` cases, so each depth
-/// test passes. Indexed by `[two-cycle][32-bit][depth][image read]`.
+/// `rect` cases less case 0's empty list and the command's issue, at widths
+/// 8 to 320. Each pair is the line with the least squared relative error,
+/// which stays within 12% of all of them. The depth pairs use `zpass`
+/// cases, so each test passes. Indexed by
+/// `[two-cycle][32-bit][depth][image read]`.
 const ROWS: [[[[Row; 2]; 2]; 2]; 2] = [
     [
-        [[(328, 24), (693, 47)], [(867, 65), (1_290, 83)]],
-        [[(341, 42), (965, 110)], [(689, 102), (1_438, 187)]],
+        [[(322, 24), (686, 47)], [(860, 65), (1_283, 83)]],
+        [[(330, 42), (957, 110)], [(681, 102), (1_431, 187)]],
     ],
     [
-        [[(173, 50), (789, 49)], [(936, 63), (1_376, 80)]],
-        [[(397, 48), (644, 95)], [(682, 100), (1_067, 152)]],
+        [[(167, 50), (782, 49)], [(930, 63), (1_369, 80)]],
+        [[(408, 48), (636, 95)], [(674, 100), (1_062, 152)]],
     ],
 ];
 
-/// Cases 16 to 22 in the same way, for copy cycle at 16 bits. Within 18%.
-const COPY: Row = (325, 13);
+/// The `copy` cases in the same way, at 16 bits. Within 18%.
+const COPY: Row = (320, 13);
 
 /// Time after issue for a triangle or rectangle. `edges` holds a triangle's
 /// first four doublewords and only the first is used for a rectangle.
@@ -97,10 +98,12 @@ fn rectangle([far, near]: [u32; 2], inclusive: bool, clip: &Clip) -> (u64, u64) 
     (rows, rows * width as u64)
 }
 
-/// The same for a triangle, from its edges at the middle of each line.
+/// The same for a triangle, from its edges at the middle of each line, or
+/// at the nearest quarter line that a partial first or last line covers.
 /// XH and XM hold at the top of YH's line, XL at YM (Commands rev. 5947).
 fn triangle(edges: &[[u32; 2]; 4], clip: &Clip) -> (u64, u64) {
-    // S11.2 lines, S15.16 columns and their change per line.
+    // Signed fields: 14-bit lines in quarters, 28-bit columns with 16
+    // fraction bits and 30-bit changes of those per line.
     let line = |word: u32| i64::from((word << 18) as i32 >> 18);
     let (low, middle, high) = (
         line(edges[0][0]),
@@ -108,16 +111,17 @@ fn triangle(edges: &[[u32; 2]; 4], clip: &Clip) -> (u64, u64) {
         line(edges[0][1]),
     );
     let at = |[x, slope]: [u32; 2], origin: i64, y: i64| {
-        i64::from(x as i32) + ((i64::from(slope as i32) * (y - origin)) >> 2)
+        let (x, slope) = ((x << 4) as i32 >> 4, (slope << 2) as i32 >> 2);
+        i64::from(x) + ((i64::from(slope) * (y - origin)) >> 2)
     };
     let top = high & !3;
     let bounds = [clip.x[0] << 16, clip.x[1] << 16];
     let mut total = (0, 0);
+    if high >= low {
+        return total;
+    }
     for row in clip.rows(high >> 2, (low + 3) >> 2) {
-        let y = row * 4 + 2;
-        if y < high || y >= low {
-            continue;
-        }
+        let y = (row * 4 + 2).clamp(high, low - 1);
         let major = at(edges[2], top, y);
         let minor = if y < middle {
             at(edges[3], top, y)
@@ -130,9 +134,12 @@ fn triangle(edges: &[[u32; 2]; 4], clip: &Clip) -> (u64, u64) {
             (minor, major)
         };
         let (left, right) = (left.max(bounds[0]), right.min(bounds[1]));
-        if left < right {
+        // Accu64 101949ce ZWE1: a line whose edges coincide still takes the
+        // cost of a line. Edges that cross, or leave the scissor, were not
+        // measured and take none.
+        if left <= right {
             total.0 += 1;
-            total.1 += ((right - left + 0x8000) >> 16).max(1) as u64;
+            total.1 += ((right - left + 0x8000) >> 16) as u64;
         }
     }
     total
@@ -141,6 +148,7 @@ fn triangle(edges: &[[u32; 2]; 4], clip: &Clip) -> (u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::extra_ticks;
+    use crate::dp::texture::COMMAND_TICKS;
     use crate::dp::{Dpc, GuestTime, OutputStage, RdpOutput, Submitter};
 
     const RGBA16: [u32; 2] = [0xff10_013f, 0];
@@ -165,11 +173,77 @@ mod tests {
         [[far, point(x[0], y[0])], [0; 2], [0; 2], [0; 2]]
     }
 
-    fn within(ticks: u64, measured: u64, percent: u64) {
+    /// Compares a measurement that includes the command's issue.
+    fn within(service: u64, measured: u64, percent: u64) {
+        let ticks = service + COMMAND_TICKS;
         assert!(
             ticks.abs_diff(measured) * 100 <= measured * percent,
             "{ticks} ticks is over {percent}% from {measured}"
         );
+    }
+
+    /// When `list` ends if its transfer is extended at each of `cuts`,
+    /// less the time those extensions wait.
+    fn finish(list: &[[u32; 2]], cuts: &[usize]) -> u64 {
+        let mut dp = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        let mut write = |register, value, tick| {
+            let fetch = |at: u32, _| {
+                let [high, low] = list[at as usize / 8];
+                Some(((u64::from(high) << 32) | u64::from(low)).to_be_bytes())
+            };
+            let time = GuestTime::from_ticks(tick);
+            let from = Submitter::Cpu.into();
+            assert!(dp.write(register, value, time, fetch, from, None));
+            dp.stage = OutputStage::Idle;
+            dp.advance(time);
+        };
+        write(0, 0, 0);
+        for (i, &cut) in cuts.iter().chain([&list.len()]).enumerate() {
+            write(4, cut as u32 * 8, 1 + 1_000 * i as u64);
+        }
+        dp.next_due().unwrap() - 1_000 * cuts.len() as u64
+    }
+
+    #[test]
+    fn each_rate_is_near_its_console_rectangles() {
+        // Ticks for the 32x32 and 320x240 cases of every mode: (median
+        // clocks less case 0) * 3 / 2 / draws.
+        for (two_cycle, wide, other, square, screen) in [
+            (0_u32, 0_u32, 0x00_u32, 2_128, 120_114),
+            (0, 0, 0x40, 4_367, 242_352),
+            (0, 0, 0x30, 5_729, 345_654),
+            (0, 0, 0x70, 7_750, 442_872),
+            (0, 1, 0x00, 3_168, 207_342),
+            (0, 1, 0x40, 8_974, 539_586),
+            (0, 1, 0x30, 8_028, 540_936),
+            (0, 1, 0x70, 14_506, 1_020_564),
+            (1, 0, 0x00, 3_691, 236_394),
+            (1, 0, 0x40, 5_296, 242_406),
+            (1, 0, 0x30, 6_689, 329_688),
+            (1, 0, 0x70, 8_684, 424_764),
+            (1, 1, 0x00, 3_710, 237_402),
+            (1, 1, 0x40, 7_477, 469_260),
+            (1, 1, 0x30, 7_684, 538_866),
+            (1, 1, 0x70, 11_791, 818_226),
+        ] {
+            let color = [RGBA16[0] | wide << 19, 0];
+            let modes = [OPAQUE[0] | two_cycle << 20, other];
+            let cost = |x, y| extra_ticks(&rectangle([0, x], [0, y]), color, modes, SCREEN);
+            within(cost(32, 32), square, 12);
+            within(cost(320, 240), screen, 12);
+        }
+        let copy =
+            |x: u32, y: u32| extra_ticks(&rectangle([0, x - 1], [0, y - 1]), RGBA16, COPY, SCREEN);
+        within(copy(32, 32), 1_272, 18);
+        within(copy(320, 240), 73_584, 18);
+        // Cases 447 and 450, not used for the rates: two-cycle, image read.
+        let read = [OPAQUE[0] | 1 << 20, 0x40];
+        let span = |x| extra_ticks(&rectangle([0, x], [0, 16]), RGBA16, read, SCREEN);
+        within(span(320), 16_182, 3);
+        within(span(280), 14_130, 3);
     }
 
     #[test]
@@ -210,6 +284,24 @@ mod tests {
         let tall = draws(16, 0x0055_2078);
         within(tall - draws(4, 0x0055_2078), 2 * 122_649, 25);
         within(tall - draws(16, 0x0055_2038), 2 * 42_843, 26);
+    }
+
+    #[test]
+    fn a_line_with_coincident_edges_takes_the_cost_of_a_line() {
+        // Accu64 101949ce ZWE1, VI closed: raw MI.DP for 24 triangles of 64
+        // lines less the same with 16, blended with depth compare.
+        let cost = |rows: u32| {
+            let end = (8 + rows) * 4;
+            let edge = [40 << 16, 0];
+            let first = [0x0f80_0000 | end, (end << 16) | (8 * 4)];
+            24 * extra_ticks(
+                &[first, edge, edge, edge],
+                RGBA16,
+                [OPAQUE[0], 0x50],
+                SCREEN,
+            )
+        };
+        within(cost(64) - cost(16), 2 * 44_740, 5);
     }
 
     #[test]
@@ -260,10 +352,53 @@ mod tests {
         ];
         assert!(cost(right_major) > 0);
         assert_eq!(cost(right_major), cost(left_major));
+        // Unused high bits of the edge words are ignored.
+        let mut marked = left_major;
+        for edge in &mut marked[1..] {
+            edge[0] ^= 0xf000_0000;
+            edge[1] ^= 0xc000_0000;
+        }
+        assert_eq!(cost(marked), cost(left_major));
+        // Starting above the screen, only the visible lines count. Partial
+        // first and last lines count as lines.
+        let bar = |high: i32, low: i32| {
+            let word = |y: i32| y as u32 & 0x3fff;
+            let first = [0x0880_0000 | word(low), (word(low) << 16) | word(high)];
+            cost([first, [0; 2], [0; 2], [320 << 16, 0]])
+        };
+        assert_eq!(bar(-40, 40), bar(0, 40));
+        assert_eq!(bar(40, 42), bar(40, 44));
+        assert_eq!(bar(43, 46), bar(40, 48));
+        assert_eq!(bar(44, 40), 0);
         // With the direction bit reversed no span is open.
         let mut closed = left_major;
         closed[0][0] ^= 1 << 23;
         assert_eq!(cost(closed), 0);
+    }
+
+    #[test]
+    fn texture_rectangles_take_their_drawing_time() {
+        let finish = |draw: &[[u32; 2]], modes| {
+            let mut list = vec![modes, SCREEN, RGBA16];
+            list.extend(draw);
+            list.push([0xe900_0000, 0]);
+            finish(&list, &[])
+        };
+        let [far, near] = rectangle([10, 74], [20, 52])[0];
+        for modes in [OPAQUE, COPY] {
+            let time = extra_ticks(
+                &[[far, near], [0; 2], [0; 2], [0; 2]],
+                RGBA16,
+                modes,
+                SCREEN,
+            );
+            assert!(time > 1_000);
+            let empty = finish(&[[0; 2]], modes);
+            for opcode in [0x24, 0x25] {
+                let draw = [[(opcode << 24) | (far & 0xff_ffff), near], [0, 0x0400_0400]];
+                assert_eq!(finish(&draw, modes), empty + time);
+            }
+        }
     }
 
     #[test]
@@ -274,33 +409,11 @@ mod tests {
             .chain(right_triangle(240))
             .chain([[0xe900_0000, 0]])
             .collect();
-        let finish = |cuts: &[usize]| {
-            let mut dp = Dpc {
-                output: RdpOutput::Host,
-                ..Dpc::default()
-            };
-            let mut write = |register, value, tick| {
-                let fetch = |at: u32, _| {
-                    let [high, low] = list[at as usize / 8];
-                    Some(((u64::from(high) << 32) | u64::from(low)).to_be_bytes())
-                };
-                let time = GuestTime::from_ticks(tick);
-                let from = Submitter::Cpu.into();
-                assert!(dp.write(register, value, time, fetch, from, None));
-                dp.stage = OutputStage::Idle;
-                dp.advance(time);
-            };
-            write(0, 0, 0);
-            for (i, &cut) in cuts.iter().chain([&list.len()]).enumerate() {
-                write(4, cut as u32 * 8, 1 + 1_000 * i as u64);
-            }
-            dp.next_due().unwrap() - 1_000 * cuts.len() as u64
-        };
-        let whole = finish(&[]);
+        let whole = finish(&list, &[]);
         assert!(whole > 45_000);
         for cut in 4..7 {
             // Only when the last words arrive can differ.
-            assert!(finish(&[cut]).abs_diff(whole) < 100, "cut at {cut}");
+            assert!(finish(&list, &[cut]).abs_diff(whole) < 100, "cut at {cut}");
         }
     }
 }
