@@ -158,12 +158,14 @@ def map_paths(env, source, registry, aws_lc):
     rust = [f"--remap-path-prefix={path}={label}" for path, label in roots]
     if WINDOWS:
         rust += ["-Clink-arg=/Brepro", "-Clink-arg=/DEBUG:NONE"]
-        # Trim disjoint roots. In particular SDL's __FILE__ suffix must
-        # agree between registry/src/<index>/ and the archive's vendor/.
-        native = [source / "crates", source / "third_party", target, registry]
         # The build script of aws-lc-sys names its sources by their 8.3 path.
         # The crate's own short name depends on its neighbors, so trim it too.
-        native.append(short_path(aws_lc))
+        # This path can lie in the registry's. MSVC does not document which
+        # of two matching prefixes it trims, so give it first and last.
+        crate = short_path(aws_lc)
+        # Trim otherwise disjoint roots. In particular SDL's __FILE__ suffix must
+        # agree between registry/src/<index>/ and the archive's vendor/.
+        native = [crate, source / "crates", source / "third_party", target, registry, crate]
         env["CL"] = subprocess.list2cmdline([f"/d1trimfile:{path}{os.sep}" for path in native])
         if len(env["CL"]) > 1024:
             raise Failure("use shorter Cargo and build paths for the MSVC CL limit")
@@ -174,22 +176,19 @@ def map_paths(env, source, registry, aws_lc):
             f"-ffile-prefix-map={path}={label}" for path, label in roots
         )
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(rust)
-    # An 8.3 path names the same local folder.
-    return roots + [
-        (short, label) for path, label in roots
-        if path.exists() and (short := short_path(path)) != path
-    ]
+    return roots
 
 
 def check_paths(image, roots):
-    """Check actual source strings, including mixed-case wide MSVC paths."""
+    """Check actual source strings, including mixed-case wide MSVC paths. Call
+    it after the build, when every root exists and has its 8.3 form."""
     encodings = ["utf-8"]
     if WINDOWS:
         image = image.lower().replace(b"\\", b"/")
         encodings += ["utf-16-le"]
         if sys.platform == "win32":
             encodings += ["mbcs"]
-    for path, label in roots:
+    for path, label in [(form, label) for path, label in roots for form in (path, short_path(path))]:
         prefix = path.as_posix().rstrip("/") + "/"
         for encoding in encodings:
             key = prefix.encode(encoding, errors="replace")
@@ -493,9 +492,14 @@ def archive(stage, entries, out, epoch):
 
 
 def differing_text(first, second, limit=20):
-    """Text that only one of two images holds, to explain why they differ."""
+    """Text that only one of two images holds, likely paths first, to explain
+    why they differ."""
     texts = [set(re.findall(rb"[ -~]{8,}", image)) for image in (first, second)]
-    return [sorted(one - other)[:limit] for one, other in (texts, reversed(texts))]
+
+    def rank(text):
+        return not re.search(rb"[\w.~-]{3,}[/\\][\w.~-]{3,}", text), text
+
+    return [sorted(one - other, key=rank)[:limit] for one, other in (texts, reversed(texts))]
 
 
 def compare_entries(expected, found):

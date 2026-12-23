@@ -116,7 +116,10 @@ class Recipe(TemporaryFiles):
             with patch.object(player, "short_path", lambda p: short if p == aws_lc else p):
                 player.map_paths(env, source, registry, aws_lc)
             self.assertIn("/d1trimfile:" + str(registry), env["CL"])
-            self.assertIn(f"/d1trimfile:{short}{os.sep}", env["CL"])
+            # Whichever of two matching prefixes MSVC takes.
+            trims = env["CL"].split("/d1trimfile:")[1:]
+            for trim in (trims[0], trims[-1]):
+                self.assertTrue(trim.strip(' "').startswith(str(short)))
             self.assertIn("-Clink-arg=/Brepro", env["CARGO_ENCODED_RUSTFLAGS"])
             self.assertIn("-Clink-arg=/DEBUG:NONE", env["CARGO_ENCODED_RUSTFLAGS"])
             self.assertEqual(env["CMAKE_GENERATOR"], "Ninja")
@@ -143,6 +146,10 @@ class Recipe(TemporaryFiles):
             with self.assertRaisesRegex(player.Failure, "pinch64"):
                 player.check_paths(image, roots)
         player.check_paths(b"D:/new build-extra/src/file.rs", roots)
+        short = PureWindowsPath("D:/NEWBUI~1/src")
+        with patch.object(player, "short_path", lambda path: short):
+            with self.assertRaisesRegex(player.Failure, "local source path"):
+                player.check_paths(b"d:\\newbui~1\\SRC\\file.c", roots)
 
     def test_images_that_differ_name_the_text_that_does(self):
         same = b"\0shared text\0"
@@ -151,6 +158,9 @@ class Recipe(TemporaryFiles):
         )
         self.assertEqual(first, [b"AWS-LC~1.0/crypto/err.c"])
         self.assertEqual(second, [b"AWS-LC~2.0/crypto/err.c"])
+        noise = b"\0".join(b" %07d" % n for n in range(100))
+        first, _ = player.differing_text(noise + b"\0crypto/err.c", b"")
+        self.assertEqual((first[0], len(first)), (b"crypto/err.c", 20))
 
     @unittest.skipUnless(sys.platform == "win32", "8.3 names")
     def test_a_short_path_names_the_same_folder(self):
