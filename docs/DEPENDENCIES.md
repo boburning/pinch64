@@ -297,9 +297,10 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   [libc](https://github.com/rust-lang/libc) crate (MIT or Apache-2.0)
   without default features for the target's `O_NONBLOCK` value. The standard
   library opens and locks the file. This adds no package or native library.
-- **Network rooms.** Only `pinch64-room`, and headless builds with the `room`
-  feature, compile the network graph. Default builds, the players and
-  libretro contain none of it. Its cryptography is
+- **Network rooms.** `pinch64-room` compiles the network graph for the
+  player service, and so the Slint player, and for headless builds with the
+  `room` feature. Other builds and libretro contain none of it. No room or
+  connection opens unless the caller asks for one. Its cryptography is
   [aws-lc-rs](https://github.com/aws/aws-lc-rs) (ISC AND (Apache-2.0 OR ISC))
   over `aws-lc-sys`, which compiles AWS-LC's C and assembly with `cc` (it can
   use CMake) and also carries MIT and BSD-3-Clause code. `rustls-webpki` and

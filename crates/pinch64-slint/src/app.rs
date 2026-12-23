@@ -166,6 +166,7 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
         Problem::MissingCardWithHistory => text.get_missing_card_with_history(),
         Problem::ReadGameBoy => text.get_read_game_boy(),
         Problem::GameBoyInUse => text.get_game_boy_in_use(),
+        Problem::Room(_) => text.get_room(),
     }
 }
 

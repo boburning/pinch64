@@ -4033,6 +4033,18 @@ and reordered datagrams, wrong invitations, differing contracts, a silent
 player, and datagrams no player sends. They do not cover two computers,
 IPv6, a save or Pak, or a halt.
 
+The [player service's room tests](../crates/pinch64-player/src/player/room_tests.rs)
+run two whole players in real time over loopback, without a renderer. Both
+must record the same controllers for every request and the same machine
+after every sixteenth, and a separate machine given those controllers must
+match. They also cover refused actions, another game, giving up on either
+side, a stalled player and one who leaves. On December 23, 2026 (Linux
+x86-64 container, 4 vCPUs, release build), two players of the authored guest
+kept 59.7 requests a second at delays 1 and 3, and two of a private
+commercial game rendered on lavapipe matched for 1,107 requests at 24 a
+second, all that the container's CPU could draw. Real-time play with
+rendering at full speed and audible sound have not been observed.
+
 ### Focused regression cases
 
 - Author a redistributable guest that reads all four separate digital/analog

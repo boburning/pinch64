@@ -582,10 +582,11 @@ with the paced latency above, before choosing it.
 ### Two-player rooms
 
 [`pinch64-room`](../crates/pinch64-room/src/lib.rs) is the first product
-slice of these rooms: two players, delay mode, one or more ports each. No
-player build uses it yet. `pinch64 cartridge room`, in headless builds with
-the `room` feature, hosts or joins with a controller script
-([qualification](TESTING.md#network-rooms)).
+slice of these rooms: two players, delay mode, one or more ports each. The
+[player service](../crates/pinch64-player/README.md#rooms) hosts, joins and
+plays a room in real time, but no screen offers it yet. `pinch64 cartridge
+room`, in headless builds with the `room` feature, hosts or joins with a
+controller script ([qualification](TESTING.md#network-rooms)).
 
 - **Way in.** The host listens at an address and gives out one invitation
   with that address, its certificate's SHA-256 and a random secret. The
@@ -607,6 +608,12 @@ the `room` feature, hosts or joins with a controller script
   with the controllers at rest. With two players no agreement is needed:
   the one that is left is the only machine that goes on. If the link is cut
   while both still run, each goes on alone.
+- **Progress.** The player service starts every room without a save or Paks
+  and keeps nothing of it. Pause, restart, save states, cheats and the speed
+  controls do not work in a room.
+- **Pace.** Each player runs at the game's own pace. One who had to wait for
+  the other's entry goes on from there, so neither catches up into the next
+  wait.
 - **Bounds.** Setup messages, connections waiting to be admitted, entries
   held and every step of the setup are limited. A datagram that no player
   sends ends the link. Eight connections without the invitation, renewed
@@ -614,12 +621,12 @@ the `room` feature, hosts or joins with a controller script
   the host is busy.
 
 Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
-the [maintained default](DEPENDENCIES.md#cargo-graph). Built and run on Linux x86-64 only. Building the provider
-on Windows and Android, and two real machines over IPv4 and IPv6, stay open
-until a player build uses the crate. Also left for later slices: the host
-and join screens, finding rooms on the local network, choosing the delay
-from the link, three and four players, pause, rejoin, saves and Paks,
-detecting machines that diverge, and pacing to real time.
+the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64 only.
+Two real machines over IPv4 and IPv6 stay open, as does building the
+provider for Android. Also left for later slices: the host and join
+screens, finding rooms on the local network, choosing the delay from the
+link, three and four players, pause, rejoin, saves and Paks, and detecting
+machines that diverge.
 
 ### Observed envelope
 

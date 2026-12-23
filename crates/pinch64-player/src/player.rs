@@ -239,6 +239,8 @@ pub enum Problem {
     CheatCopy,
     /// The game's own saves for play with cheats can't be used.
     CheatSaves,
+    /// No room was opened with another player.
+    Room(RoomProblem),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -509,6 +511,9 @@ pub struct Observation {
     pub fast_forward: Option<FastForward>,
     /// Slow motion while playing. See [`Player::set_slow_motion`].
     pub slow_motion: bool,
+    /// The room with another player that the game is played in, or that is
+    /// being set up. See [`Player::open_room`].
+    pub room: Option<RoomView>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -669,6 +674,30 @@ pub struct OpenGame {
     session_paks: u32,
     requested_paks: [PakPreference; gamepad::PORTS],
     game_boys: [Option<PathBuf>; gamepad::PORTS],
+    /// Play with another player, apart from the profile's progress.
+    room: Option<Box<room::Request>>,
+}
+
+impl OpenGame {
+    /// Nothing of this player's or its profile's comes into a room.
+    fn for_room(game: PathBuf) -> Self {
+        Self {
+            card_serial: 0,
+            start: Start::Play,
+            eeprom_mode: EepromMode::Timed,
+            recovery: None,
+            game,
+            add_on: None,
+            profile: PathBuf::new(),
+            expansion: None,
+            presence: [Presence::Empty; gamepad::PORTS],
+            session_ports: 0,
+            session_paks: 0,
+            requested_paks: [PakPreference::Manual(PakChoice::NoPak); gamepad::PORTS],
+            game_boys: Default::default(),
+            room: None,
+        }
+    }
 }
 
 /// The effective next launch in this window. Live swaps and the
@@ -773,6 +802,20 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<[u8; 4]>,
+}
+
+impl Frame {
+    /// The picture of the field that `session` ran last, if it has one.
+    fn take(session: &mut CartridgeSession) -> Option<Self> {
+        session
+            .take_frame()
+            .filter(|frame| frame.width > 0 && frame.height > 0)
+            .map(|frame| Self {
+                width: frame.width,
+                height: frame.height,
+                pixels: frame.rgba,
+            })
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -976,6 +1019,12 @@ struct Output {
     /// Read only while [`Phase::Playing`]. A halt can leave it set until the
     /// next resume.
     pak_run: bool,
+    /// The room this game is played in, or that is being set up.
+    room: Option<RoomView>,
+    /// Every request a room ran: its controllers and, after every
+    /// sixteenth, the machine.
+    #[cfg(test)]
+    room_trace: Vec<(Ports, Option<[u8; 32]>)>,
 }
 
 /// Whether the current run has started a picture.
@@ -1606,6 +1655,25 @@ impl Player {
             session_paks: self.session_paks,
             requested_paks: self.requested_paks,
             game_boys: self.game_boys.clone(),
+            room: None,
+        }))
+    }
+
+    /// Host or join a room and play the game with another player. The room
+    /// always starts the game without a save or Paks and with the memory
+    /// that the game itself asks for. It never reads or writes progress, so
+    /// it needs no profile. Only [`Action::Return`] acts on it: whatever
+    /// else moves a machine would part it from the other player's.
+    ///
+    /// While the host waits, [`Observation::room`] has the invitation and
+    /// the open stays pending. [`Self::cancel_open`] gives up either side.
+    pub fn open_room(&mut self, game: PathBuf, plan: RoomPlan) -> bool {
+        self.request(Action::Open(OpenGame {
+            room: Some(Box::new(room::Request {
+                plan,
+                rendered: true,
+            })),
+            ..OpenGame::for_room(game)
         }))
     }
 
@@ -1827,6 +1895,11 @@ impl Player {
         if output.problem == Problem::Worker
             || self.worker.as_ref().is_none_or(JoinHandle::is_finished)
         {
+            return false;
+        }
+        // Whatever else changes a machine would part it from the other
+        // player's, which can't know of it.
+        if output.room.is_some() && !matches!(action, Action::Return { .. }) {
             return false;
         }
         // A delayed click must not target a newer choice, even if the new
@@ -2181,6 +2254,7 @@ impl Player {
         let mut output = self.exchange.observation();
         if !matches!(output.phase, Phase::Playing | Phase::Paused)
             || output.pending != Pending::None
+            || output.room.is_some()
         {
             return false;
         }
@@ -2396,6 +2470,7 @@ impl Player {
                         .fast_forward
                         .filter(|_| output.phase == Phase::Playing),
                     slow_motion: output.slow_motion && output.phase == Phase::Playing,
+                    room: output.room.clone(),
                 },
                 output.rumble_motors,
             )
@@ -2566,7 +2641,10 @@ const KEY_ORDER: [Scancode; 18] = [
     Scancode::Return,
 ];
 
+mod room;
 mod stick_center;
+
+pub use room::{RoomPlan, RoomProblem, RoomSeat, RoomView};
 
 struct DesktopIo {
     calibration: stick_center::Calibration,
@@ -3865,14 +3943,7 @@ impl Active {
         // A field without a picture keeps the previous frame on screen.
         let delivered_field = outcome == CartridgeField::Field && picture;
         let frame = if delivered_field {
-            self.session
-                .take_frame()
-                .filter(|frame| frame.width > 0 && frame.height > 0)
-                .map(|frame| Frame {
-                    width: frame.width,
-                    height: frame.height,
-                    pixels: frame.rgba,
-                })
+            Frame::take(&mut self.session)
         } else {
             None
         };
@@ -4138,6 +4209,12 @@ fn recovery_result(
     }
 }
 
+fn wanted_input_digest() -> Option<pinch64_host::InputDigest> {
+    std::env::var_os("PINCH64_INPUT_DIGEST")
+        .is_some_and(|value| value == "1")
+        .then(pinch64_host::InputDigest::default)
+}
+
 fn run(
     exchange: &Exchange,
     requests: &Receiver<Action>,
@@ -4316,6 +4393,23 @@ fn run(
                     *exchange.output.lock().unwrap() = output;
                     continue;
                 }
+                let prepared = match prepared {
+                    Ok((
+                        OpenGame {
+                            room: Some(request),
+                            ..
+                        },
+                        image,
+                    )) => {
+                        let ended = room::play(exchange, requests, wake, image, *request);
+                        *exchange.output.lock().unwrap() = Output {
+                            problem: ended.err().unwrap_or_default(),
+                            ..Output::default()
+                        };
+                        continue;
+                    }
+                    ordinary => ordinary,
+                };
                 let mut digest = [0; 32];
                 let mut board = None;
                 let result = prepared.and_then(|(request, image)| {
@@ -4351,9 +4445,7 @@ fn run(
                 match result {
                     Ok((opened, usage, start)) => {
                         let mut session = opened.publish(&mut output);
-                        if std::env::var_os("PINCH64_INPUT_DIGEST").is_some_and(|v| v == "1") {
-                            output.input_digest = Some(pinch64_host::InputDigest::default());
-                        }
+                        output.input_digest = wanted_input_digest();
                         output.vulkan = VulkanDevice::attached(&session.session);
                         output.native_rsp = Some(session.session.native_rsp());
                         output.active_presence = session.presence;
@@ -4782,6 +4874,8 @@ mod observation_tests;
 mod presence_tests;
 #[cfg(test)]
 mod progress_tests;
+#[cfg(test)]
+mod room_tests;
 #[cfg(test)]
 mod rumble_tests;
 
