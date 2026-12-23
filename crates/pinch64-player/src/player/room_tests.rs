@@ -921,12 +921,13 @@ fn either_side_can_give_up_before_the_room_opens() {
         fit_delay: false,
         nearby: false,
     };
-    for refused in [plan(ports), everywhere] {
+    for (refused, problem) in [
+        (plan(ports), RoomProblem::Terms),
+        (everywhere, RoomProblem::Setup),
+    ] {
         assert!(enter(&mut host, &game, refused));
-        assert_eq!(
-            until(&mut host, quiet).problem,
-            Problem::Room(RoomProblem::Setup)
-        );
+        let view = until(&mut host, quiet);
+        assert_eq!(view.problem, Problem::Room(problem));
     }
     assert!(enter(&mut host, &game, plan(ONE_EACH)));
     invitation(&mut host);

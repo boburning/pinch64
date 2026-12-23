@@ -97,6 +97,14 @@ impl Rooms {
         self.cheats = cheats;
     }
 
+    /// What comes with the game of the next room.
+    fn add_on(&self, hosts: bool, patch: Option<PathBuf>) -> Option<AddOn> {
+        match self.cheats.clone().filter(|_| hosts) {
+            Some((file, on)) => Some(AddOn::Cheats { file, on, patch }),
+            None => patch.map(AddOn::Patch),
+        }
+    }
+
     fn opening(&self) -> bool {
         matches!(self.view.step, RoomStep::Hosting | RoomStep::Joining)
     }
@@ -214,6 +222,7 @@ pub(super) fn message(ui: &AppWindow, problem: RoomProblem) -> SharedString {
     let text = ui.global::<RoomMessages>();
     match problem {
         RoomProblem::Setup => text.get_setup(),
+        RoomProblem::Terms => text.get_too_many(),
         RoomProblem::NoAnswer => text.get_no_answer(),
         RoomProblem::Closed => text.get_closed(),
         RoomProblem::OtherVersion => text.get_other_version(),
@@ -427,11 +436,7 @@ impl Desktop {
             RoomPlan::Host { .. } => (RoomStep::Hosting, Launch::HostRoom),
             RoomPlan::Join(_) | RoomPlan::Knock(_) => (RoomStep::Joining, Launch::JoinRoom),
         };
-        let cheats = self.rooms.cheats.clone();
-        let add_on = match cheats.filter(|_| step == RoomStep::Hosting) {
-            Some((file, on)) => Some(AddOn::Cheats { file, on, patch }),
-            None => patch.map(AddOn::Patch),
-        };
+        let add_on = self.rooms.add_on(step == RoomStep::Hosting, patch);
         let name = launch::game_name(ui, &launch::file_name(&game), add_on.as_ref());
         if self.player.open_room(game, add_on, plan) {
             // A game played this way is not one to come back to alone.
@@ -488,7 +493,12 @@ impl Desktop {
                 self.rooms.close(false);
             } else if self.rooms.opening() && self.view.pending == Pending::None {
                 // It failed, or this player gave up.
-                self.rooms.retry(problem_message(ui, self.view.problem));
+                let note = match self.view.problem {
+                    // The usual advice leads to play alone.
+                    Problem::NoCheats => ui.global::<RoomMessages>().get_no_cheats(),
+                    problem => problem_message(ui, problem),
+                };
+                self.rooms.retry(note);
             } else if self.rooms.view.step == RoomStep::Hosting {
                 let room = self.view.room.as_ref();
                 let invite = room.and_then(|room| room.invite.as_ref());
@@ -1349,8 +1359,6 @@ mod tests {
         rig.finish();
     }
 
-    /// Two whole players with a renderer. CI has a Vulkan device on Linux.
-    #[cfg(target_os = "linux")]
     #[test]
     fn the_host_adds_cheats_from_a_file() {
         let rig = Rig::new();
@@ -1407,6 +1415,25 @@ mod tests {
         assert_eq!(steps(), (RoomStep::Choose, SetupPage::Closed));
         let on = vec!["Coins".into(), "Lives".into()];
         assert_eq!(chosen(), Some((file.clone(), Some(on))));
+        // They come with a game that is hosted, also a patched one.
+        {
+            let rooms = &rig.app.borrow().rooms;
+            let patch = || Some(PathBuf::from("a.bps"));
+            for patch in [None, patch()] {
+                let Some(AddOn::Cheats {
+                    file: it,
+                    patch: with,
+                    ..
+                }) = rooms.add_on(true, patch.clone())
+                else {
+                    panic!("no cheats");
+                };
+                assert_eq!((it, with), (file.clone(), patch));
+            }
+            assert_eq!(rooms.add_on(false, None), None);
+            let joined = rooms.add_on(false, patch());
+            assert_eq!(joined, patch().map(AddOn::Patch));
+        }
         let remove = "Remove cheats from codes.cht";
         assert!(rig.find(remove).is_some());
         // Hosting comes next, which has no chooser here either.
@@ -1427,6 +1454,52 @@ mod tests {
         desktop(Selection::Unusable(Problem::ReadCheats));
         let note = rig.ui.global::<PlayerMessages>().get_read_cheats();
         assert_eq!(rig.ui.get_room().note, note);
+        // Hosting also comes next with an invitation in the field, and after
+        // a try to join.
+        let field = rig.find("Invitation").unwrap();
+        field.set_accessible_value("half");
+        settle();
+        rig.press("Join a game…");
+        let half = rig.ui.global::<RoomMessages>().get_not_an_invitation();
+        assert_eq!(rig.ui.get_room().note, half);
+        let busy = |busy| {
+            rig.app.borrow_mut().picking = busy;
+            rig.app.borrow_mut().observe(&rig.ui, false);
+            settle();
+        };
+        let hosts = || {
+            rig.app.borrow_mut().rooms.view.note = SharedString::default();
+            rig.app.borrow_mut().observe(&rig.ui, false);
+            rig.tap(Key::Return);
+            // Joining would ask for a complete invitation again.
+            rig.ui.get_room().note != half && chosen().is_some()
+        };
+        rig.press("Add cheats…");
+        pick();
+        settle();
+        rig.press("Use these cheats");
+        assert!(hosts());
+        rig.press(remove);
+        rig.find("Invitation").unwrap().set_accessible_value("half");
+        settle();
+        rig.press("Join a game…");
+        rig.press("Add cheats…");
+        busy(true);
+        desktop(Selection::AllCheats(file.clone()));
+        busy(false);
+        assert!(hosts());
+        rig.press(remove);
+
+        // Its advice fits this panel.
+        for (problem, note) in [
+            (Problem::NoCheats, "add them again"),
+            (Problem::Room(RoomProblem::Terms), "too many cheat codes"),
+        ] {
+            rig.app.borrow_mut().rooms.view.step = RoomStep::Hosting;
+            rig.see(Phase::Home, Pending::None, problem, None);
+            assert!(rig.ui.get_room().note.contains(note), "{problem:?}");
+        }
+        rig.see(Phase::Home, Pending::None, Problem::None, None);
         // Without names there is nothing to choose. Leaving forgets them.
         desktop(Selection::AllCheats(file.clone()));
         assert_eq!(chosen(), Some((file.clone(), None)));
@@ -1440,6 +1513,8 @@ mod tests {
         rig.finish();
     }
 
+    /// Two whole players with a renderer. CI has a Vulkan device on Linux.
+    #[cfg(target_os = "linux")]
     #[test]
     fn two_players_meet_play_and_part() {
         let game = |name: &str| {

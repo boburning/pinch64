@@ -57,6 +57,8 @@ export global RoomMessages {
     out property <string> turned-away: @tr("The other player didn’t let you in. Ask them for an invitation, or try again.");
     out property <string> no-picker: @tr("Couldn’t open the file chooser. Try again.");
     out property <string> setup: @tr("Couldn’t open a connection on this computer. Check your network and try again.");
+    out property <string> too-many: @tr("There are too many cheat codes for a game with another player. Remove the cheats, then add fewer.");
+    out property <string> no-cheats: @tr("None of the cheats that you turned on is still in this file. Remove the cheats, then add them again.");
     out property <string> no-answer: @tr("The other player’s computer didn’t answer. Check that both computers are on the same network and that a firewall isn’t blocking Pinch64 on the other one.");
     out property <string> closed: @tr("This invitation is no longer open. Ask the other player for a new one.");
     out property <string> other-version: @tr("The other player has a different version of Pinch64. Install the same version on both computers.");
@@ -188,7 +190,8 @@ export component RoomPanel inherits Frame {
         // The panel gives way while a game is chosen from an archive.
         if (root.room.step == RoomStep.joining || root.choosing) {
             root.typed = root.room.invitation;
-            root.joined = root.typed != "" && !root.room.cheats-focus;
+            // With cheats, hosting comes next.
+            root.joined = root.typed != "" && root.room.cheats == "" && !root.room.cheats-focus;
         }
     }
 
@@ -277,7 +280,10 @@ export component RoomPanel inherits Frame {
                 enabled: root.enabled;
                 init => { if (root.room.cheats-focus) { self.focus(); } }
                 changed enabled => { if (self.enabled && root.room.cheats-focus) { self.focus(); } }
-                clicked => { root.action(RoomAction.cheats, root.typed); }
+                clicked => {
+                    root.joined = false;
+                    root.action(RoomAction.cheats, root.typed);
+                }
             }
             if root.choosing : Action {
                 viewport: scroll.bounds;
