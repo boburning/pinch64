@@ -64,6 +64,59 @@ pub static GRAPHICS_TASKS: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 pub static FULL_SYNCS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static AUDIO_TASKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static RDP_WORDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Measurement only: a host tick source, and ticks spent in
+/// [burst_flat, engine.burst, engine.rsp, step, sync_flat, run_flat], then
+/// the counts of bursts and steps.
+pub static PROFILE_CLOCK: std::sync::OnceLock<fn() -> u64> = std::sync::OnceLock::new();
+pub static PROFILE: [std::sync::atomic::AtomicU64; 32] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 32];
+/// The kind of the RSP task that started last: 1 graphics, 2 audio, 0 other.
+pub static TASK_KIND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn kind_offset() -> usize {
+    match TASK_KIND.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => 0,
+        2 => 1,
+        _ => 2,
+    }
+}
+/// Measurement only: this thread's CPU time in ns, for regions that wait.
+pub static PROFILE_CPU_CLOCK: std::sync::OnceLock<fn() -> u64> = std::sync::OnceLock::new();
+pub fn profile_cpu_now() -> u64 {
+    PROFILE_CPU_CLOCK.get().map_or(0, |clock| clock())
+}
+pub fn profile_cpu_add(slot: usize, since: u64) {
+    PROFILE[slot].fetch_add(
+        profile_cpu_now().wrapping_sub(since),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+/// Measurement only: this thread's CPU time and the tick source together,
+/// for regions that may wait for the host's GPU.
+pub fn profile_both_now() -> (u64, u64) {
+    (profile_cpu_now(), profile_now())
+}
+/// Add CPU ns since `since` to `cpu` and ticks since it to `wall`.
+pub fn profile_both_add(cpu: usize, wall: usize, since: (u64, u64)) {
+    profile_cpu_add(cpu, since.0);
+    profile_add(wall, since.1);
+}
+pub fn profile_now() -> u64 {
+    PROFILE_CLOCK.get().map_or(0, |clock| clock())
+}
+pub fn profile_add(slot: usize, since: u64) {
+    PROFILE[slot].fetch_add(
+        profile_now().wrapping_sub(since),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+fn profile_add2(slot: usize, also: usize, since: u64) {
+    let spent = profile_now().wrapping_sub(since);
+    PROFILE[slot].fetch_add(spent, std::sync::atomic::Ordering::Relaxed);
+    PROFILE[also].fetch_add(spent, std::sync::atomic::Ordering::Relaxed);
+}
+fn profile_count(slot: usize) {
+    PROFILE[slot].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
 
 const PAGES: usize = 1 << 20;
 /// Page map flags beside the physical page base.
@@ -507,13 +560,26 @@ impl Machine {
     /// Bring the RSP and then the devices to the CPU's time. Returns false
     /// when the host must first draw what the RSP submitted.
     fn sync_flat(&mut self) -> Result<bool, ExecutionExit> {
-        self.run_flat_rsp()?;
+        let since = profile_now();
+        let done = self.sync_flat_inner();
+        profile_add(4, since);
+        done
+    }
+
+    fn sync_flat_inner(&mut self) -> Result<bool, ExecutionExit> {
+        let since = profile_now();
+        let ran = self.run_flat_rsp();
+        profile_add2(8, 13 + kind_offset(), since);
+        profile_count(17);
+        ran?;
         if self.rdp_output_pending() {
             return Ok(false);
         }
         let time = self.cpu.time;
         while self.device_deadlines.next <= time.ticks() {
+            let since = profile_now();
             self.advance_devices(time);
+            profile_add(9, since);
             if let Some(vi) = self.vi.as_mut() {
                 let bytes = self.ram.len();
                 while let Some(address) = vi.take_read(time.ticks()) {
@@ -545,7 +611,10 @@ impl Machine {
                 && let Some(flat) = self.flat.as_mut()
                 && let Some(engine) = flat.engine.as_mut()
             {
+                let since = profile_now();
                 engine.rsp(&mut view);
+                profile_add2(2, 10 + kind_offset(), since);
+                profile_count(16);
                 let (pc, resume, taken) = (view.pc, view.resume, view.taken);
                 let ran = words - view.left;
                 rsp.set_flat_position(pc, resume, taken);
@@ -650,6 +719,19 @@ impl Machine {
     pub(super) fn run_flat(
         &mut self,
         request: &RunRequest,
+        retired: u64,
+        use_engine: bool,
+    ) -> (ExecutionExit, u64) {
+        let since = profile_both_now();
+        let done = self.run_flat_inner(request, retired, use_engine);
+        profile_both_add(25, 5, since);
+        profile_count(26);
+        done
+    }
+
+    fn run_flat_inner(
+        &mut self,
+        request: &RunRequest,
         mut retired: u64,
         use_engine: bool,
     ) -> (ExecutionExit, u64) {
@@ -702,7 +784,14 @@ impl Machine {
                     flat.stats.slices += 1;
                 }
             }
-            if use_engine && let Some(count) = self.burst_flat(request, retired) {
+            let since = profile_now();
+            let burst = if use_engine {
+                self.burst_flat(request, retired)
+            } else {
+                None
+            };
+            profile_add(0, since);
+            if let Some(count) = burst {
                 retired += count;
                 continue;
             }
@@ -712,7 +801,10 @@ impl Machine {
                 Err(exit) => break exit,
             }
             self.count_flat_step(self.cpu.pc.0);
+            let since = profile_now();
             let stepped = self.step::<false, false>(None);
+            profile_add(3, since);
+            profile_count(7);
             if !matches!(stepped, Err(ExecutionExit::RdpOutputPending)) {
                 // A refused step runs again after the host has drawn. Until
                 // then its slice goes on, so that no interrupt comes first.
@@ -872,7 +964,10 @@ impl Machine {
             full_fpr: cop0.full_fpr_width(),
             fcsr,
         };
+        let since = profile_now();
         let exit = engine.burst(&mut burst);
+        profile_add(1, since);
+        profile_count(6);
         let count = (left - burst.left).cast_unsigned();
         self.cpu.pc = VirtualAddress(burst.pc);
         self.cpu.delay_slot = burst.slot.map(|(branch, resume)| DelaySlot {

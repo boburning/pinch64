@@ -252,6 +252,18 @@ pub fn report_thread_cpu() {
     }
     // Threads keep the name of the one that started them unless they set one.
     eprintln!("thread cpu ns by name: {threads:?}");
+    let profile: Vec<u64> = flat::PROFILE
+        .iter()
+        .map(|slot| slot.load(std::sync::atomic::Ordering::Relaxed))
+        .collect();
+    let (ticks0, ns0) = *PROFILE_START.get_or_init(profile_stamp);
+    let (ticks1, ns1) = profile_stamp();
+    eprintln!(
+        "profile ticks [burst_flat, engine_burst, engine_rsp, step, sync, run_flat, bursts, steps]: {profile:?}; ticks {} over ns {}; this thread cpu ns {}",
+        ticks1 - ticks0,
+        ns1 - ns0,
+        clock_ns(libc::CLOCK_THREAD_CPUTIME_ID),
+    );
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
     eprintln!(
@@ -296,6 +308,17 @@ pub fn reload_before(field: u64) -> bool {
 static WANTED: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| std::env::var_os("PINCH64_FIELD_CPU").is_some());
 static UNMEASURED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static PROFILE_START: std::sync::OnceLock<(u64, i64)> = std::sync::OnceLock::new();
+fn profile_ticks() -> u64 {
+    // SAFETY: reading the time stamp counter has no preconditions.
+    #[allow(unused_unsafe)]
+    unsafe {
+        core::arch::x86_64::_rdtsc()
+    }
+}
+fn profile_stamp() -> (u64, i64) {
+    (profile_ticks(), clock_ns(libc::CLOCK_MONOTONIC))
+}
 
 fn clock_ns(clock: libc::clockid_t) -> i64 {
     let mut time = libc::timespec {
@@ -360,6 +383,14 @@ pub fn report_field_cpu(video: Option<[u32; 14]>) {
         count(&rsp_code::HELD_NS[0]),
         count(&rsp_code::HELD_NS[1]),
         count(&rsp_code::HELD_NS[2]),
+    );
+    eprintln!(
+        "fieldprofile {} {:?}",
+        profile_ticks(),
+        flat::PROFILE
+            .iter()
+            .map(|slot| slot.load(std::sync::atomic::Ordering::Relaxed))
+            .collect::<Vec<u64>>(),
     );
 }
 
@@ -566,6 +597,11 @@ unsafe extern "C" fn fill(with: *mut c_void, address: u32) -> u32 {
 
 impl Hybrid {
     pub fn new(options: Options) -> Self {
+        if std::env::var_os("PINCH64_NO_PROFILE").is_none() {
+            let _ = flat::PROFILE_CLOCK.set(profile_ticks);
+            let _ = flat::PROFILE_CPU_CLOCK.set(|| clock_ns(libc::CLOCK_THREAD_CPUTIME_ID) as u64);
+        }
+        PROFILE_START.get_or_init(profile_stamp);
         let preparer = options.prepare.then(|| Preparer::new(&options));
         let rsp_code = preparer
             .as_ref()

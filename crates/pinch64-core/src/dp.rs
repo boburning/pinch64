@@ -729,14 +729,19 @@ impl Dpc {
         source: Source,
         deferral: Option<&Deferral>,
     ) -> bool {
-        self.write_with_window(
+        #[cfg(feature = "flat-runtime")]
+        let since = crate::flat::profile_now();
+        let done = self.write_with_window(
             register,
             value,
             time,
             fetch,
             source,
             Completion::Store(deferral),
-        )
+        );
+        #[cfg(feature = "flat-runtime")]
+        crate::flat::profile_add(18, since);
+        done
     }
 
     fn write_with_window(

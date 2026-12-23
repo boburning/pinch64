@@ -1,0 +1,50 @@
+# Time split of the emulation thread
+
+Measurement only. This branch is not for merge.
+
+It adds timers to the research runtime and to the host's field loop, and
+`split.py`, which turns two runs of a game into shares of the emulation
+thread's CPU time: the CPU interpreter, RSP graphics tasks, RSP audio tasks,
+the host's draw and publish steps, and the rest. It also prints how long the
+thread was off the CPU in the machine loop, in draw and in publish. The tick
+source is the x86-64 time stamp counter, so it builds for x86-64 Linux only.
+
+## Build
+
+    git submodule update --init --depth 1 third_party/parallel-rdp-standalone
+    cargo build --release -p pinch64-headless --features rdp,native-rsp,hybrid
+
+## Run
+
+Use authorized game files and keep their paths and hashes private. For each
+game, with `KEY` a short name and `OUT` a private scratch directory:
+
+    # Warm-up, not timed. It fills the prepared RSP code in OUT/cache-KEY.
+    PINCH64_HYBRID=rsp PINCH64_HYBRID_COMPILER=cranelift \
+      PINCH64_HYBRID_CACHE=OUT/cache-KEY \
+      pinch64 cartridge run --render --fields 3000 ROM
+
+    # Timed.
+    PINCH64_FIELD_CPU=1 PINCH64_HYBRID=rsp PINCH64_HYBRID_COMPILER=cranelift \
+      PINCH64_HYBRID_CACHE=OUT/cache-KEY PINCH64_HYBRID_FIXED=1 \
+      pinch64 cartridge run --render --fields 3000 ROM \
+      > OUT/KEY.timed.out 2> OUT/KEY.timed.err
+
+    # Untimed: the same with PINCH64_NO_PROFILE=1.
+    PINCH64_NO_PROFILE=1 PINCH64_FIELD_CPU=1 PINCH64_HYBRID=rsp \
+      PINCH64_HYBRID_COMPILER=cranelift PINCH64_HYBRID_CACHE=OUT/cache-KEY \
+      PINCH64_HYBRID_FIXED=1 \
+      pinch64 cartridge run --render --fields 3000 ROM \
+      > OUT/KEY.untimed.out 2> OUT/KEY.untimed.err
+
+Run one process at a time with nothing else heavy running. The two `.out`
+files of a game must be byte-identical: the timers must not change the guest.
+
+## Read
+
+    python3 research/pinch64-hybrid/measure/split.py OUT KEY [KEY ...]
+
+Shares are of the untimed run's thread CPU time from field 300 to the last.
+Regions inside the machine loop are timed with the time stamp counter. If the
+script reports that the thread was off the CPU for more than a few percent of
+the loop, those shares hold waiting time and are not CPU shares.

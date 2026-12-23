@@ -974,6 +974,16 @@ pub struct CartridgeSession {
     gameshark_button: bool,
 }
 
+// Measurement only: see `pinch64_core::flat::PROFILE`.
+#[cfg(feature = "flat-runtime")]
+use pinch64_core::flat::{profile_both_add, profile_both_now};
+#[cfg(not(feature = "flat-runtime"))]
+fn profile_both_now() -> (u64, u64) {
+    (0, 0)
+}
+#[cfg(not(feature = "flat-runtime"))]
+fn profile_both_add(_cpu: usize, _wall: usize, _since: (u64, u64)) {}
+
 impl CartridgeSession {
     /// Authenticate and cold-boot `image`. `save` restores committed bytes for the
     /// save board the image declares, and must match its capacity exactly.
@@ -1707,6 +1717,18 @@ impl CartridgeSession {
     fn run_field_with_cpu<const EXTEND_DRAWS: bool>(
         &mut self,
         ports: [Option<ControllerState>; 4],
+        observe: Option<&mut dyn FnMut(ExceptionRegisters)>,
+        run: impl FnMut(&mut Machine, u64) -> Option<pinch64_core::RunReport>,
+    ) -> CartridgeField {
+        let since = profile_both_now();
+        let field = self.run_field_with_cpu_inner::<EXTEND_DRAWS>(ports, observe, run);
+        profile_both_add(21, 24, since);
+        field
+    }
+
+    fn run_field_with_cpu_inner<const EXTEND_DRAWS: bool>(
+        &mut self,
+        ports: [Option<ControllerState>; 4],
         mut observe: Option<&mut dyn FnMut(ExceptionRegisters)>,
         mut run: impl FnMut(&mut Machine, u64) -> Option<pinch64_core::RunReport>,
     ) -> CartridgeField {
@@ -1837,10 +1859,13 @@ impl CartridgeSession {
                         .renderer
                         .as_mut()
                         .expect("only an attached renderer selects host RDP output");
-                    let progress = match renderer.complete(
+                    let since = profile_both_now();
+                    let completed = renderer.complete(
                         &mut self.machine,
                         (EXTEND_DRAWS && !defer).then_some(remaining),
-                    ) {
+                    );
+                    profile_both_add(19, 22, since);
+                    let progress = match completed {
                         Ok(progress) => progress,
                         Err(error) => return self.halt(Halt::Render(error)),
                     };
@@ -1873,6 +1898,14 @@ impl CartridgeSession {
     /// machine or the request ends. Returns whether there was any.
     #[cfg(feature = "rdp")]
     fn publish_deferred(&mut self) -> Result<bool, CartridgeField> {
+        let since = profile_both_now();
+        let done = self.publish_deferred_inner();
+        profile_both_add(20, 23, since);
+        done
+    }
+
+    #[cfg(feature = "rdp")]
+    fn publish_deferred_inner(&mut self) -> Result<bool, CartridgeField> {
         if !self.machine.publish_rdp_output() {
             return Ok(false);
         }

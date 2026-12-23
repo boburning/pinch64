@@ -409,6 +409,14 @@ impl Rsp {
                 // OSTask's type and flags start its DMEM copy. A flag marks
                 // a task that continues after it yielded.
                 #[cfg(feature = "flat-runtime")]
+                if self.halted {
+                    // A resumed task has its header loaded again, so its type is current.
+                    crate::flat::TASK_KIND.store(
+                        u64::from(u32::from_be_bytes(self.memory.read_dmem(0xfc0))),
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                }
+                #[cfg(feature = "flat-runtime")]
                 if self.halted && self.memory.read_dmem::<1>(0xfc7)[0] & 1 == 0 {
                     let tasks = match u32::from_be_bytes(self.memory.read_dmem(0xfc0)) {
                         1 => Some(&crate::flat::GRAPHICS_TASKS),
