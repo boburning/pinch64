@@ -149,7 +149,7 @@ def short_path(path):
     return Path(name.value)
 
 
-# Crates from the registry whose build scripts compile C or C++.
+# Crates from the registry that hold or compile C or C++.
 NATIVE_CRATES = ("sdl3-src", "sdl3-sys", "aws-lc-sys")
 
 
@@ -162,8 +162,8 @@ def map_paths(env, source, registry, native_crates):
     rust = [f"--remap-path-prefix={path}={label}" for path, label in roots]
     if WINDOWS:
         rust += ["-Clink-arg=/Brepro", "-Clink-arg=/DEBUG:NONE"]
-        # Trim disjoint roots, since MSVC does not take the longest of two that
-        # match. In particular SDL's __FILE__ suffix must agree between
+        # Trim disjoint roots. MSVC does not document which of two matching
+        # ones it takes, and was seen to take the shorter. In particular SDL's __FILE__ suffix must agree between
         # registry/src/<index>/ and the archive's vendor/. The build script of
         # aws-lc-sys names its sources by their 8.3 path, where the crate's
         # own name depends on its neighbors. So trim whole crates, both ways.
