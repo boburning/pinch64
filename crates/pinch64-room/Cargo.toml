@@ -9,6 +9,8 @@ description = "Private rooms: two players' controllers over an encrypted link"
 [dependencies]
 pinch64-core = { path = "../pinch64-core" }
 pinch64-host = { path = "../pinch64-host" }
+# Finds rooms on the local network, by multicast DNS. It logs nothing.
+mdns-sd = { version = "0.23.1", default-features = false }
 # QUIC with TLS 1.3. The TLS provider is chosen in `tls.rs`; every crate here
 # must name the same one.
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }

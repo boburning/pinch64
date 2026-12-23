@@ -4,9 +4,13 @@
 //! their own computer, with only controllers and the terms of the session on
 //! the wire. See [the multiplayer contract](../../../docs/MULTIPLAYER.md).
 //!
-//! 1. A [`Host`] listens at an address and gives out one [`Invite`].
-//! 2. A [`Guest`] joins with it and reads the host's [`Offer`]: the session
-//!    contract and which ports are the guest's.
+//! 1. A [`Host`] listens at an address and gives out one [`Invite`]. It can
+//!    also be open to the local network ([`Door::Nearby`]) and announce
+//!    itself there.
+//! 2. A [`Guest`] joins with the invitation, or finds the host with a
+//!    [`Search`] and knocks. Then both players see the same [`Code`] and the
+//!    host lets the guest in. Either way the guest reads the host's [`Offer`]:
+//!    the session contract and which ports are the guest's.
 //! 3. The guest answers with the contract of what it would boot. Unless both
 //!    are equal, neither side gets a [`Room`], and each learns every
 //!    difference. No ROM, firmware or save travels.
@@ -20,7 +24,8 @@
 //!    controllers at rest, and the other plays on.
 //!
 //! The link is QUIC with TLS 1.3. The invitation names the host's
-//! certificate, and its secret admits the guest. Nothing here knows the
+//! certificate, and its secret admits the guest; the code stands for that
+//! certificate when there is no invitation. Nothing here knows the
 //! machine, a public service, or how a request is paced. A thread of the
 //! room's own keeps the link alive whatever the caller does.
 //!
@@ -31,8 +36,10 @@
 #![forbid(unsafe_code)]
 
 mod invite;
+mod knock;
 mod ledger;
 mod link;
+mod nearby;
 #[cfg(test)]
 mod tests;
 mod tls;
@@ -45,9 +52,11 @@ use pinch64_core::ControllerState;
 use pinch64_host::session::{Contract, Timeline};
 
 pub use invite::{Invite, NotAnInvite};
+pub use knock::Code;
 use ledger::Ledger;
 pub use ledger::MAX_DELAY;
-use link::{Answer, Link};
+use link::{Answer, Link, Way};
+pub use nearby::{Announcement, Search};
 
 /// Why the other player is gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +83,7 @@ pub enum Error {
     Terms(&'static str),
     /// This computer refused the address or the connection's setup.
     Setup(String),
-    /// Nothing answered at the invitation's address.
+    /// Nothing answered at the host's address.
     NoAnswer,
     /// Another computer or an earlier room answers there.
     OtherHost,
@@ -85,6 +94,8 @@ pub enum Error {
     /// The host takes nobody now: its room has started, it is settling with
     /// another guest, or too many are at its door.
     Busy,
+    /// The host's player did not let this one in.
+    TurnedAway,
     /// The players did not settle the terms in time.
     TooLate,
     /// The players would boot different machines: every difference, as
@@ -99,13 +110,14 @@ impl fmt::Display for Error {
         match self {
             Self::Terms(why) => write!(f, "these settings cannot start a room: {why}"),
             Self::Setup(why) => write!(f, "the room could not be set up: {why}"),
-            Self::NoAnswer => f.write_str("nothing answered at the invitation's address"),
+            Self::NoAnswer => f.write_str("nothing answered at the host's address"),
             Self::OtherHost => f.write_str(
                 "the computer at the invitation's address is not running that room any more",
             ),
             Self::OtherVersion => f.write_str("the host runs another version of Pinch64"),
             Self::NotInvited => f.write_str("the host did not accept the invitation"),
             Self::Busy => f.write_str("the host is taking nobody else right now"),
+            Self::TurnedAway => f.write_str("the host did not let this player in"),
             Self::TooLate => f.write_str("agreeing on the room took too long"),
             Self::Differs(differences) => write!(
                 f,
@@ -204,9 +216,23 @@ pub struct Host {
     secret: [u8; 16],
 }
 
+/// Who can come to a host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Door {
+    /// Only the bearer of the invitation.
+    Invited,
+    /// Also whoever knocks and is let in.
+    Nearby,
+}
+
 /// What happened while a host waited.
 pub enum Arrival {
     Nobody,
+    /// Somebody without the invitation asks to be let in: see
+    /// [`Host::let_in`]. The bearer of the invitation can still come first.
+    Knock(Code),
+    /// Whoever knocked is no longer there.
+    Withdrawn,
     /// A guest had the invitation but no room came of it. The host still
     /// waits, so the guest can change its settings and join again.
     Refused(Error),
@@ -216,9 +242,9 @@ pub enum Arrival {
 
 impl Host {
     /// Listen at `address`, where port 0 takes any free one.
-    pub fn open(address: SocketAddr, offer: Offer) -> Result<Self, Error> {
+    pub fn open(address: SocketAddr, offer: Offer, door: Door) -> Result<Self, Error> {
         let secret = tls::random().map_err(Error::Setup)?;
-        let (link, address, pin) = Link::host(address, offer, secret)?;
+        let (link, address, pin) = Link::host(address, offer, secret, door)?;
         Ok(Self {
             link: Some(link),
             address,
@@ -242,6 +268,29 @@ impl Host {
         }
     }
 
+    /// Tell the local network that a room is open here, until the result is
+    /// dropped. The host must listen at one IPv4 address, not at all
+    /// of them.
+    pub fn announce(&self) -> Result<Announcement, String> {
+        Announcement::start(self.address)
+    }
+
+    /// Let in who knocked, if the players agree that both see this code.
+    /// Nothing happens if somebody else is at the door by now.
+    pub fn let_in(&self, code: Code) {
+        self.decide(code, true);
+    }
+
+    pub fn turn_away(&self, code: Code) {
+        self.decide(code, false);
+    }
+
+    fn decide(&self, code: Code, welcome: bool) {
+        if let Some(link) = &self.link {
+            link.decide(code, welcome);
+        }
+    }
+
     /// Wait up to `wait` for a guest. An error means that the host stopped
     /// listening.
     ///
@@ -252,6 +301,8 @@ impl Host {
         let link = self.link.as_ref().expect("the room has not started");
         Ok(match link.answer(wait)? {
             None => Arrival::Nobody,
+            Some(Answer::Knock(code)) => Arrival::Knock(code),
+            Some(Answer::Withdrawn) => Arrival::Withdrawn,
             Some(Answer::Refused(error)) => Arrival::Refused(error),
             Some(Answer::Open) => Arrival::Joined(Room(self.link.take().expect("checked above"))),
             Some(Answer::Offer(_)) => unreachable!("only a guest gets an offer"),
@@ -279,8 +330,30 @@ impl Guest {
         wait: Duration,
         stop: impl Fn() -> bool,
     ) -> Result<Option<Self>, Error> {
-        let link = Link::guest(invite, wait)?;
-        // The link gives up by itself after `wait`.
+        Self::enter(Way::Invited(invite.clone()), wait, |_| {}, stop)
+    }
+
+    /// Ask the host at `address` to let this player in, without an
+    /// invitation. As [`join_unless`](Self::join_unless) until the host
+    /// answers. Then `show` gets the code that both players see, and the
+    /// host's player has two minutes to decide.
+    pub fn knock_unless(
+        address: SocketAddr,
+        wait: Duration,
+        show: impl FnMut(Code),
+        stop: impl Fn() -> bool,
+    ) -> Result<Option<Self>, Error> {
+        Self::enter(Way::Nearby(address), wait, show, stop)
+    }
+
+    fn enter(
+        way: Way,
+        wait: Duration,
+        mut show: impl FnMut(Code),
+        stop: impl Fn() -> bool,
+    ) -> Result<Option<Self>, Error> {
+        let link = Link::guest(way, wait)?;
+        // The link gives up by itself.
         while !stop() {
             match link.answer(Duration::from_millis(100))? {
                 None => {}
@@ -290,8 +363,11 @@ impl Guest {
                         offer: *offer,
                     }));
                 }
+                Some(Answer::Knock(code)) => show(code),
                 Some(Answer::Refused(error)) => return Err(error),
-                Some(Answer::Open) => unreachable!("a room opens after the guest accepts"),
+                Some(Answer::Open | Answer::Withdrawn) => {
+                    unreachable!("a room opens after the guest accepts")
+                }
             }
         }
         Ok(None)
@@ -323,7 +399,9 @@ impl Guest {
                 None => {}
                 Some(Answer::Open) => return Ok(Some(Room(self.link))),
                 Some(Answer::Refused(error)) => return Err(error),
-                Some(Answer::Offer(_)) => unreachable!("one offer per guest"),
+                Some(Answer::Offer(_) | Answer::Knock(_) | Answer::Withdrawn) => {
+                    unreachable!("one offer per guest")
+                }
             }
         }
         Ok(None)

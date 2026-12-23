@@ -596,6 +596,26 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   certificate and shows the secret inside the encrypted link, so it needs no
   key of its own. The invitation admits one guest, and only while the host
   waits. It is a bearer credential: whoever reads it can join.
+- **Nearby.** A host can also let in players of its local network who have no
+  invitation. The crate has this; the player service and the screens do not
+  use it yet.
+  - *Finding.* The host announces its address and port by multicast DNS
+    (`_pinch64._udp`), under a random name and only on the network of that
+    address. The announcement names no game, player or computer and holds
+    nothing of the invitation. A guest that searches gets the addresses.
+    IPv4 only.
+  - *Being let in.* Anyone can announce anything, so an announcement proves
+    nothing. The guest knocks over an encrypted link, both players see the
+    same four digits, and the host's player lets the guest in or turns it
+    away. A computer between the two has another certificate towards the
+    guest, so the digits differ but for one chance in 10,000 for each try
+    that the players look at. Neither side can choose its digits: the guest
+    commits to a random number before the host sends its own. Only a guest who
+    was let in learns the terms.
+  - *Bounds.* One player at a time waits at the door, for at most two
+    minutes, and the invited player still comes first. Anyone on the network
+    can knock, and so keep other uninvited players out while the host's
+    player decides.
 - **Terms.** The host sends its [session contract](#deterministic-session-contract)
   and the guest's ports. The guest answers with the contract of what it
   would boot. On any difference neither gets a room, and both learn every
@@ -633,8 +653,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
 Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
 the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64
 only. Two real machines over IPv4 and IPv6 stay open, as does building the
-provider for Android. Also left for later slices: finding rooms on the local
-network, choosing the delay from the link, three and four players, rejoin,
+provider for Android. Also left for later slices: rooms found on the local
+network in the player, choosing the delay from the link, three and four players, rejoin,
 saves and Paks, and detecting machines that diverge.
 
 ### Observed envelope

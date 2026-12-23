@@ -14,7 +14,7 @@ use pinch64_host::movie::{Cartridge, Render};
 use pinch64_host::script::Script;
 use pinch64_host::session::{Contract, ContractParts, Timeline};
 use pinch64_host::{CartridgeField, CartridgeSession, LaunchHardware};
-use pinch64_room::{Arrival, Guest, Host, Invite, MAX_DELAY, Offer, Reason, Room};
+use pinch64_room::{Arrival, Door, Guest, Host, Invite, MAX_DELAY, Offer, Reason, Room};
 
 use super::rollback::{booted, contract_renderer};
 use crate::result::lower_hex;
@@ -230,8 +230,8 @@ fn meet(args: &RoomArgs, booted: &Booted) -> Result<(Room, Offer, [bool; 4]), St
     check_ports(args, &booted.script, ours)?;
     let contract = (booted.parts)(connected, args.delay.expect("--host requires --delay"));
     let offer = Offer::new(contract, theirs).map_err(|error| error.to_string())?;
-    let mut host =
-        Host::open(address, offer.clone()).map_err(|error| format!("--host: {error}"))?;
+    let mut host = Host::open(address, offer.clone(), Door::Invited)
+        .map_err(|error| format!("--host: {error}"))?;
     let path = args
         .invite_out
         .as_deref()
@@ -241,7 +241,9 @@ fn meet(args: &RoomArgs, booted: &Booted) -> Result<(Room, Offer, [bool; 4]), St
     match host.wait(wait).map_err(|error| error.to_string())? {
         Arrival::Joined(room) => Ok((room, offer, ours)),
         Arrival::Refused(error) => Err(error.to_string()),
-        Arrival::Nobody => Err(format!("nobody joined within {} seconds", args.wait)),
+        Arrival::Nobody | Arrival::Knock(_) | Arrival::Withdrawn => {
+            Err(format!("nobody joined within {} seconds", args.wait))
+        }
     }
 }
 

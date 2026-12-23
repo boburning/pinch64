@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use pinch64_host::movie::{Cartridge, Render};
 use pinch64_host::script::Start as Boot;
 use pinch64_host::session::{Contract, ContractParts, Timeline, host_build, renderer_build};
-use pinch64_room::{Arrival, Asked, Error, Guest, Host, Invite, Offer, Reason, Room};
+use pinch64_room::{Arrival, Asked, Door, Error, Guest, Host, Invite, Offer, Reason, Room};
 
 use super::*;
 
@@ -74,7 +74,7 @@ impl From<&Error> for RoomProblem {
         match error {
             Error::Terms(_) | Error::Setup(_) => Self::Setup,
             Error::NoAnswer => Self::NoAnswer,
-            Error::OtherHost | Error::NotInvited => Self::Closed,
+            Error::OtherHost | Error::NotInvited | Error::TurnedAway => Self::Closed,
             Error::OtherVersion => Self::OtherVersion,
             Error::Busy => Self::Busy,
             Error::Differs(_) => Self::Differs,
@@ -230,7 +230,7 @@ fn meet(
             let connected = ports.map(|seat| seat != RoomSeat::Empty);
             let contract = machine.contract(connected, delay);
             let mut host = Offer::new(contract, guest)
-                .and_then(|offer| Host::open(address, offer))
+                .and_then(|offer| Host::open(address, offer, Door::Invited))
                 .map_err(|error| problem(&error))?;
             let mut view = RoomView {
                 invite: Some(host.invite(address.ip())),
@@ -244,7 +244,7 @@ fn meet(
                     return Err(Problem::None);
                 }
                 match host.wait(LOOK).map_err(|error| problem(&error))? {
-                    Arrival::Nobody => {}
+                    Arrival::Nobody | Arrival::Knock(_) | Arrival::Withdrawn => {}
                     Arrival::Refused(error) => {
                         report_error!("room: {error}");
                         view.refused = Some((&error).into());

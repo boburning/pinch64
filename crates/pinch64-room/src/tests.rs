@@ -31,8 +31,12 @@ fn agreed(delay: u32) -> Contract {
 }
 
 fn host(contract: Contract) -> (Host, Invite) {
+    host_behind(contract, Door::Invited)
+}
+
+fn host_behind(contract: Contract, door: Door) -> (Host, Invite) {
     let offer = Offer::new(contract, GUEST).unwrap();
-    let host = Host::open((Ipv4Addr::LOCALHOST, 0).into(), offer).unwrap();
+    let host = Host::open((Ipv4Addr::LOCALHOST, 0).into(), offer, door).unwrap();
     let invite = host.invite(Ipv4Addr::LOCALHOST.into());
     (host, invite)
 }
@@ -42,6 +46,7 @@ fn joined(host: &mut Host) -> Room {
         Arrival::Joined(room) => room,
         Arrival::Refused(error) => panic!("{error}"),
         Arrival::Nobody => panic!("nobody came"),
+        Arrival::Knock(_) | Arrival::Withdrawn => panic!("without the invitation"),
     }
 }
 
@@ -249,6 +254,143 @@ fn only_the_invited_player_joins_and_only_the_host_is_joined() {
     assert_eq!(refusal(Guest::join(&invite, SOON)), Error::Busy);
 }
 
+/// A guest who knocks at `at`, and the code it is shown.
+type Knocking = std::thread::JoinHandle<(Option<Code>, Result<Option<Room>, Error>)>;
+fn knocks(at: SocketAddr, stop: impl Fn() -> bool + Send + 'static) -> Knocking {
+    std::thread::spawn(move || {
+        let mut shown = None;
+        let show = |code| assert!(shown.replace(code).is_none());
+        let guest = Guest::knock_unless(at, SOON, show, stop);
+        let room = guest.and_then(|guest| guest.map(|it| it.accept(&agreed(2))).transpose());
+        (shown, room)
+    })
+}
+
+fn knock(host: &mut Host) -> Code {
+    match host.wait(SOON).unwrap() {
+        Arrival::Knock(code) => code,
+        _ => panic!("another arrival"),
+    }
+}
+
+#[test]
+fn a_player_without_an_invitation_is_let_in_by_the_host() {
+    let (mut host, invite) = host_behind(agreed(2), Door::Nearby);
+    // One is turned away, and hears so.
+    let guest = knocks(invite.address, || false);
+    let first = knock(&mut host);
+    host.turn_away(first);
+    let (shown, room) = guest.join().unwrap();
+    assert_eq!((shown, refusal(room)), (Some(first), Error::TurnedAway));
+    // The next one waits for the host's player, however long that takes, and
+    // an answer to the first one is not for it.
+    let guest = knocks(invite.address, || false);
+    let code = knock(&mut host);
+    host.let_in(Code::new(&[0; 32], &[0; 16], &[0; 16]));
+    assert!(matches!(
+        host.wait(Duration::from_secs(7)).unwrap(),
+        Arrival::Nobody
+    ));
+    assert!(!guest.is_finished());
+    // Nobody else can knock meanwhile.
+    let (shown, room) = knocks(invite.address, || false).join().unwrap();
+    assert!(shown.is_some());
+    assert_eq!(refusal(room), Error::Busy);
+    host.let_in(code);
+    let mut ours = joined(&mut host);
+    let (shown, room) = guest.join().unwrap();
+    assert_eq!(shown, Some(code));
+    let mut theirs = room.unwrap().unwrap();
+    assert_eq!(step(&mut ours, 0), step(&mut theirs, 0));
+}
+
+#[test]
+fn the_invited_player_comes_before_one_who_knocks() {
+    let (mut host, invite) = host_behind(agreed(2), Door::Nearby);
+    // One who gives up is gone from the door.
+    let begun = Instant::now();
+    let gives_up = knocks(invite.address, move || begun.elapsed().as_secs() > 1);
+    knock(&mut host);
+    assert!(matches!(host.wait(SOON).unwrap(), Arrival::Withdrawn));
+    assert!(gives_up.join().unwrap().1.unwrap().is_none());
+
+    let waits = knocks(invite.address, || false);
+    let code = knock(&mut host);
+    let guest = Guest::join(&invite, SOON).unwrap();
+    assert!(matches!(host.wait(SOON).unwrap(), Arrival::Withdrawn));
+    assert_eq!(refusal(waits.join().unwrap().1), Error::Busy);
+    // Too late for that one, and nothing to the invited one.
+    host.let_in(code);
+    let _theirs = guest.accept(&agreed(2)).unwrap();
+    joined(&mut host);
+}
+
+#[test]
+fn a_host_that_is_not_open_to_others_hears_no_knock() {
+    let (mut host, invite) = host(agreed(2));
+    let (_, room) = knocks(invite.address, || false).join().unwrap();
+    assert_eq!(refusal(room), Error::NotInvited);
+    assert!(matches!(
+        host.wait(Duration::from_millis(50)).unwrap(),
+        Arrival::Nobody
+    ));
+}
+
+/// A guest who could choose its number after it saw the host's could choose
+/// the code.
+#[test]
+fn a_guest_keeps_to_the_number_it_committed_to() {
+    let (mut host, invite) = host_behind(agreed(2), Door::Nearby);
+    let cheat = alone(async move || {
+        let endpoint = quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        let (config, _) = tls::client(None).unwrap();
+        let connecting = endpoint.connect_with(config, invite.address, "pinch64-room");
+        let connection = connecting.unwrap().await.unwrap();
+        let (mut send, mut receive) = connection.open_bi().await.unwrap();
+        for message in [&knock::commit(&[1; 16])[..], &[2; 16]] {
+            send.write_all(&(message.len() as u32).to_le_bytes())
+                .await
+                .unwrap();
+            send.write_all(message).await.unwrap();
+            receive.read_exact(&mut [0; 4 + 16]).await.ok();
+        }
+        matches!(
+            connection.closed().await,
+            quinn::ConnectionError::ApplicationClosed(_)
+        )
+    });
+    assert!(cheat.join().unwrap());
+    assert!(matches!(
+        host.wait(Duration::from_millis(50)).unwrap(),
+        Arrival::Nobody
+    ));
+}
+
+/// Over the loopback interface, and not at the port that other programs use.
+#[test]
+fn a_room_is_found_while_it_is_announced() {
+    let (host, invite) = host_behind(agreed(2), Door::Nearby);
+    let port = {
+        let free = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        free.local_addr().unwrap().port()
+    };
+    let mut search = Search::start_on(port).unwrap();
+    let mut until = |hosts: &[SocketAddr]| {
+        let begun = Instant::now();
+        while search.hosts() != hosts {
+            assert!(begun.elapsed() < SOON * 2, "{:?}", search.hosts());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    until(&[]);
+    let announced = Announcement::start_on(port, host.address()).unwrap();
+    until(&[invite.address]);
+    drop(announced);
+    until(&[]);
+    let everywhere = (Ipv4Addr::UNSPECIFIED, 1).into();
+    assert!(Announcement::start_on(port, everywhere).is_err());
+}
+
 /// Run `task` to its end on a thread of its own.
 fn alone<T: Send + 'static>(
     task: impl AsyncFnOnce() -> T + Send + 'static,
@@ -270,7 +412,7 @@ fn strangers_who_stall_keep_the_guest_out_only_when_many() {
         let (sender, connected) = std::sync::mpsc::channel();
         let strangers = alone(async move || {
             let endpoint = quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
-            let (config, _) = tls::client(invite.pin).unwrap();
+            let (config, _) = tls::client(Some(invite.pin)).unwrap();
             let mut connections = Vec::new();
             for _ in 0..count {
                 let connecting = endpoint
@@ -449,7 +591,11 @@ fn a_host_that_closed_or_never_was_does_not_answer() {
 fn a_taken_address_is_reported() {
     let taken = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let offer = Offer::new(agreed(2), GUEST).unwrap();
-    let error = refusal(Host::open(taken.local_addr().unwrap(), offer));
+    let error = refusal(Host::open(
+        taken.local_addr().unwrap(),
+        offer,
+        Door::Invited,
+    ));
     assert!(matches!(error, Error::Setup(_)), "{error:?}");
 }
 
@@ -481,7 +627,7 @@ fn an_offer_needs_two_players_and_a_delay_a_room_can_run() {
 #[test]
 fn a_datagram_no_player_sends_ends_the_link() {
     let (mut host, invite) = host(agreed(2));
-    let (config, _) = tls::client(invite.pin).unwrap();
+    let (config, _) = tls::client(Some(invite.pin)).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
