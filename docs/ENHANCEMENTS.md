@@ -30,7 +30,7 @@ work can proceed without closing every parent or qualifying every future host.
 | Player-facing cheats | M6-25, scoped mechanism pilot | A documented supported code subset and revision association, explicit activation/removal semantics and controlled state/replay interactions. |
 | Fast-forward and slow motion | [M4-04 / #11](https://github.com/boburning/pinch64/issues/11) and [M4-09 / #370](https://github.com/boburning/pinch64/issues/370), later optional slices | Deliberate host speed controls with hold/toggle/reset, clear effective speed and an explicit audio policy. Their addition does not gate M4 or beta. The Slint player has fast-forward (Tab hold, Shift+Tab toggle, Back with the right trigger) with optional pitch-preserving sound (muted by default), measured speed and a pause-menu limit (unlimited by default), and muted slow motion at a chosen 25–75% speed (F8 hold, Shift+F8 toggle, Back with the left trigger), with both keys rebindable in the Keyboard panel and both pad shortcuts in the Gamepads panel ([player](../crates/pinch64-player/README.md#fast-forward-and-slow-motion)). |
 | Controller conveniences | [M4-02 / #35](https://github.com/boburning/pinch64/issues/35); deeper access in [M6-23 / #423](https://github.com/boburning/pinch64/issues/423) | Existing modern-pad/keyboard defaults, all C-buttons, stick range/deadzones, remapping, rumble, per-port ownership and reconnect; evaluate additional aiming mappings separately. |
-| Save states and resume | [M4-03 / #36](https://github.com/boburning/pinch64/issues/36), presented by M4-09 | Existing safe state/save actions and compatible continuation; optional history, thumbnails, undo-load or automatic resume follow their own storage and recovery evidence. |
+| Save states and resume | [M4-03 / #36](https://github.com/boburning/pinch64/issues/36), presented by M4-09 | Existing safe state/save actions and compatible continuation; optional history, thumbnails or automatic resume follow their own storage and recovery evidence. |
 | Rewind and run-ahead | [M4-07 / #37](https://github.com/boburning/pinch64/issues/37), conditional experiment | Adopt, narrow, defer or reject after actual renderer-backed restore, side-effect containment and useful recovery/latency results. |
 | Frame advance and input movies | [M6-21 / #421](https://github.com/boburning/pinch64/issues/421) | Explicit guest-boundary stepping and deterministic replay with first divergence and isolated effects. |
 | Frame interpolation, HDR and VRR-specific claims | M6-20 later independent evaluations | A bounded experiment for the actual renderer/display path; report visual, pacing, latency and resource results before adoption. |
@@ -294,8 +294,9 @@ assistive-technology and physical-device evidence remain under #423.
 M4-03 remains the single progress/state owner. M4-09 distinguishes ordinary game
 saves from save states and exposes the qualified save/load/resume actions.
 The Slint player keeps five save state slots for each game in its profile, bound to
-one core build (D31), and refuses a state over newer progress.
-Optional thumbnails/history, undo-load and automatic resume need bounded
+one core build (D31), and refuses a state over newer progress. The last load
+can be undone, from memory only, until the session ends.
+Optional thumbnails/history and automatic resume need bounded
 retention, interrupted-write/recovery and compatibility evidence; they must not
 turn an incompatible snapshot into loss of ordinary progress. Rewind/run-ahead
 stay conditional under M4-07, with confirmed save/rumble/audio effects and

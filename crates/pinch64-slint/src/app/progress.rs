@@ -301,6 +301,8 @@ impl Progress {
             {
                 Intent::Back
             }
+            // That row now recovers the game.
+            Intent::UndoLoad if view.state_result == StateResult::RecoverRenderer => Intent::Load,
             Intent::UndoLoad
                 if view.phase != Phase::Paused || view.undo_load == UndoLoad::Nothing =>
             {
@@ -531,6 +533,9 @@ mod tests {
             (row.focus, row.undo, row.redo),
             (Intent::Back, false, false)
         );
+        view.phase = Phase::Interrupted;
+        view.state_result = StateResult::RecoverRenderer;
+        assert_eq!(progress.project(&view).focus, Intent::Load);
     }
 
     #[test]
