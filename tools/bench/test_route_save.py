@@ -71,7 +71,8 @@ def reports(*, prior=PRIOR, earned=EARNED, control_hit=False, reload_hit=True):
                  "best": {"request": 2, "distance": 500}}])
         return run
 
-    return [play, prefix(2, prior), prefix(5, earned), cold(prior, control_hit), cold(earned, reload_hit)]
+    return [play, prefix(2, prior), prefix(5, earned),
+            cold(prior, control_hit), cold(earned, reload_hit)]
 
 
 def check(runs):
@@ -211,10 +212,15 @@ class Save(unittest.TestCase):
                 check(runs)
         runs = reports()
         runs[3]["route"]["actions"][0]["best"]["distance"] = 0
+        # The two identical perfect pictures at requests 2 and 3 cannot
+        # miss. Replace only the second one to make an isolated hit.
+        with self.assertRaisesRegex(Refusal, "hold"):
+            check(runs)
+        runs[3]["fields"][3] = row(3, "d")
         # One perfect picture can still miss a two-picture hold.
         self.assertEqual(check(runs)["verdict"], "pass")
         runs[4]["route"]["actions"][0]["last_request"] = 2
-        with self.assertRaisesRegex(Refusal, "single-picture"):
+        with self.assertRaisesRegex(Refusal, "hold"):
             check(runs)
 
     def test_the_control_cannot_have_an_earlier_hold_of_the_same_pictures(self):
@@ -252,6 +258,10 @@ class Save(unittest.TestCase):
             run["voice_unit"] = {"port": 4, "said": []}
         self.assertEqual(check(runs)["verdict"], "pass")
         runs[2]["voice_unit"]["said"].append({})
+        with self.assertRaises(Refusal):
+            check(runs)
+        for run in runs:
+            run["voice_unit"] = {"port": 1, "said": []}
         with self.assertRaises(Refusal):
             check(runs)
 

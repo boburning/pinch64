@@ -52,7 +52,7 @@ def setup(report):
     if "voice_unit" in report:
         voice = report["voice_unit"]
         if (not isinstance(voice, dict) or voice.get("said") != []
-                or type(voice.get("port")) is not int or not 1 <= voice["port"] <= 4):
+                or type(voice.get("port")) is not int or not 2 <= voice["port"] <= 4):
             raise Refusal("invalid voice unit or extra input")
         settings["voice_unit"] = voice["port"]
     save = board(report)
@@ -129,12 +129,12 @@ def boot(settings, report, mounted, resume):
             or actions[0]["status"] not in ("matched", "missed")
             or route["status"] not in ("completed", "mark_missed")):
         raise Refusal("need a finished route with just the progress mark")
-    mark = actions[0]
+    mark = report["route"]["actions"][0]
     armed = mark["armed_request"]
     if armed >= len(rows):
         raise Refusal("progress mark armed outside the run")
     # A missed mark needs actual pictures over the same observation window.
-    best = report["route"]["actions"][0].get("best")
+    best = mark.get("best")
     if not isinstance(best, dict):
         raise Refusal("no observed progress comparison")
     nearest = routes["unsigned"](best.get("request"), routes["U32"], "best request")
@@ -147,28 +147,47 @@ def boot(settings, report, mounted, resume):
         pictures.append((image["width"], image["height"], image["rgb_sha256"]))
     if mark["status"] == "matched":
         routes["measurement"](report, resume)
-        matched = report["route"]["actions"][0]["distance"]
+        matched = mark["distance"]
         if (nearest > mark["last_request"] or not distance <= matched <= 25_500
                 or nearest == mark["request"] and distance != matched
                 or nearest > mark["request"] and distance == matched
                 or mark["last_request"] == mark["request"] and nearest != mark["request"]):
             raise Refusal("best comparison disagrees with the match")
-    return route, mark, pictures, distance
+    return route, mark, pictures
 
 
-def check_hold(left, right, mark):
-    # The mark's tolerance is fixed. Every picture in its reported hold
-    # satisfies it, including an exact repeat at a different request.
-    first = mark["request"] - mark["armed_request"]
-    stop = mark["last_request"] - mark["armed_request"] + 1
+def check_hold(left, right, old, new):
+    """Refuse a miss or a late match contradicted by the pictures we know."""
+    armed = new["armed_request"]
+    first = new["request"] - armed
+    stop = new["last_request"] - armed + 1
+    # The control observed at least through the reload's hold and its
+    # own best comparison. Later pictures could be past the mark's max.
+    observed = max(stop, old["best"]["request"] - armed + 1)
+    # The first match and the two best comparisons have known distances.
+    # Equal RGB images on the same grid must have the same distance.
+    distances = {right[first]: new["distance"]}
+    for pictures, best in ((left, old["best"]), (right, new["best"])):
+        picture = pictures[best["request"] - armed]
+        if distances.setdefault(picture, best["distance"]) != best["distance"]:
+            raise Refusal("identical pictures have conflicting distances")
+
     qualifying = set(right[first:stop])
-    # The route definitely compared through stop. Later pictures on the
-    # control could be past max. Count consecutive hits in linear time.
-    for pictures, limit in ((left, stop), (right, stop - 1)):
+    qualifying.add(right[new["best"]["request"] - armed])
+    # A picture at least as close as the first match must also qualify.
+    # So must the control's best if any known hit appeared on the control.
+    if (old["best"]["distance"] <= new["distance"]
+            or any(image in qualifying for image in left[:observed])):
+        qualifying.add(left[old["best"]["request"] - armed])
+
+    for pictures, limit, best in ((left, observed, old["best"]), (right, stop, new["best"])):
         held = 0
-        for picture in pictures[:limit]:
+        closest = (best["distance"], best["request"])
+        for i, picture in enumerate(pictures[:limit]):
+            if picture in distances and (distances[picture], i + armed) < closest:
+                raise Refusal("a better or earlier identical picture contradicts the best comparison")
             held = held + 1 if picture in qualifying else 0
-            if held == stop - first:
+            if held == stop - first and (pictures is left or i + 1 < stop):
                 raise Refusal("identical qualifying pictures contradict the reported hold")
 
 
@@ -177,8 +196,8 @@ def compare(reports, start, end, resume):
     reports = iter(reports)
     settings, initial, before, earned = snapshots(reports, start, end)
     control, reload = reports
-    baseline, old, left, prior_distance = boot(settings, control, before, resume)
-    restored, new, right, distance = boot(settings, reload, earned, resume)
+    baseline, old, left = boot(settings, control, before, resume)
+    restored, new, right = boot(settings, reload, earned, resume)
     routes["action_pairs"](baseline, restored)
     if (not same(engine(control), engine(reload)) or len(left) != len(right)
             or old["armed_request"] != new["armed_request"]
@@ -198,9 +217,7 @@ def compare(reports, start, end, resume):
     if new["status"] != "matched":
         failures.append("reload_missed")
     if not failures:
-        check_hold(left, right, new)
-        if new["request"] == new["last_request"] and prior_distance <= distance:
-            raise Refusal("control also met the single-picture tolerance")
+        check_hold(left, right, old, new)
     return {"format": "pinch64-route-save", "version": 1,
             "verdict": "fail" if failures else "pass", "failures": failures}
 
