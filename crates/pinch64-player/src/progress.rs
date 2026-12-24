@@ -953,6 +953,49 @@ fn create_export_folder(folder: &Path) -> io::Result<()> {
     fs::create_dir(folder)
 }
 
+/// Copy these into a new folder in `parent`, named `name` and the first free
+/// number, which it returns, under their file names in the profile. The
+/// cartridge's comes first.
+fn write_copy(parent: &Path, name: &str, media: &[(&Path, &[u8])]) -> io::Result<u32> {
+    if media.is_empty() || !parent.is_absolute() {
+        return Err(io::Error::other("no media or local destination"));
+    }
+
+    for number in 1..=9999 {
+        let folder = parent.join(format!("{name}-{number}"));
+        match create_export_folder(&folder) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            result => result?,
+        }
+        // Never reuse an incomplete copy. The receipt is created only
+        // after every file has been flushed, including the last card.
+        for (path, bytes) in media {
+            let name = path.file_name().expect("profile media name");
+            let mut output = File::create_new(folder.join(name))?;
+            output.write_all(bytes)?;
+            output.sync_all()?;
+        }
+        // The caller may release the only live copy on success. Verify
+        // all files together before publishing the completion receipt.
+        for (path, bytes) in media {
+            let copy = folder.join(path.file_name().expect("profile media name"));
+            if !fs::symlink_metadata(&copy)?.is_file() || read_file(&copy, bytes.len())? != *bytes {
+                return Err(io::Error::other("save copy did not verify"));
+            }
+        }
+        #[cfg(unix)]
+        File::open(&folder)?.sync_all()?;
+        receipt::publish(&folder, media.iter().copied())?;
+        #[cfg(unix)]
+        {
+            File::open(&folder)?.sync_all()?;
+            File::open(parent)?.sync_all()?;
+        }
+        return Ok(number);
+    }
+    Err(io::Error::other("choose another folder for copies"))
+}
+
 impl Progress {
     /// One-based card and controller numbers for the first duplicate.
     pub(crate) fn card_conflict(
@@ -1563,59 +1606,16 @@ impl Progress {
         let mut media = Vec::new();
         if let Some(bytes) = session.save() {
             let file = self.cartridge.as_ref().expect("cartridge storage");
-            media.push((file, bytes));
+            media.push((file.path.as_path(), bytes));
         }
         for (port, mounted) in self.controller_paks.iter().enumerate() {
             if let Some(MountedCard { file, .. }) = mounted {
                 let bytes = controller_pak(session, port)
                     .ok_or_else(|| io::Error::other("card is absent"))?;
-                media.push((file, bytes));
+                media.push((file.path.as_path(), bytes));
             }
         }
-        if media.is_empty() || !parent.is_absolute() {
-            return Err(io::Error::other("no ordinary media or local destination"));
-        }
-
-        for number in 1..=9999 {
-            let folder = parent.join(format!("Pinch64-copy-{number}"));
-            match create_export_folder(&folder) {
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                result => result?,
-            }
-            // Never reuse an incomplete copy. The receipt is created only
-            // after every file has been flushed, including the last card.
-            for &(file, bytes) in &media {
-                let name = file.path.file_name().expect("profile media name");
-                let mut output = File::create_new(folder.join(name))?;
-                output.write_all(bytes)?;
-                output.sync_all()?;
-            }
-            // The caller may release the only live copy on success. Verify
-            // all files together before publishing the completion receipt.
-            for &(file, bytes) in &media {
-                let path = folder.join(file.path.file_name().expect("profile media name"));
-                if !fs::symlink_metadata(&path)?.is_file()
-                    || read_file(&path, bytes.len())? != bytes
-                {
-                    return Err(io::Error::other("save copy did not verify"));
-                }
-            }
-            #[cfg(unix)]
-            File::open(&folder)?.sync_all()?;
-            receipt::publish(
-                &folder,
-                media
-                    .into_iter()
-                    .map(|(file, bytes)| (file.path.as_path(), bytes)),
-            )?;
-            #[cfg(unix)]
-            {
-                File::open(&folder)?.sync_all()?;
-                File::open(parent)?.sync_all()?;
-            }
-            return Ok(number);
-        }
-        Err(io::Error::other("choose another folder for copies"))
+        write_copy(parent, "Pinch64-copy", &media)
     }
 
     /// Write the current saves as new files for another emulator, in a new

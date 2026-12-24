@@ -170,6 +170,15 @@ pub struct Knock {
     pub admitted: bool,
 }
 
+/// A copy of a game's progress, see [`Action::CopyTogether`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomCopy {
+    Copying,
+    /// It is in the new folder `Pinch64-together-N` with this number.
+    Copied(u32),
+    Failed,
+}
+
 /// A room as this player sees it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomView {
@@ -207,6 +216,10 @@ pub struct RoomView {
     pub save: bool,
     /// In play at the host: progress can't be written. It is tried again.
     pub unkept: bool,
+    /// In play: this player's computer keeps the game's progress.
+    pub keeps: bool,
+    /// The last copy of it that this player asked for.
+    pub copy: Option<RoomCopy>,
     /// The other player is gone. Its controllers rest and the game goes on.
     pub departed: Option<Reason>,
     /// Who paused the game, while it is paused. Either player can resume it.
@@ -677,9 +690,10 @@ fn play_in(
     wake: &Wake,
     machine: &mut Machine,
     mut room: Room,
-    view: RoomView,
+    mut view: RoomView,
 ) -> Result<(), Problem> {
     let ours = view.ports;
+    view.keeps = machine.together.iter().any(Option::is_some);
     {
         let mut output = exchange.output.lock().unwrap();
         if exchange.cancel_open.load(Ordering::Relaxed) {
@@ -728,6 +742,10 @@ fn play_in(
         }
         match requests.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
+            // The other player resumed the game meanwhile.
+            Ok(Action::CopyTogether { parent }) => {
+                copy(exchange, wake, machine, room.agreed(), &parent);
+            }
             Ok(action) => match run.asked(&action, &mut room) {
                 true => continue,
                 false => break,
@@ -763,6 +781,9 @@ fn play_in(
                                 keep(exchange, wake, machine, agreed);
                             }
                         }
+                        Ok(Action::CopyTogether { parent }) => {
+                            copy(exchange, wake, machine, agreed, &parent);
+                        }
                         Ok(
                             Action::Pause | Action::Resume | Action::Restart | Action::GoOnAlone,
                         ) => {}
@@ -795,6 +816,19 @@ fn keep(exchange: &Exchange, wake: &Wake, machine: &mut Machine, agreed: u32) {
         }
         wake();
     }
+}
+
+/// Copy the progress for this player, who can have asked for it because the
+/// profile can't be written.
+fn copy(exchange: &Exchange, wake: &Wake, machine: &mut Machine, agreed: u32, parent: &Path) {
+    let image = machine.session.machine().cartridge_image();
+    let image = image.expect("a room has a game");
+    let copied = together::copy(&mut machine.together, agreed, image, parent);
+    let copied = copied.map_err(|error| report_error!("room: copy the progress: {error}"));
+    if let Some(view) = &mut exchange.output.lock().unwrap().room {
+        view.copy = Some(copied.map_or(RoomCopy::Failed, RoomCopy::Copied));
+    }
+    wake();
 }
 
 enum Step {
@@ -903,6 +937,9 @@ impl Run {
                 // Asked for before this player saw the pause.
                 Ok(Action::Pause) => {}
                 Ok(Action::GoOnAlone) => room.go_on(),
+                Ok(Action::CopyTogether { parent }) => {
+                    copy(exchange, wake, machine, room.agreed(), &parent);
+                }
                 Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => return Stand::Ended,
             }
             let now = (room.departed(), room.away());
@@ -1156,6 +1193,9 @@ impl Run {
             }
             match requests.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {}
+                Ok(Action::CopyTogether { parent }) => {
+                    copy(exchange, wake, machine, room.agreed(), &parent);
+                }
                 Ok(action) if self.asked(&action, room) => {}
                 Ok(_) | Err(mpsc::TryRecvError::Disconnected) => return None,
             }

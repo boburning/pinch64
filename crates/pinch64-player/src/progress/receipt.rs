@@ -162,6 +162,7 @@ fn check_card_path(source: &Path, bytes: &[u8]) -> Result<(), ImportError> {
             return Err(ImportError::Invalid);
         }
     } else if folder.starts_with("pinch64-copy-")
+        || folder.starts_with("pinch64-together-")
         || regular(&directory.join(NAME)).map_err(|_| ImportError::Invalid)?
     {
         if !card_name(name) {

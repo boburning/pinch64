@@ -1260,6 +1260,92 @@ fn a_room_replaces_only_the_progress_it_adds_to() {
 }
 
 #[test]
+fn the_host_copies_the_progress_into_new_folders() {
+    let table = Table::new();
+    let profile = table.folder.path().join("profile");
+    let game = table.folder.path().join("game.z64");
+    let rom = saving_game();
+    std::fs::write(&game, &rom).unwrap();
+    let plan = RoomPlan::Host {
+        addresses: vec![Ipv4Addr::LOCALHOST.into()],
+        ports: ONE_EACH,
+        delay: 1,
+        fit_delay: false,
+        nearby: false,
+        internet: None,
+        progress: Some(RoomProgress {
+            profile: profile.clone(),
+            start: RoomStart::Together,
+        }),
+    };
+    let mut host = open(&game, plan);
+    let invite = invitation(&mut host);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    until_ran(&host, 20);
+    let parent = table.folder.path().join("copies");
+    std::fs::create_dir(&parent).unwrap();
+    let copy = |player: &mut Player, parent: &Path| {
+        player.request(Action::CopyTogether {
+            parent: parent.to_owned(),
+        })
+    };
+    let copied = |player: &mut Player| {
+        let made = |view: &Observation| view.room.as_ref().unwrap().copy;
+        let done = |view: &Observation| made(view) != Some(RoomCopy::Copying);
+        made(&until(player, done)).unwrap()
+    };
+    // The guest keeps nothing.
+    assert!(!copy(&mut guest, &parent));
+    // The other player can have resumed the game while this one chose.
+    assert!(copy(&mut host, &parent));
+    assert_eq!(copied(&mut host), RoomCopy::Copied(1));
+    assert!(host.request(Action::Pause));
+    let paused = |view: &Observation| view.phase == Phase::Paused;
+    for player in [&mut host, &mut guest] {
+        until(player, paused);
+    }
+    let image = CartridgeImage::from_bytes(rom).unwrap();
+    let name = image.sha256().map(|byte| format!("{byte:02x}")).concat() + ".sav";
+    let kept = profile.join("together").join(&name);
+    let first = parent.join("Pinch64-together-1").join(&name);
+    let before = std::fs::read(&first).unwrap();
+    assert!(copy(&mut host, &parent));
+    assert_eq!(copied(&mut host), RoomCopy::Copied(2));
+    let second = parent.join("Pinch64-together-2").join(&name);
+    let after = std::fs::read(&second).unwrap();
+    assert_eq!(after.len(), 0x8000);
+    assert_ne!(after, before);
+    assert_eq!(std::fs::read(&first).unwrap(), before);
+    assert!(copy(&mut host, &parent.join("nowhere")));
+    assert_eq!(copied(&mut host), RoomCopy::Failed);
+    // It is what the next game together goes on from, and nothing else changed.
+    until(&mut host, |_| {
+        std::fs::read(&kept).is_ok_and(|kept| kept == after)
+    });
+    assert!(!profile.join("saves").exists());
+    // An import takes it for playing alone.
+    let own = profile.join("saves").join(&name);
+    crate::progress::recover_cartridge(&profile, &game, &image, &second, None).unwrap();
+    assert_eq!(std::fs::read(own).unwrap(), after);
+    assert!(host.request(Action::Resume));
+    for player in [&mut host, &mut guest] {
+        until(player, |view| view.phase == Phase::Playing);
+    }
+    assert_eq!(copied(&mut host), RoomCopy::Failed);
+    // It still can be copied once the game stopped.
+    guest.exchange.tamper.store(true, Ordering::Relaxed);
+    until(&mut host, |view| view.phase == Phase::Interrupted);
+    assert!(copy(&mut host, &parent));
+    assert_eq!(copied(&mut host), RoomCopy::Copied(3));
+    let third = std::fs::read(parent.join("Pinch64-together-3").join(&name)).unwrap();
+    assert_eq!(third, std::fs::read(&kept).unwrap());
+    let view = until(&mut host, |_| true);
+    assert_eq!(view.phase, Phase::Interrupted);
+    end(&mut guest);
+    end(&mut host);
+}
+
+#[test]
 fn progress_is_written_while_the_link_is_cut_once_it_can_be() {
     let table = Table::new();
     let profile = table.folder.path().join("profile");
@@ -1289,10 +1375,18 @@ fn progress_is_written_while_the_link_is_cut_once_it_can_be() {
     cut.both.store(true, Ordering::Relaxed);
     let room = |view: &Observation| view.room.clone().unwrap();
     until(&mut host, |view| room(view).away && room(view).unkept);
+    // A copy can be made in the wait, which goes on.
+    let parent = table.folder.path().to_owned();
+    assert!(host.request(Action::CopyTogether { parent }));
+    let view = until(&mut host, |view| room(view).copy != Some(RoomCopy::Copying));
+    assert_eq!(room(&view).copy, Some(RoomCopy::Copied(1)));
     assert!(host.request(Action::Pause));
     std::fs::remove_dir(&file).unwrap();
     let view = until(&mut host, |view| !room(view).unkept);
     assert!(room(&view).away && file.is_file());
+    let copy = table.folder.path().join("Pinch64-together-1");
+    let copy = std::fs::read(copy.join(format!("{name}.sav"))).unwrap();
+    assert_eq!(copy, std::fs::read(&file).unwrap());
     end(&mut host);
     end(&mut guest);
 }

@@ -521,6 +521,15 @@ so. Pinch64 keeps trying, and asks before **End game** or closing the window
 would lose what is not saved. Closing it again then ends the game and closes
 the window.
 
+To use that progress outside such a game, the host pauses once the game has
+finished saving and chooses **Copy progress…** and a folder. Pinch64 makes a
+new `Pinch64-together-1` folder in it, or the next free number, and replaces
+nothing. The copy has what the game kept so far, with its cheats if it has
+any. Keep the files in the folder together. To play alone from the copy, import
+it under **Game setup…**: a `.sav` file with **Import cartridge save…**, a `.mpk`
+file with **Controller Pak files…**. The copy does not change how the next game
+together starts. The guest does not have this choice.
+
 To play with cheats, the host first chooses **Add cheats…** and a
 [cheat file](#play-a-game-with-cheats), turns on the ones to use, and then
 chooses **Host a game…**. The cheats act for everyone, and the other player
@@ -907,7 +916,8 @@ To bring progress into the profile, open **Game setup…** on Home.
 - **Restore previous card…** replaces a whole card. Choose a `.raw` from
   this profile's `.mpk.previous` history or a `.mpk` from a copy with its
   `complete.sha256`. Check the original slot and both paths. Several games
-  may share the same card.
+  may share the same card. It does not take a card that **Copy progress…** made
+  in a game with another player; import that one with **Controller Pak files…**.
 
 ## Report a problem
 
