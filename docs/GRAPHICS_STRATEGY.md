@@ -79,7 +79,10 @@ kernels depend on exact operations, stages and sizes. Host import is optional.
 The [profile check](../crates/pinch64-rdp/native/capabilities.hpp) evaluates
 the two memory paths separately before building a processor. An ineligible
 or disabled import can use a qualified mirror. An eligible import can run
-without a usable mirror. If that import fails, the processor refuses the
+without a usable mirror. Import must fit the allocation and use a host-visible
+type accepted by both the [host pointer](https://docs.vulkan.org/refpages/latest/refpages/source/VkMemoryAllocateInfo.html#VUID-VkMemoryAllocateInfo-memoryTypeIndex-01744)
+and the [buffer](https://docs.vulkan.org/refpages/latest/refpages/source/vkBindBufferMemory.html).
+If that import fails without a usable mirror, the processor refuses the
 fallback before allocating the mirror or building its pipeline layouts. A
 controlled low-alignment allocation exercises that decision and native
 readback on a device that normally imports RDRAM. Unusual physical-device
@@ -214,7 +217,10 @@ the negotiated API, required and observed limits, storage and optional
 features, queue families and sharing, shader variants, scale, upload
 eligibility and memory fallback. The two hashes identify the native source
 inputs and shader bank. Record the executable digest, build, driver,
-CPU/RSP modes and timing contract separately.
+CPU/RSP modes and timing contract separately. At 2× the profile adjusts
+some resource sizes, including tile storage. Its dispatch bounds cover
+native 1×. Wider direct and indirect dispatches at 2× still need separate
+qualification under [#1520](https://github.com/boburning/pinch64/issues/1520).
 
 The profile describes selection. A fixture must still execute and check the
 intended effects. Keep untested, unsupported, failed and executed results

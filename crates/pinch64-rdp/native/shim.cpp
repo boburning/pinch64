@@ -270,21 +270,20 @@ int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rd
 	};
 	rdp->count_host_blocks = host_block_mode == P64_RDP_HOST_UPLOAD_COUNTED;
 	rdp->count_host_tiles = host_tile_mode == P64_RDP_HOST_UPLOAD_COUNTED;
-	try
-	{
-		rdp->processor.reset(new RDP::CommandProcessor(rdp->device, rdram, 0, rdram_size,
-		                                               hidden_rdram_size, flags,
-		                                               enabled(host_block_mode), rdp->count_host_blocks,
-		                                               enabled(host_tile_mode), rdp->count_host_tiles,
-		                                               std::move(scratch)));
-	}
-	catch (const RDP::CommandProcessor::ImportUnavailable &)
-	{
-		Profile::failed_import(profile);
+	// A failed import can stop construction before the command ring starts.
+	// Only install a complete processor, including when rebuilding in place.
+	const char *import_failure = nullptr;
+	auto processor = std::make_unique<RDP::CommandProcessor>(rdp->device, rdram, 0, rdram_size,
+	                                                         hidden_rdram_size, flags, import_failure,
+	                                                         enabled(host_block_mode), rdp->count_host_blocks,
+	                                                         enabled(host_tile_mode), rdp->count_host_tiles,
+	                                                         std::move(scratch));
+	if (import_failure)
+		Profile::failed_import(profile, import_failure);
+	if (profile.failure.stage || refuse || !processor->device_is_supported() ||
+	    (!rdp->owned_context && processor->has_workers()))
 		return P64_RDP_DEVICE_UNSUPPORTED;
-	}
-	if (refuse || !rdp->processor->device_is_supported() || (!rdp->owned_context && rdp->processor->has_workers()))
-		return P64_RDP_DEVICE_UNSUPPORTED;
+	rdp->processor = std::move(processor);
 	// Each pass allocates descriptor sets in the current frame context, which
 	// only rotation recycles, and a guest can submit thousands of short passes
 	// between scanouts. The renderer rotates after this many passes since the
@@ -301,7 +300,7 @@ int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rd
 			return P64_RDP_INTERNAL_ERROR;
 	}
 	else if (!profile.import_check.stage)
-		Profile::failed_import(profile);
+		return P64_RDP_INTERNAL_ERROR;
 	rdp->processor->set_host_block_imported(info->rdram_imported != 0);
 	profile.small_arithmetic = rdp->processor->small_arithmetic();
 	profile.subgroup_binning = rdp->processor->subgroup_binning();

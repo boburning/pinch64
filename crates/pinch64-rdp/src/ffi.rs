@@ -85,7 +85,7 @@ impl Check {
             )
         };
         Some(super::CapabilityFailure {
-            stage: stage.to_str().unwrap_or("unknown"),
+            stage: stage.to_str().unwrap_or("unknown").into(),
             property: property.to_str().unwrap_or("unknown"),
             required: self.required,
             available: self.available,
@@ -95,7 +95,7 @@ impl Check {
 
     pub fn refusal(self, import_check: Self) -> Option<super::CapabilityFailure> {
         let mut failure = self.failure()?;
-        if failure.stage == "mirror" {
+        if failure.stage == super::CapabilityStage::Mirror {
             failure.import_blocker = import_check.failure().map(|reason| reason.property);
         }
         Some(failure)

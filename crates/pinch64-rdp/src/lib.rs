@@ -20,7 +20,9 @@ use std::{
 mod ffi;
 mod profile;
 
-pub use profile::{CapabilityFailure, DeviceFeatures, DeviceLimits, DeviceProfile, QueuePaths};
+pub use profile::{
+    CapabilityFailure, CapabilityStage, DeviceFeatures, DeviceLimits, DeviceProfile, QueuePaths,
+};
 
 pub use ffi::FrontendDevice;
 

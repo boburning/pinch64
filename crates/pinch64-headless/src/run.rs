@@ -1105,17 +1105,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .map(|_| Recorder::new(&lower_hex(&session.cartridge_sha256()), &start));
     let mut movie_rows = Vec::new();
     let initial_save = session.save().map(sha256_hex);
-    let device = if options.render {
-        Some(attach_renderer(
+    if options.render {
+        attach_renderer(
             &mut session,
             options.hardware.expansion_pak,
             options.render_scale,
             options.rdp_draws,
             options.format,
-        )?)
-    } else {
-        None
-    };
+        )?;
+    }
     // The session now has the hardware, media, cheats and renderer that a
     // state is checked against.
     let resumed = resume
@@ -1909,6 +1907,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         exported,
         &motors,
     );
+    // A restore or cold restart may change the renderer or its memory path.
+    // Take the description and profile from the same attachment.
+    #[cfg(feature = "rdp")]
+    let device = session.renderer_device().map(ToString::to_string);
+    #[cfg(not(feature = "rdp"))]
+    let device: Option<String> = None;
     match options.format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
@@ -2345,7 +2349,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             #[cfg(feature = "rdp")]
             if let Some(current) = session.renderer_device() {
-                // A restore can replace the renderer after initial selection.
                 json["renderer_profile"] = serde_json::json!(current.profile);
                 json["timing_contract"] = "exact".into();
             }

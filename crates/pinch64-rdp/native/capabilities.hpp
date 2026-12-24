@@ -307,9 +307,9 @@ constexpr void choose_memory(p64_rdp_profile &p, uint64_t alignment, size_t allo
 	p.minimum = p.import_check.stage ? mirror : imported;
 }
 
-constexpr void failed_import(p64_rdp_profile &p)
+constexpr void failed_import(p64_rdp_profile &p, const char *property)
 {
-	p.import_check = { "import", "hostAllocation", 1, 0 };
+	p.import_check = { "import", property, 1, 0 };
 	p.minimum = minimum(p.scale, true);
 	p.failure = p.mirror_check;
 }
@@ -350,7 +350,7 @@ static_assert([] {
 	choose_memory(p, 4096, 65536, 4 << 20, true);
 	if (p.failure.stage || p.import_check.stage || !p.mirror_check.stage)
 		return false;
-	failed_import(p);
+	failed_import(p, "hostBufferSize");
 	if (!p.failure.stage)
 		return false;
 	return import_check(required, required, true, 4096, 65536, 4 << 20).stage &&

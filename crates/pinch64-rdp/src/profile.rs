@@ -7,11 +7,43 @@ use super::ffi;
 use serde::Serialize;
 use std::fmt;
 
+/// Keep the stage compact. A restore can report two independent renderer
+/// errors, including why each attempt was unable to import guest memory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityStage {
+    Negotiation,
+    Physical,
+    Enablement,
+    UniformTexel,
+    OptimalImage,
+    Layout,
+    Import,
+    Mirror,
+    Unknown,
+}
+
+impl From<&str> for CapabilityStage {
+    fn from(stage: &str) -> Self {
+        match stage {
+            "negotiation" => Self::Negotiation,
+            "physical" => Self::Physical,
+            "enablement" => Self::Enablement,
+            "uniform_texel" => Self::UniformTexel,
+            "optimal_image" => Self::OptimalImage,
+            "layout" => Self::Layout,
+            "import" => Self::Import,
+            "mirror" => Self::Mirror,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// A failed comparison. Format checks compare Vulkan feature masks.
 /// Feature checks use 1 for required and 0 for absent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct CapabilityFailure {
-    pub stage: &'static str,
+    pub stage: CapabilityStage,
     pub property: &'static str,
     pub required: u32,
     pub available: u32,
@@ -24,7 +56,7 @@ impl fmt::Display for CapabilityFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} {} requires {}, available {}",
+            "{:?} {} requires {}, available {}",
             self.stage, self.property, self.required, self.available
         )?;
         if let Some(reason) = self.import_blocker {

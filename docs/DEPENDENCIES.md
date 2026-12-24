@@ -765,6 +765,8 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   when a device cannot dispatch the mirror shaders. It samples the import
   override once per processor, checks subgroup selection against Granite's
   dispatch rules, stops on renderer refusal and exposes the selected paths.
+  It also removes Granite's relaxations of the two memory type masks and
+  rejects imports smaller than the buffer requirements before allocation.
   The build checks the shader bank digest. Before changing the pin or bank,
   audit the [profile](../crates/pinch64-rdp/native/capabilities.hpp) against
   the layouts, dispatches, resource sizes and device requests again.

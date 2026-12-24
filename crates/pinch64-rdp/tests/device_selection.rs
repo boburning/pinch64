@@ -108,7 +108,7 @@ fn the_pinned_layout_refuses_thirteen_storage_buffers_and_accepts_fourteen() {
     let Some(RdpError::Capability(failure)) = selection.result.err() else {
         panic!("expected a specific layout refusal");
     };
-    assert_eq!(failure.stage, "layout");
+    assert_eq!(failure.stage, pinch64_rdp::CapabilityStage::Layout);
     assert_eq!(failure.property, "maxPerStageDescriptorStorageBuffers");
     assert_eq!((failure.required, failure.available), (14, 13));
     assert!(!selection.refused.is_empty());

@@ -1992,6 +1992,8 @@ for native CPU selection (absent for reference). With a `native-rsp` build
 use `--rsp-block-stats` and record `rsp_blocks.enabled`. Builds without that
 feature use the reference RSP here. Check counters for actual native work.
 Renderer selection alone establishes no pixel, state or timing result.
+Full-report comparisons can reject old reports or different native-source
+hashes. Keep provenance with each run and check the comparison's scope.
 
 The JSON form is `{"format": "pinch64-cartridge-run", "version": 2, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),

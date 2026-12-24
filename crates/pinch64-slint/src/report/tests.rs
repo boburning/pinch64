@@ -48,7 +48,7 @@ fn home_reports_a_refused_requirement_without_claiming_an_active_device() {
     let mut view = home();
     view.problem = Problem::Renderer;
     view.renderer_refusal = Some(pinch64_player::CapabilityFailure {
-        stage: "layout",
+        stage: "layout".into(),
         property: "maxPerStageDescriptorStorageBuffers",
         required: 14,
         available: 13,
