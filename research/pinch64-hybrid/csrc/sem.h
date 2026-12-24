@@ -81,8 +81,12 @@ AI u32 be32(const u8 *p) {
 }
 
 // Calls that are seldom made keep every register, so that the code around
-// them need not save any.
+// them need not save any. Clang before 17 loses the result of such a call.
+#if __clang_major__ >= 17
 #define SELDOM static __attribute__((noinline, cold, preserve_most, unused))
+#else
+#define SELDOM static __attribute__((noinline, cold, unused))
+#endif
 
 // The map entry E of VA has a flag of REFUSE.
 SELDOM u32 refused(Ctx *c, u32 va, u32 e, u32 refuse) {
