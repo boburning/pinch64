@@ -2456,7 +2456,8 @@ end 0
   field, and an action at that field is armed at the next request. The
   request whose reads reach `end F` has no next one, so it arms every
   mark the segment has left and compares it. A route therefore never
-  completes with a mark it did not compare.
+  completes with a mark it did not compare. Such a mark has one request
+  to match in, so with `hold 2` or more it is always missed.
 - While a wait with `loop L` is pending, the fields `L` to `F - 1` go
   round by the count: a request that begins at the count `F + j` has
   the input of field `L + j mod (F - L)`.
@@ -2519,10 +2520,11 @@ script repeats its fields and final state digest. The same lines without
 fields whatever they read, and with one read in a request are the same
 run. The guest that never reads in a field leaves the wait unarmed and
 ends with `budget_exhausted`. Unit tests feed the route state machine
-none, one, two and three reads in a request: fields stepped over, a
-loop, the end, late reads on either controller, `max` in requests,
-segments of both kinds in one route, each refusal, and routes without
-the line under any reads.
+none, one, two and three reads in a request: fields stepped over, marks
+that the last request steps over, a loop, the end, late reads on either
+controller and none at or past the end, `max` in requests, segments of
+both kinds in one route, each refusal, and routes without the line under
+any reads. A stepped-over mark has no rendered test.
 
 ## nemu64-test baseline
 

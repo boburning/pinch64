@@ -44,20 +44,22 @@
 //! last segment's field `F` and stops.
 //!
 //! `count reads`, as the first line of a segment, counts that segment's
-//! fields in completed reads of controller 1 since the segment's first
-//! request, and not in requests: the fields of its script lines, the
-//! field at which a mark or its wait is armed, a wait's `loop L` and
-//! `end F`. A game samples its controllers once for each of its frames,
-//! so input counted in reads lands on the same frame of play however many
+//! fields in reads of controller 1 since the segment's first request,
+//! and not in requests: the fields of its script lines, the field at
+//! which a mark or its wait is armed, a wait's `loop L` and `end F`. Most
+//! games sample their controllers once for each of their frames, so
+//! input counted in reads lands on the same frame of play however many
 //! requests the game takes for it. A request has the controllers of the
 //! script at the reads counted so far, and the count then goes up by the
-//! connected button reads of controller 1 in that request. A wait or mark
-//! is armed at the first request that begins with the count at or past
-//! its field, and `end F` stops the run after the request in which the
-//! count reaches `F`. One request holds one value: where it holds two
-//! reads and the script gives the second other controllers, that read is
-//! counted as late. `hold`, `max` and every reported request stay
-//! requests.
+//! connected button reads of controller 1 issued in that request. A wait
+//! or mark is armed at the first request that begins with the count at
+//! or past its field. `end F` stops the run after the request in which
+//! the count reaches `F`, and that request arms every mark its reads
+//! stepped over, so a route never completes with a mark it did not
+//! compare. One request holds one value: where it holds two reads and
+//! the script gives the second, before `end F`, other controllers, that
+//! read is counted as late. `hold`, `max` and every reported request
+//! stay requests.
 //!
 //! A distance is [`Signature::distance_in`] over the region, or over the
 //! whole picture, and `tol 6.00` allows a distance of 600. A request
@@ -829,8 +831,9 @@ struct Reads {
     segments: u32,
     /// The reads of controller 1 counted in them.
     counted: u64,
-    /// Those of them that a request held after its first, for which the
-    /// script gives other controllers than the request had.
+    /// Those of them that a request held after its first and before
+    /// `end F`, for which the script gives other controllers than the
+    /// request had.
     late: u64,
 }
 
