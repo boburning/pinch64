@@ -13,7 +13,10 @@
 //!    the session contract and which ports are the guest's.
 //! 3. The guest answers with the contract of what it would boot. Unless both
 //!    are equal, neither side gets a [`Room`], and each learns every
-//!    difference. No ROM, firmware or save travels.
+//!    difference. No ROM or firmware travels. A cartridge save does only if
+//!    the host added it to the offer ([`Offer::with_save`]), and only after
+//!    the contracts agreed. The room then opens once the guest has loaded it
+//!    ([`Guest::accept_unless`]).
 //! 4. In the room, each player gives its controllers for every request
 //!    ([`Room::submit`]) and gets everybody's for the same request
 //!    ([`Room::take`]), which on both sides are the ones given `delay`
@@ -54,6 +57,7 @@ mod witness;
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pinch64_core::{AudioBatch, ControllerState, CpuObservation};
@@ -155,6 +159,8 @@ pub struct Offer {
     delay: u32,
     /// The link to the guest can make the delay longer.
     fitting: bool,
+    /// The save that the contract names, for a guest that agrees.
+    save: Option<Arc<[u8]>>,
 }
 
 impl Offer {
@@ -188,7 +194,26 @@ impl Offer {
             connected,
             delay,
             fitting: false,
+            save: None,
         })
+    }
+
+    /// Give the guest a copy of the cartridge save that the contract names,
+    /// once it has agreed to everything.
+    pub fn with_save(mut self, save: &[u8]) -> Result<Self, Error> {
+        if !self.names(save) {
+            return Err(Error::Terms("the contract names another save"));
+        }
+        if save.len() > link::SAVE_LIMIT {
+            return Err(Error::Terms("the save is too long"));
+        }
+        self.save = Some(save.into());
+        Ok(self)
+    }
+
+    /// Whether the session starts with this save.
+    fn names(&self, save: &[u8]) -> bool {
+        self.contract.save() == Some(&pinch64_host::sha256_hex(save))
     }
 
     /// Before a guest gets this offer, measure the link to it and offer a
@@ -282,6 +307,10 @@ impl Host {
                 "an invitation must name 1 to 8 addresses of this computer, not {ips:?}"
             )));
         }
+        // A guest reads no more, also not with the longest delay.
+        if link::proposal(&offer.with_delay(MAX_DELAY)).len() > link::MESSAGE_LIMIT {
+            return Err(Error::Terms("too many patches or cheat codes"));
+        }
         let secret = tls::random().map_err(Error::Setup)?;
         let at = SocketAddr::new(addresses::listening(ips), port);
         let (link, at, pin) = Link::host(at, offer, secret, door)?;
@@ -340,7 +369,7 @@ impl Host {
             Some(Answer::Open) => {
                 Arrival::Joined(Room::new(self.link.take().expect("checked above")))
             }
-            Some(Answer::Offer(_)) => unreachable!("only a guest gets an offer"),
+            Some(Answer::Offer(_) | Answer::Save(_)) => unreachable!("only a guest gets an offer"),
         })
     }
 }
@@ -408,7 +437,7 @@ impl Guest {
                 }
                 Some(Answer::Knock(code)) => show(code),
                 Some(Answer::Refused(error)) => return Err(error),
-                Some(Answer::Open | Answer::Withdrawn) => {
+                Some(Answer::Open | Answer::Save(_) | Answer::Withdrawn) => {
                     unreachable!("a room opens after the guest accepts")
                 }
             }
@@ -422,24 +451,31 @@ impl Guest {
 
     /// Answer with the contract of what this player would boot. The room
     /// opens only if it equals the host's. The host waits two minutes for
-    /// this, and answers it within seconds.
+    /// this, and answers it within seconds. A host that also gives its save
+    /// is one for [`accept_unless`](Self::accept_unless).
     pub fn accept(self, ours: &Contract) -> Result<Room, Error> {
-        Ok(self
-            .accept_unless(ours, || false)?
-            .expect("nothing stops this"))
+        self.accept_unless(ours, |_| false, || false)?
+            .ok_or(Error::Gone(Reason::Broken))
     }
 
     /// As [`accept`](Self::accept), but `None` soon after `stop` says so,
-    /// which leaves the host.
+    /// which leaves the host. If the host gives its save, `insert` gets it,
+    /// checked against the contract, and makes the machine start with it. The
+    /// room opens after that. `false` from it leaves as `stop` does.
     pub fn accept_unless(
         self,
         ours: &Contract,
+        mut insert: impl FnMut(Box<[u8]>) -> bool,
         stop: impl Fn() -> bool,
     ) -> Result<Option<Room>, Error> {
         self.link.accept(ours);
         while !stop() {
             match self.link.answer(Duration::from_millis(100))? {
                 None => {}
+                Some(Answer::Save(save)) => match insert(save) {
+                    true => self.link.ready(),
+                    false => break,
+                },
                 Some(Answer::Open) => return Ok(Some(Room::new(self.link))),
                 Some(Answer::Refused(error)) => return Err(error),
                 Some(Answer::Offer(_) | Answer::Knock(_) | Answer::Withdrawn) => {
@@ -501,6 +537,14 @@ impl Room {
         self.link.with(|ledger| ledger.parted)
     }
 
+    /// After how many requests both machines were still the same. It is up
+    /// to `delay` + 1 behind the requests taken, because the other player
+    /// has to say so first. With that player gone it is all of them, unless
+    /// what that player last said differs.
+    pub fn agreed(&self) -> u32 {
+        self.link.with(|ledger| ledger.agreed())
+    }
+
     /// Whether the next [`submit`](Self::submit) asks for a pause, which
     /// comes `delay` requests after that one.
     pub fn ask_pause(&mut self, ask: bool) {
@@ -559,11 +603,12 @@ impl Room {
     }
 
     /// Leave once the other player holds every entry of this one's, or
-    /// after two seconds.
-    pub fn leave(self) {
+    /// after two seconds. Returns what [`agreed`](Self::agreed) is by then.
+    pub fn leave(self) -> u32 {
         self.link
             .wait_for(Instant::now() + Duration::from_secs(2), |ledger| {
                 ledger.flushed().then_some(())
             });
+        self.agreed()
     }
 }

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, CardRisk, FrameUpdate, MenuCommand, Observation, Pending, Phase, Picture, Player,
-    Problem, StateResult,
+    Problem, RoomProblem, StateResult,
 };
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -976,6 +976,13 @@ impl Desktop {
         } else if next.quit_requested {
             self.closing = true;
         }
+        // A game with another player ends whether its progress could be written
+        // or not. When it could not, say so before the window goes.
+        let lost = Problem::Room(RoomProblem::NotKept);
+        if next.problem == lost && self.view.problem != lost {
+            self.closing = false;
+            self.ending = false;
+        }
         // A Close racing a copy cannot authorize another profile write or
         // dismiss the result. Copy-and-end retires only on worker success.
         if self.closing && !self.progress.allow_close(self.view.pending, next.pending) {
@@ -1218,7 +1225,9 @@ impl Desktop {
             && progress::card_warning(view).is_none()
         {
             text.get_card_risk()
-        } else if matches!(view.problem, Problem::Room(_)) && view.phase == Phase::Home {
+        } else if matches!(view.problem, Problem::Room(problem) if problem != RoomProblem::NotKept)
+            && view.phase == Phase::Home
+        {
             // The panel that set the room up says it.
             SharedString::default()
         } else {

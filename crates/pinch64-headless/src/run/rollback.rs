@@ -893,6 +893,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         cartridge: cartridge.expect("the image booted"),
         program: &lower_hex(&session.cartridge_sha256()),
         patches: &patches,
+        cheats: &[],
         start: &start,
         connected,
         timeline: if options.delay {

@@ -2398,7 +2398,12 @@ route on both machines are also saved and given to
 [`route_compare.py`](../tools/bench/README.md#compare-one-route-on-two-machines), whose counts the test
 derives from the eight requests between the machines. A copy of the
 route with one idle request more before its press is compared with
-`--same-actions`, and the answer comes one request later. The route
+`--same-actions`, and the answer comes one request later. The
+[frame counter](../tools/bench/README.md#count-frame-flips-between-actions)
+reads a report with `--vi-memory 1`. The rendered test locates the first
+white picture and the first green-over-blue answer in the PPM pixels.
+Those requests bound the elapsed guest ticks and one flip to a different
+picture, including the answer and excluding the onset of white. The route
 state machine and parser have unit tests on hand-written signatures. Not
 covered: a route on two different Vulkan devices, a request without a
 picture in a rendered run, a halt under a route (unit tests only for
@@ -4494,7 +4499,8 @@ Rust sources in `rdp` builds), the render setting, the renderer build
 (`none`, or the SHA-256 of the native sources the renderer was compiled
 from after the pinned patches), the CPU and RSP engines, what the core
 resolved from the image, the canonical SHA-256 of the image that boots,
-each `--patch` file's SHA-256 in order, the script's `start boot` line
+each `--patch` file's SHA-256 in order, the cheat codes (always `none`
+here), the script's `start boot` line
 (memory, EEPROM mode, save, clock and each port's Pak by content), the
 ports connected at the first request, and the timeline: `predict`, or
 `delay D` under `--delay`. `--join FILE` reads another peer's contract
@@ -4616,7 +4622,7 @@ that a host takes over a way that is 0, 30 or 250 ms long. An invitation
 with silent, unusable and other computers' addresses leads to the host all
 the same, and a host for both kinds of address takes guests over each; the
 IPv6 part needs `::1` and must run in Linux CI. They do not cover two
-computers, a real network's multicast or IPv6, a save or Pak, or a halt.
+computers, a real network's multicast or IPv6, a Pak, or a halt.
 
 The [player service's room
 tests](../crates/pinch64-player/src/player/room_tests.rs) run two whole
@@ -4626,7 +4632,7 @@ them, and the same machine after every sixteenth, and a separate machine given t
 test changes the buttons that a single machine sees, and both players must
 stop at the same request. Restarts by either player, in play, from a pause and
 alone, must match a new machine for each start. They also cover refused
-actions, another game, a patched game with the same, another or no patch, giving up on either side, a player who asks to come in
+actions, another game, a patched game with the same, another or no patch, the host's cheats and save across a restart, progress that the host keeps for the next room, giving up on either side, a player who asks to come in
 without an invitation, a host that was asked ten times, a stalled player,
 pauses that either side starts and ends, one who leaves and a game that
 halts. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,

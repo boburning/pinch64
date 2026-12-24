@@ -1673,20 +1673,26 @@ impl Player {
     }
 
     /// Host or join a room and play the game with another player. The room
-    /// always starts the game without a save or Paks and with the memory
-    /// that the game itself asks for. It never reads or writes progress, so
-    /// it needs no profile. Only [`Action::Return`] acts on it: whatever
-    /// else moves a machine would part it from the other player's.
+    /// always starts the game without Paks and with the memory that the game
+    /// itself asks for. It never writes the progress of play alone, and uses
+    /// a profile only as a host asks for with [`RoomProgress`]. Only
+    /// [`Action::Return`], [`Action::Pause`], [`Action::Resume`] and
+    /// [`Action::Restart`] act on it: whatever else moves a machine would
+    /// part it from the other player's.
+    ///
+    /// Both players need the same patch, if any. Only the host's cheats
+    /// count, for both, and a guest needs no file of them. No room has a
+    /// GameShark button.
     ///
     /// While the host waits, [`Observation::room`] has the invitation and
     /// the open stays pending. [`Self::cancel_open`] gives up either side.
-    pub fn open_room(&mut self, game: PathBuf, patch: Option<PathBuf>, plan: RoomPlan) -> bool {
+    pub fn open_room(&mut self, game: PathBuf, add_on: Option<AddOn>, plan: RoomPlan) -> bool {
         self.request(Action::Open(OpenGame {
             room: Some(Box::new(room::Request {
                 plan,
                 rendered: true,
             })),
-            add_on: patch.map(AddOn::Patch),
+            add_on,
             ..OpenGame::for_room(game)
         }))
     }
@@ -2685,7 +2691,9 @@ const KEY_ORDER: [Scancode; 18] = [
 mod room;
 mod stick_center;
 
-pub use room::{Knock as RoomKnock, RoomPlan, RoomProblem, RoomSeat, RoomView};
+pub use room::{
+    Knock as RoomKnock, RoomPlan, RoomProblem, RoomProgress, RoomSeat, RoomStart, RoomView,
+};
 
 struct DesktopIo {
     calibration: stick_center::Calibration,
@@ -4444,12 +4452,14 @@ fn run(
                     Ok((
                         OpenGame {
                             room: Some(request),
+                            add_on,
                             ..
                         },
                         image,
                     )) => {
+                        let game = (image, patch_digest);
                         let ended =
-                            room::play(exchange, requests, wake, (image, patch_digest), *request);
+                            room::play(exchange, requests, wake, game, add_on.as_ref(), *request);
                         *exchange.output.lock().unwrap() = Output {
                             problem: ended.err().unwrap_or_default(),
                             ..Output::default()

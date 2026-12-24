@@ -22,8 +22,8 @@ import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel
 export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
 import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
 export { ReportAction, ReportStep, ReportView }
-import { RoomAction, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomStep } from "room-panel.slint";
-export { RoomAction, RoomMessages, RoomPanelView, RoomStep }
+import { RoomAction, RoomBegin, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomStep } from "room-panel.slint";
+export { RoomAction, RoomBegin, RoomMessages, RoomPanelView, RoomStep }
 export { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, StateSlotText, SystemColors, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
@@ -158,8 +158,9 @@ export component AppWindow inherits Window {
     in property <RoomPanelView> room;
     // Where players nearby host a game.
     in property <[string]> rooms-found;
-    // The panel that sets a room up. An archive's game list covers it.
-    private property <bool> setting-room: root.room.step != RoomStep.closed && !root.screen.choosing;
+    // The panel that sets a room up. An archive's game list covers it, and so
+    // does the list of the cheats to host with.
+    private property <bool> setting-room: root.room.step != RoomStep.closed && !root.screen.choosing && !root.configuring;
     callback room-action(RoomAction, string);
     // The menu of a room asks whether to restart the game.
     private property <bool> asking-restart;

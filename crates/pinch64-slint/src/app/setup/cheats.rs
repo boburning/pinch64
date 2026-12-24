@@ -110,6 +110,32 @@ impl Editor {
         }
     }
 
+    /// The same for a game that this player hosts. The room panel is open, and
+    /// gets them from [`Self::take_room_cheats`].
+    pub fn choose_room_cheats(
+        &mut self,
+        view: &Observation,
+        file: PathBuf,
+        cheats: &CheatFile,
+        played: Option<Vec<String>>,
+    ) {
+        self.choose_cheats(view, file, cheats, played);
+        self.view.room = self.view.page == Page::Cheats;
+    }
+
+    pub fn for_room(&self) -> bool {
+        self.view.room
+    }
+
+    pub fn take_room_cheats(&mut self, key: &str) -> Option<(PathBuf, Vec<String>)> {
+        if !self.view.room || self.view.key != key {
+            return None;
+        }
+        let chosen = self.chosen_cheats()?;
+        self.close();
+        Some(chosen)
+    }
+
     /// The cheats of the game in play, from its pause menu. They change at
     /// once, so there is no next step.
     pub(in crate::app) fn open_cheats(&mut self, view: &Observation) -> bool {

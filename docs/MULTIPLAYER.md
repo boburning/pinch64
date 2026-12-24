@@ -300,11 +300,11 @@ then needs:
 
 | Concern | Standalone default and qualification policy |
 | --- | --- |
-| Initial progress | Default to fresh session progress or explicitly choose an owner-supplied copy. Before start, show which cartridge save and per-port Paks are being shared with participants. Confirm the snapshot manifest/digests. Sync validated, bounded images to session-local copies. Keep originals recoverable. |
+| Initial progress | Default to the session progress of the host's last game together, which starts fresh, or explicitly choose a fresh start or an owner-supplied copy. Before start, show which cartridge save and per-port Paks are being shared with participants. Confirm the snapshot manifest/digests. Sync validated, bounded images to session-local copies. Keep originals recoverable. |
 | Ownership and keeping progress | A designated local owner may export the confirmed cartridge progress. Each Pak has a named owner who may export their confirmed Pak separately. Others can keep a separate copy when the owner explicitly enables it. Use explicit destinations, backups, and existing durable-write policy. Never silently overwrite a participant's existing save or merge two branches of bytes. |
 | Speculation and interruption | The guest performs save operations normally in speculative state, including busy deadlines and reads of its own writes. Hold durable writes and output intents outside speculative state. Release eligible writes once from the confirmed branch, recover from a committed versioned session copy after crash/disconnect, and stop publication across an unresolved divergence. Where an online export is allowed, preserve the last agreed state and require explicit promotion outside the session. |
 | Audio, presentation and rumble | Re-execute guest AI and accessory behavior. For initially qualified online audio, buffer to a confirmed watermark where acceptable. If measured latency warrants early audible output, use a separate monotonic delivery frontier with deduplication and a bounded correction/fade policy. Never double-submit replayed PCM. Route rumble only to the owning local seat and deduplicate or deliver on confirmation. Clear pending host effects on abort/reset. |
-| Achievements and cheats | Disable standalone achievement submission and hardcore claims in initial online modes. A later integration needs explicit provider rules and confirmed, deduplicated events with account consent. Disable runtime cheats initially. A supported pre-applied ROM patch must have identical negotiated identity and explicit consent. Treat modified content separately in qualification. |
+| Achievements and cheats | Disable standalone achievement submission and hardcore claims in initial online modes. A later integration needs explicit provider rules and confirmed, deduplicated events with account consent. Runtime cheats are the host's, act for everybody, are named in the contract and are told to every player. A supported pre-applied ROM patch must have identical negotiated identity and explicit consent. Treat modified content separately in qualification. |
 | State slots, rewind, runahead and controls | Disable manual state loads, rewind, runahead and unilateral fast-forward/reset during standalone online play. Initially leave manual save states unavailable in online play. Schedule pause/resume and reset for an agreed boundary with acknowledgments and epoch changes where appropriate. Keep approved replay/export distinct from hotkeys. Ordinary offline controls remain available where independently qualified. |
 
 Check the loaded effective guest configuration and its integrity policy
@@ -636,7 +636,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   and the guest's ports. The guest answers with the contract of what it
   would boot. On any difference neither gets a room, and both learn every
   difference. The invitation stays good, so the guest can try again. No
-  ROM, firmware or save is sent; a save must already be the same file.
+  ROM or firmware is sent. A save that the terms name is sent only if the
+  host adds it (**Progress**), and must otherwise already be the same file.
 - **Play.** An entry is what a player holds when a request is about to run,
   and it applies the agreed 0 to 15 requests later on both sides. Every
   datagram repeats all entries the other player is not known to hold, and
@@ -683,10 +684,42 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   only once the game acts on it. A machine that halts sends no more checks.
   If only one does and no earlier check differed, the other player goes on
   alone. The comparison finds faults and not cheating.
-- **Progress.** The player service starts every room without a save or Paks
-  and keeps nothing of it. A BPS patch is applied on each computer from its
-  own file, and the terms name the result and the patch. Save states, cheats
-  and the speed controls do not work in a room.
+- **Progress.** The player service starts every room without Paks. The host
+  chooses what the game's cartridge starts with: the progress of its last room
+  with the same game, which is the default and the beginning if there is none,
+  a copy of its save of ordinary play alone, or the beginning. The terms then name the save by its
+  SHA-256, and the guest takes that line over into its own. The bytes come
+  only after everything else agreed, and the guest checks them against the
+  terms. The host opens the room once the guest says that its machine has
+  them, so that both start together and the fitted delay still holds. Whoever
+  the host lets in can get the save, also without the game if they changed
+  their Pinch64. The guest keeps the bytes in memory for that game.
+
+  The host's player keeps what the game saves in a file of its own in the
+  profile, apart from play alone, and with cheats apart from that again. A
+  room only replaces the file once the game changed its save, so waiting for
+  a guest or playing without saving loses nothing, and the replaced progress
+  is retained as for any save. A damaged file and its backups are moved aside
+  first, when the player chose to go on without them.
+
+  Only what both machines agree on is written: a request counts once the
+  other player's entry with a matching check arrived, which is up to the
+  input delay and one request later. Without the other player, the machine
+  that is left decides alone. A save is written once it stood still for half
+  a second or after 10 seconds, and in a wait for the other player, a pause,
+  a stop and the end, because a write to the disk delays both players. What
+  was not yet agreed on when the host ends the game or the machines are
+  found to differ is dropped. The guest keeps nothing: the next room together
+  goes on only where the same computer hosts. A BPS patch is applied on each computer from its
+  own file, and the terms name the result and the patch. Save states and the
+  speed controls do not work in a room.
+- **Cheats.** The host's cheat codes are in its terms, and the guest takes
+  them from there: it needs no cheat file, and its own would not count. Both
+  apply them before every request, as in play alone, also after a restart.
+  The guest checks each code as if it came from a file, so it can only write
+  to the memory of the game. A host can still send so many that the game runs
+  slowly. `RoomView::cheats` tells the guest's player that there are any.
+  Nobody has a GameShark button in a room.
 - **Pace.** Each player runs at the game's own pace and repays a wait for
   the other's entry like any other lag. The one who is ahead waits, so both
   go at the speed of the slower.
@@ -700,7 +733,8 @@ Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
 the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64
 only. Two real machines over IPv4 and IPv6 stay open, as does building the
 provider for Android. Also left for later slices: changing the delay during a
-game, more than two computers, rejoin, and saves and Paks.
+game, more than two computers, rejoin, progress for a guest to keep,
+and Paks.
 
 ### Observed envelope
 

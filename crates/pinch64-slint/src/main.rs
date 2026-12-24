@@ -6,6 +6,9 @@ mod app;
 mod contrast;
 #[cfg(all(test, slint_inspection))]
 mod contrast_tests;
+#[cfg(all(test, feature = "player"))]
+#[path = "../../pinch64-desktop/tests/support/mod.rs"]
+mod guest;
 mod input;
 mod report;
 mod startup;

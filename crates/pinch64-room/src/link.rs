@@ -14,9 +14,11 @@
 //!    of which the guest sends back; then a byte with the guest's ports (bit 0 is port 1), then the
 //!    contract's text;
 //! 3. guest: the text of its own contract;
-//! 4. host: one zero byte, which opens the room.
+//! 4. host, if it gives the guest its save: a byte of one, then the save;
+//!    and the guest nothing, once its machine is ready to start with it;
+//! 5. host: one zero byte, which opens the room.
 //!
-//! On a difference the host closes the connection instead of the last one.
+//! On a difference the host closes the connection in place of its next one.
 
 use std::cell::RefCell;
 use std::convert::Infallible;
@@ -28,8 +30,8 @@ use std::time::{Duration, Instant};
 
 use pinch64_host::session::Contract;
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
+use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinSet;
 
 use crate::invite::Invite;
@@ -38,19 +40,22 @@ use crate::ledger::{Ledger, MAX_DELAY};
 use crate::{Door, Error, Offer, Reason, tls};
 
 /// The largest setup message. A contract's lines are short, but one names
-/// every patch.
-const MESSAGE_LIMIT: usize = 64 * 1024;
+/// every patch and one every cheat code, of which this holds about 16,000.
+pub const MESSAGE_LIMIT: usize = 256 * 1024;
+/// The longest save that fits in its message.
+pub const SAVE_LIMIT: usize = MESSAGE_LIMIT - 1;
 /// How long a stranger may take to connect and show the invitation, and how
 /// many may try at once. As many as that can keep the invited guest out for
 /// as long as they come back. A guest gives the host as long to open the room
-/// after it answered.
+/// after it answered or got ready.
 const ADMISSION: Duration = Duration::from_secs(5);
 const STRANGERS: usize = 8;
 /// How long a guest waits for one address of its host before it also tries
 /// the next, and for the others once one was no way in.
 const HEAD_START: Duration = Duration::from_millis(250);
 const SECOND_OPINION: Duration = Duration::from_secs(3);
-/// How long a guest may take to compare the offer and answer, a host that
+/// How long a guest may take to compare the offer, answer and get ready, a
+/// host that
 /// began to measure to send it, and the host's player to let one in who
 /// knocked.
 const DECISION: Duration = Duration::from_secs(120);
@@ -94,8 +99,17 @@ pub enum Answer {
     /// Whoever knocked is gone.
     Withdrawn,
     Offer(Box<Offer>),
+    /// The host's save, for the guest to get ready with.
+    Save(Box<[u8]>),
     Refused(Error),
     Open,
+}
+
+/// What a guest tells the thread, each once and in this order.
+enum Say {
+    Contract(String),
+    /// Its machine has the host's save.
+    Ready,
 }
 
 struct State {
@@ -137,8 +151,8 @@ impl Shared {
 pub struct Link {
     shared: Arc<Shared>,
     answers: mpsc::Receiver<Answer>,
-    /// Takes the guest's contract, once.
-    accept: Mutex<Option<oneshot::Sender<String>>>,
+    /// Takes what a guest says.
+    say: UnboundedSender<Say>,
     /// Takes the host's answer to a knock.
     decide: UnboundedSender<(Code, bool)>,
     thread: Option<JoinHandle<()>>,
@@ -219,7 +233,7 @@ impl Link {
             Way::Nearby(address) => (vec![*address], None),
         };
         let nonce = tls::random().map_err(Error::Setup)?;
-        Self::spawn(move |shared, answers, contract, _| async move {
+        Self::spawn(move |shared, answers, mut said, _| async move {
             let deadline = tokio::time::Instant::now() + wait;
             // Each address is tried from a socket of its own.
             let endpoints = RefCell::new(Vec::new());
@@ -263,13 +277,22 @@ impl Link {
                     .map_or_else(|| refused(&connection), Ok)?;
                 let _ = answers.send(Answer::Offer(Box::new(offer.clone())));
                 // The player's answer, unless it leaves, which drops this.
-                let Ok(ours) = contract.await else {
+                let Some(Say::Contract(ours)) = said.recv().await else {
                     return std::future::pending().await;
                 };
                 let settled = settle(&connection, stream, &offer, &ours);
-                let stream = tokio::time::timeout(ADMISSION, settled)
+                let (mut stream, save) = tokio::time::timeout(ADMISSION, settled)
                     .await
                     .map_err(|_| Error::TooLate)??;
+                if let Some(save) = save {
+                    let _ = answers.send(Answer::Save(save));
+                    let Some(Say::Ready) = said.recv().await else {
+                        return std::future::pending().await;
+                    };
+                    tokio::time::timeout(ADMISSION, ready(&connection, &mut stream))
+                        .await
+                        .map_err(|_| Error::TooLate)??;
+                }
                 Ok::<_, Error>((connection, stream, offer))
             };
             tokio::select! {
@@ -294,7 +317,7 @@ impl Link {
         F: FnOnce(
                 Arc<Shared>,
                 mpsc::Sender<Answer>,
-                oneshot::Receiver<String>,
+                UnboundedReceiver<Say>,
                 UnboundedReceiver<(Code, bool)>,
             ) -> T
             + Send
@@ -316,17 +339,17 @@ impl Link {
             .build()
             .map_err(|error| Error::Setup(error.to_string()))?;
         let (sender, answers) = mpsc::channel();
-        let (accept, accepted) = oneshot::channel();
+        let (say, said) = unbounded_channel();
         let (decide, decided) = unbounded_channel();
         let theirs = shared.clone();
         let thread = std::thread::Builder::new()
             .name(String::from("room link"))
-            .spawn(move || runtime.block_on(task(theirs, sender, accepted, decided)))
+            .spawn(move || runtime.block_on(task(theirs, sender, said, decided)))
             .map_err(|error| Error::Setup(error.to_string()))?;
         Ok(Self {
             shared,
             answers,
-            accept: Mutex::new(Some(accept)),
+            say,
             decide,
             thread: Some(thread),
         })
@@ -342,13 +365,13 @@ impl Link {
     }
 
     pub fn accept(&self, ours: &Contract) {
-        let accept = self
-            .accept
-            .lock()
-            .expect("never held across a panic")
-            .take();
         // A thread that ended has said why.
-        let _ = accept.expect("one answer per guest").send(ours.to_text());
+        let _ = self.say.send(Say::Contract(ours.to_text()));
+    }
+
+    /// This guest's machine has the host's save.
+    pub fn ready(&self) {
+        let _ = self.say.send(Say::Ready);
     }
 
     pub fn decide(&self, code: Code, welcome: bool) {
@@ -717,6 +740,13 @@ async fn probe((send, receive): &mut Stream) -> Option<[Duration; PROBES]> {
     Some(round_trips)
 }
 
+/// The message with a host's terms.
+pub fn proposal(offer: &Offer) -> Vec<u8> {
+    let mut message = vec![mask(offer.guest_ports())];
+    message.extend(offer.contract().to_text().bytes());
+    message
+}
+
 /// The host's side of the terms: send them and compare the guest's.
 async fn propose(
     connection: &Connection,
@@ -731,9 +761,7 @@ async fn propose(
         offer = offer.with_delay(fitting(round_trips, offer.delay));
     }
     let (mut send, mut receive) = stream;
-    let mut message = vec![mask(offer.guest_ports())];
-    message.extend(offer.contract().to_text().bytes());
-    write(&mut send, &message).await;
+    write(&mut send, &proposal(&offer)).await;
     let Some(theirs) = read(&mut receive).await else {
         return Err(Error::Gone(gone(connection)));
     };
@@ -745,6 +773,17 @@ async fn propose(
     if !differences.is_empty() {
         connection.close(DIFFERS.into(), b"");
         return Err(Error::Differs(differences));
+    }
+    if let Some(save) = &offer.save {
+        // Both start to play when the room opens, so not before the guest
+        // can: the delay leaves no time for more than that.
+        write(&mut send, &[&[1], &**save].concat()).await;
+        if read(&mut receive)
+            .await
+            .is_none_or(|ready| !ready.is_empty())
+        {
+            return Err(Error::Gone(broken_or_gone(connection)));
+        }
     }
     write(&mut send, &[0]).await;
     Ok(((send, receive), offer))
@@ -819,14 +858,14 @@ fn not_reached<T>(connection: &Connection, got: Option<T>) -> Result<T, Error> {
     })
 }
 
-/// The guest's side of the terms: answer with its own contract and hear
-/// whether the room opens.
+/// The guest's side of the terms: answer with its own contract, and hear
+/// that the room opens or get the save that it will open with.
 async fn settle(
     connection: &Connection,
     (mut send, mut receive): Stream,
     offer: &Offer,
     ours: &str,
-) -> Result<Stream, Error> {
+) -> Result<(Stream, Option<Box<[u8]>>), Error> {
     write(&mut send, ours.as_bytes()).await;
     let opened = read(&mut receive).await;
     let ours = Contract::parse(ours).expect("a contract writes itself");
@@ -835,7 +874,21 @@ async fn settle(
         return Err(Error::Differs(differences));
     }
     match opened.as_deref() {
-        Some([0]) => Ok((send, receive)),
+        Some([0]) => Ok(((send, receive), None)),
+        Some([1, save @ ..]) if offer.names(save) => Ok(((send, receive), Some(save.into()))),
+        Some(_) => {
+            connection.close(BROKEN.into(), b"");
+            Err(Error::Gone(Reason::Broken))
+        }
+        None => refused(connection),
+    }
+}
+
+/// The guest is ready with the save. Hear that the room opens.
+async fn ready(connection: &Connection, (send, receive): &mut Stream) -> Result<(), Error> {
+    write(send, &[]).await;
+    match read(receive).await.as_deref() {
+        Some([0]) => Ok(()),
         Some(_) => {
             connection.close(BROKEN.into(), b"");
             Err(Error::Gone(Reason::Broken))

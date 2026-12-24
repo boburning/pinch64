@@ -174,6 +174,7 @@ fn boot(args: &RoomArgs) -> Result<Booted, String> {
             cartridge,
             program: &program,
             patches: &[],
+            cheats: &[],
             start: &start,
             connected,
             timeline: Timeline::Delay(delay),

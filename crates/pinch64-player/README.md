@@ -75,8 +75,8 @@ in the same second gets a number.
 
 `Player::open_room` hosts or joins a
 [two-player room](../../docs/MULTIPLAYER.md#two-player-rooms) and plays the
-game in it, both with the same BPS patch if they name one. The Slint player
-calls it for
+game in it, both with the same BPS patch if they name one and with the
+host's cheats. The Slint player calls it for
 [Play with another player](../pinch64-slint/README.md#play-with-another-player).
 The open stays in
 `Opening` until both players have the same machine. Meanwhile
@@ -100,9 +100,13 @@ difference between the players.
 With `fit_delay`, the host measures the link to the guest first and takes a
 longer `delay` if the link needs one. `RoomView::delay` has it in play.
 
-A room starts the game without a save or Paks, and with the memory and
-clock that every computer gives it. It never opens the profile, so ordinary
-progress stays as it was, and progress made in a room ends with it. In play
+A room starts the game without Paks, and with the memory and clock that
+every computer gives it. With a `RoomProgress`, the host keeps the game's
+cartridge progress in its profile, apart from that of play alone, and chooses
+what the game starts from: the last room, a copy of the save of play alone,
+or the beginning. `RoomView::save` says whether that was any progress, and
+`RoomView::unkept` that some can't be written. A room never writes the
+progress of play alone, and a guest keeps nothing. In play
 only `Action::Return`, `Pause`, `Resume` and `Restart` are accepted. Frame
 advance, save states, cheats and Pak changes would part the two machines
 and are refused. Fast-forward, slow motion and the GameShark button do
@@ -158,6 +162,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `paks/<digest>.mpk` and its owner record | A dedicated card for a supported game. The owner binds the game and card ID. Preserve both files together. |
 | `gameboy/<digest>.sav` | The save of a Game Boy cartridge in a Transfer Pak, keyed by the ROM's SHA-256 (of the ROM itself, so a ZIP holding it shares the save), in the [Game Boy save format](../pinch64-host/src/game_boy_save.rs): battery RAM, then a 48-byte clock footer for a cartridge with a timer. |
 | `cheats/<digest>/` | The `saves/`, `paks/` and `gameboy/` files of that game when played with cheats, laid out as in the profile. Each starts as a copy of the profile's own file, which play with cheats never writes. Deleting the folder makes the next such start copy again. |
+| `together/<digest>.sav` and `together/<digest>-cheats.sav` | Cartridge progress of the last game with another player that this profile hosted, without and with cheats. The second starts as a copy of the first. A file of the wrong length, or lost with its backups still there, is moved with them into `<file>.damaged-<n>/` before new progress takes its place. |
 | `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `toggles.bin` | Buttons that toggle on each port. |

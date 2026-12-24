@@ -22,6 +22,7 @@ pub use game_card::game_card_title;
 pub(crate) mod cheats;
 mod game_card;
 mod receipt;
+pub(crate) mod together;
 
 use cheats::Unfit;
 
@@ -1159,22 +1160,7 @@ impl Progress {
 
         let mut cartridge = save_paths
             .zip(capacity)
-            .map(|(paths, capacity)| {
-                let file = SaveFile::open_media(
-                    paths,
-                    capacity,
-                    Problem::MissingSaveWithHistory,
-                    |error| open_problem(error, Problem::ReadSave, Problem::GameInUse),
-                )?;
-                if file
-                    .committed
-                    .as_ref()
-                    .is_some_and(|bytes| bytes.len() != capacity)
-                {
-                    return Err(Problem::SaveSize);
-                }
-                Ok(file)
-            })
+            .map(|(paths, capacity)| SaveFile::open_cartridge(paths, capacity))
             .transpose()?;
         let clock = clock_paths
             .map(|paths| {
@@ -1998,7 +1984,36 @@ pub(crate) fn sync_media_directory_entry(path: &Path) -> io::Result<()> {
     File::open(profile)?.sync_all()
 }
 
+/// The cartridge progress of ordinary play alone, to start a room from. Only read, and refused where an ordinary launch would refuse it.
+pub(crate) fn cartridge_copy(
+    profile: &Path,
+    image: &CartridgeImage,
+) -> Result<Option<Box<[u8]>>, Problem> {
+    let Some(capacity) = image.save_capacity() else {
+        return Ok(None);
+    };
+    let paths = SavePaths::cartridge(profile, image);
+    // Opening would make a folder and a lock for a game without progress.
+    let kept = cheats::exists(&paths.data)
+        .and_then(|kept| Ok(kept || has_history(&paths.data)?))
+        .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
+    if !kept {
+        return Ok(None);
+    }
+    Ok(SaveFile::open_cartridge(paths, capacity)?.committed)
+}
+
 impl SaveFile {
+    fn open_cartridge(paths: SavePaths, capacity: usize) -> Result<Self, Problem> {
+        let file = Self::open_media(paths, capacity, Problem::MissingSaveWithHistory, |error| {
+            open_problem(error, Problem::ReadSave, Problem::GameInUse)
+        })?;
+        match &file.committed {
+            Some(bytes) if bytes.len() != capacity => Err(Problem::SaveSize),
+            _ => Ok(file),
+        }
+    }
+
     fn open_card(paths: SavePaths) -> Result<Self, Problem> {
         Self::open_media(
             paths,

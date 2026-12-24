@@ -5,19 +5,21 @@
 
 use std::cell::RefCell;
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, AddOn, Asked, Departure, Pending, Phase, Problem, RoomCode, RoomPlan, RoomProblem,
-    RoomSearch, RoomSeat, own_addresses,
+    RoomProgress, RoomSearch, RoomSeat, RoomStart, RoomView, own_addresses,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
-use super::launch::{self, Launch};
+use super::launch::{self, Launch, Selection};
 use super::{Desktop, problem_message};
-use crate::{AppWindow, Intent, PlayerMessages, RoomAction, RoomMessages, RoomPanelView, RoomStep};
+use crate::{
+    AppWindow, Intent, PlayerMessages, RoomAction, RoomBegin, RoomMessages, RoomPanelView, RoomStep,
+};
 
 /// Requests between a button and its effect, for both players. Two leave
 /// 33 ms for a trip through a home network.
@@ -34,6 +36,10 @@ pub(super) struct Rooms {
     /// How many play on this computer and on the other one besides the first
     /// each, in the next room that this player hosts.
     more: [usize; 2],
+    /// The cheats to host with: a file, and what is on in it, or all of it.
+    cheats: Option<(PathBuf, Option<Vec<String>>)>,
+    /// What the next room that this player hosts starts from.
+    start: RoomStart,
     /// The room to open once its game is chosen.
     plan: Option<RoomPlan>,
     /// Runs while its results are on the panel.
@@ -86,6 +92,32 @@ impl Rooms {
         [self.view.here, self.view.there] = self.more.map(|more| 1 + more as i32);
     }
 
+    /// Host with these cheats, or without.
+    fn use_cheats(&mut self, cheats: Option<(PathBuf, Option<Vec<String>>)>) {
+        let name = cheats.as_ref().map(|(file, _)| launch::file_name(file));
+        self.view.cheats = name.unwrap_or_default().into();
+        // With them, hosting comes next.
+        self.view.cheats_focus = cheats.is_none();
+        self.cheats = cheats;
+    }
+
+    /// What comes with the game of the next room.
+    fn add_on(&self, hosts: bool, patch: Option<PathBuf>) -> Option<AddOn> {
+        match self.cheats.clone().filter(|_| hosts) {
+            Some((file, on)) => Some(AddOn::Cheats { file, on, patch }),
+            None => patch.map(AddOn::Patch),
+        }
+    }
+
+    /// How this player hosts the next room.
+    fn host_plan(&self, addresses: Vec<IpAddr>, profile: &Path) -> RoomPlan {
+        let progress = RoomProgress {
+            profile: profile.to_owned(),
+            start: self.start,
+        };
+        host_plan(addresses, self.more, Some(progress))
+    }
+
     fn opening(&self) -> bool {
         matches!(self.view.step, RoomStep::Hosting | RoomStep::Joining)
     }
@@ -93,6 +125,8 @@ impl Rooms {
     fn close(&mut self, focus: bool) {
         self.plan = None;
         self.search = None;
+        self.cheats = None;
+        self.start = RoomStart::default();
         self.view = RoomPanelView {
             return_focus: focus,
             ..RoomPanelView::default()
@@ -160,7 +194,12 @@ fn spoken(code: RoomCode) -> SharedString {
 
 /// How this player hosts a game at these addresses, with `more` players besides the
 /// first on this computer and on the other one. This one's come first.
-fn host_plan(addresses: Vec<IpAddr>, [here, there]: [usize; 2]) -> RoomPlan {
+/// Without a `progress`, nothing of the game is kept.
+fn host_plan(
+    addresses: Vec<IpAddr>,
+    [here, there]: [usize; 2],
+    progress: Option<RoomProgress>,
+) -> RoomPlan {
     RoomPlan::Host {
         addresses,
         ports: std::array::from_fn(|port| {
@@ -175,11 +214,13 @@ fn host_plan(addresses: Vec<IpAddr>, [here, there]: [usize; 2]) -> RoomPlan {
         delay: DELAY,
         fit_delay: true,
         nearby: true,
+        progress,
     }
 }
 
-/// Who plays on this computer.
-fn players(ui: &AppWindow, ports: [bool; PORTS]) -> SharedString {
+/// Who plays on this computer, and what the host brought to the game.
+fn players(ui: &AppWindow, room: &RoomView) -> SharedString {
+    let ports = room.ports;
     let mut own = (1..)
         .zip(ports)
         .filter_map(|(port, ours)| ours.then_some(port));
@@ -188,8 +229,15 @@ fn players(ui: &AppWindow, ports: [bool; PORTS]) -> SharedString {
         return SharedString::default();
     }
     let [first, second, third] = std::array::from_fn(|_| own.next().unwrap_or_default());
-    ui.global::<RoomMessages>()
-        .invoke_players(count, first, second, third)
+    let text = ui.global::<RoomMessages>();
+    let mut told = text.invoke_players(count, first, second, third);
+    if room.save {
+        told = text.invoke_both(told, text.get_from_save());
+    }
+    if room.cheats {
+        told = text.invoke_both(told, text.get_cheats_on());
+    }
+    told
 }
 
 /// Why this player has no room.
@@ -197,6 +245,11 @@ pub(super) fn message(ui: &AppWindow, problem: RoomProblem) -> SharedString {
     let text = ui.global::<RoomMessages>();
     match problem {
         RoomProblem::Setup => text.get_setup(),
+        RoomProblem::Terms => text.get_too_many(),
+        RoomProblem::NoCheats => text.get_no_cheats(),
+        RoomProblem::NoSave => text.get_no_save(),
+        RoomProblem::Kept => text.get_kept(),
+        RoomProblem::NotKept => text.get_not_kept(),
         RoomProblem::NoAnswer => text.get_no_answer(),
         RoomProblem::Closed => text.get_closed(),
         RoomProblem::OtherVersion => text.get_other_version(),
@@ -229,7 +282,10 @@ impl Desktop {
         if desktop.closing || desktop.picking {
             return;
         }
-        let choosing = desktop.rooms.view.step == RoomStep::Choose;
+        let choosing = desktop.rooms.view.step == RoomStep::Choose && !desktop.setup.showing();
+        if choosing {
+            desktop.rooms.view.cheats_focus = false;
+        }
         match action {
             RoomAction::Show if desktop.idle() => {
                 desktop.clear_panel_focus();
@@ -242,6 +298,26 @@ impl Desktop {
             }
             RoomAction::Here if choosing => desktop.rooms.change_seats(0),
             RoomAction::There if choosing => desktop.rooms.change_seats(1),
+            RoomAction::Start if choosing => {
+                desktop.rooms.view.note = SharedString::default();
+                (desktop.rooms.start, desktop.rooms.view.begin) = match desktop.rooms.start {
+                    RoomStart::Together => (RoomStart::Save, RoomBegin::Save),
+                    RoomStart::Save => (RoomStart::Beginning, RoomBegin::Beginning),
+                    RoomStart::Beginning => (RoomStart::Together, RoomBegin::Together),
+                };
+            }
+            RoomAction::Cheats if choosing => {
+                desktop.rooms.view.note = SharedString::default();
+                desktop.rooms.view.invitation = text.into();
+                desktop.rooms.view.cheats_focus = true;
+                desktop.rooms.view.join_focus = false;
+                if desktop.rooms.cheats.is_none() {
+                    drop(desktop);
+                    Self::pick(state, ui, launch::Pick::Room(Launch::RoomCheats));
+                    return;
+                }
+                desktop.rooms.use_cheats(None);
+            }
             RoomAction::Back if choosing => desktop.rooms.close(true),
             RoomAction::Back if desktop.rooms.view.step == RoomStep::Finding => {
                 desktop.rooms.retry(SharedString::default());
@@ -279,9 +355,11 @@ impl Desktop {
             RoomAction::Host if choosing => {
                 desktop.rooms.view.note = SharedString::default();
                 desktop.rooms.view.invitation = SharedString::default();
+                desktop.rooms.view.join_focus = false;
                 let addresses = own_addresses();
                 if !addresses.is_empty() {
-                    desktop.rooms.plan = Some(host_plan(addresses, desktop.rooms.more));
+                    let plan = desktop.rooms.host_plan(addresses, &desktop.profile);
+                    desktop.rooms.plan = Some(plan);
                     drop(desktop);
                     Self::pick(state, ui, launch::Pick::Room(Launch::HostRoom));
                     return;
@@ -291,6 +369,7 @@ impl Desktop {
             RoomAction::Join if choosing => {
                 desktop.rooms.view.note = SharedString::default();
                 desktop.rooms.view.invitation = text.into();
+                desktop.rooms.view.join_focus = true;
                 if let Ok(invite) = text.parse() {
                     desktop.rooms.plan = Some(RoomPlan::Join(invite));
                     drop(desktop);
@@ -363,14 +442,42 @@ impl Desktop {
         }
     }
 
+    /// The cheats to host with come from this file, or not.
+    pub(super) fn finish_room_cheats(
+        &mut self,
+        ui: &AppWindow,
+        file: Result<Option<Selection>, ()>,
+    ) {
+        match file {
+            Ok(Some(Selection::AllCheats(file))) => self.rooms.use_cheats(Some((file, None))),
+            Ok(Some(Selection::Cheats(file, cheats))) => {
+                let on = self.recents.cheats_on(&file);
+                self.setup.choose_room_cheats(&self.view, file, &cheats, on);
+            }
+            Ok(Some(Selection::Unusable(problem))) => {
+                self.rooms.view.note = problem_message(ui, problem);
+            }
+            Err(()) => self.rooms.view.note = ui.global::<RoomMessages>().get_no_picker(),
+            _ => {}
+        }
+    }
+
+    /// The player chose them from the file's list.
+    pub(super) fn use_room_cheats(&mut self, ui: &AppWindow, key: &str) {
+        if let Some((file, on)) = self.setup.take_room_cheats(key) {
+            self.rooms.use_cheats(Some((file, Some(on))));
+        }
+        self.observe(ui, false);
+    }
+
     fn open_room(&mut self, ui: &AppWindow, game: PathBuf, patch: Option<PathBuf>, plan: RoomPlan) {
         let (step, launch) = match plan {
             RoomPlan::Host { .. } => (RoomStep::Hosting, Launch::HostRoom),
             RoomPlan::Join(_) | RoomPlan::Knock(_) => (RoomStep::Joining, Launch::JoinRoom),
         };
-        let add_on = patch.clone().map(AddOn::Patch);
+        let add_on = self.rooms.add_on(step == RoomStep::Hosting, patch);
         let name = launch::game_name(ui, &launch::file_name(&game), add_on.as_ref());
-        if self.player.open_room(game, patch, plan) {
+        if self.player.open_room(game, add_on, plan) {
             // A game played this way is not one to come back to alone.
             self.recents.opening(None);
             self.recovery = None;
@@ -440,12 +547,12 @@ impl Desktop {
         let room = self.view.room.as_ref().filter(|_| !home);
         let (playing, waiting) = (room.is_some(), room.is_some_and(|room| room.waiting));
         let departed = room.is_some_and(|room| room.departed.is_some());
+        let unkept = room.is_some_and(|room| room.unkept);
         let left = room
             .and_then(|room| room.departed)
             .filter(|_| !self.rooms.view.departed);
         let begins = playing && !self.rooms.view.playing;
-        self.rooms.view.players =
-            room.map_or_else(SharedString::default, |room| players(ui, room.ports));
+        self.rooms.view.players = room.map_or_else(SharedString::default, |room| players(ui, room));
         self.rooms.view.playing = playing;
         // Nobody is left to compare it with.
         if !playing || departed {
@@ -493,6 +600,11 @@ impl Desktop {
         {
             self.tell_for(self.rooms.view.players.clone(), super::quick::OFFER);
         }
+        if unkept && !self.rooms.view.unkept && live {
+            let told = ui.global::<RoomMessages>().get_unkept();
+            self.tell_for(told, super::quick::OFFER);
+        }
+        self.rooms.view.unkept = unkept;
         if let Some(reason) = left {
             let text = ui.global::<RoomMessages>();
             let told = match reason {
@@ -515,10 +627,12 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use i_slint_backend_testing::ElementHandle;
-    use pinch64_player::{MenuCommand, RoomView};
+    use pinch64_player::MenuCommand;
+    use sha2::{Digest, Sha256};
     use slint::platform::{Key, PointerEventButton, WindowEvent};
 
     use super::*;
+    use crate::guest;
 
     const INVITE: &str = concat!(
         "pinch64-room/2/192.168.1.20:50000,[2001:db8::7]:50000/",
@@ -529,7 +643,6 @@ mod tests {
     struct Rig {
         ui: AppWindow,
         app: Rc<RefCell<Desktop>>,
-        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
         root: tempfile::TempDir,
     }
 
@@ -612,6 +725,10 @@ mod tests {
     fn a_room_starts_from_its_panel() {
         let rig = Rig::new();
         let steps = || rig.ui.get_room().step;
+        // With a note, every row still fits.
+        rig.ui
+            .window()
+            .set_size(slint::LogicalSize::new(700., 800.));
         rig.press("Play with another player…");
         assert_eq!(steps(), RoomStep::Choose);
         assert!(!rig.app.borrow().idle(), "a dropped file would open");
@@ -641,7 +758,7 @@ mod tests {
             note.starts_with("That isn’t a complete invitation.")
         };
         // Return in the field joins.
-        for _ in 0..4 {
+        for _ in 0..6 {
             rig.tap(Key::Tab);
         }
         rig.tap(Key::Return);
@@ -654,7 +771,7 @@ mod tests {
         let field = rig.find("Invitation").unwrap();
         field.set_accessible_value("pinch64-room/2/half");
         settle();
-        for _ in 0..4 {
+        for _ in 0..6 {
             rig.tap(Key::Tab);
         }
         rig.tap(Key::DownArrow);
@@ -664,14 +781,14 @@ mod tests {
         assert_eq!(steps(), RoomStep::Choose);
         // In a small window the note moves the button, which stays in sight.
         rig.press("Back to Home");
-        rig.ui
-            .window()
-            .set_size(slint::LogicalSize::new(420., 400.));
         rig.press("Play with another player…");
         let field = rig.find("Invitation").unwrap();
         field.set_accessible_value("pinch64-room/2/half");
+        rig.ui
+            .window()
+            .set_size(slint::LogicalSize::new(420., 400.));
         settle();
-        for _ in 0..4 {
+        for _ in 0..6 {
             rig.tap(Key::Tab);
         }
         rig.tap(Key::DownArrow);
@@ -683,7 +800,7 @@ mod tests {
         assert!(bottom <= 400., "{bottom}");
         rig.ui
             .window()
-            .set_size(slint::LogicalSize::new(700., 660.));
+            .set_size(slint::LogicalSize::new(700., 800.));
         settle();
         // A complete one asks for the game, which this backend can't.
         field.set_accessible_value(format!(" {INVITE}\n"));
@@ -1220,7 +1337,8 @@ mod tests {
         };
         let seats = |rig: &Rig| {
             let more = rig.app.borrow().rooms.more;
-            let RoomPlan::Host { ports, .. } = host_plan(vec![Ipv4Addr::LOCALHOST.into()], more)
+            let RoomPlan::Host { ports, .. } =
+                host_plan(vec![Ipv4Addr::LOCALHOST.into()], more, None)
             else {
                 panic!("not a host");
             };
@@ -1240,7 +1358,7 @@ mod tests {
         assert_eq!(press("this computer"), (3, 1));
         assert_eq!(seats(&rig), [Host, Host, Host, Guest]);
         // The choice stays for the next game.
-        rig.press("Back to Home");
+        rig.tap(Key::Escape);
         rig.press("Play with another player…");
         assert_eq!((rig.ui.get_room().here, rig.ui.get_room().there), (3, 1));
         assert_eq!(press("this computer"), (1, 1));
@@ -1275,6 +1393,19 @@ mod tests {
             rig.see(Phase::Home, Pending::None, Problem::None, None);
             assert_eq!(rig.ui.get_room().players, "");
         }
+        // What the host brought comes after that.
+        let room = RoomView {
+            ports: [true, false, false, false],
+            save: true,
+            cheats: true,
+            ..RoomView::default()
+        };
+        rig.see(Phase::Playing, Pending::None, Problem::None, Some(room));
+        assert_eq!(
+            rig.ui.get_screen().notice,
+            "You are player 1. The game started from the host’s saved progress. Cheats are on for everyone."
+        );
+        rig.see(Phase::Home, Pending::None, Problem::None, None);
         // A game that stopped before it was seen says why.
         let room = RoomView {
             ports: [true, false, false, false],
@@ -1284,6 +1415,340 @@ mod tests {
         rig.see(Phase::Interrupted, Pending::None, parted, Some(room));
         let why = rig.ui.global::<RoomMessages>().get_parted();
         assert_eq!(rig.ui.get_screen().status, why);
+        rig.finish();
+    }
+
+    #[test]
+    fn the_host_chooses_what_the_game_starts_from() {
+        let rig = Rig::new();
+        rig.press("Play with another player…");
+        let start = || {
+            let desktop = rig.app.borrow();
+            match desktop.rooms.host_plan(Vec::new(), &desktop.profile) {
+                RoomPlan::Host {
+                    progress: Some(progress),
+                    ..
+                } => {
+                    assert_eq!(progress.profile, rig.root.path().join("profile"));
+                    progress.start
+                }
+                _ => panic!("nothing is kept"),
+            }
+        };
+        assert_eq!(start(), RoomStart::Together);
+        // Each choice says what it means for the progress so far.
+        assert!(
+            rig.find(
+                "The first game together starts from the beginning. The other computer gets a copy of the progress. Your own save stays as it is."
+            )
+            .is_some()
+        );
+        rig.press("Start from · Your last game together");
+        assert_eq!(start(), RoomStart::Save);
+        assert!(rig.find("The other computer gets a copy of your save. New progress replaces your last game together, not your save.").is_some());
+        rig.press("Start from · Your save");
+        assert_eq!(start(), RoomStart::Beginning);
+        assert!(
+            rig.find("New progress replaces your last game together, not your save.")
+                .is_some()
+        );
+        // The row keeps the focus.
+        for _ in 0..3 {
+            rig.tap(Key::Tab);
+        }
+        for next in [RoomStart::Together, RoomStart::Save] {
+            rig.tap(Key::Return);
+            assert_eq!(start(), next);
+        }
+        // It stays where a room that failed leads back to.
+        for (problem, note) in [
+            (RoomProblem::Kept, "Couldn’t read the progress"),
+            (RoomProblem::NoSave, "no save on this computer"),
+        ] {
+            rig.app.borrow_mut().rooms.view.step = RoomStep::Hosting;
+            rig.see(Phase::Home, Pending::None, Problem::Room(problem), None);
+            assert!(rig.ui.get_room().note.contains(note));
+            assert_eq!(rig.ui.get_screen().status, "");
+            assert_eq!(start(), RoomStart::Save);
+        }
+        // The advice goes once it is followed.
+        rig.press("Start from · Your save");
+        assert_eq!(rig.ui.get_room().note, "");
+        // Whoever opens the panel again goes on from the last game.
+        rig.tap(Key::Escape);
+        rig.press("Play with another player…");
+        assert!(rig.find("Start from · Your last game together").is_some());
+        assert_eq!(start(), RoomStart::Together);
+        rig.tap(Key::Escape);
+
+        // Progress that can't be written is told once, stays in the menu, and
+        // is still told after the game.
+        let room = |unkept| {
+            Some(RoomView {
+                ports: [true, false, false, false],
+                unkept,
+                ..RoomView::default()
+            })
+        };
+        let see = |phase, unkept| rig.see(phase, Pending::None, Problem::None, room(unkept));
+        let told = rig.ui.global::<RoomMessages>().get_unkept();
+        see(Phase::Playing, false);
+        see(Phase::Playing, true);
+        assert_eq!(rig.ui.get_screen().notice, told);
+        rig.app.borrow_mut().told.0 = SharedString::default();
+        see(Phase::Playing, true);
+        assert_eq!(rig.ui.get_screen().told, "");
+        see(Phase::Paused, true);
+        settle();
+        assert!(rig.ui.get_room().menu && rig.find(&told).is_some());
+        let lost = Problem::Room(RoomProblem::NotKept);
+        rig.see(Phase::Home, Pending::None, lost, None);
+        let why = rig.ui.global::<RoomMessages>().get_not_kept();
+        assert_eq!(rig.ui.get_screen().status, why);
+        rig.finish();
+    }
+
+    #[test]
+    fn closing_the_window_waits_until_lost_progress_was_told() {
+        let (host, guest) = (Rig::new(), Rig::open());
+        let game = host.root.path().join("saves.z64");
+        let mut code = guest::vi_ntsc(0x10_0000);
+        code.extend(guest::count_sram(0x3000));
+        code.extend([0x1000_ffff, 0]);
+        std::fs::write(&game, guest::rom(code)).unwrap();
+        let until = |done: &dyn Fn() -> bool| {
+            let begun = Instant::now();
+            while !done() {
+                assert!(begun.elapsed().as_secs() < 60, "{:?}", host.ui.get_room());
+                for rig in [&host, &guest] {
+                    rig.app.borrow_mut().observe(&rig.ui, false);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let choose = |rig: &Rig, plan: RoomPlan| {
+            rig.press("Play with another player…");
+            let desktop = &mut *rig.app.borrow_mut();
+            desktop.rooms.plan = Some(plan);
+            desktop.finish_room_pick(&rig.ui, Ok(Some((game.clone(), None))));
+            desktop.observe(&rig.ui, false);
+        };
+        let profile = host.root.path().join("profile");
+        let progress = RoomProgress {
+            profile: profile.clone(),
+            start: RoomStart::Together,
+        };
+        choose(
+            &host,
+            host_plan(vec![Ipv4Addr::LOCALHOST.into()], [0, 0], Some(progress)),
+        );
+        until(&|| {
+            let room = host.ui.get_room();
+            room.step != RoomStep::Hosting || !room.invitation.is_empty()
+        });
+        if host.app.borrow().view.problem == Problem::Renderer && std::env::var_os("CI").is_none() {
+            eprintln!("skipped: no Vulkan device");
+            host.finish();
+            guest.finish();
+            return;
+        }
+        let room = host.ui.get_room();
+        assert_eq!(room.step, RoomStep::Hosting, "{}", room.note);
+        let invite = room.invitation.parse().unwrap();
+        // Someone else's file is not replaced.
+        let digest = Sha256::digest(std::fs::read(&game).unwrap());
+        let name = digest.iter().map(|byte| format!("{byte:02x}"));
+        let kept = profile.join("together").join(name.collect::<String>());
+        std::fs::write(kept.with_extension("sav"), "someone else's").unwrap();
+        choose(&guest, RoomPlan::Join(invite));
+        until(&|| {
+            host.ui
+                .get_screen()
+                .notice
+                .contains("can’t be saved right now")
+        });
+
+        let close = || host.ui.window().dispatch_event(WindowEvent::CloseRequested);
+        close();
+        assert!(host.app.borrow().closing);
+        until(&|| host.app.borrow().view.phase == Phase::Home);
+        let why = host.ui.global::<RoomMessages>().get_not_kept();
+        assert_eq!(host.ui.get_screen().status, why);
+        assert!(!host.app.borrow().closing);
+        // The second time it goes.
+        close();
+        assert!(host.app.borrow().closing);
+        host.app.borrow_mut().closing = false;
+        for rig in [host, guest] {
+            Desktop::finish(rig.app).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_host_adds_cheats_from_a_file() {
+        let rig = Rig::new();
+        rig.press("Play with another player…");
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("codes.cht");
+        std::fs::write(
+            &file,
+            "[Coins]\n80001000 0063\n[Lives]\n80001001 0063\n[Bad]\n2A000000 0000\n",
+        )
+        .unwrap();
+        let pick = || {
+            let list = pinch64_player::cheat_file(&file, true).unwrap();
+            let desktop = &mut *rig.app.borrow_mut();
+            let picked = Selection::Cheats(file.clone(), list);
+            desktop.finish_room_cheats(&rig.ui, Ok(Some(picked)));
+            desktop.observe(&rig.ui, false);
+        };
+        let chosen = || rig.app.borrow().rooms.cheats.clone();
+        let steps = || (rig.ui.get_room().step, rig.ui.get_setup().page);
+        use crate::SetupPage;
+
+        // Without a window system there is no chooser. The row keeps the
+        // focus, so the key that follows asks again.
+        rig.press("Add cheats…");
+        let note = rig.ui.global::<RoomMessages>().get_no_picker();
+        assert_eq!(rig.ui.get_room().note, note);
+        rig.app.borrow_mut().rooms.view.note = SharedString::default();
+        rig.app.borrow_mut().observe(&rig.ui, false);
+        rig.tap(Key::Return);
+        assert_eq!(rig.ui.get_room().note, note);
+
+        // The list covers the panel, and Escape goes back to it without them.
+        pick();
+        settle();
+        assert_eq!(steps(), (RoomStep::Choose, SetupPage::Cheats));
+        assert!(rig.find("Add cheats…").is_none());
+        assert!(rig.find("Choose the game…").is_none());
+        rig.ui.invoke_room_action(RoomAction::Back, "".into());
+        rig.press("Coins · On");
+        rig.tap(Key::Escape);
+        assert_eq!(steps(), (RoomStep::Choose, SetupPage::Closed));
+        assert_eq!(chosen(), None);
+        assert!(rig.find("Add cheats…").is_some());
+
+        // As it was left.
+        pick();
+        settle();
+        let old = rig.ui.get_setup().key;
+        rig.press("Coins · Off");
+        rig.app.borrow_mut().use_room_cheats(&rig.ui, &old);
+        assert_eq!(chosen(), None);
+        rig.press("Use these cheats");
+        assert_eq!(steps(), (RoomStep::Choose, SetupPage::Closed));
+        let on = vec!["Coins".into(), "Lives".into()];
+        assert_eq!(chosen(), Some((file.clone(), Some(on))));
+        // They come with a game that is hosted, also a patched one.
+        {
+            let rooms = &rig.app.borrow().rooms;
+            let patch = || Some(PathBuf::from("a.bps"));
+            for patch in [None, patch()] {
+                let Some(AddOn::Cheats {
+                    file: it,
+                    patch: with,
+                    ..
+                }) = rooms.add_on(true, patch.clone())
+                else {
+                    panic!("no cheats");
+                };
+                assert_eq!((it, with), (file.clone(), patch));
+            }
+            assert_eq!(rooms.add_on(false, None), None);
+            let joined = rooms.add_on(false, patch());
+            assert_eq!(joined, patch().map(AddOn::Patch));
+        }
+        let remove = "Remove cheats from codes.cht";
+        assert!(rig.find(remove).is_some());
+        // Hosting comes next, which has no chooser here either.
+        rig.tap(Key::Return);
+        assert!(chosen().is_some());
+        assert_eq!(rig.ui.get_room().note, note);
+
+        rig.press(remove);
+        assert_eq!(chosen(), None);
+        assert!(rig.find("Add cheats…").is_some());
+
+        // One that can't be used says why.
+        let desktop = |file| {
+            let desktop = &mut *rig.app.borrow_mut();
+            desktop.finish_room_cheats(&rig.ui, Ok(Some(file)));
+            desktop.observe(&rig.ui, false);
+        };
+        desktop(Selection::Unusable(Problem::ReadCheats));
+        let note = rig.ui.global::<PlayerMessages>().get_read_cheats();
+        assert_eq!(rig.ui.get_room().note, note);
+        // Hosting also comes next with an invitation in the field, and after
+        // a try to join.
+        let field = rig.find("Invitation").unwrap();
+        field.set_accessible_value("half");
+        settle();
+        rig.press("Join a game…");
+        let half = rig.ui.global::<RoomMessages>().get_not_an_invitation();
+        assert_eq!(rig.ui.get_room().note, half);
+        let busy = |busy| {
+            rig.app.borrow_mut().picking = busy;
+            rig.app.borrow_mut().observe(&rig.ui, false);
+            settle();
+        };
+        let hosts = || {
+            rig.app.borrow_mut().rooms.view.note = SharedString::default();
+            rig.app.borrow_mut().observe(&rig.ui, false);
+            rig.tap(Key::Return);
+            // Joining would ask for a complete invitation again.
+            let note = rig.ui.global::<RoomMessages>().get_no_picker();
+            rig.ui.get_room().note == note && chosen().is_some()
+        };
+        rig.press("Add cheats…");
+        pick();
+        settle();
+        rig.press("Use these cheats");
+        assert!(hosts());
+        rig.press(remove);
+        rig.find("Invitation").unwrap().set_accessible_value("half");
+        settle();
+        rig.press("Join a game…");
+        rig.press("Add cheats…");
+        busy(true);
+        desktop(Selection::AllCheats(file.clone()));
+        busy(false);
+        assert!(hosts());
+        // A try to join comes back to joining, also with cheats to host with
+        // and when the panel gave way to the games in an archive.
+        rig.press("Join a game…");
+        assert_eq!(rig.ui.get_room().note, half);
+        rig.app.borrow_mut().rooms.view.step = RoomStep::Closed;
+        rig.app.borrow_mut().observe(&rig.ui, false);
+        settle();
+        rig.app.borrow_mut().rooms.view.step = RoomStep::Choose;
+        rig.app.borrow_mut().rooms.view.note = SharedString::default();
+        rig.app.borrow_mut().observe(&rig.ui, false);
+        settle();
+        rig.tap(Key::Return);
+        assert_eq!(rig.ui.get_room().note, half);
+        rig.press(remove);
+
+        // Its advice fits this panel.
+        for (problem, note) in [
+            (Problem::Room(RoomProblem::NoCheats), "add them again"),
+            (Problem::Room(RoomProblem::Terms), "too many cheat codes"),
+        ] {
+            rig.app.borrow_mut().rooms.view.step = RoomStep::Hosting;
+            rig.see(Phase::Home, Pending::None, problem, None);
+            assert!(rig.ui.get_room().note.contains(note), "{problem:?}");
+        }
+        rig.see(Phase::Home, Pending::None, Problem::None, None);
+        // Without names there is nothing to choose. Leaving forgets them.
+        desktop(Selection::AllCheats(file.clone()));
+        assert_eq!(chosen(), Some((file.clone(), None)));
+        rig.tap(Key::Escape);
+        assert_eq!((steps().0, chosen()), (RoomStep::Closed, None));
+
+        // The same page from Game setup still leads to its own next step.
+        rig.press("Game setup…");
+        assert!(!rig.ui.get_setup().room);
+        rig.tap(Key::Escape);
         rig.finish();
     }
 
@@ -1327,7 +1792,7 @@ mod tests {
         let offer = |game| {
             choose(
                 &host,
-                host_plan(vec![Ipv4Addr::LOCALHOST.into(); 2], [0, 1]),
+                host_plan(vec![Ipv4Addr::LOCALHOST.into(); 2], [0, 1], None),
                 game,
             );
         };
@@ -1336,7 +1801,7 @@ mod tests {
 
         // Loopback is too quick to show it.
         assert!(matches!(
-            host_plan(vec![Ipv4Addr::LOCALHOST.into()], [0, 0]),
+            host_plan(vec![Ipv4Addr::LOCALHOST.into()], [0, 0], None),
             RoomPlan::Host {
                 fit_delay: true,
                 ..
@@ -1348,7 +1813,7 @@ mod tests {
         // A patch comes along, here one that is none.
         {
             let desktop = &mut *host.app.borrow_mut();
-            desktop.rooms.plan = Some(host_plan(vec![Ipv4Addr::LOCALHOST.into()], [0, 0]));
+            desktop.rooms.plan = Some(host_plan(vec![Ipv4Addr::LOCALHOST.into()], [0, 0], None));
             let game = (scene.clone(), Some(scene.clone()));
             desktop.finish_room_pick(&host.ui, Ok(Some(game)));
             desktop.observe(&host.ui, false);
@@ -1357,6 +1822,10 @@ mod tests {
         until(&|| step(&host) == RoomStep::Choose);
         let note = host.ui.global::<PlayerMessages>().get_read_patch();
         assert_eq!(host.ui.get_room().note, note);
+        // Cheats come along too. The guest names none.
+        let codes = host.root.path().join("codes.txt");
+        std::fs::write(&codes, "802FFFF0 0001").unwrap();
+        host.app.borrow_mut().rooms.use_cheats(Some((codes, None)));
         offer(Some(scene.clone()));
         until(&invited);
         if host.app.borrow().view.problem == Problem::Renderer && std::env::var_os("CI").is_none() {
@@ -1429,8 +1898,16 @@ mod tests {
             assert!(rig.ui.get_room().playing);
             assert_eq!(step(rig), RoomStep::Closed);
         }
-        assert_eq!(host.ui.get_screen().told, "You are player 1.");
-        let own = "On this computer, you are players 2 and 3.";
+        for (rig, players) in [
+            (&host, "You are player 1."),
+            (&guest, "On this computer, you are players 2 and 3."),
+        ] {
+            let told = format!("{players} Cheats are on for everyone.");
+            let said = rig.ui.get_screen().told;
+            assert!(said.starts_with(&told), "{said}");
+            assert_eq!(rig.ui.get_room().players, told);
+        }
+        let own = "On this computer, you are players 2 and 3. Cheats are on for everyone.";
         assert_eq!(guest.ui.get_room().players, own);
         let told = |rig: &Rig| {
             let told = rig.ui.get_screen().told;

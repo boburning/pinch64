@@ -439,13 +439,23 @@ announcement and beta criteria remain in force.
 
 Keep delivery within the [**$0 upfront and recurring budget**](../CONTRIBUTING.md#files-privacy-costs-and-license).
 Prove a maintained updater on the
-[Windows portable player](../tools/package/README.md#standalone-player-candidate).
+[Windows ZIP player](../tools/package/README.md#standalone-player-candidate).
 AppImage is the preferred single Linux format for the Slint player in both
 channels; retain the tarball until AppImage qualifies and reuse the updater
 where it fits. Installers,
 Flatpak and additional formats remain later options with demonstrated demand.
 The [package and updater qualification](IMPLEMENTATION_PLAN.md#package-and-updater-qualification)
 owns the bounded first upgrade proof and expansion of supported upgrade paths.
+
+Plan [optional portable mode](IMPLEMENTATION_PLAN.md#optional-portable-mode) under
+M5-05/#41 using the same binaries. Keep the ordinary per-user profile as the
+existing ZIP's default; portable selection keeps a complete profile beside the
+application and survives folder or drive moves. Reuse #419 for remembered
+in-tree content paths. Qualify selection, relocation, write failures, profile
+adoption, upgrades and removal on delivered packages before advertising the mode.
+A download labelled Portable enables it already. Preserve newest progress and
+make the active profile visible. This adds no installer, separate binary build,
+mandatory setup question or first-PC-beta gate.
 
 Keep authenticated updates, normal shutdown, newest progress and recovery as
 requirements. Delegate installation to the maintained updater or native package

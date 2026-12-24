@@ -2170,6 +2170,66 @@ files differ`. It needs `python3` on the path. Without
 one it prints `SKIPPED` and compares nothing, except in CI, where it
 fails.
 
+### Count frame flips between actions
+
+For [A3](../../docs/audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test),
+freeze the route, the two action names in play, the builds, the renderer
+and the picture measure **before** the scored runs. Use the same Vulkan
+device, driver and renderer revision. Record how each run excludes generated
+and interpolated frames. The report alone cannot establish who drew a
+picture. A fresh agent must review the pictures and recompute the count.
+
+```sh
+pinch64 cartridge run --fields 9000 --route play.route --render \
+  --vi-memory 1 --format json IMAGE.z64 > "$work/play.json" &&
+python3 -I -B tools/bench/route_frames.py --start begin --end finish "$work/play.json"
+```
+
+The reader takes one completed [route report](../../docs/TESTING.md#routes)
+under the [same input limits](#compare-one-route-on-two-machines) as the
+action comparer. Both actions must match after arming. Use the first picture
+of each match, including for a hold. Seed with the start picture. For each
+subsequent field through the end picture, compare with the **immediately
+preceding field**, even after a repeat or an update in place.
+
+| VI origin | RGB8 renderer scanout | Count |
+|---|---|---|
+| Changed | Changed | One flip and one frame |
+| Changed | Same | One flip only |
+| Same | Changed | One in-place change only |
+| Same | Same | Neither |
+
+The probe supplies VI registers. Picture equality uses the full scanout's
+`rgb_sha256`. One changed pixel can count even if the route signature stays
+the same. The reader needs native scale, stable progressive VI settings and
+scanout size, and a fresh picture and valid probe on every field in the span.
+It refuses VI gamma dither and interlace because a still can give different
+digests. It also refuses ambiguous buffer shifts. Each distinct origin must
+start a separate nominal image in RDRAM, aligned to a 16- or 32-bit pixel.
+Use full VI strides through the last sampled row. For each axis, the extent
+is one plus the integer part of `(offset + (positions - 1) * step) / 1024`
+from the VI scale register. Use the active window in pixels horizontally
+and in lines vertically, rounding a partial line up. Columns must fit the
+stride. The window must start on the visible canvas and span at least one
+line. A start before the left or top edge can shift the source coordinates
+when the renderer clips it. This tests separation, without tracing drawing
+or filter reads.
+
+On success the command exits 0 and prints one `pinch64-route-frames`
+version 1 JSON object. The span rate is `frames * 93750000 / guest_ticks`,
+including repeats and the final partial second. Use the integer counts and
+ticks for comparisons. The histogram groups complete guest seconds from
+the start match by frame count, including zero. Each second includes its
+right edge. `mode` is the unique most frequent count, or `null` on a tie
+or without a complete second. The tail has its own tick and frame counts.
+Choose the Exact steady interval separately from the span under test.
+Exit 2 leaves the rate unmeasured. Keep the interval and the refusal.
+
+Retain raw reports, run inputs, picture evidence and commands privately.
+Publish only authorized unnamed counts and ranges. An observed rate
+supplies just one input to A3. Action order, audio, saves, independent
+review and the remaining gate checks still apply.
+
 ### Check one cartridge against No-Intro
 
 Use an authorized local image when a catalog entry is missing SHA-256 or
