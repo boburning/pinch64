@@ -2164,6 +2164,9 @@ seen, so that the same route can run on two machines and
 can compare when each action happened. On the same two completed reports,
 [`route_audio.py`](../tools/bench/README.md#compare-audio-in-play)
 compares guest audio frame counts over equal field spans after a named action.
+For a research build that logs per-request clocks, the
+[thread CPU reader](../tools/bench/README.md#measure-emulation-thread-cpu-in-play)
+measures that span using the same process's report and stderr.
 The [save check](../tools/bench/README.md#check-a-save-made-in-play)
 uses two prefixes of the resolved script and two cold boots to check
 progress carried by the ordinary cartridge save.
