@@ -1528,10 +1528,33 @@ mod rendered {
         assert_eq!(counts["candidate_frames"], 4096);
     }
 
-    #[test]
-    fn route_save_sees_progress_only_after_the_sram_write() {
-        // Black, then white, then increment SRAM. An erased board's -1
-        // becomes 0 (green). Booting with that 0 gives 1 (red).
+    /// How the save check's runs mount and export the bytes they carry.
+    struct Carried<'a> {
+        /// Mounts the starting bytes in the play run and both replays.
+        start: &'a [&'a str],
+        /// The option that mounts a file, and the one that exports to
+        /// `prefix` and a new file.
+        mount: &'a str,
+        export: &'a str,
+        prefix: &'a str,
+        /// Tells `route_save.py` what is carried.
+        tool: &'a [&'a str],
+    }
+
+    /// Run the save check's five runs on a guest that shows black, then
+    /// white, then changes its save with `change_save` and the data in
+    /// `list`: green if the new value in t6 is zero and red otherwise.
+    /// `header` declares the save board. `exports` are the bytes each
+    /// replay must write. Return the reports and what the tool printed, or
+    /// `None` without python3.
+    fn route_save_control(
+        scratch: &Scratch,
+        change_save: Vec<u32>,
+        list: &[u32],
+        header: Option<&[u8; 4]>,
+        carried: &Carried,
+        exports: [&[u8]; 2],
+    ) -> Option<([PathBuf; 5], i32, String)> {
         let mut code = fill(QUESTION, QUESTION + PICTURE, 0xffff);
         code.extend(fill(RIGHT, RIGHT + PICTURE, GREEN));
         code.extend(fill(TOO_LATE, TOO_LATE + PICTURE, RED));
@@ -1539,18 +1562,19 @@ mod rendered {
         code.extend(WRAP.repeat(3));
         code.extend(store(4, QUESTION));
         code.extend(WRAP.repeat(3));
-        code.extend(count_sram());
+        code.extend(change_save);
         code.extend([
             0x3c08_a440,                  // t0 = VI
-            0x11c0_0002,                  // beq t6 (the new word), zero, show
+            0x11c0_0002,                  // beq t6 (the new value), zero, show
             0x3c09_0000 | RIGHT >> 16,    // t1 = green
             0x3c09_0000 | TOO_LATE >> 16, // t1 = red
             0xad09_0004,                  // show: VI_ORIGIN = t1
         ]);
         code.extend(IDLE);
-        let mut image = image(&code, &[]);
-        image[0x3c..0x40].copy_from_slice(b"EDE\x30"); // 32 KiB SRAM
-        let scratch = Scratch::new("route-save");
+        let mut image = image(&code, list);
+        if let Some(declared) = header {
+            image[0x3c..0x40].copy_from_slice(declared);
+        }
         let rom = scratch.file("counter.z64", &image);
         let route = |name, marks: String| {
             let text = format!(
@@ -1579,44 +1603,83 @@ mod rendered {
             .concat();
             let (output, report) = run_json(&rom, &options);
             assert_eq!(output.status.code(), Some(exit), "{report}");
-            scratch.file(name, &output.stdout)
+            (scratch.file(name, &output.stdout), report)
         };
-        let report = run(
+        let (report, played) = run(
             "play.json",
             "12",
             &[
-                "--route",
-                play.to_str().unwrap(),
-                "--route-script-out",
-                script.to_str().unwrap(),
-            ],
+                &[
+                    "--route",
+                    play.to_str().unwrap(),
+                    "--route-script-out",
+                    script.to_str().unwrap(),
+                ],
+                carried.start,
+            ]
+            .concat(),
             0,
         );
         // Stop on white and green, before their second confirming pictures.
-        let capture = |name: &str, fields, word, exit| {
+        let capture = |name: &str, action: usize, bytes: &[u8], exit| {
+            let onset = played["route"]["actions"][action]["request"].as_u64();
+            let fields = (onset.expect("a matched action") + 1).to_string();
             let save = scratch.0.join(format!("{name}.sav"));
             let path = save.to_str().unwrap();
-            let replay = run(
+            let out = format!("{}{path}", carried.prefix);
+            let (replay, _) = run(
                 &format!("{name}.json"),
-                fields,
-                &["--input", script.to_str().unwrap(), "--save-out", path],
+                &fields,
+                &[
+                    &["--input", script.to_str().unwrap(), carried.export, &out],
+                    carried.start,
+                ]
+                .concat(),
                 0,
             );
-            assert_eq!(std::fs::read(path).unwrap(), sram_with(word));
-            let cold = run(
+            assert!(std::fs::read(path).unwrap() == bytes, "{name}");
+            let (cold, _) = run(
                 &format!("cold-{name}.json"),
                 "12",
-                &["--route", resume.to_str().unwrap(), "--save", path],
+                &["--route", resume.to_str().unwrap(), carried.mount, path],
                 exit,
             );
             (replay, cold)
         };
-        let (before, control) = capture("before", "4", !0, 1);
-        let (after, reload) = capture("after", "7", 0, 0);
-        let Some((status, printed)) = route_tool(
+        let (before, control) = capture("before", 0, exports[0], 1);
+        let (after, reload) = capture("after", 1, exports[1], 0);
+        let reports = [report, before, after, control, reload];
+        let (status, printed) = route_tool(
             "route_save.py",
-            &["--start", "white", "--end", "green", "--resume", "red"],
-            &[&report, &before, &after, &control, &reload],
+            &[
+                &["--start", "white", "--end", "green", "--resume", "red"],
+                carried.tool,
+            ]
+            .concat(),
+            &reports.each_ref().map(PathBuf::as_path),
+        )?;
+        Some((reports, status, printed))
+    }
+
+    #[test]
+    fn route_save_sees_progress_only_after_the_sram_write() {
+        // Black, then white, then increment SRAM. An erased board's -1
+        // becomes 0 (green). Booting with that 0 gives 1 (red).
+        let scratch = Scratch::new("route-save");
+        let carried = Carried {
+            start: &[],
+            mount: "--save",
+            export: "--save-out",
+            prefix: "",
+            tool: &[],
+        };
+        let Some((_, status, printed)) = route_save_control(
+            &scratch,
+            count_sram(),
+            &[],
+            Some(b"EDE\x30"), // 32 KiB SRAM
+            &carried,
+            [&sram_with(!0), &sram_with(0)],
         ) else {
             return;
         };
@@ -1625,6 +1688,98 @@ mod rendered {
             serde_json::from_str::<Value>(&printed).unwrap()["verdict"],
             "pass"
         );
+    }
+
+    /// Where [`count_pak_frames`] puts its three Joybus frames of 64 bytes.
+    const PAK_QUERY: u32 = RDP_LIST;
+    const PAK_READ: u32 = RDP_LIST + 64;
+    const PAK_WRITE: u32 = RDP_LIST + 128;
+
+    /// For port 1: a status query, so the Pak reports its insertion and
+    /// then answers; a read of block 0 (address CRC 0); and a write of 32
+    /// zero bytes there.
+    fn count_pak_frames() -> Vec<u32> {
+        let mut write = [0; 35];
+        write[0] = 0x03;
+        [
+            pak_frame(1, &[0x00], 3),
+            pak_frame(1, &[0x02, 0, 0], 33),
+            pak_frame(1, &write, 1),
+        ]
+        .as_flattened()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect()
+    }
+
+    /// Add one to the first byte of port 1's Controller Pak and clear the
+    /// rest of its first block, with [`count_pak_frames`] at `RDP_LIST`. The
+    /// new byte stays in t6.
+    fn count_pak() -> Vec<u32> {
+        let mut code = joybus_exchange(PAK_QUERY, PAK_REPLIES);
+        code.extend(joybus_exchange(PAK_READ, PAK_REPLIES));
+        code.extend([
+            0x3c0d_a000,                     // t5 = uncached RDRAM
+            0x91ae_0000 | (PAK_REPLIES + 5), // lbu t6, the first byte read
+            0x25ce_0001,                     // addiu t6, t6, 1
+            0x31ce_00ff,                     // andi t6, t6, 0xff
+            0xa1ae_0000 | (PAK_WRITE + 5),   // sb t6, the first byte to write
+        ]);
+        code.extend(joybus_exchange(PAK_WRITE, PAK_REPLIES));
+        code
+    }
+
+    #[test]
+    fn route_save_sees_progress_only_after_the_controller_pak_write() {
+        // As the SRAM control, on a cartridge with no save board. A card of
+        // 0xff bytes gets 0 in its first block (green). Booting with that
+        // card gives 1 (red).
+        let scratch = Scratch::new("route-save-pak");
+        let start = scratch.file("start.pak", &[0xff; PAK_BYTES]);
+        let mut counted = [0xff; PAK_BYTES];
+        counted[..32].fill(0);
+        let carried = Carried {
+            start: &["--controller-pak", start.to_str().unwrap()],
+            mount: "--controller-pak",
+            export: "--pak-out",
+            prefix: "1=",
+            tool: &["--pak", "1"],
+        };
+        let Some((reports, status, printed)) = route_save_control(
+            &scratch,
+            count_pak(),
+            &count_pak_frames(),
+            None,
+            &carried,
+            [&[0xff; PAK_BYTES], &counted],
+        ) else {
+            return;
+        };
+        assert_eq!(status, 0, "{printed}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&printed).unwrap()["verdict"],
+            "pass"
+        );
+        // The cartridge has no save for the reader to fall back on, and the
+        // card of another port is not this one.
+        let marks = ["--start", "white", "--end", "green", "--resume", "red"];
+        let paths = reports.each_ref().map(PathBuf::as_path);
+        for (options, refusal) in [
+            (&[][..], "invalid cartridge save record\n"),
+            (
+                &["--pak", "2"][..],
+                "need a Controller Pak in the chosen port\n",
+            ),
+        ] {
+            let options = [&marks[..], options].concat();
+            let (status, printed, errors) =
+                route_tool_output("route_save.py", &options, &paths).unwrap();
+            assert_eq!((status, printed.as_str()), (2, ""), "{errors}");
+            assert!(errors.ends_with(refusal), "{errors}");
+        }
     }
 
     /// Run a route tool on the reports the headless command printed, and

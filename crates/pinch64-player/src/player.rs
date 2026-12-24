@@ -2726,6 +2726,7 @@ const KEY_ORDER: [Scancode; 18] = [
     Scancode::Return,
 ];
 
+mod reserve;
 mod room;
 mod stick_center;
 mod tempo;

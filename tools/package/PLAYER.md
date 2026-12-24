@@ -16,9 +16,17 @@ The AppImage needs host FUSE support and `fusermount3`. If those are unavailable
 choose the Linux tar archive; it contains the same player. Source archives and
 debug symbols are separate downloads for developers and are not needed to play.
 
-Use an x64 desktop and a graphics driver with Vulkan support. On Linux,
-install the system Vulkan loader, fonts and Fontconfig. Use X11 or XWayland
-and a working desktop file portal for the game picker.
+Use an x64 desktop and a graphics driver with Vulkan support. On Linux use a
+system with glibc 2.38 or newer, such as Ubuntu 24.04, Debian 13 or Fedora 39.
+On an older one the player ends at once, and only a terminal shows a message
+about `GLIBC_2.38`. Use X11 or XWayland and a working desktop file portal for
+the game picker. A desktop system usually has the other libraries. On a small
+one, install these and your graphics card's Vulkan driver:
+
+- Debian and Ubuntu: `libvulkan1 fontconfig fonts-dejavu-core libx11-6 libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0`
+- Fedora: `vulkan-loader fontconfig dejavu-sans-fonts libX11 libX11-xcb libXcursor libXi libxkbcommon-x11`
+
+Mesa's drivers for AMD, Intel and others are in `mesa-vulkan-drivers`.
 
 For the first run, choose a **new** writable profile folder. Run the
 command for your download from its folder. You can append the
@@ -101,8 +109,7 @@ Forcing the player to exit can lose pending writes.
   DLLs. Previews are unsigned. If your system blocks one, leave the
   protection in place.
 - On Linux, start the player in a terminal on the graphical desktop. If a
-  library is missing, use your distribution's package manager. X11 needs
-  the xkbcommon X11 library. If the picker is unavailable, check the
+  library is missing, install it from the list above. If the picker is unavailable, check the
   session's desktop portal and its file chooser or pass a game on the
   command line.
 

@@ -684,6 +684,26 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   each way on loopback, a host at a fixed delay of 2 waited at every request,
   and with 50 ms both ran 49 requests a second. At the fitted 5 and 8 neither
   waited in 369 requests.
+- **Reserve.** What the delay has beyond the way there and back is a reserve
+  against late entries. Who has it depends on when each player's requests
+  begin, and that stays as the start left it, so one player could wait at
+  every late entry while the other had time to spare. Every datagram now also
+  says how early the receiver's entries lately arrived. The player that has
+  less of it makes its requests up to 0.25% longer until both have the same.
+  Right after a start or a cut link it stands still once instead, as far as it
+  isn't late itself. Jitter can make both fall back in turn, by far less than
+  0.25% on average.
+
+  Two players in network namespaces of one computer, joined by a virtual Ethernet
+  with 70 ms each way, jitter with a deviation of 20 ms and 3% loss, ran about
+  2,050 requests of an authored guest, at a delay of 13 before and 12 after:
+
+  | | Waits over 16 ms, host and guest | Sound breaks, host and guest |
+  | --- | --- | --- |
+  | Before | 343 and 0 | 114 and 5 |
+  | Shared | 37 and 7 | 12 and 5 |
+
+  The guest's own sound breaks about 5 times in that time without a network.
 - **Speed.** The games run in step, so the slower side sets the speed of
   both. Every datagram says in a byte how much of the time that the game has
   the sender's computer needed to run it, over the last two seconds of play:

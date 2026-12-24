@@ -2195,7 +2195,10 @@ For a research build that logs per-request clocks, the
 measures that span using the same process's report and stderr.
 The [save check](../tools/bench/README.md#check-a-save-made-in-play)
 uses two prefixes of the resolved script and two cold boots to check
-progress carried by the ordinary cartridge save.
+progress carried by the ordinary cartridge save. With `--pak PORT` it
+checks progress carried by the
+[Controller Pak](../tools/bench/README.md#carry-a-controller-pak) in
+that port.
 
 A wait retimes input to follow the picture, which the rule in
 [Agent control](#agent-control-and-reproduction-qualification) forbids

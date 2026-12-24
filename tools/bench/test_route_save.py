@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Ordinary save, replay and cold-boot controls for route_save.py."""
+"""Ordinary save, Controller Pak, replay and cold-boot controls for route_save.py."""
 from copy import deepcopy
 import hashlib
 import json
@@ -16,6 +16,7 @@ Refusal = tool["Refusal"]
 START, END, RESUME = "private-first", "private-last", "private-return"
 GAME, PLAY, SCRIPT_ID, RETURN, INPUT, STATE = (c * 64 for c in "123456")
 INITIAL, PRIOR, EARNED, LATER = (hashlib.sha256(c * 512).hexdigest() for c in (b"A", b"B", b"C", b"D"))
+CARD, HELD, NOTE, FULL = (hashlib.sha256(c * 32768).hexdigest() for c in (b"E", b"F", b"G", b"H"))
 
 
 def save(initial, final):
@@ -77,6 +78,32 @@ def reports(*, prior=PRIOR, earned=EARNED, control_hit=False, reload_hit=True):
 
 def check(runs):
     return tool["compare"](runs, START, END, RESUME)
+
+
+def pak(initial, final, written=None):
+    card = {"kind": "controller", "initial_sha256": initial, "final_sha256": final,
+            "changed": final != initial}
+    return card if written is None else dict(card, written=written)
+
+
+def pak_reports(port=1, *, prior=HELD, earned=NOTE, board=False, **hits):
+    # The same five runs with the progress on one port's Controller Pak.
+    # Only the replays export it. A cartridge save starts every run alike.
+    runs = reports(**hits)
+    cards = [pak(CARD, FULL), pak(CARD, prior, True), pak(CARD, earned, True),
+             pak(prior, FULL), pak(earned, FULL)]
+    for run, card in zip(runs, cards):
+        run["paks"] = [None] * 4
+        run["paks"][port - 1] = card
+        if board:
+            run["save"] = save(INITIAL, run["save"]["final_sha256"])
+        else:
+            run.update(save=None, save_written=False)
+    return runs
+
+
+def check_pak(runs, port=1):
+    return tool["compare"](runs, START, END, RESUME, port)
 
 
 class Save(unittest.TestCase):
@@ -309,6 +336,229 @@ class Save(unittest.TestCase):
                     self.assertFalse(out.stdout)
                 else:
                     self.assertEqual(json.loads(out.stdout), check(runs))
+
+
+class Pak(unittest.TestCase):
+    def test_a_controller_pak_in_any_port_carries_the_progress(self):
+        passed = {"format": "pinch64-route-save", "version": 1, "verdict": "pass", "failures": []}
+        for port in (1, 2, 3, 4):
+            for board in (False, True):
+                with self.subTest(port=port, board=board):
+                    self.assertEqual(check_pak(pak_reports(port, board=board), port), passed)
+        self.assertEqual(check_pak(pak_reports(prior=CARD)), passed)
+
+    def test_neither_mode_reads_the_other_medium(self):
+        # Without a save board the cartridge reader has nothing to check.
+        with self.assertRaisesRegex(Refusal, "cartridge save"):
+            check(pak_reports())
+        # Here the cartridge save alone passes and the Pak never changes.
+        runs = reports()
+        for pos, run in enumerate(runs):
+            run["paks"] = [pak(CARD, CARD, True if pos in (1, 2) else None), None, None, None]
+        self.assertEqual(check(runs)["verdict"], "pass")
+        with self.assertRaisesRegex(Refusal, "cold boot"):
+            check_pak(runs)
+        # With the cartridge save held, only the Pak decides.
+        for run in runs[3:]:
+            run["save"] = save(INITIAL, LATER)
+        self.assertEqual(check_pak(runs)["failures"], ["unchanged", "same_as_boot"])
+        with self.assertRaisesRegex(Refusal, "cold boot"):
+            check(runs)
+
+    def test_a_pak_write_at_boot_or_an_empty_card_is_not_earned_progress(self):
+        blank, erased = (hashlib.sha256(c * 32768).hexdigest() for c in (b"\0", b"\xff"))
+        for value, reason in [(HELD, "unchanged"), (CARD, "same_as_boot"), (blank, "erased"),
+                              (erased, "erased")]:
+            with self.subTest(value=value):
+                result = check_pak(pak_reports(earned=value))
+                self.assertEqual((result["verdict"], result["failures"]), ("fail", [reason]))
+        # An erased cartridge save has another size, and a zeroed one is not erased.
+        for size in (512, 2048):
+            self.assertEqual(check_pak(pak_reports(
+                earned=hashlib.sha256(b"\xff" * size).hexdigest()))["verdict"], "pass")
+        runs = reports(earned=hashlib.sha256(bytes(512)).hexdigest())
+        self.assertEqual(check(runs)["verdict"], "pass")
+
+    def test_the_progress_mark_decides_for_a_pak_too(self):
+        for before, after, expected in [(True, True, ["control_matched"]),
+                                        (False, False, ["reload_missed"]),
+                                        (True, False, ["control_matched", "reload_missed"])]:
+            result = check_pak(pak_reports(control_hit=before, reload_hit=after))
+            self.assertEqual((result["verdict"], result["failures"]), ("fail", expected))
+
+    def test_every_run_needs_a_valid_controller_pak_in_the_chosen_port(self):
+        other = {"kind": "transfer_pak", "initial_ram_sha256": CARD, "final_ram_sha256": CARD,
+                 "changed": False, "written": True}
+        for pos in range(5):
+            for wrong in (None, {"kind": "rumble", "motor_on": False}, other, [], "controller"):
+                runs = pak_reports()
+                runs[pos]["paks"][0] = wrong
+                with self.subTest(pos=pos, wrong=wrong), self.assertRaisesRegex(Refusal, "chosen"):
+                    check_pak(runs)
+            for paks in (None, {}, [], [pak(CARD, FULL)], [pak(CARD, FULL)] + [None] * 4):
+                runs = pak_reports()
+                runs[pos]["paks"] = paks
+                with self.subTest(pos=pos, paks=paks), self.assertRaisesRegex(Refusal, "chosen"):
+                    check_pak(runs)
+            runs = pak_reports()
+            del runs[pos]["paks"]
+            with self.assertRaisesRegex(Refusal, "chosen"):
+                check_pak(runs)
+            # The card of another port is not the chosen one.
+            with self.assertRaisesRegex(Refusal, "chosen"):
+                check_pak(pak_reports(), 2)
+            # A record that names no kind is not a card.
+            runs = pak_reports()
+            del runs[pos]["paks"][0]["kind"]
+            with self.assertRaisesRegex(Refusal, "chosen"):
+                check_pak(runs)
+            for change in ({"initial_sha256": "bad"}, {"final_sha256": None}, {"changed": 1},
+                           {"changed": False}, {"written": 1}, {"written": None}):
+                runs = pak_reports()
+                runs[pos]["paks"][0].update(change)
+                with self.subTest(pos=pos, change=change), self.assertRaisesRegex(Refusal, "invalid"):
+                    check_pak(runs)
+        for port in (0, 5, -1, True, 1.0, "1"):
+            with self.subTest(port=port), self.assertRaisesRegex(Refusal, "1 to 4"):
+                check_pak(pak_reports(), port)
+
+    def test_an_empty_save_record_is_not_a_missing_save_board(self):
+        # Only null means no board. Any other value must be a valid record.
+        for wrong in ({}, [], 0, False, ""):
+            runs = pak_reports()
+            for run in runs:
+                run["save"] = wrong
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(Refusal, "cartridge save"):
+                check_pak(runs)
+
+    def test_each_replay_must_export_a_pak_that_started_as_the_route_did(self):
+        for pos in (1, 2):
+            for written in (False, None):
+                runs = pak_reports()
+                if written is None:
+                    del runs[pos]["paks"][0]["written"]
+                else:
+                    runs[pos]["paks"][0]["written"] = False
+                with self.subTest(pos=pos), self.assertRaisesRegex(Refusal, "written"):
+                    check_pak(runs)
+            runs = pak_reports()
+            runs[pos]["paks"][0] = pak(HELD, NOTE, True)
+            with self.assertRaisesRegex(Refusal, "replay launch"):
+                check_pak(runs)
+        # A cartridge export does not stand in for the Pak's.
+        runs = pak_reports(board=True)
+        del runs[2]["paks"][0]["written"]
+        self.assertTrue(runs[2]["save_written"])
+        with self.assertRaisesRegex(Refusal, "written"):
+            check_pak(runs)
+        # The route itself may export its Pak or not.
+        runs = pak_reports()
+        runs[0]["paks"][0]["written"] = True
+        self.assertEqual(check_pak(runs)["verdict"], "pass")
+
+    def test_each_cold_boot_must_mount_the_bytes_its_replay_ended_with(self):
+        for pos, other in ((3, NOTE), (4, HELD), (3, CARD), (4, CARD), (4, FULL)):
+            runs = pak_reports()
+            runs[pos]["paks"][0] = pak(other, FULL)
+            with self.subTest(pos=pos), self.assertRaisesRegex(Refusal, "cold boot"):
+                check_pak(runs)
+        runs = pak_reports()
+        runs[3]["paks"], runs[4]["paks"] = runs[4]["paks"], runs[3]["paks"]
+        with self.assertRaisesRegex(Refusal, "cold boot"):
+            check_pak(runs)
+
+    def test_only_the_starting_bytes_of_the_chosen_port_may_differ(self):
+        rumble = {"kind": "rumble", "motor_on": False}
+        for pos in range(5):
+            for there, here in ((rumble, None), (pak(CARD, CARD), pak(HELD, HELD)),
+                                (pak(CARD, CARD), rumble)):
+                runs = pak_reports(2)
+                for run in runs:
+                    run["paks"][3] = deepcopy(there)
+                self.assertEqual(check_pak(runs, 2)["verdict"], "pass")
+                runs[pos]["paks"][3] = here
+                with self.subTest(pos=pos, here=here), self.assertRaises(Refusal):
+                    check_pak(runs, 2)
+            # What another port's card holds at the end is not a setting.
+            runs = pak_reports(2)
+            for run in runs:
+                run["paks"][3] = pak(CARD, CARD)
+            runs[pos]["paks"][3] = pak(CARD, FULL)
+            self.assertEqual(check_pak(runs, 2)["verdict"], "pass")
+            for change in ({"cartridge_sha256": "a" * 64}, {"expansion_pak": True},
+                           {"renderer": "other"}, {"pak_changes": []}, {"halt": {}}):
+                runs = pak_reports()
+                runs[pos].update(change)
+                with self.subTest(pos=pos, change=change), self.assertRaises(Refusal):
+                    check_pak(runs)
+
+    def test_a_cartridge_save_is_other_storage_that_every_run_starts_alike(self):
+        for pos in range(5):
+            runs = pak_reports(board=True)
+            runs[pos]["save"] = save(PRIOR, LATER)
+            with self.subTest(pos=pos), self.assertRaises(Refusal):
+                check_pak(runs)
+            for change in ({"save": None}, {"save": {}}, {"save": "eeprom"}):
+                runs = pak_reports(board=True)
+                runs[pos].update(change)
+                with self.subTest(pos=pos, change=change), self.assertRaises(Refusal):
+                    check_pak(runs)
+            for change in ({"kind": "sram"}, {"bytes": 2048}, {"final_sha256": "bad"}):
+                runs = pak_reports(board=True)
+                runs[pos]["save"].update(change)
+                with self.subTest(pos=pos, change=change), self.assertRaises(Refusal):
+                    check_pak(runs)
+            # Its export and programming do not matter: it is not carried.
+            runs = pak_reports(board=True)
+            runs[pos]["save"]["busy"] = True
+            runs[pos]["save_written"] = False
+            self.assertEqual(check_pak(runs)["verdict"], "pass")
+            runs = pak_reports()
+            runs[pos]["save"] = save(INITIAL, LATER)
+            with self.subTest(pos=pos), self.assertRaises(Refusal):
+                check_pak(runs)
+
+    def test_a_full_pak_replay_also_checks_the_final_card_and_state(self):
+        runs = pak_reports()
+        play, _, after, _, _ = runs
+        play["fields"] = play["fields"][:5]
+        play["route"]["actions"][0]["last_request"] = 4
+        play["route"]["script_out"]["requests"] = 5
+        with self.assertRaisesRegex(Refusal, "full replay"):
+            check_pak(runs)
+        play["paks"][0] = pak(CARD, NOTE)
+        self.assertEqual(check_pak(runs)["verdict"], "pass")
+        after["state_digest"] = GAME
+        with self.assertRaisesRegex(Refusal, "full replay"):
+            check_pak(runs)
+
+    def test_the_port_option_and_its_exit_codes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [Path(folder) / f"secret-{i}.json" for i in range(5)]
+
+            def run(runs, *options):
+                for path, report in zip(paths, runs):
+                    path.write_text(json.dumps(report))
+                out = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--start", START,
+                                      "--end", END, "--resume", RESUME, *options,
+                                      *map(str, paths)], capture_output=True, text=True, check=False)
+                for value in (folder, "secret-", START, END, RESUME, GAME, NOTE, CARD):
+                    self.assertNotIn(value, out.stdout + out.stderr)
+                return out
+
+            for runs, port, code in [(pak_reports(3), 3, 0), (pak_reports(3, earned=HELD), 3, 1),
+                                     (pak_reports(3), 2, 2), (pak_reports(3), None, 2),
+                                     (reports(), 1, 2)]:
+                out = run(runs, *(() if port is None else ("--pak", str(port))))
+                self.assertEqual(out.returncode, code, out.stderr)
+                if code == 2:
+                    self.assertFalse(out.stdout)
+                else:
+                    self.assertEqual(json.loads(out.stdout), check_pak(runs, port))
+            for port in ("0", "5", "-1", "1.0", "one", ""):
+                out = run(pak_reports(), "--pak", port)
+                self.assertEqual((out.returncode, out.stdout), (2, ""), port)
+                self.assertTrue(out.stderr.endswith("invalid arguments, see --help\n"), out.stderr)
 
 
 if __name__ == "__main__":
