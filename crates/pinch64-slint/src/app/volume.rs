@@ -85,7 +85,7 @@ impl super::Desktop {
     /// For the solo pause menu and Home, where everything else matters more.
     /// A room's menu has its own things to explain there.
     pub(super) fn volume_status(&self, ui: &AppWindow) -> SharedString {
-        if self.in_paused_room() {
+        if self.view.room.is_some() && self.view.phase != Phase::Home {
             SharedString::default()
         } else if self.volume.note.is_empty() && self.volume.failed {
             ui.global::<PlayerMessages>().get_volume_not_saved()
@@ -110,8 +110,9 @@ impl super::Desktop {
         let Some(due) = self.volume.save_at else {
             return;
         };
-        // Home doesn't wait with the first try, because the player may close.
-        let hurry = self.view.phase == Phase::Home && !self.volume.failed;
+        // Home doesn't wait with the first try, because the player may close,
+        // nor with the last one.
+        let hurry = self.view.phase == Phase::Home && (!self.volume.failed || self.closing);
         // A quick load pauses for a moment, which is still play.
         if self.view.phase == Phase::Playing || self.quick.is_some() || (!hurry && now < due) {
             return;
@@ -122,9 +123,9 @@ impl super::Desktop {
         );
         self.volume.save_at = failed.then(|| now + RETRY);
         let before = std::mem::replace(&mut self.volume.failed, failed);
-        if failed && !before {
+        if failed {
             self.volume.clear_note();
-            if self.in_paused_room() {
+            if !before && self.in_paused_room() {
                 let text = ui.global::<PlayerMessages>().get_volume_not_saved();
                 self.tell_for(text, super::quick::OFFER);
             }
@@ -231,7 +232,10 @@ mod tests {
             assert!(status(desktop).starts_with("Couldn’t save the volume"));
             // A room's menu explains other things there and is told once.
             desktop.view.room = Some(RoomView::default());
-            assert_eq!(status(desktop), "");
+            for phase in [Phase::Playing, Phase::Paused] {
+                desktop.view.phase = phase;
+                assert_eq!(status(desktop), "");
+            }
             desktop.volume.failed = false;
             desktop.settle_volume(&ui, failed + RETRY);
             assert!(desktop.notice().starts_with("Couldn’t save the volume"));
