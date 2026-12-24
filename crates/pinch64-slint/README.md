@@ -48,6 +48,48 @@ For an upgrade test, close the player, back up the whole profile and point
 `--profile` at a **separate working copy**. Keep saves, cards, history and
 settings together.
 
+**Game setup…** on Home shows which profile is in use, and **Open profile
+folder** shows it in the file manager.
+
+### Try a profile beside the application
+
+This is [optional portable mode](../../docs/IMPLEMENTATION_PLAN.md#optional-portable-mode).
+It is not qualified on the packages yet.
+
+Start the player with `--portable`, or put a file named `pinch64-portable.txt`
+beside the application to do the same at every start. What is in the file does
+not matter. If Windows hides file extensions, look that the name isn't
+`pinch64-portable.txt.txt`. The profile is then the folder `Pinch64-profile` in the same place:
+
+- in the folder of `pinch64.exe` on Windows
+- in the folder of the AppImage itself
+- at the top of an extracted Linux archive, beside its `bin` folder
+
+`--profile` comes first if you give both. Pinch64 copies nothing from another
+profile. If it can't write there, it says so on Home and uses no other profile.
+Deleting the application's whole folder also deletes this profile.
+
+You can move or rename the application's folder while Pinch64 is closed. Games,
+patches, cheat files and a games folder inside it move along, and Pinch64 still
+finds them. It remembers anything outside by its full path, so that has to stay
+where it is. The profile's folder has to keep its name and stay in that folder:
+a copy of the profile alone finds none of the files beside the original.
+
+To go on with an existing profile, look up its folder in **Game setup…** before
+you add the file above, and close Pinch64. If there is no `Pinch64-profile`
+beside the application yet, copy that whole folder there under this name. The
+original stays as it is, and the two don't share progress from then on. Start
+the portable copy once before you move it. A game or games folder that the old
+profile knew through a link has to be chosen again.
+
+Everything below the application's folder counts as part of it. If an AppImage
+is in a folder with other things, such as Downloads, first give it one of its
+own.
+
+To back up, copy the application's whole folder while Pinch64 is closed. To
+remove only the application, delete everything but `Pinch64-profile` and your
+own files.
+
 Resize or maximize the window, then close normally to keep that choice
 in the profile. Closing while minimized or in fullscreen keeps the last
 windowed size and maximized state. Pinch64 fits the size to the current

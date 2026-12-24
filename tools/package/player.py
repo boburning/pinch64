@@ -559,6 +559,7 @@ def pack(work, info):
 
 TESTS = (
     "surface_tests::desktop_controls_on_the_semantic_backend",
+    "app::room::tests::closing_a_room_waits_for_a_save_or_confirmation",
     "player::progress_tests::keyboard_changes_belong_to_an_idle_paused_session",
     "player::tests::save_recommendation_does_not_mount_a_shared_profile_card",
     "progress::tests::card_recovery::numbered_restore_keeps_its_slot_and_cold_loads_the_selected_raw_card",

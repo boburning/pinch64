@@ -36,8 +36,13 @@ def source_extent(window, scale, divisor):
     return 1 + ((scale >> 16) + (count - 1) * step) // 1024
 
 
-def source(row, memory):
-    """Return the stable mode, buffer origin and nominal size in whole strides."""
+def source(row, memory, dither):
+    """Return the stable mode, the buffer origin and the nominal size in bytes.
+
+    The size is whole strides through the last sampled row, and one pixel
+    more where a row ends one sample past the stride. `dither` says whether
+    the renderer adds the gamma dither noise that VI_CTRL bit 2 asks for.
+    """
     probe = row.get("vi_memory")
     if not isinstance(probe, dict):
         raise Refusal("missing VI probe, record with --vi-memory 1")
@@ -49,10 +54,12 @@ def source(row, memory):
         raise Refusal("invalid VI probe")
     vi = tuple(int(word, 16) for word in words)
     control, origin, width = vi[:3]
-    # A still image can alternate between two fields, or receive different
-    # gamma noise at every scanout. The digests cannot distinguish that.
-    if control & 4:
-        raise Refusal("VI gamma dither makes the pictures ambiguous")
+    # Gamma dither gives a still image different noise at every scanout, so
+    # its digests never repeat and every flip would count as a frame.
+    if control & 4 and dither:
+        raise Refusal("VI gamma dither: record with --no-vi-gamma-dither")
+    # A still image can alternate between two fields. The digests cannot
+    # distinguish that.
     if control & 64 or vi[6] % 2 == 0:
         raise Refusal("interlaced fields cannot be counted as frames")
     if (control > 0x1FFFF or (control & 3) not in (2, 3) or not 0 < width <= 4095
@@ -69,8 +76,11 @@ def source(row, memory):
     columns = source_extent(vi[9], vi[12], 1)
     lines = source_extent(vi[10], vi[13], 2)
     length = unsigned(probe.get("length"), memory, "VI probe length")
-    extent = lines * width * size
-    if (not length or columns > width or not origin or origin % size
+    # A row may end one sample past the stride, as a half-pixel step over an
+    # odd window does: that sample is the next row's first pixel and, on the
+    # last row, the pixel after the whole strides.
+    extent = (lines * width + max(columns - width, 0)) * size
+    if (not length or columns > width + 1 or not origin or origin % size
             or origin + max(length, extent) > memory):
         raise Refusal("invalid VI source range")
     # Ignore the interrupt setting and current line, but keep field parity.
@@ -85,6 +95,11 @@ def measure(report, start, end):
     if (not isinstance(report.get("renderer"), str) or not report["renderer"]
             or type(scale) is not int or scale != 1 or type(report.get("expansion_pak")) is not bool):
         raise Refusal("need a native-scale rendered run with known memory size")
+    # `cartridge run` reports the member only for --no-vi-gamma-dither, and
+    # then as false: the scanouts have no gamma dither noise.
+    dither = report.get("vi_gamma_dither", True)
+    if "vi_gamma_dither" in report and dither is not False:
+        raise Refusal("invalid VI gamma dither setting")
     memory = (8 if report["expansion_pak"] else 4) << 20
     rows = report["fields"]
     seed = rows[first]["ticks"]
@@ -96,7 +111,7 @@ def measure(report, start, end):
     for request in range(first, last + 1):
         row = rows[request]
         image = scanout(row)
-        mode, origin, extent = source(row, memory)
+        mode, origin, extent = source(row, memory, dither)
         origins.add(origin)
         geometry = (mode, image["width"], image["height"])
         rgb = image["rgb_sha256"]
@@ -135,6 +150,8 @@ def measure(report, start, end):
         "histogram": [{"frames": n, "seconds": histogram[n]} for n in sorted(histogram)],
         "mode": modes[0] if len(modes) == 1 else None,
         "tail_ticks": tail, "tail_frames": tail_frames,
+        # False for a run recorded with --no-vi-gamma-dither.
+        "vi_gamma_dither": dither,
     }
 
 

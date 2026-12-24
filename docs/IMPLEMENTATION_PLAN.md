@@ -680,6 +680,9 @@ requires M4-05. M4-07 is optional.
 
 **Exit:** the beta criteria in Section 11 are met. Claims follow observed coverage. A finite test list does not establish universal perfection.
 
+[Optional gameplay research](#gameplay-research) can run alongside M5-01.
+Its results add no beta requirement.
+
 #### Release channels and updates
 
 M5-05 [#41](https://github.com/boburning/pinch64/issues/41) owns the
@@ -919,6 +922,8 @@ behavior on the relevant path.
 | [M6-25](https://github.com/boburning/pinch64/issues/499) | Qualify opt-in game enhancements and cheats | Applicable M6-19 content preparation and M3/M4 renderer, input, progress and session behavior | Deliver scoped widescreen/FPS/control enhancements and a cheat pilot with exact applicability, baseline recovery and explicit state/replay/session compatibility. Qualify each independently; broad catalogs are not required. [Feature acceptance](ENHANCEMENTS.md#game-enhancements-and-cheats) |
 | [M6-26](https://github.com/boburning/pinch64/issues/973) | Qualify RetroAchievements through libretro, then standalone | Applicable M4-06 memory/content/lifecycle; M4-09 session/UI for standalone; M6-19/25 and M6-02 only for claimed modified-content/native paths | Demonstrate accurate N64 memory and game identity through a supported frontend, then stage an optional client in shared standalone session services. Qualify Casual, Hardcore and each execution/runtime path separately, including reset/restore, frame cadence and service failures. Preserve offline account-free play; external approval adds no beta gate. |
 | [M6-27](https://github.com/boburning/pinch64/issues/1520) | Deliver the shared automatic performance/quality policy and its standalone controls after the first beta | M3-07, M4-04, M4-08; qualified-control findings from M3-04/M3-05 and E16 | Use a pure Rust host/session policy with Auto as the default under one guest fidelity contract once a release enables it. Start new devices at qualified native settings. Keep local startup hints, session changes and user intent separate. Show effective settings, reasons and resource limits. Respect manual bounds and let users reset learning. Test missing signals and lifecycle recovery. Verify benefit against fixed settings under actual pacing with guest state, timing and fidelity preserved. A fixed scale selected at launch is valid. Keep unqualified live changes disabled. Apply [D22](DECISIONS.md#d22-delivery-boundaries) and the [staged checks](#adaptive-quality-evidence) to each enabled control. For live changes verify comparable windows, one acknowledged trial at a time, bounded emergency requests, hysteresis, slower quality recovery and safe rollback. No universal enhancement ceiling or dependency on M3-08/M3-09 or completed Android/libretro product integration. Freeze unqualified controls during multiplayer and take any future adaptive networking inputs outside the guest and the frontend-owned pacing loop. Adds no beta gate under [D32](DECISIONS.md#d32-delivery-boundaries). |
+| [M6-28](https://github.com/boburning/pinch64/issues/1946) | Retry a recorded moment and compare alternate inputs after beta | M6-21 replay checks, M4-03 restore and M6-03 effect isolation as applicable | Keep the original replay intact. Take control on a disposable branch without changing ordinary progress or sending side effects. Compare retry speed, unaided success and retention against restarting and a ghost. Keep only the simplest useful aid. |
+| [M6-29](https://github.com/boburning/pinch64/issues/1947) | Make differences between editions and execution modes playable after beta | Applicable M6-19 identity, M6-21 verification, M6-25 enhancements and M6-28 takeover capabilities | Verify each example independently. Distinguish a changed move from timing and display controls. Let another operator reproduce and try either example offline. Keep incompatible starts separate and test the benefit over video and written steps. |
 
 D28's [delivery map](ENHANCEMENTS.md#delivery-map) keeps correct baseline
 geometry and supported game-native widescreen in existing M3/M4 scope.
@@ -1022,8 +1027,10 @@ The [five games and their order](https://github.com/boburning/pinch64/issues/4#i
 were fixed on December 23. Each game has a scoring route and, by the owner's
 answer of December 23, a coverage script that A1 also counts; the proposal's
 [section 5](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test)
-says why. Discovery waits for all five routes and scripts to be frozen. Keep
-scoring routes, coverage scripts and answer keys out of discovery.
+says why. By the owner's answer of December 24 a game may also have scene
+routes, which only A3 uses. Discovery waits for all five routes
+and scripts, and any scene routes, to be frozen. Keep scoring routes, coverage
+scripts, scene routes and answer keys out of discovery.
 
 Beyond phase A, the owner confirmed graphics before compiled CPU work after
 the hardware GPU time split. The publishing wait was measured and one setting
@@ -1375,6 +1382,38 @@ prerequisites and M5-05's artifact obligations. They replace none of them.
 The [first higher resolution trial](GRAPHICS_STRATEGY.md#first-higher-resolution-trial)
 already tests upscaling as one fixed 2× launch scale.
 
+### Gameplay research
+
+A replay can still win a race after the game starts accepting a button one
+controller read later. [E22](https://github.com/boburning/pinch64/issues/1944)
+extends [paired input checks](TESTING.md#paired-input-and-timing-diagnostics)
+to test which nearby inputs work. Start headless with a known shift that
+preserves the winning attempt. Then, on independent material, try a Mario
+Kart 64 start boost and a different engine. Hold starting conditions and
+input history fixed within each comparison. Move one press relative to an
+earlier cue, first by controller read and separately by guest time. Record
+delivery and the first changed effect. Leave unobservable outcomes unknown.
+
+Two existing packages can use this evidence independently.
+
+- [M5-01](https://github.com/boburning/pinch64/issues/38) can rank hardware
+  probes by which competing predictions they separate and sample regressions
+  by behavior across the catalog. Compare with simple test orders and fixed
+  suites on withheld cases. Count time saved, distinct failures and misses.
+  Keep required checks and broad runs.
+- [M6-01](https://github.com/boburning/pinch64/issues/3) can trace a rule
+  from controller processing through object state to an outcome. Test unseen
+  successes, failures and out-of-scope cases. Compare accuracy and upkeep
+  with a manual check. A useful explanation can stand without a speedup.
+
+Keep these diagnostics separate from E21 routes, scripts, keys and reserved
+material. Use an authored fixture when independence is uncertain. Preserve
+[D33](DECISIONS.md#d33-delivery-boundaries), including the native CPU freeze
+and stop on new compiled CPU units and recognizers in the ordinary machine.
+No result authorizes behavior replacement, changes a gate or establishes
+hardware accuracy. [Practice and playable comparisons](PRODUCT_ROADMAP.md#practice-and-playable-comparisons)
+can proceed on verified examples without a general rule extractor.
+
 ## 9. Experiment register
 
 Each experiment starts with a written question, comparison workload, correctness condition, metrics, and a bounded engineering allocation. End it with adopt, narrow, defer, or reject. Retain the findings and remove abandoned runtime code.
@@ -1402,6 +1441,7 @@ Each experiment starts with a written question, comparison workload, correctness
 | E19 | [Compilation scheduling and tiered promotion](EXECUTION_STRATEGY.md#compiler-scheduling-and-promotion) (M3-02/03/07) | Current synchronous demand execution with the same guest work | Trial only for measured compilation stalls or repeated hot work. Require equivalent guest continuation, reproducible player benefit and bounded contention, memory and wasted work. |
 | E20 | [Prepared native runtime and transfer](#prepared-native-gameplay-and-transfer) (M6-01/02) | Default-player route and scoped reusable component candidate; independent of old E17/E18 success, faster CPU JIT or cache adoption | Declare the runtime and finite budget with numerical route-level gates, demonstrate useful gameplay/preparation/internal fallback, then freeze shared runtime/translator/bridge/recognizers/preparation for a different workload. Account for manual facts, behavioral patches and total cost; decide reuse, adapt, narrow or reject before separate product adoption. [Evidence](TESTING.md#prepared-native-gameplay-and-transfer). Its checkpoints were closed on December 23 as superseded, not as passed; E21 replaces them. |
 | E21 | [Per-game factory test](#december-23-status) (M6-01/02, [D33](DECISIONS.md#d33-delivery-boundaries)) | The interpreted base runtime on each game's frozen scoring route and coverage script, and the exact machine for named actions, audio and saves | All four parts of the [frozen gate](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) pass over five games: a code map without a decompilation on all five, a working native build on at least three with one unkeyed, a checked gain on one or two, and a median cost within its limit that falls from the first game to the fifth. Its outcome table names the step to propose; a step outside phase A needs its own decision. Headless research only; a pass authorizes no product work by itself. |
+| E22 | [Probe gameplay response windows](#gameplay-research) alongside M5-01 | One replay, withholding a press and equal-cost simple variations | Spend one session on authored controls. Detect a dropped pulse and both edges of a shifted window while unchanged runs agree. Continue only for a reproducible extra finding or resolved false alarm worth the cost. Check another engine before reuse. |
 
 E01 measures the approved initial CPU backend and E13 resolves the approved RSP reuse question early. E02–E11 are triggered by concrete evidence or product readiness. E12 and E14 are staged optional late-M3 evaluations. E15/E17/E18 retain M6 ownership and the early research entry points above, separately from later execution/product qualification. A defer or reject decision remains valid when the measured benefit does not justify implementation. E16 begins with renderer capability/state/cost evidence in M3 and validates policy outcomes under actual pacing in M4; it can narrow live control to existing safe effects or startup-only scale selection. Neither a second compiler comparison, E04 shader migration, persistent caching, broader AOT, native-service experiments, nor live internal-resolution switching is an initial delivery gate.
 

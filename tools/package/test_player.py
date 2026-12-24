@@ -328,6 +328,7 @@ class Rebuild(TemporaryFiles):
         ui = "surface_tests::desktop_controls_on_the_semantic_backend"
         cases = list(player.TESTS)
         self.assertIn(ui, cases)
+        self.assertIn("app::room::tests::closing_a_room_waits_for_a_save_or_confirmation", cases)
         self.assertTrue(any(case.startswith("progress::tests::") for case in cases))
 
         def result(cases):
@@ -341,7 +342,10 @@ class Rebuild(TemporaryFiles):
             self.assertIn("pinch64-player", run.call_args.args[0])
             self.assertEqual(run.call_args.kwargs["env"]["SLINT_EMIT_DEBUG_INFO"], "1")
             self.assertNotIn("SLINT_EMIT_DEBUG_INFO", env)
-        for wrong in ([], [ui], [c for c in cases if c != ui], cases + [ui]):
+        wrong_results = [[], [ui]]
+        for case in cases:
+            wrong_results.extend(([c for c in cases if c != case], cases + [case]))
+        for wrong in wrong_results:
             with patch.object(player.subprocess, "run", return_value=result(wrong)):
                 with self.assertRaisesRegex(player.Failure, "passing result"):
                     player.test_candidate(self.root, env)

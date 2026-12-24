@@ -944,6 +944,10 @@ pub struct CartridgeSession {
     // Fixed by the first attached renderer. Every replacement keeps it.
     #[cfg(feature = "rdp")]
     render_scale: pinch64_rdp::RenderScale,
+    // Display policy of the attached renderer, which every replacement
+    // keeps. No snapshot holds it.
+    #[cfg(feature = "rdp")]
+    vi_gamma_dither: bool,
     /// A replaced renderer on a frontend's device, kept until an image of
     /// its replacement is delivered: until then the frontend may draw the
     /// replaced renderer's last image again. A healthy renderer is rebuilt
@@ -1093,6 +1097,8 @@ impl CartridgeSession {
             render_device: Some(RdpDevice::Own),
             #[cfg(feature = "rdp")]
             render_scale: pinch64_rdp::RenderScale::Native,
+            #[cfg(feature = "rdp")]
+            vi_gamma_dither: true,
             #[cfg(feature = "rdp")]
             retired_renderer: None,
             native_rsp: native_rsp_default(),
@@ -1598,7 +1604,7 @@ impl CartridgeSession {
                 self.render_scale,
             ) {
                 Ok(renderer) => {
-                    self.renderer = Some(renderer);
+                    self.install_renderer(renderer);
                     self.renderer_recovery = None;
                 }
                 Err(error) => self.halted = Some(Halt::Render(RenderError::Renderer(error))),
@@ -2210,7 +2216,7 @@ impl CartridgeSession {
             let retired = self.retire_renderer()?;
             match rebuild(retired, self.renderer_rdram_bytes(), state, continuation) {
                 Ok(renderer) => {
-                    self.renderer = Some(renderer);
+                    self.install_renderer(renderer);
                     self.renderer_recovery = None;
                 }
                 Err(error) => {
@@ -2390,7 +2396,7 @@ impl CartridgeSession {
             // A reset while detached: the cold-booted machine has not run.
             create(self.renderer_rdram_bytes(), None).map(|renderer| {
                 let recovery = self.renderer_recovery.take().expect("cold recovery");
-                self.renderer = Some(renderer);
+                self.install_renderer(renderer);
                 self.halted = recovery.halt;
                 true
             })
@@ -2477,6 +2483,14 @@ impl CartridgeSession {
             .map(|renderer| renderer.rdp().scale())
     }
 
+    /// Whether the live renderer adds the VI's gamma dither noise
+    /// ([`Renderer::set_vi_gamma_dither`]).
+    pub fn vi_gamma_dither(&self) -> Option<bool> {
+        self.renderer
+            .as_ref()
+            .map(|renderer| renderer.rdp().vi_gamma_dither())
+    }
+
     /// Whether a failed snapshot load is waiting for an explicit renderer retry.
     pub fn renderer_recovery_pending(&self) -> bool {
         self.renderer_recovery
@@ -2506,7 +2520,7 @@ impl CartridgeSession {
         let mut renderer = rebuild(self.renderer_rdram_bytes(), state, continuation)?;
         let recovery = self.renderer_recovery.take().expect("renderer recovery");
         renderer.retain_frame(recovery.frame);
-        self.renderer = Some(renderer);
+        self.install_renderer(renderer);
         self.halted = recovery.halt;
         Ok(true)
     }
@@ -2524,8 +2538,16 @@ impl CartridgeSession {
         }
         self.render_device = Some(renderer.device().clone());
         self.render_scale = renderer.rdp().scale();
+        self.vi_gamma_dither = renderer.rdp().vi_gamma_dither();
         self.renderer = Some(renderer);
         true
+    }
+
+    /// Take a renderer built in place of the attached one, under the display
+    /// policy the attached one had.
+    fn install_renderer(&mut self, mut renderer: Renderer) {
+        renderer.set_vi_gamma_dither(self.vi_gamma_dither);
+        self.renderer = Some(renderer);
     }
 
     /// The renderer's image of the latest field start, if any.

@@ -68,6 +68,41 @@ class Request(unittest.TestCase):
         self.assertIn(f"inputs[minimum]={SOURCE}", self.api.command.call_args.args)
         self.assertEqual(json.loads(self.path.read_text())["id"], 52)
 
+    def test_queued_dispatch_can_gain_its_title_on_the_next_check(self):
+        self.api.command.return_value = mock.Mock(returncode=0, stdout=(
+            'HTTP/2.0 200 OK\n\n{"workflow_run_id":52}'))
+        self.api.wakeups.return_value = ["initial", "timer"]
+        self.api.get.side_effect = [
+            {"workflow_runs": []}, dict(RUN, status="queued", conclusion=None, display_title="Release"),
+            RUN, {"jobs": [{"name": f"Publish v1.2.0-preview.10 from {SOURCE}"}]}]
+        self.lookup.side_effect = [None, self.item]
+        with mock.patch.object(preview.uuid, "uuid4", return_value=mock.Mock(hex="token")):
+            self.assertEqual(self.request()["outcome"], "published")
+        self.api.command.assert_called_once()
+        attempt = mock.call("actions/runs/52/attempts/1", conditional=True)
+        self.assertEqual(self.api.get.call_args_list[1:3], [attempt, attempt])
+        self.assertEqual(self.evidence["run"], URL)
+
+    def test_queued_title_never_confirms_a_request_or_hides_a_mismatch(self):
+        state = dict(id=52, run_attempt=1, minimum=SOURCE, rebuild=False, request_id="token")
+        self.path.write_text(json.dumps(state))
+        queued = dict(RUN, status="queued", conclusion=None, display_title="Release")
+        self.api.get.return_value = queued
+        self.assertEqual(self.request()["outcome"], "timeout")
+        self.assertEqual(json.loads(self.path.read_text()), state)
+        self.assertNotIn("workflow_sha", self.evidence)
+        for change in (dict(id=53), dict(run_attempt=2), dict(head_branch="other"),
+                       dict(path="another.yml"), dict(event="schedule"),
+                       dict(event="schedule", display_title="Preview token"),
+                       dict(display_title="Preview other"), dict(status="in_progress"),
+                       dict(status="completed", conclusion="success")):
+            with self.subTest(change=change):
+                self.api.get.return_value = dict(queued, **change)
+                with self.assertRaisesRegex(RuntimeError, "unexpected release attempt"):
+                    self.request()
+        self.lookup.assert_not_called()
+        self.api.command.assert_not_called()
+
     def test_lost_response_reconciles_only_the_owned_title_on_restart(self):
         self.api.command.side_effect = TimeoutError()
         self.api.get.side_effect = [{"workflow_runs": []}, {"workflow_runs": []}]

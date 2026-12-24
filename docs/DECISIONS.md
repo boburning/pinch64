@@ -444,7 +444,8 @@ D28. Enabling Auto in a later release restores the matching M5-04 comparison for
 ## D33 delivery boundaries
 
 The owner gave these answers in the planning session for the
-[native builds proposal](audits/2026-12-22-native-builds-proposal.md) on December 22 and 23, 2026. They are
+[native builds proposal](audits/2026-12-22-native-builds-proposal.md) on December 22 and 23, 2026, and in the scoring
+session on December 24. They are
 recorded on [#3](https://github.com/boburning/pinch64/issues/3#issuecomment-7975484688),
 [#4](https://github.com/boburning/pinch64/issues/4#issuecomment-7975484935) and
 [#10](https://github.com/boburning/pinch64/issues/10#issuecomment-7975485236), and in the proposal's
@@ -459,6 +460,11 @@ Authorized, as headless research with no player change and no product code:
   names the step to propose; a step outside phase A needs its own decision. On December 23 the owner
   added a coverage script per game, on which A1's share applies as well as on the route, as
   [recorded on #1887](https://github.com/boburning/pinch64/issues/1887#issuecomment-8010158577).
+  On December 24 the owner agreed to a trial of one scene and to a draft that lets A3's span lie
+  in a scene route, frozen with the game's scoring route. A kit still has to pass the scoring
+  route, as [recorded on #1893](https://github.com/boburning/pinch64/issues/1893#issuecomment-8034364671).
+  The owner accepted that draft on December 24, as
+  [recorded on #1893](https://github.com/boburning/pinch64/issues/1893#issuecomment-8035112507).
 - **The base runtime's gate.** Work on the gate in the proposal's [section 7](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)
   runs alongside phase A, not after it. It replaces the adoption proposal, starting with a check on
   the owner's Steam Deck, that the earlier speed-test plan named as its next step. A run on the

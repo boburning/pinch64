@@ -7,11 +7,11 @@ diagnostic ([M1-03](https://github.com/boburning/pinch64/issues/23)). It builds
 
 ## Install the cartridge core in RetroArch
 
-**Upgrading?** Before replacing the core, close RetroArch and back up the
-current core, saves and states together. Before opening a game, turn off
-automatic state loading and [check save protection](#protect-saves-from-state-loads).
-If you intended to allow rollbacks in an earlier version, you must opt in
-again on this core.
+**Upgrading?** Close RetroArch and back up the current core, saves and
+states together before replacing the core. RetroArch can keep an earlier
+**allow rollback** choice across updates. A compatible older state can then
+replace newer progress. Before opening a game, turn off **Load State
+Automatically**. Then [check save protection for that game](#protect-saves-from-state-loads).
 
 **Downloaded core.** Extract the RetroArch core ZIP for your operating system
 and architecture from [Releases](https://github.com/boburning/pinch64/releases).
@@ -406,15 +406,24 @@ scratch frontend, not in RetroArch itself.
 
 ### When a state fails to load
 
-A frontend can announce a successful file read before Pinch64 checks the
-state. On refusal Pinch64 returns false and logs the reason. For normal
-loads and frontends without a state context query, it requests one on-screen
+If RetroArch says “Loaded state” and Pinch64 says “No load” for the same
+attempt, **the state did not load**. RetroArch can report a successful
+file read before Pinch64 checks the state. Pause and check your progress
+before saving again. With logging enabled, look for
+`Pinch64: the state was not loaded:` followed by the reason.
+
+On refusal Pinch64 returns false to the frontend. For normal loads and
+frontends without a state context query, it requests one on-screen
 warning on the next video-enabled run. If you successfully load a state
 before then, the pending warning clears. If several attempts fail, the
-warning describes the last ordinary refusal. Save protection identifies
-cartridge or Controller Pak progress, Game Boy progress, or the cartridge
-clock. Other refusals keep a generic warning. The frontend controls
-visibility.
+warning describes the last ordinary refusal. The frontend controls
+which warnings you see.
+
+Save protection names the affected save (cartridge, Controller Pak,
+Game Boy, 64DD disk or SD card) or the cartridge clock. Pinch64 can
+also flag a cheat mismatch or warn that loading the state's Controller
+Pak could damage saves. Some refusals give only a generic warning.
+
 Reported runahead, rollback and managed loads neither request nor clear
 this warning.
 RetroArch reports rewind loads as ordinary loads. The same refusal repeated
@@ -554,11 +563,12 @@ because it does not declare deterministic states.
 
 ### Protect saves from state loads
 
-**Protect saves from state loads** is **enabled** by default. An older
-RetroArch profile can contain **disabled** even if you never changed
-the option. This version protects saves in that case too. It cannot
-recover progress already overwritten. Check the setting for each game,
-especially when switching core versions.
+**Protect saves from state loads** defaults to **enabled**. Check it for
+each game, since a game-specific setting can override the core setting.
+An older RetroArch profile can contain **disabled** even if you never
+changed the option. Pinch64 treats that old value as **enabled**. Only
+**allow rollback** lets a compatible state replace newer saves. Turning
+protection back on cannot recover progress already overwritten.
 
 1. With RetroArch closed, back up the save and state directories together.
    Preserve the core version that created the states.
@@ -568,6 +578,8 @@ especially when switching core versions.
 3. Close and reopen the game with automatic loading still off. Confirm
    the option is enabled and check your in-game progress. With frontend
    info logging enabled, look for `Pinch64: state loads protect saves`.
+
+If the load messages disagree, see [When a state fails to load](#when-a-state-fails-to-load).
 
 RetroArch's **Block SRAM Overwrite** alone can still lose progress.
 In [1.22.2 on Windows](https://github.com/boburning/pinch64/issues/13#issuecomment-7747609896)

@@ -13,6 +13,7 @@ pub mod input;
 pub mod keyboard;
 pub mod library;
 pub mod pad_bindings;
+mod portable;
 pub mod recent;
 pub mod setup;
 mod sound;
@@ -21,6 +22,7 @@ pub mod stick_settings;
 pub mod toggles;
 pub mod window;
 
+pub use portable::{PORTABLE_PROFILE, adopt, settle};
 pub use sound::{AudioPressure, HostAudio, QueuePlan, Sound};
 
 /// Write a diagnostic line to stderr when it is available.
