@@ -554,6 +554,13 @@ pub(crate) struct RspCode {
     results: Receiver<Response>,
     worker: Option<JoinHandle<()>>,
     in_flight: usize,
+    /// `PINCH64_HYBRID_PACED`: code arrives when a player at full speed would
+    /// have it, if its worker took this many percent of the CPU time here.
+    paced: Option<i64>,
+    /// With `paced`, when that worker is free, and what it has finished.
+    worker_free: i64,
+    asked: std::collections::VecDeque<i64>,
+    arriving: std::collections::VecDeque<(i64, Response)>,
     compiler: Compiler,
     modules: Vec<Prepared>,
     /// The modules that can be entered at each word, oldest first.
@@ -607,6 +614,10 @@ impl RspCode {
             results,
             worker: Some(worker),
             in_flight: 0,
+            paced: crate::setting("PINCH64_HYBRID_PACED").map(|percent: u64| percent as i64),
+            worker_free: 0,
+            asked: std::collections::VecDeque::new(),
+            arriving: std::collections::VecDeque::new(),
             compiler,
             modules: Vec::new(),
             by_entry: Box::new([const { Vec::new() }; WORDS]),
@@ -665,13 +676,30 @@ impl RspCode {
             })
             .expect("the worker is running");
         self.in_flight += 1;
+        if self.paced.is_some() {
+            self.asked.push_back(crate::paced_ns());
+        }
+    }
+
+    /// The next response that has arrived.
+    fn arrived(&mut self) -> Option<Response> {
+        let Some(percent) = self.paced else {
+            return self.results.try_recv().ok();
+        };
+        while let Some(asked) = self.asked.pop_front() {
+            let response = self.results.recv().expect("the worker is running");
+            self.worker_free = self.worker_free.max(asked) + response.cpu_ns as i64 * percent / 100;
+            self.arriving.push_back((self.worker_free, response));
+        }
+        let ready = self.arriving.front()?.0;
+        (crate::paced_ns() >= ready).then(|| self.arriving.pop_front().expect("seen above").1)
     }
 
     /// The entry table for the IMEM contents that `generation` names.
     pub(crate) fn select(&mut self, generation: u64, memory: &[u8; 0x2000]) -> *mut usize {
         // A program may stay in IMEM for good, so don't wait for a change.
         if self.in_flight != 0
-            && let Ok(response) = self.results.try_recv()
+            && let Some(response) = self.arrived()
         {
             preparing(|| self.receive(response));
         }
@@ -817,7 +845,10 @@ impl RspCode {
 
     pub(crate) fn finish(&mut self) {
         while self.in_flight != 0 {
-            let response = self.results.recv().expect("the worker is running");
+            let response = match self.arriving.pop_front() {
+                Some((_, response)) => response,
+                None => self.results.recv().expect("the worker is running"),
+            };
             self.receive(response);
         }
     }

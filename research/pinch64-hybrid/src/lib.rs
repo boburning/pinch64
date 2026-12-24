@@ -314,6 +314,7 @@ pub fn reload_before(field: u64) -> bool {
 
 static WANTED: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| std::env::var_os("PINCH64_FIELD_CPU").is_some());
+static RSP_NATIVE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static UNMEASURED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 fn clock_ns(clock: libc::clockid_t) -> i64 {
@@ -346,11 +347,30 @@ pub fn rsp_held_ns() -> [u64; 3] {
     std::array::from_fn(|at| rsp_code::HELD_NS[at].load(std::sync::atomic::Ordering::Relaxed))
 }
 
+/// How far a player that holds full speed would be ahead of this thread's CPU
+/// time, in ns.
+static AHEAD: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// The time in ns on a player that starts each field no earlier than the
+/// display does and otherwise takes this thread's CPU time.
+pub(crate) fn paced_ns() -> i64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    clock_ns(libc::CLOCK_THREAD_CPUTIME_ID) - UNMEASURED.load(Relaxed) + AHEAD.load(Relaxed)
+}
+
+fn end_paced_field() {
+    static FIELDS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    use std::sync::atomic::Ordering::Relaxed;
+    let next = (FIELDS.fetch_add(1, Relaxed) + 1) * 16_683_333;
+    AHEAD.fetch_add((next - paced_ns()).max(0), Relaxed);
+}
+
 /// With `PINCH64_FIELD_CPU` set, print this thread's CPU time and the time of
 /// day in ns, then the graphics tasks and full RDP syncs so far, then the CPU
 /// time of all other threads, then the audio tasks and RDP command words, then
 /// how often the picture on show moved to another frame buffer, then the
-/// three times in `rsp_code::HELD_NS`.
+/// three times in `rsp_code::HELD_NS`, then the RSP words that prepared code
+/// ran.
 pub fn report_field_cpu(video: Option<[u32; 14]>) {
     if !*WANTED {
         return;
@@ -368,7 +388,7 @@ pub fn report_field_cpu(video: Option<[u32; 14]>) {
         shown.0 = origin;
     }
     eprintln!(
-        "fieldcpu {} {} {} {} {} {} {} {} {} {} {}",
+        "fieldcpu {} {} {} {} {} {} {} {} {} {} {} {}",
         thread - UNMEASURED.load(std::sync::atomic::Ordering::Relaxed),
         clock_ns(libc::CLOCK_MONOTONIC),
         count(&flat::GRAPHICS_TASKS),
@@ -380,7 +400,9 @@ pub fn report_field_cpu(video: Option<[u32; 14]>) {
         count(&rsp_code::HELD_NS[0]),
         count(&rsp_code::HELD_NS[1]),
         count(&rsp_code::HELD_NS[2]),
+        count(&RSP_NATIVE),
     );
+    end_paced_field();
 }
 
 fn offset(address: u32) -> usize {
@@ -777,7 +799,9 @@ impl FlatEngine for Hybrid {
     }
 
     fn rsp(&mut self, rsp: &mut FlatRsp<'_>) {
-        self.rsp_native += rsp::run(rsp, self.rsp_code.as_deref_mut());
+        let native = rsp::run(rsp, self.rsp_code.as_deref_mut());
+        self.rsp_native += native;
+        RSP_NATIVE.fetch_add(native, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn pages_written(&mut self, pages: &[u64]) {
