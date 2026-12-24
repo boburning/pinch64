@@ -24,8 +24,9 @@
 //!
 //! A guest whose link was cut opens a new connection with one stream. It sends
 //! the 32-byte [`Key`], and the host answers with an empty message, which goes
-//! on with the room. A host that went on alone closes the connection with [`OVER`], and a guest
-//! that did not hear the answer in time with [`AGAIN`].
+//! on with the room. A host that went on alone closes the connection with
+//! [`OVER`] instead, and a guest that did not hear the answer in time with
+//! [`AGAIN`].
 
 use std::cell::RefCell;
 use std::convert::Infallible;
@@ -176,11 +177,23 @@ impl Shared {
         }
     }
 
-    fn away(&self, away: bool) {
+    fn away(&self) {
         let mut state = self.lock();
         state.alone = false;
-        ledger(&mut state).away = away;
+        ledger(&mut state).away = true;
         self.changed.notify_all();
+    }
+
+    /// The link is back, unless the player gave the other one up before.
+    #[must_use]
+    fn back(&self) -> bool {
+        let mut state = self.lock();
+        if state.leaving || state.alone {
+            return false;
+        }
+        ledger(&mut state).away = false;
+        self.changed.notify_all();
+        true
     }
 
     fn part(&self, reason: Reason) {
@@ -1113,36 +1126,41 @@ async fn entertain(endpoint: &Endpoint, mut connection: Connection, shared: &Sha
         };
         match gone {
             None => return,
-            Some(Reason::Lost) => shared.away(true),
+            Some(Reason::Lost) => shared.away(),
             Some(gone) => return shared.part(gone),
         }
-        tokio::select! {
-            guest = returned(endpoint, &key) => {
+        let guest = tokio::select! {
+            guest = returned(endpoint, &key) => Some(guest),
+            () = shared.given_up() => None,
+        };
+        if let Some((guest, mut stream)) = guest {
+            // Only a guest that is back hears so.
+            if shared.back() {
+                write(&mut stream.0, &[]).await;
                 connection = guest;
-                shared.away(false);
+                continue;
             }
-            () = shared.given_up() => {
-                shared.part(Reason::Lost);
-                // A guest who still waits hears that the room is over, each
-                // time it comes: it may not get the first answer.
-                let tell = async {
-                    loop {
-                        let guest = returned(endpoint, &key).await;
-                        guest.close(OVER.into(), b"");
-                    }
-                };
-                tokio::select! {
-                    () = shared.left() => {}
-                    never = tell => never,
-                }
-                return;
-            }
+            guest.close(OVER.into(), b"");
         }
+        shared.part(Reason::Lost);
+        // A guest who still waits hears that the room is over, each time it
+        // comes: it may not get the first answer.
+        let tell = async {
+            loop {
+                let (guest, _stream) = returned(endpoint, &key).await;
+                guest.close(OVER.into(), b"");
+            }
+        };
+        tokio::select! {
+            () = shared.left() => {}
+            never = tell => never,
+        }
+        return;
     }
 }
 
 /// Wait at a host for the guest with this key.
-async fn returned(endpoint: &Endpoint, key: &Key) -> Connection {
+async fn returned(endpoint: &Endpoint, key: &Key) -> (Connection, Stream) {
     let mut strangers = JoinSet::new();
     loop {
         tokio::select! {
@@ -1154,9 +1172,8 @@ async fn returned(endpoint: &Endpoint, key: &Key) -> Connection {
                 strangers.spawn(tokio::time::timeout(ADMISSION, recognize(incoming, *key)));
             }
             Some(recognized) = strangers.join_next() => {
-                if let Ok(Ok(Some((connection, mut stream)))) = recognized {
-                    write(&mut stream.0, &[]).await;
-                    return connection;
+                if let Ok(Ok(Some(guest))) = recognized {
+                    return guest;
                 }
             }
             // The endpoint no longer works. This player can still give up.
@@ -1186,7 +1203,7 @@ async fn visit(mut connection: Connection, shared: &Shared, endpoints: &RefCell<
     loop {
         match play(&connection, shared).await {
             None => return,
-            Some(Reason::Lost) => shared.away(true),
+            Some(Reason::Lost) => shared.away(),
             Some(gone) => return shared.part(gone),
         }
         tokio::select! {
@@ -1194,7 +1211,10 @@ async fn visit(mut connection: Connection, shared: &Shared, endpoints: &RefCell<
                 Ok((endpoint, again)) => {
                     connection = again;
                     *endpoints.borrow_mut() = vec![endpoint];
-                    shared.away(false);
+                    if !shared.back() {
+                        connection.close(LEFT.into(), b"");
+                        return shared.part(Reason::Lost);
+                    }
                 }
                 Err(gone) => return shared.part(gone),
             },
@@ -1283,6 +1303,7 @@ async fn play(connection: &Connection, shared: &Shared) -> Option<Reason> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{cabled, until_away};
 
     #[test]
     fn the_delay_covers_the_round_trip_and_one_request_more() {
@@ -1332,5 +1353,42 @@ mod tests {
             let ended = tokio::time::timeout(ADMISSION, welcomed).await;
             assert!(ended.expect("it ends").is_none());
         });
+    }
+
+    /// A player chooses to go on alone just as the link comes back, before
+    /// its thread says so. The choice stands and the other one hears it.
+    #[test]
+    fn a_choice_to_go_on_alone_stands_when_the_link_comes_back() {
+        for host_chooses in [true, false] {
+            let (cable, ours, theirs) = cabled();
+            cable.cut(true);
+            until_away(&ours, true);
+            until_away(&theirs, true);
+            let (chooses, other) = if host_chooses {
+                (&ours, &theirs)
+            } else {
+                (&theirs, &ours)
+            };
+            {
+                // The thread stops here once the other one is there. That
+                // takes a try.
+                let mut state = chooses.link.shared.lock();
+                cable.cut(false);
+                std::thread::sleep(RETURN + Duration::from_secs(1));
+                state.alone = true;
+            }
+            let begun = std::time::Instant::now();
+            while chooses.departed().is_none() || other.departed().is_none() {
+                assert!(
+                    begun.elapsed() < Duration::from_secs(10),
+                    "{host_chooses}: {:?} {:?}",
+                    chooses.departed(),
+                    other.departed()
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(chooses.departed(), Some(Reason::Lost));
+            assert_eq!(other.departed(), Some(Reason::Left));
+        }
     }
 }

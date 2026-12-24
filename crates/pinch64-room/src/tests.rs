@@ -928,7 +928,7 @@ fn a_datagram_no_player_sends_ends_the_link() {
 }
 
 /// The way between a guest and its host, which a test can cut.
-struct Cable {
+pub struct Cable {
     front: SocketAddr,
     /// Nothing passes.
     cut: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -982,13 +982,13 @@ impl Cable {
         }
     }
 
-    fn cut(&self, cut: bool) {
+    pub fn cut(&self, cut: bool) {
         self.cut.store(cut, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
 /// An open room over a cable, the host's side first.
-fn cabled() -> (Cable, Room, Room) {
+pub fn cabled() -> (Cable, Room, Room) {
     let (mut host, mut invite) = host(agreed(2));
     let cable = Cable::new(invite.addresses[0]);
     invite.addresses[0] = cable.front;
@@ -1005,7 +1005,7 @@ fn both(ours: &mut Room, theirs: &mut Room, request: u32) {
     assert_eq!(ours.take(SOON), Some(expected(request, 2)));
 }
 
-fn until_away(room: &Room, away: bool) -> Duration {
+pub fn until_away(room: &Room, away: bool) -> Duration {
     let begun = Instant::now();
     while room.away() != away {
         assert!(begun.elapsed() < SOON, "still {}", !away);
