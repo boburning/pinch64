@@ -184,12 +184,16 @@ mod tests {
                         .begin_launch(&desktop.view, open, key)
                         .is_some()
                 );
+                desktop.observe(&ui, false);
+                let key = ui.get_setup().key;
                 let (answer, opened) = std::sync::mpsc::channel();
                 answer.send(false).unwrap();
                 desktop.setup.folder.0 = Some(opened);
                 desktop.observe(&ui, false);
                 assert_eq!(ui.get_setup().status, SetupStatus::Choosing);
                 assert!(ui.get_setup().folder_failed);
+                // A new key would take the focus to a receipt that shows.
+                assert_eq!(ui.get_setup().key, key);
                 assert!(desktop.setup.finish_launch(&desktop.view, &Ok(Some(()))));
                 desktop.observe(&ui, false);
                 assert_eq!(ui.get_setup().page, SetupPage::Closed);

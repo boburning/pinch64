@@ -3,7 +3,7 @@
 //! The folder that the player lists games from. The index of its games is a
 //! separate file that can be built again.
 
-use crate::bindings::SettingsFile;
+use crate::{bindings::SettingsFile, portable};
 use pinch64_host::{
     WriteStateError,
     native_path::{self, LONGEST, PLATFORM},
@@ -34,7 +34,7 @@ pub fn load_folder(profile: &Path) -> io::Result<Option<PathBuf>> {
         .ok_or_else(|| SETTINGS.invalid())?;
     match native_path::split(path, platform) {
         Some((_, [])) if platform != PLATFORM => Ok(None),
-        Some((folder, [])) => Ok(Some(native_path::decode(folder))),
+        Some((folder, [])) => Ok(Some(portable::decode_in(profile, folder))),
         _ => Err(SETTINGS.invalid()),
     }
 }
@@ -46,7 +46,7 @@ pub fn save_folder(
     previous: Option<&Path>,
 ) -> Result<(), WriteStateError> {
     let mut payload = vec![PLATFORM];
-    payload.extend(native_path::encode(folder).ok_or_else(|| SETTINGS.invalid())?);
+    payload.extend(portable::encode_in(profile, folder).ok_or_else(|| SETTINGS.invalid())?);
     SETTINGS.save(profile, &payload, || {
         Ok(load_folder(profile)?.as_deref() == previous)
     })
@@ -69,6 +69,21 @@ mod tests {
         save_folder(profile, two, Some(one)).unwrap();
         assert_eq!(load_folder(profile).unwrap().as_deref(), Some(two));
         assert!(save_folder(profile, Path::new(""), Some(two)).is_err());
+    }
+
+    #[test]
+    fn a_portable_choice_moves_with_its_folder() {
+        let TestProfile(folder) = &TestProfile::new();
+        let (old, new) = (folder.join("old"), folder.join("new"));
+        let profile = |root: &Path| root.join(portable::PORTABLE_PROFILE);
+        save_folder(&profile(&old), &old.join("roms"), None).unwrap();
+        fs::rename(&old, &new).unwrap();
+        let moved = new.join("roms");
+        assert_eq!(load_folder(&profile(&new)).unwrap(), Some(moved.clone()));
+        let outside = folder.join("elsewhere");
+        save_folder(&profile(&new), &outside, Some(&moved)).unwrap();
+        fs::rename(&new, &old).unwrap();
+        assert_eq!(load_folder(&profile(&old)).unwrap(), Some(outside));
     }
 
     #[test]

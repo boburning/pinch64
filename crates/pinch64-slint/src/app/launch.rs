@@ -359,29 +359,39 @@ impl Desktop {
         }
     }
 
+    /// A game to open, as the recent games name it.
+    fn asked(&self, path: PathBuf, add_on: Option<AddOn>, source: &GameOpen) -> Played {
+        let mut game = Played {
+            path,
+            digest: None,
+            add_on,
+        };
+        if !matches!(source, GameOpen::Listed) {
+            game = game.settled(&self.profile);
+        }
+        if matches!(source, GameOpen::CommandLine) {
+            self.last_cheats(&game.path, &mut game.add_on);
+        }
+        game
+    }
+
     /// Open a game, with a patch and cheats if it has any.
     pub(super) fn open(
         &mut self,
         ui: &AppWindow,
         path: PathBuf,
-        mut add_on: Option<AddOn>,
+        add_on: Option<AddOn>,
         source: GameOpen,
     ) -> bool {
         if !self.idle() {
             return false;
         }
-        if matches!(source, GameOpen::CommandLine) {
-            self.last_cheats(&path, &mut add_on);
-        }
+        let game = self.asked(path, add_on, &source);
+        let Played { path, add_on, .. } = game.clone();
         let name = game_name(ui, &file_name(&path), add_on.as_ref());
         self.message = SharedString::default();
         let command_line = matches!(source, GameOpen::CommandLine);
         let (launch, wait) = source.plan(self.awaiting_window);
-        let game = Played {
-            path: path.clone(),
-            digest: None,
-            add_on: add_on.clone(),
-        };
         let accepted = if wait {
             self.player
                 .open_during_startup(path, add_on, self.profile.clone())
@@ -491,6 +501,7 @@ impl Desktop {
                     return;
                 }
                 Ok(Some(Selection::Cheats(file, cheats))) => {
+                    let file = pinch64_player::settle(&self.profile, &file);
                     let on = self.recents.cheats_on(&file);
                     self.setup.choose_cheats(&self.view, file, &cheats, on);
                 }
@@ -819,4 +830,46 @@ fn cheats_are_chosen_from_their_file_before_the_game() {
     }
     Desktop::finish(app).unwrap();
     ui.hide().unwrap();
+}
+
+#[cfg(all(unix, slint_inspection))]
+#[test]
+fn a_portable_player_knows_files_that_are_chosen_under_a_link() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let [real, link] = ["disk/app", "link/app"].map(|app| root.path().join(app));
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(root.path().join("disk"), root.path().join("link")).unwrap();
+    let ui = AppWindow::new().unwrap();
+    let startup = crate::startup::Startup {
+        profile: real.join(pinch64_player::PORTABLE_PROFILE),
+        brand: None,
+        game: None,
+        portable: true,
+        exit_after_game: false,
+        fullscreen: false,
+        add_on: None,
+    };
+    let app = Desktop::connect(&ui, startup).unwrap();
+    let cheats = |app: &Path, on| AddOn::Cheats {
+        file: app.join("c.txt"),
+        on,
+        patch: None,
+    };
+    let on = Some(vec!["Health".to_owned()]);
+    let played = |app: &Path| Played {
+        path: app.join("a.z64"),
+        digest: None,
+        add_on: Some(cheats(app, on.clone())),
+    };
+    let ask = |source, on| {
+        let add_on = Some(cheats(&link, on));
+        app.borrow().asked(link.join("a.z64"), add_on, &source)
+    };
+    // A launcher uses the link each time and gets the last choice.
+    app.borrow_mut().recents.remember(played(&real));
+    assert_eq!(ask(GameOpen::CommandLine, None), played(&real));
+    // An adopted list can have the link. Its entry stays the same one.
+    assert_eq!(ask(GameOpen::Listed, on.clone()), played(&link));
+    Desktop::finish(app).unwrap();
 }

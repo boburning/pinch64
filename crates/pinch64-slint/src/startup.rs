@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use clap::Parser;
-use pinch64_player::AddOn;
+use pinch64_player::{AddOn, PORTABLE_PROFILE};
 
 /// Play a Nintendo 64 game from a local cartridge image, ZIP or 7z file.
 #[derive(Parser)]
@@ -53,7 +53,6 @@ pub struct Options {
 
 /// This file beside the application selects the profile beside it.
 const PORTABLE: &str = "pinch64-portable.txt";
-const PORTABLE_PROFILE: &str = "Pinch64-profile";
 
 pub struct Startup {
     pub profile: PathBuf,
@@ -99,7 +98,7 @@ pub fn writable(profile: &Path) -> bool {
         match fs::metadata(folder) {
             Ok(it) if !it.is_dir() => return false,
             Ok(_) if folder == profile => return tempfile::tempfile_in(folder).is_ok(),
-            Ok(_) => return tempfile::tempdir_in(folder).is_ok_and(|it| it.close().is_ok()),
+            Ok(_) => return tempfile::tempdir_in(folder).is_ok(),
             // A link to a place that is not there now.
             Err(_) if fs::symlink_metadata(folder).is_ok() => return false,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}

@@ -54,10 +54,7 @@ folder** shows it in the file manager.
 ### Try a profile beside the application
 
 This is [optional portable mode](../../docs/IMPLEMENTATION_PLAN.md#optional-portable-mode).
-It is not qualified on the packages yet. So far, a recent game, the games
-folder, a patch or a cheat file is still remembered by its full path, so moving
-the folder loses track of those that move with it. Saves and settings move
-with the profile.
+It is not qualified on the packages yet.
 
 Start the player with `--portable`, or put a file named `pinch64-portable.txt`
 beside the application to do the same at every start. What is in the file does
@@ -71,6 +68,14 @@ not matter. If Windows hides file extensions, look that the name isn't
 `--profile` comes first if you give both. Pinch64 copies nothing from another
 profile. If it can't write there, it says so on Home and uses no other profile.
 Deleting the application's whole folder also deletes this profile.
+
+You can move or rename the application's folder while Pinch64 is closed. Games,
+patches, cheat files and a games folder inside it move along, and Pinch64 still
+finds them. It remembers anything outside by its full path, so that has to stay
+where it is. The profile's folder has to keep its name and stay in that folder:
+a copy of the profile alone finds none of the files beside the original. If you
+put a copy of an existing profile there, choose its games folder again before
+you move anything.
 
 Resize or maximize the window, then close normally to keep that choice
 in the profile. Closing while minimized or in fullscreen keeps the last

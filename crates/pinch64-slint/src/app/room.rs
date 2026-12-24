@@ -687,6 +687,7 @@ impl Desktop {
         match file {
             Ok(Some(Selection::AllCheats(file))) => self.rooms.use_cheats(Some((file, None))),
             Ok(Some(Selection::Cheats(file, cheats))) => {
+                let file = pinch64_player::settle(&self.profile, &file);
                 let on = self.recents.cheats_on(&file);
                 self.setup.choose_room_cheats(&self.view, file, &cheats, on);
             }
