@@ -118,9 +118,11 @@ play alone. No other controller has a Pak, and without a `RoomProgress` none
 does. `RoomView::save` says whether that was any progress, and
 `RoomView::unkept` that some can't be written. A `Return` first writes what is
 agreed on. If that fails, the room stays open and paused, and
-`RoomView::refused_ends` counts it. With `discard_programming`, which here means
-that this player gives that progress up, it ends anyway. A room never writes the
-progress of play alone, and a guest keeps nothing.
+`RoomView::refused_ends` counts it. If only the write as the room closes fails,
+the phase is `Interrupted` instead of paused, without a problem. With
+`discard_programming`, which here means that this player gives that progress
+up, it ends anyway. A room never writes the progress of play alone, and a guest
+keeps nothing.
 
 Where `RoomView::keeps` is set, which is only on the host,
 `Action::CopyTogether` copies the progress that both machines agree on into a
