@@ -3,8 +3,8 @@
 //! Physical gameplay input. Menu shortcuts and text stay with Slint.
 use std::collections::HashMap;
 
-use pinch64_player::SpeedSettings;
 use pinch64_player::speed::{Control, Hotkey};
+use pinch64_player::{KEY_COUNT, SpeedSettings};
 use slint::winit_030::winit::keyboard::{Key, KeyCode, NamedKey};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -106,7 +106,7 @@ impl Keys {
         mods: Mods,
         repeat: bool,
         synthetic: bool,
-        bindings: &[u8; 18],
+        bindings: &[u8; KEY_COUNT],
     ) -> bool {
         use std::collections::hash_map::Entry;
 
@@ -358,7 +358,7 @@ mod tests {
 
     const FAST_FORWARD: KeyCode = Tab;
     const SLOW_MOTION: KeyCode = F8;
-    const DEFAULT: &[u8; 18] = b"<>v^TGFHXCASZIKJL\r";
+    const DEFAULT: &[u8; KEY_COUNT] = b"<>v^TGFHXCASZIKJL\rD";
 
     const FUNCTIONS: [(KeyCode, NamedKey); 12] = [
         (F1, NamedKey::F1),
@@ -389,7 +389,7 @@ mod tests {
             mods: Mods,
             repeat: bool,
             synthetic: bool,
-            bindings: &[u8; 18],
+            bindings: &[u8; KEY_COUNT],
         ) -> bool {
             self.press_mapped(
                 (key, &unremapped(key)),

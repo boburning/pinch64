@@ -366,6 +366,7 @@ These are the defaults.
 | Action | Keyboard on controller 1 |
 | --- | --- |
 | Analog stick | Arrow keys |
+| Half tilt while held, for example to walk | D |
 | A, B, Z | X, C, Z |
 | Start | Enter |
 | Pause | Escape |
@@ -510,6 +511,12 @@ controls. Changes save immediately. **Reset all keys** restores the defaults.
 **Left-hand keys** and **Right-hand keys** move every game control within
 reach of one hand: the stick on W A S D with Start on R, or on I J K L with
 Start on Enter, and A on Space in both. Change any key afterwards as usual.
+
+Keys tilt the stick all the way. Hold **Half tilt** (D, or C and P in the
+left-hand and right-hand keys) with them to tilt it half way, which many games
+read as walking instead of running. It leaves gamepads alone. If you updated
+and your keys already use that key, they stay, and **Half tilt** takes a free
+letter. The Keyboard panel shows which.
 
 Use Back on controller 1 to pause. In the pause menu, use the D-pad to
 move focus and the bottom face button to choose an action. If you scroll

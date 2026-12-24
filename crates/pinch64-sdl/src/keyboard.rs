@@ -2,18 +2,20 @@
 
 use crate::bindings::{SettingsFile, assign, valid_row};
 use pinch64_host::WriteStateError;
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 
-const HEADER: [u8; 7] = *b"P64KEY\x01";
-const KEY_COUNT: usize = 18;
+const HEADER: [u8; 7] = *b"P64KEY\x02";
+pub const KEY_COUNT: usize = 19;
+/// The last key holds the stick to half its tilt. Version 1 lacks it.
+const HALF_TILT: usize = 18;
 const SETTINGS: SettingsFile = SettingsFile {
     name: "keyboard.bin",
     kind: "keyboard",
     header: HEADER,
 };
 
-/// Keyboard controls in bridge bit order. Arrows use `<`, `>`, `v` and `^`,
+/// Keyboard controls in bridge bit order, the last one half tilt. Arrows use `<`, `>`, `v` and `^`,
 /// and both Enter keys use carriage return.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Bindings(pub [u8; KEY_COUNT]);
@@ -27,34 +29,65 @@ impl Default for Bindings {
 /// Complete keyboard layouts the player can choose before remapping keys.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Layout {
-    /// The arrow keys drive the stick, with buttons on the letters.
+    /// The arrow keys drive the stick, with buttons on the letters and half
+    /// tilt on D.
     Default,
     /// Every control within reach of the left hand: the stick on W A S D,
-    /// A on Space, the C buttons on T F G H, the D-pad on 1 to 4 and Start
-    /// on R.
+    /// A on Space, the C buttons on T F G H, the D-pad on 1 to 4, Start on R
+    /// and half tilt on C.
     LeftHand,
     /// Every control within reach of the right hand: the stick on I J K L,
-    /// A on Space, the C buttons on Y G H B, the D-pad on 7 to 0 and Start
-    /// on Enter.
+    /// A on Space, the C buttons on Y G H B, the D-pad on 7 to 0, Start on
+    /// Enter and half tilt on P.
     RightHand,
 }
 
 impl Bindings {
     pub const fn layout(layout: Layout) -> Self {
         Self(*match layout {
-            Layout::Default => b"<>v^TGFHXCASZIKJL\r",
-            Layout::LeftHand => b"ADSW1234 EZXQTGFHR",
-            Layout::RightHand => b"JLKI7890 UNMOYBGH\r",
+            Layout::Default => b"<>v^TGFHXCASZIKJL\rD",
+            Layout::LeftHand => b"ADSW1234 EZXQTGFHRC",
+            Layout::RightHand => b"JLKI7890 UNMOYBGH\rP",
         })
     }
 
     pub fn load(profile: &Path) -> io::Result<Self> {
-        let mut bindings = Self::default();
-        SETTINGS.load(profile, &mut bindings.0)?;
-        if !bindings.valid() {
-            return Err(SETTINGS.invalid());
-        }
-        Ok(bindings)
+        let Some(file) = SETTINGS.open(profile)? else {
+            return Ok(Self::default());
+        };
+        let mut bytes = Vec::new();
+        // One byte past the longest record shows a longer file is invalid.
+        file.take((HEADER.len() + KEY_COUNT + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        let (header, keys) = bytes
+            .split_at_checked(HEADER.len())
+            .ok_or_else(|| SETTINGS.invalid())?;
+        let bindings = match keys.try_into() {
+            Ok(keys) if header == HEADER => Some(Self(keys)),
+            _ => match keys.try_into() {
+                Ok(keys) if header == b"P64KEY\x01" => Self::add_half_tilt(keys),
+                _ => None,
+            },
+        };
+        bindings
+            .filter(|bindings| bindings.valid())
+            .ok_or_else(|| SETTINGS.invalid())
+    }
+
+    /// Version 1 keys keep their controls. Half tilt takes the key of the
+    /// layout they come from, or else the first one that is free.
+    fn add_half_tilt(keys: &[u8; HALF_TILT]) -> Option<Self> {
+        let of_layout = [Layout::Default, Layout::LeftHand, Layout::RightHand]
+            .map(Self::layout)
+            .into_iter()
+            .max_by_key(|layout| layout.0.iter().zip(keys).filter(|(a, b)| a == b).count())?
+            .0[HALF_TILT];
+        let free = std::iter::once(of_layout)
+            .chain(b'A'..=b'Z')
+            .find(|key| !keys.contains(key))?;
+        let mut all = [free; KEY_COUNT];
+        all[..HALF_TILT].copy_from_slice(keys);
+        Some(Self(all))
     }
 
     pub fn bind(mut self, index: usize, key: u8) -> Option<Self> {
@@ -100,10 +133,46 @@ mod tests {
         // The stick (left, right, down, up), A, B and Start of each hand.
         let left = Bindings::layout(Layout::LeftHand).0;
         assert_eq!([left[0], left[1], left[2], left[3]], *b"ADSW");
-        assert_eq!([left[8], left[9], left[17]], *b" ER");
+        assert_eq!([left[8], left[9], left[17], left[18]], *b" ERC");
         let right = Bindings::layout(Layout::RightHand).0;
         assert_eq!([right[0], right[1], right[2], right[3]], *b"JLKI");
-        assert_eq!([right[8], right[9], right[17]], *b" U\r");
+        assert_eq!([right[8], right[9], right[17], right[18]], *b" U\rP");
+    }
+
+    #[test]
+    fn version_1_keys_stay_and_half_tilt_takes_a_free_one() {
+        let TestProfile(profile) = &TestProfile::new();
+        fs::create_dir_all(profile).unwrap();
+        for (keys, half) in [
+            (b"<>v^TGFHXCASZIKJL\r", b'D'),
+            (b"ADSW1234 EZXQTGFHR", b'C'),
+            (b"JLKI7890 UNMOYBGH\r", b'P'),
+            // A changed layout is still that layout.
+            (b"ADSW1234 EZXQTGFHV", b'C'),
+            (b"<>v^TGFHXCASZIKJD\r", b'B'),
+            // Every arrow, digit, Space and Enter, so only letters are left.
+            (b"<>v^0123456789 \rDA", b'B'),
+        ] {
+            let old = [b"P64KEY\x01".as_slice(), keys].concat();
+            fs::write(profile.join("keyboard.bin"), &old).unwrap();
+            let loaded = Bindings::load(profile).unwrap();
+            assert_eq!(loaded.0[..HALF_TILT], *keys);
+            assert_eq!(char::from(loaded.0[HALF_TILT]), char::from(half));
+            // Reading writes nothing. The next change does.
+            assert_eq!(fs::read(profile.join("keyboard.bin")).unwrap(), old);
+            let next = loaded.bind(HALF_TILT, b'Y').unwrap();
+            next.save(profile, loaded).unwrap();
+            assert_eq!(Bindings::load(profile).unwrap(), next);
+        }
+        for bad in [
+            b"P64KEY\x01<>v^TGFHXCASZIKJL\rD".as_slice(),
+            b"P64KEY\x02<>v^TGFHXCASZIKJL\r",
+            b"P64KEY\x01<>v^TGFHXCASZIKJLL",
+            b"P64KEY",
+        ] {
+            fs::write(profile.join("keyboard.bin"), bad).unwrap();
+            assert!(Bindings::load(profile).is_err());
+        }
     }
 
     #[test]
@@ -113,7 +182,7 @@ mod tests {
         assert_eq!(swapped.0[8], b'\r');
         assert_eq!(swapped.0[17], b'X');
         assert_eq!(swapped.bind(8, b'5').unwrap().0[8], b'5');
-        assert_eq!(swapped.bind(18, b'A'), None);
+        assert_eq!(swapped.bind(KEY_COUNT, b'A'), None);
         assert_eq!(swapped.bind(8, b'\x1b'), None);
     }
 
@@ -137,7 +206,7 @@ mod tests {
 
         let bytes = fs::read(&settings).unwrap();
         let mut future = bytes.clone();
-        future[HEADER.len() - 1] = 2;
+        future[HEADER.len() - 1] = 3;
         let mut duplicate = bytes.clone();
         duplicate[HEADER.len()] = duplicate[HEADER.len() + 1];
         let mut oversized = bytes;

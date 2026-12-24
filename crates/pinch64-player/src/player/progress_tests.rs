@@ -668,7 +668,7 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
     assert!(!player.change_toggles(&scratch.0, 1, 0x8020));
     assert_eq!(*player.keys(), original);
     assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
-    assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHR");
+    assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHRC");
 
     // Reserved bits and ports past 4 are refused without a write.
     assert!(!player.change_toggles(&scratch.0, 1, 0x0040));
@@ -709,13 +709,13 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
         assert!(!player.change_toggles(&scratch.0, 1, 0));
         assert!(!player.choose_key_layout(&scratch.0, Layout::RightHand));
         assert_eq!(fs::read(&toggles).unwrap(), saved);
-        assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHR");
+        assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHRC");
     }
 
     // A fresh process reads both back.
     let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
     assert!(status.keyboard && status.toggles);
-    assert_eq!(reopened.keys(), b"ADSW1234 EZXQTGFHR");
+    assert_eq!(reopened.keys(), b"ADSW1234 EZXQTGFHRC");
     assert_eq!(reopened.toggle_mask(1), Some(0x8020));
     drop(reopened);
 

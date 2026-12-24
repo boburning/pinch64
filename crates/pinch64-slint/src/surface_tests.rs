@@ -139,8 +139,8 @@ fn home_controls(ui: &AppWindow) {
     inside(ui, "Back");
     let guide = ui.get_keyboard();
     assert!(ui.get_showing_controls());
-    assert_eq!(guide.keys.row_data(18).unwrap(), "Tab");
-    assert_eq!(guide.keys.row_data(19).unwrap(), "F8");
+    assert_eq!(guide.keys.row_data(19).unwrap(), "Tab");
+    assert_eq!(guide.keys.row_data(20).unwrap(), "F8");
     assert!(
         ElementHandle::find_by_accessible_label(ui, "Reset all keys")
             .next()
@@ -196,7 +196,7 @@ fn keyboard_controls(ui: &AppWindow) {
         showing: true,
         readable: true,
         keys: ModelRc::new(VecModel::from(
-            "<>v^TGFHXCASZIKJL\r"
+            "<>v^TGFHXCASZIKJL\rD"
                 .chars()
                 .map(|k| k.to_string())
                 .chain(["Tab", "F8", "F2", "F1", "F9", "F10", "F11", "F7", "F3"].map(String::from))
@@ -279,14 +279,17 @@ fn keyboard_controls(ui: &AppWindow) {
     within_scroll(ui, "KeyboardPanel", "Start · Enter");
     route(vec![Activate]);
     assert_eq!(last.take(), Some((KeyboardAction::Choose, 17)));
+    route(vec![Next]);
+    settle();
+    within_scroll(ui, "KeyboardPanel", "Half tilt · D");
     // The speed keys follow the game controls and take other keys.
     route(vec![Next]);
     settle();
     within_scroll(ui, "KeyboardPanel", "Fast-forward · Tab");
     inside(ui, "Slow motion · F8");
     route(vec![Activate]);
-    assert_eq!(last.take(), Some((KeyboardAction::Choose, 18)));
-    editor.capture = 19;
+    assert_eq!(last.take(), Some((KeyboardAction::Choose, 19)));
+    editor.capture = 20;
     ui.set_keyboard(editor.clone());
     inside(ui, "Cancel");
     let prompt = button(ui, "Cancel").accessible_description().unwrap();
@@ -2609,7 +2612,7 @@ fn quick_state_keys_and_notice() {
     guide.showing = true;
     guide.controls = true;
     guide.keys = slint::ModelRc::new(slint::VecModel::from(
-        std::iter::repeat_n("", 20)
+        std::iter::repeat_n("", 21)
             .chain(["F2", "F1", "F9", "F10", "F11", "F7", "F3", "F4", "F5", "F6"])
             .map(slint::SharedString::from)
             .collect::<Vec<_>>(),
