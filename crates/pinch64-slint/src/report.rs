@@ -44,6 +44,12 @@ impl Snapshot {
             "slint_graphics": ui.graphics_api,
             "configured_guest_renderer": "parallel-rdp-vulkan",
         });
+        if view.phase == Phase::Home
+            && view.problem == Problem::Renderer
+            && let Some(reason) = view.renderer_refusal
+        {
+            backend["guest_refusal"] = json!(reason);
+        }
         let primary = view.requested_paks[0];
         let mut session = json!({
             "phase": match view.phase {
@@ -155,6 +161,7 @@ fn guest_vulkan(device: VulkanDevice) -> Value {
         "driver_id": device.driver_id,
         "driver_version": device.driver_version,
         "rdram": if device.rdram_imported { "imported" } else { "mirrored" },
+        "profile": device.profile,
     })
 }
 
@@ -273,6 +280,7 @@ fn sampling(stats: InputSampling) -> Value {
 }
 
 fn worker(session: &mut Value, view: &Observation) {
+    session["timing_contract"] = json!("exact");
     session["cpu_engine"] = json!(if view.native_cpu.is_some() {
         "native"
     } else {

@@ -32,8 +32,8 @@ use std::path::Path;
 pub use audio::{AudioHealth, PullHealth, QueueHealth};
 pub use pinch64_core::{SaveBoard, SaveDevice, SaveSource};
 pub use pinch64_host::cheats::{Cheat, CheatFile};
+pub use pinch64_host::{CapabilityFailure, DeviceProfile, WriteStateError, library};
 pub use pinch64_host::{PakNote, PakSpace, save_migration::Profile as Export};
-pub use pinch64_host::{WriteStateError, library};
 pub use pinch64_room::{
     Asked, Code as RoomCode, Invite, MAX_DELAY, NotAnInvite, Reason as Departure,
     Search as RoomSearch, own_addresses,

@@ -228,7 +228,7 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 | `png` 0.18.1 | `pinch64-player` | Encode player screenshots (`screenshot::save`); the version Slint's build already resolves | None (the crate has no defaults) | MIT OR Apache-2.0 | [image-rs/image-png](https://github.com/image-rs/image-png) |
 | `image` 0.25.10 | `pinch64-player` | Read, shrink and store the pictures that people choose for their games (`artwork`), with size and memory limits; the version Slint already resolves | No defaults. `jpeg`, `png` | MIT OR Apache-2.0 | [image-rs/image](https://github.com/image-rs/image) |
 | `clap` | `pinch64-headless`, `pinch64-desktop`, `pinch64-slint` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
-| `serde` | `pinch64-core`, `pinch64-headless`, `pinch64-desktop` | Snapshot state types (D31); typed case manifests and results; desktop `--control` requests | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
+| `serde` | `pinch64-core`, `pinch64-headless`, `pinch64-desktop`, `pinch64-rdp` | Snapshot state types (D31), typed case manifests and results, desktop `--control` requests and bounded renderer profiles | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `postcard` 1.2.0 | `pinch64-core` | Persistent snapshot payload (D31) | `alloc` only (`default-features = false`: no `heapless`) | MIT OR Apache-2.0 | [jamesmunns/postcard](https://github.com/jamesmunns/postcard) |
 | `crc32fast` 1.5.6 | `pinch64-core`, `pinch64-host`; `pinch64-headless` tests | Snapshot trailer (D31); decoded ZIP entry CRCs; BPS patch checksums | default (`std`) | MIT OR Apache-2.0 | [srijs/rust-crc32fast](https://github.com/srijs/rust-crc32fast) |
 | `serde_json` | `pinch64-headless`, `pinch64-desktop` | `pinch64-case`, `pinch64-result`, `pinch64-cartridge-run` and `pinch64-cartridge-startup` JSON; desktop `--control` protocol | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
@@ -759,6 +759,18 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   alignment exceeds the caller's allocation guarantee. The upstream
   mirror path still uses that caller's RDRAM. Compatible allocations
   retain upstream import selection and its diagnostic environment option.
+- **Device profile.** The staged
+  [processor patch](../crates/pinch64-rdp/native/device-profile.patch)
+  lets the [shim](../crates/pinch64-rdp/native/shim.cpp) require import
+  when a device cannot dispatch the mirror shaders. It samples the import
+  override once per processor, checks subgroup selection against Granite's
+  dispatch rules, stops on renderer refusal and exposes the selected paths.
+  It also removes Granite's relaxations of the two memory type masks and
+  rejects imports smaller than the buffer requirements before allocation.
+  The build checks the shader bank digest. Before changing the pin or bank,
+  audit the [profile](../crates/pinch64-rdp/native/capabilities.hpp) against
+  the layouts, dispatches, resource sizes and device requests again.
+  See the [capability record](GRAPHICS_STRATEGY.md#device-capability-record).
 - **Guarded host texture uploads.** Load Block copies one aligned,
   nonwrapping 16-bit zero-stride upload into TMEM, including the DXT word
   swap. Load Tile copies aligned, nonwrapping RGBA16 uploads with at least

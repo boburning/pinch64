@@ -636,7 +636,7 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   and the guest's ports. The guest answers with the contract of what it
   would boot. On any difference neither gets a room, and both learn every
   difference. The invitation stays good, so the guest can try again. No
-  ROM or firmware is sent. A save that the terms name is sent only if the
+  ROM or firmware is sent. A save or Pak that the terms name is sent only if the
   host adds it (**Progress**), and must otherwise already be the same file.
 - **Play.** An entry is what a player holds when a request is about to run,
   and it applies the agreed 0 to 15 requests later on both sides. Every
@@ -684,22 +684,30 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   only once the game acts on it. A machine that halts sends no more checks.
   If only one does and no earlier check differed, the other player goes on
   alone. The comparison finds faults and not cheating.
-- **Progress.** The player service starts every room without Paks. The host
+- **Progress.** Controller 1 has a Controller Pak if the game has no save on
+  its cartridge or is in the
+  [table of games that need one](HARDWARE_RESEARCH.md#controller-accessory-recommendations).
+  The Pak is the host's, also where a guest plays controller 1. No other
+  controller has a Pak. The host
   chooses what the game's cartridge starts with: the progress of its last room
   with the same game, which is the default and the beginning if there is none,
-  a copy of its save of ordinary play alone, or the beginning. The terms then name the save by its
-  SHA-256, and the guest takes that line over into its own. The bytes come
+  a copy of its save of ordinary play alone, or the beginning. The Pak
+  starts from its last room too, or else is a new one, because a Pak of play
+  alone can't be used yet. The terms then name the save and the Pak by their
+  SHA-256, and the guest takes those over into its own. The bytes come
   only after everything else agreed, and the guest checks them against the
   terms. The host opens the room once the guest says that its machine has
   them, so that both start together and the fitted delay still holds. Whoever
-  the host lets in can get the save, also without the game if they changed
+  the host lets in can get both, also without the game if they changed
   their Pinch64. The guest keeps the bytes in memory for that game.
 
-  The host's player keeps what the game saves in a file of its own in the
-  profile, apart from play alone, and with cheats apart from that again. A
-  room only replaces the file once the game changed its save, so waiting for
+  The host's player keeps what the game saves in files of its own in the
+  profile, one for the cartridge and one for the Pak, apart from play alone,
+  and with cheats apart from that again. A
+  room only replaces a file once the game changed what is in it, so waiting for
   a guest or playing without saving loses nothing, and the replaced progress
-  is retained as for any save. A damaged file and its backups are moved aside
+  is retained as for any save. A game that uses both can so go on with one
+  of them older than the other, if it changed only one since. A damaged file and its backups are moved aside
   first, when the player chose to go on without them.
 
   Only what both machines agree on is written: a request counts once the

@@ -155,8 +155,7 @@ fn boot(args: &RoomArgs) -> Result<Booted, String> {
     }
     let renderer = contract_renderer(args.render).inspect_err(|_| fail(StartupStage::Renderer))?;
     if args.render {
-        super::attach_renderer(&mut session, hardware.expansion_pak, 1, false)
-            .inspect_err(|_| fail(StartupStage::Renderer))?;
+        super::attach_renderer(&mut session, hardware.expansion_pak, 1, false, args.format)?;
     }
     let native_rsp = session.native_rsp();
     let cartridge = cartridge.expect("the image booted");

@@ -8,6 +8,10 @@ description = "paraLLEl-RDP integration boundary for Pinch64"
 build = "build.rs"
 links = "pinch64_parallel_rdp"
 
+[dependencies]
+# Bounded device profiles reused by the local diagnostics.
+serde.workspace = true
+
 [build-dependencies]
 # The renderer's source digest (`SOURCE_DIGEST`).
 sha2.workspace = true

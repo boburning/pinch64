@@ -530,7 +530,11 @@ fell back to reference.
 | `unavailable` | RDP support is built in but no renderer is attached. Check startup diagnostics and `halted`. |
 | `recovery_pending` | A failed restore needs renderer recovery. The last frame can still be visible. |
 
-Only an attached renderer reports `backend`, `rdram_imported` and `device`.
+Only an attached renderer reports `backend`, `rdram_imported`, `device`
+and its [profile](../../docs/GRAPHICS_STRATEGY.md#device-capability-record).
+The profile gives the negotiated device requirements and selected paths.
+At the top level, `hello` and `observe` report `timing_contract` (`exact`),
+`engine` (CPU) and `rsp_engine`.
 The device includes `name` and the numeric Vulkan `api_version`, `vendor_id`,
 `device_id`, `device_type`, `driver_id` and `driver_version`. Device type 4
 is a CPU implementation. This identifies the guest renderer separately

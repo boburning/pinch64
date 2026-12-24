@@ -100,11 +100,14 @@ difference between the players.
 With `fit_delay`, the host measures the link to the guest first and takes a
 longer `delay` if the link needs one. `RoomView::delay` has it in play.
 
-A room starts the game without Paks, and with the memory and clock that
-every computer gives it. With a `RoomProgress`, the host keeps the game's
-cartridge progress in its profile, apart from that of play alone, and chooses
-what the game starts from: the last room, a copy of the save of play alone,
-or the beginning. `RoomView::save` says whether that was any progress, and
+A room starts the game with the memory and clock that every computer gives
+it. With a `RoomProgress`, controller 1 has a Controller Pak if the game has
+no save on its cartridge or is known to need one, and the host keeps the
+progress on both in its profile, apart from that of play alone. The host
+chooses what the game starts from: the last room, a copy of the save of play
+alone, or the beginning. A Pak comes from the last room or is new, never from
+play alone. No other controller has a Pak, and without a `RoomProgress` none
+does. `RoomView::save` says whether that was any progress, and
 `RoomView::unkept` that some can't be written. A room never writes the
 progress of play alone, and a guest keeps nothing. In play
 only `Action::Return`, `Pause`, `Resume` and `Restart` are accepted. Frame
@@ -163,6 +166,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `gameboy/<digest>.sav` | The save of a Game Boy cartridge in a Transfer Pak, keyed by the ROM's SHA-256 (of the ROM itself, so a ZIP holding it shares the save), in the [Game Boy save format](../pinch64-host/src/game_boy_save.rs): battery RAM, then a 48-byte clock footer for a cartridge with a timer. |
 | `cheats/<digest>/` | The `saves/`, `paks/` and `gameboy/` files of that game when played with cheats, laid out as in the profile. Each starts as a copy of the profile's own file, which play with cheats never writes. Deleting the folder makes the next such start copy again. |
 | `together/<digest>.sav` and `together/<digest>-cheats.sav` | Cartridge progress of the last game with another player that this profile hosted, without and with cheats. The second starts as a copy of the first. A file of the wrong length, or lost with its backups still there, is moved with them into `<file>.damaged-<n>/` before new progress takes its place. |
+| `together/<digest>-pak.mpk` and `together/<digest>-cheats-pak.mpk` | The same for the Controller Pak in controller 1, which a room has if the game has no save on its cartridge or is known to need one. For the latter games, a Pak that they left half-written counts as damaged too. |
 | `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `toggles.bin` | Buttons that toggle on each port. |
@@ -365,7 +369,14 @@ chooser. The report stays local. Review it before sharing.
   guest renderer. A software UI still needs the guest Vulkan path.
 - `backend.guest_vulkan` requires an active session and usable device
   observation. It reports numeric IDs, raw versions, device type and
-  imported or mirrored RDRAM. The report omits device and driver names.
+  imported or mirrored RDRAM. Its [profile](../../docs/GRAPHICS_STRATEGY.md#device-capability-record)
+  records the checked limits, selected paths and any import fallback.
+  A capability refusal at Home can instead include `backend.guest_refusal`
+  with the stage, property and compared values. The report omits device
+  and driver names. For active sessions check `session.timing_contract`
+  (`exact`), `cpu_engine` and `rsp_engine` separately from graphics.
+  Collect graphics identity outside ordinary timing runs. The Slint
+  graphics observer adds a flush.
 - Read `outcome` and `failure_category` before comparing sessions.
   `observed` means no reported failure category. A failing recovery can
   also identify a `recovery_target`. The JSON omits game names, local

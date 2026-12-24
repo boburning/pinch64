@@ -18,9 +18,9 @@ use pinch64_host::cheats::{CheatFile, Cheats, LineError};
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::save_migration::Profile;
 use pinch64_host::{
-    ButtonLatch, CartridgeField, CartridgeSession, LaunchHardware, LaunchPlan, PaceDecision, Pacer,
-    PakNote, PakSpace, RdpDevice, RdpError, RenderScale, Renderer, WorkBudget, pace_for,
-    pak_directory,
+    ButtonLatch, CapabilityFailure, CartridgeField, CartridgeSession, DeviceProfile,
+    LaunchHardware, LaunchPlan, PaceDecision, Pacer, PakNote, PakSpace, RdpDevice, RdpError,
+    RenderScale, Renderer, WorkBudget, pace_for, pak_directory,
 };
 use pinch64_room::Code as RoomCode;
 use pinch64_sdl::display::Settings as DisplaySettings;
@@ -301,7 +301,7 @@ fn menu_command(menu: ControllerMenu, button: Button) -> MenuCommand {
     }
 }
 
-// Publish only the numeric Vulkan properties, never driver-provided strings.
+// Numeric Vulkan properties and bounded renderer labels only. Never publish driver-provided strings.
 #[derive(Clone, Copy, Default)]
 pub struct VulkanDevice {
     pub api_version: u32,
@@ -311,6 +311,7 @@ pub struct VulkanDevice {
     pub driver_id: u32,
     pub driver_version: u32,
     pub rdram_imported: bool,
+    pub profile: DeviceProfile,
     // 0 without a renderer.
     pub render_scale: u32,
 }
@@ -326,6 +327,7 @@ impl VulkanDevice {
             driver_id: device.driver_id,
             driver_version: device.driver_version,
             rdram_imported: device.rdram_imported,
+            profile: device.profile,
             render_scale: session.render_scale().map_or(0, RenderScale::factor),
         })
     }
@@ -441,6 +443,7 @@ pub struct Observation {
     pub window_work_ns: u64,
     pub sustained_over_budget: bool,
     pub vulkan: Option<VulkanDevice>,
+    pub renderer_refusal: Option<CapabilityFailure>,
     pub pause_on_disconnect: bool,
     pub requested_expansion: Option<bool>,
     pub expansion_active: bool,
@@ -961,6 +964,7 @@ struct Output {
     native_rsp: Option<bool>,
     work_budget: WorkBudget,
     vulkan: Option<VulkanDevice>,
+    renderer_refusal: Option<CapabilityFailure>,
     phase: Phase,
     pending: Pending,
     problem: Problem,
@@ -1095,7 +1099,8 @@ impl Output {
     // One-based port for a missing recommended save card. Blank cards are
     // identifiable while paused. Unknown space may be a guest update.
     fn missing_save_card(&self, recommendations: [pinch64_host::AutoPak; gamepad::PORTS]) -> u32 {
-        if !matches!(self.phase, Phase::Playing | Phase::Paused) {
+        // A room has the card that its game needs.
+        if self.room.is_some() || !matches!(self.phase, Phase::Playing | Phase::Paused) {
             return 0;
         }
         recommendations
@@ -2114,6 +2119,7 @@ impl Player {
             io.reconnect_port = None;
         }
         if prepare_input {
+            output.renderer_refusal = None;
             if self.sdl.is_none() {
                 self.sdl = DesktopIo::new()
                     .inspect_err(|error| report_error!("desktop input/audio: {error}"))
@@ -2457,6 +2463,7 @@ impl Player {
                     window_work_ns: work.as_nanos() as u64,
                     sustained_over_budget: output.work_budget.over_budget(),
                     vulkan: output.vulkan,
+                    renderer_refusal: output.renderer_refusal,
                     pause_on_disconnect: self.pause_on_disconnect,
                     requested_expansion: self.expansion,
                     expansion_active: output.expansion_active,
@@ -3506,6 +3513,7 @@ impl Active {
         image: CartridgeImage,
         request: &OpenGame,
         plan: LaunchPlan,
+        renderer_refusal: &mut Option<CapabilityFailure>,
     ) -> Result<Opened, Problem> {
         let hardware = plan.hardware;
         // An explicit per-game request must not silently fall back to Timed.
@@ -3549,6 +3557,10 @@ impl Active {
             // guest memory setting cannot make Vulkan available.
             match error {
                 RdpError::LoaderUnavailable | RdpError::NoDevice => Problem::Renderer,
+                RdpError::Capability(reason) => {
+                    *renderer_refusal = Some(reason);
+                    Problem::Renderer
+                }
                 _ => failure,
             }
         })?;
@@ -4470,6 +4482,7 @@ fn run(
                 };
                 let mut digest = [0; 32];
                 let mut board = None;
+                let mut renderer_refusal = None;
                 let result = prepared.and_then(|(request, image)| {
                     if exchange.cancel_open.load(Ordering::Relaxed) {
                         return Err(Problem::None);
@@ -4483,7 +4496,7 @@ fn run(
                         request.eeprom_mode == EepromMode::Buffered,
                     );
                     board = plan.save_board;
-                    Active::open(image, &request, plan)
+                    Active::open(image, &request, plan, &mut renderer_refusal)
                         .map(|opened| (opened, plan.expansion_use, request.start))
                 });
                 if let Ok((_, _, Start::AwaitWindow(ready))) = &result {
@@ -4541,6 +4554,7 @@ fn run(
                             output.save_board = board;
                         }
                         output.problem = problem;
+                        output.renderer_refusal = renderer_refusal;
                     }
                 }
             }
@@ -5248,6 +5262,9 @@ mod tests {
             0
         );
         assert_eq!(output.missing_save_card(recommendations), 1);
+        output.room = Some(RoomView::default());
+        assert_eq!(output.missing_save_card(recommendations), 0);
+        output.room = None;
         output.installed_paks[0] = PakChoice::Rumble;
         assert_eq!(output.missing_save_card(recommendations), 1);
         output.installed_paks[0] = PakChoice::Controller;

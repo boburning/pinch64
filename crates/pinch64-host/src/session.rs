@@ -294,6 +294,15 @@ impl Contract {
         words.next()
     }
 
+    /// The SHA-256 in hex of the contents of the Controller Pak in controller
+    /// 1, if any. [`Contract::parse`] does not check it.
+    pub fn pak(&self) -> Option<&str> {
+        let words = self.value("start").split(' ');
+        let mut first = words.take_while(|&word| word != "port");
+        first.find(|&word| word == "pak")?;
+        first.next()
+    }
+
     /// The controllers connected for the session, or `None` if the line,
     /// which [`Contract::parse`] does not check, is not one this crate
     /// writes.
@@ -416,6 +425,7 @@ mod tests {
         assert_eq!(read, ours);
         assert!(read.differences(&ours).is_empty());
         assert_eq!(read.cheats(), "81001000 0063\nD0001000 0001");
+        assert_eq!(read.pak(), Some(&*"ef".repeat(32)));
         let bare = text.replace("81001000 0063, D0001000 0001", "none");
         assert_eq!(Contract::parse(&bare).unwrap().cheats(), "");
         let none = contract(&start, &[], [false; 4]).to_text();
@@ -437,6 +447,11 @@ mod tests {
         let text = contract(&start, &[], [true; 4]).to_text();
         let read = Contract::parse(&text).unwrap();
         assert_eq!(read.save(), Some(&*"03".repeat(32)));
+        assert_eq!(read.pak(), None);
+        // Another controller's is not controller 1's.
+        let elsewhere = text.replace(" rumble", &format!(" pak {}", "04".repeat(32)));
+        assert_ne!(elsewhere, text);
+        assert_eq!(Contract::parse(&elsewhere).unwrap().pak(), None);
     }
 
     #[test]

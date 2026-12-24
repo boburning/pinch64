@@ -742,19 +742,74 @@ fn a_host_opens_with_the_longest_terms_that_a_guest_reads() {
 
 const SAVE: &[u8] = &[7; 0x2_0000];
 
+static PAK: [u8; 0x8000] = [9; 0x8000];
+
+/// Both, either or none, in bits 0 and 1.
+fn saves(which: usize) -> Saves {
+    Saves {
+        cartridge: (which & 1 != 0).then(|| SAVE.into()),
+        pak: (which & 2 != 0).then(|| Box::new(PAK)),
+    }
+}
+
+fn naming(saves: &Saves) -> Contract {
+    let mut start = String::from("start boot");
+    if let Some(save) = &saves.cartridge {
+        start += &format!(" save {}", pinch64_host::sha256_hex(save));
+    }
+    if let Some(pak) = &saves.pak {
+        start += &format!(" pak {}", pinch64_host::sha256_hex(&pak[..]));
+    }
+    Contract::parse(&agreed(2).to_text().replace("start boot", &start)).unwrap()
+}
+
 fn saved() -> Contract {
-    let named = format!("start boot save {}", pinch64_host::sha256_hex(SAVE));
-    Contract::parse(&agreed(2).to_text().replace("start boot", &named)).unwrap()
+    naming(&saves(3))
 }
 
 #[test]
-fn a_guest_that_agrees_gets_the_save_that_the_contract_names() {
-    let offer = |contract| Offer::new(contract, GUEST).unwrap();
-    for (contract, save) in [(agreed(2), SAVE), (saved(), &SAVE[1..])] {
-        let refused = offer(contract).with_save(save);
-        assert!(matches!(refused, Err(Error::Terms(_))));
+fn a_guest_gets_exactly_what_the_contract_names() {
+    let offer = |named: usize| Offer::new(naming(&saves(named)), GUEST).unwrap();
+    for named in 0..4 {
+        for given in 0..4 {
+            let offered = offer(named).with_saves(saves(given));
+            assert_eq!(offered.is_ok(), named == given, "{named} {given}");
+        }
+        let offered = offer(named).with_saves(saves(named)).unwrap();
+        let mut host = Host::open(&[HERE], 0, offered, Door::Invited).unwrap();
+        let guest = Guest::join(&host.invite(), SOON).unwrap();
+        let theirs = std::thread::spawn(move || {
+            let mut got = None;
+            let insert = |saves| {
+                got = Some(saves);
+                true
+            };
+            let room = guest.accept_unless(&naming(&saves(named)), insert, || false);
+            (room.unwrap().unwrap(), got)
+        });
+        let _ours = joined(&mut host);
+        let (_theirs, got) = theirs.join().unwrap();
+        assert_eq!(got, (named != 0).then(|| saves(named)));
+        // Others than it names break the protocol.
+        for other in (0..4).filter(|&other| other != named && other != 0) {
+            let mut offered = offer(named);
+            offered.saves = Some(saves(other).into());
+            let host = Host::open(&[HERE], 0, offered, Door::Invited).unwrap();
+            let guest = Guest::join(&host.invite(), SOON).unwrap();
+            let error = refusal(guest.accept(&naming(&saves(named))));
+            assert_eq!(error, Error::Gone(Reason::Broken), "{named} {other}");
+        }
     }
-    let given = || offer(saved()).with_save(SAVE).unwrap();
+}
+
+#[test]
+fn the_room_opens_once_the_guest_has_loaded_the_saves() {
+    let offer = |contract| Offer::new(contract, GUEST).unwrap();
+    let mut other = saves(3);
+    other.pak.as_mut().unwrap()[0] = 0;
+    let refused = offer(saved()).with_saves(other.clone());
+    assert!(matches!(refused, Err(Error::Terms(_))));
+    let given = || offer(saved()).with_saves(saves(3)).unwrap();
     // The host's measured delay keeps it.
     let mut host = Host::open(&[HERE], 0, given().fitting(), Door::Invited).unwrap();
     let invite = host.invite();
@@ -771,13 +826,13 @@ fn a_guest_that_agrees_gets_the_save_that_the_contract_names() {
     let (loads, loading) = std::sync::mpsc::channel();
     let (go, gone_on) = std::sync::mpsc::channel();
     let theirs = std::thread::spawn(move || {
-        let insert = |save: Box<[u8]>| {
-            loads.send(save).unwrap();
+        let insert = |saves: Saves| {
+            loads.send(saves).unwrap();
             gone_on.recv().unwrap()
         };
         guest.accept_unless(&contract, insert, || false).unwrap()
     });
-    assert_eq!(*loading.recv_timeout(SOON).unwrap(), *SAVE);
+    assert_eq!(loading.recv_timeout(SOON).unwrap(), saves(3));
     // The host does not start before the guest can.
     let early = host.wait(Duration::from_millis(300)).unwrap();
     assert!(matches!(early, Arrival::Nobody));
@@ -801,9 +856,9 @@ fn a_guest_that_agrees_gets_the_save_that_the_contract_names() {
     assert!(theirs.join().unwrap().unwrap().is_some());
 
     // Other bytes than it names break the protocol.
-    let mut other = given();
-    other.save = Some(SAVE[1..].into());
-    let host = Host::open(&[HERE], 0, other, Door::Invited).unwrap();
+    let mut wrong = given();
+    wrong.saves = Some(other.into());
+    let host = Host::open(&[HERE], 0, wrong, Door::Invited).unwrap();
     let guest = Guest::join(&host.invite(), SOON).unwrap();
     let error = refusal(guest.accept(&saved()));
     assert_eq!(error, Error::Gone(Reason::Broken));
@@ -811,9 +866,9 @@ fn a_guest_that_agrees_gets_the_save_that_the_contract_names() {
 
 /// As told apart by a guest that does not close the connection itself.
 #[test]
-fn a_guest_that_differs_gets_no_byte_of_the_save() {
+fn a_guest_that_differs_gets_no_byte_of_the_saves() {
     let offer = Offer::new(saved(), GUEST).unwrap();
-    let offer = offer.with_save(SAVE).unwrap();
+    let offer = offer.with_saves(saves(3)).unwrap();
     let host = Host::open(&[HERE], 0, offer, Door::Invited).unwrap();
     let invite = host.invite();
     let differs = alone(async move || {
