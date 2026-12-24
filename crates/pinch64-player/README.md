@@ -346,10 +346,11 @@ the source, active files, owner records and history.
   The latest four generations from before open or insertion also stay
   until a later one, since the version at open can itself be incomplete.
   Together these are up to nine generations. Rotation can temporarily need
-  room for ten plus active and staged files. After reopening, modification time helps select a verified
-  older copy. It cannot prove which version the user wants. An interrupted
-  replacement may leave extra files or a generation identical to the
-  active file.
+  room for ten plus active and staged files. The latest four can miss the
+  last whole save in rare cases, such as an end soon after such a restart.
+  After reopening, modification time helps select a verified older copy. It
+  cannot prove which version the user wants. An interrupted replacement may
+  leave extra files or a generation identical to the active file.
 - **Missing media.** A remaining history directory can reserve a slot.
   Refuse an implicit blank start in place of that history. Check the
   selected file against the slot and digest before recovery. A dedicated

@@ -307,9 +307,9 @@ impl SaveHistory {
     /// The first replacement still creates and validates the copy as usual.
     ///
     /// The existing file can itself be part of a save that an earlier mount did
-    /// not finish. That mount left up to three later parts beside the last whole
-    /// save: the two it kept, and one it had no time to remove. Keep its latest
-    /// four copies for this mount too.
+    /// not finish. That mount usually left up to three later parts beside the
+    /// last whole save: the two it kept, and one it had no time to remove. Keep
+    /// its latest four copies for this mount too.
     pub fn for_mounted_media(path: &Path, original: &[u8]) -> Self {
         let original = path
             .with_added_extension("previous")
