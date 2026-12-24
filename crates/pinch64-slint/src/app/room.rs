@@ -2467,8 +2467,7 @@ mod tests {
         } else {
             // Both agree on some of it by then, also when they run slowly.
             until(&|| host.app.borrow().view.revision.field >= 10);
-            // A save that keeps changing is written after 10 seconds.
-            assert!(!kept.with_extension("sav").exists());
+            // Also if a wait for the other player already wrote some.
             block();
             assert!(!host.ui.get_room().unkept);
             // Nothing is known yet, so it tries, and then asks.
