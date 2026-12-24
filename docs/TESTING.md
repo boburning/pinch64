@@ -2161,7 +2161,9 @@ from a route instead of a script. A route waits for the picture before it
 goes on, and records the request at which each named picture is first
 seen, so that the same route can run on two machines and
 [`route_compare.py`](../tools/bench/README.md#compare-one-route-on-two-machines)
-can compare when each action happened.
+can compare when each action happened. On the same two completed reports,
+[`route_audio.py`](../tools/bench/README.md#compare-audio-in-play)
+compares guest audio frame counts over equal field spans after a named action.
 
 A wait retimes input to follow the picture, which the rule in
 [Agent control](#agent-control-and-reproduction-qualification) forbids
