@@ -114,6 +114,9 @@ pub struct Desktop {
     picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
     /// A screenshot being written.
     screenshot: Option<shot::Pending>,
+    /// To say in a game that starts before Home was seen: its progress
+    /// can't be saved.
+    unwritable: Option<SharedString>,
     /// The last failed state write that was reported.
     state_unkept: u32,
     /// The hotkeys last given to the window.
@@ -199,10 +202,13 @@ impl Desktop {
         let recents = recent::Recents::load(&launch.profile, wakeup(ui.as_weak()));
         let profile = recovery::display(&launch.profile);
         // The player must not learn it from the first save that is lost.
-        let unwritable = launch.portable && !crate::startup::writable(&launch.profile);
-        if unwritable {
-            let text = ui.global::<crate::PlayerMessages>();
-            ui.set_settings_warning(text.invoke_portable_unwritable(profile.clone()));
+        let unwritable =
+            (launch.portable && !crate::startup::writable(&launch.profile)).then(|| {
+                let text = ui.global::<crate::PlayerMessages>();
+                text.invoke_portable_unwritable(profile.clone())
+            });
+        if let Some(warning) = &unwritable {
+            ui.set_settings_warning(warning.clone());
         }
         let desktop = Rc::new(RefCell::new(Self {
             player,
@@ -233,6 +239,7 @@ impl Desktop {
             told: (SharedString::default(), false),
             picture: None,
             screenshot: None,
+            unwritable: unwritable.clone().filter(|_| launch.game.is_some()),
             state_unkept: 0,
             hotkeys: None,
             setup: setup::Editor::new(settings.hardware, profile, launch.portable),
@@ -255,7 +262,7 @@ impl Desktop {
             && settings.hardware
             && desktop.borrow().recents.readable()
             && desktop.borrow().library.readable();
-        if !readable && !unwritable {
+        if !readable && unwritable.is_none() {
             ui.set_settings_warning(ui.global::<crate::PlayerMessages>().get_read_settings());
         }
         brand::connect(ui, launch.brand.as_deref());
@@ -1157,6 +1164,7 @@ impl Desktop {
         }
         self.advance_quick(ui);
         self.warn_unkept(ui);
+        self.warn_unwritable();
         self.finish_screenshot(ui);
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {
@@ -1214,6 +1222,14 @@ impl Desktop {
     /// it has one, or else the shared one.
     fn display_editable(&self) -> bool {
         (self.display_readable || self.view.own_display == Some(true)) && self.row_saving.is_none()
+    }
+
+    fn warn_unwritable(&mut self) {
+        if self.view.phase == Phase::Playing
+            && let Some(warning) = self.unwritable.take()
+        {
+            self.tell_for(warning, quick::OFFER);
+        }
     }
 
     fn project(&mut self, ui: &AppWindow) {

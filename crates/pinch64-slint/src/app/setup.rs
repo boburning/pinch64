@@ -320,6 +320,7 @@ impl Editor {
         self.view.live = false;
         self.view.room = false;
         self.view.focus = Action::Back;
+        self.view.folder_failed = false;
         self.view.port = 0;
         self.view.return_focus = false;
         self.view.status = Status::Ready;
@@ -356,8 +357,9 @@ impl Editor {
             self.view.receipt = super::cards::receipt(result);
             self.dirty = true;
         }
-        if self.folder.failed() && self.view.page == Page::Overview && !self.view.game {
-            self.view.status = Status::FolderFailed;
+        // It can come much later, so it must not replace another status.
+        if self.folder.failed() {
+            self.view.folder_failed = true;
             self.dirty = true;
         }
         if !std::mem::take(&mut self.dirty) {
@@ -623,6 +625,7 @@ impl super::Desktop {
             }
             Action::OpenProfile if home => {
                 panel.status = Status::Ready;
+                panel.folder_failed = false;
                 self.setup
                     .folder
                     .open(&self.profile, super::wakeup(ui.as_weak()));

@@ -61,7 +61,8 @@ with the profile.
 
 Start the player with `--portable`, or put a file named `pinch64-portable.txt`
 beside the application to do the same at every start. What is in the file does
-not matter. The profile is then the folder `Pinch64-profile` in the same place:
+not matter. If Windows hides file extensions, look that the name isn't
+`pinch64-portable.txt.txt`. The profile is then the folder `Pinch64-profile` in the same place:
 
 - in the folder of `pinch64.exe` on Windows
 - in the folder of the AppImage itself

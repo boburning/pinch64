@@ -16,7 +16,7 @@ export enum SetupChoice {
 }
 export enum SetupStatus {
     ready, saving, changed, saved-defaults, saved-game, overridden, failed, unsynced, unavailable, cleared, reset,
-    choosing, picker-failed, changing, pak-result, folder-failed,
+    choosing, picker-failed, changing, pak-result,
 }
 export struct SetupPort {
     mode: SetupChoice,
@@ -67,6 +67,8 @@ export struct SetupView {
     profile: string,
     /// That is beside the application.
     portable: bool,
+    /// The system could not show it.
+    folder-failed: bool,
     live: bool,
     /// The cheats page is for a game that this player hosts, which the room
     /// panel opens.
@@ -198,8 +200,8 @@ export component SetupPanel inherits FocusScope {
     private property <string> cheats-hint: @tr("Play with GameShark codes from a text file or a RetroArch .cht file. The game then uses its own copy of your saves, so cheats can’t change the ordinary ones. For a patched game, choose its patch, then the game.");
     private property <string> paused-hint: @tr("Start paused to copy saves before the game runs.");
     private property <string> buffered-hint: @tr("For homebrew that needs consecutive EEPROM writes. Start paused and skip the programming delay for this session only.");
-    private property <string> profile-hint: root.setup.status == SetupStatus.folder-failed
-            ? @tr("Couldn’t open the folder. Open it in your file manager: {}", root.setup.profile)
+    private property <string> profile-hint: root.setup.folder-failed
+            ? @tr("Couldn’t open the profile folder: {}", root.setup.profile)
         : root.setup.portable ? @tr("Portable: saves and settings are beside Pinch64, in {}", root.setup.profile)
         : @tr("Saves and settings are in {}", root.setup.profile);
     private property <string> cards-hint: @tr("A copy may use a different free slot. A set can fill several slots. To keep the original slot, choose Restore previous card…");
@@ -706,7 +708,7 @@ export component SetupPanel inherits FocusScope {
                     clicked(token) => { root.action(SetupAction.open-buffered, 0, SetupChoice.auto, token); }
                 }
                 if root.overview && !root.setup.game : Detail {
-                    color: root.setup.status == SetupStatus.folder-failed ? Theme.error : Theme.secondary;
+                    color: root.setup.folder-failed ? Theme.error : Theme.secondary;
                     text: root.profile-hint;
                 }
                 if root.overview && !root.setup.game : Setting {

@@ -97,7 +97,11 @@ fn package(program: &Path, var: impl Fn(&str) -> Option<OsString>) -> Option<Pat
 pub fn writable(profile: &Path) -> bool {
     for folder in profile.ancestors() {
         match fs::metadata(folder) {
-            Ok(it) => return it.is_dir() && tempfile::tempfile_in(folder).is_ok(),
+            Ok(it) if !it.is_dir() => return false,
+            Ok(_) if folder == profile => return tempfile::tempfile_in(folder).is_ok(),
+            Ok(_) => return tempfile::tempdir_in(folder).is_ok_and(|it| it.close().is_ok()),
+            // A link to a place that is not there now.
+            Err(_) if fs::symlink_metadata(folder).is_ok() => return false,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return false,
         }
@@ -128,8 +132,17 @@ impl Options {
                 let error = "Cannot locate the application's folder. Specify --profile.";
                 return Err(io::Error::other(error));
             }
-            // Not knowing is no reason to use another profile.
-            let marked = |folder: &PathBuf| folder.join(PORTABLE).try_exists();
+            // If this can't be told, using another profile would be a guess.
+            let marked = |folder: &PathBuf| {
+                let marker = folder.join(PORTABLE);
+                let error = |error| {
+                    let marker = marker.display();
+                    io::Error::other(format!(
+                        "Cannot check {marker}: {error}. Remove it or specify --profile."
+                    ))
+                };
+                marker.try_exists().map_err(error)
+            };
             let chosen = self.portable || folder.as_ref().map_or(Ok(false), marked)?;
             folder.filter(|_| chosen)
         };
@@ -285,6 +298,15 @@ mod tests {
         let start = resolve(&["--profile", "/own"], Some(app.clone())).unwrap();
         assert_eq!(start.profile, std::path::absolute("/own").unwrap());
         assert!(!start.portable);
+        #[cfg(unix)]
+        {
+            let odd = folder.path().join("odd");
+            fs::create_dir(&odd).unwrap();
+            let marker = odd.join("pinch64-portable.txt");
+            std::os::unix::fs::symlink(&marker, &marker).unwrap();
+            let error = resolve(&[], Some(odd)).err().unwrap().to_string();
+            assert!(error.contains("pinch64-portable.txt"));
+        }
         // A second copy of the application is on its own.
         let other = resolve(&[], Some(folder.path().join("other"))).unwrap();
         assert!(!other.portable);
@@ -328,5 +350,20 @@ mod tests {
         fs::write(folder.path().join("new"), "a file").unwrap();
         assert!(!writable(&profile));
         assert!(!writable(&folder.path().join("new")));
+        let made = folder.path().join("made");
+        fs::create_dir(&made).unwrap();
+        assert!(writable(&made));
+        assert_eq!(fs::read_dir(&made).unwrap().count(), 0);
+        #[cfg(unix)]
+        {
+            let link = folder.path().join("link");
+            std::os::unix::fs::symlink(folder.path().join("unplugged"), &link).unwrap();
+            assert!(!writable(&link));
+        }
+        // Folders in which nobody can make anything, not even root.
+        #[cfg(target_os = "linux")]
+        for folder in ["/proc", "/proc/Pinch64-profile"] {
+            assert!(!writable(Path::new(folder)));
+        }
     }
 }

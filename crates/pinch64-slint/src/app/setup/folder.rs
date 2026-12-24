@@ -57,7 +57,12 @@ fn open(folder: &Path) -> io::Result<()> {
 
 #[cfg(not(windows))]
 fn open(folder: &Path) -> io::Result<()> {
-    let status = Command::new("xdg-open")
+    run("xdg-open", folder)
+}
+
+#[cfg(not(windows))]
+fn run(program: &str, folder: &Path) -> io::Result<()> {
+    let status = Command::new(program)
         .arg(folder)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -79,17 +84,18 @@ mod tests {
 
     use crate::app::Desktop;
     use crate::startup::Startup;
-    use crate::{AppWindow, SetupStatus};
+    use crate::{AppWindow, SetupPage, SetupStatus};
 
     fn connect(
         profile: &std::path::Path,
         portable: bool,
+        game: Option<std::path::PathBuf>,
     ) -> (AppWindow, std::rc::Rc<std::cell::RefCell<Desktop>>) {
         let ui = AppWindow::new().unwrap();
         let startup = Startup {
             profile: profile.to_owned(),
             brand: None,
-            game: None,
+            game,
             portable,
             exit_after_game: false,
             fullscreen: false,
@@ -116,6 +122,15 @@ mod tests {
         description.unwrap_or_default().into()
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_is_open_if_the_system_says_so() {
+        let folder = std::path::Path::new("/");
+        assert!(super::run("true", folder).is_ok());
+        assert!(super::run("false", folder).is_err());
+        assert!(super::run("pinch64-no-such-program", folder).is_err());
+    }
+
     #[test]
     fn the_player_sees_which_profile_is_used_and_whether_it_works() {
         i_slint_backend_testing::init_no_event_loop();
@@ -124,7 +139,7 @@ mod tests {
         std::fs::write(&file, "").unwrap();
         let profile = file.join("Pinch64-profile");
         for portable in [true, false] {
-            let (ui, app) = connect(&profile, portable);
+            let (ui, app) = connect(&profile, portable, None);
             let place = super::super::super::recovery::display(&profile);
             let warning = ui.get_settings_warning();
             assert_eq!(warning.contains(&*place), portable, "{warning}");
@@ -146,7 +161,7 @@ mod tests {
             assert!(told.contains(&*place));
             assert_eq!(told.contains("Portable"), portable);
             let start = Instant::now();
-            while ui.get_setup().status != SetupStatus::FolderFailed {
+            while !ui.get_setup().folder_failed {
                 assert!(start.elapsed() < Duration::from_secs(20));
                 std::thread::sleep(Duration::from_millis(5));
                 app.borrow_mut().observe(&ui, false);
@@ -154,13 +169,56 @@ mod tests {
             settle();
             let row = ElementHandle::find_by_accessible_label(&ui, "Open profile folder");
             let told = row.last().unwrap().accessible_description().unwrap();
-            assert!(told.contains("Couldn’t open the folder") && told.contains(&*place));
+            assert!(told.contains("Couldn’t open the profile folder") && told.contains(&*place));
+
+            // It can fail while the player chooses a file, whose answer
+            // still counts.
+            {
+                let mut desktop = app.borrow_mut();
+                let key = ui.get_setup().key;
+                let desktop = &mut *desktop;
+                let open = crate::SetupAction::OpenCheats;
+                assert!(
+                    desktop
+                        .setup
+                        .begin_launch(&desktop.view, open, key)
+                        .is_some()
+                );
+                let (answer, opened) = std::sync::mpsc::channel();
+                answer.send(false).unwrap();
+                desktop.setup.folder.0 = Some(opened);
+                desktop.observe(&ui, false);
+                assert_eq!(ui.get_setup().status, SetupStatus::Choosing);
+                assert!(ui.get_setup().folder_failed);
+                assert!(desktop.setup.finish_launch(&desktop.view, &Ok(Some(()))));
+                desktop.observe(&ui, false);
+                assert_eq!(ui.get_setup().page, SetupPage::Closed);
+                // The next visit starts anew.
+                assert!(desktop.setup.open(&desktop.view));
+                desktop.observe(&ui, false);
+                assert!(!ui.get_setup().folder_failed);
+            }
             app.borrow_mut().closing = true;
             drop(Desktop::finish(app));
         }
-        let (ui, app) = connect(&folder.path().join("fine"), true);
+        let (ui, app) = connect(&folder.path().join("fine"), true, None);
         assert!(ui.get_settings_warning().is_empty());
         drop(Desktop::finish(app));
         assert!(!folder.path().join("fine").exists());
+        // A game that was named at the start hides Home, so it says it once.
+        for (portable, told) in [(true, true), (false, false)] {
+            let game = folder.path().join("game.z64");
+            let (_ui, app) = connect(&profile, portable, Some(game));
+            let mut desktop = app.borrow_mut();
+            desktop.view.phase = pinch64_player::Phase::Playing;
+            desktop.notice = None;
+            desktop.warn_unwritable();
+            assert_eq!(desktop.notice.take().is_some(), told);
+            desktop.warn_unwritable();
+            assert!(desktop.notice.is_none());
+            desktop.view.phase = pinch64_player::Phase::Home;
+            drop(desktop);
+            drop(Desktop::finish(app));
+        }
     }
 }
