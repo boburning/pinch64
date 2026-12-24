@@ -579,12 +579,14 @@ export component RoomMenu inherits Frame {
                 description: root.reconnect == "" ? reason.text : reason.text + " " + root.reconnect;
                 primary: true;
                 enabled: root.enabled;
-                init => { if (!root.return-to-gamepads) { self.focus(); } }
+                // The row to return to is not there without a link.
+                init => { if (!root.return-to-gamepads || root.away) { self.focus(); } }
                 // Some of the other rows, one of which can have the focus,
                 // go away or come with the link. Not once the menu closes with
-                // it, when the game takes the focus.
+                // it, when the game takes the focus, or the game stops, when
+                // this row goes away too.
                 private property <bool> away: root.away;
-                changed away => { if (root.room.menu) { self.focus(); } }
+                changed away => { if (root.room.menu && !root.stopped) { self.focus(); } }
                 clicked => { root.action(RoomAction.resume, ""); }
             }
             if root.away && !root.asking : Action {

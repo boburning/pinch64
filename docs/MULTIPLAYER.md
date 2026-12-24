@@ -652,12 +652,13 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   that did not hear that it was let in says so and tries again.
   A new connection is needed because QUIC probes an old one at growing
   intervals: over a loopback relay, a break of 3 or 9 seconds took over 5
-  seconds more to notice, and one of 14 or 25 seconds more than 40. There is no limit:
-  either player can choose to go on alone, which can't be undone. A host that did
-  so tells the guest whenever it comes back, until its own game ends. A guest that
-  did so, a game that ended while the link was cut, or a program that ended
-  without a word leaves the other player waiting until that one chooses too. A guest that the host hears before it noticed the break is
-  refused and tries again.
+  seconds more to notice, and one of 14 or 25 seconds more than 40. There is
+  no limit: either player can choose to go on alone, which can't be undone. A
+  host that did so tells the guest whenever it comes back, until its own game
+  ends. A guest that did so, a game that ended while the link was cut, or a
+  program that ended without a word leaves the other player waiting until
+  that one chooses too. A guest that the host hears before it noticed the
+  break is refused and tries again.
 - **Parting.** When the other player leaves, or this one goes on alone, the
   remaining entries apply and then the other's ports stay connected
   with the controllers at rest. With two players no agreement is needed:

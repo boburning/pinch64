@@ -23,8 +23,8 @@
 //! On a difference the host closes the connection in place of its next one.
 //!
 //! A guest whose link was cut opens a new connection with one stream. It sends
-//! the 32-byte [`Key`] and the host nothing, which goes on with the room. A
-//! host that went on alone closes the connection with [`OVER`], and a guest
+//! the 32-byte [`Key`], and the host answers with an empty message, which goes
+//! on with the room. A host that went on alone closes the connection with [`OVER`], and a guest
 //! that did not hear the answer in time with [`AGAIN`].
 
 use std::cell::RefCell;

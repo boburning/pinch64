@@ -1137,6 +1137,36 @@ fn a_player_goes_on_without_one_whose_link_is_cut_only_when_told() {
     assert!(!theirs.away());
 }
 
+/// The host says that it went on alone each time its guest comes.
+#[test]
+fn a_guest_who_does_not_hear_that_the_room_is_over_asks_again() {
+    let set = |switch: &std::sync::atomic::AtomicBool, on| {
+        switch.store(on, std::sync::atomic::Ordering::Relaxed);
+    };
+    let (cable, mut ours, mut theirs) = cabled();
+    both(&mut ours, &mut theirs, 0);
+    cable.cut(true);
+    until_away(&ours, true);
+    until_away(&theirs, true);
+    ours.go_on();
+    until_away(&ours, false);
+    set(&cable.slow, true);
+    cable.cut(false);
+    // Time for a try, whose handshake takes 0.1 seconds, and none for more
+    // than some of them to be heard.
+    std::thread::sleep(Duration::from_millis(350));
+    set(&cable.deaf, true);
+    std::thread::sleep(Duration::from_secs(3));
+    set(&cable.slow, false);
+    set(&cable.deaf, false);
+    let begun = Instant::now();
+    while theirs.departed().is_none() {
+        assert!(begun.elapsed() < SOON, "still waits");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(theirs.departed(), Some(Reason::Left));
+}
+
 /// Neither the invitation nor a guess brings a stranger into a room that
 /// waits for its guest.
 #[test]

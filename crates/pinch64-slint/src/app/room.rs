@@ -1211,6 +1211,42 @@ mod tests {
         assert!(rig.find("Connection lost").is_some());
         rig.tap(Key::Return);
         assert_eq!(seen.take(), [RoomAction::Resume]);
+        // Also after a visit to the gamepads, whose row is not there now.
+        room.away = false;
+        play(&room);
+        let visited = |visited| {
+            let mut pads = rig.ui.get_gamepads();
+            pads.return_focus = visited;
+            rig.ui.set_gamepads(pads);
+        };
+        visited(true);
+        rig.press("Restart game…");
+        room.away = true;
+        play(&room);
+        rig.tap(Key::Return);
+        assert_eq!(seen.take(), [RoomAction::Resume]);
+        visited(false);
+
+        // The games can turn out to differ just as the link comes back. Only
+        // one row is left then.
+        for (steps, away) in [(0, false), (1, false), (2, false), (0, true), (1, true)] {
+            room.away = false;
+            play(&room);
+            room.away = true;
+            play(&room);
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(800));
+            settle();
+            for _ in 0..steps {
+                rig.tap(Key::Tab);
+            }
+            room.away = away;
+            let problem = Problem::Room(RoomProblem::Parted);
+            let stopped = Some(room.clone());
+            rig.see(Phase::Interrupted, Pending::None, problem, stopped);
+            settle();
+            rig.tap(Key::Return);
+            assert_eq!(seen.take(), [RoomAction::End], "{steps} {away}");
+        }
         rig.finish();
     }
 
@@ -2208,19 +2244,30 @@ mod tests {
         // Going on alone also ends a pause.
         host.app.borrow_mut().request(&host.ui, Intent::Pause);
         until(&|| paused(&host) && paused(&guest));
+        guest.press("Gamepads…");
         cut.store(true, Ordering::Relaxed);
         until(&|| away(&host) && away(&guest));
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(800));
         settle();
-        guest.press("Play on without them");
-        until(&|| playing(&guest) && guest.ui.get_room().departed);
-        assert!(!guest.ui.get_room().menu && guest.ui.get_game_focused());
-        assert!(paused(&host) && !host.ui.get_room().departed);
+        host.press("Play on without them");
+        until(&|| playing(&host) && host.ui.get_room().departed);
+        assert!(!host.ui.get_room().menu && host.ui.get_game_focused());
+        assert!(paused(&guest) && !guest.ui.get_room().departed);
+        // The panel over the menu closes first, and then the keys work there.
+        assert!(guest.ui.get_gamepads().showing);
+        guest.tap(Key::Escape);
+        settle();
+        assert!(!guest.ui.get_gamepads().showing);
+        assert!(guest.find("Connection lost").is_some());
+        guest.tap(Key::Return);
+        until(&|| playing(&guest));
+        assert!(guest.ui.get_room().away && !guest.ui.get_room().menu);
         for rig in [&host, &guest] {
-            if playing(rig) {
-                rig.app.borrow_mut().request(&rig.ui, Intent::Pause);
-                until(&|| paused(rig));
-            }
+            // One that waits cannot pause, but the menu opens.
+            rig.app.borrow_mut().request(&rig.ui, Intent::Pause);
+            until(&|| paused(rig) || away(rig));
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(800));
+            settle();
             rig.press("End game");
             until(&|| !rig.ui.get_room().playing);
         }
