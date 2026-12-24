@@ -1247,7 +1247,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         if let Some(interval) = options.cpu_interval.filter(|i| i.after_request == index) {
             interval_start = Some(interval.begin(native.as_mut().expect("native engine required")));
         }
-        if options.controller_polls {
+        // A route that counts reads observes them as --controller-polls does.
+        if options.controller_polls || route.as_ref().is_some_and(route::Run::counts_reads) {
             session.begin_controller_polls();
         }
         let mut ports = script.as_ref().map_or_else(
@@ -1368,7 +1369,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         // Only this request's own picture: `last` may be an older one.
         let picture = pictures.observe(index, digest.as_ref().and(last.as_ref()));
         if let Some(route) = &mut route {
-            route.observe(index, ticks, digest.as_ref().and(last.as_ref()));
+            // The connected button reads of controller 1 in this request:
+            // none outside an observation, which only a route that counts
+            // reads or --controller-polls begins.
+            let reads = session
+                .machine()
+                .cartridge_polls(0)
+                .map_or(0, |polls| polls.count);
+            route.observe(index, ticks, digest.as_ref().and(last.as_ref()), reads);
         }
         let polls = options.controller_polls.then(|| {
             Box::new(std::array::from_fn(|port| {

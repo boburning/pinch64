@@ -43,14 +43,34 @@
 //! `end F` is the last line: the run performs the requests before the
 //! last segment's field `F` and stops.
 //!
+//! `count reads`, as the first line of a segment, counts that segment's
+//! fields in reads of controller 1 since the segment's first request,
+//! and not in requests: the fields of its script lines, the field at
+//! which a mark or its wait is armed, a wait's `loop L` and `end F`. Most
+//! games sample their controllers once for each of their frames, so
+//! input counted in reads lands on the same frame of play however many
+//! requests the game takes for it. A request has the controllers of the
+//! script at the reads counted so far, and the count then goes up by the
+//! connected button reads of controller 1 issued in that request. A wait
+//! or mark is armed at the first request that begins with the count at
+//! or past its field. `end F` stops the run after the request in which
+//! the count reaches `F`, and that request arms every mark its reads
+//! stepped over, so a route never completes with a mark it did not
+//! compare. One request holds one value: where it holds two reads and
+//! the script gives the second, before `end F`, other controllers, that
+//! read is counted as late. `hold`, `max` and every reported request
+//! stay requests.
+//!
 //! A distance is [`Signature::distance_in`] over the region, or over the
 //! whole picture, and `tol 6.00` allows a distance of 600. A request
 //! without a picture matches nothing and ends a row of matches. Every
 //! reported request is counted from 0, like script fields.
 //!
 //! The route reads each request's scan-out after the request and chooses
-//! only the controllers of the next one. It reads nothing of the guest and
-//! advances no time.
+//! only the controllers of the next one. For a segment that counts reads
+//! it also takes how many times the request read controller 1, which the
+//! run observes as `--controller-polls` does. It reads nothing else of
+//! the guest and advances no time.
 //!
 //! A number the route parser reads has one spelling: decimal digits with
 //! no sign and no leading zero. That is every field that starts a line,
@@ -106,7 +126,9 @@ pub struct RouteOptions {
     /// Take the controllers from this route file instead of a script: a
     /// `pinch64-route 1` file of script segments, each ended by a `wait`
     /// for a picture, with `mark` lines that record when a picture is
-    /// first seen, and a last `end` line (docs/TESTING.md, "Routes"). The
+    /// first seen, and a last `end` line (docs/TESTING.md, "Routes"). A
+    /// segment that begins with `count reads` counts its fields in reads
+    /// of controller 1 and not in requests. The
     /// run stops at the route's end, and --fields is the most requests it
     /// may take. A wait that times out stops the run. That, a mark that is
     /// not seen and a route that does not reach its end each fail the run.
@@ -408,6 +430,9 @@ enum Exit {
 #[derive(Debug)]
 struct Segment {
     script: Script,
+    /// Whether its fields count reads of controller 1 (`count reads`), and
+    /// not requests.
+    reads: bool,
     /// The marks armed in this segment: each field and action, in order.
     marks: Vec<(u32, usize)>,
     exit: Exit,
@@ -425,6 +450,8 @@ struct Body {
     latest: Option<u32>,
     /// The field of the latest change line of each controller.
     changed: [Option<u32>; 4],
+    /// Whether the segment began with `count reads`.
+    reads: bool,
 }
 
 /// What a field must be, as every number the route parser reads.
@@ -435,6 +462,18 @@ const FIELD_NUMBER: &str =
 const SCRIPT_LINE: &str = "expected a script line (`FIELD 0xBUTTONS X Y`, `FIELD none`, `FIELD port P 0xBUTTONS X Y` or `FIELD port P none`) or `FIELD wait|mark NAME picture ...`";
 
 impl Body {
+    /// Take the line `count reads`, which is the segment's first.
+    fn count_reads(&mut self) -> Result<(), String> {
+        if self.reads {
+            return Err("`count reads` is given twice in the segment".into());
+        }
+        if self.latest.is_some() {
+            return Err("`count reads` comes before the other lines of its segment".into());
+        }
+        self.reads = true;
+        Ok(())
+    }
+
     /// Take a line at `field`, which must not come before an earlier one.
     fn advance(&mut self, field: u32) -> Result<(), String> {
         match self.latest {
@@ -475,6 +514,13 @@ impl Body {
                 controller + 1
             ));
         }
+        // The reads counted are those of a connected controller 1.
+        if self.reads && matches!(words, [_, "none"]) {
+            return Err(
+                "controller 1 stays plugged in while a segment counts its reads (`count reads`)"
+                    .into(),
+            );
+        }
         self.changed[controller] = Some(field);
         self.text.push_str(&line);
         self.text.push('\n');
@@ -488,6 +534,7 @@ impl Body {
         let script = Script::parse(&body.text).map_err(|error| body.renumber(&error))?;
         Ok(Segment {
             script,
+            reads: body.reads,
             marks: body.marks,
             exit,
         })
@@ -597,6 +644,15 @@ impl Route {
                         "expected one `program SHA256` and at most one `grid COLUMNSxROWS`".into(),
                     ));
                 }
+                ["count", "reads"] => {
+                    started = true;
+                    body.count_reads().map_err(fail)?;
+                }
+                ["count", ..] => {
+                    return Err(fail(
+                        "expected `count reads` alone, as the first line of its segment".into(),
+                    ));
+                }
                 ["end", end] => {
                     let end = field(end)?;
                     if body.latest.is_some_and(|latest| latest >= end) {
@@ -646,7 +702,7 @@ impl Route {
                 }
                 _ => {
                     return Err(fail(
-                        "expected `program SHA256`, `grid COLUMNSxROWS`, a script line such as `FIELD 0xBUTTONS X Y`, `FIELD wait|mark NAME picture ...` or `end FIELD`".into(),
+                        "expected `program SHA256`, `grid COLUMNSxROWS`, `count reads`, a script line such as `FIELD 0xBUTTONS X Y`, `FIELD wait|mark NAME picture ...` or `end FIELD`".into(),
                     ));
                 }
             }
@@ -768,9 +824,47 @@ enum Stop {
     TimedOut,
 }
 
+/// What the report says of the segments that count reads.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
+struct Reads {
+    /// The segments that count reads and had a request.
+    segments: u32,
+    /// The reads of controller 1 counted in them.
+    counted: u64,
+    /// Those of them that a request held after its first and before
+    /// `end F`, for which the script gives other controllers than the
+    /// request had.
+    late: u64,
+}
+
+impl Segment {
+    /// The field whose input the request has that begins `position`
+    /// fields into the segment: requests, or reads if it counts them.
+    fn field_at(&self, position: u64) -> u64 {
+        match self.exit {
+            // A pending wait with a loop goes round the fields before it.
+            Exit::Wait {
+                field: wait,
+                repeat_from: Some(from),
+                ..
+            } if position >= u64::from(wait) => {
+                let (wait, from) = (u64::from(wait), u64::from(from));
+                from + (position - wait) % (wait - from)
+            }
+            Exit::Wait { .. } | Exit::End(_) => position,
+        }
+    }
+
+    /// Controllers 1 to 4 for the request that begins at `position`.
+    fn ports_at(&self, position: u64) -> [Option<ControllerState>; 4] {
+        self.script.ports_at(self.field_at(position))
+    }
+}
+
 /// A route's position in a run: which segment it is in, where that
 /// started and what its actions have seen. It takes each request's
-/// signature and gives the controllers of the next request.
+/// signature and reads of controller 1, and gives the controllers of the
+/// next request.
 #[derive(Debug)]
 struct Runner {
     route: Route,
@@ -778,8 +872,13 @@ struct Runner {
     segment: usize,
     /// The request of the current segment's field 0.
     start: u32,
+    /// The reads of controller 1 that the requests of the current segment
+    /// completed, if it counts them.
+    counted: u64,
     /// The progress of each of the route's actions.
     progress: Vec<Progress>,
+    /// What the segments that count reads counted, if the route has one.
+    reads: Option<Reads>,
     stop: Option<Stop>,
 }
 
@@ -787,45 +886,79 @@ impl Runner {
     fn new(route: Route) -> Self {
         Self {
             progress: route.actions.iter().map(|_| Progress::default()).collect(),
+            reads: route
+                .segments
+                .iter()
+                .any(|segment| segment.reads)
+                .then(Reads::default),
             route,
             segment: 0,
             start: 0,
+            counted: 0,
             stop: None,
+        }
+    }
+
+    /// How far into the current segment `request` begins: in reads of
+    /// controller 1 if the segment counts them, and in requests if not.
+    fn position(&self, request: u32) -> u64 {
+        if self.route.segments[self.segment].reads {
+            self.counted
+        } else {
+            u64::from(request - self.start)
         }
     }
 
     /// Controllers 1 to 4 for `request`, which is the next one.
     fn ports(&self, request: u32) -> [Option<ControllerState>; 4] {
-        let segment = &self.route.segments[self.segment];
-        let field = request - self.start;
-        let field = match segment.exit {
-            // A pending wait with a loop goes round the fields before it.
-            Exit::Wait {
-                field: wait,
-                repeat_from: Some(from),
-                ..
-            } if field >= wait => from + (field - wait) % (wait - from),
-            Exit::Wait { .. } | Exit::End(_) => field,
-        };
-        segment.script.ports_at(u64::from(field))
+        self.route.segments[self.segment].ports_at(self.position(request))
     }
 
     /// Take the signature of the picture that `request` scanned out, if
-    /// it did, with the guest time after it: arm the actions of its field,
-    /// compare the armed ones and move to the next segment or stop.
-    fn observe(&mut self, request: u32, ticks: u64, picture: Option<&Signature>) {
+    /// it did, with the guest time after it and how many connected button
+    /// reads of controller 1 it completed: arm the actions whose field it
+    /// began at or past, compare the armed ones, count the reads and move
+    /// to the next segment or stop.
+    fn observe(&mut self, request: u32, ticks: u64, picture: Option<&Signature>, reads: u64) {
         if self.stop.is_some() {
             return;
         }
+        let position = self.position(request);
         let segment = &self.route.segments[self.segment];
-        let field = request - self.start;
+        // A request is one field of a segment that counts requests.
+        let step = if segment.reads { reads } else { 1 };
+        let after = position.saturating_add(step);
+        // The fields before `end` are the segment's: a read at or past it
+        // has no input of the script to miss.
+        let end = match segment.exit {
+            Exit::End(end) => u64::from(end),
+            Exit::Wait { .. } => u64::MAX,
+        };
+        if segment.reads
+            && let Some(counts) = &mut self.reads
+        {
+            counts.segments += u32::from(request == self.start);
+            counts.counted = counts.counted.saturating_add(reads);
+            // The request held one value: that of its first read.
+            let held = segment.ports_at(position);
+            let late = (1..reads)
+                .map(|read| position.saturating_add(read))
+                .filter(|&field| field < end && segment.ports_at(field) != held)
+                .count();
+            counts.late = counts.late.saturating_add(late as u64);
+        }
         let wait = match segment.exit {
             Exit::Wait { field, action, .. } => Some((field, action)),
             Exit::End(_) => None,
         };
+        // Requests come to each field in turn. Reads can step over one,
+        // and the request whose reads reach `end` is the last that can
+        // look: it arms every mark the segment has left, so that a route
+        // never completes with a mark it did not compare.
+        let last = segment.reads && after >= end;
         let due = segment.marks.iter().copied().chain(wait);
-        for (_, action) in due.filter(|&(at, _)| at == field) {
-            self.progress[action].armed = Some(request);
+        for (_, action) in due.filter(|&(at, _)| last || u64::from(at) <= position) {
+            self.progress[action].armed.get_or_insert(request);
         }
         for (action, progress) in self.route.actions.iter().zip(&mut self.progress) {
             progress.see(action, request, ticks, picture);
@@ -835,17 +968,21 @@ impl Runner {
                 Some(Outcome::Matched(_)) => {
                     self.segment += 1;
                     self.start = request + 1;
+                    self.counted = 0;
                     // A segment that ends at its field 0 has no request.
                     if matches!(self.route.segments[self.segment].exit, Exit::End(0)) {
                         self.stop = Some(Stop::Ended);
                     }
                 }
                 Some(Outcome::Expired) => self.stop = Some(Stop::TimedOut),
+                None if segment.reads => self.counted = after,
                 None => {}
             },
-            Exit::End(end) => {
-                if field + 1 >= end {
+            Exit::End(_) => {
+                if after >= end {
                     self.stop = Some(Stop::Ended);
+                } else if segment.reads {
+                    self.counted = after;
                 }
             }
         }
@@ -904,6 +1041,7 @@ impl Runner {
             grid: self.route.grid.to_string(),
             status,
             actions,
+            reads: self.reads,
             script_out: None,
         }
     }
@@ -925,9 +1063,22 @@ impl Run<'_> {
         self.pending
     }
 
-    /// Take the picture that `request` scanned out, if it did, and the
-    /// guest time after it.
-    pub(super) fn observe(&mut self, request: u32, ticks: u64, picture: Option<&Scanout>) {
+    /// Whether a segment of the route counts reads of controller 1, so
+    /// that the run must observe them.
+    pub fn counts_reads(&self) -> bool {
+        self.runner.reads.is_some()
+    }
+
+    /// Take the picture that `request` scanned out, if it did, the guest
+    /// time after it and how many connected button reads of controller 1
+    /// it completed.
+    pub(super) fn observe(
+        &mut self,
+        request: u32,
+        ticks: u64,
+        picture: Option<&Scanout>,
+        reads: u64,
+    ) {
         // Only a request that was performed is part of the resolved script.
         if let Some((_, recorder)) = &mut self.script_out {
             recorder.record(u64::from(request), self.pending);
@@ -936,7 +1087,8 @@ impl Run<'_> {
         let signature = picture.and_then(|picture| {
             Signature::of_rgb(grid, picture.width, picture.height, &picture.rgb)
         });
-        self.runner.observe(request, ticks, signature.as_ref());
+        self.runner
+            .observe(request, ticks, signature.as_ref(), reads);
     }
 
     /// Whether the route asks for no further request.
@@ -1067,6 +1219,9 @@ pub struct Report {
     grid: String,
     status: RouteStatus,
     actions: Vec<ActionReport>,
+    /// Only of a route with a segment that counts reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reads: Option<Reads>,
     #[serde(skip_serializing_if = "Option::is_none")]
     script_out: Option<ScriptOut>,
 }
@@ -1119,7 +1274,8 @@ impl Report {
         problems
     }
 
-    /// The `Route` line, one `Action` line for each action and, with
+    /// The `Route` line, one `Action` line for each action, the `Route
+    /// reads` line of a route with a segment that counts reads and, with
     /// `--route-script-out`, the `Route script` line.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = vec![format!(
@@ -1152,6 +1308,12 @@ impl Report {
                 (None, None) => line += &format!(" {}", action.status.name()),
             }
             line
+        }));
+        lines.extend(self.reads.iter().map(|reads| {
+            format!(
+                "Route reads segments {} counted {} late {}",
+                reads.segments, reads.counted, reads.late
+            )
         }));
         lines.extend(self.script_out.iter().map(|out| match &out.sha256 {
             Some(sha256) => format!(
@@ -1201,18 +1363,32 @@ mod tests {
     /// Follow `route` over the pictures of requests 0, 1 and so on, until
     /// it stops or they run out. Returns controller 1's buttons for each
     /// request performed, and the route's position. The guest time after
-    /// request `n` is `1000 + 10 * n`.
+    /// request `n` is `1000 + 10 * n`. Each request reads controller 1
+    /// once, as a game does in play.
     fn follow(route: Route, pictures: &[Option<(u8, u8)>]) -> (Vec<u16>, Runner) {
+        follow_reads(route, pictures, &[])
+    }
+
+    /// As [`follow`], where request `n` reads controller 1 `reads[n]`
+    /// times, and once past the end of `reads`.
+    fn follow_reads(
+        route: Route,
+        pictures: &[Option<(u8, u8)>],
+        reads: &[u64],
+    ) -> (Vec<u16>, Runner) {
         let mut runner = Runner::new(route);
         let mut buttons = Vec::new();
-        for (request, picture) in (0..).zip(pictures) {
+        for (request, picture) in pictures.iter().enumerate() {
             if runner.stop.is_some() {
                 break;
             }
+            let reads = reads.get(request).copied().unwrap_or(1);
+            let request = request as u32;
             let [first, ..] = runner.ports(request);
             buttons.push(first.expect("controller 1 stays connected").buttons);
             let picture = picture.and_then(|(left, right)| cells(left, right));
-            runner.observe(request, 1000 + 10 * u64::from(request), picture.as_ref());
+            let ticks = 1000 + 10 * u64::from(request);
+            runner.observe(request, ticks, picture.as_ref(), reads);
         }
         (buttons, runner)
     }
@@ -1657,7 +1833,7 @@ mod tests {
         let second: Vec<bool> = (0..9)
             .map(|request| {
                 let [_, second, ..] = runner.ports(request);
-                runner.observe(request, 0, None);
+                runner.observe(request, 0, None, 1);
                 second.is_some()
             })
             .collect();
@@ -1702,15 +1878,547 @@ mod tests {
         let pad = |buttons, x, y| Some(ControllerState { buttons, x, y });
         let door = cells(100, 100);
         assert_eq!(runner.ports(0), [pad(1, 5, -5), pad(2, 0, 0), None, None]);
-        runner.observe(0, 0, door.as_ref());
+        runner.observe(0, 0, door.as_ref(), 1);
         assert_eq!(runner.ports(1), [pad(1, 5, -5), pad(2, 0, 0), None, None]);
-        runner.observe(1, 0, door.as_ref());
+        runner.observe(1, 0, door.as_ref(), 1);
         // The second segment starts at rest, with only controller 1.
         assert_eq!(runner.ports(2), [pad(0, 0, 0), None, None, None]);
-        runner.observe(2, 0, None);
+        runner.observe(2, 0, None, 1);
         assert_eq!(runner.ports(3), [None, None, None, pad(4, 0, 0)]);
-        runner.observe(3, 0, None);
+        runner.observe(3, 0, None, 1);
         assert_eq!(runner.stop, Some(Stop::Ended));
+    }
+
+    /// A segment whose fields count reads: buttons 1 from its field 0, 2
+    /// from field 2 and 4 from field 3, and the end at field 5.
+    const READ_ROUTE: &str = "\
+        count reads\n\
+        0 0x0001 0 0\n\
+        2 0x0002 0 0\n\
+        3 0x0004 0 0\n\
+        end 5\n";
+
+    #[test]
+    fn a_segment_that_counts_reads_follows_the_reads_of_each_request() {
+        // The reads of requests 0 to 5. The count before each is 0, 0, 1,
+        // 1, 2 and 4, so their input is that of those fields. Request 4
+        // holds field 2's input for two reads, and the script gives the
+        // second one, read 3, other buttons: one late read. Request 5
+        // completes read 4, which is the last before the end at 5.
+        let reads = [0, 1, 0, 1, 2, 1];
+        let (buttons, runner) = follow_reads(route(READ_ROUTE), &[None; 9], &reads);
+        assert_eq!(buttons, [1, 1, 1, 1, 2, 4]);
+        assert_eq!(runner.stop, Some(Stop::Ended));
+        let report = runner.report(6, 1000, false);
+        assert_eq!(
+            report.json(),
+            serde_json::json!({
+                "sha256": "digest",
+                "grid": "2x1",
+                "status": "completed",
+                "actions": [],
+                "reads": {"segments": 1, "counted": 5, "late": 1},
+            })
+        );
+        assert_eq!(
+            report.lines(),
+            [
+                "Route completed grid 2x1 SHA-256 digest",
+                "Route reads segments 1 counted 5 late 1",
+            ]
+        );
+        assert_eq!(report.problems(), [""; 0]);
+
+        // One read a request: each field is one request, as without
+        // `count reads`, and no read is late.
+        let (buttons, runner) = follow(route(READ_ROUTE), &[None; 9]);
+        assert_eq!(buttons, [1, 1, 2, 4, 4]);
+        assert_eq!(
+            report_reads(&runner),
+            Some(Reads {
+                segments: 1,
+                counted: 5,
+                late: 0
+            })
+        );
+
+        // Three reads a request. Request 0 begins at 0 and holds field 0's
+        // input for reads 0 to 2: read 2 is late. Request 1 begins at 3
+        // and takes the count to 6, past the end, with reads 3 to 5 all
+        // of one input.
+        let (buttons, runner) = follow_reads(route(READ_ROUTE), &[None; 9], &[3, 3]);
+        assert_eq!(buttons, [1, 4]);
+        assert_eq!(runner.stop, Some(Stop::Ended));
+        assert_eq!(
+            report_reads(&runner),
+            Some(Reads {
+                segments: 1,
+                counted: 6,
+                late: 1
+            })
+        );
+    }
+
+    fn report_reads(runner: &Runner) -> Option<Reads> {
+        runner.report(0, 1000, false).reads
+    }
+
+    #[test]
+    fn reads_that_step_over_a_field_arm_its_actions_at_the_next_request() {
+        let lines = "\
+            count reads\n\
+            1 mark light picture 2x1:c8c8 tol 0.50 max 9\n\
+            3 wait door picture 2x1:6464 tol 0.50 hold 2 max 4\n\
+            0 0x8000 0 0\n\
+            end 1\n";
+        const LIGHT: (u8, u8) = (200, 200);
+        // Two reads a request: the count before requests 0 to 3 is 0, 2,
+        // 4 and 6. The mark at field 1 is armed at request 1 and the wait
+        // at field 3 at request 2, the first requests that begin at or
+        // past them. The door of requests 0 and 1 is before the wait is
+        // armed. Its row of two is requests 3 and 4, and the second
+        // segment, which counts requests, is request 5 alone.
+        let pictures = [
+            shown(DOOR, 2),
+            shown(DARK, 1),
+            shown(DOOR, 2),
+            shown(LIGHT, 3),
+        ]
+        .concat();
+        let (buttons, runner) = follow_reads(route(lines), &pictures, &[2; 8]);
+        assert_eq!(buttons, [0, 0, 0, 0, 0, 0x8000]);
+        assert_eq!(runner.stop, Some(Stop::Ended));
+        assert_eq!(
+            report(&runner, 6),
+            serde_json::json!({
+                "sha256": "digest",
+                "grid": "2x1",
+                "status": "completed",
+                "actions": [{
+                    "name": "light",
+                    "kind": "mark",
+                    "status": "matched",
+                    "armed_request": 1,
+                    "request": 5,
+                    "ticks": 1050,
+                    "distance": 0,
+                    "last_request": 5,
+                    "best": {"request": 5, "distance": 0},
+                }, {
+                    "name": "door",
+                    "kind": "wait",
+                    "status": "matched",
+                    "armed_request": 2,
+                    "request": 3,
+                    "ticks": 1030,
+                    "distance": 0,
+                    "last_request": 4,
+                    "best": {"request": 3, "distance": 0},
+                }],
+                // Requests 0 to 4 are the first segment's.
+                "reads": {"segments": 1, "counted": 10, "late": 0},
+            })
+        );
+
+        // `max` stays in requests: armed at request 2, the wait is
+        // compared for requests 2 to 5 whatever they read, and stops the
+        // run after the last of them.
+        let (buttons, runner) = follow_reads(route(lines), &shown(DARK, 9), &[2; 9]);
+        assert_eq!(buttons.len(), 6);
+        assert_eq!(runner.stop, Some(Stop::TimedOut));
+        let report = runner.report(6, 1000, false);
+        assert_eq!(
+            report.problems(),
+            [
+                "--route: wait_timed_out: wait door was armed at request 2 and not matched within 4 requests"
+            ]
+        );
+        assert_eq!(
+            report.reads,
+            Some(Reads {
+                segments: 1,
+                counted: 12,
+                late: 0
+            })
+        );
+    }
+
+    #[test]
+    fn the_last_request_arms_the_marks_its_reads_step_over() {
+        let lines = "\
+            count reads\n\
+            1 mark seen picture 2x1:6464 tol 0.50 max 3\n\
+            1 mark unseen picture 2x1:0101 tol 0.50 max 3\n\
+            end 2\n";
+        // One request holds both reads: it begins before field 1 and is
+        // the route's last, so it arms both marks and compares them.
+        let (_, runner) = follow_reads(route(lines), &[Some((100, 100))], &[2]);
+        assert_eq!(runner.stop, Some(Stop::Ended));
+        let report = report(&runner, 1);
+        assert_eq!(report["status"], "mark_missed");
+        assert_eq!(report["actions"][0]["status"], "matched");
+        assert_eq!(report["actions"][0]["armed_request"], 0);
+        assert_eq!(report["actions"][0]["request"], 0);
+        assert_eq!(report["actions"][1]["status"], "missed");
+        assert_eq!(report["actions"][1]["armed_request"], 0);
+        // With a read in each of two requests the marks are armed at the
+        // second, as before.
+        let (_, runner) = follow_reads(route(lines), &[None, Some((100, 100))], &[1, 1]);
+        let report = self::report(&runner, 2);
+        assert_eq!(report["actions"][0]["armed_request"], 1);
+        assert_eq!(report["actions"][0]["status"], "matched");
+        assert_eq!(report["actions"][1]["status"], "missed");
+    }
+
+    #[test]
+    fn a_loop_goes_round_by_reads_in_a_segment_that_counts_them() {
+        let lines = "\
+            count reads\n\
+            0 0x0001 0 0\n\
+            1 0x0002 0 0\n\
+            2 wait door picture 2x1:6464 tol 0.50 loop 0 max 20\n\
+            end 0\n";
+        // The count before requests 0 to 6 is 0, 1, 1, 2, 3, 5 and 6. The
+        // wait at field 2 is pending from request 3, and fields 0 and 1
+        // go round: reads 2, 4 and 6 have field 0's input and reads 3 and
+        // 5 have field 1's. Request 4 begins at read 3 and holds its
+        // input for read 4 too, which is late.
+        let reads = [1, 0, 1, 1, 2, 1, 1];
+        let pictures = [shown(DARK, 6), shown(DOOR, 3)].concat();
+        let (buttons, runner) = follow_reads(route(lines), &pictures, &reads);
+        assert_eq!(buttons, [1, 2, 2, 1, 2, 2, 1]);
+        assert_eq!(runner.stop, Some(Stop::Ended));
+        let report = report(&runner, 7);
+        assert_eq!(report["actions"][0]["armed_request"], 3);
+        assert_eq!(report["actions"][0]["request"], 6);
+        assert_eq!(
+            report["reads"],
+            serde_json::json!({"segments": 1, "counted": 7, "late": 1})
+        );
+        // The same lines by requests go round whatever the requests read.
+        let by_requests = lines.replace("count reads\n", "");
+        let (buttons, runner) = follow_reads(route(&by_requests), &pictures, &reads);
+        assert_eq!(buttons, [1, 2, 1, 2, 1, 2, 1]);
+        assert_eq!(self::report(&runner, 7)["actions"][0]["armed_request"], 2);
+    }
+
+    #[test]
+    fn a_segment_whose_reads_never_come_stays_at_its_first_field() {
+        let lines = "\
+            count reads\n\
+            0 0x0001 0 0\n\
+            1 0x0002 0 0\n\
+            1 wait door picture 2x1:6464 tol 0.50 max 2\n\
+            end 0\n";
+        // The door shows, but the wait at field 1 is never armed, so its
+        // `max` never starts: only the run's own budget ends the run.
+        let (buttons, runner) = follow_reads(route(lines), &shown(DOOR, 8), &[0; 8]);
+        assert_eq!(buttons, [1; 8]);
+        assert_eq!(runner.stop, None);
+        let report = runner.report(8, 8, false);
+        assert_eq!(
+            report.json(),
+            serde_json::json!({
+                "sha256": "digest",
+                "grid": "2x1",
+                "status": "budget_exhausted",
+                "actions": [{
+                    "name": "door",
+                    "kind": "wait",
+                    "status": "not_armed",
+                    "armed_request": null,
+                    "best": null,
+                }],
+                "reads": {"segments": 1, "counted": 0, "late": 0},
+            })
+        );
+        assert_eq!(
+            report.problems(),
+            ["--route: budget_exhausted: the requests of --fields ended before the route's end"]
+        );
+        assert_eq!(
+            report.lines(),
+            [
+                "Route budget_exhausted grid 2x1 SHA-256 digest",
+                "Action door wait not_armed",
+                "Route reads segments 1 counted 0 late 0",
+            ]
+        );
+        // Neither does an `end` come that counts reads.
+        let (buttons, runner) = follow_reads(route(READ_ROUTE), &[None; 8], &[0; 8]);
+        assert_eq!(buttons, [1; 8]);
+        assert_eq!(runner.stop, None);
+    }
+
+    #[test]
+    fn a_read_is_late_when_the_script_gives_it_other_controllers() {
+        let lines = "\
+            count reads\n\
+            1 port 2 0x0002 0 0\n\
+            3 0x0001 0 0\n\
+            end 6\n";
+        let mut runner = Runner::new(route(lines));
+        let pad = |buttons| {
+            Some(ControllerState {
+                buttons,
+                x: 0,
+                y: 0,
+            })
+        };
+        // Request 0 holds controller 1 alone for reads 0 and 1, and the
+        // script plugs controller 2 in at read 1: late, though controller
+        // 1's own input is the same.
+        assert_eq!(runner.ports(0), [pad(0), None, None, None]);
+        runner.observe(0, 0, None, 2);
+        // Request 1 holds reads 2, 3 and 4. Controller 1 has other
+        // buttons from read 3 on: two late reads.
+        assert_eq!(runner.ports(1), [pad(0), pad(2), None, None]);
+        runner.observe(1, 0, None, 3);
+        // Request 2 holds read 5 alone, the last before the end.
+        assert_eq!(runner.ports(2), [pad(1), pad(2), None, None]);
+        assert_eq!(runner.stop, None);
+        runner.observe(2, 0, None, 1);
+        assert_eq!(runner.stop, Some(Stop::Ended));
+        assert_eq!(
+            report_reads(&runner),
+            Some(Reads {
+                segments: 1,
+                counted: 6,
+                late: 3
+            })
+        );
+        // A read at or past `end` is no field of the script: not late.
+        let mut runner = Runner::new(route(
+            "count reads\n0 0x0001 0 0\n2 0x0002 0 0\n3 0x0004 0 0\nend 5\n",
+        ));
+        runner.observe(0, 0, None, 2);
+        runner.observe(1, 0, None, 5);
+        assert_eq!(runner.stop, Some(Stop::Ended));
+        assert_eq!(
+            report_reads(&runner),
+            Some(Reads {
+                segments: 1,
+                counted: 7,
+                late: 2
+            })
+        );
+        // Reads of one input are not late, however many a request holds.
+        let (buttons, runner) = follow_reads(route("count reads\nend 9\n"), &[None; 4], &[4; 4]);
+        assert_eq!(buttons, [0, 0, 0]);
+        assert_eq!(
+            report_reads(&runner),
+            Some(Reads {
+                segments: 1,
+                counted: 12,
+                late: 0
+            })
+        );
+    }
+
+    #[test]
+    fn each_segment_counts_requests_unless_it_says_reads() {
+        const LIGHT: (u8, u8) = (200, 200);
+        let lines = "\
+            1 0x0001 0 0\n\
+            2 wait door picture 2x1:6464 tol 0.50 max 20\n\
+            count reads # the play\n\
+            0 0x0002 0 0\n\
+            1 0x0004 0 0\n\
+            2 wait gate picture 2x1:c8c8 tol 0.50 max 20\n\
+            0 0x0008 0 0\n\
+            1 0x0010 0 0\n\
+            end 2\n";
+        let route = route(lines);
+        let counting: Vec<bool> = route.segments.iter().map(|segment| segment.reads).collect();
+        assert_eq!(counting, [false, true, false]);
+        // The first segment is requests 0 to 3, whatever they read: the
+        // door shows at request 3. The second begins at request 4 with a
+        // count of 0, which is 1, 1 and 2 before requests 5, 6 and 7: its
+        // wait at field 2 is armed at request 7, where the light shows.
+        // The third is requests 8 and 9, whatever they read.
+        let reads = [2, 2, 2, 0, 1, 0, 1, 2, 2, 2];
+        let pictures = [
+            shown(DARK, 3),
+            shown(DOOR, 1),
+            shown(DARK, 3),
+            shown(LIGHT, 1),
+            shown(DARK, 4),
+        ]
+        .concat();
+        let (buttons, runner) = follow_reads(route, &pictures, &reads);
+        assert_eq!(buttons, [0, 1, 1, 1, 2, 4, 4, 4, 8, 0x10]);
+        assert_eq!(runner.stop, Some(Stop::Ended));
+        let report = report(&runner, 10);
+        assert_eq!(report["status"], "completed");
+        let action = |index: usize| {
+            let action = &report["actions"][index];
+            (
+                action["armed_request"].as_u64(),
+                action["request"].as_u64(),
+                action["last_request"].as_u64(),
+            )
+        };
+        assert_eq!(action(0), (Some(2), Some(3), Some(3)));
+        assert_eq!(action(1), (Some(7), Some(7), Some(7)));
+        // Requests 4 to 7 read once, never, once and twice.
+        assert_eq!(
+            report["reads"],
+            serde_json::json!({"segments": 1, "counted": 4, "late": 0})
+        );
+
+        // Two segments that count reads each count from their own first
+        // request: the three reads of request 0 are the first segment's.
+        let lines = "\
+            count reads\n\
+            1 wait door picture 2x1:6464 tol 0.50 max 20\n\
+            count\treads\n\
+            0 0x0001 0 0\n\
+            1 0x0002 0 0\n\
+            end 2\n";
+        let (buttons, runner) = follow_reads(self::route(lines), &shown(DOOR, 6), &[3, 1, 1, 1]);
+        assert_eq!(buttons, [0, 0, 1, 2]);
+        assert_eq!(runner.stop, Some(Stop::Ended));
+        let report = self::report(&runner, 4);
+        assert_eq!(report["actions"][0]["armed_request"], 1);
+        assert_eq!(
+            report["reads"],
+            serde_json::json!({"segments": 2, "counted": 6, "late": 0})
+        );
+        // A run that stops in the first has entered one.
+        let (_, runner) = follow_reads(self::route(lines), &shown(DARK, 2), &[1, 1]);
+        assert_eq!(
+            report_reads(&runner),
+            Some(Reads {
+                segments: 1,
+                counted: 2,
+                late: 0
+            })
+        );
+    }
+
+    #[test]
+    fn a_route_without_count_reads_is_as_it_was_whatever_its_requests_read() {
+        const LIGHT: (u8, u8) = (200, 200);
+        let marked = [
+            shown(DARK, 3),
+            shown(LIGHT, 1),
+            shown(DARK, 1),
+            shown(DOOR, 1),
+            shown(DARK, 1),
+            shown(LIGHT, 3),
+            shown(DARK, 4),
+        ]
+        .concat();
+        let door = [shown(DARK, 6), shown(DOOR, 10)].concat();
+        let taps = [shown(DARK, 9), shown(DOOR, 6)].concat();
+        // No read, several, and far more than a request can hold.
+        let uneven = [0, 2, 5, 1, 0, 3, 0, 0, 7, 1, u64::MAX, 2, 0, 4, 1, 9];
+        for (lines, pictures) in [
+            (DOOR_ROUTE, &door),
+            (MARKED_ROUTE, &marked),
+            (TAPS, &taps),
+            ("1 0x0010 0 0\nend 3\n", &door),
+        ] {
+            let (expected, once) = follow(route(lines), pictures);
+            let ran = expected.len() as u32;
+            for reads in [&uneven[..], &[0; 16]] {
+                let (buttons, runner) = follow_reads(route(lines), pictures, reads);
+                assert_eq!(buttons, expected, "{lines}");
+                assert_eq!(runner.reads, None, "{lines}");
+                let (report, same) = (
+                    runner.report(ran, 1000, false),
+                    once.report(ran, 1000, false),
+                );
+                // The whole report, as the command prints it.
+                assert_eq!(
+                    serde_json::to_string(&report.json()).unwrap(),
+                    serde_json::to_string(&same.json()).unwrap(),
+                    "{lines}"
+                );
+                assert!(report.json().get("reads").is_none(), "{lines}");
+                assert_eq!(report.lines(), same.lines(), "{lines}");
+                assert!(
+                    !report.lines().iter().any(|line| line.contains("reads")),
+                    "{lines}"
+                );
+                assert_eq!(report.problems(), same.problems(), "{lines}");
+            }
+        }
+    }
+
+    #[test]
+    fn count_reads_is_the_first_line_of_a_segment_with_controller_1() {
+        let wait = "wait door picture 2x1:6464 tol 0.50 max 9";
+        let first = "`count reads` comes before the other lines of its segment";
+        let twice = "`count reads` is given twice in the segment";
+        let alone = "expected `count reads` alone, as the first line of its segment";
+        let plugged =
+            "controller 1 stays plugged in while a segment counts its reads (`count reads`)";
+        // Each case is the lines after the route's `grid` line, which is
+        // line 3, the line refused and why.
+        let cases: Vec<(String, usize, &str)> = vec![
+            ("0 0x0 0 0\ncount reads\nend 9\n".into(), 5, first),
+            (
+                "2 mark a picture 2x1:6464 tol 0.50 max 9\ncount reads\nend 9\n".into(),
+                5,
+                first,
+            ),
+            (
+                format!("0 {wait}\n1 0x0 0 0\ncount reads\nend 9\n"),
+                6,
+                first,
+            ),
+            ("count reads\ncount reads\nend 9\n".into(), 5, twice),
+            (
+                format!("0 {wait}\ncount reads\n\ncount reads\nend 9\n"),
+                7,
+                twice,
+            ),
+            ("count\nend 9\n".into(), 4, alone),
+            ("count reads now\nend 9\n".into(), 4, alone),
+            ("count reads 2\nend 9\n".into(), 4, alone),
+            ("count polls\nend 9\n".into(), 4, alone),
+            ("count Reads\nend 9\n".into(), 4, alone),
+            ("count reads\ncount requests\nend 9\n".into(), 5, alone),
+            ("0 count reads\nend 9\n".into(), 4, SCRIPT_LINE),
+            // Controller 1 is what is read.
+            ("count reads\n0 none\nend 9\n".into(), 5, plugged),
+            (
+                format!("0 none\n0 {wait}\ncount reads\n1 0x0 0 0\n3\tnone # out\nend 9\n"),
+                8,
+                plugged,
+            ),
+            // Where no segment line goes, it does not go either.
+            ("end 9\ncount reads\n".into(), 5, "nothing may follow `end`"),
+            (
+                "count reads\ngrid 2x1\nend 9\n".into(),
+                5,
+                "`program` and `grid` come before the first segment",
+            ),
+            (
+                "count reads\nend 0\n".into(),
+                5,
+                "the route would run no request",
+            ),
+        ];
+        for (lines, number, reason) in cases {
+            assert_eq!(
+                refusal(&text(&lines)),
+                format!("line {number}: {reason}"),
+                "{lines}"
+            );
+        }
+        assert_eq!(
+            refusal(&text("count reads\n")),
+            "the route has no `end FIELD` line, which ends its last segment"
+        );
+        // The other controllers come and go, and controller 1 does in a
+        // segment that counts requests.
+        let lines = format!(
+            "0 none\n1 0x0 0 0\n1 {wait}\n  count reads  # by the game's frames\n0 port 2 0x0 0 0\n1 port 2 none\nend 3\n"
+        );
+        let route = route(&lines);
+        assert!(!route.segments[0].reads && route.segments[1].reads);
     }
 
     #[test]
@@ -1839,6 +2547,14 @@ mod tests {
             format!("grid 16x1\n3 {good}\ngrid {picture}\nend 9\n"),
             format!("grid {picture}\n3 {good}\nend 9\n"),
             format!("grid 16x1\n3 {good}\n"),
+            // `count reads`: with other words, out of place and unplugged.
+            format!("grid 16x1\ncount reads {SECRET}\n3 {good}\nend 9\n"),
+            format!("grid 16x1\ncount {picture}\n3 {good}\nend 9\n"),
+            format!(
+                "grid 16x1\n3 mark door picture {picture} tol 1.00 max 9\ncount reads\nend 9\n"
+            ),
+            format!("grid 16x1\n3 {good}\ncount reads\ncount reads # {picture}\nend 9\n"),
+            format!("grid 16x1\ncount reads\n2 none # {SECRET}\n3 {good}\nend 9\n"),
         ];
         for lines in cases {
             let text = format!("{TAG} 1\nprogram {PROGRAM}\n{lines}");
@@ -1927,7 +2643,7 @@ mod tests {
                 "expected `FIELD {kind} NAME picture SIG [region X0,Y0,X1,Y1] tol T [hold K] {repeat}max N`"
             )
         };
-        let line = "expected `program SHA256`, `grid COLUMNSxROWS`, a script line such as `FIELD 0xBUTTONS X Y`, `FIELD wait|mark NAME picture ...` or `end FIELD`";
+        let line = "expected `program SHA256`, `grid COLUMNSxROWS`, `count reads`, a script line such as `FIELD 0xBUTTONS X Y`, `FIELD wait|mark NAME picture ...` or `end FIELD`";
         let number = FIELD_NUMBER;
         let repeat = |field: u32| {
             format!(

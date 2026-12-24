@@ -6,6 +6,11 @@ Each input is the JSON report of one `cartridge run --route FILE --format json`
 run, saved from its standard output. Both runs take the same route file and
 cartridge image. The first is the reference, the second the candidate.
 
+`--same-actions` also takes the reports of two route files, such as a route
+and a copy of it with idle requests added, if both list the same actions:
+the same names and kinds in the same order. The result then says that the
+route files differ. It says nothing of how far their input is the same.
+
 The alignment action is `--align NAME`, or else the action that both runs
 matched with the earliest request in the reference. Its offset, the
 candidate's request minus the reference's, is taken from every candidate
@@ -280,10 +285,15 @@ def inversions(measured):
     return count, pair
 
 
-def compare(reference, candidate, align, window):
-    """Judge the candidate's actions against the reference's. Return the result."""
+def compare(reference, candidate, align, window, same_actions=False):
+    """Judge the candidate's actions against the reference's. Return the result.
+
+    With `same_actions`, two route files are compared if they list the same
+    actions, and the result says that the files differ.
+    """
+    files_differ = reference["route"] != candidate["route"]
     for key, what in (("route", "route files"), ("program", "cartridge images"), ("grid", "grids")):
-        if reference[key] != candidate[key]:
+        if reference[key] != candidate[key] and not (key == "route" and same_actions):
             raise Refusal(f"the reports name different {what}")
     pairs = list(zip(reference["actions"], candidate["actions"]))
     names = [action["name"] for action in reference["actions"]]
@@ -370,8 +380,11 @@ def compare(reference, candidate, align, window):
         "window": window, "counts": counts,
         "largest_difference": max(differences, default=None),
         "reference_status": reference["status"], "candidate_status": candidate["status"],
+        # Only of two route files, which `same_actions` alone lets through.
+        **({"route_files_differ": True} if files_differ else {}),
         "order_pair": pair, "setup_differences": differing,
         "program_sha256": reference["program"], "route_sha256": reference["route"],
+        **({"candidate_route_sha256": candidate["route"]} if files_differ else {}),
         "grid": reference["grid"],
         "alignment": {"name": names[at] if at < len(pairs) else None,
                       "selected": "earliest_matched_in_both" if align is None else "named",
@@ -381,7 +394,7 @@ def compare(reference, candidate, align, window):
 
 
 PUBLIC = ("format", "version", "verdict", "failures", "window", "counts", "largest_difference",
-          "reference_status", "candidate_status")
+          "reference_status", "candidate_status", "route_files_differ")
 
 
 def counts_line(result):
@@ -396,7 +409,8 @@ def counts_line(result):
             f"largest difference {'none' if largest is None else largest}, "
             f"matched at arming {counts['at_arming']}, "
             f"order inversions {counts['order_inversions']}, "
-            f"setup differences {counts['setup_differences']}, window {result['window']}")
+            f"setup differences {counts['setup_differences']}, window {result['window']}"
+            f"{', route files differ' if result.get('route_files_differ') else ''}")
 
 
 def text(result):
@@ -407,8 +421,11 @@ def text(result):
         return run["status"] if run["request"] is None else str(run["request"])
 
     alignment = result["alignment"]
-    lines = [f"Route SHA-256 {result['route_sha256']} grid {result['grid']}",
-             f"Program SHA-256 {result['program_sha256']}"]
+    lines = [f"Route SHA-256 {result['route_sha256']} grid {result['grid']}"]
+    if result.get("route_files_differ"):
+        lines.append(f"Candidate route SHA-256 {result['candidate_route_sha256']}: "
+                     "the route files differ and list the same actions")
+    lines.append(f"Program SHA-256 {result['program_sha256']}")
     chosen = "named" if alignment["selected"] == "named" else "earliest matched in both"
     if alignment["offset"] is not None:
         lines.append(f"Alignment {alignment['name']} ({chosen}) offset {alignment['offset']:+d} "
@@ -445,6 +462,9 @@ def main(argv=None):
                         help="alignment action (default: the earliest that both runs matched)")
     parser.add_argument("--window", default="30", metavar="REQUESTS",
                         help="largest aligned difference that passes (default 30)")
+    parser.add_argument("--same-actions", action="store_true",
+                        help="also compare the reports of two route files that list the same "
+                             "actions, such as a copy with idle requests added")
     parser.add_argument("--json", action="store_true", help="print one JSON object")
     parser.add_argument("--counts-only", action="store_true",
                         help="print only the verdict and counts, without names or digests")
@@ -459,13 +479,13 @@ def main(argv=None):
                 runs.append(route_of(load(path)))
             except Refusal as error:
                 raise Refusal(f"{role} report: {error}") from None
-        result = compare(*runs, args.align, int(args.window))
+        result = compare(*runs, args.align, int(args.window), args.same_actions)
     except Refusal as error:
         parser.error(str(error))
     except (MemoryError, RecursionError):
         parser.error("the reports are too large or too deep to compare")
     if args.counts_only:
-        result = {key: result[key] for key in PUBLIC}
+        result = {key: result[key] for key in PUBLIC if key in result}
     if args.json:
         print(json.dumps(result, indent=2))
     else:

@@ -637,6 +637,103 @@ class RouteCompare(unittest.TestCase):
                 self.refused(run(), candidate, reason)
                 self.refused(candidate, run(), reason)
 
+    def test_same_actions_takes_two_route_files_that_list_the_same_actions(self):
+        other = "c3" * 32
+        added = {"route_files_differ": True, "candidate_route_sha256": other}
+        # A copy with idle requests added: every action 8 later, the star 12.
+        late = {name: request + 8 for name, request in EXACT.items()}
+        copy_ = report(actions({**late, "star": 912}), route=other)
+        self.refused(run(), copy_, "different route files")
+        self.refused(run(), copy_, "different route files", "--align", "title", "--counts-only")
+        for options in ([], ["--align", "title"], ["--window", "3"]):
+            with self.subTest(options=options):
+                result = self.judge(run(), copy_, "--same-actions", *options)
+                self.assertEqual({key: result[key] for key in added}, added)
+                self.assertEqual(result["route_sha256"], ROUTE)
+                # Otherwise it is the comparison of the same runs of one file.
+                same = report(actions({**late, "star": 912}))
+                expected = self.judge(run(), same, *options)
+                self.assertEqual({key: value for key, value in result.items() if key not in added},
+                                 expected)
+                self.assertEqual(self.verdicts(result)["star"][0], 4)
+                self.assertEqual(result["verdict"], "fail" if "3" in options else "pass")
+                # Either file can be the reference.
+                back = self.judge(copy_, run(), "--same-actions", *options)
+                self.assertEqual((back["route_sha256"], back["candidate_route_sha256"]),
+                                 (other, ROUTE))
+                self.assertEqual(back["verdict"], result["verdict"])
+        # The table names the second file, and the last line says so without it.
+        code, out, err = self.call(run(), copy_, "--same-actions", "--align", "title")
+        self.assertEqual((code, err), (0, ""))
+        base = self.call(run(), report(actions({**late, "star": 912})), "--align", "title")[1]
+        lines = out.splitlines()
+        self.assertEqual(lines[1], f"Candidate route SHA-256 {other}: "
+                                   "the route files differ and list the same actions")
+        self.assertEqual("\n".join([*lines[:1], *lines[2:-1]]),
+                         "\n".join(base.splitlines()[:-1]))
+        self.assertEqual(lines[-1], base.splitlines()[-1] + ", route files differ")
+        line = ("Route comparison pass: reference completed, candidate completed, judged 3, "
+                "within 3, outside 0, not reached 0, reference missing 0, not judged 1, "
+                "largest difference 4, matched at arming 0, order inversions 0, "
+                "setup differences 0, window 30, route files differ")
+        self.assertEqual(lines[-1], line)
+        # The counts alone say that the files differ, and name neither.
+        code, out, err = self.call(run(), copy_, "--same-actions", "--align", "title",
+                                   "--counts-only")
+        self.assertEqual((code, out, err), (0, line + "\n", ""))
+        code, data, err = self.call(run(), copy_, "--same-actions", "--align", "title",
+                                    "--counts-only", "--json")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(sorted(json.loads(data)), [
+            "candidate_status", "counts", "failures", "format", "largest_difference",
+            "reference_status", "route_files_differ", "verdict", "version", "window"])
+        self.assertIs(json.loads(data)["route_files_differ"], True)
+        for private in (*KINDS, ROUTE, PROGRAM, other, "32x24", "sha256"):
+            self.assertNotIn(private, out)
+            self.assertNotIn(private, data)
+
+    def test_same_actions_changes_nothing_for_one_route_file(self):
+        candidate = run("mark_missed", title=108, star=939, door=1207, flag=None)
+        for options in ([], ["--json"], ["--counts-only"], ["--counts-only", "--json"],
+                        ["--align", "title", "--window", "40"]):
+            with self.subTest(options=options):
+                plain = self.call(run(), candidate, *options)
+                self.assertEqual(self.call(run(), candidate, "--same-actions", *options), plain)
+                self.assertNotIn("differ", plain[1].replace("difference", ""))
+                self.assertNotIn("candidate_route_sha256", plain[1])
+
+    def test_same_actions_still_refuses_other_runs_and_other_actions(self):
+        other = "c3" * 32
+        # Two files of one image and grid whose actions are not the same list.
+        renamed = report(actions(EXACT), route=other)
+        renamed["route"]["actions"][2]["name"] = "moon"
+        swapped = report(actions(EXACT), route=other)
+        swapped["route"]["actions"][2]["name"] = "flag"
+        swapped["route"]["actions"][4]["name"] = "star"
+        shorter = report(actions(EXACT), route=other)
+        del shorter["route"]["actions"][4]
+        longer = report(actions(EXACT), route=other)
+        longer["route"]["actions"].append(one("gate", "mark", 1201, 1600))
+        kind = report(actions(EXACT), route=other)
+        kind["route"]["actions"][4]["kind"] = "wait"
+        for reason, candidate in (
+            ("different action names", renamed),
+            ("different action names", swapped),
+            ("different action names", shorter),
+            ("different action names", longer),
+            ("different kind", kind),
+            # The same actions for another image or on another grid.
+            ("different cartridge images", report(actions(EXACT), route=other, program="d4" * 32)),
+            ("different cartridge images", report(actions(EXACT), program="d4" * 32)),
+            ("different grids", report(actions(EXACT), route=other, grid="16x12")),
+        ):
+            with self.subTest(reason=reason):
+                self.refused(run(), candidate, reason, "--same-actions")
+                self.refused(candidate, run(), reason, "--same-actions")
+        # The option takes no value and has one spelling.
+        self.refused(run(), run(), "unrecognized arguments|ambiguous|expected", "--same")
+        self.refused(run(), run(), "explicit argument", "--same-actions=1")
+
     def test_a_file_that_is_not_a_route_report_is_refused(self):
         plain = run()
         del plain["route"]
@@ -1030,6 +1127,8 @@ class RouteCompare(unittest.TestCase):
                 (1, ["exact.json", "late.json"]),
                 (1, ["exact.json", "late.json", "--counts-only"]),
                 (2, ["exact.json", "other.json"]),
+                (0, ["exact.json", "other.json", "--same-actions"]),
+                (1, ["late.json", "other.json", "--same-actions", "--counts-only"]),
                 (2, ["exact.json", "broken.json"]),
                 (2, ["exact.json", "absent.json"]),
                 (2, ["exact.json", "exact.json", "--align", "castle"]),
