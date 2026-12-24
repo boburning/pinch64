@@ -4075,7 +4075,7 @@ scenario, and host path. A lower level is useful during development.
 | Boots | Normal cartridge boot hands control to game code. A loader, logo, or lit VI alone cannot establish the handoff. Direct-load diagnostics are recorded separately. |
 | Title/menu | Reaches a recognizable in-game title or menu and responds where interaction is expected. |
 | Gameplay demonstrated | Completes a named interactive objective with the required video, audio and input available. Record the path and any material issue. |
-| Playable | A representative session meets its predefined objectives at the game's intended speed, with usable video, sound that keeps playing and working input, without blocking faults. Its progress is there after an ordinary save, quit and cold start. Record whether stock settings sufficed, the tested modes and the session limits. |
+| Playable | A representative session meets its predefined objectives at the game's intended speed, with usable video, sound that keeps playing and working input, without blocking faults. Any progress the game keeps is there after an ordinary save, quit and cold start. Record whether stock settings sufficed, the tested modes and the session limits. |
 | Verified through completion | A recorded playthrough reaches the declared ending or completion objective from a specified start, with material issues and settings recorded. This covers the paths played. |
 
 Playable is what the site promises a player, so all of it must hold on the
@@ -4086,7 +4086,7 @@ tested edition, platform and settings ([#1967](https://github.com/boburning/pinc
   [paced interval](../crates/pinch64-player/README.md#timing-boundaries),
   stalls included. Record the rate and every stretch below real time. A
   repeated or sustained deficit does not qualify. Slowdown that the original
-  console also had, at 1× guest time, does. A displayed frame rate can't show
+  console also had is fine while guest time stays at 1×. A displayed frame rate can't show
   any of this, because many games draw 20 or 30 frames per second at full speed.
 - **Sound.** A listener or a capture from the real output device confirms it
   through the session. A file or dummy output and queue counters can help find

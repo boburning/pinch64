@@ -46,8 +46,8 @@ the strongest qualifying result across setups, then Known problem or
 Early test only. An ending alone establishes no speed claim. For Playable,
 check its measured speed, sound, save after a cold start and limits against the
 [full definition](../../docs/TESTING.md#compatibility-evidence-levels). The
-generator checks only the citations, so say in the PR where the evidence
-shows the speed. Cite the same interactive run for the platform, players,
+generator can't check speed or sound, so say in the PR where the evidence
+shows them. Cite the same interactive run for the platform, players,
 working save (or nothing to save) and any required setting.
 
 A failed or timed-out recheck can challenge a qualifying result even when
