@@ -138,6 +138,9 @@ def check_package(package, destination):
         seen.add(name.casefold())
         if name == "MANIFEST.json":
             manifest = json.loads(data)
+            if not image:
+                destination.mkdir(parents=True, exist_ok=True)
+                (destination / name).write_bytes(data)
             continue
         entry = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
         if not windows:
@@ -398,6 +401,7 @@ def portable(binary, directory, session, timeout=120):
     folder = directory / "Tragbar é"
     archive = binary.parent.name == "bin" and (binary.parent.parent / "MANIFEST.json").is_file()
     if archive:
+        # The player knows the top of an archive by its manifest.
         shutil.copytree(binary.parent.parent, folder)
     else:
         folder.mkdir()
@@ -436,7 +440,7 @@ def portable(binary, directory, session, timeout=120):
                 raise Failure("Progress changed on close")
             if ordinary.exists():
                 raise Failure("The player also used the ordinary profile")
-        except Failure as error:
+        except (Failure, subprocess.TimeoutExpired) as error:
             place = "used" if ordinary.exists() else "did not use"
             output = log_path.read_text(errors="replace")[-2000:]
             raise Failure(f"Portable {step}: {error}. It {place} the ordinary profile. "

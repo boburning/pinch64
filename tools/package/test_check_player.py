@@ -66,7 +66,10 @@ class PlayerArchive(unittest.TestCase):
         return check.check_package(out, directory / "unpacked")
 
     def test_player_layouts(self):
-        self.assertEqual(self.archive().read_bytes(), b"bin/pinch64")
+        binary = self.archive()
+        self.assertEqual(binary.read_bytes(), b"bin/pinch64")
+        # The player looks for it to find the top of the archive.
+        self.assertTrue((binary.parent.parent / "MANIFEST.json").is_file())
         self.assertEqual(self.archive(windows=True).read_bytes(), b"pinch64.exe")
 
     def test_required_files_and_engines(self):
