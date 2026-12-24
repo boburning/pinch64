@@ -444,7 +444,8 @@ D28. Enabling Auto in a later release restores the matching M5-04 comparison for
 ## D33 delivery boundaries
 
 The owner gave these answers in the planning session for the
-[native builds proposal](audits/2026-12-22-native-builds-proposal.md) from December 22 to 24, 2026. They are
+[native builds proposal](audits/2026-12-22-native-builds-proposal.md) on December 22 and 23, 2026, and in the scoring
+session on December 24. They are
 recorded on [#3](https://github.com/boburning/pinch64/issues/3#issuecomment-7975484688),
 [#4](https://github.com/boburning/pinch64/issues/4#issuecomment-7975484935) and
 [#10](https://github.com/boburning/pinch64/issues/10#issuecomment-7975485236), and in the proposal's
