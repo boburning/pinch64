@@ -67,9 +67,9 @@ export global RoomMessages {
     out property <string> too-many: @tr("There are too many cheat codes for a game with another player. Remove the cheats, then add fewer.");
     out property <string> no-cheats: @tr("None of the cheats that you turned on is still in this file. Remove the cheats, then add them again.");
     out property <string> no-save: @tr("This game has no save on this computer to start from. Choose another start, or play the game alone first. Saves on a Controller Pak can’t be used.");
-    out property <string> kept: @tr("Couldn’t read the progress of your last game together. Start from your save or from the beginning instead.");
-    out property <string> unkept: @tr("The game’s progress can’t be saved right now. Check that this computer has free space.");
-    out property <string> not-kept: @tr("Some progress of your game together couldn’t be saved. Check that this computer has free space.");
+    out property <string> kept: @tr("Couldn’t read the progress of your last game together. Start from your save or from the beginning instead. The damaged progress then stays in the profile folder.");
+    out property <string> unkept: @tr("The game’s progress can’t be saved right now. Check the free space on this computer and the profile folder.");
+    out property <string> not-kept: @tr("Some progress of your game together couldn’t be saved. Check the free space on this computer and the profile folder.");
     out property <string> no-answer: @tr("The other player’s computer didn’t answer. Check that both computers are on the same network and that a firewall isn’t blocking Pinch64 on the other one.");
     out property <string> closed: @tr("This invitation is no longer open. Ask the other player for a new one.");
     out property <string> other-version: @tr("The other player has a different version of Pinch64. Install the same version on both computers.");
@@ -223,7 +223,7 @@ export component RoomPanel inherits Frame {
     private property <string> begins: root.room.begin == RoomBegin.save
             ? @tr("The other computer gets a copy of your save. New progress replaces your last game together, not your save.")
         : root.room.begin == RoomBegin.beginning ? @tr("New progress replaces your last game together, not your save.")
-        : @tr("The first game together starts from the beginning. Your own save stays as it is.");
+        : @tr("The first game together starts from the beginning. The other computer gets a copy of the progress. Your own save stays as it is.");
     private property <string> compare: root.asked
         ? @tr("Let them in only if the other player’s screen shows the same code:")
         : @tr("Ask the other player to let you in. Their screen must show the same code:");

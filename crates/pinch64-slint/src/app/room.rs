@@ -1437,7 +1437,7 @@ mod tests {
         // Each choice says what it means for the progress so far.
         assert!(
             rig.find(
-                "The first game together starts from the beginning. Your own save stays as it is."
+                "The first game together starts from the beginning. The other computer gets a copy of the progress. Your own save stays as it is."
             )
             .is_some()
         );
@@ -1500,9 +1500,18 @@ mod tests {
         settle();
         assert!(rig.ui.get_room().menu && rig.find(&told).is_some());
         let lost = Problem::Room(RoomProblem::NotKept);
+        // Closing the window waits until this was seen, once.
+        let close = || {
+            let desktop = &mut *rig.app.borrow_mut();
+            desktop.closing = true;
+            desktop.stay_for_lost_progress(lost);
+            std::mem::take(&mut desktop.closing)
+        };
+        assert!(!close());
         rig.see(Phase::Home, Pending::None, lost, None);
         let why = rig.ui.global::<RoomMessages>().get_not_kept();
         assert_eq!(rig.ui.get_screen().status, why);
+        assert!(close());
         rig.finish();
     }
 

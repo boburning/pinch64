@@ -963,6 +963,16 @@ impl Desktop {
         }
     }
 
+    /// A game with another player ends whether its progress could be written
+    /// or not. When it could not, say so before the window goes.
+    fn stay_for_lost_progress(&mut self, problem: Problem) {
+        let lost = Problem::Room(RoomProblem::NotKept);
+        if problem == lost && self.view.problem != lost {
+            self.closing = false;
+            self.ending = false;
+        }
+    }
+
     fn observe(&mut self, ui: &AppWindow, devices: bool) {
         let mut next = self.player.observe(devices);
         if next.problem == Problem::Worker {
@@ -976,6 +986,7 @@ impl Desktop {
         } else if next.quit_requested {
             self.closing = true;
         }
+        self.stay_for_lost_progress(next.problem);
         // A Close racing a copy cannot authorize another profile write or
         // dismiss the result. Copy-and-end retires only on worker success.
         if self.closing && !self.progress.allow_close(self.view.pending, next.pending) {

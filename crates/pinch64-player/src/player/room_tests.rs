@@ -948,6 +948,89 @@ fn the_host_keeps_the_progress_for_the_next_room() {
 }
 
 #[test]
+fn a_room_replaces_only_the_progress_it_adds_to() {
+    let table = Table::new();
+    let profile = table.folder.path().join("profile");
+    let path = table.folder.path().join("game.z64");
+    // Give the file for its progress, without and with cheats.
+    let game = |rom: Vec<u8>| {
+        std::fs::write(&path, &rom).unwrap();
+        let digest = CartridgeImage::from_bytes(rom).unwrap().sha256();
+        let name = digest.map(|byte| format!("{byte:02x}")).concat();
+        ["", "-cheats"].map(|cheats| {
+            let folder = profile.join("together");
+            folder.join(format!("{name}{cheats}.sav"))
+        })
+    };
+    let mut host = Player::new(|| {}).unwrap();
+    let mut guest = Player::new(|| {}).unwrap();
+    let play = |host: &mut Player, guest: &mut Player, start, add_on| {
+        let plan = RoomPlan::Host {
+            addresses: vec![Ipv4Addr::LOCALHOST.into()],
+            ports: ONE_EACH,
+            delay: 1,
+            fit_delay: false,
+            nearby: false,
+            progress: Some(RoomProgress {
+                profile: profile.clone(),
+                start,
+            }),
+        };
+        assert!(enter_with(host, &path, add_on, plan));
+        let invite = invitation(host);
+        assert!(enter(guest, &path, RoomPlan::Join(invite)));
+        until_ran(host, 40);
+    };
+
+    // This one saves nothing, so starting over replaces nothing.
+    let mut rom = history_game(0);
+    rom[0x3c..0x40].copy_from_slice(b"ED\0\x30");
+    let [kept, _] = game(rom);
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    std::fs::write(&kept, [7; 0x8000]).unwrap();
+    play(&mut host, &mut guest, RoomStart::Beginning, None);
+    end(&mut guest);
+    end(&mut host);
+    assert_eq!(std::fs::read(&kept).unwrap(), [7; 0x8000]);
+
+    // Progress with cheats goes to a file of its own.
+    let [kept, with_cheats] = game(saving_game());
+    std::fs::write(&kept, [7; 0x8000]).unwrap();
+    let file = table.folder.path().join("codes.txt");
+    std::fs::write(&file, "80003300 0001\n").unwrap();
+    let cheats = AddOn::Cheats {
+        file,
+        on: None,
+        patch: None,
+    };
+    play(&mut host, &mut guest, RoomStart::Together, Some(cheats));
+    assert!(host.observe(false).room.unwrap().save);
+    end(&mut guest);
+    end(&mut host);
+    assert_eq!(std::fs::read(&kept).unwrap(), [7; 0x8000]);
+    let saved = std::fs::read(&with_cheats).unwrap();
+    assert_eq!(saved[8..], [7; 0x8000 - 8]);
+
+    // What can't be written is told at a pause and after the game.
+    play(&mut host, &mut guest, RoomStart::Together, None);
+    std::fs::write(&kept, "somebody else's").unwrap();
+    let unkept = |view: &Observation| view.room.as_ref().unwrap().unkept;
+    assert!(!unkept(&host.observe(false)));
+    assert!(host.request(Action::Pause));
+    for (player, tells) in [(&mut host, true), (&mut guest, false)] {
+        let view = until(player, |view| view.phase == Phase::Paused);
+        assert_eq!(unkept(&view), tells);
+    }
+    end(&mut guest);
+    assert!(host.request(Action::Return {
+        discard_programming: false
+    }));
+    let view = until(&mut host, |view| view.pending == Pending::None);
+    assert_eq!(view.problem, Problem::Room(RoomProblem::NotKept));
+    assert_eq!(std::fs::read(&kept).unwrap(), b"somebody else's");
+}
+
+#[test]
 fn a_player_without_an_invitation_is_let_in_or_turned_away() {
     let table = Table::new();
     let game = table.game(0);

@@ -4,12 +4,12 @@
 //! profile keeps it apart from ordinary progress, which this never writes,
 //! and with cheats apart from that again.
 
-use super::{Problem, SaveFile, SavePaths, has_history, open_problem, read_file};
+use super::{FileFailure, Problem, SaveFile, SavePaths, has_history, open_problem, read_file};
 use crate::player::{RoomProblem, RoomProgress, RoomStart};
 use pinch64_core::CartridgeImage;
 use pinch64_host::SaveHistory;
-use std::io;
 use std::path::Path;
+use std::{fs, io};
 
 /// Requests for which a save must stand still before it is written, and
 /// after which it is written all the same. A game writes one in pieces, and
@@ -29,6 +29,9 @@ pub(crate) struct Together {
     /// file yet.
     unwritten: Option<[u32; 2]>,
     failed: bool,
+    /// The file is missing although it has backups, or the game can't use
+    /// it, and the player chose to go on without it.
+    damaged: bool,
 }
 
 fn paths(profile: &Path, image: &CartridgeImage, cheats: bool) -> SavePaths {
@@ -56,12 +59,16 @@ pub(crate) fn open(
     let Some(capacity) = image.save_capacity() else {
         return Ok((None, None));
     };
-    let unreadable = Problem::Room(RoomProblem::Kept);
     let mut file = SaveFile::open(paths(profile, image, cheats), capacity)
-        .map_err(|error| open_problem(error, unreadable, Problem::GameInUse))?;
-    if let Some(bytes) = &file.committed {
-        file.history = SaveHistory::for_mounted_media(&file.path, bytes);
-    }
+        .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
+    let damaged = match &file.committed {
+        Some(bytes) => {
+            file.history = SaveHistory::for_mounted_media(&file.path, bytes);
+            bytes.len() != capacity
+        }
+        None => has_history(&file.path)
+            .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?,
+    };
     let start = match progress.start {
         RoomStart::Save => own,
         RoomStart::Beginning => None,
@@ -75,6 +82,7 @@ pub(crate) fn open(
         seen: Box::default(),
         unwritten: None,
         failed: false,
+        damaged,
     };
     Ok((Some(together), start))
 }
@@ -108,6 +116,30 @@ fn last(
 
 fn lost() -> io::Error {
     io::Error::other("it is missing, but its backups are not")
+}
+
+/// Move a damaged file and its backups into a folder of their own beside it.
+/// New progress would replace the backups, which can be all that is left.
+fn set_aside(path: &Path) -> io::Result<()> {
+    let folder = (1..)
+        .map(|number| path.with_added_extension(format!("damaged-{number}")))
+        .find_map(|folder| match fs::create_dir(&folder) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => None,
+            created => Some(created.map(|()| folder)),
+        })
+        .expect("some number is free")?;
+    for part in [path.with_added_extension("previous"), path.to_owned()] {
+        let name = part.file_name().expect("a file of the profile");
+        match fs::rename(&part, folder.join(name)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                // The next try makes its own. This one goes if it is empty.
+                let _ = fs::remove_dir(&folder);
+                return Err(error);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 impl Together {
@@ -146,8 +178,19 @@ impl Together {
         self.failed
     }
 
+    fn publish(&mut self) -> Result<(), FileFailure> {
+        if self.damaged {
+            set_aside(&self.file.path)?;
+            self.damaged = false;
+            self.file.committed = None;
+            self.file.published = false;
+            self.file.history = SaveHistory::default();
+        }
+        self.file.sync(Some(&self.seen))
+    }
+
     fn write(&mut self) {
-        match self.file.sync(Some(&self.seen)) {
+        match self.publish() {
             Ok(()) => {
                 self.unwritten = None;
                 self.failed = false;
@@ -167,7 +210,6 @@ impl Together {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     fn image() -> CartridgeImage {
         let mut rom = crate::guest::rom(vec![0x1000_ffff, 0]);
@@ -176,9 +218,13 @@ mod tests {
     }
 
     fn start(profile: &Path, cheats: bool) -> (Together, Option<Save>) {
+        begun(profile, cheats, RoomStart::Together)
+    }
+
+    fn begun(profile: &Path, cheats: bool, start: RoomStart) -> (Together, Option<Save>) {
         let progress = RoomProgress {
             profile: profile.to_owned(),
-            start: RoomStart::Together,
+            start,
         };
         let (together, save) = open(&progress, &image(), cheats).ok().unwrap();
         let mut together = together.unwrap();
@@ -238,6 +284,51 @@ mod tests {
         }
         assert!(!together.failed());
         assert_eq!(fs::read(&file).unwrap(), [2; 512]);
+    }
+
+    #[test]
+    fn damaged_progress_and_its_backups_are_set_aside_before_new_progress() {
+        for damage in [Some(100), Some(4096), None] {
+            let folder = tempfile::tempdir().unwrap();
+            let file = paths(folder.path(), &image(), false).data;
+            let previous = file.with_added_extension("previous");
+            let files = |folder: &Path| -> Vec<Vec<u8>> {
+                let entries = fs::read_dir(folder).unwrap();
+                entries
+                    .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+                    .collect()
+            };
+            let (mut together, _) = start(folder.path(), false);
+            for value in [1, 2] {
+                together.follow(&[value; 512]);
+                together.flush();
+            }
+            drop(together);
+            assert_eq!(files(&previous), [[1; 512]]);
+            match damage {
+                Some(length) => fs::write(&file, vec![9; length]).unwrap(),
+                None => fs::remove_file(&file).unwrap(),
+            }
+            let (mut together, save) = begun(folder.path(), false, RoomStart::Beginning);
+            assert_eq!(save, None);
+            // Not before there is new progress.
+            together.flush();
+            assert!(previous.exists());
+            for value in 3..8 {
+                together.follow(&[value; 512]);
+                together.flush();
+                assert!(!together.failed());
+            }
+            assert_eq!(fs::read(&file).unwrap(), [7; 512]);
+            let aside = file.with_added_extension("damaged-1");
+            assert_eq!(
+                files(&aside.join(previous.file_name().unwrap())),
+                [[1; 512]]
+            );
+            let damaged = fs::read(aside.join(file.file_name().unwrap())).ok();
+            assert_eq!(damaged, damage.map(|length| vec![9; length]));
+            assert!(!file.with_added_extension("damaged-2").exists());
+        }
     }
 
     #[test]

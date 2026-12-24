@@ -699,7 +699,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   profile, apart from play alone, and with cheats apart from that again. A
   room only replaces the file once the game changed its save, so waiting for
   a guest or playing without saving loses nothing, and the replaced progress
-  is retained as for any save. A save is written once it stood still for half
+  is retained as for any save. A damaged file and its backups are moved aside
+  first, when the player chose to go on without them. A save is written once it stood still for half
   a second, and at a pause, a stop and the end, because a write to the disk
   delays both players. What was not yet written when the two machines are
   found to differ is dropped. The guest keeps nothing: the next room together

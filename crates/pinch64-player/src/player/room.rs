@@ -362,6 +362,10 @@ impl Machine {
         ran
     }
 
+    fn unkept(&self) -> bool {
+        self.together.as_ref().is_some_and(Together::failed)
+    }
+
     /// Write the progress that is not kept yet.
     fn flush(&mut self) {
         if let Some(together) = &mut self.together {
@@ -567,10 +571,10 @@ pub(super) fn play(
     let mut machine = Machine::boot(game, own, progress, request.rendered)?;
     let (room, view) = meet(exchange, wake, &mut machine, request.plan)?;
     play_in(exchange, requests, wake, &mut machine, room, view)?;
-    match &machine.together {
-        Some(together) if together.failed() => Err(Problem::Room(RoomProblem::NotKept)),
-        _ => Ok(()),
+    if machine.unkept() {
+        return Err(Problem::Room(RoomProblem::NotKept));
     }
+    Ok(())
 }
 
 fn play_in(
@@ -624,6 +628,9 @@ fn play_in(
     loop {
         if room.paused().is_some() {
             machine.flush();
+            if let Some(view) = &mut exchange.output.lock().unwrap().room {
+                view.unkept = machine.unkept();
+            }
         }
         match run.stand(exchange, requests, wake, &mut room) {
             Stand::No => {}
@@ -844,7 +851,7 @@ impl Run {
         ));
         let ports = match room.take(Duration::ZERO) {
             Some(ports) => ports,
-            None => match self.await_other(exchange, requests, wake, room) {
+            None => match self.await_other(exchange, requests, wake, machine, room) {
                 Some(ports) => ports,
                 None => return Step::Ended,
             },
@@ -909,7 +916,7 @@ impl Run {
             if let Some(view) = &mut output.room {
                 view.waiting = false;
                 view.departed = room.departed();
-                view.unkept = machine.together.as_ref().is_some_and(Together::failed);
+                view.unkept = machine.unkept();
             }
             if let CartridgeField::Halted(halt) = &outcome {
                 report_error!("session stopped: {halt:?}");
@@ -941,6 +948,7 @@ impl Run {
         exchange: &Exchange,
         requests: &Receiver<Action>,
         wake: &Wake,
+        machine: &mut Machine,
         room: &mut Room,
     ) -> Option<Ports> {
         let since = Instant::now();
@@ -956,6 +964,8 @@ impl Run {
             }
             if !told && since.elapsed() >= NOTICED_WAIT {
                 told = true;
+                // Nobody waits for the disk now.
+                machine.flush();
                 if let Some(view) = &mut exchange.output.lock().unwrap().room {
                     view.waiting = true;
                 }
