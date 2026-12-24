@@ -339,11 +339,14 @@ the source, active files, owner records and history.
   file at once, and can reject the file if play ends between them. A save
   counts as whole when the game leaves it alone for 600 requests, about ten
   seconds. That is an estimate: Hexen paused for up to 211 inside one save
-  on a Controller Pak. The files of a room have no such estimate.
-  The latest three generations from before open or insertion also stay
+  on a Controller Pak. The files of a room have no such estimate, and a
+  cartridge clock keeps only the two outgoing versions.
+  Restarting the game during such a save can leave part of it standing, so
+  the whole save before it then stays too, until another such restart.
+  The latest four generations from before open or insertion also stay
   until a later one, since the version at open can itself be incomplete.
-  Rotation can temporarily need room for eight generations plus active and
-  staged files. After reopening, modification time helps select a verified
+  Together these are up to nine generations. Rotation can temporarily need
+  room for ten plus active and staged files. After reopening, modification time helps select a verified
   older copy. It cannot prove which version the user wants. An interrupted
   replacement may leave extra files or a generation identical to the
   active file.

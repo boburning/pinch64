@@ -1402,6 +1402,20 @@ impl Progress {
             })
     }
 
+    /// The game restarted with the same media. A save that it had not left
+    /// alone for long enough may be incomplete.
+    pub(crate) fn restarted(&mut self) {
+        let cards = self.controller_paks.iter_mut().flatten();
+        let game_boys = self.game_boys.iter_mut().flatten();
+        for file in (self.cartridge.iter_mut())
+            .chain(cards.map(|card| &mut card.file))
+            .chain(game_boys.map(|game_boy| &mut game_boy.file))
+            .filter(|file| file.still < WHOLE)
+        {
+            file.history.interrupted();
+        }
+    }
+
     /// Where the game keeps its progress: the profile, or its own folder
     /// there with cheats.
     pub(crate) fn folder(&self) -> &Path {

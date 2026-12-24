@@ -258,7 +258,7 @@ fn selected_previous_generation_survives_rotation_and_cold_loads() {
     let mut save = Occupied::new("recovery-prune");
     save.source = save.previous(&SELECTED);
     fs::create_dir(save.source.parent().unwrap()).unwrap();
-    for (index, bytes) in [SELECTED, [1; 512], [2; 512], [3; 512], [4; 512]]
+    for (index, bytes) in [SELECTED, [1; 512], [2; 512], [3; 512], [4; 512], [5; 512]]
         .iter()
         .enumerate()
     {
@@ -271,8 +271,8 @@ fn selected_previous_generation_survives_rotation_and_cold_loads() {
     save.recover(Some(&save.prompt())).unwrap();
     assert_eq!(fs::read(&save.source).unwrap(), SELECTED);
     assert_eq!(fs::read(save.previous(&STORED)).unwrap(), STORED);
-    // A wrong choice leaves the latest three others to choose from.
-    for byte in 2..=4 {
+    // A wrong choice leaves the latest four others to choose from.
+    for byte in 2..=5 {
         assert_eq!(fs::read(save.previous(&[byte; 512])).unwrap(), [byte; 512]);
     }
     assert!(!save.previous(&[1; 512]).exists());

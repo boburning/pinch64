@@ -295,6 +295,8 @@ pub struct SaveHistory {
     /// The version at mount and the latest copies of earlier mounts.
     mounted: Vec<PathBuf>,
     whole: Option<PathBuf>,
+    /// The whole save before the one that a restart may have interrupted.
+    interrupted: Option<PathBuf>,
     last: Option<PathBuf>,
     older: Option<PathBuf>,
 }
@@ -305,15 +307,15 @@ impl SaveHistory {
     /// The first replacement still creates and validates the copy as usual.
     ///
     /// The existing file can itself be part of a save that an earlier mount did
-    /// not finish. That mount left up to two later parts beside the last whole
-    /// save, so keep its latest three copies for this mount too.
+    /// not finish. That mount left up to three later parts beside the last whole
+    /// save: the two it kept, and one it had no time to remove. Keep its latest
+    /// four copies for this mount too.
     pub fn for_mounted_media(path: &Path, original: &[u8]) -> Self {
-        let size = original.len();
         let original = path
             .with_added_extension("previous")
             .join(previous_save_name(original));
-        let mut mounted = earlier_generations(&original, size);
-        mounted.truncate(3);
+        let mut mounted = earlier_generations(&original);
+        mounted.truncate(4);
         mounted.push(original);
         Self {
             mounted,
@@ -329,6 +331,15 @@ impl SaveHistory {
             path.with_added_extension("previous")
                 .join(previous_save_name(outgoing)),
         );
+    }
+
+    /// The guest restarted, perhaps in the middle of a save. What it left can
+    /// then stand still like a whole one, so keep the last whole save apart
+    /// from later ones, until the next such restart.
+    pub fn interrupted(&mut self) {
+        if self.whole.is_some() {
+            self.interrupted.clone_from(&self.whole);
+        }
     }
 
     /// Replace profile progress while retaining the supplied, previously confirmed
@@ -372,6 +383,7 @@ impl SaveHistory {
     fn keeps(&self, path: &Path) -> bool {
         self.whole
             .iter()
+            .chain(&self.interrupted)
             .chain(&self.mounted)
             .any(|kept| kept == path)
     }
@@ -427,6 +439,12 @@ fn retain_previous(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
                 && metadata.len() == bytes.len() as u64
                 && read_generation(&copy, bytes.len())? == bytes =>
         {
+            // It went out again now, which orders it after reopening.
+            // That is only a hint, so go on without it.
+            let _ = File::options()
+                .write(true)
+                .open(&copy)
+                .and_then(|file| file.set_modified(std::time::SystemTime::now()));
             #[cfg(unix)]
             File::open(&directory)?.sync_all()?;
         }
@@ -460,7 +478,10 @@ fn is_generation(path: &Path, size: usize) -> bool {
 
 /// Intact copies beside this one, the latest first. Modification time is
 /// only a hint, and a tied or missing one falls back to the filename.
-fn earlier_generations(original: &Path, size: usize) -> Vec<PathBuf> {
+fn earlier_generations(original: &Path) -> Vec<PathBuf> {
+    /// More than any save has. A Game Boy save can change its length.
+    const LARGEST: u64 = 1 << 20;
+
     let Ok(entries) = fs::read_dir(parent(original)) else {
         return Vec::new();
     };
@@ -468,12 +489,12 @@ fn earlier_generations(original: &Path, size: usize) -> Vec<PathBuf> {
         .take(16)
         .flatten()
         .filter_map(|entry| {
-            let path = entry.path();
-            let modified = entry.metadata().and_then(|m| m.modified()).ok();
+            let (path, metadata) = (entry.path(), entry.metadata().ok()?);
             (path != original
                 && path.extension().is_some_and(|ext| ext == "raw")
-                && is_generation(&path, size))
-            .then_some((modified, path))
+                && metadata.len() <= LARGEST
+                && is_generation(&path, metadata.len() as usize))
+            .then(|| (metadata.modified().ok(), path))
         })
         .collect();
     found.sort_unstable();
