@@ -320,44 +320,54 @@ impl Recent {
             profile,
             || Self::load(profile),
             |current| Ok(change(current)),
-            |next| {
-                let mut payload = vec![PLATFORM, next.games.len() as u8];
-                for game in &next.games {
-                    payload.extend(
-                        encode_in(profile, &game.path).expect("only encodable paths are added"),
-                    );
-                    payload.push(game.digest.is_some().into());
-                    payload.extend(game.digest.iter().flatten());
-                    payload.push(match game.add_on {
-                        None => 0,
-                        Some(AddOn::Patch(_)) => 1,
-                        Some(AddOn::Cheats { patch: None, .. }) => 2,
-                        Some(AddOn::Cheats { patch: Some(_), .. }) => 3,
-                    });
-                    if let Some(AddOn::Patch(file) | AddOn::Cheats { file, .. }) = &game.add_on {
-                        payload.extend(
-                            encode_in(profile, file).expect("only encodable paths are added"),
-                        );
-                    }
-                    if let Some(AddOn::Cheats { on, patch, .. }) = &game.add_on {
-                        payload.push(on.is_some().into());
-                        if let Some(on) = on {
-                            payload.extend((on.len() as u32).to_le_bytes());
-                        }
-                        for name in on.iter().flatten() {
-                            payload.extend((name.len() as u32).to_le_bytes());
-                            payload.extend(name.as_bytes());
-                        }
-                        if let Some(patch) = patch {
-                            payload.extend(
-                                encode_in(profile, patch).expect("only encodable paths are added"),
-                            );
-                        }
-                    }
-                }
-                payload
-            },
+            |next| next.payload(profile),
         )
+    }
+
+    fn payload(&self, profile: &Path) -> Vec<u8> {
+        let mut payload = vec![PLATFORM, self.games.len() as u8];
+        for game in &self.games {
+            payload.extend(encode_in(profile, &game.path).expect("only encodable paths are added"));
+            payload.push(game.digest.is_some().into());
+            payload.extend(game.digest.iter().flatten());
+            payload.push(match game.add_on {
+                None => 0,
+                Some(AddOn::Patch(_)) => 1,
+                Some(AddOn::Cheats { patch: None, .. }) => 2,
+                Some(AddOn::Cheats { patch: Some(_), .. }) => 3,
+            });
+            if let Some(AddOn::Patch(file) | AddOn::Cheats { file, .. }) = &game.add_on {
+                payload.extend(encode_in(profile, file).expect("only encodable paths are added"));
+            }
+            if let Some(AddOn::Cheats { on, patch, .. }) = &game.add_on {
+                payload.push(on.is_some().into());
+                if let Some(on) = on {
+                    payload.extend((on.len() as u32).to_le_bytes());
+                }
+                for name in on.iter().flatten() {
+                    payload.extend((name.len() as u32).to_le_bytes());
+                    payload.extend(name.as_bytes());
+                }
+                if let Some(patch) = patch {
+                    payload
+                        .extend(encode_in(profile, patch).expect("only encodable paths are added"));
+                }
+            }
+        }
+        payload
+    }
+
+    /// Write a list whose files move with this profile, but which does not
+    /// say so yet.
+    pub(crate) fn adopt(profile: &Path) -> Result<(), WriteStateError> {
+        let recent = Self::load(profile)?;
+        // It can be another system's list, which counts as empty here.
+        if recent.games.is_empty() {
+            return Ok(());
+        }
+        SETTINGS.replace(profile, &recent.payload(profile), || {
+            Ok(Self::load(profile)? == recent)
+        })
     }
 }
 
