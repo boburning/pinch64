@@ -975,6 +975,125 @@ fn the_host_keeps_the_progress_for_the_next_room() {
     until(&mut host, |view| view.pending == Pending::None);
 }
 
+/// A game without a save on its cartridge, which counts the rounds it ran on
+/// the Controller Pak in controller 1.
+fn pak_game() -> Vec<u8> {
+    let build = |frames: u32| {
+        let mut code = guest::vi_ntsc(0x10_0000);
+        let top = code.len();
+        code.extend(guest::count_pak(0, frames, 0x3000));
+        let back = top as i32 - code.len() as i32 - 1;
+        code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+        // The frames start at a multiple of 8.
+        code.resize(code.len().next_multiple_of(2), 0);
+        code
+    };
+    let length = build(0).len() as u32;
+    let mut code = build(0x400 + 4 * length);
+    code.extend(guest::pak_counter_frames(0));
+    let mut rom = guest::rom(code);
+    rom[0x3c..0x40].copy_from_slice(b"ED\0\0"); // No save.
+    rom
+}
+
+/// Controller 1's Controller Pak once exactly these requests ran.
+fn plain_pak(game: &Path, trace: &[(Ports, Option<[u8; 32]>)], pak: &[u8]) -> Vec<u8> {
+    let hardware = LaunchHardware {
+        expansion_pak: true,
+        ..LaunchHardware::default()
+    };
+    let pak = pinch64_host::Accessory::ControllerPak(Box::new(pak.try_into().unwrap()));
+    let bytes = std::fs::read(game).unwrap();
+    let mut plain =
+        CartridgeSession::boot_with_accessory(bytes, None, hardware, Some(pak)).unwrap();
+    for (ports, state) in trace {
+        plain.run_field_with_ports(*ports);
+        if let Some(state) = state {
+            assert_eq!(plain.machine().state_digest(), *state);
+        }
+    }
+    plain.controller_pak().unwrap().to_vec()
+}
+
+#[test]
+fn a_game_without_a_cartridge_save_keeps_a_controller_pak() {
+    const COUNT: usize = 0x7fe0;
+    let table = Table::new();
+    let game = table.folder.path().join("pak.z64");
+    let rom = pak_game();
+    std::fs::write(&game, &rom).unwrap();
+    let digest = CartridgeImage::from_bytes(rom).unwrap().sha256();
+    let name = digest.map(|byte| format!("{byte:02x}")).concat();
+    let profile = table.folder.path().join("profile");
+    let file = profile.join(format!("together/{name}-pak.mpk"));
+    let plan = |start| RoomPlan::Host {
+        addresses: vec![Ipv4Addr::LOCALHOST.into()],
+        ports: ONE_EACH,
+        delay: 1,
+        fit_delay: false,
+        nearby: false,
+        progress: Some(RoomProgress {
+            profile: profile.clone(),
+            start,
+        }),
+    };
+    let mut host = Player::new(|| {}).unwrap();
+    let mut guest = Player::new(|| {}).unwrap();
+    let mut kept: Option<Vec<u8>> = None;
+    for start in [
+        RoomStart::Together,
+        RoomStart::Together,
+        RoomStart::Beginning,
+    ] {
+        assert!(enter(&mut host, &game, plan(start)));
+        let invite = invitation(&mut host);
+        assert_eq!(std::fs::read(&file).ok(), kept);
+        assert!(enter(&mut guest, &game, RoomPlan::Join(invite)));
+        let goes_on = start == RoomStart::Together && kept.is_some();
+        for player in [&mut host, &mut guest] {
+            let view = until(player, |view| view.phase == Phase::Playing);
+            assert_eq!(view.room.unwrap().save, goes_on);
+        }
+        until_ran(&host, 40);
+        assert!(guest.request(Action::Pause));
+        for player in [&mut host, &mut guest] {
+            until(player, |view| view.phase == Phase::Paused);
+        }
+        let ran = trace(&host);
+        assert_eq!(ran.len(), requests(&guest));
+        end(&mut guest);
+        end(&mut host);
+        let now = std::fs::read(&file).unwrap();
+        let mut from = now.clone();
+        from[COUNT] = match &kept {
+            Some(kept) if goes_on => {
+                // Only the count changed since.
+                assert_eq!(kept[..COUNT], now[..COUNT]);
+                kept[COUNT]
+            }
+            _ => 0,
+        };
+        assert_eq!(plain_pak(&game, &ran, &from), now);
+        assert_ne!(plain_pak(&game, &ran[..10], &from), from, "it counts");
+        if start == RoomStart::Beginning {
+            // Another new one, with its own serial number.
+            assert_ne!(kept.unwrap()[..COUNT], now[..COUNT]);
+            kept = None;
+        } else {
+            kept = Some(now);
+        }
+    }
+    // The numbered cards and saves of play alone are not touched.
+    let folders = std::fs::read_dir(&profile).unwrap();
+    let names: Vec<_> = folders.map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(names, ["together"]);
+
+    // What play alone keeps on a card can't be used.
+    assert!(enter(&mut host, &game, plan(RoomStart::Save)));
+    let view = until(&mut host, |view| view.pending == Pending::None);
+    assert_eq!(view.problem, Problem::Room(RoomProblem::NoSave));
+}
+
 #[test]
 fn a_room_replaces_only_the_progress_it_adds_to() {
     let table = Table::new();

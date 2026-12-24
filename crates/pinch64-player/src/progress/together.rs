@@ -7,7 +7,7 @@
 use super::{FileFailure, Problem, SaveFile, SavePaths, has_history, open_problem, read_file};
 use crate::player::{RoomProblem, RoomProgress, RoomStart};
 use pinch64_core::CartridgeImage;
-use pinch64_host::SaveHistory;
+use pinch64_host::{AutoPak, CONTROLLER_PAK_BYTES, SaveHistory};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::{fs, io};
@@ -18,13 +18,13 @@ use std::{fs, io};
 const SETTLED: u32 = 30;
 const LONGEST: u32 = 600;
 
-/// The bytes of a cartridge save.
-type Save = Box<[u8]>;
+/// The bytes of a cartridge save or Controller Pak.
+pub(crate) type Save = Box<[u8]>;
 
-/// The progress file of one room, locked while the room exists.
+/// One progress file of a room, locked while the room exists.
 pub(crate) struct Together {
     file: SaveFile,
-    /// The cartridge as both machines last agreed on it.
+    /// What the game keeps, as both machines last agreed on it.
     agreed: Save,
     /// What it became after which request since, not agreed on yet.
     ahead: VecDeque<(u32, Save)>,
@@ -39,32 +39,76 @@ pub(crate) struct Together {
     damaged: bool,
 }
 
-fn paths(profile: &Path, image: &CartridgeImage, cheats: bool) -> SavePaths {
-    let digest = image.sha256().map(|byte| format!("{byte:02x}")).concat();
-    let cheats = if cheats { "-cheats" } else { "" };
-    let name = format!("{digest}{cheats}.sav");
-    SavePaths::new(profile.join("together").join(name))
+/// Where a game keeps progress in a room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Medium {
+    Cartridge,
+    Pak,
 }
 
-/// The save that a room starts from, if any, and where its progress goes, if
-/// the game keeps any on its cartridge.
+fn paths(profile: &Path, image: &CartridgeImage, cheats: bool, medium: Medium) -> SavePaths {
+    let digest = image.sha256().map(|byte| format!("{byte:02x}")).concat();
+    let cheats = if cheats { "-cheats" } else { "" };
+    // The names differ without the extension, which the lock replaces.
+    let end = match medium {
+        Medium::Cartridge => ".sav",
+        Medium::Pak => "-pak.mpk",
+    };
+    SavePaths::new(
+        profile
+            .join("together")
+            .join(format!("{digest}{cheats}{end}")),
+    )
+}
+
+/// Whether a room puts a Controller Pak in controller 1: if the game has no
+/// save on its cartridge, or is known to need one. The player is not asked,
+/// because a game that can't use it goes on without.
+fn has_pak(image: &CartridgeImage) -> bool {
+    let known = AutoPak::for_cartridge(image.sha256())[0];
+    image.save_capacity().is_none() || known == AutoPak::ControllerSave
+}
+
+/// One of the files and what the room starts with from it, if anything.
+pub(crate) type Opened = (Together, Option<Save>);
+
+/// Open the files for the progress of a room: of the cartridge, if the game
+/// keeps any there, and of the Controller Pak, if the room has one.
 pub(crate) fn open(
     progress: &RoomProgress,
     image: &CartridgeImage,
     cheats: bool,
-) -> Result<(Option<Together>, Option<Save>), Problem> {
-    let profile = &progress.profile;
+) -> Result<[Option<Opened>; 2], Problem> {
     let own = match progress.start {
         RoomStart::Save => {
-            let save = super::cartridge_copy(profile, image)?;
+            let save = super::cartridge_copy(&progress.profile, image)?;
             Some(save.ok_or(Problem::Room(RoomProblem::NoSave))?)
         }
         RoomStart::Together | RoomStart::Beginning => None,
     };
-    let Some(capacity) = image.save_capacity() else {
-        return Ok((None, None));
-    };
-    let mut file = SaveFile::open(paths(profile, image, cheats), capacity)
+    let open = |capacity, medium| open_medium(progress, image, cheats, capacity, medium);
+    let mut cartridge = image
+        .save_capacity()
+        .map(|capacity| open(capacity, Medium::Cartridge))
+        .transpose()?;
+    if let Some(((_, start), own)) = cartridge.as_mut().zip(own) {
+        *start = Some(own);
+    }
+    let pak = has_pak(image)
+        .then(|| open(CONTROLLER_PAK_BYTES, Medium::Pak))
+        .transpose()?;
+    Ok([cartridge, pak])
+}
+
+fn open_medium(
+    progress: &RoomProgress,
+    image: &CartridgeImage,
+    cheats: bool,
+    capacity: usize,
+    medium: Medium,
+) -> Result<Opened, Problem> {
+    let paths = |cheats| paths(&progress.profile, image, cheats, medium);
+    let mut file = SaveFile::open(paths(cheats), capacity)
         .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
     let damaged = match &file.committed {
         Some(bytes) => {
@@ -75,12 +119,14 @@ pub(crate) fn open(
             .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?,
     };
     let start = match progress.start {
-        RoomStart::Save => own,
-        RoomStart::Beginning => None,
-        RoomStart::Together => last(profile, image, &file, cheats, capacity).map_err(|error| {
-            report_error!("read the last game together: {error}");
-            Problem::Room(RoomProblem::Kept)
-        })?,
+        RoomStart::Save | RoomStart::Beginning => None,
+        RoomStart::Together => {
+            let ordinary = cheats.then(|| paths(false).data);
+            last(&file, ordinary.as_deref(), capacity).map_err(|error| {
+                report_error!("read the last game together: {error}");
+                Problem::Room(RoomProblem::Kept)
+            })?
+        }
     };
     let together = Together {
         file,
@@ -91,29 +137,22 @@ pub(crate) fn open(
         failed: false,
         damaged,
     };
-    Ok((Some(together), start))
+    Ok((together, start))
 }
 
 /// The progress to go on from. With cheats, the first time, that is a copy of
-/// the progress without.
-fn last(
-    profile: &Path,
-    image: &CartridgeImage,
-    file: &SaveFile,
-    cheats: bool,
-    capacity: usize,
-) -> io::Result<Option<Save>> {
-    let ordinary = paths(profile, image, false).data;
-    let kept = match &file.committed {
-        Some(bytes) => Some(bytes.clone()),
-        None if has_history(&file.path)? => return Err(lost()),
-        None if cheats => match read_file(&ordinary, capacity) {
+/// the `ordinary` progress without.
+fn last(file: &SaveFile, ordinary: Option<&Path>, capacity: usize) -> io::Result<Option<Save>> {
+    let kept = match (&file.committed, ordinary) {
+        (Some(bytes), _) => Some(bytes.clone()),
+        (None, _) if has_history(&file.path)? => return Err(lost()),
+        (None, Some(ordinary)) => match read_file(ordinary, capacity) {
             Ok(bytes) => Some(bytes.into()),
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            Err(_) if has_history(&ordinary)? => return Err(lost()),
+            Err(_) if has_history(ordinary)? => return Err(lost()),
             Err(_) => None,
         },
-        None => None,
+        (None, None) => None,
     };
     if kept.as_ref().is_some_and(|bytes| bytes.len() != capacity) {
         return Err(io::Error::other("the game can't use it"));
@@ -157,13 +196,13 @@ fn set_aside(path: &Path) -> io::Result<()> {
 }
 
 impl Together {
-    /// The game starts with this on its cartridge. Only what it changes from
+    /// The game starts with this. Only what it changes from
     /// there on replaces the file.
     pub(crate) fn begin(&mut self, save: &[u8]) {
         self.agreed = save.into();
     }
 
-    /// Look at the cartridge after a request. Both machines were the same
+    /// Look at it after a request. Both machines were the same
     /// after the first `agreed` of them.
     pub(crate) fn follow(&mut self, save: &[u8], agreed: u32) {
         self.ran += 1;
@@ -251,8 +290,9 @@ mod tests {
             profile: profile.to_owned(),
             start,
         };
-        let (together, save) = open(&progress, &image(), cheats).ok().unwrap();
-        let mut together = together.unwrap();
+        let [cartridge, pak] = open(&progress, &image(), cheats).ok().unwrap();
+        assert!(pak.is_none());
+        let (mut together, save) = cartridge.unwrap();
         together.begin(save.as_deref().unwrap_or(&[0; 512]));
         (together, save)
     }
@@ -260,7 +300,7 @@ mod tests {
     #[test]
     fn a_save_is_written_once_it_stands_still() {
         let folder = tempfile::tempdir().unwrap();
-        let file = paths(folder.path(), &image(), false).data;
+        let file = paths(folder.path(), &image(), false, Medium::Cartridge).data;
         let kept = || fs::read(&file).ok();
         let (mut together, save) = start(folder.path(), false);
         assert_eq!(save, None);
@@ -292,7 +332,7 @@ mod tests {
     #[test]
     fn only_what_both_machines_agree_on_is_written() {
         let folder = tempfile::tempdir().unwrap();
-        let file = paths(folder.path(), &image(), false).data;
+        let file = paths(folder.path(), &image(), false, Medium::Cartridge).data;
         let kept = || fs::read(&file).ok().map(|bytes| bytes[0]);
         let (mut together, _) = start(folder.path(), false);
         // Each request leaves its own number, and what it did is known 16
@@ -314,7 +354,7 @@ mod tests {
     #[test]
     fn a_file_that_someone_else_changed_is_left_alone() {
         let folder = tempfile::tempdir().unwrap();
-        let file = paths(folder.path(), &image(), false).data;
+        let file = paths(folder.path(), &image(), false, Medium::Cartridge).data;
         let (mut together, _) = start(folder.path(), false);
         together.follow(&[1; 512], u32::MAX);
         together.flush(u32::MAX);
@@ -337,7 +377,7 @@ mod tests {
     fn damaged_progress_and_its_backups_are_set_aside_before_new_progress() {
         for damage in [Some(100), Some(4096), None] {
             let folder = tempfile::tempdir().unwrap();
-            let file = paths(folder.path(), &image(), false).data;
+            let file = paths(folder.path(), &image(), false, Medium::Cartridge).data;
             let previous = file.with_added_extension("previous");
             let files = |folder: &Path| -> Vec<Vec<u8>> {
                 let entries = fs::read_dir(folder).unwrap();

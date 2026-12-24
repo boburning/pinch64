@@ -8,11 +8,12 @@
 
 use std::net::{IpAddr, SocketAddr};
 
+use pinch64_host::Accessory;
 use pinch64_host::movie::{Cartridge, Render};
-use pinch64_host::script::Start as Boot;
+use pinch64_host::script::{Pak, Start as Boot};
 use pinch64_host::session::{Contract, ContractParts, Timeline, host_build, renderer_build};
 use pinch64_room::{
-    Arrival, Asked, Code, Door, Error, Guest, Host, Invite, KNOCKS, Offer, Reason, Room,
+    Arrival, Asked, Code, Door, Error, Guest, Host, Invite, KNOCKS, Offer, Reason, Room, Saves,
 };
 
 use super::*;
@@ -206,15 +207,47 @@ struct Machine {
     cartridge: Cartridge,
     /// The SHA-256 of the patch that made the game.
     patch: Option<[u8; 32]>,
-    /// The SHA-256 of the save it starts with, in hex.
-    save: Option<String>,
-    /// Where the host keeps the game's progress.
-    together: Option<Together>,
+    /// The SHA-256 of the cartridge save and of the Controller Pak in
+    /// controller 1 that it starts with, in hex.
+    starts: [Option<String>; 2],
+    /// Where the host keeps the game's progress on each of the two.
+    together: [Option<Together>; 2],
     hardware: LaunchHardware,
     rendered: bool,
 }
 
+/// What the game keeps on its cartridge and on the Controller Pak in
+/// controller 1.
+fn media(session: &CartridgeSession) -> [Option<&[u8]>; 2] {
+    [session.save(), session.controller_pak().map(|pak| &pak[..])]
+}
+
+/// Name them as the contract does.
+fn named(saves: &Saves) -> [Option<String>; 2] {
+    let pak = saves.pak.as_ref().map(|pak| &pak[..]);
+    [saves.cartridge.as_deref(), pak].map(|bytes| bytes.map(pinch64_host::sha256_hex))
+}
+
+/// Whether there is progress in them. A Controller Pak as it was made, which
+/// its serial number tells, has none.
+fn progressed(saves: &Saves) -> bool {
+    let used = |pak: &pinch64_host::ControllerPak| {
+        let serial = pak[0x28..0x30].try_into().expect("8 bytes");
+        *pak != pinch64_host::new_controller_pak(u64::from_be_bytes(serial))
+    };
+    saves.cartridge.is_some() || saves.pak.as_ref().is_some_and(used)
+}
+
 impl Machine {
+    /// The saves it starts with, before the first request.
+    fn saves(&self) -> Saves {
+        let [save, _] = &self.starts;
+        Saves {
+            cartridge: save.as_ref().and(self.session.save()).map(Box::from),
+            pak: self.session.controller_pak().copied().map(Box::new),
+        }
+    }
+
     /// Take over the host's cheats. If they are not usable here, the
     /// contract still differs from the host's.
     fn take_cheats(&mut self, codes: &str) {
@@ -244,20 +277,41 @@ impl Machine {
             }
             _ => None,
         };
-        let (mut together, bytes) = match progress {
+        let [save, pak] = match progress {
             Some(progress) => together::open(progress, &image, cheats.is_some())?,
-            None => (None, None),
+            None => [None, None],
         };
-        let save = bytes.as_deref().map(pinch64_host::sha256_hex);
-        let mut session =
-            CartridgeSession::boot_with_accessory(image.bytes().to_vec(), bytes, hardware, None)
-                .map_err(|error| {
-                    report_error!("open game: {error}");
-                    Problem::Boot
-                })?;
+        let (kept_save, save) = save.unzip();
+        let (kept_pak, card) = pak.unzip();
+        let card = match card {
+            None => None,
+            Some(Some(kept)) => Some(kept.try_into().expect("a checked length")),
+            Some(None) => {
+                let serial = crate::new_serial().map_err(|_| Problem::Boot)?;
+                Some(pinch64_host::new_controller_pak(serial))
+            }
+        };
+        let saves = Saves {
+            cartridge: save.flatten(),
+            pak: card,
+        };
+        let starts = named(&saves);
+        let mut session = CartridgeSession::boot_with_accessory(
+            image.bytes().to_vec(),
+            saves.cartridge,
+            hardware,
+            saves.pak.map(Accessory::ControllerPak),
+        )
+        .map_err(|error| {
+            report_error!("open game: {error}");
+            Problem::Boot
+        })?;
         session.set_cheats(cheats);
-        if let Some((together, save)) = together.as_mut().zip(session.save()) {
-            together.begin(save);
+        let mut together = [kept_save, kept_pak];
+        for (together, bytes) in together.iter_mut().zip(media(&session)) {
+            if let Some((together, bytes)) = together.as_mut().zip(bytes) {
+                together.begin(bytes);
+            }
         }
         if rendered {
             // Both players name this scale in the contract.
@@ -277,7 +331,7 @@ impl Machine {
             native: pinch64_core::NativeCpu::default(),
             cartridge,
             patch,
-            save,
+            starts,
             together,
             hardware,
             rendered,
@@ -289,12 +343,12 @@ impl Machine {
         let start = Boot::Boot {
             expansion_pak: self.hardware.expansion_pak,
             eeprom_mode: self.hardware.eeprom_mode,
-            save: self.save.clone(),
+            save: self.starts[0].clone(),
             clock: self
                 .session
                 .cartridge_clock()
                 .map(|clock| Boot::clock_blocks(&clock)),
-            pak: None,
+            pak: self.starts[1].clone().map(Pak::Controller),
             ports: Default::default(),
         };
         let renderer = renderer_build().filter(|_| self.rendered);
@@ -318,18 +372,18 @@ impl Machine {
         })
     }
 
-    /// Start from the host's save, before the first request.
-    fn insert_save(&mut self, bytes: Box<[u8]>) -> Result<(), Problem> {
+    /// Start from the host's saves, before the first request.
+    fn insert(&mut self, saves: Saves) -> Result<(), Problem> {
         self.session
-            .reset_with_media(Some(bytes), None)
+            .reset_with_media(saves.cartridge, saves.pak.map(Accessory::ControllerPak))
             .map_err(|error| {
-                report_error!("room: the host's save: {error}");
+                report_error!("room: the host's saves: {error}");
                 Problem::Boot
             })?;
         // The renderer's device can go away.
         match self.session.halted() {
             Some(halt) => {
-                report_error!("room: start from the host's save: {halt:?}");
+                report_error!("room: start from the host's saves: {halt:?}");
                 Err(Problem::Renderer)
             }
             None => Ok(()),
@@ -358,20 +412,22 @@ impl Machine {
             .run_native_field_with_ports(ports, &mut self.native);
         #[cfg(not(feature = "native-cpu"))]
         let ran = self.session.run_field_with_ports(ports);
-        if let Some((together, save)) = self.together.as_mut().zip(self.session.save()) {
-            together.follow(save, agreed);
+        for (together, bytes) in self.together.iter_mut().zip(media(&self.session)) {
+            if let Some((together, bytes)) = together.as_mut().zip(bytes) {
+                together.follow(bytes, agreed);
+            }
         }
         ran
     }
 
     fn unkept(&self) -> bool {
-        self.together.as_ref().is_some_and(Together::failed)
+        self.together.iter().flatten().any(Together::failed)
     }
 
     /// Write the progress up to the request that both machines agree on,
     /// if it is not kept yet.
     fn flush(&mut self, agreed: u32) {
-        if let Some(together) = &mut self.together {
+        for together in self.together.iter_mut().flatten() {
             together.flush(agreed);
         }
     }
@@ -402,11 +458,10 @@ fn meet(
             let connected = ports.map(|seat| seat != RoomSeat::Empty);
             let contract = machine.contract(connected, delay);
             let door = if nearby { Door::Nearby } else { Door::Invited };
+            let saves = machine.saves();
+            let progress = progressed(&saves);
             let mut host = Offer::new(contract, guest)
-                .and_then(|offer| match machine.session.save() {
-                    Some(save) if machine.save.is_some() => offer.with_save(save),
-                    _ => Ok(offer),
-                })
+                .and_then(|offer| offer.with_saves(saves))
                 .map(|offer| if fit_delay { offer.fitting() } else { offer })
                 .and_then(|offer| Host::open(&addresses, 0, offer, door))
                 .map_err(|error| problem(&error))?;
@@ -426,7 +481,7 @@ fn meet(
                 delay,
                 nearby: announced.is_some(),
                 cheats: machine.session.cheats().is_some(),
-                save: machine.save.is_some(),
+                save: progress,
                 ..RoomView::default()
             };
             show(&view);
@@ -513,15 +568,16 @@ fn meet(
             view.delay = offer.delay();
             machine.take_cheats(&offer.contract().cheats());
             view.cheats = machine.session.cheats().is_some();
-            machine.save = offer.contract().save().map(String::from);
-            view.save = machine.save.is_some();
+            let terms = offer.contract();
+            machine.starts = [terms.save(), terms.pak()].map(|name| name.map(String::from));
             if let Some(knock) = &mut view.knock {
                 knock.admitted = true;
             }
             let contract = machine.contract(offer.connected(), offer.delay());
             let mut inserted = None;
-            let insert = |bytes| {
-                let result = machine.insert_save(bytes);
+            let insert = |saves| {
+                view.save = progressed(&saves);
+                let result = machine.insert(saves);
                 let ready = result.is_ok();
                 inserted = Some(result);
                 ready
@@ -531,8 +587,8 @@ fn meet(
                 .map_err(|error| problem(&error))?;
             match inserted {
                 Some(result) => result?,
-                None if view.save && room.is_some() => {
-                    report_error!("room: the host named a save and gave none");
+                None if machine.starts != [None, None] && room.is_some() => {
+                    report_error!("room: the host named saves and gave none");
                     return Err(Problem::Room(RoomProblem::Gone));
                 }
                 None => {}

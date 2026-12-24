@@ -14,8 +14,10 @@
 //!    of which the guest sends back; then a byte with the guest's ports (bit 0 is port 1), then the
 //!    contract's text;
 //! 3. guest: the text of its own contract;
-//! 4. host, if it gives the guest its save: a byte of one, then the save;
-//!    and the guest nothing, once its machine is ready to start with it;
+//! 4. host, if it gives the guest its saves: a byte of one, then the
+//!    cartridge save and the Controller Pak, as far as the contract names
+//!    them; and the guest nothing, once its machine is ready to start with
+//!    them;
 //! 5. host: one zero byte, which opens the room.
 //!
 //! On a difference the host closes the connection in place of its next one.
@@ -37,13 +39,11 @@ use tokio::task::JoinSet;
 use crate::invite::Invite;
 use crate::knock::{self, Code, KNOCKS, Nonce};
 use crate::ledger::{Ledger, MAX_DELAY};
-use crate::{Door, Error, Offer, Reason, tls};
+use crate::{Door, Error, Offer, Reason, Saves, tls};
 
 /// The largest setup message. A contract's lines are short, but one names
 /// every patch and one every cheat code, of which this holds about 16,000.
 pub const MESSAGE_LIMIT: usize = 256 * 1024;
-/// The longest save that fits in its message.
-pub const SAVE_LIMIT: usize = MESSAGE_LIMIT - 1;
 /// How long a stranger may take to connect and show the invitation, and how
 /// many may try at once. As many as that can keep the invited guest out for
 /// as long as they come back. A guest gives the host as long to open the room
@@ -99,8 +99,8 @@ pub enum Answer {
     /// Whoever knocked is gone.
     Withdrawn,
     Offer(Box<Offer>),
-    /// The host's save, for the guest to get ready with.
-    Save(Box<[u8]>),
+    /// The host's saves, for the guest to get ready with.
+    Saves(Saves),
     Refused(Error),
     Open,
 }
@@ -108,7 +108,7 @@ pub enum Answer {
 /// What a guest tells the thread, each once and in this order.
 enum Say {
     Contract(String),
-    /// Its machine has the host's save.
+    /// Its machine has the host's saves.
     Ready,
 }
 
@@ -281,11 +281,11 @@ impl Link {
                     return std::future::pending().await;
                 };
                 let settled = settle(&connection, stream, &offer, &ours);
-                let (mut stream, save) = tokio::time::timeout(ADMISSION, settled)
+                let (mut stream, saves) = tokio::time::timeout(ADMISSION, settled)
                     .await
                     .map_err(|_| Error::TooLate)??;
-                if let Some(save) = save {
-                    let _ = answers.send(Answer::Save(save));
+                if let Some(saves) = saves {
+                    let _ = answers.send(Answer::Saves(saves));
                     let Some(Say::Ready) = said.recv().await else {
                         return std::future::pending().await;
                     };
@@ -369,7 +369,7 @@ impl Link {
         let _ = self.say.send(Say::Contract(ours.to_text()));
     }
 
-    /// This guest's machine has the host's save.
+    /// This guest's machine has the host's saves.
     pub fn ready(&self) {
         let _ = self.say.send(Say::Ready);
     }
@@ -774,10 +774,10 @@ async fn propose(
         connection.close(DIFFERS.into(), b"");
         return Err(Error::Differs(differences));
     }
-    if let Some(save) = &offer.save {
+    if let Some(saves) = &offer.saves {
         // Both start to play when the room opens, so not before the guest
         // can: the delay leaves no time for more than that.
-        write(&mut send, &[&[1], &**save].concat()).await;
+        write(&mut send, &given(saves)).await;
         if read(&mut receive)
             .await
             .is_none_or(|ready| !ready.is_empty())
@@ -787,6 +787,30 @@ async fn propose(
     }
     write(&mut send, &[0]).await;
     Ok(((send, receive), offer))
+}
+
+/// The host's message with its saves.
+pub fn given(saves: &Saves) -> Vec<u8> {
+    let save = saves.cartridge.as_deref().unwrap_or_default();
+    let pak = saves.pak.as_ref().map_or(&[][..], |pak| &pak[..]);
+    [&[1], save, pak].concat()
+}
+
+/// The saves in such a message, if they are the ones the contract names.
+fn taken(offer: &Offer, mut bytes: &[u8]) -> Option<Saves> {
+    let pak = if offer.contract().pak().is_some() {
+        let (rest, pak) = bytes.split_last_chunk()?;
+        bytes = rest;
+        Some(Box::new(*pak))
+    } else {
+        None
+    };
+    let named = offer.contract().save().is_some();
+    let saves = Saves {
+        cartridge: named.then(|| bytes.into()),
+        pak,
+    };
+    ((named || bytes.is_empty()) && offer.names(&saves)).then_some(saves)
 }
 
 /// Why the guest did not answer as every guest does. One that is still there
@@ -859,13 +883,13 @@ fn not_reached<T>(connection: &Connection, got: Option<T>) -> Result<T, Error> {
 }
 
 /// The guest's side of the terms: answer with its own contract, and hear
-/// that the room opens or get the save that it will open with.
+/// that the room opens or get the saves that it will open with.
 async fn settle(
     connection: &Connection,
     (mut send, mut receive): Stream,
     offer: &Offer,
     ours: &str,
-) -> Result<(Stream, Option<Box<[u8]>>), Error> {
+) -> Result<(Stream, Option<Saves>), Error> {
     write(&mut send, ours.as_bytes()).await;
     let opened = read(&mut receive).await;
     let ours = Contract::parse(ours).expect("a contract writes itself");
@@ -875,16 +899,22 @@ async fn settle(
     }
     match opened.as_deref() {
         Some([0]) => Ok(((send, receive), None)),
-        Some([1, save @ ..]) if offer.names(save) => Ok(((send, receive), Some(save.into()))),
-        Some(_) => {
-            connection.close(BROKEN.into(), b"");
-            Err(Error::Gone(Reason::Broken))
+        Some(message) => {
+            let saves = match message {
+                [1, saves @ ..] => taken(offer, saves),
+                _ => None,
+            };
+            if saves.is_none() {
+                connection.close(BROKEN.into(), b"");
+                return Err(Error::Gone(Reason::Broken));
+            }
+            Ok(((send, receive), saves))
         }
         None => refused(connection),
     }
 }
 
-/// The guest is ready with the save. Hear that the room opens.
+/// The guest is ready with the saves. Hear that the room opens.
 async fn ready(connection: &Connection, (send, receive): &mut Stream) -> Result<(), Error> {
     write(send, &[]).await;
     match read(receive).await.as_deref() {
