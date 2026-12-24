@@ -2376,14 +2376,34 @@ The probe supplies VI registers. Picture equality uses the full scanout's
 `rgb_sha256`. One changed pixel can count even if the route signature stays
 the same. The reader needs native scale, stable progressive VI settings and
 scanout size, and a fresh picture and valid probe on every field in the span.
-It refuses VI gamma dither and interlace because a still can give different
-digests. It also refuses ambiguous buffer shifts. Each distinct origin must
+It refuses interlace because a still can alternate between two fields.
+
+Under VI gamma dither a still gets different noise at every scanout, so
+its scanout digests never repeat. The reader then takes each picture from
+the probe's `sha256`: the bytes the VI reads, before its filters. The probe
+must cover the nominal buffer exactly, because a longer one runs into the
+buffer the game is drawing. The first run with `--vi-memory 1` is refused
+with the length to record with:
+
+```text
+route_frames.py: error: VI gamma dither: record with --vi-memory 140160
+```
+
+Run again with that length. Output `pictures` is `vi_memory` for such a
+span and `scanout` otherwise. A span never mixes the two, since a change
+of the dither setting is a change of VI mode. Equal bytes are one picture
+even where the VI would filter them differently, and nothing here says
+which draw wrote them.
+
+The reader also refuses ambiguous buffer shifts. Each distinct origin must
 start a separate nominal image in RDRAM, aligned to a 16- or 32-bit pixel.
 Use full VI strides through the last sampled row. For each axis, the extent
 is one plus the integer part of `(offset + (positions - 1) * step) / 1024`
 from the VI scale register. Use the active window in pixels horizontally
 and in lines vertically, rounding a partial line up. Columns must fit the
-stride. The window must start on the visible canvas and span at least one
+stride, or end one sample past it, as a half-pixel step over an odd window
+does. That sample is the next row's first pixel and, on the last row, one
+pixel after the whole strides, which then belongs to the buffer. The window must start on the visible canvas and span at least one
 line. A start before the left or top edge can shift the source coordinates
 when the renderer clips it. This tests separation, without tracing drawing
 or filter reads.
@@ -2391,8 +2411,9 @@ or filter reads.
 On success the command exits 0 and prints one `pinch64-route-frames`
 version 1 JSON object. The span rate is `frames * 93750000 / guest_ticks`,
 including repeats and the final partial second. Use the integer counts and
-ticks for comparisons. The histogram groups complete guest seconds from
-the start match by frame count, including zero. Each second includes its
+ticks for comparisons. `pictures` names the source of picture equality. The
+histogram groups complete guest seconds from the start match by frame
+count, including zero. Each second includes its
 right edge. `mode` is the unique most frequent count, or `null` on a tie
 or without a complete second. The tail has its own tick and frame counts.
 Choose the Exact steady interval separately from the span under test.

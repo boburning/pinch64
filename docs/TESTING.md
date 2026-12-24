@@ -2428,7 +2428,8 @@ derives from the eight requests between the machines. A copy of the
 route with one idle request more before its press is compared with
 `--same-actions`, and the answer comes one request later. The
 [frame counter](../tools/bench/README.md#count-frame-flips-between-actions)
-reads a report with `--vi-memory 1`. The rendered test locates the first
+reads a report with `--vi-memory 1`, or with the buffer's length where the
+game sets VI gamma dither. The rendered test locates the first
 white picture and the first green-over-blue answer in the PPM pixels.
 Those requests bound the elapsed guest ticks and one flip to a different
 picture, including the answer and excluding the onset of white. The route

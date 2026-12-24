@@ -249,6 +249,70 @@ class Counts(unittest.TestCase):
             with self.subTest(index=index), self.assertRaises(Refusal):
                 measure(run)
 
+    def test_a_row_may_end_one_sample_past_the_stride(self):
+        # 585 output pixels at half a source pixel each end at source pixel
+        # 292, the 293rd, with a stride of 292.
+        def run(width, second):
+            run = report([(A, "a"), (second, "b")])
+            for row in run["fields"]:
+                registers = row["vi_memory"]["registers"]
+                registers[2], registers[9], registers[12] = word(width), word(0x008c02d5), word(512)
+            return run
+
+        extent = (237 * 292 + 1) * 2
+        self.assertEqual(tool["source"](run(292, B)["fields"][1], 4 << 20)[2], extent)
+        self.assertEqual(measure(run(292, A + extent))["frames"], 1)
+        # The pixel after the whole strides belongs to the picture, so the
+        # next buffer cannot start on it.
+        with self.assertRaisesRegex(Refusal, "overlapping"):
+            measure(run(292, A + extent - 2))
+        # Two samples past the stride is still refused.
+        with self.assertRaisesRegex(Refusal, "source range"):
+            measure(run(291, B))
+
+    def test_gamma_dither_takes_the_picture_from_the_buffer_bytes(self):
+        # Under gamma dither every scanout differs, a still included, so
+        # only the bytes at the origin can say whether a flip shows another
+        # picture. The scanout digests here change at every field.
+        def dithered(pictures, length=None):
+            run = report([(origin, color) for origin, color, _ in pictures])
+            extent = tool["source"](run["fields"][1], 4 << 20)[2]
+            for row in run["fields"]:
+                probe = row["vi_memory"]
+                probe["registers"][0] = word(0x3306)
+                probe["length"] = extent if length is None else length(extent)
+            for row, (_, _, memory) in zip(run["fields"][1:], pictures):
+                row["vi_memory"]["sha256"] = memory * 64
+            return run, extent
+
+        # Seed, a flip to the same bytes, a flip to other bytes, a change in
+        # place, and a flip back to bytes shown before.
+        pictures = [(A, "1", "a"), (B, "2", "a"), (A, "3", "b"), (A, "4", "c"), (B, "5", "a")]
+        run, extent = dithered(pictures)
+        result = measure(run)
+        self.assertEqual((result["flips"], result["frames"], result["in_place_changes"]), (3, 2, 1))
+        self.assertEqual(result["pictures"], "vi_memory")
+        self.assertEqual(measure(report())["pictures"], "scanout")
+        # Without dither the same report counts its scanouts: every flip.
+        for row in run["fields"]:
+            row["vi_memory"]["registers"][0] = word(0x3302)
+        result = measure(run)
+        self.assertEqual((result["flips"], result["frames"], result["in_place_changes"]), (3, 3, 1))
+        self.assertEqual(result["pictures"], "scanout")
+        # The probe must cover the buffer and nothing past it, and the
+        # refusal names the length to record with.
+        for length in (lambda extent: 1, lambda extent: extent - 1, lambda extent: extent + 1):
+            run, extent = dithered(pictures, length)
+            with self.subTest(length=length(extent)), self.assertRaisesRegex(
+                    Refusal, f"--vi-memory {extent}$"):
+                measure(run)
+        self.assertEqual(extent, 237 * 640 * 2)
+        # Dither that starts inside the span is a mode change, as before.
+        run, _ = dithered(pictures)
+        run["fields"][1]["vi_memory"]["registers"][0] = word(0x3302)
+        with self.assertRaisesRegex(Refusal, "mode"):
+            measure(run)
+
     def test_command_with_private_inputs(self):
         run = report()
         with tempfile.TemporaryDirectory() as folder:
