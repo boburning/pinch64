@@ -30,6 +30,8 @@ const PORTS: usize = 4;
 /// How long a guest without an invitation has its code in sight in the game.
 /// The players compare it by talking.
 const COMPARE: Duration = Duration::from_secs(20);
+/// As long as the buttons of a question wait, too.
+const SETTLED: Duration = Duration::from_millis(700);
 
 #[derive(Default)]
 pub(super) struct Rooms {
@@ -47,6 +49,11 @@ pub(super) struct Rooms {
     search: Option<RoomSearch>,
     /// What it found, as the panel shows it.
     found: Rc<VecModel<SharedString>>,
+    /// When this player was last asked whether to, or tried to close the window
+    /// just after.
+    asked: Option<Instant>,
+    /// This player ends the game although its progress can't be written.
+    lose: bool,
     /// The menu opened because the link was cut, and closes with that.
     cut: bool,
     /// The pauses that were over when the menu opened.
@@ -412,7 +419,16 @@ impl Desktop {
                 }
                 desktop.ensure_timer(ui);
             }
+            RoomAction::Stay => {
+                desktop.rooms.view.losing = false;
+                desktop.project(ui);
+                return;
+            }
             RoomAction::End if desktop.rooms.menu() => {
+                if desktop.ask_to_lose() {
+                    desktop.project(ui);
+                    return;
+                }
                 desktop.player.request(Action::Return {
                     discard_programming: false,
                 });
@@ -420,6 +436,49 @@ impl Desktop {
             _ => return,
         }
         desktop.observe(ui, false);
+    }
+
+    /// Before the game ends: ask first if its progress can't be written now.
+    /// `false` if there is nothing to ask, or this player was asked.
+    pub(super) fn ask_to_lose(&mut self) -> bool {
+        let live = self.view.phase != Phase::Home && self.view.pending == Pending::None;
+        if !live || !self.view.room.as_ref().is_some_and(|room| room.unkept) {
+            return false;
+        }
+        if self.rooms.view.losing {
+            self.rooms.lose = true;
+            return false;
+        }
+        // It covers the menu.
+        self.gamepads.close(&mut self.player);
+        if !self.rooms.menu() {
+            self.show_room_menu(true);
+        }
+        if self.view.phase == Phase::Playing {
+            self.player.request(Action::Pause);
+        }
+        // The link coming back does not answer it.
+        self.rooms.cut = false;
+        self.rooms.view.losing = true;
+        self.rooms.asked = Some(Instant::now());
+        true
+    }
+
+    /// Whether the window can close now, or this player is asked first. A
+    /// second click or a held key is not an answer yet.
+    pub(super) fn may_close(&mut self) -> bool {
+        let now = Instant::now();
+        let early = |at: Instant| now.duration_since(at) < SETTLED;
+        if self.rooms.view.losing && self.rooms.asked.is_some_and(early) {
+            self.rooms.asked = Some(now);
+            return false;
+        }
+        !self.ask_to_lose()
+    }
+
+    /// The player knows that progress is lost, and need not be told.
+    pub(super) fn loses(&mut self) -> bool {
+        std::mem::take(&mut self.rooms.lose)
     }
 
     fn no_search(&mut self, ui: &AppWindow, error: &str) {
@@ -567,6 +626,7 @@ impl Desktop {
             .and_then(|room| room.departed)
             .filter(|_| !self.rooms.view.departed);
         let begins = playing && !self.rooms.view.playing;
+        self.rooms.lose &= !begins;
         self.rooms.view.players = room.map_or_else(SharedString::default, |room| players(ui, room));
         self.rooms.view.playing = playing;
         // Nobody is left to compare it with.
@@ -644,11 +704,25 @@ impl Desktop {
         {
             self.tell_for(self.rooms.view.players.clone(), super::quick::OFFER);
         }
-        if unkept && !self.rooms.view.unkept && live {
+        if unkept {
             let told = ui.global::<RoomMessages>().get_unkept();
-            self.tell_for(told, super::quick::OFFER);
+            let begins = !self.rooms.view.unkept && live;
+            if !self.rooms.menu() {
+                if begins {
+                    self.tell_for(told, super::quick::OFFER);
+                }
+            } else {
+                // The menu shows it. Only say it.
+                if self.notice.as_ref().is_some_and(|(it, _)| *it == told) {
+                    self.notice = None;
+                }
+                if begins {
+                    self.told = (told, !self.told.1);
+                }
+            }
         }
         self.rooms.view.unkept = unkept;
+        self.rooms.view.losing &= unkept && self.rooms.menu();
         if let Some(reason) = left {
             let text = ui.global::<RoomMessages>();
             let told = match reason {
@@ -1758,6 +1832,53 @@ mod tests {
         see(Phase::Paused, true);
         settle();
         assert!(rig.ui.get_room().menu && rig.find(&told).is_some());
+        assert_eq!(rig.ui.get_screen().notice, "");
+        // One that begins there is only said.
+        see(Phase::Paused, false);
+        see(Phase::Paused, true);
+        let screen = rig.ui.get_screen();
+        assert_eq!((screen.told, screen.notice), (told, "".into()));
+
+        // Ending the game asks first. It is the same in one that stopped.
+        let asks = || rig.find("End game without saving?").is_some();
+        let wait = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(800));
+            settle();
+        };
+        for phase in [Phase::Paused, Phase::Interrupted] {
+            // This player goes back, with either key.
+            for key in [Key::Return, Key::Escape] {
+                see(phase, true);
+                settle();
+                rig.press("End game");
+                assert!(asks() && rig.find("End game").is_none());
+                let end = rig.find("End game without saving").unwrap();
+                assert_eq!(end.accessible_enabled(), Some(false));
+                rig.tap(key);
+                settle();
+                assert!(!asks() && rig.find("End game").is_some());
+                assert_eq!(rig.app.borrow().view.phase, phase);
+            }
+            // Saved meanwhile, there is nothing to ask, and the keys work.
+            rig.press("End game");
+            assert!(asks());
+            see(phase, false);
+            settle();
+            assert!(!asks());
+            let first = match phase {
+                Phase::Paused => "Resume",
+                _ => "End game",
+            };
+            let first = rig.find(first).unwrap();
+            assert_eq!(first.accessible_enabled(), Some(true));
+            see(phase, true);
+            settle();
+            rig.press("End game");
+            wait();
+            assert!(!rig.app.borrow().rooms.lose);
+            rig.press("End game without saving");
+            assert!(rig.app.borrow().rooms.lose);
+        }
         let lost = Problem::Room(RoomProblem::NotKept);
         rig.see(Phase::Home, Pending::None, lost, None);
         let why = rig.ui.global::<RoomMessages>().get_not_kept();
@@ -1766,8 +1887,15 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_window_waits_until_lost_progress_was_told() {
-        let (host, guest) = (Rig::new(), Rig::open());
+    fn closing_the_window_asks_or_tells_before_progress_is_lost() {
+        i_slint_backend_testing::init_no_event_loop();
+        for asked in [true, false] {
+            close_with_unkept_progress(asked);
+        }
+    }
+
+    fn close_with_unkept_progress(asked: bool) {
+        let (host, guest) = (Rig::open(), Rig::open());
         let game = host.root.path().join("saves.z64");
         let mut code = guest::vi_ntsc(0x10_0000);
         code.extend(guest::count_sram(0x3000));
@@ -1826,13 +1954,29 @@ mod tests {
         });
 
         let close = || host.ui.window().dispatch_event(WindowEvent::CloseRequested);
+        let asks = || host.ui.get_room().losing;
+        close();
+        assert!(asks() && !host.app.borrow().closing);
+        until(&|| host.app.borrow().view.phase == Phase::Paused);
+        assert!(asks());
+        host.tap(Key::Escape);
+        assert!(!asks() && host.ui.get_room().menu);
+        close();
+        assert!(asks() && !host.app.borrow().closing);
+        // Not by a double click.
+        close();
+        assert!(asks() && !host.app.borrow().closing);
+        let before = Instant::now() - 2 * SETTLED;
+        host.app.borrow_mut().rooms.asked = Some(before);
         close();
         assert!(host.app.borrow().closing);
+        // As if the last try had been the first to fail.
+        host.app.borrow_mut().rooms.lose = asked;
         until(&|| host.app.borrow().view.phase == Phase::Home);
         let why = host.ui.global::<RoomMessages>().get_not_kept();
         assert_eq!(host.ui.get_screen().status, why);
-        assert!(!host.app.borrow().closing);
-        // The second time it goes.
+        assert_eq!(host.app.borrow().closing, asked);
+        // Now it goes.
         close();
         assert!(host.app.borrow().closing);
         host.app.borrow_mut().closing = false;

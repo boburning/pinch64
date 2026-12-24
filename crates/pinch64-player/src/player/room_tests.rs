@@ -966,6 +966,10 @@ fn the_host_keeps_the_progress_for_the_next_room() {
     let invite = invitation(&mut host);
     assert!(enter(&mut guest, &game, RoomPlan::Join(invite)));
     until_ran(&guest, 20);
+    // It can't be written until the games have stopped.
+    let aside = file.with_extension("aside");
+    std::fs::rename(&file, &aside).unwrap();
+    std::fs::create_dir(&file).unwrap();
     guest.exchange.tamper.store(true, Ordering::Relaxed);
     for player in [&mut host, &mut guest] {
         until(player, |view| view.phase == Phase::Interrupted);
@@ -974,9 +978,15 @@ fn the_host_keeps_the_progress_for_the_next_room() {
     let first = ours.iter().zip(&theirs).position(|(a, b)| a.0 != b.0);
     let first = first.unwrap();
     assert_eq!(ours.len() - first, 16);
+    let unkept = |view: &Observation| view.room.as_ref().unwrap().unkept;
+    until(&mut host, unkept);
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&aside, &file).unwrap();
+    until(&mut host, |view| !unkept(view));
+    let agreed = plain_save(&game, &ours[..first], kept.as_deref());
+    assert_eq!(std::fs::read(&file).unwrap(), agreed);
     end(&mut host);
     end(&mut guest);
-    let agreed = plain_save(&game, &ours[..first], kept.as_deref());
     assert_eq!(std::fs::read(&file).unwrap(), agreed);
 
     // A room never starts over by itself because it can't read them.
@@ -1205,6 +1215,43 @@ fn a_room_replaces_only_the_progress_it_adds_to() {
     let view = until(&mut host, |view| view.pending == Pending::None);
     assert_eq!(view.problem, Problem::Room(RoomProblem::NotKept));
     assert_eq!(std::fs::read(&kept).unwrap(), b"somebody else's");
+}
+
+#[test]
+fn progress_is_written_while_the_link_is_cut_once_it_can_be() {
+    let table = Table::new();
+    let profile = table.folder.path().join("profile");
+    let game = table.folder.path().join("game.z64");
+    std::fs::write(&game, saving_game()).unwrap();
+    let plan = RoomPlan::Host {
+        addresses: vec![Ipv4Addr::LOCALHOST.into()],
+        ports: ONE_EACH,
+        delay: 1,
+        fit_delay: false,
+        nearby: false,
+        progress: Some(RoomProgress {
+            profile: profile.clone(),
+            start: RoomStart::Together,
+        }),
+    };
+    let mut host = open(&game, plan);
+    let (invite, cut) = behind_a_switch(&invitation(&mut host));
+    let digest = CartridgeImage::from_bytes(saving_game()).unwrap().sha256();
+    let name = digest.map(|byte| format!("{byte:02x}")).concat();
+    let file = profile.join("together").join(format!("{name}.sav"));
+    // Something else is in its place, from before the first request.
+    std::fs::create_dir(&file).unwrap();
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    until_ran(&host, 20);
+    cut.store(true, Ordering::Relaxed);
+    let room = |view: &Observation| view.room.clone().unwrap();
+    until(&mut host, |view| room(view).away && room(view).unkept);
+    assert!(host.request(Action::Pause));
+    std::fs::remove_dir(&file).unwrap();
+    let view = until(&mut host, |view| !room(view).unkept);
+    assert!(room(&view).away && file.is_file());
+    end(&mut host);
+    end(&mut guest);
 }
 
 #[test]

@@ -318,7 +318,9 @@ export component AppWindow inherits Window {
                 return reject;
             }
             if (root.room.menu && event.text == Key.Escape) {
-                if (root.asking-restart) {
+                if (root.room.losing) {
+                    root.room-action(RoomAction.stay, "");
+                } else if (root.asking-restart) {
                     root.asking-restart = false;
                 } else {
                     root.room-action(RoomAction.resume, "");
