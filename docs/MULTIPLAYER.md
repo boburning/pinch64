@@ -773,7 +773,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   new folder that they choose, with the receipt of **Copy saves…**. It
   replaces neither a save nor the kept progress. Using it in play alone takes
   an import, with the review that any import gets. A copy made while the game
-  saves can have half of that save. The guest can't export.
+  saves can have half of that save, and one made in play instead of a pause
+  delays both players while it is written. The guest can't export.
 - **Cheats.** The host's cheat codes are in its terms, and the guest takes
   them from there: it needs no cheat file, and its own would not count. Both
   apply them before every request, as in play alone, also after a restart.

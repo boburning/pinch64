@@ -413,6 +413,9 @@ mod tests {
         let game = folder.path().join("game.z64");
         crate::progress::recover_cartridge(&profile, &game, &image(), &save, None).unwrap();
         assert_eq!(crate::progress::import_card(&profile, &pak), Ok(1));
+        // One that was cut short has no receipt.
+        fs::remove_file(made.join("complete.sha256")).unwrap();
+        assert!(crate::progress::import_card(&profile, &pak).is_err());
         assert!(copy(&mut [None, None], 1, &image(), parent).is_err());
     }
 

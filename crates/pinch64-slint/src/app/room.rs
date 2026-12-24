@@ -34,6 +34,16 @@ const COMPARE: Duration = Duration::from_secs(20);
 /// As long as the buttons of a question wait, too.
 const SETTLED: Duration = Duration::from_millis(700);
 
+/// What this player knows of the copy they asked for.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum CopyStep {
+    #[default]
+    None,
+    Asked,
+    /// They were told how it went.
+    Told,
+}
+
 #[derive(Default)]
 pub(super) struct Rooms {
     view: RoomPanelView,
@@ -65,8 +75,8 @@ pub(super) struct Rooms {
     /// The restarts that this player knows of.
     restarts: u32,
     refused_restarts: u32,
-    /// The menu shows how the copy went that this player asked for from it.
-    copied: bool,
+    /// The copy that this player asked for.
+    pub(super) copying: CopyStep,
     /// The code that this guest joined with, as the game shows it, and until
     /// when.
     compare: Option<(SharedString, Instant)>,
@@ -519,7 +529,7 @@ impl Desktop {
     /// Copy the progress of the game into a folder that this player chooses.
     fn copy_together(state: &Rc<RefCell<Self>>, ui: &AppWindow) {
         let session = state.borrow().view.revision.session;
-        state.borrow_mut().rooms.copied = false;
+        state.borrow_mut().rooms.copying = CopyStep::None;
         let title = ui.global::<RoomMessages>().get_copy_title();
         let picked = Self::pick_folder(state, ui, title, move |desktop, ui, folder| {
             if let Some(parent) = folder {
@@ -539,7 +549,7 @@ impl Desktop {
     fn finish_copy(&mut self, ui: &AppWindow, session: u64, parent: PathBuf) {
         let live = self.view.phase != Phase::Home && self.view.revision.session == session;
         if live && self.player.request(Action::CopyTogether { parent }) {
-            self.rooms.copied = true;
+            self.rooms.copying = CopyStep::Asked;
             self.rooms.view.copied = SharedString::default();
         } else {
             let text = ui.global::<RoomMessages>();
@@ -553,7 +563,7 @@ impl Desktop {
         self.rooms.view.keeps = room.is_some_and(|room| room.keeps);
         let copy = room
             .and_then(|room| room.copy)
-            .filter(|_| self.rooms.copied);
+            .filter(|_| self.rooms.copying != CopyStep::None);
         let text = ui.global::<RoomMessages>();
         let told = match copy {
             None => SharedString::default(),
@@ -565,7 +575,8 @@ impl Desktop {
         };
         self.rooms.view.copy_failed = copy == Some(RoomCopy::Failed);
         let over = !matches!(copy, None | Some(RoomCopy::Copying));
-        if over && self.rooms.view.copied != told {
+        if over && self.rooms.copying == CopyStep::Asked {
+            self.rooms.copying = CopyStep::Told;
             if self.rooms.menu() {
                 // The menu shows it. Only say it.
                 self.told = (told.clone(), !self.told.1);
@@ -629,7 +640,9 @@ impl Desktop {
         self.rooms.view.menu = open;
         self.rooms.cut &= open;
         // What was copied before is not all of the progress any more.
-        self.rooms.copied &= !open;
+        if open && self.rooms.copying == CopyStep::Told {
+            self.rooms.copying = CopyStep::None;
+        }
         // The menu has this line itself.
         let players = &self.rooms.view.players;
         if open && self.notice.as_ref().is_some_and(|(it, _)| it == players) {
@@ -1404,7 +1417,7 @@ mod tests {
 
         // How it went stays in the menu, and is said once.
         see(Phase::Paused, true, None);
-        rig.app.borrow_mut().rooms.copied = true;
+        rig.app.borrow_mut().rooms.copying = CopyStep::Asked;
         see(Phase::Paused, true, Some(RoomCopy::Copying));
         assert_eq!(rig.ui.get_room().copied, text.get_copying());
         see(Phase::Paused, true, Some(RoomCopy::Copied(7)));
@@ -1420,9 +1433,40 @@ mod tests {
         assert_eq!(rig.ui.get_room().copied, "");
         // The other player can go on first.
         see(Phase::Playing, true, None);
-        rig.app.borrow_mut().rooms.copied = true;
+        rig.app.borrow_mut().rooms.copying = CopyStep::Asked;
         see(Phase::Playing, true, Some(RoomCopy::Copied(8)));
         assert!(rig.ui.get_screen().notice.contains("Pinch64-together-8"));
+
+        // A pause, also one that comes with the result, does not hide it.
+        for early in [true, false] {
+            see(Phase::Playing, true, None);
+            rig.app.borrow_mut().rooms.copying = CopyStep::Asked;
+            see(Phase::Playing, true, Some(RoomCopy::Copying));
+            if early {
+                see(Phase::Paused, true, Some(RoomCopy::Copying));
+                assert_eq!(rig.ui.get_room().copied, text.get_copying());
+            }
+            see(Phase::Paused, true, Some(RoomCopy::Failed));
+            assert_eq!(rig.ui.get_room().copied, text.get_not_copied());
+            assert_eq!(told(), text.get_not_copied());
+        }
+        // After a stop it is said too.
+        see(Phase::Interrupted, true, None);
+        rig.app.borrow_mut().rooms.copying = CopyStep::Asked;
+        see(Phase::Interrupted, true, Some(RoomCopy::Copied(9)));
+        assert!(rig.ui.get_room().copied.contains("Pinch64-together-9"));
+        assert!(told().contains("Pinch64-together-9"));
+        // A folder that was chosen for a game that is over: that is told.
+        see(Phase::Playing, true, None);
+        let folder = tempfile::tempdir().unwrap();
+        {
+            let mut desktop = rig.app.borrow_mut();
+            let session = desktop.view.revision.session;
+            desktop.finish_copy(&rig.ui, session + 1, folder.path().to_owned());
+            assert!(desktop.rooms.copying != CopyStep::Asked);
+            assert_eq!(desktop.told.0, text.get_not_copied());
+        }
+        assert_eq!(folder.path().read_dir().unwrap().count(), 0);
         rig.finish();
     }
 

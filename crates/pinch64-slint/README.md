@@ -916,7 +916,8 @@ To bring progress into the profile, open **Game setup…** on Home.
 - **Restore previous card…** replaces a whole card. Choose a `.raw` from
   this profile's `.mpk.previous` history or a `.mpk` from a copy with its
   `complete.sha256`. Check the original slot and both paths. Several games
-  may share the same card.
+  may share the same card. It does not take a card that **Copy progress…** made
+  in a game with another player; import that one with **Controller Pak files…**.
 
 ## Report a problem
 

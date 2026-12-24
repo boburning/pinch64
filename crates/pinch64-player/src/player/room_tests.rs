@@ -1332,6 +1332,15 @@ fn the_host_copies_the_progress_into_new_folders() {
         until(player, |view| view.phase == Phase::Playing);
     }
     assert_eq!(copied(&mut host), RoomCopy::Failed);
+    // It still can be copied once the game stopped.
+    guest.exchange.tamper.store(true, Ordering::Relaxed);
+    until(&mut host, |view| view.phase == Phase::Interrupted);
+    assert!(copy(&mut host, &parent));
+    assert_eq!(copied(&mut host), RoomCopy::Copied(3));
+    let third = std::fs::read(parent.join("Pinch64-together-3").join(&name)).unwrap();
+    assert_eq!(third, std::fs::read(&kept).unwrap());
+    let view = until(&mut host, |_| true);
+    assert_eq!(view.phase, Phase::Interrupted);
     end(&mut guest);
     end(&mut host);
 }
@@ -1366,10 +1375,18 @@ fn progress_is_written_while_the_link_is_cut_once_it_can_be() {
     cut.both.store(true, Ordering::Relaxed);
     let room = |view: &Observation| view.room.clone().unwrap();
     until(&mut host, |view| room(view).away && room(view).unkept);
+    // A copy can be made in the wait, which goes on.
+    let parent = table.folder.path().to_owned();
+    assert!(host.request(Action::CopyTogether { parent }));
+    let view = until(&mut host, |view| room(view).copy != Some(RoomCopy::Copying));
+    assert_eq!(room(&view).copy, Some(RoomCopy::Copied(1)));
     assert!(host.request(Action::Pause));
     std::fs::remove_dir(&file).unwrap();
     let view = until(&mut host, |view| !room(view).unkept);
     assert!(room(&view).away && file.is_file());
+    let copy = table.folder.path().join("Pinch64-together-1");
+    let copy = std::fs::read(copy.join(format!("{name}.sav"))).unwrap();
+    assert_eq!(copy, std::fs::read(&file).unwrap());
     end(&mut host);
     end(&mut guest);
 }

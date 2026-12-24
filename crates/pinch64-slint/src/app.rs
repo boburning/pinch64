@@ -1217,7 +1217,11 @@ impl Desktop {
         }
         // A result belongs to its session: leave none for object navigation.
         if !matches!(self.view.phase, Phase::Playing | Phase::Paused) {
-            self.told.0 = SharedString::default();
+            // A room that stopped can still be asked for a copy.
+            let stopped = self.view.phase == Phase::Interrupted;
+            if !stopped || self.rooms.copying == room::CopyStep::None {
+                self.told.0 = SharedString::default();
+            }
             self.notice = None;
         }
         let notice = self.notice();
