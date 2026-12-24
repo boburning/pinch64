@@ -86,6 +86,12 @@ prioritize its proof immediately before stating D33's different priority.
 [D30's introduction, lines 350–361](https://github.com/boburning/pinch64/blob/6fc505b290744d75ef6dfa9b2a3dafd95f914d56/docs/DECISIONS.md#L350-L361),
 also retains present-tense E20 delivery wording.
 
+The fresh delivery review found the same omission in the
+[D29 deep link, lines 285–297](https://github.com/boburning/pinch64/blob/6fc505b290744d75ef6dfa9b2a3dafd95f914d56/docs/DECISIONS.md#L285-L297)
+and [stage table, line 122](https://github.com/boburning/pinch64/blob/6fc505b290744d75ef6dfa9b2a3dafd95f914d56/docs/DECISIONS.md#L122).
+Those entry points were added to the correction set. The register rows already
+state D33 locally; their older sequence wording was also changed to past tense.
+
 **Correction:** route active summaries to D33 and the existing current sequence;
 identify retained E20 checkpoints as historical. Preserve D30's ownership,
 continuation and adoption conditions. D33 changes the research sequence, not
@@ -187,6 +193,10 @@ Priority-field decision and evidence-based milestone disposition. It does not
 invent priority values or close milestones from counts. Every initial open issue
 except the intentionally archived Renovate dashboard #43 appeared in the export;
 status coverage itself was not the problem.
+
+The M4 wording correction is resolved by D32, but this session's GitHub connector
+does not expose milestone updates and the connected browser was unavailable.
+#1968 includes the exact replacement for a runner with milestone editing access.
 
 ### F7. Proposed Gherkin adds a substantial manual synchronization obligation
 
