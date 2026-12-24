@@ -75,6 +75,7 @@ pub(super) struct Rooms {
     /// The restarts that this player knows of.
     restarts: u32,
     refused_restarts: u32,
+    refused_ends: u32,
     /// The copy that this player asked for.
     pub(super) copying: CopyStep,
     /// The code that this guest joined with, as the game shows it, and until
@@ -523,8 +524,9 @@ impl Desktop {
                     desktop.project(ui);
                     return;
                 }
+                let discard_programming = desktop.rooms.lose;
                 desktop.player.request(Action::Return {
-                    discard_programming: false,
+                    discard_programming,
                 });
             }
             _ => return,
@@ -599,6 +601,7 @@ impl Desktop {
     /// Before the game ends: ask first if its progress can't be written now.
     /// `false` if there is nothing to ask, or this player was asked.
     pub(super) fn ask_to_lose(&mut self) -> bool {
+        self.rooms.lose = false;
         let live = self.view.phase != Phase::Home && self.view.pending == Pending::None;
         if !live || !self.view.room.as_ref().is_some_and(|room| room.unkept) {
             return false;
@@ -632,6 +635,11 @@ impl Desktop {
             return false;
         }
         !self.ask_to_lose()
+    }
+
+    /// The player was asked and ends the game without its progress.
+    pub(super) fn gives_up(&self) -> bool {
+        self.rooms.lose
     }
 
     /// The player knows that progress is lost, and need not be told.
@@ -837,6 +845,8 @@ impl Desktop {
         self.rooms.restarts = restarts;
         let refused = room.map_or(0, |room| room.refused_restarts);
         let refused = std::mem::replace(&mut self.rooms.refused_restarts, refused) < refused;
+        let ends = room.map_or(0, |room| room.refused_ends);
+        let stays = std::mem::replace(&mut self.rooms.refused_ends, ends) < ends;
         let menu = playing
             && (paused
                 || self.view.phase == Phase::Interrupted
@@ -887,6 +897,13 @@ impl Desktop {
         self.follow_copy(ui);
         self.rooms.view.unkept = unkept;
         self.rooms.view.losing &= unkept && self.rooms.menu();
+        // The last try was the first to fail, so this player was not asked.
+        if stays && unkept {
+            self.closing = false;
+            self.ending = false;
+            self.rooms.view.losing = false;
+            self.ask_to_lose();
+        }
         if let Some(reason) = left {
             let text = ui.global::<RoomMessages>();
             let told = match reason {
@@ -2354,17 +2371,32 @@ mod tests {
     #[test]
     fn closing_the_window_asks_or_tells_before_progress_is_lost() {
         i_slint_backend_testing::init_no_event_loop();
-        for asked in [true, false] {
-            close_with_unkept_progress(asked);
+        for (known, asked) in [(true, true), (true, false), (false, true)] {
+            close_with_unkept_progress(known, asked, false);
         }
     }
 
-    fn close_with_unkept_progress(asked: bool) {
+    #[cfg_attr(windows, ignore = "requires a Windows Vulkan device")]
+    #[test]
+    fn ending_the_game_from_its_menu_asks_if_the_last_write_fails() {
+        i_slint_backend_testing::init_no_event_loop();
+        close_with_unkept_progress(false, true, true);
+    }
+
+    /// `known` if a write failed before the window closes. Otherwise the one
+    /// at the end is the first. `menu` if **End game** is what tries it.
+    fn close_with_unkept_progress(known: bool, asked: bool, menu: bool) {
         let (host, guest) = (Rig::open(), Rig::open());
         let game = host.root.path().join("saves.z64");
         let mut code = guest::vi_ntsc(0x10_0000);
+        let top = code.len();
         code.extend(guest::count_sram(0x3000));
-        code.extend([0x1000_ffff, 0]);
+        // Once, or for ever, so that there always is some to write.
+        let back = match known {
+            true => -1,
+            false => top as i32 - code.len() as i32 - 1,
+        };
+        code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
         std::fs::write(&game, guest::rom(code)).unwrap();
         let until = |done: &dyn Fn() -> bool| {
             let begun = Instant::now();
@@ -2417,18 +2449,42 @@ mod tests {
         let digest = Sha256::digest(std::fs::read(&game).unwrap());
         let name = digest.iter().map(|byte| format!("{byte:02x}"));
         let kept = profile.join("together").join(name.collect::<String>());
-        std::fs::write(kept.with_extension("sav"), "someone else's").unwrap();
+        let block = || std::fs::write(kept.with_extension("sav"), "someone else's").unwrap();
+        if known {
+            block();
+        }
         choose(&guest, RoomPlan::Join(invite));
-        until(&|| {
-            host.ui
-                .get_screen()
-                .notice
-                .contains("can’t be saved right now")
-        });
-
         let close = || host.ui.window().dispatch_event(WindowEvent::CloseRequested);
         let asks = || host.ui.get_room().losing;
-        close();
+        if known {
+            until(&|| {
+                host.ui
+                    .get_screen()
+                    .notice
+                    .contains("can’t be saved right now")
+            });
+            close();
+        } else {
+            // Both agree on some of it by then, also when they run slowly.
+            until(&|| host.app.borrow().view.revision.field >= 10);
+            // Also if a wait for the other player already wrote some.
+            block();
+            assert!(!host.ui.get_room().unkept);
+            // Nothing is known yet, so it tries, and then asks.
+            if menu {
+                // At once, before the pause that comes with the menu writes.
+                host.tap(Key::Escape);
+                assert!(host.ui.get_room().menu && !host.ui.get_room().unkept);
+                host.press("End game");
+                assert!(!asks());
+            } else {
+                close();
+                assert!(!asks() && host.app.borrow().closing);
+            }
+            until(&asks);
+            let still_open = host.ui.global::<crate::PlayerMessages>().get_still_open();
+            assert_ne!(host.app.borrow().message, still_open);
+        }
         assert!(asks() && !host.app.borrow().closing);
         until(&|| host.app.borrow().view.phase == Phase::Paused);
         assert!(asks());
@@ -2443,7 +2499,7 @@ mod tests {
         host.app.borrow_mut().rooms.asked = Some(before);
         close();
         assert!(host.app.borrow().closing);
-        // As if the last try had been the first to fail.
+        // As if what failed had been agreed on only as the room closed.
         host.app.borrow_mut().rooms.lose = asked;
         until(&|| host.app.borrow().view.phase == Phase::Home);
         let why = host.ui.global::<RoomMessages>().get_not_kept();

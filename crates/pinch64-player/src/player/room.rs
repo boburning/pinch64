@@ -233,6 +233,9 @@ pub struct RoomView {
     /// How many restarts did not come, because the game was writing to its
     /// Controller Pak.
     pub refused_restarts: u32,
+    /// How many times this player's end of the game did not come, because
+    /// progress can't be written. The game pauses instead.
+    pub refused_ends: u32,
 }
 
 pub(super) struct Request {
@@ -748,10 +751,14 @@ fn play_in(
             Ok(Action::CopyTogether { parent }) => {
                 copy(exchange, wake, machine, room.agreed(), &parent);
             }
-            Ok(action) => match run.asked(&action, &mut room) {
-                true => continue,
-                false => break,
-            },
+            Ok(action) => {
+                if run.asked(&action, &mut room)
+                    || !run.ends(exchange, wake, machine, &mut room, &action)
+                {
+                    continue;
+                }
+                break;
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         let step = run.step(exchange, requests, wake, machine, &mut room, ours);
@@ -789,7 +796,12 @@ fn play_in(
                         Ok(
                             Action::Pause | Action::Resume | Action::Restart | Action::GoOnAlone,
                         ) => {}
-                        Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Ok(action) => {
+                            if may_end(exchange, wake, machine, &action, || agreed) {
+                                break;
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                 }
                 if let Some(room) = room {
@@ -801,7 +813,6 @@ fn play_in(
         }
     }
     run.mixer.clear(&exchange.audio);
-    // First, so that the other player does not wait for the disk.
     machine.flush(room.leave());
     Ok(())
 }
@@ -818,6 +829,46 @@ fn keep(exchange: &Exchange, wake: &Wake, machine: &mut Machine, agreed: u32) {
         }
         wake();
     }
+}
+
+/// Whether `action` ends the game now. Unless this player gives up the
+/// progress, it is first written up to what both machines agree on, and the
+/// game stays if that fails.
+fn may_end(
+    exchange: &Exchange,
+    wake: &Wake,
+    machine: &mut Machine,
+    action: &Action,
+    agreed: impl FnOnce() -> u32,
+) -> bool {
+    let gives_up = matches!(
+        action,
+        Action::Return {
+            discard_programming: true
+        }
+    );
+    // A guest keeps nothing.
+    if gives_up || machine.together.iter().all(Option::is_none) {
+        return true;
+    }
+    keep(exchange, wake, machine, agreed());
+    if !machine.unkept() {
+        return true;
+    }
+    #[cfg(test)]
+    std::thread::sleep(Duration::from_millis(
+        exchange.refuses_late.load(Ordering::Relaxed),
+    ));
+    {
+        let mut output = exchange.output.lock().unwrap();
+        output.pending = Pending::None;
+        if let Some(view) = &mut output.room {
+            view.unkept = true;
+            view.refused_ends += 1;
+        }
+    }
+    wake();
+    false
 }
 
 /// Copy the progress for this player, who can have asked for it because the
@@ -882,6 +933,25 @@ impl Run {
         true
     }
 
+    /// Whether this player's `action` ends the game now. If its progress can't
+    /// be written, the game pauses for both players instead.
+    fn ends(
+        &mut self,
+        exchange: &Exchange,
+        wake: &Wake,
+        machine: &mut Machine,
+        room: &mut Room,
+        action: &Action,
+    ) -> bool {
+        self.mixer.clear(&exchange.audio);
+        if may_end(exchange, wake, machine, action, || room.settle()) {
+            return true;
+        }
+        self.hold = true;
+        room.ask_pause(room.paused().is_none());
+        false
+    }
+
     /// If the game is paused after the last request, stand still until
     /// either player resumes it.
     fn stand(
@@ -909,10 +979,11 @@ impl Run {
             Some(asked) => asked,
         };
         self.mixer.clear(&exchange.audio);
+        let health = self.mixer.health;
         let show = |(departed, away)| {
             let mut output = exchange.output.lock().unwrap();
             output.phase = Phase::Paused;
-            output.audio_health = self.mixer.health;
+            output.audio_health = health;
             if let Some(view) = &mut output.room {
                 view.paused = Some(asked);
                 view.departed = departed;
@@ -924,6 +995,9 @@ impl Run {
         let mut link = (room.departed(), room.away());
         show(link);
         let mut tried = Instant::now();
+        // The other player can resume the game while this one's end fails. It
+        // stands again then.
+        let mut refused = false;
         while room.paused().is_some() {
             // What the other machine did last is heard only now.
             if !machine.unkept() || tried.elapsed() >= RETRY {
@@ -932,8 +1006,12 @@ impl Run {
             }
             match requests.recv_timeout(PAUSED_LOOK) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Ok(Action::Resume) => break,
+                Ok(Action::Resume) => {
+                    refused = false;
+                    break;
+                }
                 Ok(Action::Restart) => {
+                    refused = false;
                     room.ask_restart();
                     break;
                 }
@@ -943,7 +1021,14 @@ impl Run {
                 Ok(Action::CopyTogether { parent }) => {
                     copy(exchange, wake, machine, room.agreed(), &parent);
                 }
-                Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => return Stand::Ended,
+                Ok(action) => {
+                    if self.ends(exchange, wake, machine, room, &action) {
+                        return Stand::Ended;
+                    }
+                    refused = true;
+                    tried = Instant::now();
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Stand::Ended,
             }
             let now = (room.departed(), room.away());
             if now != link {
@@ -958,7 +1043,7 @@ impl Run {
             over(&mut output, room);
         }
         wake();
-        self.hold = false;
+        self.hold = refused;
         self.pacer = Pacer::new(60.0);
         self.repaying = false;
         self.tempo = Tempo::new(Instant::now());
@@ -1215,7 +1300,13 @@ impl Run {
                     copy(exchange, wake, machine, room.agreed(), &parent);
                 }
                 Ok(action) if self.asked(&action, room) => {}
-                Ok(_) | Err(mpsc::TryRecvError::Disconnected) => return None,
+                Ok(action) => {
+                    if self.ends(exchange, wake, machine, room, &action) {
+                        return None;
+                    }
+                    kept = Some(Instant::now());
+                }
+                Err(mpsc::TryRecvError::Disconnected) => return None,
             }
             let behind = room.flushed();
             let noticed = since.elapsed() >= NOTICED_WAIT;

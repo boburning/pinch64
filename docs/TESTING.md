@@ -5748,6 +5748,16 @@ sudo mount -t tmpfs -o "size=256k,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs /mn
 PINCH64_SMALL_TMPFS=/mnt/p64-small cargo test -p pinch64-host --test full_disk -- --ignored
 ```
 
+The last write of a room is checked in the same way, on an empty tmpfs of
+1 MiB (`size=1m`). A room whose first write to fail is that at the end stays
+open, also with the link cut or the other player gone, and the last file stays
+as it was. Once there is space, ending it writes only what both machines agree
+on. A test without a full disk covers the same steps on every host.
+
+```sh
+PINCH64_SMALL_TMPFS=/mnt/p64-room cargo test -p pinch64-player --lib a_full_disk_is_found_as_it_ends -- --ignored
+```
+
 Errors that only fsync reports, as failing or removed media would, are
 checked by `crates/pinch64-host/tests/sync_failure.rs` on Linux with glibc.
 Each case reruns the test binary under a small `LD_PRELOAD` library,

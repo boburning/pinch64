@@ -704,13 +704,19 @@ impl Room {
         self.link.go_on();
     }
 
-    /// Leave once the other player holds every entry of this one's, its
-    /// link is cut, or after two seconds. Returns what [`agreed`](Self::agreed) is by then.
-    pub fn leave(self) -> u32 {
+    /// Stand still until the other player holds every entry of this one's, its
+    /// link is cut, or for two seconds. Returns what [`agreed`](Self::agreed) is by then.
+    /// The room stays open.
+    pub fn settle(&self) -> u32 {
         self.link
             .wait_for(Instant::now() + Duration::from_secs(2), |ledger| {
                 (ledger.away || ledger.flushed()).then_some(())
             });
         self.agreed()
+    }
+
+    /// Leave once it [settled](Self::settle), and return the same.
+    pub fn leave(self) -> u32 {
+        self.settle()
     }
 }

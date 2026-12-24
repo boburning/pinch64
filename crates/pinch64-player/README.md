@@ -116,7 +116,10 @@ chooses what the game starts from: the last room, a copy of the save of play
 alone, or the beginning. A Pak comes from the last room or is new, never from
 play alone. No other controller has a Pak, and without a `RoomProgress` none
 does. `RoomView::save` says whether that was any progress, and
-`RoomView::unkept` that some can't be written. A room never writes the
+`RoomView::unkept` that some can't be written. A `Return` first writes what is
+agreed on. If that fails, the room stays open and paused, and
+`RoomView::refused_ends` counts it. With `discard_programming`, which here means
+that this player gives that progress up, it ends anyway. A room never writes the
 progress of play alone, and a guest keeps nothing.
 
 Where `RoomView::keeps` is set, which is only on the host,
@@ -348,7 +351,8 @@ the source, active files, owner records and history.
   file at once, and can reject the file if play ends between them. A save
   counts as whole when the game leaves it alone for 600 requests, about ten
   seconds. That is an estimate: Hexen paused for up to 211 inside one save
-  on a Controller Pak. The files of a room have no such estimate, and a
+  on a Controller Pak. The files of a room have no such estimate. A room
+  [waits before it writes](../../docs/MULTIPLAYER.md) instead. A
   cartridge clock keeps only the two outgoing versions.
   Restarting the game during such a save can leave part of it standing, so
   the whole save before it then stays too, until another such restart.

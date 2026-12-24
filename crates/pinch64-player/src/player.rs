@@ -641,6 +641,9 @@ pub enum Action {
         parent: PathBuf,
     },
     Return {
+        /// Also with a write that the game has not finished. In a room, also
+        /// with progress that can't be written; without it, the room stays
+        /// open then, and [`RoomView::refused_ends`] counts that.
         discard_programming: bool,
     },
     CopySaves {
@@ -1192,6 +1195,9 @@ struct Exchange {
     /// The game writes to its Controller Pak in a room.
     #[cfg(test)]
     writes_pak: AtomicBool,
+    /// Milliseconds from a failed last write until the room stays open.
+    #[cfg(test)]
+    refuses_late: std::sync::atomic::AtomicU64,
     /// Milliseconds that each request of a room takes longer. Unless it is 0
     /// the machine is not hashed, which would slow the room down too.
     #[cfg(test)]
@@ -2043,6 +2049,11 @@ impl Player {
                 Phase::Paused | Phase::Interrupted,
                 Pending::None,
             ) if output.save_programming => Pending::Returning,
+            (
+                Action::Return { .. },
+                Phase::Playing | Phase::Paused | Phase::Interrupted,
+                Pending::None,
+            ) if output.room.is_some() => Pending::Returning,
             (
                 Action::CopySaves {
                     end_after_copy,

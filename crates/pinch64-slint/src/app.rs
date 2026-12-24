@@ -988,7 +988,7 @@ impl Desktop {
             }
             Pending::None => {
                 self.ending = self.player.request(Action::Return {
-                    discard_programming: false,
+                    discard_programming: self.view.room.is_some() && self.gives_up(),
                 });
                 if !self.ending {
                     self.closing = false;
