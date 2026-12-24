@@ -1461,12 +1461,32 @@ fn a_step_reports_why_it_stopped() {
     assert_eq!(before["guest_ticks"], 0);
     assert_eq!(hello["engine"], "reference");
     assert_eq!(before["engine"], "reference");
+    assert_eq!(hello["timing_contract"], "exact");
+    assert_eq!(before["timing_contract"], "exact");
+    assert!(matches!(
+        hello["rsp_engine"].as_str(),
+        Some("native" | "reference")
+    ));
+    assert_eq!(hello["rsp_engine"], before["rsp_engine"]);
     assert_eq!(hello["renderer"], before["renderer"]);
     let renderer = &hello["renderer"];
     if cfg!(feature = "rdp") {
         assert_eq!(renderer["status"], "attached");
         assert_eq!(renderer["backend"], "parallel-rdp-vulkan");
         assert!(renderer["rdram_imported"].is_boolean());
+        let profile = &renderer["profile"];
+        assert_eq!(profile["render_scale"], 1);
+        assert_eq!(
+            profile["rdram"],
+            if renderer["rdram_imported"] == true {
+                "imported"
+            } else {
+                "mirrored"
+            }
+        );
+        assert_eq!(profile["minimum"]["stage_storage_buffers"], 14);
+        assert_eq!(profile["enabled"]["storage_buffer_8bit"], true);
+        assert_eq!(profile["shader_bank_sha256"].as_str().unwrap().len(), 64);
         let device = &renderer["device"];
         assert!(device["name"].is_string());
         assert!(device["api_version"].as_u64().unwrap() > 0);

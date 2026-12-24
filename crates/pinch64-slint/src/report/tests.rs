@@ -44,12 +44,44 @@ fn capture(view: &Observation) -> Value {
 }
 
 #[test]
+fn home_reports_a_refused_requirement_without_claiming_an_active_device() {
+    let mut view = home();
+    view.problem = Problem::Renderer;
+    view.renderer_refusal = Some(pinch64_player::CapabilityFailure {
+        stage: "layout".into(),
+        property: "maxPerStageDescriptorStorageBuffers",
+        required: 14,
+        available: 13,
+        import_blocker: None,
+    });
+    let report = capture(&view);
+    assert_eq!(report["failure_category"], "renderer");
+    assert!(report["backend"].get("guest_vulkan").is_none());
+    assert_eq!(
+        report["backend"]["guest_refusal"],
+        json!({
+            "stage":"layout", "property":"maxPerStageDescriptorStorageBuffers",
+            "required":14, "available":13,
+        })
+    );
+    view.problem = Problem::None;
+    assert!(capture(&view)["backend"].get("guest_refusal").is_none());
+}
+
+#[test]
 fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
     let mut view = home();
     view.phase = Phase::Paused;
     view.native_cpu = None;
     view.native_rsp = Some(true);
+    let profile = pinch64_player::DeviceProfile {
+        render_scale: 2,
+        shader: "rasterizer_depth_blend",
+        rdram: "mirrored",
+        ..Default::default()
+    };
     view.vulkan = Some(VulkanDevice {
+        profile,
         api_version: 4_206_592,
         vendor_id: 1,
         device_id: 2,
@@ -121,11 +153,13 @@ fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
             "guest_vulkan": {
                 "api_version": 4206592, "vendor_id": 1, "device_id": 2, "device_type": "cpu",
                 "driver_id": 3, "driver_version": 4294967295_u64, "rdram": "mirrored",
+                "profile": profile,
             },
         })
     );
     let session = &report["session"];
     assert_eq!(session["phase"], "Paused");
+    assert_eq!(session["timing_contract"], "exact");
     assert_eq!(session["cpu_engine"], "reference");
     assert_eq!(session["rsp_engine"], "native");
     assert_eq!(
@@ -336,6 +370,7 @@ fn board_identification_can_survive_an_open_error_but_activity_needs_a_game() {
         "audio_producer",
         "worker_pacing",
         "input_sampling",
+        "timing_contract",
         "cpu_engine",
         "rsp_engine",
         "eeprom_activity",

@@ -213,6 +213,7 @@ pub fn renderer() -> Rdp {
     match Rdp::new(RDRAM_BASE_BYTES) {
         Ok(rdp) => {
             eprintln!("paraLLEl-RDP device: {}", rdp.device());
+            eprintln!("paraLLEl-RDP profile: {}", rdp.device().profile);
             rdp
         }
         Err(error) => panic!(

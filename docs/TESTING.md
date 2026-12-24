@@ -1962,7 +1962,10 @@ hardware, port accessories, cheats or `--render` choice; also
 `cartridge rollback --resume`), `room` (`cartridge room` not meeting the other player or its
 terms) and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
 Other startup failures, including Vulkan initialization failures, give
-`error`. Details on stderr can include local paths. A halt during the first
+`error`. A capability refusal can also give `renderer_refusal` with the
+stage, property and compared values. If the missing capability prevents
+mirroring, `import_blocker` explains why import could not be used.
+Details on stderr can include local paths. A halt during the first
 request still produces the ordinary run report. Usage errors exit 2 before
 either report is available.
 
@@ -1980,6 +1983,17 @@ found marker is reported without failing the run on its own.
 cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run \
   --fields 6000 --expansion-pak --is-viewer --render --until-output "Finished in" ROM.z64
 ```
+
+For rendered runs the text output names the timing contract and CPU and RSP
+engines. JSON preserves the device description and adds `timing_contract`
+(`exact`) and the [renderer_profile](GRAPHICS_STRATEGY.md#device-capability-record)
+of the attached renderer, including after a restore. Check `execution.engine`
+for native CPU selection (absent for reference). With a `native-rsp` build
+use `--rsp-block-stats` and record `rsp_blocks.enabled`. Builds without that
+feature use the reference RSP here. Check counters for actual native work.
+Renderer selection alone establishes no pixel, state or timing result.
+Full-report comparisons can reject old reports or different native-source
+hashes. Keep provenance with each run and check the comparison's scope.
 
 The JSON form is `{"format": "pinch64-cartridge-run", "version": 2, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),

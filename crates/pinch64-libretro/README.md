@@ -631,6 +631,12 @@ and pending slots. The frontend owns flushing save memory to disk.
 
 ### Output negotiation
 
+After a successful Vulkan context reset the core logs the selected
+[renderer profile](../../docs/GRAPHICS_STRATEGY.md#device-capability-record)
+alongside the device, timing contract and CPU and RSP modes. A refused
+attachment can report the capability check that failed. Confirm the
+displayed image separately.
+
 When timing and maximum frame size change together, the core offers both
 in one AV update before delivering audio or video. This lets a frontend
 restart its drivers once. On refusal the core tries timing alone, then

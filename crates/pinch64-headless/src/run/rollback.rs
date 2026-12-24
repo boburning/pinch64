@@ -911,10 +911,13 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         join(path, &contract).inspect_err(|_| fail(StartupStage::Contract))?;
     }
     let renderer = if options.render {
-        Some(
-            super::attach_renderer(&mut session, hardware.expansion_pak, 1, false)
-                .inspect_err(|_| fail(StartupStage::Renderer))?,
-        )
+        Some(super::attach_renderer(
+            &mut session,
+            hardware.expansion_pak,
+            1,
+            false,
+            options.format,
+        )?)
     } else {
         None
     };

@@ -2949,19 +2949,35 @@ impl Cartridge {
         } else {
             "a private Vulkan device, whose video the frontend cannot show"
         };
+        let cpu = if cfg!(feature = "native-cpu") {
+            "native"
+        } else {
+            "reference"
+        };
+        let rsp = if self.session.native_rsp() {
+            "native"
+        } else {
+            "reference"
+        };
+        let describe = |action: &str, info: &host::RdpDeviceInfo| {
+            format!(
+                "Pinch64: {action} on {place} ({info}), {}, timing exact, CPU {cpu}, RSP {rsp}\n",
+                info.profile
+            )
+        };
         if let Some(info) = self
             .session
             .renderer_device()
             .or(self.initial_renderer.as_ref().map(|r| r.rdp().device()))
         {
-            return Ok(format!("Pinch64: rendering on {place} ({info})\n"));
+            return Ok(describe("rendering", info));
         }
         if self.session.renderer_attached() {
             // A context loss detached the renderer the first run attached.
             return match self.session.reattach_renderer(device) {
-                Ok(true) => Ok(format!(
-                    "Pinch64: rebuilt the renderer on {place} ({})\n",
-                    self.session.renderer_device().expect("reattached")
+                Ok(true) => Ok(describe(
+                    "rebuilt the renderer",
+                    self.session.renderer_device().expect("reattached"),
                 )),
                 Ok(false) => Err(format!(
                     "Pinch64: the renderer could not be rebuilt on {place}; reset to restart\n"
@@ -2974,10 +2990,7 @@ impl Cartridge {
         let expansion_pak = self.session.hardware().expansion_pak;
         match host::Renderer::on_device(device, expansion_pak) {
             Ok(renderer) => {
-                let line = format!(
-                    "Pinch64: rendering on {place} ({})\n",
-                    renderer.rdp().device()
-                );
+                let line = describe("rendering", renderer.rdp().device());
                 self.initial_renderer = Some(renderer);
                 Ok(line)
             }

@@ -75,11 +75,15 @@ versions. The [renderer initializer](https://github.com/Themaister/parallel-rdp/
 requires `storageBuffer8BitAccess` and `storageBuffer16BitAccess` (core or
 appropriate extensions for the negotiated API). Its optional small arithmetic
 uses `shaderInt8`/`shaderInt16` and driver workarounds. Eligible subgroup
-kernels depend on exact operations, stages and sizes. Host import is optional
-in the [pinned source](https://github.com/Themaister/parallel-rdp/blob/1cecd042b2619bc505c12bfdc713808386f2b54d/parallel-rdp/rdp_device.cpp):
-allocation, negotiation or import failure can choose mirroring upstream. If
-the advertised import alignment exceeds the caller's allocation guarantee,
-Pinch64 selects the upstream mirror path before any import attempt. A
+kernels depend on exact operations, stages and sizes. Host import is optional.
+The [profile check](../crates/pinch64-rdp/native/capabilities.hpp) evaluates
+the two memory paths separately before building a processor. An ineligible
+or disabled import can use a qualified mirror. An eligible import can run
+without a usable mirror. Import must fit the allocation and use a host-visible
+type accepted by both the [host pointer](https://docs.vulkan.org/refpages/latest/refpages/source/VkMemoryAllocateInfo.html#VUID-VkMemoryAllocateInfo-memoryTypeIndex-01744)
+and the [buffer](https://docs.vulkan.org/refpages/latest/refpages/source/vkBindBufferMemory.html).
+If that import fails without a usable mirror, the processor refuses the
+fallback before allocating the mirror or building its pipeline layouts. A
 controlled low-alignment allocation exercises that decision and native
 readback on a device that normally imports RDRAM. Unusual physical-device
 alignment remains a separate qualification.
@@ -120,31 +124,26 @@ need qualification of the frontend's loader, device and queue ownership.
 Khronos CTS qualifies API behavior at a submitted scope.
 RDP/VI fixtures qualify emulation. [Vulkan Profiles](https://github.com/KhronosGroup/Vulkan-Profiles) · [Vulkan CTS 1.4.7.2](https://github.com/KhronosGroup/VK-GL-CTS/releases/tag/vulkan-cts-1.4.7.2)
 
-The standalone path tries enumerated devices in Granite's preference order:
-discrete, integrated, CPU, then other types and devices below Vulkan 1.1,
-keeping enumeration order within a type. Each candidate gets its own instance,
-device and RDP processor. A candidate whose device cannot be created or that
-fails the RDP feature check is torn down and recorded, and the next one is
-tried. The selected device's info lists the refused candidates. When some
-candidate's device was created and every candidate was refused, the error is
-`DeviceUnsupported`. `NoDevice` means no instance could be created, none was
-enumerated or no candidate's device could be created, as before this search
-existed. Any other failure, or an exception, ends the search with its own
-status. `GRANITE_VULKAN_DEVICE_INDEX` makes the device it names the only
-candidate, so a diagnostic override never silently falls back. As in
-Granite, an index outside the enumeration is ignored.
-`crates/pinch64-rdp/tests/device_selection.rs` checks the decision in CI with
-two lavapipe manifests and doc-hidden fault masks that send chosen candidates
-into paraLLEl-RDP's support check, after the processor is built, or into
-device creation. The tests follow candidates by
-enumeration index read back from the selected device: the first device is
-kept when it passes, a refused or uncreatable preferred device moves
-selection to the next, refusing every candidate reports each one, the
-status rule above holds, and the override allows no fallback. The masks
-stand in for real failures; an actual feature-check refusal or creation
-failure, mixed device types and real multi-adapter outcomes still need hosts
-that have them. Libretro tests frontend authority
-and negotiated refusal behavior separately.
+Standalone selection follows Granite's preference order. Try discrete,
+integrated, CPU, then other types and devices below Vulkan 1.1, keeping
+enumeration order within a type. Each attempt gets a fresh instance.
+Creation or capability refusal records the candidate and advances to the
+next. The first eight refusals are retained. With no successful candidate,
+`NoDevice` means no device could be created. A created device that failed
+the profile check returns `RdpError::Capability` with the stage, property
+and compared values. Other support refusals return `DeviceUnsupported`.
+Other errors end the search with their own status.
+`GRANITE_VULKAN_DEVICE_INDEX` makes the device it names the only candidate.
+As in Granite, an index outside the enumeration is ignored.
+
+[Selection tests](../crates/pinch64-rdp/tests/device_selection.rs) use
+two lavapipe manifests, controlled creation and processor refusals and the
+reported enumeration index to check order, fallback and explicit choice.
+A controlled storage buffer limit of 13 exercises the actual profile
+refusal before processor construction. The boundary of 14 must succeed.
+These tests leave mixed hardware and physical device failures untested.
+Libretro retains the negotiated device and checks its profile at attachment,
+without trying another GPU.
 
 The renderer's controls and where they apply ([#8](https://github.com/boburning/pinch64/issues/8)).
 The device row applies to standalone renderers; on a libretro frontend's
@@ -153,7 +152,7 @@ device the frontend chooses the device, and the other rows apply as written.
 | Control | Values | Applies |
 | --- | --- | --- |
 | Device | Granite preference order, or `GRANITE_VULKAN_DEVICE_INDEX` | At creation. Restoring a healthy renderer keeps the device; a cold boot, or recovery after a failed rebuild, selects again. |
-| RDRAM memory path | Imported when the device supports host import within the caller's alignment and the import maps the caller's pages, otherwise mirrored. A `PARALLEL_RDP_ALLOW_EXTERNAL_HOST` value that is not a positive number, such as `0`, forces mirroring. | Each time a processor is built, at creation and rebuild. `DeviceInfo::rdram_imported` reports the result, which the [desktop control protocol](../crates/pinch64-desktop/README.md#agent-control) and the standalone player's diagnostics (`backend.guest_vulkan.rdram`) include. |
+| RDRAM memory path | Imported when the device supports host import within the caller's alignment and the import maps the caller's pages, otherwise mirrored when eligible. A `PARALLEL_RDP_ALLOW_EXTERNAL_HOST` value that is not a positive number, such as `0`, requires a usable mirror. | Each time a processor is built, at creation and rebuild. `DeviceInfo::rdram_imported` reports the result, which the [desktop control protocol](../crates/pinch64-desktop/README.md#agent-control) and the standalone player's diagnostics (`backend.guest_vulkan.rdram`) include. |
 | Host texture uploads | `PINCH64_RDP_HOST_BLOCK` and `PINCH64_RDP_HOST_TILE`: unset is the device default (host on the qualified Windows configuration, Vulkan otherwise; see [DEPENDENCIES](DEPENDENCIES.md#parallel-rdp-integration)), `1` host, `2` counted host, other values Vulkan. Above native scale both always use Vulkan. | Each time a processor is built. |
 | Upstream shader and dispatch variables | `PARALLEL_RDP_UBERSHADER`, `PARALLEL_RDP_FORCE_SYNC_SHADER`, `PARALLEL_RDP_SUBGROUP`, `PARALLEL_RDP_SMALL_TYPES`, `PARALLEL_RDP_SINGLE_THREADED_COMMAND` (diagnostics; see [DEPENDENCIES](DEPENDENCIES.md#parallel-rdp-integration)) | Each time a processor is built. |
 | Draw publication | `PINCH64_RDP_DEFER=0` publishes each submission; otherwise deferred | Each time a host renderer is built: creation, cold boot and restore rebuild. |
@@ -187,32 +186,54 @@ from the device properties because its startup log was unavailable.
 | Requirement | Class | Source of the need | Lavapipe | RX 9070 XT |
 | --- | --- | --- | --- | --- |
 | Vulkan 1.1 device | Required | Granite context | 1.4.318 | 1.4.359 |
-| `storageBuffer8BitAccess`, `storageBuffer16BitAccess` | Required; the only features the support check tests | Every RDP compute module | Yes | Yes |
-| 16 storage buffers per compute stage, 17 with `PARALLEL_RDP_UBERSHADER` | Required; not tested before pipeline creation. The Vulkan minimum is 4 | Reflection: `rasterizer` 16, `depth_blend` 15, `ubershader` 17 | 1,000,000 | 2³²−1 |
-| Three descriptor sets and push constants of 48 bytes or less | Required; within every Vulkan device's minimum limits | Reflection | Met | Met |
-| Compute workgroups: 64 invocations for RDP passes at native scale, 128 (16×8) for VI's `extract_vram` | Required; within the Vulkan minimum of 128 | Reflection; `DefaultWorkgroupSize`, 8×8 tiles | Met (1,024) | Met (1,024) |
-| 256-invocation workgroups (`IncoherentPageSize / 4`) for `masked_rdram_resolve` and `clear_write_mask` | Required on the mirror path only; **above** the Vulkan minimum of 128 for invocations and for `maxComputeWorkGroupSize[0]`, and not tested before use | Mirrored, non-coherent RDRAM | Met (1,024), forced-mirror run passes | Met (1,024 × 1,024 × 1,024) |
-| Uniform texel buffers of `R8_UINT`, `R16G16B16A16_UINT` and `R32G32B32A32_SINT`, up to 32,768 elements. Storage, sampled and attachment images of `R8G8B8A8_UINT`. Sampled, filtered, blit and attachment images of `R8G8B8A8_UNORM`, with an sRGB view | Required; Vulkan's mandatory format support covers each use | Blender divider and gamma lookup tables, span setup, VI passes | Met | Met |
+| `storageBuffer8BitAccess`, `storageBuffer16BitAccess`, render pass 2 | Required on the enabled device. With negotiated Vulkan 1.1 the 8-bit access and render pass 2 need their KHR extensions | Compute storage and Granite render passes | Yes | Yes |
+| 14 storage buffer descriptors per stage and across all sets of a pipeline layout | Required. Vulkan core guarantees only 4 per stage | `rasterizer` 13 + 1, `depth_blend` 7 + 5, diagnostic `ubershader` 3 + 11 | 1,000,000 per stage | 2³²−1 per stage |
+| 3 descriptor sets, 16 resources in a stage and 36 bytes of push constants | Required | Eager compute layouts and VI scale | Met | Met |
+| 64 KiB uniform and 32 MiB storage buffer ranges | Required at native scale. Vulkan core guarantees 16 KiB uniform range | Granite's padded uniform bindings and the tile work list | Met | Met |
+| 64 invocations for native RDP passes, 128 (16×8) for VI extraction | Required | `DefaultWorkgroupSize`, 8×8 tiles, `extract_vram` | Met (1,024) | Met (1,024) |
+| 256 invocations and X size 256 (`IncoherentPageSize / 4`) | Required only for mirroring. Both exceed Vulkan core’s minimum of 128 | `masked_rdram_resolve` and `clear_write_mask` | Met (1,024), forced mirror passes | Met (1,024 × 1,024 × 1,024) |
+| Uniform texel buffers of `R8_UINT`, `R16G16B16A16_UINT` and `R32G32B32A32_SINT`, up to 32,768 elements. Storage, sampled and attachment images of `R8G8B8A8_UINT`. Sampled, filtered, transfer source and attachment images of `R8G8B8A8_UNORM`, with an sRGB view | Required at native scale | Blender divider and gamma lookup tables, span setup, VI passes | Met | Met |
 | One queue family with graphics and compute | Required for VI drawing. With a frontend's surface, Granite skips graphics families that cannot present to it. The libretro shim returns this queue to the frontend as both render and presentation queue | Shim and Granite context | One family, one queue | Family 0 (8 queues, present) |
 | A compute queue outside the graphics family, and a transfer queue | Optional. RDP compute and VI's VRAM fetch record on Granite's async-compute queue: a compute-only family when one exists, otherwise another or the same queue of the graphics family. Transfer falls back to a spare compute-only queue, then to that compute queue | Granite queue selection | Shares the single queue | Compute family 1, transfer family 2 |
 | `shaderInt8` and `shaderInt16` small arithmetic | Optional. The tested equivalent is the 32-bit path. paraLLEl-RDP turns it off on the AMD proprietary and open-source drivers, RADV, NVIDIA, Intel Windows and Qualcomm drivers unless `PARALLEL_RDP_SMALL_TYPES` forces it | `SMALL_TYPES` variants | **On** (logged) | **Off**: the AMD proprietary driver is listed, although it reports both features |
-| Subgroup tile binning | Optional. The tested equivalent is the 32-lane binning variant. It needs basic, vote, ballot and arithmetic operations in compute, `computeFullSubgroups`, a subgroup size of 64 or less, and a size range that Granite can pin to between 32 and that size (or a required size for compute) | `SUBGROUP` variants of `tile_binning_combined` | **Off**: fixed subgroup size 8 | **On** (derived): sizes 32–64, full subgroups |
+| Subgroup tile binning | Optional. The tested equivalent is the 32-lane binning variant. It needs basic, vote, ballot and arithmetic operations in compute, `computeFullSubgroups`, `subgroupSizeControl`, a subgroup size of 32 or 64, and a size range that Granite can pin to between 32 and that size (or a required size for compute) | `SUBGROUP` variants of `tile_binning_combined` | **Off**: fixed subgroup size 8 | **On** (derived): sizes 32–64, full subgroups |
 | Subgroup depth blend | Optional, and only with super-sampled readback | `SUBGROUP` variants of `depth_blend` and `ubershader` | Off at native scale | Off at native scale |
 | Host import of RDRAM | Optional. The tested equivalent is the upstream mirror | `VK_EXT_external_memory_host` within the caller's alignment | 4 KiB alignment, imported; forced-mirror run also passes | 4 KiB alignment, imported (standalone and RetroArch) |
 
-Each optional choice that native scale can reach is exercised in both
-states by the two hosts, and each host passes the same RDP and VI fixtures.
+Count [descriptors across layouts](https://docs.vulkan.org/spec/latest/chapters/descriptorsets.html#VUID-VkPipelineLayoutCreateInfo-descriptorType-03018).
+Several SPIR-V variables [share bindings](https://docs.vulkan.org/spec/latest/chapters/interfaces.html#interfaces-resources).
+The 16, 15 and 17 storage variables in the three programs correspond to
+14, 12 and 14 distinct storage bindings, each of length one. The bank builds
+all three layouts before first use. The diagnostic layout also contains
+a uniform buffer and a uniform texel buffer. The profile covers the largest
+layout even when ordinary rasterization is selected. Dispatch requirements
+depend on the memory path. [Vulkan limits](https://docs.vulkan.org/spec/latest/chapters/limits.html#limits-minmax)
+
+The shim records the physical query separately from the feature structures
+and extensions in the accepted logical device request. A v2 frontend can
+add requirements and must honor the request it accepts. Vulkan has no
+query for arbitrary additions after creation. `DeviceInfo.profile` records
+the negotiated API, required and observed limits, storage and optional
+features, queue families and sharing, shader variants, scale, upload
+eligibility and memory fallback. The two hashes identify the native source
+inputs and shader bank. Record the executable digest, build, driver,
+CPU/RSP modes and timing contract separately. At 2× the profile adjusts
+some resource sizes, including tile storage. Its dispatch bounds cover
+native 1×. Wider direct and indirect dispatches at 2× still need separate
+qualification under [#1520](https://github.com/boburning/pinch64/issues/1520).
+
+The profile describes selection. A fixture must still execute and check the
+intended effects. Keep untested, unsupported, failed and executed results
+distinct. Capture Slint graphics identity separately from ordinary timing
+measurements because installing the graphics observer adds a flush.
+
 Lavapipe in `Required` and the Radeon in
 [#30](https://github.com/boburning/pinch64/issues/30#issuecomment-7778533852)
 together cover small arithmetic on and off, subgroup and 32-lane binning,
 one shared queue and separate compute and transfer families, and import and
-mirror. Untested cases stay unclaimed: small arithmetic with subgroup
-binning, the diagnostic ubershader (never run), super-sampled depth blend
-(unreachable at 1×) and any other driver. The support check does not refuse
-a device below 16 storage buffers per stage, or one that cannot run the
-mirror path's 256-invocation workgroups; such a device would be used outside its limits at pipeline
-creation. No measured device is near either limit, and no unsupported-device
-result has been observed.
+mirror. Those runs do not cover small arithmetic with subgroup binning,
+the diagnostic ubershader, super-sampled depth blend (unreachable at 1×),
+hardware below the thresholds or other drivers.
 
 For [post-beta Auto](DECISIONS.md#d32-delivery-boundaries), start with
 a qualified device and native guest behavior. Evaluate

@@ -354,6 +354,14 @@ pub struct View<'a> {
 }
 
 impl View<'_> {
+    fn rsp_engine(&self) -> &'static str {
+        if self.session.native_rsp() {
+            "native"
+        } else {
+            "reference"
+        }
+    }
+
     fn engine(&self) -> &'static str {
         #[cfg(feature = "native-cpu")]
         if self.native.is_some() {
@@ -379,6 +387,7 @@ fn renderer_status(session: &CartridgeSession) -> Value {
         "status": "attached",
         "backend": "parallel-rdp-vulkan",
         "rdram_imported": device.rdram_imported,
+        "profile": device.profile,
         "device": {
             "name": device.device_name,
             "api_version": device.api_version,
@@ -906,7 +915,9 @@ impl Control {
                 reply["save_digests"] = json!(true);
                 reply["controller_polls"] = json!(true);
                 reply["quit_completion"] = json!(true);
+                reply["timing_contract"] = json!("exact");
                 reply["engine"] = json!(view.engine());
+                reply["rsp_engine"] = json!(view.rsp_engine());
                 reply["renderer"] = renderer_status(view.session);
                 reply["keyboard_controller"] = json!(view.keyboard_controller);
                 reply["ports"] = ports_json(view.gamepads.as_deref(), &client.pads);
@@ -1379,7 +1390,9 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
         "field": view.field,
         "timeline": view.timeline,
         "guest_ticks": view.session.machine().observe_cpu().time.ticks(),
+        "timing_contract": "exact",
         "engine": view.engine(),
+        "rsp_engine": view.rsp_engine(),
         "renderer": renderer_status(view.session),
         "focus": view.focus,
         "halted": view.halted,

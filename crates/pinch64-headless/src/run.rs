@@ -1105,19 +1105,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .map(|_| Recorder::new(&lower_hex(&session.cartridge_sha256()), &start));
     let mut movie_rows = Vec::new();
     let initial_save = session.save().map(sha256_hex);
-    let device = if options.render {
-        Some(
-            attach_renderer(
-                &mut session,
-                options.hardware.expansion_pak,
-                options.render_scale,
-                options.rdp_draws,
-            )
-            .inspect_err(|_| options.format.startup_failure(StartupStage::Renderer))?,
-        )
-    } else {
-        None
-    };
+    if options.render {
+        attach_renderer(
+            &mut session,
+            options.hardware.expansion_pak,
+            options.render_scale,
+            options.rdp_draws,
+            options.format,
+        )?;
+    }
     // The session now has the hardware, media, cheats and renderer that a
     // state is checked against.
     let resumed = resume
@@ -1911,6 +1907,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         exported,
         &motors,
     );
+    // A restore or cold restart may change the renderer or its memory path.
+    // Take the description and profile from the same attachment.
+    #[cfg(feature = "rdp")]
+    let device = session.renderer_device().map(ToString::to_string);
+    #[cfg(not(feature = "rdp"))]
+    let device: Option<String> = None;
     match options.format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
@@ -1946,6 +1948,24 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             match &device {
                 Some(device) => println!("Renderer paraLLEl-RDP: {device}"),
                 None => println!("Renderer none"),
+            }
+            #[cfg(feature = "rdp")]
+            if let Some(current) = session.renderer_device() {
+                println!("Renderer profile {}", current.profile);
+                #[cfg(feature = "native-cpu")]
+                let cpu = if native.is_some() {
+                    "native"
+                } else {
+                    "reference"
+                };
+                #[cfg(not(feature = "native-cpu"))]
+                let cpu = "reference";
+                let rsp = if session.native_rsp() {
+                    "native"
+                } else {
+                    "reference"
+                };
+                println!("Timing exact, CPU {cpu}, RSP {rsp}");
             }
             if let Some(objective) = &memory_objective {
                 println!("Memory objective {objective}");
@@ -2327,6 +2347,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if let Some(verify) = &code_verify {
                 json["code_verify"] = verify.clone();
             }
+            #[cfg(feature = "rdp")]
+            if let Some(current) = session.renderer_device() {
+                json["renderer_profile"] = serde_json::json!(current.profile);
+                json["timing_contract"] = "exact".into();
+            }
             if let Some(sha256) = input_sha256 {
                 json["input_sha256"] = sha256.into();
             }
@@ -2588,27 +2613,47 @@ fn attach_renderer(
     expansion_pak: bool,
     scale: u32,
     count_draws: bool,
+    format: Format,
 ) -> Result<String, String> {
     let scale = match scale {
         1 => pinch64_host::RenderScale::Native,
         2 => pinch64_host::RenderScale::Double,
-        _ => return Err(format!("--render-scale: {scale} is not 1 or 2")),
+        _ => {
+            format.startup_failure(StartupStage::Renderer);
+            return Err(format!("--render-scale: {scale} is not 1 or 2"));
+        }
     };
     let mut renderer =
         pinch64_host::Renderer::scaled(pinch64_host::RdpDevice::Own, expansion_pak, scale)
-            .map_err(|error| format!("--render: no usable Vulkan device: {error}"))?;
+            .map_err(|error| {
+                if let Some(mut report) = format.startup_report(StartupStage::Renderer) {
+                    if let pinch64_host::RdpError::Capability(reason) = error {
+                        report["renderer_refusal"] = serde_json::json!(reason);
+                    }
+                    println!("{report}");
+                }
+                format!("--render: no usable Vulkan device: {error}")
+            })?;
     if count_draws {
         renderer.enable_draw_counts();
     }
     let device = renderer.rdp().device().to_string();
     if !session.attach_renderer(renderer) {
+        format.startup_failure(StartupStage::Renderer);
         return Err(String::from("--render: the renderer could not be attached"));
     }
     Ok(device)
 }
 
 #[cfg(not(feature = "rdp"))]
-fn attach_renderer(_: &mut CartridgeSession, _: bool, _: u32, _: bool) -> Result<String, String> {
+fn attach_renderer(
+    _: &mut CartridgeSession,
+    _: bool,
+    _: u32,
+    _: bool,
+    format: Format,
+) -> Result<String, String> {
+    format.startup_failure(StartupStage::Renderer);
     Err(String::from(
         "--render: this build has no renderer; rebuild pinch64-headless with --features rdp",
     ))
