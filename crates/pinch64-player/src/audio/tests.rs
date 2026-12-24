@@ -857,3 +857,55 @@ fn a_device_reset_restarts_the_fast_forward_stretch() {
     let measured = mixer.fast.unwrap().speed().unwrap();
     assert!((measured - speed).abs() < 0.2, "{measured} after {speed}");
 }
+
+#[test]
+fn volume_changes_without_a_jump_and_full_volume_leaves_samples_alone() {
+    let samples: Vec<_> = (0..480).map(|n| [n * 60, -n * 60 - 1]).collect();
+    let mut full = samples.clone();
+    scale(&mut full, 1.0, 1.0);
+    assert_eq!(full, samples);
+
+    // Even steps down to the new volume, which the next pull holds.
+    let mut output = vec![[i16::MAX, i16::MIN]; 480];
+    scale(&mut output, 1.0, 0.25);
+    let largest = |output: &[[i16; 2]]| {
+        let steps = output.windows(2).map(|pair| pair[0][0] - pair[1][0]);
+        steps.max().unwrap()
+    };
+    assert_eq!(output[479], [8192, -8192]);
+    assert!(output[0][0] > 32_000 && largest(&output) <= 52);
+    scale(&mut output[..1], 0.25, 0.25);
+    assert_eq!(output[0], [8179, -8179]);
+
+    // Silence, and back from it at full scale without wrapping.
+    let mut output = vec![[i16::MAX, i16::MIN]; 480];
+    scale(&mut output, 0.0, 0.0);
+    assert_eq!(output, [[0; 2]; 480]);
+    let mut output = vec![[i16::MAX, i16::MIN]; 480];
+    scale(&mut output, 0.0, 1.0);
+    assert!(output.is_sorted());
+    assert!(output.iter().all(|frame| frame[0] >= 0 && frame[1] <= 0));
+    scale(&mut [], 1.0, 0.0);
+}
+
+#[test]
+fn the_device_gets_the_current_volume() {
+    let buffer = Arc::new(AudioBuffer::default());
+    let mut playback = Playback {
+        buffer: Arc::clone(&buffer),
+        output: Vec::new(),
+        gain: buffer.gain(),
+    };
+    let mut fill = |gain| {
+        buffer.set_gain(gain);
+        let queue = &mut *buffer.queue.lock().unwrap();
+        queue.frames.extend([[1000, -1000]; 100]);
+        playback.fill(queue, 100);
+        (playback.output[0][0], playback.output[99])
+    };
+    assert_eq!(fill(1.0), (1000, [1000, -1000]));
+    // Down over this output, and settled in the next.
+    assert_eq!(fill(0.5), (995, [500, -500]));
+    assert_eq!(fill(0.5), (500, [500, -500]));
+    assert_eq!(fill(0.0), (495, [0, 0]));
+}

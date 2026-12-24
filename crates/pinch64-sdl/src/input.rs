@@ -29,6 +29,10 @@ pub const BUTTONS: [(Scancode, u16, &str); 14] = [
 /// what the libretro adapter makes of a full left-stick deflection.
 pub const STICK: i8 = 127;
 
+/// A keyboard direction tilted half way. A game reads about 40 of the 80
+/// units that an original controller's stick reaches.
+pub const HALF_STICK: i8 = 60;
+
 fn axis(negative: bool, positive: bool) -> i8 {
     match (negative, positive) {
         (true, false) => -STICK,

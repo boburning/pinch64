@@ -187,8 +187,10 @@ expand M4-09's initial journey or require an artwork service in headless/libretr
 ## Enhancement controls
 
 Use the [enhancement delivery map](ENHANCEMENTS.md#delivery-map) and the shared
-Rust capability/settings model. M4-09 presents qualified resolution/Auto and
-normal display behavior as their existing owners deliver it. M6-20 adds optional
+Rust capability/settings model. M4-09 covers the normal display workflow.
+For the first PC beta, M4-08 reports the fixed native 1× setting.
+[D32](DECISIONS.md#d32-delivery-boundaries) assigns the later Auto controls
+to M6-27. M6-20 adds optional
 appearance, aspect, pack and capture workflows; M6-25 adds revision-qualified
 game modifications. Optional speed controls and advanced progress conveniences
 remain separate slices with their existing owners, not new beta gates.

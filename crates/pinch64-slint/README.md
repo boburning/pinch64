@@ -366,6 +366,7 @@ These are the defaults.
 | Action | Keyboard on controller 1 |
 | --- | --- |
 | Analog stick | Arrow keys |
+| Half tilt while held, for example to walk | D |
 | A, B, Z | X, C, Z |
 | Start | Enter |
 | Pause | Escape |
@@ -376,38 +377,49 @@ These are the defaults.
 | Fullscreen | F11 or Alt+Enter |
 | Frame advance | F9 |
 | GameShark button while held | F7 |
+| Mute on or off | F4 |
+| Quieter or louder | F5 or F6 |
 | Fast forward while held | Tab |
 | Fast forward on or off | Shift+Tab |
 | Slow motion while held | F8 |
 | Slow motion on or off | Shift+F8 |
 | Move between menu controls | Tab or Shift+Tab, or Down or Up on Home and in the pause menu |
 
-On the first gamepad, hold Back during play and then press the right trigger
-to fast-forward, or the left trigger for slow motion. Hold Back and press the
-right bumper to quick save, the left bumper to quick load, the left face
-button (X on Xbox-style pads) for the next state slot, or the top face button
-(Y) for a screenshot. Hold Back, then hold the right face button (B) as the
-GameShark button. While paused, **Gamepads…** › **Controller 1 controls** can
-move these seven shortcuts to other buttons or triggers, but not the right
-stick; choosing one that another shortcut uses swaps them. During play Back
-pauses when you release it, unless a shortcut acted while you held it. A
-button or trigger you were already holding, such as Z, stays in the game, so
-you can still pause while holding Z. A shortcut's button or trigger stays out
-of the game until you release it. Only Shift toggles a speed; Tab or F8 with
-Ctrl, Alt or another modifier does nothing during play. The Keyboard panel can
-move fast-forward and slow motion to other keys, and quick save, quick load,
-the next state slot, frame advance, screenshot, fullscreen and the GameShark
-button to other function keys. Escape and Alt+Enter stay fixed. Choosing a key
-another control has swaps them, unless that control can't use the other key: a
-hotkey can only be F1 to F12, because the pause menu uses Tab, \` and
-punctuation for navigation or typing. The keys named in this guide are the
-defaults.
+On the first gamepad, hold Back during play and then press the right trigger to
+fast-forward, or the left trigger for slow motion. Hold Back and press the
+right bumper to quick save, the left bumper to quick load, the left face button
+(X on Xbox-style pads) for the next state slot, or the top face button (Y) for
+a screenshot. Hold Back, then hold the right face button (B) as the GameShark
+button. While paused, **Gamepads…** › **Controller 1 controls** can move these
+seven shortcuts to other buttons or triggers, but not the right stick; choosing
+one that another shortcut uses swaps them. During play Back pauses when you
+release it, unless a shortcut acted while you held it. A button or trigger you
+were already holding, such as Z, stays in the game, so you can still pause
+while holding Z. A shortcut's button or trigger stays out of the game until you
+release it. Only Shift toggles a speed; Tab or F8 with Ctrl, Alt or another
+modifier does nothing during play. The Keyboard panel can move fast-forward and
+slow motion to other keys, and quick save, quick load, the next state slot,
+frame advance, screenshot, fullscreen, the GameShark button and the volume keys
+to other function keys. Escape and Alt+Enter stay fixed. Choosing a key another
+control has swaps them, unless that control can't use the other key: a hotkey
+can only be F1 to F12, because the pause menu uses Tab, \` and punctuation for
+navigation or typing. The keys named in this guide are the defaults.
 
 Press F10 during play or on the pause menu's first page to save the game
 picture as a PNG in the profile's `screenshots` folder, named after the
 game and the local time. "Screenshot saved" confirms it. The file has the
 game's own resolution, with lines or columns repeated to the 4:3 shape the
 player shows (640x240 saves as 640x480), without the window or menus.
+
+Press F5 or F6 during play or on the pause menu's first page to make the game
+quieter or louder in steps of 10%. Hold the key to go on. F4 mutes the game, and
+F4 again or a change of the volume ends that. **Volume** in the pause menu turns
+it down in steps of 20%, and after 0% back to 100%. The volume applies to every
+game and is kept for the next start; a mute is not. Together with another player
+it changes only your own computer. It comes on top of the volume that your
+system gives the player. If you updated and one of these keys already had
+another use, that stays, and the volume key took a free one. The Keyboard panel
+shows which.
 
 Press F9 during play to hold the game for frame advance. The picture
 stays and no menu opens. Each later F9 runs the game to its next video
@@ -499,6 +511,12 @@ controls. Changes save immediately. **Reset all keys** restores the defaults.
 **Left-hand keys** and **Right-hand keys** move every game control within
 reach of one hand: the stick on W A S D with Start on R, or on I J K L with
 Start on Enter, and A on Space in both. Change any key afterwards as usual.
+
+Keys tilt the stick all the way. Hold **Half tilt** (D, or C and P in the
+left-hand and right-hand keys) with them to tilt it half way, which many games
+read as walking instead of running. It leaves gamepads alone. If you updated
+and your keys already use that key, they stay, and **Half tilt** takes a free
+letter. The Keyboard panel shows which.
 
 Use Back on controller 1 to pause. In the pause menu, use the D-pad to
 move focus and the bottom face button to choose an action. If you scroll
@@ -622,14 +640,13 @@ are on. They can't be changed during the game.
 
 **Esc**, **Menu** or Back on the gamepad pauses the game on both computers, and
 both get a small menu. Either can resume or restart the game for everyone, or
-end it for the players on that computer. A game known to
-need its Controller Pak does not restart while it saves there, and says so. Losing the gamepad of controller 1
-pauses it too, if it was the only gamepad on that computer and you kept that
-setting on. Save states, frame advance, fast-forward,
-slow motion and the GameShark button do not work here. Screenshots and
-fullscreen do. If the connection stalls, the game waits for the other
-computer. If its players leave, you can keep playing, and their controllers
-rest.
+end it for the players on that computer. A game known to need its Controller
+Pak does not restart while it saves there, and says so. Losing the gamepad of
+controller 1 pauses it too, if it was the only gamepad on that computer and you
+kept that setting on. Save states, frame advance, fast-forward, slow motion and
+the GameShark button do not work here. Screenshots, fullscreen and the volume
+keys do. If the connection stalls, the game waits for the other computer. If
+its players leave, you can keep playing, and their controllers rest.
 
 If the connection is lost for more than five seconds, **Connection lost**
 comes up on both computers. The game stands still and goes on by itself, where

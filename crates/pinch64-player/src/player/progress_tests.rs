@@ -668,7 +668,7 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
     assert!(!player.change_toggles(&scratch.0, 1, 0x8020));
     assert_eq!(*player.keys(), original);
     assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
-    assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHR");
+    assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHRC");
 
     // Reserved bits and ports past 4 are refused without a write.
     assert!(!player.change_toggles(&scratch.0, 1, 0x0040));
@@ -709,13 +709,13 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
         assert!(!player.change_toggles(&scratch.0, 1, 0));
         assert!(!player.choose_key_layout(&scratch.0, Layout::RightHand));
         assert_eq!(fs::read(&toggles).unwrap(), saved);
-        assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHR");
+        assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHRC");
     }
 
     // A fresh process reads both back.
     let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
     assert!(status.keyboard && status.toggles);
-    assert_eq!(reopened.keys(), b"ADSW1234 EZXQTGFHR");
+    assert_eq!(reopened.keys(), b"ADSW1234 EZXQTGFHRC");
     assert_eq!(reopened.toggle_mask(1), Some(0x8020));
     drop(reopened);
 
@@ -753,7 +753,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     assert_eq!(player.speed(), limited);
     assert_eq!(
         fs::read(&path).unwrap(),
-        b"P64SPD\x06\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\xF7\xF3\x10\x02\x09\x08\x0F\x0E\x01"
+        b"P64SPD\x07\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\xF7\xF3\xF4\xF5\xF6\x10\x02\x09\x08\x0F\x0E\x01"
             .to_vec()
     );
 
@@ -797,7 +797,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     // gamepad shortcuts.
     fs::write(
         &path,
-        b"P64SPD\x06\x00\x00\x4B\x01\xF3\x60\xF1\xF2\xF9\xFA\xFB\xF4\xF5\x0F\x02\x00\x08\x10\x01\x0E",
+        b"P64SPD\x07\x00\x00\x4B\x01\xF3\x60\xF1\xF2\xF9\xFA\xFB\xF4\xF5\xF6\xF7\xF8\x0F\x02\x00\x08\x10\x01\x0E",
     )
     .unwrap();
     let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
@@ -810,7 +810,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
             fast_audio: true,
             fast_key: 0xF3,
             slow_key: crate::speed::key::BACKQUOTE,
-            hotkeys: [0xF1, 0xF2, 0xF9, 0xFA, 0xFB, 0xF4, 0xF5],
+            hotkeys: [0xF1, 0xF2, 0xF9, 0xFA, 0xFB, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8],
             shortcuts: [15, 2, 0, 8, 16, 1, 14],
         }
     );
@@ -822,6 +822,28 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     assert!(!status.speed);
     assert_eq!(fallback.speed(), defaults);
     assert_eq!(fs::read(&path).unwrap(), b"P64SPD\x09\x00\x00\x32");
+}
+
+#[test]
+fn the_saved_volume_reaches_the_sound_and_changes_during_play() {
+    let scratch = Scratch::new("volume");
+    let path = scratch.0.join("volume.bin");
+    fs::create_dir_all(&scratch.0).unwrap();
+    fs::write(&path, b"P64VOL\x01\x32").unwrap();
+    let (mut player, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(status.volume);
+    assert_eq!(player.observe(false).volume.level(), 50);
+    assert_eq!(player.audio().gain(), 0.25);
+    player.exchange.output.lock().unwrap().phase = Phase::Playing;
+    player.set_volume(player.volume().toggle_mute());
+    assert!(player.observe(false).volume.muted());
+    assert_eq!(player.audio().gain(), 0.0);
+    drop(player);
+
+    fs::write(&path, b"P64VOL\x02").unwrap();
+    let (player, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(!status.volume && status.speed);
+    assert_eq!((player.volume().level(), player.audio().gain()), (100, 1.0));
 }
 
 #[test]

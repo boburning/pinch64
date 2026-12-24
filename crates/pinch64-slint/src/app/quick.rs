@@ -50,6 +50,16 @@ pub(super) struct QuickRun {
 }
 
 impl QuickRun {
+    #[cfg(test)]
+    pub(super) fn loading() -> Self {
+        Self {
+            kind: Kind::Load,
+            resumes: true,
+            primary_missing: false,
+            stage: Stage::Acting,
+        }
+    }
+
     /// The pause menu stays hidden for a load that ends in play.
     pub(super) fn hides_menu(self) -> bool {
         self.resumes
@@ -358,8 +368,18 @@ impl super::Desktop {
         self.tell_for(text, NOTICE);
     }
 
+    /// Only for a screen reader.
+    pub(super) fn say(&mut self, text: SharedString) {
+        self.told = (text, !self.told.1);
+    }
+
+    /// Only on the screen, over the game or in a room's menu.
+    pub(super) fn show_notice(&mut self, text: SharedString) {
+        self.notice = Some((text, Instant::now() + NOTICE));
+    }
+
     pub(super) fn tell_for(&mut self, text: SharedString, time: Duration) {
-        self.told = (text.clone(), !self.told.1);
+        self.say(text.clone());
         let room = self.view.phase == Phase::Paused && self.view.room.is_some();
         if self.view.phase == Phase::Playing || room {
             self.notice = Some((text, Instant::now() + time));

@@ -2,7 +2,7 @@
 
 use pinch64_player::speed::{Control, HOTKEYS};
 use pinch64_player::{
-    EditResult, KeyLayout, Observation, Pending, Phase, Player, Problem, SpeedSettings,
+    EditResult, KEY_COUNT, KeyLayout, Observation, Pending, Phase, Player, Problem, SpeedSettings,
 };
 use slint::winit_030::winit::event::KeyEvent;
 use slint::winit_030::winit::keyboard::{Key, KeyCode, PhysicalKey};
@@ -40,9 +40,9 @@ fn hand_row(layout: Option<KeyLayout>) -> i32 {
     }
 }
 
-/// Rows 18 and 19 are the fast-forward and slow-motion keys, and rows 20
-/// to 26 the player hotkeys, in `SpeedSettings::controls` order.
-const PLAYER_ROWS: std::ops::Range<usize> = 18..27;
+/// Rows 19 and 20 are the fast-forward and slow-motion keys, and rows 21
+/// to 30 the player hotkeys, in `SpeedSettings::controls` order.
+const PLAYER_ROWS: std::ops::Range<usize> = KEY_COUNT..KEY_COUNT + 12;
 
 fn control(row: usize) -> Option<Control> {
     SpeedSettings::controls().nth(row.checked_sub(PLAYER_ROWS.start)?)
@@ -333,22 +333,22 @@ mod tests {
 
     #[test]
     fn shortcuts_and_speed_keys_capture_the_function_name_shown_by_the_desktop() {
-        assert_eq!(row_code(23, KeyCode::F10, &NamedKey::F6.into()), Some(0xF6));
+        assert_eq!(row_code(24, KeyCode::F10, &NamedKey::F6.into()), Some(0xF6));
         assert_eq!(
-            row_code(23, KeyCode::Insert, &NamedKey::F6.into()),
+            row_code(24, KeyCode::Insert, &NamedKey::F6.into()),
             Some(0xF6)
         );
-        assert_eq!(row_code(23, KeyCode::KeyX, &NamedKey::F6.into()), None);
+        assert_eq!(row_code(24, KeyCode::KeyX, &NamedKey::F6.into()), None);
         for (physical, code) in [(KeyCode::Tab, key::TAB), (KeyCode::Minus, b'-')] {
-            assert_eq!(row_code(23, physical, &NamedKey::F6.into()), None);
-            assert_eq!(row_code(18, physical, &NamedKey::F6.into()), Some(code));
+            assert_eq!(row_code(24, physical, &NamedKey::F6.into()), None);
+            assert_eq!(row_code(19, physical, &NamedKey::F6.into()), Some(code));
         }
         assert_eq!(
-            row_code(19, KeyCode::F10, &NamedKey::F8.into()),
+            row_code(20, KeyCode::F10, &NamedKey::F8.into()),
             Some(key::F8)
         );
         assert_eq!(
-            row_code(23, KeyCode::F10, &NamedKey::AudioVolumeUp.into()),
+            row_code(24, KeyCode::F10, &NamedKey::AudioVolumeUp.into()),
             None
         );
         assert_eq!(
@@ -356,7 +356,7 @@ mod tests {
             Some(b'X')
         );
         assert_eq!(
-            row_code(18, KeyCode::Minus, &Key::Character("ß".into())),
+            row_code(19, KeyCode::Minus, &Key::Character("ß".into())),
             Some(b'-')
         );
     }
@@ -367,41 +367,42 @@ mod tests {
         let f3 = NamedKey::F3.into();
         let tab = NamedKey::Tab.into();
         assert_eq!(row_code(0, KeyCode::KeyX, &x), Some(b'X'));
-        assert_eq!(row_code(17, KeyCode::F3, &f3), None);
+        assert_eq!(row_code(18, KeyCode::F3, &f3), None);
         for row in PLAYER_ROWS {
             assert_eq!(row_code(row, KeyCode::F3, &f3), Some(0xF3));
             assert_eq!(row_code(row, KeyCode::KeyX, &x), None);
         }
         // Speed rows also take Tab; hotkey rows take only function keys.
-        assert_eq!(row_code(18, KeyCode::Tab, &tab), Some(key::TAB));
-        assert_eq!(row_code(20, KeyCode::Tab, &tab), None);
+        assert_eq!(row_code(19, KeyCode::Tab, &tab), Some(key::TAB));
+        assert_eq!(row_code(21, KeyCode::Tab, &tab), None);
         assert_eq!(
-            row_code(24, KeyCode::Backquote, &Key::Character("`".into())),
+            row_code(25, KeyCode::Backquote, &Key::Character("`".into())),
             None
         );
-        assert_eq!(row_code(27, KeyCode::F3, &f3), None);
+        assert_eq!(row_code(31, KeyCode::F3, &f3), None);
     }
 
     #[test]
     fn each_player_row_binds_its_own_control() {
         let defaults = SpeedSettings::default();
-        let fast = speed_change(defaults, 18, b'`').unwrap();
+        let fast = speed_change(defaults, 19, b'`').unwrap();
         assert_eq!((fast.fast_key, fast.slow_key), (b'`', key::F8));
-        let slow = speed_change(defaults, 19, b'`').unwrap();
+        let slow = speed_change(defaults, 20, b'`').unwrap();
         assert_eq!((slow.fast_key, slow.slow_key), (key::TAB, b'`'));
         // The other control's key swaps them.
-        let swapped = speed_change(defaults, 19, key::TAB).unwrap();
+        let swapped = speed_change(defaults, 20, key::TAB).unwrap();
         assert_eq!((swapped.fast_key, swapped.slow_key), (key::F8, key::TAB));
-        // Rows 20 to 26: quick save, quick load, frame advance, screenshot,
-        // fullscreen, the GameShark button and the next state slot.
-        for (row, default) in (20..27).zip(Hotkey::DEFAULTS) {
+        // Rows 21 to 30: quick save, quick load, frame advance, screenshot,
+        // fullscreen, the GameShark button, the next state slot, mute,
+        // quieter and louder.
+        for (row, default) in (21..31).zip(Hotkey::DEFAULTS) {
             assert_eq!(defaults.key(control(row).unwrap()), default);
         }
-        let quick = speed_change(defaults, 20, key::F9).unwrap();
+        let quick = speed_change(defaults, 21, key::F9).unwrap();
         assert_eq!(quick.hotkeys[..3], [key::F9, key::F1, key::F2]);
         // Frame advance can't move to Tab, so fast-forward can't take F9.
-        assert_eq!(speed_change(defaults, 18, key::F9), None);
-        assert_eq!(speed_change(defaults, 27, 0xF3), None);
+        assert_eq!(speed_change(defaults, 19, key::F9), None);
+        assert_eq!(speed_change(defaults, 31, 0xF3), None);
     }
 
     #[test]
@@ -472,7 +473,7 @@ mod tests {
     fn hotkeys_reach_the_window_as_its_function_keys() {
         use slint::Model;
         use slint::platform::Key;
-        let keys = hotkey_keys([0xF1, 0xFC, 0xF5, 0xF9, 0x09, 0xF7, 0xF3]);
+        let keys = hotkey_keys([0xF1, 0xFC, 0xF5, 0xF9, 0x09, 0xF7, 0xF3, 0xF4, 0xF2, 0xF6]);
         let text = |key: Key| SharedString::from(key);
         assert_eq!(
             keys.iter().collect::<Vec<_>>(),
@@ -483,7 +484,10 @@ mod tests {
                 text(Key::F9),
                 SharedString::default(),
                 text(Key::F7),
-                text(Key::F3)
+                text(Key::F3),
+                text(Key::F4),
+                text(Key::F2),
+                text(Key::F6),
             ]
         );
     }

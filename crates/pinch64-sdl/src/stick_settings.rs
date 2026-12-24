@@ -94,8 +94,8 @@ mod tests {
 
             let keyboard = ControllerState {
                 buttons: 0x4000,
-                x: -1,
-                y: 1,
+                x: -127,
+                y: 127,
             };
             let output = settings.gameplay(port, pad, keyboard);
             assert_eq!(

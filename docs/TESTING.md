@@ -42,6 +42,32 @@ experimental scope for uncertain host paths. Repair or contain known
 correctness or data-safety defects. Record pending host checks, then continue
 independent PC work against the accepted behavior.
 
+### Validation operators
+
+An authorized, capable agent or a person may perform any validation procedure,
+including interactive, listening, controller, accessibility and usability checks
+previously described as manual or requiring human or owner validation. The
+operator does not limit the evidence level. No validation check requires the
+owner's attendance or personal sign-off merely because of its operator wording.
+
+Qualify the observation the claim needs. Use the delivered path and applicable
+host, input, output, storage or assistive-technology endpoint. Record the method,
+capture point, independent expectations and limits. An agent may assess sound
+captured from the real playback endpoint, operate the actual UI, verify ordinary
+save/cold return, and assess instrumented controller or rumble observations.
+Guest PCM, dummy/file audio, virtual input and software rumble acknowledgements
+establish only the boundaries they exercise; they do not stand in for an
+unobserved physical endpoint. Choose observations sufficient for the existing
+claim, without adding an unrelated device matrix.
+
+An unavailable required device, capture or observation leaves that check pending
+for a capable runner; it does not create a human-only task. Historical missing
+evidence remains missing until a qualifying run supplies it. A fresh evaluator
+may be an agent. Existing independent-review requirements still apply, and an
+automated route or unsupported assertion alone cannot establish a player judgment.
+This validation authority does not replace owner decisions about product scope,
+cost, privacy or publication.
+
 ### Verify a change on another host
 
 Start at the [smallest useful boundary](#choose-the-smallest-useful-boundary).
@@ -4075,8 +4101,32 @@ scenario, and host path. A lower level is useful during development.
 | Boots | Normal cartridge boot hands control to game code. A loader, logo, or lit VI alone cannot establish the handoff. Direct-load diagnostics are recorded separately. |
 | Title/menu | Reaches a recognizable in-game title or menu and responds where interaction is expected. |
 | Gameplay demonstrated | Completes a named interactive objective with the required video, audio and input available. Record the path and any material issue. |
-| Playable | A representative session meets its predefined objectives with usable video, sound, input and progress handling, without blocking faults. Record whether stock settings sufficed, the tested modes and the session limits. |
+| Playable | A representative session meets its predefined objectives at the game's intended speed, with usable video, sound that keeps playing and working input, without blocking faults. Any progress the game keeps is there after an ordinary save, quit and cold start. Record whether stock settings sufficed, the tested modes and the session limits. |
 | Verified through completion | A recorded playthrough reaches the declared ending or completion objective from a specified start, with material issues and settings recorded. This covers the paths played. |
+
+Playable is what the site promises a player, so all of it must hold on the
+tested edition, platform and settings ([#1967](https://github.com/boburning/pinch64/issues/1967)):
+
+- **Speed.** In ordinary 1× play, without fast-forward or slow motion, guest
+  time keeps up with real time. Compare the two over each
+  [paced interval](../crates/pinch64-player/README.md#timing-boundaries),
+  stalls included. Record the rate and every stretch below real time. A
+  repeated or sustained deficit does not qualify. Slowdown that the original
+  console also had is fine while guest time stays at 1×. A displayed frame rate can't show
+  any of this, because many games draw 20 or 30 frames per second at full speed.
+- **Sound.** Direct listening or an assessed capture from the real output device
+  confirms it through the session. An [agent may perform the assessment](#validation-operators).
+  A file or dummy output and queue counters can help find breaks but can't
+  confirm sound.
+- **Progress.** The game's own save survives closing the player and a cold
+  start. A restored save state proves nothing about that. Use the saving state
+  `not-applicable` only when no listed edition keeps anything, on the cartridge
+  or a Controller Pak, and say in its note how that was established.
+
+For example, a session that reaches every objective at 0.6 times real time is
+Gameplay demonstrated, however usable it felt. So is one at full speed whose
+progress came back only from a save state. One at full speed with confirmed
+sound, continued from the game's own save after a cold start, is Playable.
 
 Keep outcome separate from level. A failed objective at Boots can mean the
 game started and a later check failed. Diagnose a startup failure only with
@@ -4132,6 +4182,7 @@ one player unless more are listed and makes no completion claim. Record
 `default_settings` (true or false) on Playable. Cite the qualifying run in
 the summary and the answers it supports. Include `players` except for test
 programs. A `works` or `with-setting` saving state cites a passed observation.
+On Playable, `not-applicable` cites the qualifying run too.
 List the required setting under `before_you_start` for `with-setting`.
 
 Review contrary retests and changed defaults in the same PR, including
@@ -4142,7 +4193,9 @@ cannot establish a fix or a regression.
 
 For revisions with only automated survey records, the site generates a
 limited description of the check. For other revisions, write or update the
-summary in the same change. Player judgments require human review. The
+summary in the same change. Player judgments require [qualified review](#validation-operators),
+which may be performed by an agent. Survey completion alone does not establish
+those judgments. The
 [public view](../tools/site/README.md#sources-and-evidence) shows the labels.
 
 Keep the release inventory in this one versioned, machine-readable source. Record
@@ -4842,8 +4895,9 @@ cost, throughput and peak memory, deadline misses, audio underruns and
 corrections, checkpoint size/history, rollback/stall frequencies and depth,
 time to join/recover, bandwidth and relay egress. Keep guest fields, game
 updates and presented frames distinct. Use recorded network traces and
-identical modes for delay/rollback and fixed/Auto comparisons. Define budgets
-from the tested support floor and workload before promising a rollback
+identical modes to compare delay with rollback. For releases with Auto
+quality, compare it with fixed native under the same conditions. Define
+budgets from the tested support floor and workload before promising a rollback
 window or player count across hosts. Include multi-hour gameplay stability for
 long-running claims, with counters for drift, retained history and growth.
 
@@ -5025,7 +5079,8 @@ different amounts of gameplay when VI cadence changes. Trace runs explain behavi
 and remain separate from timing runs. Adopt, narrow, defer or reject each optional
 mechanism on its measured increment, without requiring unavailable arms to pass.
 
-Test the shared automatic-quality policy using synthetic traces for sustained
+For the [later Auto controller](IMPLEMENTATION_PLAN.md#adaptive-quality-evidence)
+(M6-27), test the shared policy using synthetic traces for sustained
 CPU/GPU pressure, transient/recurring stalls, recovery, missing metrics, scene
 changes, stale acknowledgments, manual overrides, and threshold noise. Keep host
 clocks, I/O, platform mutation, and canonical guest state outside pure decisions.
@@ -5039,10 +5094,11 @@ pixel-identical; native state and retained visual history address different risk
 Unqualified live scaling stays unavailable or launch-only. Fixed-scale/launch-only
 success does not qualify a live transition.
 
-Measure useful fixed configurations against automatic behavior on the selected
-host classes. Qualify sustained thermal/power behavior for an Android release and
-frontend ownership/missing metrics for libretro. Do not add long thermal tests to
-every PR or reduce guest accuracy/timing to reach an arbitrary performance target.
+When a release enables Auto, compare it with useful fixed configurations
+on the selected host classes. Qualify sustained thermal/power behavior for
+an Android release and frontend ownership/missing metrics for libretro.
+Do not add long thermal tests to every PR or reduce guest accuracy/timing
+to reach an arbitrary performance target.
 
 ### External performance comparisons
 
@@ -5107,7 +5163,7 @@ Use two Pinch64 comparisons when changing execution defaults.
 | Frame pacing and stutter | Timestamp delivery/actual presentation when available. Report frame interval distribution, missed deadlines and burst length with CPU/RSP, pipeline compilation, transfers, GPU waits and intentional waiting separated. Exercise fullscreen/windowed or relevant fixed/variable refresh modes when claimed, including a game with irregular cadence. Use intended presentation cadence and matched baselines to choose tolerances. |
 | Audio continuity and A/V sync | Measure guest PCM and AI progress before resampling. During normal paced output record host underruns, gaps, queue occupancy, resampler behavior and A/V marker offset over time. No accumulating drift at steady pace. Check bounded buffering and recovery after a representative host stall or audio-device change. Record phase resets and paused/speculative intervals separately. |
 | End-to-end input latency | Measure from a physical button or controlled event to visible output with a timestamped capture or suitable instrument. Use traces to attribute poll, guest observation, queue and display delay. Report distribution, controller transport, display mode and whether the measurement excluded physical stages. Choose the budget from console/game latency, relevant existing comparisons and the measured stability margin. |
-| Sustained resource use | Record CPU/RSP cost, GPU utilization/waits, peak and steady memory, allocation/bandwidth pressure, code/pipeline cache growth and first-use cost. Compare Auto, fixed native and relevant optimized backends under identical workloads. Exercise a representative host slowdown and recovery. On later qualified ARM64/Android devices, add native execution, sustained clocks, thermals and power. |
+| Sustained resource use | Record CPU/RSP cost, GPU utilization/waits, peak and steady memory, allocation/bandwidth pressure, code/pipeline cache growth and first-use cost. Compare relevant optimized backends under identical workloads with a fixed native 1× baseline. The [first PC beta](DECISIONS.md#d32-delivery-boundaries) uses only that setting. When a release enables Auto, compare it with fixed native under the same workloads. Exercise a representative host slowdown and recovery. On later qualified ARM64/Android devices, add native execution, sustained clocks, thermals and power. |
 | Saves and restore | Interrupt a commit at applicable boundaries, including replacement and reopen. Verify the previously committed progress or the complete new commit as defined by the policy, with usable recovery and a single writer. Replay from a selected checkpoint and compare continuation including pending transfers, render and audio. Try invalid states and failed imports while a session and durable saves are present. |
 | Diagnostics and usability | Ask a fresh evaluator to complete the clean workflow and identify a next step from a representative unreadable image, unsupported host capability or unwritable save location. Record completed steps, interventions and confused or blocked decisions. Verify that copied diagnostics identify build/path category, backend and relevant state without including private paths or game/save bytes by default. |
 

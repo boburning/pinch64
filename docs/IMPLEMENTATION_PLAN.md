@@ -345,7 +345,9 @@ for the next capability, rebuild and portability slices.
 
 ### Adaptive performance and quality
 
-D22 makes automatic quality the default only within a qualified host/backend envelope. Its ordered objective is to preserve the machine contract, sustain the intended 1x guest speed with healthy audio and dependable presentation within the measured latency budget, and then maximize the quality permitted by the user. An FPS target cannot justify changing guest behavior. If the lowest permitted safe configuration cannot keep up, stop ineffective adjustments and explain the limiting resource. Full speed is a qualification target, not a guarantee on every device or workload.
+The first PC beta renders at fixed native 1× ([D32](DECISIONS.md#d32-delivery-boundaries)).
+When a later release enables Auto, D22 makes it the default only within a
+qualified host/backend envelope. Its ordered objective is to preserve the machine contract, sustain the intended 1x guest speed with healthy audio and dependable presentation within the measured latency budget, and then maximize the quality permitted by the user. An FPS target cannot justify changing guest behavior. If the lowest permitted safe configuration cannot keep up, stop ineffective adjustments and explain the limiting resource. Full speed is a qualification target, not a guarantee on every device or workload.
 
 #### Signals and ownership
 
@@ -1591,16 +1593,39 @@ Preserve coverage and confirm that the intended backend actually ran.
 
 ## 11. Beta acceptance criteria
 
-Apply these gates to the declared PC standalone and libretro envelope. Windows
-and Linux remain desktop targets. Scope claims to actual OS, backend, driver,
-frontend and workload evidence under the [host policy](TESTING.md#current-host-verification-scope).
+The combined PC beta covers Windows and native Linux through the standalone
+player and a named real libretro frontend, with separate qualification for all
+four OS/frontend combinations. A narrower platform-specific beta may be
+published after an explicit [scope decision](DEVELOPMENT.md#resolving-tradeoffs),
+with every applicable gate met for its named configurations and other builds
+remaining previews. That release does not complete the combined PC beta milestone.
+Scope claims to actual OS, backend, driver, frontend and workload evidence under
+the [host policy](TESTING.md#current-host-verification-scope). WSL evidence covers
+its tested configuration; it does not establish native Linux qualification.
 Additional device qualification belongs to its host release, including
 Android lifecycle, resource rebuilding, recovery, thermals and power.
+
+Agents may perform every check under the [validation operator rule](TESTING.md#validation-operators).
+Required endpoint observations and independent review remain part of acceptance.
+Keep one concise candidate acceptance record on [M5-04 / #15](https://github.com/boburning/pinch64/issues/15):
+source and package identities, qualified configurations, the small named cohort
+and objectives, predeclared windows and budgets, linked evidence, each gate's
+result and the owner of remaining work. Link #41's package record and #39's
+compatibility evidence instead of copying their results. Carry forward unaffected
+evidence with its applicability explained; rerun affected paths when inputs change.
+
+Record an accepted limitation with its scenario, consequence, affected claim and
+decision. It neither supplies missing evidence nor promotes a compatibility level.
+For example, the [accepted Kart course-load sound hitch](https://github.com/boburning/pinch64/issues/1264#issuecomment-7923943984)
+retains its existing audio target and does not excuse lost guest time or later
+gameplay audio gaps. Deferred physical-input observations remain pending for a
+capable runner; an agent may supply them. Any narrower device or mode promise
+needs the same explicit scope decision as other changes to accepted requirements.
 
 | Outcome | Release evidence |
 | --- | --- |
 | Compressed standalone content | The shipped PC player opens supported ZIPs offline through Open, drag-and-drop and positional launch. Single-game ZIPs open automatically. Multi-game ZIPs offer a choice. Verify canonical identity and existing progress, bounded handling, cancellation and recovery. Include 7-Zip if it passes its separate [format qualification](TESTING.md#compressed-cartridge-qualification). Android and libretro retain their own storage and delivery contracts. |
-| Open and play with defaults | From the delivered package and clean settings, load each supported cohort case by the normal cartridge path and reach its declared playable session. With Auto enabled by default, demonstrate required memory, cartridge save boards, standard controller ports, Controller Pak and qualified Rumble Pak selection across the declared cohorts. Verify offline defaults, generic launch, user overrides and recovery on the shipped standalone and libretro paths. Use baseline rendering and supported input. Record interventions and unavailable modes. Zero required per-title technical changes for the declared default cohort. |
+| Open and play with defaults | From the delivered package and clean settings, load each supported cohort case by the normal cartridge path and reach its declared playable session. With automatic hardware selection enabled by default, demonstrate required memory, cartridge save boards, standard controller ports, Controller Pak and qualified Rumble Pak selection across the declared cohorts. Verify offline defaults, generic launch, user overrides and recovery on the shipped standalone and libretro paths. Use baseline rendering and supported input. Record interventions and unavailable modes. Zero required per-title technical changes for the declared default cohort. |
 | Faithful and consistent guest behavior | Pass focused hardware-derived and renderer cases, including native framebuffer/depth/coverage effects and VI, device order and timing. Compare identical guest inputs at declared boundaries across the qualified paths. Preserve hardware slowdown and non-uniform native game cadence while sustaining 1× guest time. Publish reproducible evidence and known differences. |
 | Smooth, responsive play | Meet the scoped budgets defined with the [measurement protocol](TESTING.md#player-experience-measurement-and-release-budgets). Record first usable output, deadline/tail behavior, audio underruns and sync, input-to-output latency, peak/sustained memory and session continuity for representative loads. Keep compiler and renderer stalls distinguishable. |
 | Controls and local multiplayer | Exercise documented defaults, remapping, C-buttons, analog movement, two-, three- and four-player play, controller reconnect, per-port Controller Pak ownership and rumble on the declared host paths. See [M4 input coverage](#input-and-peripherals). |
@@ -1610,7 +1635,7 @@ Android lifecycle, resource rebuilding, recovery, thermals and power.
 | Compatibility and updates | M5-02 reports scoped compatibility and changes against comparable releases. Resolve blockers in the declared default workflows and conformance cases, including regressions and defects that threaten progress. If an unresolved defect requires containment, qualify only the explicitly bounded scope with the affected claim removed under the tradeoff policy. |
 | Diagnostic completion | Each required case reaches its declared completion, passes its required comparisons, and exercises the actual selected backend. Failures, unsupported cases, timeouts, harness errors, skips and fallback-only runs leave the affected requirement pending. |
 | A reproducible, explainable release | M5-05 verifies install, play, save, applicable upgrade or incompatibility handling, and recovery from the shipped artifact. Test whether representative failures let a player identify an action without editing technical settings. Supply accessible local guidance, deliberate privacy-preserving diagnostic export, and documented package inputs. |
-| Measured product value | M5-03 and M5-04 show where Pinch64 improves or falls short on matched player journeys and on like-for-like accuracy/performance workloads. Record concrete differences in settings, stalls, timing, persistence or control behavior, including remaining limitations. |
+| Measured product value | M5-03 and M5-04 reuse applicable comparisons to show where Pinch64 improves or falls short on matched player journeys and like-for-like accuracy/performance workloads. Record concrete differences in settings, stalls, timing, persistence or control behavior, including remaining limitations. Competitive superiority and a new external benchmark campaign are not release prerequisites. |
 
 Persistent compiled caches, broader AOT, native-service experiments/exports,
 rewind, netplay, automatic quality, higher internal resolution and live

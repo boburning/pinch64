@@ -26,11 +26,13 @@ global Bindings {
         @tr("D-pad up"), @tr("D-pad down"), @tr("D-pad left"), @tr("D-pad right"),
         @tr("A"), @tr("B"), @tr("L"), @tr("R"), @tr("Z"), @tr("C up"),
         @tr("C down"), @tr("C left"), @tr("C right"), @tr("Start"),
+        @tr("Half tilt"),
         @tr("Fast-forward"), @tr("Slow motion"),
         @tr("Quick save"), @tr("Quick load"), @tr("Frame advance"), @tr("Screenshot"), @tr("Fullscreen"),
         @tr("GameShark button"), @tr("Next state slot"),
+        @tr("Mute"), @tr("Quieter"), @tr("Louder"),
     ];
-    pure function key-name(key: string) -> string {
+    pure public function key-name(key: string) -> string {
         return key == "<" ? @tr("Left") : key == ">" ? @tr("Right")
             : key == "v" ? @tr("Down") : key == "^" ? @tr("Up")
             : key == " " ? @tr("Space") : key == "\u{000d}" ? @tr("Enter") : key;
@@ -85,15 +87,17 @@ export component ControlsPanel inherits FocusScope {
                 spacing: 10px;
                 GuideText { text: @tr("Use Up and Down to scroll. Esc goes back."); color: Theme.secondary; }
                 GuideText { text: @tr("During play or on the first page of the pause menu"); font-weight: 700; }
-                GuideText { text: @tr("{} or Alt+Enter switches fullscreen.", root.keyboard.keys[24]); }
-                GuideText { text: @tr("Press {} to quick save or {} to quick load. A quick save replaces the state in the current slot without asking. {} changes the slot.", root.keyboard.keys[20], root.keyboard.keys[21], root.keyboard.keys[26]); }
+                GuideText { text: @tr("{} or Alt+Enter switches fullscreen.", root.keyboard.keys[25]); }
+                GuideText { text: @tr("Press {} to quick save or {} to quick load. A quick save replaces the state in the current slot without asking. {} changes the slot.", root.keyboard.keys[21], root.keyboard.keys[22], root.keyboard.keys[27]); }
                 GuideText { text: @tr("To quick save or load during frame advance or while running until a Pak change, pause first."); }
-                GuideText { text: @tr("{} saves the game picture in your profile’s screenshots folder.", root.keyboard.keys[23]); }
+                GuideText { text: @tr("{} saves the game picture in your profile’s screenshots folder.", root.keyboard.keys[24]); }
+                GuideText { text: @tr("Press {} for quieter, {} for louder or {} to mute. Only this computer’s sound changes.", root.keyboard.keys[29], root.keyboard.keys[30], root.keyboard.keys[28]); }
                 GuideText { text: @tr("While playing"); font-weight: 700; }
                 GuideText { text: @tr("Esc pauses the game."); }
-                GuideText { text: @tr("Press {} to hold the game, then {} for each video field. Saves still apply. Pause and choose Resume to play normally. Frame advance is unavailable while running until a Pak change.", root.keyboard.keys[22], root.keyboard.keys[22]); }
-                GuideText { text: @tr("Hold {} to fast-forward or {} for slow motion. Press Shift with either key to toggle it.", root.keyboard.keys[18], root.keyboard.keys[19]); }
-                GuideText { text: @tr("Hold {} as the GameShark button. Only cheats made for that button use it.", root.keyboard.keys[25]); }
+                GuideText { text: @tr("Hold {} with the stick keys to tilt the stick only half way, for example to walk.", Bindings.key-name(root.keyboard.keys[18])); }
+                GuideText { text: @tr("Press {} to hold the game, then {} for each video field. Saves still apply. Pause and choose Resume to play normally. Frame advance is unavailable while running until a Pak change.", root.keyboard.keys[23], root.keyboard.keys[23]); }
+                GuideText { text: @tr("Hold {} to fast-forward or {} for slow motion. Press Shift with either key to toggle it.", root.keyboard.keys[19], root.keyboard.keys[20]); }
+                GuideText { text: @tr("Hold {} as the GameShark button. Only cheats made for that button use it.", root.keyboard.keys[26]); }
                 GuideText { text: @tr("Gamepad 1"); font-weight: 700; }
                 GuideText { text: @tr("Tap Back to pause. By default, hold Back, then press the right trigger to fast-forward or the left trigger for slow motion. Hold Back and press the right bumper to quick save, the left bumper to quick load, the left face button to change the state slot, or the top face button for a screenshot. Hold Back, then hold the right face button as the GameShark button. These are the defaults; the current shortcuts are under Gamepads… › Controller 1 controls while paused."); }
                 GuideText { text: @tr("In the pause menu, move with the D-pad and choose with the bottom face button. Back returns."); }
@@ -124,10 +128,10 @@ export component KeyboardPanel inherits Rectangle {
     private property <bool> saving: keyboard.status == KeyboardStatus.saving;
     private property <bool> capturing: keyboard.capture > 0 && !root.saving;
     private property <[string]> names: Bindings.names;
-    // Rows 19 and 20 are speed keys, and the rest player hotkeys. Both use
+    // Rows 20 and 21 are speed keys, and the rest player hotkeys. Both use
     // keys no game control can.
-    private property <bool> speed-row: root.keyboard.capture > 18 && root.keyboard.capture <= 20;
-    private property <bool> hotkey-row: root.keyboard.capture > 20;
+    private property <bool> speed-row: root.keyboard.capture > 19 && root.keyboard.capture <= 21;
+    private property <bool> hotkey-row: root.keyboard.capture > 21;
 
     pure function feedback(status: KeyboardStatus) -> string {
         return !root.keyboard.readable ? @tr("Couldn’t read the keyboard settings. Using defaults. Check the profile folder before editing.")
