@@ -1,12 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Run native checks unless a PR changes only prose or the site inventory."""
+"""Run native checks unless the tested change has an approved lighter path."""
 
+import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
+# The workflow invokes this script with python3 -I.
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-def documentation_only(raw_diff: bytes) -> bool:
+import preview_ci
+import wait_for_ci as ci
+
+
+def documentation_only(raw_diff: bytes, *, allow_inventory: bool = True) -> bool:
     """Read Git's NUL-delimited raw diff, including statuses and file modes."""
     if not raw_diff or not raw_diff.endswith(b"\0"):
         return False
@@ -28,7 +37,7 @@ def documentation_only(raw_diff: bytes) -> bool:
         # The site tests always validate and render the checked-out inventory.
         # Even a prose edit alongside this file requires the full native suite.
         if path == b"docs/compatibility.json":
-            return len(records) == 2 and status == b"M"
+            return allow_inventory and len(records) == 2 and status == b"M"
         # These files are prose, not compiled/fixture inputs. A new consumer
         # must remove its input from this allowlist before using it as data.
         if path not in (b"README.md", b"CONTRIBUTING.md", b"SECURITY.md") and not (
@@ -38,18 +47,36 @@ def documentation_only(raw_diff: bytes) -> bool:
     return True
 
 
+def verified_parent(head: str, parent: str) -> bool:
+    """Reuse only the exact prior main push, never a PR or a newer run."""
+    if (os.environ.get("GITHUB_REPOSITORY") != ci.REPO
+            or os.environ.get("GITHUB_REF") != "refs/heads/main"
+            or os.environ.get("GITHUB_SHA") != head):
+        return False
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+    if (event["ref"] != "refs/heads/main" or event["forced"] is not False
+            or event["before"] != parent or event["after"] != head):
+        return False
+    # A superseding push may have just cancelled its parent. The preview
+    # check requires the exact successful run and its matching Required job.
+    state = preview_ci.required_state(ci.GitHub("gh"), parent)
+    print(f"Parent {parent} main CI: {state}")
+    return state == "success"
+
+
 def native_checks(event: str) -> bool:
-    if event != "pull_request":
+    if event not in ("pull_request", "push"):
         return True
     try:
         parents = subprocess.run(
             ["git", "rev-list", "--parents", "--max-count=1", "HEAD"],
             check=True,
             capture_output=True,
-        )
-        # actions/checkout uses GitHub's tested PR merge. A head-only checkout
-        # would compare only its last commit and could miss earlier code edits.
-        if len(parents.stdout.split()) != 3:
+        ).stdout.decode("ascii").split()
+        # PRs must test the merge against its first parent. A main push
+        # must be one commit on top of the previously verified tip.
+        is_pr = event == "pull_request"
+        if len(parents) != (3 if is_pr else 2):
             return True
         diff = subprocess.run(
             ["git", "diff", "--raw", "-z", "--no-renames", "--no-ext-diff",
@@ -57,10 +84,12 @@ def native_checks(event: str) -> bool:
             check=True,
             capture_output=True,
         )
-    except (OSError, subprocess.CalledProcessError):
-        print("Could not establish the PR diff; selecting all native checks.")
+        if not documentation_only(diff.stdout, allow_inventory=is_pr):
+            return True
+        return not (is_pr or verified_parent(parents[0], parents[1]))
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError, TypeError):
+        print("Could not verify the diff or its baseline; selecting all native checks.")
         return True
-    return not documentation_only(diff.stdout)
 
 
 def main() -> None:
