@@ -53,7 +53,7 @@ impl Reserve {
 
     /// Count the margin of a request, in milliseconds. Once there are enough,
     /// give their median for the other player and compare it with what that
-    /// one said last. A single moment in which a computer stood still does
+    /// one said last. A short moment in which a computer stood still does
     /// not change it.
     pub(super) fn count(
         &mut self,
@@ -158,6 +158,13 @@ mod tests {
         assert_eq!(reserve.count(Some(-20.), None, 2), Some(-20));
         assert_eq!(reserve.stretch(REQUEST), Duration::ZERO);
         assert_eq!(reserve.count(None, Some(i16::MAX), 2), None);
+        // A quarter of a second in which a computer stood still says nothing.
+        let mut reserve = Reserve::starting(0);
+        for request in 0..=ENOUGH {
+            let margin = if request % 3 == 0 { -250. } else { 40. };
+            reserve.count(Some(margin), Some(40), 8);
+        }
+        assert_eq!(reserve.stretch(REQUEST), Duration::ZERO);
         // It takes no one's word for more than the delay.
         let mut reserve = Reserve::starting(0);
         for _ in 0..=ENOUGH {

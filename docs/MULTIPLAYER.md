@@ -691,9 +691,10 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   says how early the receiver's entries lately arrived. The player that has
   less of it makes its requests up to 0.25% longer until both have the same.
   Right after a start or a cut link it stands still once instead, as far as it
-  isn't late itself. Jitter can make both fall back in turn, by a fraction of
-  that. Two
-  players in network namespaces of one computer, joined by a virtual Ethernet
+  isn't late itself. Jitter can make both fall back in turn, by far less than
+  0.25% on average.
+
+  Two players in network namespaces of one computer, joined by a virtual Ethernet
   with 70 ms each way, jitter with a deviation of 20 ms and 3% loss, ran about
   2,050 requests of an authored guest, at a delay of 13 before and 12 after:
 

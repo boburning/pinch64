@@ -1157,13 +1157,19 @@ fn a_player_knows_how_early_the_controllers_were_there() {
     for request in 1..4 {
         both(&mut ours, &mut theirs, request);
     }
-    // Requests 4 and 5 need what the other player gave at 2 and 3.
+    // Requests 4 and 5 need what the other player gave at 2 and 3. It hears
+    // that both are here before the time runs.
+    let begun = Instant::now();
+    while !theirs.flushed() {
+        assert!(begun.elapsed() < SOON);
+        std::thread::sleep(Duration::from_millis(5));
+    }
     std::thread::sleep(Duration::from_millis(60));
     for _ in 4..6 {
         ours.submit(Default::default());
         ours.take(SOON).unwrap();
         let early = ours.margin().unwrap();
-        assert!((50.0..2e3).contains(&early), "{early}");
+        assert!((60.0..1e4).contains(&early), "{early}");
     }
     ours.submit(Default::default());
     assert_eq!(ours.take(Duration::from_millis(60)), None);
