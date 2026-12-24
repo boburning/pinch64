@@ -102,6 +102,8 @@ pub struct Ledger {
     pub pauses: u32,
     /// Entries arrived since the last datagram told what is held.
     pub ack_owed: bool,
+    /// The link is cut, and can come back until this player goes on alone.
+    pub away: bool,
     /// Why the other player is gone.
     pub gone: Option<Reason>,
     /// The first request that ran without the other player's controllers.
@@ -128,6 +130,7 @@ impl Ledger {
             restarted: None,
             pauses: 0,
             ack_owed: false,
+            away: false,
             gone: None,
             rests_from: None,
             parted: None,
@@ -352,6 +355,7 @@ impl Ledger {
 
     /// The other player is gone. The entries that arrived still apply.
     pub fn part(&mut self, reason: Reason) {
+        self.away = false;
         self.gone.get_or_insert(reason);
         self.unacked.clear();
         self.ack_owed = false;

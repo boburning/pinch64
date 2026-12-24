@@ -927,66 +927,279 @@ fn a_datagram_no_player_sends_ends_the_link() {
     assert_eq!(ours.departed(), Some(Reason::Broken));
 }
 
-/// The guest's program ends without a word, as after a crash or a cut
-/// cable.
-#[test]
-fn a_silent_player_is_lost_after_some_seconds() {
-    // Everything after the setup goes through a relay that then stops.
-    let (mut host, mut invite) = host(agreed(2));
-    let front = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let relay = front.try_clone().unwrap();
-    let inside = invite.addresses[0];
-    invite.addresses[0] = front.local_addr().unwrap();
-    let cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stops = cut.clone();
-    relay
-        .set_read_timeout(Some(Duration::from_millis(20)))
-        .unwrap();
-    let relaying = std::thread::spawn(move || {
-        let mut outside = None;
-        let mut bytes = [0; 2048];
-        while !stops.load(std::sync::atomic::Ordering::Relaxed) {
-            let Ok((length, from)) = relay.recv_from(&mut bytes) else {
-                continue;
-            };
-            let to = if from == inside {
-                outside.expect("the guest spoke first")
-            } else {
-                outside = Some(from);
-                inside
-            };
-            relay.send_to(&bytes[..length], to).unwrap();
+/// The way between a guest and its host, which a test can cut.
+pub struct Cable {
+    front: SocketAddr,
+    /// Nothing passes.
+    cut: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// What the host says takes 50 ms.
+    slow: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// What the host says gets lost.
+    deaf: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Cable {
+    /// Whoever sends last from outside gets the answers.
+    fn new(inside: SocketAddr) -> Self {
+        let relay = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let front = relay.local_addr().unwrap();
+        let switch = || std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (cut, slow, deaf) = (switch(), switch(), switch());
+        let (is_cut, is_slow, is_deaf) = (cut.clone(), slow.clone(), deaf.clone());
+        // It ends with the test's process.
+        std::thread::spawn(move || {
+            let mut outside = None;
+            let mut bytes = [0; 2048];
+            loop {
+                // A socket that is gone gives an error, once.
+                let Ok((length, from)) = relay.recv_from(&mut bytes) else {
+                    continue;
+                };
+                if from != inside {
+                    outside = Some(from);
+                }
+                let on = |switch: &std::sync::atomic::AtomicBool| {
+                    switch.load(std::sync::atomic::Ordering::Relaxed)
+                };
+                if from == inside && on(&is_slow) && !on(&is_deaf) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                let to = if from == inside {
+                    outside.filter(|_| !on(&is_deaf))
+                } else {
+                    Some(inside)
+                };
+                if let Some(to) = to.filter(|_| !on(&is_cut)) {
+                    let _ = relay.send_to(&bytes[..length], to);
+                }
+            }
+        });
+        Self {
+            front,
+            cut,
+            slow,
+            deaf,
         }
-    });
+    }
+
+    pub fn cut(&self, cut: bool) {
+        self.cut.store(cut, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// An open room over a cable, the host's side first.
+pub fn cabled() -> (Cable, Room, Room) {
+    let (mut host, mut invite) = host(agreed(2));
+    let cable = Cable::new(invite.addresses[0]);
+    invite.addresses[0] = cable.front;
+    let guest = Guest::join(&invite, SOON).unwrap();
+    let theirs = guest.accept(&agreed(2)).unwrap();
+    let ours = joined(&mut host);
+    (cable, ours, theirs)
+}
+
+/// Run request `request` in both rooms.
+fn both(ours: &mut Room, theirs: &mut Room, request: u32) {
+    ours.submit(std::array::from_fn(|port| pad(port, request)));
+    assert_eq!(step(theirs, request), expected(request, 2));
+    assert_eq!(ours.take(SOON), Some(expected(request, 2)));
+}
+
+pub fn until_away(room: &Room, away: bool) -> Duration {
+    let begun = Instant::now();
+    while room.away() != away {
+        assert!(begun.elapsed() < SOON, "still {}", !away);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    begun.elapsed()
+}
+
+/// The network fails for longer than a connection lasts, twice. What the
+/// players did just before is not lost.
+#[test]
+fn a_cut_link_comes_back_and_the_game_goes_on_where_it_stood() {
+    let (cable, mut ours, mut theirs) = cabled();
+    let mut request = 0;
+    for _ in 0..2 {
+        for _ in 0..4 {
+            both(&mut ours, &mut theirs, request);
+            request += 1;
+        }
+        cable.cut(true);
+        // What the last entries said may still be on its way.
+        let mut taken = [0; 2];
+        for (room, taken) in [&mut ours, &mut theirs].into_iter().zip(&mut taken) {
+            loop {
+                room.submit(std::array::from_fn(|port| pad(port, request + *taken)));
+                match room.take(Duration::from_millis(50)) {
+                    Some(ports) => assert_eq!(ports, expected(request + *taken, 2)),
+                    None => break,
+                }
+                *taken += 1;
+            }
+            assert!(*taken <= 2, "{taken}");
+        }
+        for room in [&ours, &theirs] {
+            let waited = until_away(room, true);
+            assert!(waited < Duration::from_secs(7), "{waited:?}");
+            assert_eq!(room.departed(), None);
+        }
+        assert_eq!(ours.take(Duration::ZERO), None);
+        assert_eq!(theirs.take(Duration::ZERO), None);
+        // Longer than one try to come back takes.
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(ours.away() && theirs.away());
+        cable.cut(false);
+        for room in [&ours, &theirs] {
+            let waited = until_away(room, false);
+            assert!(waited < Duration::from_secs(4), "{waited:?}");
+        }
+        for (room, taken) in [&mut ours, &mut theirs].into_iter().zip(taken) {
+            assert_eq!(room.take(SOON), Some(expected(request + taken, 2)));
+        }
+        // Both run the same requests from here on.
+        let next = request + taken.into_iter().max().unwrap() + 1;
+        for (room, taken) in [&mut ours, &mut theirs].into_iter().zip(taken) {
+            for late in request + taken + 1..next {
+                assert_eq!(step(room, late), expected(late, 2));
+            }
+        }
+        request = next;
+    }
+    both(&mut ours, &mut theirs, request);
+    assert_eq!((ours.departed(), theirs.departed()), (None, None));
+}
+
+/// The host lets its guest back in, but the guest does not hear it. The host
+/// must not take that for a guest who left.
+#[test]
+fn a_guest_who_does_not_hear_the_answer_comes_back_again() {
+    let set = |switch: &std::sync::atomic::AtomicBool, on| {
+        switch.store(on, std::sync::atomic::Ordering::Relaxed);
+    };
+    let (cable, mut ours, mut theirs) = cabled();
+    both(&mut ours, &mut theirs, 0);
+    cable.cut(true);
+    until_away(&ours, true);
+    until_away(&theirs, true);
+    set(&cable.slow, true);
+    cable.cut(false);
+    until_away(&ours, false);
+    set(&cable.deaf, true);
+    // Sooner than from silence.
+    let waited = until_away(&ours, true);
+    assert!(waited < Duration::from_secs(4), "{waited:?}");
+    assert!(theirs.away());
+    set(&cable.slow, false);
+    set(&cable.deaf, false);
+    until_away(&ours, false);
+    until_away(&theirs, false);
+    for request in 1..5 {
+        both(&mut ours, &mut theirs, request);
+    }
+}
+
+/// Either player can go on alone. The other one's program can have ended
+/// without a word.
+#[test]
+fn a_player_goes_on_without_one_whose_link_is_cut_only_when_told() {
+    let (cable, mut ours, mut theirs) = cabled();
+    for request in 0..4 {
+        both(&mut ours, &mut theirs, request);
+    }
+    // Nothing to go on from.
+    ours.go_on();
+    both(&mut ours, &mut theirs, 4);
+    cable.cut(true);
+    until_away(&ours, true);
+    until_away(&theirs, true);
+    ours.go_on();
+    let mut request = 5;
+    while ours.rests_from().is_none() {
+        let ports = step(&mut ours, request);
+        request += 1;
+        assert!(request < 100, "never at rest");
+        if ours.rests_from().is_some() {
+            assert_eq!(ports[1], Some(ControllerState::default()));
+        }
+    }
+    assert_eq!(ours.departed(), Some(Reason::Lost));
+    assert!(!ours.away());
+    // The other one hears it as soon as it is back.
+    assert_eq!(theirs.departed(), None);
+    cable.cut(false);
+    let begun = Instant::now();
+    while theirs.departed().is_none() {
+        assert!(begun.elapsed() < SOON, "still waits");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(theirs.departed(), Some(Reason::Left));
+    assert!(!theirs.away());
+}
+
+/// The host says that it went on alone each time its guest comes.
+#[test]
+fn a_guest_who_does_not_hear_that_the_room_is_over_asks_again() {
+    let set = |switch: &std::sync::atomic::AtomicBool, on| {
+        switch.store(on, std::sync::atomic::Ordering::Relaxed);
+    };
+    let (cable, mut ours, mut theirs) = cabled();
+    both(&mut ours, &mut theirs, 0);
+    cable.cut(true);
+    until_away(&ours, true);
+    until_away(&theirs, true);
+    ours.go_on();
+    until_away(&ours, false);
+    set(&cable.slow, true);
+    cable.cut(false);
+    // Time for a try, whose handshake takes 0.1 seconds, and none for more
+    // than some of them to be heard.
+    std::thread::sleep(Duration::from_millis(350));
+    set(&cable.deaf, true);
+    std::thread::sleep(Duration::from_secs(3));
+    set(&cable.slow, false);
+    set(&cable.deaf, false);
+    let begun = Instant::now();
+    while theirs.departed().is_none() {
+        assert!(begun.elapsed() < SOON, "still waits");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(theirs.departed(), Some(Reason::Left));
+}
+
+/// Neither the invitation nor a guess brings a stranger into a room that
+/// waits for its guest.
+#[test]
+fn only_the_guest_itself_comes_back() {
+    let (mut host, mut invite) = host(agreed(2));
+    let inside = invite.addresses[0];
+    let secret = invite.secret;
+    let cable = Cable::new(inside);
+    invite.addresses[0] = cable.front;
     let guest = Guest::join(&invite, SOON).unwrap();
     let mut theirs = guest.accept(&agreed(2)).unwrap();
     let mut ours = joined(&mut host);
-    for request in 0..4 {
-        ours.submit([pad(0, request); 4]);
-        assert_eq!(step(&mut theirs, request), expected(request, 2));
-        assert_eq!(ours.take(SOON), Some(expected(request, 2)));
+    both(&mut ours, &mut theirs, 0);
+    cable.cut(true);
+    until_away(&ours, true);
+    for shown in [secret.to_vec(), vec![0; 32], vec![]] {
+        let stranger = alone(async move || {
+            let (connection, mut stream) = meddle(inside).await;
+            say(&mut stream, &shown).await;
+            assert!(hear(&mut stream).await.is_none());
+            let closed = connection.closed().await;
+            let quinn::ConnectionError::ApplicationClosed(closed) = closed else {
+                panic!("{closed}");
+            };
+            assert_eq!(closed.error_code, 2u32.into());
+        });
+        stranger.join().unwrap();
     }
-    cut.store(true, std::sync::atomic::Ordering::Relaxed);
-    relaying.join().unwrap();
-    let begun = Instant::now();
-    // Either side plays on alone, once it is sure.
-    for (room, other) in [(&mut ours, 1), (&mut theirs, 0)] {
-        let mut request = 4;
-        while room.rests_from().is_none() {
-            let ports = step(room, request);
-            request += 1;
-            assert!(request < 100, "never at rest");
-            if room.rests_from().is_some() {
-                assert_eq!(ports[other], Some(ControllerState::default()));
-            }
-        }
-        assert_eq!(room.departed(), Some(Reason::Lost));
-    }
-    let waited = begun.elapsed();
-    assert!(
-        (Duration::from_secs(3)..Duration::from_secs(9)).contains(&waited),
-        "{waited:?}"
-    );
+    assert!(ours.away());
+    cable.cut(false);
+    until_away(&ours, false);
+    until_away(&theirs, false);
+    both(&mut ours, &mut theirs, 1);
 }
 
 /// Carry every datagram between a guest and `inside` `late` later, until the

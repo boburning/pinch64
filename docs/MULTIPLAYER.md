@@ -642,11 +642,28 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   and it applies the agreed 0 to 15 requests later on both sides. Every
   datagram repeats all entries the other player is not known to hold, and
   an unanswered one goes out again after 10 ms.
-- **Parting.** When the other player leaves or is not heard from for 5
-  seconds, its remaining entries apply and then its ports stay connected
+- **A cut link.** A player not heard from for 5 seconds is away. Its
+  remaining entries apply and then the game stands still. The guest tries to
+  reach the host again from a new socket, at the address that worked before,
+  in tries of 2 seconds. It shows a key that both worked out from their first
+  connection's TLS secrets, and must find the same certificate. The host
+  takes no other guest meanwhile. What the two hold of each other's entries
+  did not change, so the game goes on where it stood, also in a pause. A guest
+  that did not hear that it was let in says so and tries again.
+  A new connection is needed because QUIC probes an old one at growing
+  intervals: over a loopback relay, a break of 3 or 9 seconds took over 5
+  seconds more to notice, and one of 14 or 25 seconds more than 40. There is
+  no limit: either player can choose to go on alone, which can't be undone. A
+  host that did so tells the guest whenever it comes back, until its own game
+  ends. A guest that did so, a game that ended while the link was cut, or a
+  program that ended without a word leaves the other player waiting until
+  that one chooses too. A guest that the host hears before it noticed the
+  break is refused and tries again.
+- **Parting.** When the other player leaves, or this one goes on alone, the
+  remaining entries apply and then the other's ports stay connected
   with the controllers at rest. With two players no agreement is needed:
-  the one that is left is the only machine that goes on. If the link is cut
-  while both still run, each goes on alone.
+  the one that is left is the only machine that goes on. If a player goes
+  on alone and the other one does so too, they play different games.
 - **Delay.** A host can fit the delay to its guest's link. Before it sends
   the terms it measures ten round trips and leaves out the three longest,
   because a lost packet takes far longer there than in play. The delay is the
@@ -735,14 +752,15 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   held and every step of the setup are limited. A datagram that no player
   sends ends the link. Eight connections without the invitation, renewed
   every 5 seconds, can still keep the guest out; the guest then hears that
-  the host is busy.
+  the host is busy. They can also keep out one that tries to come back, which
+  goes on trying.
 
 Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
 the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64
 only. Two real machines over IPv4 and IPv6 stay open, as does building the
 provider for Android. Also left for later slices: changing the delay during a
-game, more than two computers, rejoin, progress for a guest to keep,
-and Paks.
+game, more than two computers, joining a running game after the guest's
+program ended, a host whose address changed, and progress for a guest to keep.
 
 ### Observed envelope
 

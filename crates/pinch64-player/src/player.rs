@@ -633,6 +633,8 @@ pub enum Action {
     Resume,
     ResumeForPaks,
     Restart,
+    /// In a room whose link is cut, go on without the other player.
+    GoOnAlone,
     Return {
         discard_programming: bool,
     },
@@ -1939,6 +1941,7 @@ impl Player {
                 Action::Resume | Action::Restart => {
                     matches!(output.phase, Phase::Playing | Phase::Paused)
                 }
+                Action::GoOnAlone => output.room.as_ref().is_some_and(|room| room.away),
                 _ => false,
             };
             return asked
@@ -4718,6 +4721,8 @@ fn run(
                 output.pak_result = result;
                 output.pending = Pending::None;
             }
+            // Only a room has one to go on without.
+            Action::GoOnAlone => {}
             Action::SetCheats(codes) => {
                 if let Some(active) = &mut active {
                     active.session.set_cheats(Some(codes));

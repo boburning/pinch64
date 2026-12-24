@@ -4642,7 +4642,9 @@ for several seat splits and delays 1, 2 and 15, each with other states
 scripted on the ports that are not its own, with a guest that leaves early,
 and with RDP work under `rdp`. The crate's own tests cover lost, repeated
 and reordered datagrams, pauses under them, wrong invitations, differing
-contracts, a silent player, and datagrams no player sends. They also cover a
+contracts, and datagrams no player sends. A link that is cut twice for
+longer than a connection lasts comes back for the guest alone, and no entry is
+lost. They also cover a
 player who knocks without an invitation, is let in, turned away, gives up or
 is overtaken by the invited one, a computer between two players that passes
 on their numbers, one that tries for a code that fits, and rooms that are
@@ -4663,7 +4665,8 @@ stop at the same request. Restarts by either player, in play, from a pause and
 alone, must match a new machine for each start. They also cover refused
 actions, another game, a patched game with the same, another or no patch, the host's cheats and save across a restart, progress that the host keeps for the next room, on the cartridge and on a Controller Pak, giving up on either side, a player who asks to come in
 without an invitation, a host that was asked ten times, a stalled player,
-pauses that either side starts and ends, one who leaves and a game that
+pauses that either side starts and ends, one who leaves, a link that is cut
+in play and in a pause until it is back or one goes on alone, and a game that
 halts. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,
 release build), two players of the authored guest kept 59.8 requests a
 second at delays 0, 1 and 3, and two of a private commercial game rendered
@@ -4685,7 +4688,11 @@ desktop hosted, copied and pasted the invitation, joined, showed the same
 picture, refused another game and went on after one left. Their profiles
 kept only the window's place and a screenshot. A gamepad in that menu was
 tested without a device. Wayland, Windows, macOS and a screen reader were
-not tried there.
+not tried there. On December 24, two private commercial games, one that saves
+on its cartridge and one on a Controller Pak, each kept a setting that was
+saved in a room for the next room, on both screens. Two such players whose
+link went through a relay that stopped passing anything went on when it did so
+again, and once one had gone on alone, the other was told.
 
 ### Focused regression cases
 
