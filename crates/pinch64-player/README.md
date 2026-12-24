@@ -128,7 +128,9 @@ paused game, and every change of the settings is refused.
 
 `Restart` works in play and while paused, and also acts for both: it goes on
 from a pause, and after the same request a moment later both machines start
-again. `RoomView::restarts` counts them and `restarted` says who asked.
+again. `RoomView::restarts` counts them and `restarted` says who asked. It
+does not come while a game known to need its Controller Pak writes to it: both
+play on, and `RoomView::refused_restarts` counts that.
 
 If the two machines are ever no longer the same, both players stop at the
 same request with `Phase::Interrupted` and

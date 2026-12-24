@@ -52,6 +52,7 @@ pub(super) struct Rooms {
     pauses: u32,
     /// The restarts that this player knows of.
     restarts: u32,
+    refused_restarts: u32,
     /// The code that this guest joined with, as the game shows it, and until
     /// when.
     compare: Option<(SharedString, Instant)>,
@@ -597,6 +598,8 @@ impl Desktop {
             .filter(|_| restarts != self.rooms.restarts)
             .and_then(|room| room.restarted);
         self.rooms.restarts = restarts;
+        let refused = room.map_or(0, |room| room.refused_restarts);
+        let refused = std::mem::replace(&mut self.rooms.refused_restarts, refused) < refused;
         let menu = playing
             && (paused
                 || self.view.phase == Phase::Interrupted
@@ -610,6 +613,10 @@ impl Desktop {
         let live = matches!(self.view.phase, Phase::Playing | Phase::Paused);
         if restarted == Some(Asked::There) && live {
             let told = ui.global::<RoomMessages>().get_other_restarted();
+            self.tell_for(told, super::quick::OFFER);
+        }
+        if refused && live {
+            let told = ui.global::<RoomMessages>().get_no_restart();
             self.tell_for(told, super::quick::OFFER);
         }
         if let Some(code) = joined_with {
@@ -1435,6 +1442,11 @@ mod tests {
             play(&room);
             assert_eq!(rig.ui.get_screen().told, says);
         }
+        // Neither did, whoever asked.
+        room.refused_restarts += 1;
+        play(&room);
+        let told = rig.ui.get_screen().told;
+        assert!(told.starts_with("The game is saving to its Controller Pak"));
         rig.app.borrow_mut().told.0 = SharedString::default();
         play(&room);
         assert_eq!(rig.ui.get_screen().told, "");

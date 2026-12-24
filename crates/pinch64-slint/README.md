@@ -523,7 +523,8 @@ are on. They can't be changed during the game.
 
 **Esc**, **Menu** or Back on the gamepad pauses the game on both computers, and
 both get a small menu. Either can resume or restart the game for everyone, or
-end it for the players on that computer. Losing the gamepad of controller 1
+end it for the players on that computer. While a game is saving to its
+Controller Pak it does not restart, and says so. Losing the gamepad of controller 1
 pauses it too, if it was the only gamepad on that computer and you kept that
 setting on. Save states, frame advance, fast-forward,
 slow motion and the GameShark button do not work here. Screenshots and

@@ -194,6 +194,9 @@ pub struct RoomView {
     /// How many times the game started again, and who asked the last time.
     pub restarts: u32,
     pub restarted: Option<Asked>,
+    /// How many restarts did not come, because the game was writing to its
+    /// Controller Pak.
+    pub refused_restarts: u32,
 }
 
 pub(super) struct Request {
@@ -704,7 +707,7 @@ fn play_in(
         let step = run.step(exchange, requests, wake, machine, &mut room, ours);
         let step = match room.restarting() {
             Some(asked) if matches!(step, Step::Next(_)) => {
-                run.restart(exchange, wake, machine, asked)
+                run.restart(exchange, wake, machine, asked, step)
             }
             _ => step,
         };
@@ -877,14 +880,27 @@ impl Run {
         Stand::Over
     }
 
-    /// Start the game again, as the other player does after this request.
+    /// Start the game again, as the other player does after this request, or
+    /// go on with the `next` one if both can't now.
     fn restart(
         &mut self,
         exchange: &Exchange,
         wake: &Wake,
         machine: &mut Machine,
         asked: Asked,
+        next: Step,
     ) -> Step {
+        let writes = !together::can_restart(&machine.session);
+        #[cfg(test)]
+        let writes = writes || exchange.writes_pak.load(Ordering::Relaxed);
+        // The two machines are the same, so the other player's also goes on.
+        if writes {
+            if let Some(view) = &mut exchange.output.lock().unwrap().room {
+                view.refused_restarts += 1;
+            }
+            wake();
+            return next;
+        }
         // The renderer's device can go away.
         exchange.output.lock().unwrap().vulkan = None;
         self.mixer.clear(&exchange.audio);
