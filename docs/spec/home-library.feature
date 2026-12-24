@@ -21,12 +21,12 @@ Feature: Find games again on Home
       Then "Recent games" is unchanged
 
       Examples:
-        | event                                |
-        | opening a game fails                 |
-        | I cancel opening a game              |
-        | I use "Open paused…" in Game setup   |
-        | I use "Open buffered…" in Game setup |
-        | I open a game with an imported save  |
+        | event                                             |
+        | opening a game fails                              |
+        | I cancel opening a game before its session starts |
+        | I use "Open paused…" in Game setup                |
+        | I use "Open buffered…" in Game setup              |
+        | I open a game with an imported save               |
 
     @implemented
     Scenario: Two games share a file name

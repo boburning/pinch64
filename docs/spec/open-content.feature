@@ -151,15 +151,22 @@ Feature: Open a game from a file or an archive
 
     @implemented
     Scenario Outline: Cancel while a game is opening
-      Given "Opening game…" is visible
-      When I <action>
+      Given a game is opening and its session has not started
+      When the player receives my <request>
       Then loading stops and Home returns
       And the game is not added to "Recent games"
 
       Examples:
-        | action          |
-        | press Escape    |
-        | choose "Cancel" |
+        | request            |
+        | press of Escape    |
+        | choice of "Cancel" |
+
+    @implemented @edge
+    Scenario: Escape arrives after the game has started
+      Given "Opening game…" was still visible when I pressed Escape
+      But the session started before the player received the key
+      Then the game pauses and Home does not return
+      And the game is the first entry of "Recent games"
 
     @implemented @nfr
     Scenario: A failed open explains itself
