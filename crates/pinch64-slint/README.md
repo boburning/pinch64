@@ -867,9 +867,14 @@ are at, and **Load state** returns to it, also after you ended the game or
 closed Pinch64. Each game has five slots for states. **State slot** shows the
 current one and when its state was saved, and choosing it goes on to the next
 slot. F3 does that during play and on the pause menu's first page, and a
-notice names the slot. Saving and loading use the current slot. A game opens
-at the slot saved last, going by the dates of the files. If a state couldn't
-be written, the row says that it lasts only until you end the game.
+notice names the slot. Saving and loading use the current slot. If a state
+couldn't be written, the row says that it lasts only until you end the game.
+
+A game opens at the slot saved last, going by the dates of the files.
+If an update leaves you unable to load that state, the slot stays selected.
+To keep the old state, choose **State slot** until you find an **Empty**
+slot, then choose **Save state**. If all five are full, save in the game
+until you're ready to replace a state.
 
 Press F2 to quick save during play or on the pause menu's first page, and F1
 to quick load, as in DuckStation. A quick save replaces the state in the
@@ -892,12 +897,18 @@ keeps that speed.
 you ended this game last, or closed the window, and plays on from there. A
 notice at the start says when there is one. Pinch64 keeps that point by itself,
 apart from the slots, for the eight games you ended last, and for each game you
-opened with a cheat file. A game that ended in
-its first minute keeps the earlier point. The row is there only while the point
-can load, by the same rules as a state below: not after an update that changed
-the emulation core, after newer saves, or with other Paks or cards. Nothing new
-is kept if the game stopped by itself, ended during a save, or ended with
-saves that couldn't be written. **Undo load state** also takes a continue back.
+opened with a cheat file.
+
+If you quit in the first minute of emulated time, Pinch64 keeps the earlier
+point. Continuing or loading a state restores the elapsed time in the game.
+If the game has already run for a minute, even a short visit can replace
+the point when you quit.
+
+**Continue where you left off** appears only when the point can load. An
+update that changes the emulation core, newer saves or different Paks or
+cards can prevent this. Pinch64 keeps no new point if the game stopped by
+itself, ended during a save, or ended with saves that couldn't be written.
+**Undo load state** also takes a continue back.
 
 Loaded a state by mistake? **Undo load state** in **Game progress…** returns
 to where you were just before the last load, and **Redo load state** then
