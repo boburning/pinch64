@@ -15,6 +15,7 @@ pub mod region;
 mod rsp;
 mod rsp_blocks;
 mod rsp_code;
+pub mod wide;
 
 use pinch64_core::flat::{self, Contract, FlatBurst, FlatEngine, FlatExit, FlatRsp};
 use prepare::{Installed, Preparer};

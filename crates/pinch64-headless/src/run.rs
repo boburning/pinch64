@@ -1220,6 +1220,24 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 .restore_owned(snapshot)
                 .map_err(|error| error.to_string())?;
         }
+        #[cfg(feature = "hybrid")]
+        {
+            let read = || {
+                [8, 4].into_iter().find_map(|mebibytes| {
+                    session
+                        .machine()
+                        .observe_bytes(pinch64_core::PhysicalAddress(0), mebibytes << 20)
+                        .map(<[u8]>::to_vec)
+                })
+            };
+            if let Some(path) = pinch64_hybrid::wide::dump_path(index.into())
+                && let Some(ram) = read()
+            {
+                std::fs::write(&path, ram).map_err(|error| format!("{path}: {error}"))?;
+            }
+            let words = pinch64_hybrid::wide::widen(index.into(), read);
+            session.store_words(&words);
+        }
         // The kiosk resets the console between requests, as the game asked
         // during the previous one. Its replacement starts a new timeline.
         if let Some(kiosk) = &mut kiosk
