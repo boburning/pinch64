@@ -431,7 +431,7 @@ impl Desktop {
                 return CloseRequestResponse::HideWindow;
             };
             let mut desktop = state.borrow_mut();
-            desktop.closing = true;
+            desktop.closing = !desktop.ask_to_lose();
             desktop.observe(&ui, false);
             CloseRequestResponse::KeepWindowShown
         });
@@ -977,9 +977,10 @@ impl Desktop {
             self.closing = true;
         }
         // A game with another player ends whether its progress could be written
-        // or not. When it could not, say so before the window goes.
+        // or not. When it could not, say so before the window goes, if the player
+        // was not asked.
         let lost = Problem::Room(RoomProblem::NotKept);
-        if next.problem == lost && self.view.problem != lost {
+        if next.problem == lost && self.view.problem != lost && !self.loses() {
             self.closing = false;
             self.ending = false;
         }

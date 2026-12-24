@@ -5,7 +5,7 @@ import { ActionList, WrappedButton } from "button.slint";
 import { SearchField } from "search-field.slint";
 import { Theme } from "theme.slint";
 
-export enum RoomAction { show, back, host, here, there, cheats, start, find, knock, join, let-in, turn-away, resume, alone, restart, gamepads, end }
+export enum RoomAction { show, back, host, here, there, cheats, start, find, knock, join, let-in, turn-away, resume, alone, restart, gamepads, end, stay }
 export enum RoomBegin { together, save, beginning }
 // What slows a game with another player down.
 export enum RoomSlow { here, there, both, link, unknown }
@@ -54,6 +54,8 @@ export struct RoomPanelView {
     away: bool,
     // This player hosts, and the progress can't be written.
     unkept: bool,
+    // Asks whether to end the game all the same.
+    losing: bool,
     // Milliseconds that everyone's controls answer late, and whether a slow
     // connection needs more than usual.
     late: int,
@@ -81,6 +83,7 @@ export global RoomMessages {
     out property <string> no-save: @tr("This game has no save on this computer to start from. Choose another start, or play the game alone first. Saves on a Controller Pak can’t be used.");
     out property <string> kept: @tr("Couldn’t read the progress of your last game together. Start from your save or from the beginning instead. The damaged progress then stays in the profile folder.");
     out property <string> unkept: @tr("The game’s progress can’t be saved right now. Check the free space on this computer and the profile folder.");
+    out property <string> losing: @tr("Progress since the last save would be lost, because it can’t be saved right now. Check the free space on this computer and the profile folder. Pinch64 keeps trying while this menu is open.");
     out property <string> not-kept: @tr("Some progress of your game together couldn’t be saved. Check the free space on this computer and the profile folder.");
     out property <string> no-answer: @tr("The other player’s computer didn’t answer. Check that both computers are on the same network and that a firewall isn’t blocking Pinch64 on the other one.");
     out property <string> closed: @tr("This invitation is no longer open. Ask the other player for a new one.");
@@ -506,12 +509,14 @@ export component RoomMenu inherits Frame {
 
     // It asks before it restarts the other player's game too.
     in-out property <bool> asking;
+    private property <bool> losing: root.room.losing;
+    private property <bool> question: root.asking || root.losing;
     in property <bool> return-to-gamepads;
     // The second half of a double click must not answer.
     private property <bool> armed;
     Timer {
         interval: 700ms;
-        running: root.asking && !root.armed;
+        running: root.question && !root.armed;
         triggered => { root.armed = true; }
     }
 
@@ -531,6 +536,10 @@ export component RoomMenu inherits Frame {
 
     init => { root.asking = false; }
     changed stopped => { root.asking = false; }
+    changed losing => {
+        root.armed = false;
+        if (root.losing) { root.asking = false; }
+    }
 
     scroll := ActionList {
         content-height: rows.preferred-height;
@@ -540,7 +549,8 @@ export component RoomMenu inherits Frame {
             padding: 16px;
             spacing: 10px;
             Line {
-                text: root.asking ? @tr("Restart game?")
+                text: root.losing ? @tr("End game without saving?")
+                    : root.asking ? @tr("Restart game?")
                     : root.stopped ? @tr("Game stopped")
                     : root.away ? @tr("Connection lost")
                     : root.room.paused ? @tr("Paused")
@@ -549,7 +559,8 @@ export component RoomMenu inherits Frame {
                 font-weight: 700;
             }
             reason := Line {
-                text: root.status != "" ? root.status
+                text: root.losing ? RoomMessages.losing
+                    : root.status != "" ? root.status
                     : root.stopped ? ""
                     : root.asking && root.room.departed ? @tr("The game starts again from the beginning.")
                     : root.asking ? @tr("The game starts again from the beginning for everyone.")
@@ -560,9 +571,9 @@ export component RoomMenu inherits Frame {
                     : !root.room.paused ? @tr("Pausing for everyone…")
                     : root.room.theirs ? @tr("The other player paused the game. Anyone can resume it.")
                     : @tr("The game is paused for everyone. Anyone can resume it.");
-                color: root.status != "" ? Theme.error : Theme.secondary;
+                color: root.losing || root.status != "" ? Theme.error : Theme.secondary;
             }
-            if root.room.unkept && !root.stopped : Line {
+            if root.room.unkept && !root.losing : Line {
                 text: RoomMessages.unkept;
                 color: Theme.error;
             }
@@ -588,7 +599,7 @@ export component RoomMenu inherits Frame {
             }
             if root.reconnect != "" : Line { text: root.reconnect; }
             if root.notice != "" : Line { text: root.notice; }
-            if root.asking : Action {
+            if root.question : Action {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("Back");
@@ -596,7 +607,19 @@ export component RoomMenu inherits Frame {
                 primary: true;
                 enabled: root.enabled;
                 init => { self.focus(); }
-                clicked => { root.asking = false; }
+                // The question can change while this has the focus or not.
+                private property <bool> losing: root.losing;
+                changed losing => { if (self.losing) { self.focus(); } }
+                clicked => {
+                    if (root.losing) { root.action(RoomAction.stay, ""); } else { root.asking = false; }
+                }
+            }
+            if root.losing : Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                caption: @tr("End game without saving");
+                enabled: root.enabled && root.armed;
+                clicked => { root.action(RoomAction.end, ""); }
             }
             if root.asking : Action {
                 viewport: scroll.bounds;
@@ -605,7 +628,7 @@ export component RoomMenu inherits Frame {
                 enabled: root.enabled && root.armed;
                 clicked => { root.action(RoomAction.restart, ""); }
             }
-            if !root.stopped && !root.asking : Action {
+            if !root.stopped && !root.question : Action {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: root.away && !root.room.paused ? @tr("Keep waiting") : @tr("Resume");
@@ -622,7 +645,7 @@ export component RoomMenu inherits Frame {
                 changed away => { if (root.room.menu && !root.stopped) { self.focus(); } }
                 clicked => { root.action(RoomAction.resume, ""); }
             }
-            if root.away && !root.asking : Action {
+            if root.away && !root.question : Action {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("Play on without them");
@@ -630,7 +653,7 @@ export component RoomMenu inherits Frame {
                 enabled: root.enabled && root.settled;
                 clicked => { root.action(RoomAction.alone, ""); }
             }
-            if !root.stopped && !root.asking && !root.away : Action {
+            if !root.stopped && !root.question && !root.away : Action {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("Restart game…");
@@ -640,7 +663,7 @@ export component RoomMenu inherits Frame {
                     root.asking = true;
                 }
             }
-            if !root.stopped && !root.asking && !root.away : Action {
+            if !root.stopped && !root.question && !root.away : Action {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("Gamepads…");
@@ -649,7 +672,7 @@ export component RoomMenu inherits Frame {
                 init => { if (root.return-to-gamepads) { self.focus(); } }
                 clicked => { root.action(RoomAction.gamepads, ""); }
             }
-            if !root.asking : Action {
+            if !root.question : Action {
                 // The control with the focus goes away.
                 private property <bool> alone: root.stopped;
                 changed alone => { if (self.alone) { self.focus(); } }

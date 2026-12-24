@@ -725,21 +725,34 @@ fn play_in(
             Step::Next(at) => deadline = at,
             Step::Ended => break,
             Step::Stopped => {
-                keep(exchange, wake, machine, &room);
+                keep(exchange, wake, machine, room.agreed());
+                let mut agreed = room.agreed();
                 let mut room = Some(room);
                 // A player whose machine differs stops by itself, and must
                 // not hear first that this one left.
                 if let Some(room) = room.take_if(|room| room.parted().is_none()) {
-                    machine.flush(room.leave());
+                    agreed = room.leave();
+                    keep(exchange, wake, machine, agreed);
                 }
                 // The picture stays until this player ends the game. A
                 // pause can have been asked for before the player saw this.
-                while let Ok(Action::Pause | Action::Resume | Action::Restart | Action::GoOnAlone) =
-                    requests.recv()
-                {}
-                if let Some(room) = room {
-                    machine.flush(room.leave());
+                loop {
+                    match requests.recv_timeout(RETRY) {
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if machine.unkept() {
+                                keep(exchange, wake, machine, agreed);
+                            }
+                        }
+                        Ok(
+                            Action::Pause | Action::Resume | Action::Restart | Action::GoOnAlone,
+                        ) => {}
+                        Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
                 }
+                if let Some(room) = room {
+                    agreed = room.leave();
+                }
+                machine.flush(agreed);
                 return Ok(());
             }
         }
@@ -752,9 +765,9 @@ fn play_in(
 
 /// Write the progress while nobody waits for this machine, and tell this
 /// player when that begins or stops to fail.
-fn keep(exchange: &Exchange, wake: &Wake, machine: &mut Machine, room: &Room) {
+fn keep(exchange: &Exchange, wake: &Wake, machine: &mut Machine, agreed: u32) {
     let before = machine.unkept();
-    machine.flush(room.agreed());
+    machine.flush(agreed);
     let unkept = machine.unkept();
     if unkept != before {
         if let Some(view) = &mut exchange.output.lock().unwrap().room {
@@ -857,7 +870,7 @@ impl Run {
         while room.paused().is_some() {
             // What the other machine did last is heard only now.
             if !machine.unkept() || tried.elapsed() >= RETRY {
-                keep(exchange, wake, machine, room);
+                keep(exchange, wake, machine, room.agreed());
                 tried = Instant::now();
             }
             match requests.recv_timeout(PAUSED_LOOK) {
@@ -1127,7 +1140,7 @@ impl Run {
             let behind = room.flushed();
             if told != Some(behind) && since.elapsed() >= NOTICED_WAIT {
                 if told.is_none() {
-                    keep(exchange, wake, machine, room);
+                    keep(exchange, wake, machine, room.agreed());
                 }
                 told = Some(behind);
                 if let Some(view) = &mut exchange.output.lock().unwrap().room {

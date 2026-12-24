@@ -510,10 +510,13 @@ Before **Host a game…**, **Start from** can be changed for one game:
 With the last two, new progress replaces that of the last game together, as
 soon as the game saves. A game with cheats keeps its progress apart from one
 without, and starts it as a copy of that. Damaged progress is not replaced
-but moved to a `damaged` folder beside it in the profile's `together` folder. The other computer gets a copy of what the game starts from once the
-game, patch and download agree, uses it for that game only and does not store
-it. If the host's computer can't write the progress, it says so during and
-after the game.
+but moved to a `damaged` folder beside it in the profile's `together` folder.
+The other computer gets a copy of what the game starts from once the game,
+patch and download agree, uses it for that game only and does not store it.
+If the host's computer can't write the progress, for example because its disk
+is full, the last progress that it wrote stays, and the game and its menu say
+so. Pinch64 keeps trying, and asks before **End game** or closing the window
+would lose what is not saved.
 
 To play with cheats, the host first chooses **Add cheats…** and a
 [cheat file](#play-a-game-with-cheats), turns on the ones to use, and then

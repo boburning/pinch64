@@ -755,6 +755,10 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   goes on only where the same computer hosts. A BPS patch is applied on each computer from its
   own file, and the terms name the result and the patch. Save states and the
   speed controls do not work in a room.
+  A write that fails leaves the last file as it is and is tried again: every
+  10 seconds in play, and every 2 seconds in a pause or after a stop.
+  `RoomView::unkept` tells the host's player, who is asked before the end of the
+  game loses that progress.
 - **Cheats.** The host's cheat codes are in its terms, and the guest takes
   them from there: it needs no cheat file, and its own would not count. Both
   apply them before every request, as in play alone, also after a restart.
