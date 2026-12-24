@@ -118,13 +118,23 @@ where available and uses a square focus outline.
    The file manager must allow Copy. Pinch64 leaves the file in place.
    Native Wayland windows do not support file drops.
 2. If a ZIP or 7z archive contains several games, use Up or Down to
-   highlight one. Press Enter to open it. Escape cancels. An archive
-   containing a single game opens directly. While **Opening game…** is
-   visible, press Escape or choose **Cancel** to stop loading.
-3. Use the controls below. Press Escape to pause and choose **Resume** to
+   highlight one. Press Enter to open it or Escape to leave the list.
+   An archive containing a single game opens directly.
+3. To cancel a normal launch, press Escape or choose **Cancel** on the
+   **Opening game…** screen. Check that Home returns. Play can start
+   before the screen changes, so Escape may pause the game instead.
+   Choose **End game** from the pause menu to stop. This won't undo
+   changes to the cartridge save or a shared Controller Pak.
+4. Use the controls below. Press Escape to pause and choose **Resume** to
    continue. F11 or Alt+Enter toggles fullscreen during a session.
-4. Save inside the game. Wait for any pending writes. Choose **End game**
+5. Save inside the game. Wait for any pending writes. Choose **End game**
    from the pause menu and open the game again with the same profile.
+
+To check a game before it runs, choose **Game setup…** on Home, then
+use **Open paused…** to select the file. A cancelled load or archive
+choice here takes you back to Game setup. To leave without playing, wait
+for **Paused** and choose **End game**. Pressing Escape at the pause
+menu can start play.
 
 Home lists up to eight **Recent games**, newest first. A game joins the
 list once its session starts, whether it plays or opens paused to show a
