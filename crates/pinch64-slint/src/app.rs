@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, CardRisk, FrameUpdate, MenuCommand, Observation, Pending, Phase, Picture, Player,
-    Problem, StateResult,
+    Problem, RoomProblem, StateResult,
 };
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -1218,7 +1218,9 @@ impl Desktop {
             && progress::card_warning(view).is_none()
         {
             text.get_card_risk()
-        } else if matches!(view.problem, Problem::Room(_)) && view.phase == Phase::Home {
+        } else if matches!(view.problem, Problem::Room(problem) if problem != RoomProblem::NotKept)
+            && view.phase == Phase::Home
+        {
             // The panel that set the room up says it.
             SharedString::default()
         } else {

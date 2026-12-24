@@ -487,15 +487,26 @@ reconnected there too. Controls can't be edited during such a game.
 The game starts once both are ready. If a game file, patch or download
 differs, both are told, and the guest can try again.
 
-The game starts from the beginning, with no Controller Pak, and its progress
-is not kept. Your own saves are not changed.
+The host's computer keeps the progress of a game together, apart from
+everybody's own saves, which never change. The next time that computer hosts
+the same game, it goes on from there. If another one hosts, it does not. The
+first game together starts from the beginning. There is no Controller Pak, so
+progress that a game keeps on one is lost.
 
-To play with what they have unlocked, the host turns on **Start from your
-save** before **Host a game…**. Both games then start from a copy of the
-host's save. The other computer gets the copy once the game, patch and
-download agree, uses it for that game only and does not store it. The copy is
-of the save from playing alone without cheats, also when the room has cheats.
-A save on a Controller Pak can't be used.
+Before **Host a game…**, **Start from** can be changed for one game:
+
+- **Your last game together** goes on as described above.
+- **Your save** starts from a copy of the host's own save, to play with what
+  they have unlocked. The copy is of the save from playing alone without
+  cheats, also when the room has cheats.
+- **The beginning** starts over.
+
+With the last two, new progress replaces that of the last game together, as
+soon as the game saves. A game with cheats keeps its progress apart from one
+without. The other computer gets a copy of what the game starts from once the
+game, patch and download agree, uses it for that game only and does not store
+it. If the host's computer can't write the progress, it says so during and
+after the game.
 
 To play with cheats, the host first chooses **Add cheats…** and a
 [cheat file](#play-a-game-with-cheats), turns on the ones to use, and then

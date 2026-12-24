@@ -300,7 +300,7 @@ then needs:
 
 | Concern | Standalone default and qualification policy |
 | --- | --- |
-| Initial progress | Default to fresh session progress or explicitly choose an owner-supplied copy. Before start, show which cartridge save and per-port Paks are being shared with participants. Confirm the snapshot manifest/digests. Sync validated, bounded images to session-local copies. Keep originals recoverable. |
+| Initial progress | Default to the session progress of the host's last game together, which starts fresh, or explicitly choose a fresh start or an owner-supplied copy. Before start, show which cartridge save and per-port Paks are being shared with participants. Confirm the snapshot manifest/digests. Sync validated, bounded images to session-local copies. Keep originals recoverable. |
 | Ownership and keeping progress | A designated local owner may export the confirmed cartridge progress. Each Pak has a named owner who may export their confirmed Pak separately. Others can keep a separate copy when the owner explicitly enables it. Use explicit destinations, backups, and existing durable-write policy. Never silently overwrite a participant's existing save or merge two branches of bytes. |
 | Speculation and interruption | The guest performs save operations normally in speculative state, including busy deadlines and reads of its own writes. Hold durable writes and output intents outside speculative state. Release eligible writes once from the confirmed branch, recover from a committed versioned session copy after crash/disconnect, and stop publication across an unresolved divergence. Where an online export is allowed, preserve the last agreed state and require explicit promotion outside the session. |
 | Audio, presentation and rumble | Re-execute guest AI and accessory behavior. For initially qualified online audio, buffer to a confirmed watermark where acceptable. If measured latency warrants early audible output, use a separate monotonic delivery frontier with deduplication and a bounded correction/fade policy. Never double-submit replayed PCM. Route rumble only to the owning local seat and deduplicate or deliver on confirmation. Clear pending host effects on abort/reset. |
@@ -684,15 +684,26 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   only once the game acts on it. A machine that halts sends no more checks.
   If only one does and no earlier check differed, the other player goes on
   alone. The comparison finds faults and not cheating.
-- **Progress.** The player service starts every room without Paks and keeps
-  nothing of it. It starts without a save too, unless the host asks for a copy
-  of the one of its ordinary play alone. The terms then name the save by its
+- **Progress.** The player service starts every room without Paks. The host
+  chooses what the game's cartridge starts with: the progress of its last room
+  with the same game, which is the default and the beginning if there is none,
+  a copy of its save of ordinary play alone, or the beginning. The terms then name the save by its
   SHA-256, and the guest takes that line over into its own. The bytes come
   only after everything else agreed, and the guest checks them against the
   terms. The host opens the room once the guest says that its machine has
   them, so that both start together and the fitted delay still holds. Whoever
   the host lets in can get the save, also without the game if they changed
-  their Pinch64. The guest keeps the bytes in memory for that game. Nobody's own files change. A BPS patch is applied on each computer from its
+  their Pinch64. The guest keeps the bytes in memory for that game.
+
+  The host's player keeps what the game saves in a file of its own in the
+  profile, apart from play alone, and with cheats apart from that again. A
+  room only replaces the file once the game changed its save, so waiting for
+  a guest or playing without saving loses nothing, and the replaced progress
+  is retained as for any save. A save is written once it stood still for half
+  a second, and at a pause, a stop and the end, because a write to the disk
+  delays both players. What was not yet written when the two machines are
+  found to differ is dropped. The guest keeps nothing: the next room together
+  goes on only where the same computer hosts. A BPS patch is applied on each computer from its
   own file, and the terms name the result and the patch. Save states and the
   speed controls do not work in a room.
 - **Cheats.** The host's cheat codes are in its terms, and the guest takes
@@ -715,7 +726,7 @@ Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
 the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64
 only. Two real machines over IPv4 and IPv6 stay open, as does building the
 provider for Android. Also left for later slices: changing the delay during a
-game, more than two computers, rejoin, keeping the progress of a room,
+game, more than two computers, rejoin, progress for a guest to keep,
 and Paks.
 
 ### Observed envelope

@@ -1674,9 +1674,11 @@ impl Player {
 
     /// Host or join a room and play the game with another player. The room
     /// always starts the game without Paks and with the memory that the game
-    /// itself asks for. It never writes progress, and reads only the
-    /// cartridge save that a host asks for with [`RoomPlan::Host`]. Only [`Action::Return`] acts on it: whatever
-    /// else moves a machine would part it from the other player's.
+    /// itself asks for. It never writes the progress of play alone, and uses
+    /// a profile only as a host asks for with [`RoomProgress`]. Only
+    /// [`Action::Return`], [`Action::Pause`], [`Action::Resume`] and
+    /// [`Action::Restart`] act on it: whatever else moves a machine would
+    /// part it from the other player's.
     ///
     /// Both players need the same patch, if any. Only the host's cheats
     /// count, for both, and a guest needs no file of them. No room has a
@@ -2689,7 +2691,9 @@ const KEY_ORDER: [Scancode; 18] = [
 mod room;
 mod stick_center;
 
-pub use room::{Knock as RoomKnock, RoomPlan, RoomProblem, RoomSeat, RoomView};
+pub use room::{
+    Knock as RoomKnock, RoomPlan, RoomProblem, RoomProgress, RoomSeat, RoomStart, RoomView,
+};
 
 struct DesktopIo {
     calibration: stick_center::Calibration,
