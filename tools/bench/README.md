@@ -2394,9 +2394,9 @@ block whole when it runs the write command. The export reads that same
 memory, so it holds every block written so far and no part of another. A
 game's save takes many blocks, and the reader cannot tell that the last
 one was written. As for SRAM, choose settled points and verify the game
-has finished saving. If nothing saves after the end action, the later
-replay's card equal to the play run's final card shows that the save was
-whole at that request.
+has finished saving. If the play run continues well past the end action
+and makes no later save, the later replay's card equal to the play run's
+final card shows that the save was whole at that request.
 
 A [second rendered control](../../crates/pinch64-headless/tests/cartridge_run/route.rs)
 uses a cartridge with no save board and a card of 0xFF bytes in port 1.
