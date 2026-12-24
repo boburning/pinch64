@@ -10,9 +10,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use pinch64_player::{
-    Action, AddOn, Asked, Departure, Pending, Phase, Problem, RoomCode, RoomInternet, RoomPlan,
-    RoomProblem, RoomProgress, RoomSearch, RoomSeat, RoomStart, RoomView, SlowCause, internet,
-    own_addresses,
+    Action, AddOn, Asked, Departure, Pending, Phase, Problem, RoomCode, RoomCopy, RoomInternet,
+    RoomPlan, RoomProblem, RoomProgress, RoomSearch, RoomSeat, RoomStart, RoomView, SlowCause,
+    internet, own_addresses,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -65,6 +65,8 @@ pub(super) struct Rooms {
     /// The restarts that this player knows of.
     restarts: u32,
     refused_restarts: u32,
+    /// The menu shows how the copy went that this player asked for from it.
+    copied: bool,
     /// The code that this guest joined with, as the game shows it, and until
     /// when.
     compare: Option<(SharedString, Instant)>,
@@ -490,6 +492,11 @@ impl Desktop {
                 }
                 desktop.ensure_timer(ui);
             }
+            RoomAction::Copy if desktop.rooms.menu() && desktop.rooms.view.keeps => {
+                drop(desktop);
+                Self::copy_together(state, ui);
+                return;
+            }
             RoomAction::Stay => {
                 desktop.rooms.view.losing = false;
                 desktop.project(ui);
@@ -507,6 +514,66 @@ impl Desktop {
             _ => return,
         }
         desktop.observe(ui, false);
+    }
+
+    /// Copy the progress of the game into a folder that this player chooses.
+    fn copy_together(state: &Rc<RefCell<Self>>, ui: &AppWindow) {
+        let session = state.borrow().view.revision.session;
+        state.borrow_mut().rooms.copied = false;
+        let title = ui.global::<RoomMessages>().get_copy_title();
+        let picked = Self::pick_folder(state, ui, title, move |desktop, ui, folder| {
+            if let Some(parent) = folder {
+                desktop.finish_copy(ui, session, parent);
+            }
+        });
+        let mut desktop = state.borrow_mut();
+        if picked.is_err() {
+            let text = ui.global::<RoomMessages>();
+            desktop.tell_for(text.get_no_picker(), super::quick::OFFER);
+        }
+        desktop.observe(ui, false);
+    }
+
+    /// The other player can have resumed the game meanwhile, which changes
+    /// nothing, or this one have lost it.
+    fn finish_copy(&mut self, ui: &AppWindow, session: u64, parent: PathBuf) {
+        let live = self.view.phase != Phase::Home && self.view.revision.session == session;
+        if live && self.player.request(Action::CopyTogether { parent }) {
+            self.rooms.copied = true;
+            self.rooms.view.copied = SharedString::default();
+        } else {
+            let text = ui.global::<RoomMessages>();
+            self.tell_for(text.get_not_copied(), super::quick::OFFER);
+        }
+    }
+
+    /// Show how the copy goes, and say it once it is over.
+    fn follow_copy(&mut self, ui: &AppWindow) {
+        let room = self.view.room.as_ref();
+        self.rooms.view.keeps = room.is_some_and(|room| room.keeps);
+        let copy = room
+            .and_then(|room| room.copy)
+            .filter(|_| self.rooms.copied);
+        let text = ui.global::<RoomMessages>();
+        let told = match copy {
+            None => SharedString::default(),
+            Some(RoomCopy::Copying) => text.get_copying(),
+            Some(RoomCopy::Copied(number)) => {
+                text.invoke_copied(format!("Pinch64-together-{number}").into())
+            }
+            Some(RoomCopy::Failed) => text.get_not_copied(),
+        };
+        self.rooms.view.copy_failed = copy == Some(RoomCopy::Failed);
+        let over = !matches!(copy, None | Some(RoomCopy::Copying));
+        if over && self.rooms.view.copied != told {
+            if self.rooms.menu() {
+                // The menu shows it. Only say it.
+                self.told = (told.clone(), !self.told.1);
+            } else {
+                self.tell_for(told.clone(), super::quick::OFFER);
+            }
+        }
+        self.rooms.view.copied = told;
     }
 
     /// Before the game ends: ask first if its progress can't be written now.
@@ -561,6 +628,8 @@ impl Desktop {
     fn show_room_menu(&mut self, open: bool) {
         self.rooms.view.menu = open;
         self.rooms.cut &= open;
+        // What was copied before is not all of the progress any more.
+        self.rooms.copied &= !open;
         // The menu has this line itself.
         let players = &self.rooms.view.players;
         if open && self.notice.as_ref().is_some_and(|(it, _)| it == players) {
@@ -792,6 +861,7 @@ impl Desktop {
                 }
             }
         }
+        self.follow_copy(ui);
         self.rooms.view.unkept = unkept;
         self.rooms.view.losing &= unkept && self.rooms.menu();
         if let Some(reason) = left {
@@ -1295,6 +1365,64 @@ mod tests {
         in_sight(rig.find("Back").unwrap());
         rig.tap(Key::Escape);
         in_sight(rig.find("Host over the internet…").unwrap());
+        rig.finish();
+    }
+
+    #[test]
+    fn the_host_copies_the_progress_from_the_menu() {
+        let rig = Rig::new();
+        let row = "Copy progress…";
+        let pauses = std::cell::Cell::new(0);
+        let see = |phase: Phase, keeps: bool, copy: Option<RoomCopy>| {
+            if phase == Phase::Playing {
+                pauses.update(|over| over + 1);
+            }
+            let room = RoomView {
+                pauses: pauses.get(),
+                keeps,
+                copy,
+                paused: (phase == Phase::Paused).then_some(Asked::Here),
+                ..RoomView::default()
+            };
+            rig.see(phase, Pending::None, Problem::None, Some(room));
+            settle();
+        };
+        let told = || rig.ui.get_screen().told;
+        let text = rig.ui.global::<RoomMessages>();
+        see(Phase::Playing, false, None);
+        see(Phase::Paused, false, None);
+        assert!(rig.find("End game").is_some() && rig.find(row).is_none());
+        see(Phase::Paused, true, None);
+        assert_eq!(
+            rig.find(row).unwrap().accessible_enabled(),
+            Some(true),
+            "it is there for the host"
+        );
+        // Without a window of the system there is no chooser.
+        rig.press(row);
+        assert!(!rig.app.borrow().picking);
+
+        // How it went stays in the menu, and is said once.
+        see(Phase::Paused, true, None);
+        rig.app.borrow_mut().rooms.copied = true;
+        see(Phase::Paused, true, Some(RoomCopy::Copying));
+        assert_eq!(rig.ui.get_room().copied, text.get_copying());
+        see(Phase::Paused, true, Some(RoomCopy::Copied(7)));
+        let done = text.invoke_copied("Pinch64-together-7".into());
+        assert_eq!(rig.ui.get_room().copied, done);
+        assert!(told().contains(&*done));
+        assert!(rig.ui.get_screen().notice.is_empty());
+        see(Phase::Paused, true, Some(RoomCopy::Failed));
+        assert!(rig.ui.get_room().copy_failed);
+        // A later pause has other progress.
+        see(Phase::Playing, true, Some(RoomCopy::Failed));
+        see(Phase::Paused, true, Some(RoomCopy::Failed));
+        assert_eq!(rig.ui.get_room().copied, "");
+        // The other player can go on first.
+        see(Phase::Playing, true, None);
+        rig.app.borrow_mut().rooms.copied = true;
+        see(Phase::Playing, true, Some(RoomCopy::Copied(8)));
+        assert!(rig.ui.get_screen().notice.contains("Pinch64-together-8"));
         rig.finish();
     }
 

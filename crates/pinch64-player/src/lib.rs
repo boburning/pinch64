@@ -52,8 +52,8 @@ pub use player::{
     Action, CardRisk, FastForward, Frame, FrameUpdate, GameCheats, GameChoice, GameSettings,
     InputSampling, MenuCommand, NativeActivity, Observation, PacingHealth, PakChoice,
     PakPreference, PakResult, Pending, Phase, Picture, Player, PortPlan, Presence, Problem,
-    Recovery, Revision, RoomInternet, RoomKnock, RoomPlan, RoomProblem, RoomProgress, RoomSeat,
-    RoomStart, RoomView, Slow, SlowCause, StateResult, UndoLoad, VulkanDevice, WorkerRun,
+    Recovery, Revision, RoomCopy, RoomInternet, RoomKnock, RoomPlan, RoomProblem, RoomProgress,
+    RoomSeat, RoomStart, RoomView, Slow, SlowCause, StateResult, UndoLoad, VulkanDevice, WorkerRun,
     cheat_file,
 };
 pub use progress::{

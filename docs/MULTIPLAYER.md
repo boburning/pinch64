@@ -768,6 +768,12 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   other player or after a stop.
   `RoomView::unkept` tells the host's player, who is asked before the end of the
   game loses that progress.
+
+  The host's player can export the progress that both machines agree on to a
+  new folder that they choose, with the receipt of **Copy saves…**. It
+  replaces neither a save nor the kept progress. Using it in play alone takes
+  an import, with the review that any import gets. A copy made while the game
+  saves can have half of that save. The guest can't export.
 - **Cheats.** The host's cheat codes are in its terms, and the guest takes
   them from there: it needs no cheat file, and its own would not count. Both
   apply them before every request, as in play alone, also after a restart.

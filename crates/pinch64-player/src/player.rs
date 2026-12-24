@@ -635,6 +635,11 @@ pub enum Action {
     Restart,
     /// In a room whose link is cut, go on without the other player.
     GoOnAlone,
+    /// In a room whose progress this player keeps, copy it into a new folder
+    /// in `parent`. [`RoomView::copy`] has the result.
+    CopyTogether {
+        parent: PathBuf,
+    },
     Return {
         discard_programming: bool,
     },
@@ -1949,11 +1954,19 @@ impl Player {
                     matches!(output.phase, Phase::Playing | Phase::Paused)
                 }
                 Action::GoOnAlone => output.room.as_ref().is_some_and(|room| room.away),
+                Action::CopyTogether { .. } => output
+                    .room
+                    .as_ref()
+                    .is_some_and(|room| room.keeps && room.copy != Some(RoomCopy::Copying)),
                 _ => false,
             };
-            return asked
-                && output.pending == Pending::None
-                && self.requests.as_ref().unwrap().send(action).is_ok();
+            if !asked || output.pending != Pending::None {
+                return false;
+            }
+            if let (Action::CopyTogether { .. }, Some(room)) = (&action, &mut output.room) {
+                room.copy = Some(RoomCopy::Copying);
+            }
+            return self.requests.as_ref().unwrap().send(action).is_ok();
         }
         // A delayed click must not target a newer choice, even if the new
         // archive has the same number of rows or the same card is selected.
@@ -2710,8 +2723,8 @@ mod stick_center;
 mod tempo;
 
 pub use room::{
-    Knock as RoomKnock, RoomInternet, RoomPlan, RoomProblem, RoomProgress, RoomSeat, RoomStart,
-    RoomView,
+    Knock as RoomKnock, RoomCopy, RoomInternet, RoomPlan, RoomProblem, RoomProgress, RoomSeat,
+    RoomStart, RoomView,
 };
 pub use tempo::{Slow, SlowCause};
 
@@ -4731,8 +4744,8 @@ fn run(
                 output.pak_result = result;
                 output.pending = Pending::None;
             }
-            // Only a room has one to go on without.
-            Action::GoOnAlone => {}
+            // Only a room has another player.
+            Action::GoOnAlone | Action::CopyTogether { .. } => {}
             Action::SetCheats(codes) => {
                 if let Some(active) = &mut active {
                     active.session.set_cheats(Some(codes));

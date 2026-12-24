@@ -117,8 +117,15 @@ alone, or the beginning. A Pak comes from the last room or is new, never from
 play alone. No other controller has a Pak, and without a `RoomProgress` none
 does. `RoomView::save` says whether that was any progress, and
 `RoomView::unkept` that some can't be written. A room never writes the
-progress of play alone, and a guest keeps nothing. In play
-only `Action::Return`, `Pause`, `Resume` and `Restart` are accepted. Frame
+progress of play alone, and a guest keeps nothing.
+
+Where `RoomView::keeps` is set, which is only on the host,
+`Action::CopyTogether` copies the progress that both machines agree on into a
+new folder. It is accepted in play, in a pause, in a wait and after a stop,
+and refused while another copy runs. `RoomView::copy` says how it went.
+
+Otherwise only `Action::Return`, `Pause`, `Resume` and `Restart` are accepted
+in play. Frame
 advance, save states, cheats and Pak changes would part the two machines
 and are refused. Fast-forward, slow motion and the GameShark button do
 nothing. This player's controllers, from the first on, play its ports in
@@ -348,6 +355,10 @@ the source, active files, owner records and history.
   session stays open if one cannot be written then. After a transfer
   between the two cartridges, the profile holds only the Game Boy half
   until the copy's cartridge save is restored.
+- **Copy progress of a room.** A new `Pinch64-together-N` directory holds the
+  progress that a room keeps, under the raw filenames of play alone:
+  `<digest>.sav`, `controller-1.mpk`, or both. It has the same receipt, so
+  the import below takes it.
 - **Receipt.** [The receipt reader and writer](src/progress/receipt.rs)
   use `complete.sha256`. The ASCII first line is `Pinch64 copy 2`. Each
   entry has a lowercase SHA-256, two spaces and the original filename.
