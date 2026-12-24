@@ -345,7 +345,9 @@ for the next capability, rebuild and portability slices.
 
 ### Adaptive performance and quality
 
-D22 makes automatic quality the default only within a qualified host/backend envelope. Its ordered objective is to preserve the machine contract, sustain the intended 1x guest speed with healthy audio and dependable presentation within the measured latency budget, and then maximize the quality permitted by the user. An FPS target cannot justify changing guest behavior. If the lowest permitted safe configuration cannot keep up, stop ineffective adjustments and explain the limiting resource. Full speed is a qualification target, not a guarantee on every device or workload.
+The first PC beta renders at fixed native 1× ([D32](DECISIONS.md#d32-delivery-boundaries)).
+When a later release enables Auto, D22 makes it the default only within a
+qualified host/backend envelope. Its ordered objective is to preserve the machine contract, sustain the intended 1x guest speed with healthy audio and dependable presentation within the measured latency budget, and then maximize the quality permitted by the user. An FPS target cannot justify changing guest behavior. If the lowest permitted safe configuration cannot keep up, stop ineffective adjustments and explain the limiting resource. Full speed is a qualification target, not a guarantee on every device or workload.
 
 #### Signals and ownership
 
