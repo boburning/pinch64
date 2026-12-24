@@ -64,6 +64,18 @@ or Deflate, or a 7z file with LZMA2, LZMA or Copy, without a password. If it
 contains several games, choose the entry you want. Check
 its row, revision and digest if names repeat. Escape cancels the choice.
 
+To cancel a normal launch, press Escape or choose **Cancel** on the
+**Opening game…** screen. Check that Home returns. Play can start
+before the screen changes, so Escape may pause the game instead.
+Choose **End game** from the pause menu to stop. This won't undo
+changes to the cartridge save or a shared Controller Pak.
+
+To check a game before it runs, choose **Game setup…** on Home, then
+use **Open paused…** to select the file. A cancelled load or archive
+choice here takes you back to Game setup. To leave without playing, wait
+for **Paused** and choose **End game**. Pressing Escape at the pause
+menu can start play.
+
 Controller 1 starts with the keyboard. Use the arrows for the stick and
 X, C, Z and Enter for A, B, Z and Start. Press Escape to pause. Choose
 **Resume** to continue or **End game** to return Home.

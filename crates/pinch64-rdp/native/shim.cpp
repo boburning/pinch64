@@ -74,6 +74,18 @@ struct p64_rdp
 	bool processor_work_pending = false;
 	bool count_host_blocks = false;
 	bool count_host_tiles = false;
+	// Host display policy for every scanout, not guest state: no continuation
+	// carries it and a rebuild keeps it. Off, the VI adds no gamma dither
+	// noise, so equal sources scan out as equal pixels.
+	bool vi_gamma_dither = true;
+
+	// The upstream defaults, less what the host switched off.
+	RDP::ScanoutOptions scanout_options() const
+	{
+		RDP::ScanoutOptions options;
+		options.vi.gamma_dither = vi_gamma_dither;
+		return options;
+	}
 
 	// Each mapping still performs its own host cache maintenance. Reuse only
 	// the completed processor wait while no operation can enqueue more work.
@@ -1118,6 +1130,12 @@ extern "C" int p64_rdp_set_vi_register(p64_rdp *rdp, unsigned reg, uint32_t valu
 	}
 }
 
+extern "C" void p64_rdp_set_vi_gamma_dither(p64_rdp *rdp, int enabled)
+{
+	if (rdp)
+		rdp->vi_gamma_dither = enabled != 0;
+}
+
 static int rotate_without_readback(p64_rdp *rdp, bool repeat)
 {
 	if (!rdp || rdp->host_access)
@@ -1175,7 +1193,7 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 		{
 			// Release the staging buffer and fence before rotating the frame context.
 			RDP::VIScanoutBuffer scanout;
-			if (!rdp->processor->scanout_async_buffer(scanout))
+			if (!rdp->processor->scanout_async_buffer(scanout, rdp->scanout_options()))
 				return P64_RDP_ALLOCATION_FAILED;
 			if (scanout.width && scanout.height)
 			{
@@ -1248,7 +1266,7 @@ extern "C" int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out)
 		rdp->processor->invalidate_host_block_retirement();
 		// The same options as p64_rdp_scanout, left in the layout a fragment
 		// shader samples.
-		rdp->latest_image = rdp->processor->scanout(RDP::ScanoutOptions{});
+		rdp->latest_image = rdp->processor->scanout(rdp->scanout_options());
 		// Resolving VI sources can overlap a failed mirror copy.
 		if (rdp->processor->mirror_read_failed())
 			return P64_RDP_INTERNAL_ERROR;
@@ -1300,7 +1318,7 @@ extern "C" int p64_rdp_skip_scanout(p64_rdp *rdp)
 		// idles behind it, as after p64_rdp_scanout_image. The VI's previous
 		// image stays in a sampled layout rather than the transfer layout a
 		// readback leaves; only options off by default ever read it.
-		rdp->processor->scanout(RDP::ScanoutOptions{});
+		rdp->processor->scanout(rdp->scanout_options());
 		rdp->latest_image.reset();
 		// Resolving VI sources can overlap a failed mirror copy.
 		if (rdp->processor->mirror_read_failed())

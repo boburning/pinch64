@@ -2123,6 +2123,38 @@ fn waiting_game(profile: &Path) -> Active {
     boot(profile, "wait.z64", bytes)
 }
 
+#[test]
+fn a_restart_keeps_the_whole_save_before_an_interrupted_one() {
+    let scratch = Scratch::new("restart-history");
+    let mut active = waiting_game(&scratch.0);
+    let capacity = active.session.save().unwrap().len();
+    let image = |byte: u8| vec![byte; capacity].into_boxed_slice();
+    let save = |active: &mut Active, byte, requests| {
+        active.session.reset_with_save(image(byte)).unwrap();
+        for _ in 0..=requests {
+            assert!(active.sync_save());
+        }
+    };
+    save(&mut active, 1, 600);
+    save(&mut active, 2, 0);
+    active.restart(&Exchange::default());
+    assert_eq!(active.session.save(), Some(&*image(2)));
+    // The part stands like a whole save, and the game then saves again.
+    for _ in 0..600 {
+        assert!(active.sync_save());
+    }
+    for byte in 3..=5 {
+        save(&mut active, byte, 0);
+    }
+    let history = fs::read_dir(scratch.0.join("saves"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "previous"))
+        .unwrap();
+    let copy = history.join(pinch64_host::previous_save_name(&image(1)));
+    assert_eq!(fs::read(copy).unwrap(), &*image(1));
+}
+
 fn play_a_minute(active: &mut Active) {
     for _ in 0..61 * 60 {
         let field = active.session.run_field_with_ports([None; gamepad::PORTS]);

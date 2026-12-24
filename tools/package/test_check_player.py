@@ -66,7 +66,10 @@ class PlayerArchive(unittest.TestCase):
         return check.check_package(out, directory / "unpacked")
 
     def test_player_layouts(self):
-        self.assertEqual(self.archive().read_bytes(), b"bin/pinch64")
+        binary = self.archive()
+        self.assertEqual(binary.read_bytes(), b"bin/pinch64")
+        # The player looks for it to find the top of the archive.
+        self.assertTrue((binary.parent.parent / "MANIFEST.json").is_file())
         self.assertEqual(self.archive(windows=True).read_bytes(), b"pinch64.exe")
 
     def test_required_files_and_engines(self):
@@ -99,7 +102,7 @@ class PlayerArchive(unittest.TestCase):
 class PlayerDisplay(unittest.TestCase):
     def test_one_connection_until_the_last_check_even_on_failure(self):
         binary = Path(__file__).resolve()
-        for failure in (None, "boot", "launch"):
+        for failure in (None, "boot", "launch", "portable"):
             events = Mock()
             session = events.display.Display.return_value
             events.boot.return_value = 0.5
@@ -114,11 +117,14 @@ class PlayerDisplay(unittest.TestCase):
                 patch.object(sys, "stderr", io.StringIO()),
                 patch.object(check, "boot", events.boot),
                 patch.object(check, "launch", events.launch),
+                patch.object(check, "portable", events.portable),
             ):
                 self.assertEqual(check.main(), 1 if failure else 0)
                 expected = [call.display.Display(), call.boot(binary, ANY, session)]
                 if failure != "boot":
                     expected.append(call.launch(binary, ANY, session))
+                if failure not in ("boot", "launch"):
+                    expected.append(call.portable(binary, ANY, session))
                 expected.append(call.display.Display().close())
                 self.assertEqual(events.mock_calls, expected)
 

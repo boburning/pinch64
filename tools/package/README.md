@@ -100,8 +100,11 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   include uncommitted changes in the export.
 - `--tests` runs the player service and generated UI tests with inspection
   enabled **after** staging the production binary. The expected controls
-  and progress cases must appear and pass. This uses a semantic test
-  backend. It cannot establish a native picker or live GPU presentation.
+  and progress cases must appear and pass, including the decision to close a
+  room with unsaved progress. The semantic UI test uses supplied room
+  observations. A separate [two-player test](../../docs/TESTING.md#network-rooms)
+  needs Vulkan and runs in Linux CI. Neither check establishes a native
+  picker or live GPU presentation.
 - `--source` writes the corresponding source with versioned crates from
   the Cargo cache. With `--verify` the script rebuilds it offline under a
   second path with an empty Cargo home and compares the complete player
@@ -164,7 +167,11 @@ and a guest in a folder with spaces and non-ASCII names: ending it from
 the pause menu (with `--fullscreen`, which Xvfb without a window manager
 does not apply) and closing the window during play must each exit with 0
 and keep the save, and a missing game must keep its window until it is
-closed, then exit with 3.
+closed, then exit with 3. Last, a copy with the
+[portable marker](../../crates/pinch64-slint/README.md#try-a-profile-beside-the-application)
+plays a guest from its own folder. After that folder is renamed and moved,
+the recent game on Home must play and keep what is in its save, and no
+ordinary profile may exist.
 
 The Windows candidate workflow extracts to a path containing a space,
 starts Home from another folder, checks loaded CRT paths and closes the

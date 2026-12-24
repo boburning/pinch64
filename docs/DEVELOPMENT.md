@@ -1426,7 +1426,10 @@ With no suitable preview or active run the owner needs Actions write to
 dispatch on main. Hand the same minimum to an authorized owner if unavailable.
 Rebuild defers while another run is active. A pending run can be superseded.
 Never cancel an active publisher. The waiter checks the exact attempt at
-one-minute intervals and reads job outcomes once at completion.
+one-minute intervals and reads job outcomes once at completion. GitHub can
+show a queued dispatch as `Release` before assigning its `Preview <request_id>`
+title. The waiter keeps checking that attempt within the same timeout and
+requires the requested title before accepting its result.
 
 - On interruption, `timeout` or `uncertain`, retain the state file. Inspect
   the recorded run or unique `Preview <request_id>` title. Resume the same

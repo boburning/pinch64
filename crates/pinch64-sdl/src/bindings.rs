@@ -66,6 +66,20 @@ impl SettingsFile<'_> {
         write_owned_state(&path, &bytes)
     }
 
+    /// Save a payload, unless the file has it already.
+    pub fn replace(
+        &self,
+        profile: &Path,
+        payload: &[u8],
+        still_current: impl FnOnce() -> io::Result<bool>,
+    ) -> Result<(), WriteStateError> {
+        let stored = fs::read(self.path(profile)?)?;
+        if stored.strip_prefix(&self.header) == Some(payload) {
+            return Ok(());
+        }
+        self.save(profile, payload, still_current)
+    }
+
     /// Change a list that another player on the same profile can write
     /// between the read and the write: apply the change to what is stored
     /// instead of replacing it. A writer holding the lock is retried briefly

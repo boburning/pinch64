@@ -3733,6 +3733,7 @@ impl Active {
 
     fn restart(&mut self, exchange: &Exchange) {
         self.session.reset();
+        self.progress.restarted();
         (self.undo, self.undo_load) = (None, UndoLoad::Nothing);
         #[cfg(feature = "native-cpu")]
         self.native.restart();

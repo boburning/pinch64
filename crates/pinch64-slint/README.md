@@ -73,9 +73,24 @@ You can move or rename the application's folder while Pinch64 is closed. Games,
 patches, cheat files and a games folder inside it move along, and Pinch64 still
 finds them. It remembers anything outside by its full path, so that has to stay
 where it is. The profile's folder has to keep its name and stay in that folder:
-a copy of the profile alone finds none of the files beside the original. If you
-put a copy of an existing profile there, choose its games folder again before
-you move anything.
+a copy of the profile alone finds none of the files beside the original.
+
+To go on with an existing profile, look up its folder in **Game setup…** before
+you add the file above, and close Pinch64. Copy that whole folder beside the
+application under the name `Pinch64-profile`. If there is one already, rename
+that first to keep it. The original stays as it is, and the two don't share
+progress from then on. Start the portable copy once before you move it. If the
+old profile knew a file or the games folder below the application's folder
+through a link, choose it again after the move.
+
+Everything below the application's folder counts as part of it. If an AppImage
+is in a folder with other things, such as Downloads, move it to a folder of its
+own before you use this mode. Otherwise Pinch64 looks for games from Downloads beside the AppImage
+once you move it.
+
+To back up, copy the application's whole folder while Pinch64 is closed. To
+remove only the application, delete everything but `Pinch64-profile` and your
+own files.
 
 Resize or maximize the window, then close normally to keep that choice
 in the profile. Closing while minimized or in fullscreen keeps the last
@@ -103,13 +118,23 @@ where available and uses a square focus outline.
    The file manager must allow Copy. Pinch64 leaves the file in place.
    Native Wayland windows do not support file drops.
 2. If a ZIP or 7z archive contains several games, use Up or Down to
-   highlight one. Press Enter to open it. Escape cancels. An archive
-   containing a single game opens directly. While **Opening game…** is
-   visible, press Escape or choose **Cancel** to stop loading.
-3. Use the controls below. Press Escape to pause and choose **Resume** to
+   highlight one. Press Enter to open it or Escape to leave the list.
+   An archive containing a single game opens directly.
+3. To cancel a normal launch, press Escape or choose **Cancel** on the
+   **Opening game…** screen. Check that Home returns. Play can start
+   before the screen changes, so Escape may pause the game instead.
+   Choose **End game** from the pause menu to stop. This won't undo
+   changes to the cartridge save or a shared Controller Pak.
+4. Use the controls below. Press Escape to pause and choose **Resume** to
    continue. F11 or Alt+Enter toggles fullscreen during a session.
-4. Save inside the game. Wait for any pending writes. Choose **End game**
+5. Save inside the game. Wait for any pending writes. Choose **End game**
    from the pause menu and open the game again with the same profile.
+
+To check a game before it runs, choose **Game setup…** on Home, then
+use **Open paused…** to select the file. A cancelled load or archive
+choice here takes you back to Game setup. To leave without playing, wait
+for **Paused** and choose **End game**. Pressing Escape at the pause
+menu can start play.
 
 Home lists up to eight **Recent games**, newest first. A game joins the
 list once its session starts, whether it plays or opens paused to show a
