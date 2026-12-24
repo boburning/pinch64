@@ -113,13 +113,13 @@ AI void fetched(Ctx *c, u32 va, u32 pa) {
 // the line as changed, which only CACHE looks at.
 AI void accessed(Ctx *c, u32 va, u32 pa, u32 changed) {
   u32 *held = &c->data[va >> 4 & 511];
-  const u32 line = (pa >> 4) + 1;
-  if (UNLIKELY((*held & ~CHANGED) != line)) {
-    *held = line;
+  const u32 line = (pa >> 4) + 1, was = *held;
+  *held = was | changed;
+  if (UNLIKELY((was & ~CHANGED) != line)) {
     c->left -= c->data_fill_cost;
     c->data_fills++;
+    *held = line | changed;
   }
-  if (changed) *held |= changed;
 }
 
 // The whole pipeline waits after an instruction that completes. The costs are
@@ -129,32 +129,32 @@ AI void stall(Ctx *c, u32 n) {
   c->stalls += n;
 }
 
-AI int is_load(u32 w) { return (w >> 26 >= 0x20 && w >> 26 <= 0x27) || w >> 26 == 0x37; }
-AI int is_store(u32 w) {
-  const u32 op = w >> 26;
-  return (op >= 0x28 && op <= 0x2e) || op == 0x39 || op == 0x3d || op == 0x3f;
-}
-AI int is_transfer(u32 w) {
-  const u32 op = w >> 26;  // The first two are LDL and LDR.
-  return op == 0x1a || op == 0x1b || is_load(w) || is_store(w) || op == 0x31 || op == 0x35;
-}
+// Sets of major opcodes, one bit each.
+#define OP(n) (1ull << (n))
+enum : u64 {
+  LOADS = 0xffull << 0x20 | OP(0x37),
+  STORES = 0x7full << 0x28 | OP(0x39) | OP(0x3d) | OP(0x3f),
+  // The first two are LDL and LDR.
+  TRANSFERS = OP(0x1a) | OP(0x1b) | LOADS | STORES | OP(0x31) | OP(0x35),
+};
+AI int is_in(u64 set, u32 w) { return set >> (w >> 26) & 1; }
 
 // What W waits for the word after it, outside a delay slot: a load if that
 // names its register, and a store if that uses the data cache.
 AI u32 waits(u32 w, u32 next) {
-  const u32 op = next >> 26;
-  if (is_load(w)) {
+  if (is_in(LOADS, w)) {
     const u32 rt = (w >> 16) & 31;
     const int first = ((next >> 21) & 31) == rt, second = ((next >> 16) & 31) == rt;
-    switch (rt == 0 ? 2 : op) {
+    if (!(first | second) || rt == 0) return 0;
+    switch (next >> 26) {
       case 2: case 3: return 0;  // J, JAL
       case 0x10: case 0x11: return second && ((next >> 21) & 31) < 8;
       case 0x31: case 0x35: case 0x39: case 0x3d: return first;  // rt is an FPR.
       case 0x2f: return first && ((next >> 16) & 31) == 5;
-      default: return first || second;
+      default: return 1;
     }
   }
-  return is_store(w) && is_transfer(next);
+  return is_in(STORES, w) && is_in(TRANSFERS, next);
 }
 // A word that ends a page is taken not to wait.
 AI int ends_page(u64 pc) { return (pc & 0xffc) == 0xffc; }

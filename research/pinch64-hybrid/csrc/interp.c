@@ -32,35 +32,60 @@ AI int arrive(Ctx *c, u64 pc) {
 int hybrid_interpret(Ctx *c) {
   u64 *r = c->r, pc = c->pc;
   const u64 start = completed(c);
+  // Time taken here and not yet in `c->left`, and how much of it was waiting.
+  s64 spent = 0;
+  u32 waited = 0;
+  // The last page of instructions that nothing guarded, and its place in RAM.
+  // An entry of the map that lets loads through stays so until the reference
+  // steps, so the page is looked up once.
+  u64 here = 1;
+  const u8 *code = 0;
   int why;
   for (;;) {
-    if (c->left <= 0) { why = QUANTUM; break; }
-    const u8 *p = fetch(c, pc);
-    if (UNLIKELY(!p)) { why = STEP; break; }
+    if (c->left <= spent) { why = QUANTUM; break; }
+    const u8 *p = code + (pc & 0xffc);
+    const int open = (pc & ~0xffcull) == here;
+    if (UNLIKELY(!open)) {
+      p = fetch(c, pc);
+      if (UNLIKELY(!p)) { why = STEP; break; }
+      if (!(c->map[(u32)pc >> 12] & NO_READ)) {
+        here = pc & ~0xffcull;
+        code = p - (pc & 0xffc);
+      }
+    }
     const u32 w = be32(p);
     const int kind = branch_kind(w);
     if (kind == NOT_BRANCH) {
-      u32 wait = 0;
-      if (w >> 26 >= 0x20 && !ends_page(pc)) {
-        // It is on the page of W. As below, wait for RDP output first.
-        if (UNLIKELY(c->map[(u32)pc >> 12] & NO_READ)) {
-          (void)fetch(c, pc + 4);
-          if (c->publish) { why = STEP; break; }
+      if (w >> 26 >= 0x20) {
+        u32 wait = 0;
+        if (!ends_page(pc)) {
+          // It is on the page of W. As below, wait for RDP output first.
+          if (UNLIKELY(!open) && c->map[(u32)pc >> 12] & NO_READ) {
+            (void)fetch(c, pc + 4);
+            if (c->publish) { why = STEP; break; }
+          }
+          wait = waits(w, be32(p + 4));
         }
-        wait = waits(w, be32(p + 4));
+        if (UNLIKELY(!op(c, r, w, 1))) { why = STEP; break; }
+        spent += wait;
+        waited += wait;
+      } else if (UNLIKELY(!op(c, r, w, 1))) {
+        why = STEP;
+        break;
       }
-      if (UNLIKELY(!op(c, r, w, 1))) { why = STEP; break; }
-      c->left--;
+      spent++;
       fetched(c, (u32)pc, (u32)(p - c->ram));
-      stall(c, wait);
       pc += 4;
       continue;
     }
     if (kind == REFUSED || ((w >> 26) == 0x11 && !c->cop1)) { why = STEP; break; }
     // Before the branch has any effect, so that waiting for RDP output here
     // leaves nothing half done.
-    const u8 *const next = fetch(c, pc + 4);
-    if (UNLIKELY(c->publish)) { why = STEP; break; }
+    const u8 *next = p + 4;
+    if (UNLIKELY(!open || ends_page(pc))) {
+      next = fetch(c, pc + 4);
+      if (UNLIKELY(c->publish)) { why = STEP; break; }
+    }
     u64 target = pc + 8;
     int run_slot = 1;
     switch (kind) {
@@ -86,7 +111,7 @@ int hybrid_interpret(Ctx *c) {
       why = IDLE;
       break;
     }
-    c->left--;
+    spent++;
     fetched(c, (u32)pc, (u32)(p - c->ram));
     if (run_slot) {
       const u32 s = q ? be32(q) : 0;
@@ -98,12 +123,14 @@ int hybrid_interpret(Ctx *c) {
         why = STEP;
         break;
       }
-      c->left--;
+      spent++;
       fetched(c, (u32)pc + 4, (u32)(q - c->ram));
     }
     pc = target;
     if (arrive(c, pc)) { why = NEXT; break; }
   }
+  c->left -= spent;
+  c->stalls += waited;
   c->pc = pc;
   c->interpreted += completed(c) - start;
   return why;
