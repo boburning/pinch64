@@ -4,7 +4,7 @@
 //! file of the profile. It is a convenience: one that can't be read or written
 //! is only typed again.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use crate::RoomInternet;
@@ -12,12 +12,17 @@ use crate::RoomInternet;
 /// Below the ports that systems hand out by themselves.
 pub const PORT: u16 = 26464;
 
+/// The first ten bits of 100.64.0.0/10.
+const SHARED: u32 = u32::from_be_bytes([100, 64, 0, 0]) >> 22;
+
 /// What the player has to correct.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wrong {
     Address,
     /// It is not one of the internet.
     Private,
+    /// Between a provider and its customers, and in some VPNs.
+    Shared,
     Port,
 }
 
@@ -42,24 +47,26 @@ pub fn read(outside: &str, port: &str) -> Result<RoomInternet, Wrong> {
     if outside.port() == 0 {
         return Err(Wrong::Address);
     }
-    if !is_public(outside.ip()) {
+    // A guest without IPv6 can use an IPv4 address in IPv6 only as IPv4.
+    let ip = outside.ip().to_canonical();
+    let outside = SocketAddr::new(ip, outside.port());
+    if matches!(ip, IpAddr::V4(ip) if u32::from(ip) >> 22 == SHARED) {
+        return Err(Wrong::Shared);
+    }
+    if !is_public(ip) {
         return Err(Wrong::Private);
     }
     Ok(RoomInternet { port, outside })
 }
 
 fn is_public(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
+    match ip {
         IpAddr::V4(ip) => {
-            // Between a provider and its customers, and in some VPNs.
-            let shared = u32::from(ip) >> 22 == u32::from(Ipv4Addr::new(100, 64, 0, 0)) >> 22;
+            // From 224 on, for groups and for nothing yet.
             !(ip.is_private()
                 || ip.is_loopback()
                 || ip.is_link_local()
-                || ip.is_multicast()
-                || ip.is_broadcast()
-                || ip.octets()[0] == 0
-                || shared)
+                || matches!(ip.octets()[0], 0 | 224..))
         }
         // Everything that the internet uses so far.
         IpAddr::V6(ip) => ip.segments()[0] >> 13 == 1,
@@ -116,6 +123,7 @@ mod tests {
             ("2001:db8::7", "[2001:db8::7]:26464", "2001:db8::7"),
             ("[2001:db8::7]", "[2001:db8::7]:26464", "2001:db8::7"),
             ("[2001:db8::7]:9", "[2001:db8::7]:9", "[2001:db8::7]:9"),
+            ("::ffff:203.0.113.7", "203.0.113.7:26464", "203.0.113.7"),
         ] {
             let internet = read(typed, " 26464").unwrap();
             assert_eq!(internet.port, 26464);
@@ -138,12 +146,11 @@ mod tests {
             "192.168.1.20",
             "10.0.0.1:26464",
             "172.31.0.1",
-            "100.64.0.1",
-            "100.127.255.254",
             "169.254.1.1",
             "127.0.0.1",
             "0.0.0.0",
             "224.0.0.1",
+            "240.0.0.1",
             "255.255.255.255",
             "::1",
             "::",
@@ -152,6 +159,9 @@ mod tests {
             "::ffff:192.168.1.20",
         ] {
             assert_eq!(read(inside, "26464"), Err(Wrong::Private), "{inside}");
+        }
+        for shared in ["100.64.0.1", "100.127.255.254", "::ffff:100.64.0.1"] {
+            assert_eq!(read(shared, "26464"), Err(Wrong::Shared), "{shared}");
         }
         assert!(read("100.128.0.1", "26464").is_ok() && read("172.32.0.1", "26464").is_ok());
     }

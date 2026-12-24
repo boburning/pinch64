@@ -94,6 +94,11 @@ in sight in play, and never knock again without its player asking.
 `RoomView::nearby` turns false once the host takes no more of them. The
 invitation works all along.
 
+With `RoomPlan::Host { internet: Some(..), .. }`, the room takes the port that
+the player chose, and the invitation also names the address that a router sends
+on to it. `RoomProblem::Port` says that this computer can't use the port. Leave
+`nearby` off then: a router can make strangers look like local computers.
+
 `Problem::Room` says why there was no room, and the error log names every
 difference between the players.
 

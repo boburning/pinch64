@@ -8,6 +8,7 @@ export component SearchField inherits Rectangle {
     in property <string> label;
     in property <bool> enabled;
     in-out property <string> text <=> input.text;
+    out property <bool> focused: input.has-focus;
     out property <bool> composing: input.preedit-text != "";
     callback edited(string);
     // Down, and Return unless `submit` takes it.

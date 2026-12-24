@@ -352,7 +352,8 @@ impl Desktop {
                 desktop.rooms.use_cheats(None);
             }
             RoomAction::Internet if choosing => {
-                let last = internet::load(&desktop.profile);
+                let last = desktop.rooms.internet;
+                let last = last.or_else(|| internet::load(&desktop.profile));
                 let view = &mut desktop.rooms.view;
                 view.note = SharedString::default();
                 view.invitation = text.into();
@@ -361,13 +362,19 @@ impl Desktop {
                 view.outside =
                     last.map_or_else(Default::default, |last| internet::shown(last).into());
                 view.port = port.to_string().into();
-                let inside = own_addresses().into_iter().find(IpAddr::is_ipv4);
-                view.inside =
-                    inside.map_or_else(Default::default, |inside| inside.to_string().into());
+                // With a VPN, for one, nobody knows which one the router sees.
+                let inside: Vec<_> = own_addresses()
+                    .into_iter()
+                    .filter(IpAddr::is_ipv4)
+                    .collect();
+                view.inside = match inside[..] {
+                    [inside] => inside.to_string().into(),
+                    _ => SharedString::default(),
+                };
                 view.step = RoomStep::Internet;
             }
             RoomAction::UseInternet if desktop.rooms.view.step == RoomStep::Internet => {
-                let (outside, port) = text.rsplit_once(' ').unwrap_or((text, ""));
+                let (outside, port) = text.split_once('\u{1f}').unwrap_or((text, ""));
                 desktop.rooms.view.outside = outside.into();
                 desktop.rooms.view.port = port.into();
                 match internet::read(outside, port) {
@@ -379,6 +386,7 @@ impl Desktop {
                         let text = ui.global::<RoomMessages>();
                         desktop.rooms.view.note = match wrong {
                             internet::Wrong::Address => text.get_not_an_address(),
+                            internet::Wrong::Shared => text.get_shared(),
                             internet::Wrong::Private => text.get_not_public(),
                             internet::Wrong::Port => text.get_not_a_port(),
                         };
@@ -1171,6 +1179,9 @@ mod tests {
         typed(address, "192.168.1.20");
         rig.press("Use for the next game");
         assert_eq!(note(), text.get_not_public());
+        typed(address, "100.64.0.9");
+        rig.press("Use for the next game");
+        assert_eq!(note(), text.get_shared());
         typed(address, "203.0.113.7:40000");
         typed(port, "80");
         rig.press("Use for the next game");
@@ -1238,18 +1249,52 @@ mod tests {
         assert_eq!(plan(), (true, None));
         rig.press("Host over the internet…");
         assert_eq!(last(address), "203.0.113.7:40000");
-        // In a small window, everything can be reached.
+        // Spaces around a pasted number don't matter, nor what is kept.
+        typed(port, "5000 ");
+        std::fs::remove_file(rig.app.borrow().profile.join("internet.txt")).unwrap();
+        rig.press("Use for the next game");
+        assert_eq!(plan(), (false, Some(internet)));
+        std::fs::remove_file(rig.app.borrow().profile.join("internet.txt")).unwrap();
+        rig.press(row);
+        assert_eq!(
+            (&*last(address), &*last(port)),
+            ("203.0.113.7:40000", "5000")
+        );
+        rig.press("Play on this network only");
+        // In a small window, the keyboard brings everything into sight.
         rig.ui
             .window()
             .set_size(slint::LogicalSize::new(420., 400.));
         settle();
-        for _ in 0..3 {
-            rig.tap(Key::Tab);
+        let in_sight = |it: ElementHandle| {
+            let top = it.absolute_position().y;
+            let bottom = top + it.size().height;
+            assert!(top >= 0. && bottom <= 400., "{top} to {bottom}");
+        };
+        rig.tap(Key::Return);
+        in_sight(field(address));
+        for _ in 0..12 {
+            rig.tap(Key::Backspace);
         }
-        settle();
-        let back = rig.find("Back").unwrap();
-        let bottom = back.absolute_position().y + back.size().height;
-        assert!(bottom <= 400., "{bottom}");
+        rig.tap(Key::Return);
+        // The page for the internet has the reason beside the button.
+        let reason = || {
+            ElementHandle::find_by_accessible_label(&rig.ui, &text.get_not_an_address())
+                // Not the one that is only announced.
+                .find(|it| it.size().height > 10.)
+                .unwrap()
+        };
+        in_sight(reason());
+        rig.tap(Key::Tab);
+        in_sight(field(port));
+        rig.tap(Key::DownArrow);
+        in_sight(rig.find("Use for the next game").unwrap());
+        rig.tap(Key::Return);
+        in_sight(reason());
+        rig.tap(Key::Tab);
+        in_sight(rig.find("Back").unwrap());
+        rig.tap(Key::Escape);
+        in_sight(rig.find("Host over the internet…").unwrap());
         rig.finish();
     }
 

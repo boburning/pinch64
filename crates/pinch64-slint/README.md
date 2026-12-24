@@ -584,7 +584,8 @@ to the host's computer:
    internet…**. Enter the address that the router has on the internet, which its
    own pages show, and the port. If the port outside is another one than on the
    computer, add it to the address, such as `203.0.113.7:40000`. An IPv6 address
-   of the computer itself works too, if the router lets the port through.
+   of the computer itself works too, if the router lets the port through. With a port, write it as
+   `[2001:db8::7]:40000`.
 3. Choose **Use for the next game**, then **Host a game…**, and send the
    invitation to the other player.
 
