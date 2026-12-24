@@ -689,7 +689,7 @@ M5-05 [#41](https://github.com/boburning/pinch64/issues/41) owns the
 [approved Preview/Stable model](PRODUCT_ROADMAP.md#preview-and-stable-updates).
 This is staged roadmap work. The [current release procedure](DEVELOPMENT.md#preview-releases)
 publishes previews from `main`; Stable publication, release-branch eligibility
-and an in-app updater still need implementation and qualification. In-app
+and an in-app updater that installs still need implementation and qualification. In-app
 updating adds no prerequisite to the existing preview announcement or PC beta.
 
 Keep one normal integration branch, `main`, with versioned release branches
@@ -717,6 +717,12 @@ replace newer game progress with an older backup. Explain rejected snapshots
 under [D31's build-bound state contract](DECISIONS.md); cross-version snapshot
 migration is not promised. Reuse [shipped-artifact qualification](TESTING.md#product-boundary-qualification)
 with representative existing profiles, including channel changes and recovery.
+
+The Slint player has a first part of update discovery: a manual check that names
+the newest published release and opens its page in the browser. It trusts GitHub
+over HTTPS, builds the page's address from the checked tag and downloads
+nothing. Automatic checks, a channel choice, skipping a version and signed
+updates keep the acceptance above.
 
 Use the existing GitHub release/site infrastructure and authorized capacity.
 Keep updater-library and package-format choices open until the actual bundle,

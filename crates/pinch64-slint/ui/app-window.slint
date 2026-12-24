@@ -142,6 +142,16 @@ component PlayNotice inherits Text {
     accessible-role: text;
 }
 
+// `unpublished` is a build that no release has.
+export enum UpdateStep { idle, asking, newest, newer, unpublished, failed }
+export struct UpdateView {
+    step: UpdateStep,
+    newest: string,
+    own: string,
+    // The newest release's page, if it is worth a visit.
+    page: string,
+}
+
 export component AppWindow inherits Window {
     in property <length> text-size <=> root.default-font-size;
     in property <Screen> screen;
@@ -190,6 +200,16 @@ export component AppWindow inherits Window {
     in property <RecoveryView> recovery;
     callback review-recovery(string, bool);
     in property <string> settings-warning;
+    in property <UpdateView> updates;
+    callback check-updates();
+    // The browser didn't open for the page of a release.
+    private property <bool> page-unopened;
+    private property <string> update-text: root.page-unopened ? @tr("Couldn’t open your browser. The page is {}", root.updates.page)
+        : root.updates.step == UpdateStep.newest ? @tr("You have the newest release, {}.", root.updates.newest)
+        : root.updates.step == UpdateStep.newer ? @tr("{} is out. You have {}.", root.updates.newest, root.updates.own)
+        : root.updates.step == UpdateStep.unpublished ? @tr("The newest release is {}. This Pinch64 isn’t one of the published builds.", root.updates.newest)
+        : root.updates.step == UpdateStep.failed ? @tr("GitHub didn’t answer. Check your internet connection, or try again later.")
+        : "";
     in property <image> game-image;
     in property <image> app-icon: @image-url("brand/pinch64-256.png");
     in property <image> light-wordmark: @image-url("brand/pinch64-flat.svg");
@@ -966,6 +986,31 @@ export component AppWindow inherits Window {
                                     init => { if (root.report.return-focus) { self.focus(); } }
                                     clicked => { root.report-action(ReportAction.show, ""); }
                                 }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
+                                    viewport: home.bounds;
+                                    reveal(position, size) => { home.reveal(position, size); }
+                                    caption: root.updates.step == UpdateStep.asking ? @tr("Checking for updates…")
+                                        : root.updates.page != "" ? @tr("Open the page of {}…", root.updates.newest)
+                                        : @tr("Check for updates");
+                                    description: root.update-text;
+                                    enabled: !root.busy;
+                                    clicked => {
+                                        // The app ignores a press while it asks.
+                                        if (root.updates.page == "") {
+                                            root.check-updates();
+                                        } else {
+                                            root.page-unopened = !Platform.open-url(root.updates.page);
+                                        }
+                                    }
+                                }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed && root.update-text != "" : Text {
+                                    horizontal-alignment: Theme.reading;
+                                    text: root.update-text;
+                                    color: root.page-unopened || root.updates.step == UpdateStep.failed ? Theme.error : Theme.secondary;
+                                    wrap: word-wrap;
+                                    accessible-role: text;
+                                    accessible-label: self.text;
+                                }
                                 if root.screen.failed : WrappedButton {
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
@@ -987,6 +1032,10 @@ export component AppWindow inherits Window {
             }
         }
     }
+
+    // The answer comes under the focused button, which a screen reader has
+    // already read. Asking again empties it, so the same one is spoken again.
+    Announcement { text: root.screen.home ? root.update-text : ""; }
 
     // A hotkey result such as "State saved" is shown over the game or on
     // the pause menu, away from focus. A new announcer speaks it, so each

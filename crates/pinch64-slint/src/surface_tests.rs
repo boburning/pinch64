@@ -4205,3 +4205,85 @@ fn recent_games_on_home() {
         b"damaged"
     );
 }
+
+#[test]
+fn update_row_on_home() {
+    i_slint_backend_testing::init_no_event_loop();
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = asked.clone();
+    ui.on_check_updates(move || count.set(count.get() + 1));
+    ui.show().unwrap();
+    settle();
+    button(&ui, "Check for updates").invoke_accessible_default_action();
+    assert_eq!(asked.get(), 1);
+
+    let view = |step, page: &str| UpdateView {
+        step,
+        newest: "0.1.0-preview.15".into(),
+        own: "0.1.0-preview.14".into(),
+        page: page.into(),
+    };
+    let page = "https://github.com/boburning/pinch64/releases/tag/v0.1.0-preview.15";
+    let open = "Open the page of 0.1.0-preview.15…";
+    for (step, page, caption, text) in [
+        (UpdateStep::Asking, "", "Checking for updates…", ""),
+        (
+            UpdateStep::Newer,
+            page,
+            open,
+            "0.1.0-preview.15 is out. You have 0.1.0-preview.14.",
+        ),
+        (
+            UpdateStep::Unpublished,
+            page,
+            open,
+            "The newest release is 0.1.0-preview.15. This Pinch64 isn’t one of the published builds.",
+        ),
+        (
+            UpdateStep::Newest,
+            "",
+            "Check for updates",
+            "You have the newest release, 0.1.0-preview.15.",
+        ),
+        (
+            UpdateStep::Failed,
+            "",
+            "Check for updates",
+            "GitHub didn’t answer. Check your internet connection, or try again later.",
+        ),
+    ] {
+        ui.set_updates(view(step, page));
+        settle();
+        let row = button(&ui, caption);
+        assert_eq!(row.accessible_description().unwrap(), text);
+        // On the page, and for a screen reader that is on the row already.
+        if !text.is_empty() {
+            let shown = ElementHandle::find_by_accessible_label(&ui, text).count();
+            assert_eq!(shown, 2, "{text}");
+        }
+        // Only a release worth a visit is opened, and it isn't asked for.
+        asked.set(0);
+        row.invoke_accessible_default_action();
+        assert_eq!(asked.get(), i32::from(page.is_empty()), "{caption}");
+    }
+
+    // Nothing is said about it over a game.
+    ui.set_screen(Screen {
+        playing: true,
+        ..Default::default()
+    });
+    settle();
+    let text = "GitHub didn’t answer. Check your internet connection, or try again later.";
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&ui, text).count(),
+        0
+    );
+}
