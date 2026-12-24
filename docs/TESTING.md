@@ -4842,8 +4842,9 @@ cost, throughput and peak memory, deadline misses, audio underruns and
 corrections, checkpoint size/history, rollback/stall frequencies and depth,
 time to join/recover, bandwidth and relay egress. Keep guest fields, game
 updates and presented frames distinct. Use recorded network traces and
-identical modes for delay/rollback and fixed/Auto comparisons. Define budgets
-from the tested support floor and workload before promising a rollback
+identical modes to compare delay with rollback. For releases with Auto
+quality, compare it with fixed native under the same conditions. Define
+budgets from the tested support floor and workload before promising a rollback
 window or player count across hosts. Include multi-hour gameplay stability for
 long-running claims, with counters for drift, retained history and growth.
 
@@ -5025,7 +5026,8 @@ different amounts of gameplay when VI cadence changes. Trace runs explain behavi
 and remain separate from timing runs. Adopt, narrow, defer or reject each optional
 mechanism on its measured increment, without requiring unavailable arms to pass.
 
-Test the shared automatic-quality policy using synthetic traces for sustained
+For the [later Auto controller](IMPLEMENTATION_PLAN.md#adaptive-quality-evidence)
+(M6-27), test the shared policy using synthetic traces for sustained
 CPU/GPU pressure, transient/recurring stalls, recovery, missing metrics, scene
 changes, stale acknowledgments, manual overrides, and threshold noise. Keep host
 clocks, I/O, platform mutation, and canonical guest state outside pure decisions.
@@ -5039,10 +5041,11 @@ pixel-identical; native state and retained visual history address different risk
 Unqualified live scaling stays unavailable or launch-only. Fixed-scale/launch-only
 success does not qualify a live transition.
 
-Measure useful fixed configurations against automatic behavior on the selected
-host classes. Qualify sustained thermal/power behavior for an Android release and
-frontend ownership/missing metrics for libretro. Do not add long thermal tests to
-every PR or reduce guest accuracy/timing to reach an arbitrary performance target.
+When a release enables Auto, compare it with useful fixed configurations
+on the selected host classes. Qualify sustained thermal/power behavior for
+an Android release and frontend ownership/missing metrics for libretro.
+Do not add long thermal tests to every PR or reduce guest accuracy/timing
+to reach an arbitrary performance target.
 
 ### External performance comparisons
 
@@ -5107,7 +5110,7 @@ Use two Pinch64 comparisons when changing execution defaults.
 | Frame pacing and stutter | Timestamp delivery/actual presentation when available. Report frame interval distribution, missed deadlines and burst length with CPU/RSP, pipeline compilation, transfers, GPU waits and intentional waiting separated. Exercise fullscreen/windowed or relevant fixed/variable refresh modes when claimed, including a game with irregular cadence. Use intended presentation cadence and matched baselines to choose tolerances. |
 | Audio continuity and A/V sync | Measure guest PCM and AI progress before resampling. During normal paced output record host underruns, gaps, queue occupancy, resampler behavior and A/V marker offset over time. No accumulating drift at steady pace. Check bounded buffering and recovery after a representative host stall or audio-device change. Record phase resets and paused/speculative intervals separately. |
 | End-to-end input latency | Measure from a physical button or controlled event to visible output with a timestamped capture or suitable instrument. Use traces to attribute poll, guest observation, queue and display delay. Report distribution, controller transport, display mode and whether the measurement excluded physical stages. Choose the budget from console/game latency, relevant existing comparisons and the measured stability margin. |
-| Sustained resource use | Record CPU/RSP cost, GPU utilization/waits, peak and steady memory, allocation/bandwidth pressure, code/pipeline cache growth and first-use cost. Compare Auto, fixed native and relevant optimized backends under identical workloads. Exercise a representative host slowdown and recovery. On later qualified ARM64/Android devices, add native execution, sustained clocks, thermals and power. |
+| Sustained resource use | Record CPU/RSP cost, GPU utilization/waits, peak and steady memory, allocation/bandwidth pressure, code/pipeline cache growth and first-use cost. Compare relevant optimized backends under identical workloads with a fixed native 1× baseline. The [first PC beta](DECISIONS.md#d32-delivery-boundaries) uses only that setting. When a release enables Auto, compare it with fixed native under the same workloads. Exercise a representative host slowdown and recovery. On later qualified ARM64/Android devices, add native execution, sustained clocks, thermals and power. |
 | Saves and restore | Interrupt a commit at applicable boundaries, including replacement and reopen. Verify the previously committed progress or the complete new commit as defined by the policy, with usable recovery and a single writer. Replay from a selected checkpoint and compare continuation including pending transfers, render and audio. Try invalid states and failed imports while a session and durable saves are present. |
 | Diagnostics and usability | Ask a fresh evaluator to complete the clean workflow and identify a next step from a representative unreadable image, unsupported host capability or unwritable save location. Record completed steps, interventions and confused or blocked decisions. Verify that copied diagnostics identify build/path category, backend and relevant state without including private paths or game/save bytes by default. |
 
