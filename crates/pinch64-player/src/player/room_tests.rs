@@ -1236,13 +1236,13 @@ fn progress_is_written_while_the_link_is_cut_once_it_can_be() {
     };
     let mut host = open(&game, plan);
     let (invite, cut) = behind_a_switch(&invitation(&mut host));
-    let mut guest = open(&game, RoomPlan::Join(invite));
-    until_ran(&host, 20);
     let digest = CartridgeImage::from_bytes(saving_game()).unwrap().sha256();
     let name = digest.map(|byte| format!("{byte:02x}")).concat();
     let file = profile.join("together").join(format!("{name}.sav"));
-    // Something else is in its place.
+    // Something else is in its place, from before the first request.
     std::fs::create_dir(&file).unwrap();
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    until_ran(&host, 20);
     cut.store(true, Ordering::Relaxed);
     let room = |view: &Observation| view.room.clone().unwrap();
     until(&mut host, |view| room(view).away && room(view).unkept);
