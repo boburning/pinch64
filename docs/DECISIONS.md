@@ -463,6 +463,8 @@ Authorized, as headless research with no player change and no product code:
   On December 24 the owner agreed to a trial of one scene and to a draft that lets A3's span lie
   in a scene route, frozen with the game's scoring route. A kit still has to pass the scoring
   route, as [recorded on #1893](https://github.com/boburning/pinch64/issues/1893#issuecomment-8034364671).
+  The owner accepted that draft on December 24, as
+  [recorded on #1893](https://github.com/boburning/pinch64/issues/1893#issuecomment-8035112507).
 - **The base runtime's gate.** Work on the gate in the proposal's [section 7](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)
   runs alongside phase A, not after it. It replaces the adoption proposal, starting with a check on
   the owner's Steam Deck, that the earlier speed-test plan named as its next step. A run on the
