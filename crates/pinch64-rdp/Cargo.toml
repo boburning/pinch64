@@ -8,6 +8,10 @@ description = "paraLLEl-RDP integration boundary for Pinch64"
 build = "build.rs"
 links = "pinch64_parallel_rdp"
 
+[[example]]
+name = "driver-check"
+test = true
+
 [dependencies]
 # Bounded device profiles reused by the local diagnostics.
 serde.workspace = true
@@ -20,3 +24,6 @@ cc = { version = "1.2", features = ["parallel"] }
 [dev-dependencies]
 # Guest-submission fixtures drive the canonical machine's RDP command interface.
 pinch64-core = { path = "../pinch64-core" }
+# Structured fixture observations and the packaged runner's binary checks.
+serde_json.workspace = true
+sha2.workspace = true

@@ -51,6 +51,12 @@ device claims. For memory visibility, exercise the relevant imported and
 mirrored paths with the same guest inputs. Check [actual selection](GRAPHICS_STRATEGY.md#capability-and-automatic-selection)
 after creation or rebuild, since a request can fall back.
 
+The [Vulkan driver check](../tools/package/README.md#vulkan-driver-check)
+packages selected 1× integration fixtures for another PC. Keep the archive
+digest and local report together. Separate a contributor's exact renderer
+result from host publication, Slint presentation, libretro negotiation and
+player qualification.
+
 Use an available trusted local launcher or a separate native checkout.
 Resolve a ref once and record the commit and submodule pins. For working
 changes, explicitly select the on-disk overlay, including tracked edits,

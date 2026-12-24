@@ -210,7 +210,32 @@ pub const fn rgb5(r: u16, g: u16, b: u16) -> u16 {
 /// Creates a renderer, failing loudly when no Vulkan device can run it: these
 /// fixtures need real paraLLEl-RDP execution and have no fallback.
 pub fn renderer() -> Rdp {
-    match Rdp::new(RDRAM_BASE_BYTES) {
+    let result = Rdp::new(RDRAM_BASE_BYTES);
+    // The packaged runner asks for one observation per actual renderer,
+    // including both sides of fixtures that reconstruct a fresh instance.
+    if std::env::var_os("PINCH64_FIXTURE_REPORT").is_some() {
+        use pinch64_rdp::RdpError;
+        use serde_json::json;
+        let observation = match &result {
+            Ok(rdp) => {
+                let d = rdp.device();
+                json!({
+                    "device_name": d.device_name, "vendor_id": d.vendor_id,
+                    "device_id": d.device_id, "device_type": d.device_type,
+                    "api_version": d.api_version, "driver_id": d.driver_id,
+                    "driver_version": d.driver_version, "driver_name": d.driver_name,
+                    "driver_info": d.driver_info, "profile": d.profile,
+                })
+            }
+            Err(error) => json!({
+                "error": error.to_string(),
+                "unsupported": matches!(error, RdpError::LoaderUnavailable | RdpError::NoDevice
+                    | RdpError::DeviceUnsupported | RdpError::Capability(_)),
+            }),
+        };
+        println!("\nPINCH64_FIXTURE {observation}");
+    }
+    match result {
         Ok(rdp) => {
             eprintln!("paraLLEl-RDP device: {}", rdp.device());
             eprintln!("paraLLEl-RDP profile: {}", rdp.device().profile);
