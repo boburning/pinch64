@@ -1837,6 +1837,28 @@ fn bad_arguments_are_rejected() {
     let output = pinch64(&["cartridge", "run", "--fields", "1", "--rdp-draws", rom]);
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("--render"));
+    // Gamma dither is switched off in the renderer's scanout, so the option
+    // needs one. A movie keeps each field's digest and no word of the
+    // option, so neither goes with it.
+    let movie = scratch.0.join("new.movie");
+    let movie = movie.to_str().unwrap();
+    for (arguments, usage) in [
+        (&["--no-vi-gamma-dither"][..], "--render"),
+        (
+            &["--render", "--no-vi-gamma-dither", "--movie-out", movie],
+            "cannot be used with",
+        ),
+        (
+            &["--render", "--no-vi-gamma-dither", "--movie", movie],
+            "cannot be used with",
+        ),
+    ] {
+        let output = pinch64(&[&["cartridge", "run", "--fields", "1"], arguments, &[rom]].concat());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}: {stderr}");
+        assert!(stderr.contains(usage), "{arguments:?}: {stderr}");
+        assert!(output.stdout.is_empty(), "{arguments:?}");
+    }
     // A range beyond RDRAM is not guest memory the session can observe: the
     // report still lists it, and the command fails.
     let (output, json) = run_json(

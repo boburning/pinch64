@@ -567,6 +567,7 @@ class RouteCompare(unittest.TestCase):
             ("expansion_pak", {"expansion_pak": True}),
             ("buffered_eeprom", {"buffered_eeprom": True}),
             ("render_scale", {"render_scale": 2}),
+            ("vi_gamma_dither", {"vi_gamma_dither": False}),
             ("renderer", {"renderer": "another device"}),
             ("cheats", {"cheats": {**cheats, "sha256": "3a" * 32}}),
             ("patches", {"patches": {"original_sha256": "4b" * 32, "applied": []}}),

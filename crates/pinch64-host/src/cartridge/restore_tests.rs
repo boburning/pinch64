@@ -351,3 +351,65 @@ fn replacement_renderers_keep_the_attached_scale() {
     assert!(session.recover_renderer().unwrap());
     assert_eq!(scale(&session), RenderScale::Double, "recovery");
 }
+
+/// The gamma dither choice is display policy. Every renderer the session
+/// builds in place of the attached one keeps it, as it keeps the scale, and
+/// a snapshot is the same bytes with it on or off, so it restores into a
+/// session with the other choice, which keeps its own.
+#[test]
+fn replacement_renderers_keep_the_gamma_dither_choice_and_no_snapshot_holds_it() {
+    use pinch64_rdp::RdpDevice;
+
+    let boot = |dither: bool| {
+        let mut session = CartridgeSession::boot(image(), None).unwrap();
+        let mut renderer = Renderer::new().unwrap();
+        assert!(renderer.rdp().vi_gamma_dither(), "on by default");
+        renderer.set_vi_gamma_dither(dither);
+        assert!(session.attach_renderer(renderer));
+        assert_eq!(session.vi_gamma_dither(), Some(dither));
+        field(&mut session, [31, 0, 0]);
+        session
+    };
+    let mut session = boot(false);
+    let mut dithered = boot(true);
+    let snapshot = session.snapshot().unwrap();
+    assert_eq!(
+        snapshot.to_bytes(),
+        dithered.snapshot().unwrap().to_bytes(),
+        "a snapshot does not hold the choice"
+    );
+
+    session.reset();
+    assert_eq!(session.vi_gamma_dither(), Some(false), "cold boot");
+    field(&mut session, [31, 0, 0]);
+    session.restore(&snapshot).unwrap();
+    assert_eq!(session.vi_gamma_dither(), Some(false), "restore");
+    // The other session takes the same snapshot and stays as it was.
+    dithered.restore(&snapshot).unwrap();
+    assert_eq!(dithered.vi_gamma_dither(), Some(true), "restore");
+
+    assert!(session.detach_renderer());
+    assert_eq!(session.vi_gamma_dither(), None);
+    assert_eq!(session.reattach_renderer(RdpDevice::Own), Ok(true));
+    assert_eq!(
+        session.vi_gamma_dither(),
+        Some(false),
+        "reattach with rebuild"
+    );
+
+    assert!(session.detach_renderer());
+    session.reset();
+    assert_eq!(session.reattach_renderer(RdpDevice::Own), Ok(true));
+    assert_eq!(session.vi_gamma_dither(), Some(false), "fresh reattach");
+
+    // A failed restore leaves recovery pending; recovery keeps the choice.
+    let failure = RenderError::Renderer(pinch64_rdp::RdpError::Internal);
+    assert!(
+        session
+            .prepare_restore_with(&snapshot, |_, _, _, _| Err(failure.clone()))
+            .is_err()
+    );
+    assert!(session.renderer_recovery_pending());
+    assert!(session.recover_renderer().unwrap());
+    assert_eq!(session.vi_gamma_dither(), Some(false), "recovery");
+}

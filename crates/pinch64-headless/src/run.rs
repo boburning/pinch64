@@ -129,6 +129,9 @@ pub struct RunOptions<'a> {
     pub render: bool,
     /// Launch-only rendering scale, 1 or 2. See `pinch64_rdp::RenderScale`.
     pub render_scale: u32,
+    /// Whether scanouts add the VI's gamma dither noise where the guest
+    /// asks for it. Display only: no state file or movie holds it.
+    pub vi_gamma_dither: bool,
     pub rdp_draws: bool,
     pub replay_trace: bool,
     pub roundtrip_after: Option<u32>,
@@ -1110,6 +1113,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             &mut session,
             options.hardware.expansion_pak,
             options.render_scale,
+            options.vi_gamma_dither,
             options.rdp_draws,
             options.format,
         )?;
@@ -2301,6 +2305,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if options.render_scale != 1 {
                 json["render_scale"] = options.render_scale.into();
             }
+            // Present only when switched off, so other reports stay as they were.
+            if !options.vi_gamma_dither {
+                json["vi_gamma_dither"] = false.into();
+            }
             if let Some(report) = checkpoint_report {
                 json["roundtrip"] = report;
             }
@@ -2620,6 +2628,7 @@ fn attach_renderer(
     session: &mut CartridgeSession,
     expansion_pak: bool,
     scale: u32,
+    vi_gamma_dither: bool,
     count_draws: bool,
     format: Format,
 ) -> Result<String, String> {
@@ -2645,6 +2654,8 @@ fn attach_renderer(
     if count_draws {
         renderer.enable_draw_counts();
     }
+    // The session keeps this for every renderer it builds after a restore.
+    renderer.set_vi_gamma_dither(vi_gamma_dither);
     let device = renderer.rdp().device().to_string();
     if !session.attach_renderer(renderer) {
         format.startup_failure(StartupStage::Renderer);
@@ -2658,6 +2669,7 @@ fn attach_renderer(
     _: &mut CartridgeSession,
     _: bool,
     _: u32,
+    _: bool,
     _: bool,
     format: Format,
 ) -> Result<String, String> {
