@@ -21,6 +21,11 @@
 //! 5. host: one zero byte, which opens the room.
 //!
 //! On a difference the host closes the connection in place of its next one.
+//!
+//! A guest whose link was cut opens a new connection with one stream. It sends
+//! the 32-byte [`Key`] and the host nothing, which goes on with the room. A
+//! host that went on alone closes the connection with [`OVER`], and a guest
+//! that did not hear the answer in time with [`AGAIN`].
 
 use std::cell::RefCell;
 use std::convert::Infallible;
@@ -87,7 +92,9 @@ const DIFFERS: u32 = 3;
 const TOO_LATE: u32 = 4;
 const BUSY: u32 = 5;
 const TURNED_AWAY: u32 = 6;
+/// The host went on without the guest that comes back.
 const OVER: u32 = 7;
+/// The guest gave up a try to come back, and makes another one.
 const AGAIN: u32 = 8;
 
 type Stream = (SendStream, RecvStream);
@@ -1116,10 +1123,17 @@ async fn entertain(endpoint: &Endpoint, mut connection: Connection, shared: &Sha
             }
             () = shared.given_up() => {
                 shared.part(Reason::Lost);
-                // A guest who still waits hears that the room is over.
+                // A guest who still waits hears that the room is over, each
+                // time it comes: it may not get the first answer.
+                let tell = async {
+                    loop {
+                        let guest = returned(endpoint, &key).await;
+                        guest.close(OVER.into(), b"");
+                    }
+                };
                 tokio::select! {
-                    guest = returned(endpoint, &key) => guest.close(OVER.into(), b""),
                     () = shared.left() => {}
+                    never = tell => never,
                 }
                 return;
             }

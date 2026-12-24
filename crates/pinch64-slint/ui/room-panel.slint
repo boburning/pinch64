@@ -497,7 +497,10 @@ export component RoomMenu inherits Frame {
     // another one that this player is about to press.
     private property <bool> away: root.room.away && !root.stopped;
     private property <bool> settled;
-    changed away => { root.settled = false; }
+    changed away => {
+        root.settled = false;
+        if (root.away) { root.asking = false; }
+    }
     Timer {
         interval: 700ms;
         running: root.away && !root.settled;
@@ -577,6 +580,11 @@ export component RoomMenu inherits Frame {
                 primary: true;
                 enabled: root.enabled;
                 init => { if (!root.return-to-gamepads) { self.focus(); } }
+                // Some of the other rows, one of which can have the focus,
+                // go away or come with the link. Not once the menu closes with
+                // it, when the game takes the focus.
+                private property <bool> away: root.away;
+                changed away => { if (root.room.menu) { self.focus(); } }
                 clicked => { root.action(RoomAction.resume, ""); }
             }
             if root.away && !root.asking : Action {

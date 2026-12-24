@@ -1515,6 +1515,10 @@ fn a_game_waits_for_a_cut_link_until_a_player_goes_on_alone() {
         until_ran(player, ran + 20);
     }
 
+    // Going on alone does not end a pause by itself.
+    assert!(guest.request(Action::Pause));
+    until(&mut host, paused);
+    until(&mut guest, paused);
     cut.store(true, Ordering::Relaxed);
     until(&mut host, away);
     until(&mut guest, away);
@@ -1522,7 +1526,10 @@ fn a_game_waits_for_a_cut_link_until_a_player_goes_on_alone() {
     let gone = |view: &Observation| view.room.as_ref().unwrap().departed;
     let view = until(&mut host, |view| gone(view).is_some());
     assert_eq!(gone(&view), Some(Reason::Lost));
-    assert!(!away(&view));
+    assert!(!away(&view) && paused(&view));
+    assert!(host.request(Action::Resume));
+    assert!(guest.request(Action::Resume));
+    until(&mut guest, playing);
     let ran = requests(&host);
     until_ran(&host, ran + 20);
     assert!(away(&guest.observe(false)));

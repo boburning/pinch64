@@ -536,9 +536,9 @@ comes up on both computers. The game stands still and goes on by itself, where
 it stopped, soon after they reach each other again. **Keep waiting** closes
 the menu, **Play on without them** goes on alone, and **End game** ends it. The
 other computer also waits like this if Pinch64 was closed there by a crash,
-and a player can't come back into a game that way. After **Play on without
-them** or **End game**, the other computer's player chooses for themselves if
-the connection does not come back.
+and a player can't come back into a game that way. After one computer chose
+**Play on without them** or **End game**, the other one often can't be told, and
+its player has to choose too.
 
 Both computers run the
 game themselves. Should the two games ever stop matching, both stop and say

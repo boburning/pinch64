@@ -20,8 +20,7 @@ use sha2::{Digest, Sha256};
 /// the handshake.
 pub const ALPN: &[u8] = b"pinch64-room/10";
 
-/// How long a silent link lives. A player whose computer or network vanished
-/// is gone after this; until then the other one waits.
+/// How long a silent link lives. After this a room looks for a new one.
 const SILENCE: Duration = Duration::from_secs(5);
 const KEEP_ALIVE: Duration = Duration::from_secs(1);
 

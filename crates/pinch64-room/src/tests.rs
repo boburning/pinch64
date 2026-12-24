@@ -930,7 +930,12 @@ fn a_datagram_no_player_sends_ends_the_link() {
 /// The way between a guest and its host, which a test can cut.
 struct Cable {
     front: SocketAddr,
+    /// Nothing passes.
     cut: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// What the host says takes 50 ms.
+    slow: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// What the host says gets lost.
+    deaf: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Cable {
@@ -938,8 +943,9 @@ impl Cable {
     fn new(inside: SocketAddr) -> Self {
         let relay = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let front = relay.local_addr().unwrap();
-        let cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let is_cut = cut.clone();
+        let switch = || std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (cut, slow, deaf) = (switch(), switch(), switch());
+        let (is_cut, is_slow, is_deaf) = (cut.clone(), slow.clone(), deaf.clone());
         // It ends with the test's process.
         std::thread::spawn(move || {
             let mut outside = None;
@@ -952,18 +958,28 @@ impl Cable {
                 if from != inside {
                     outside = Some(from);
                 }
+                let on = |switch: &std::sync::atomic::AtomicBool| {
+                    switch.load(std::sync::atomic::Ordering::Relaxed)
+                };
+                if from == inside && on(&is_slow) && !on(&is_deaf) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
                 let to = if from == inside {
-                    outside
+                    outside.filter(|_| !on(&is_deaf))
                 } else {
                     Some(inside)
                 };
-                if let Some(to) = to.filter(|_| !is_cut.load(std::sync::atomic::Ordering::Relaxed))
-                {
+                if let Some(to) = to.filter(|_| !on(&is_cut)) {
                     let _ = relay.send_to(&bytes[..length], to);
                 }
             }
         });
-        Self { front, cut }
+        Self {
+            front,
+            cut,
+            slow,
+            deaf,
+        }
     }
 
     fn cut(&self, cut: bool) {
@@ -1052,6 +1068,35 @@ fn a_cut_link_comes_back_and_the_game_goes_on_where_it_stood() {
     }
     both(&mut ours, &mut theirs, request);
     assert_eq!((ours.departed(), theirs.departed()), (None, None));
+}
+
+/// The host lets its guest back in, but the guest does not hear it. The host
+/// must not take that for a guest who left.
+#[test]
+fn a_guest_who_does_not_hear_the_answer_comes_back_again() {
+    let set = |switch: &std::sync::atomic::AtomicBool, on| {
+        switch.store(on, std::sync::atomic::Ordering::Relaxed);
+    };
+    let (cable, mut ours, mut theirs) = cabled();
+    both(&mut ours, &mut theirs, 0);
+    cable.cut(true);
+    until_away(&ours, true);
+    until_away(&theirs, true);
+    set(&cable.slow, true);
+    cable.cut(false);
+    until_away(&ours, false);
+    set(&cable.deaf, true);
+    // Sooner than from silence.
+    let waited = until_away(&ours, true);
+    assert!(waited < Duration::from_secs(4), "{waited:?}");
+    assert!(theirs.away());
+    set(&cable.slow, false);
+    set(&cable.deaf, false);
+    until_away(&ours, false);
+    until_away(&theirs, false);
+    for request in 1..5 {
+        both(&mut ours, &mut theirs, request);
+    }
 }
 
 /// Either player can go on alone. The other one's program can have ended

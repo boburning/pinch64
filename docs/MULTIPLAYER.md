@@ -648,14 +648,15 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   in tries of 2 seconds. It shows a key that both worked out from their first
   connection's TLS secrets, and must find the same certificate. The host
   takes no other guest meanwhile. What the two hold of each other's entries
-  did not change, so the game goes on where it stood, also in a pause.
+  did not change, so the game goes on where it stood, also in a pause. A guest
+  that did not hear that it was let in says so and tries again.
   A new connection is needed because QUIC probes an old one at growing
   intervals: over a loopback relay, a break of 3 or 9 seconds took over 5
   seconds more to notice, and one of 14 or 25 seconds more than 40. There is no limit:
   either player can choose to go on alone, which can't be undone. A host that did
-  so tells the guest if it comes back later. A guest that did so, or a program that
-  ended without a word, leaves the other player waiting until that one
-  chooses too. A guest that the host hears before it noticed the break is
+  so tells the guest whenever it comes back, until its own game ends. A guest that
+  did so, a game that ended while the link was cut, or a program that ended
+  without a word leaves the other player waiting until that one chooses too. A guest that the host hears before it noticed the break is
   refused and tries again.
 - **Parting.** When the other player leaves, or this one goes on alone, the
   remaining entries apply and then the other's ports stay connected
@@ -750,7 +751,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   held and every step of the setup are limited. A datagram that no player
   sends ends the link. Eight connections without the invitation, renewed
   every 5 seconds, can still keep the guest out; the guest then hears that
-  the host is busy.
+  the host is busy. They can also keep out one that tries to come back, which
+  goes on trying.
 
 Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
 the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64

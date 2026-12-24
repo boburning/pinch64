@@ -647,7 +647,9 @@ impl Desktop {
 
 #[cfg(all(test, slint_inspection))]
 mod tests {
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use i_slint_backend_testing::ElementHandle;
     use pinch64_player::MenuCommand;
@@ -1067,6 +1069,37 @@ mod tests {
         rig.finish();
     }
 
+    /// A way to `inside` that nothing passes while the switch is on.
+    fn switched(inside: SocketAddr) -> (SocketAddr, Arc<AtomicBool>) {
+        let relay = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let front = relay.local_addr().unwrap();
+        let cut = Arc::new(AtomicBool::new(false));
+        let is_cut = cut.clone();
+        // It ends with the test's process.
+        std::thread::spawn(move || {
+            let mut outside = None;
+            let mut bytes = [0; 2048];
+            loop {
+                // A socket that is gone gives an error, once.
+                let Ok((length, from)) = relay.recv_from(&mut bytes) else {
+                    continue;
+                };
+                if from != inside {
+                    outside = Some(from);
+                }
+                let to = if from == inside {
+                    outside
+                } else {
+                    Some(inside)
+                };
+                if let Some(to) = to.filter(|_| !is_cut.load(Ordering::Relaxed)) {
+                    let _ = relay.send_to(&bytes[..length], to);
+                }
+            }
+        });
+        (front, cut)
+    }
+
     /// The menu comes up by itself in the middle of play, so a press meant
     /// for the game or for another button must not give up on the other
     /// player.
@@ -1146,6 +1179,38 @@ mod tests {
         play(&room);
         assert!(rig.ui.get_room().menu);
         assert!(rig.find("Restart game…").is_some());
+
+        // Rows go away with the link and come with it, also the one with
+        // the focus. The keys still work.
+        let mut rows = |away: bool, steps: usize| {
+            room.away = away;
+            play(&room);
+            for _ in 0..steps {
+                rig.tap(Key::Tab);
+            }
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(800));
+            settle();
+            room.away = !away;
+            play(&room);
+            rig.tap(Key::Return);
+            assert_eq!(seen.take(), [RoomAction::Resume], "{away} {steps}");
+        };
+        for steps in 0..4 {
+            rows(false, steps);
+        }
+        for steps in 0..3 {
+            rows(true, steps);
+        }
+        // The question goes away too: there is nobody to restart it for.
+        room.away = false;
+        play(&room);
+        rig.press("Restart game…");
+        assert!(rig.find("Restart game?").is_some());
+        room.away = true;
+        play(&room);
+        assert!(rig.find("Connection lost").is_some());
+        rig.tap(Key::Return);
+        assert_eq!(seen.take(), [RoomAction::Resume]);
         rig.finish();
     }
 
@@ -2115,6 +2180,50 @@ mod tests {
         until(&|| paused(&guest));
         guest.press("End game");
         until(&|| !guest.ui.get_room().playing);
+
+        // Another room, over a link that is cut.
+        host.press("Play with another player…");
+        offer(Some(scene.clone()));
+        until(&invited);
+        let mut invite: pinch64_player::Invite = host.ui.get_room().invitation.parse().unwrap();
+        let (way, cut) = switched(invite.addresses[0]);
+        invite.addresses = vec![way];
+        guest.press("Play with another player…");
+        choose(&guest, RoomPlan::Join(invite), Some(scene.clone()));
+        until(&|| playing(&host) && playing(&guest));
+        let away = |rig: &Rig| rig.ui.get_room().away && rig.ui.get_room().menu;
+        cut.store(true, Ordering::Relaxed);
+        until(&|| away(&host) && away(&guest));
+        for rig in [&host, &guest] {
+            assert!(!rig.ui.get_game_focused());
+            assert!(rig.find("Connection lost").is_some());
+        }
+        cut.store(false, Ordering::Relaxed);
+        until(&|| !host.ui.get_room().away && !guest.ui.get_room().away);
+        for rig in [&host, &guest] {
+            assert!(playing(rig));
+            assert!(!rig.ui.get_room().menu);
+            assert!(rig.ui.get_game_focused());
+        }
+        // Going on alone also ends a pause.
+        host.app.borrow_mut().request(&host.ui, Intent::Pause);
+        until(&|| paused(&host) && paused(&guest));
+        cut.store(true, Ordering::Relaxed);
+        until(&|| away(&host) && away(&guest));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(800));
+        settle();
+        guest.press("Play on without them");
+        until(&|| playing(&guest) && guest.ui.get_room().departed);
+        assert!(!guest.ui.get_room().menu && guest.ui.get_game_focused());
+        assert!(paused(&host) && !host.ui.get_room().departed);
+        for rig in [&host, &guest] {
+            if playing(rig) {
+                rig.app.borrow_mut().request(&rig.ui, Intent::Pause);
+                until(&|| paused(rig));
+            }
+            rig.press("End game");
+            until(&|| !rig.ui.get_room().playing);
+        }
         for rig in [host, guest] {
             assert!(!rig.ui.get_room().menu);
             Desktop::finish(rig.app).unwrap();
