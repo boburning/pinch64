@@ -100,8 +100,11 @@ python3 -I -B tools/package/player.py --revision HEAD --out NEW_DIRECTORY --test
   include uncommitted changes in the export.
 - `--tests` runs the player service and generated UI tests with inspection
   enabled **after** staging the production binary. The expected controls
-  and progress cases must appear and pass. This uses a semantic test
-  backend. It cannot establish a native picker or live GPU presentation.
+  and progress cases must appear and pass, including the decision to close a
+  room with unsaved progress. The semantic UI test uses supplied room
+  observations. A separate [two-player test](../../docs/TESTING.md#network-rooms)
+  needs Vulkan and runs in Linux CI. Neither check establishes a native
+  picker or live GPU presentation.
 - `--source` writes the corresponding source with versioned crates from
   the Cargo cache. With `--verify` the script rebuilds it offline under a
   second path with an empty Cargo home and compares the complete player

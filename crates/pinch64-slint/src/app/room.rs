@@ -2308,6 +2308,49 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_room_waits_for_a_save_or_confirmation() {
+        let rig = Rig::new();
+        let see = |phase, unkept| {
+            let room = RoomView {
+                ports: [true, false, false, false],
+                unkept,
+                ..RoomView::default()
+            };
+            rig.see(phase, Pending::None, Problem::None, Some(room));
+        };
+        // Use the window's decision with observations supplied by the rig.
+        let close = || rig.app.borrow_mut().may_close();
+        let asks = || rig.find("End game without saving?").is_some();
+        see(Phase::Playing, true);
+        assert!(!close());
+        assert!(!close()); // A double click is not an answer.
+        see(Phase::Paused, true);
+        settle();
+        assert!(asks() && !rig.app.borrow().rooms.lose);
+        rig.tap(Key::Escape);
+        assert!(!asks() && !rig.app.borrow().rooms.lose);
+
+        // A successful retry removes the question without discarding anything.
+        assert!(!close());
+        see(Phase::Paused, true);
+        settle();
+        assert!(asks());
+        see(Phase::Paused, false);
+        settle();
+        assert!(!asks() && close() && !rig.app.borrow().rooms.lose);
+
+        // A later failure needs its own answer.
+        see(Phase::Paused, true);
+        assert!(!close());
+        rig.app.borrow_mut().rooms.asked = Some(Instant::now() - 2 * SETTLED);
+        assert!(close() && rig.app.borrow().rooms.lose);
+        rig.finish();
+    }
+
+    // The Windows package runner has no Vulkan device. Keep the real
+    // two-player test available there for an explicit run on a Vulkan host.
+    #[cfg_attr(windows, ignore = "requires a Windows Vulkan device")]
+    #[test]
     fn closing_the_window_asks_or_tells_before_progress_is_lost() {
         i_slint_backend_testing::init_no_event_loop();
         for asked in [true, false] {
@@ -2357,7 +2400,10 @@ mod tests {
             let room = host.ui.get_room();
             room.step != RoomStep::Hosting || !room.invitation.is_empty()
         });
-        if host.app.borrow().view.problem == Problem::Renderer && std::env::var_os("CI").is_none() {
+        if !cfg!(windows)
+            && host.app.borrow().view.problem == Problem::Renderer
+            && std::env::var_os("CI").is_none()
+        {
             eprintln!("skipped: no Vulkan device");
             host.finish();
             guest.finish();
