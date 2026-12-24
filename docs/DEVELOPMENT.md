@@ -352,6 +352,33 @@ superseded paths, and temporary workarounds. Do not retain adapters for hypothet
 consumers. Preserve accepted functionality and user data; establish explicit
 upgrade/compatibility contracts before durable external releases.
 
+### Roadmap updates
+
+Use Issues and Project #3 by default when asked to add, prioritize or refine
+work. A roadmap request alone does not start a repository delivery.
+
+1. Search open and recently closed issues and PRs by topic or package ID.
+   Check the relevant cards, claims and dependencies. Read the matching plan
+   row or guide section if needed. Reuse this context across a batch. Widen
+   the search on conflicts, changed inputs or uncertain scope.
+2. Update the owning issue for a refinement, link prerequisites and record
+   a concrete outcome and check. Keep priority and status on the Project.
+   Give an independent proposal its own labeled issue in Backlog. Assign a
+   package ID only when its scope is approved. Preserve existing requirements,
+   evidence and concurrent edits.
+3. Read back the edits and verify affected Project fields through the board
+   or a [fresh snapshot](#project-snapshot). Report links and any gaps.
+   Finish routine tracking here without a branch, separate claim, PR or CI
+   wait. Keep any implementation claim separate.
+
+Group related proposals for the next scope decision. Link them from the
+owning issue so they can be found without a separate backlog document.
+When adopting new package IDs or changing milestone scope, batch related
+plan updates in one reviewed PR. Include a product guide change only where
+it adds durable guidance. Update binding decisions, contracts and release
+conditions with the change that needs them. An issue edit cannot change
+those requirements or stand in for acceptance evidence.
+
 ### Claim and hand off a slice
 
 Check the issue's current scope, relevant claims and open PRs before starting.
@@ -757,6 +784,12 @@ risk and escalate to the required depth before the affected change can pass revi
   conflicting evidence, architectural consequences, or remaining uncertainty
   warrant it.
 
+For roadmap PRs, apply the same thresholds. Mechanical link repairs can be
+low risk. A bounded plan clarification with no contract change normally needs
+independent medium review. Changes to binding acceptance, architecture, CI
+selection or policy need high review. Give the reviewer the relevant diff,
+issue links and affected sections first, expanding as needed.
+
 Choose reviewers by competence, availability, risk, and cost within existing
 account and spending limits. A different model or provider can add value for
 difficult hardware behavior, architectural decisions, conflicting evidence,
@@ -847,13 +880,21 @@ kinds of complete tested merge diff.
   The [site tests](../tools/site/test_build.py) validate and render the live
   inventory. Mixing an inventory edit with any other change runs full CI.
 
-Whitespace, Python tool checks (including offline hook tests), workflow lint, Rust formatting and
-dependency/advisory policy still run on both paths.
-Unknown inputs, deletions, renames, nonregular files, an unexpected checkout or
-an unavailable diff select the full path. A new build or fixture consumer of an
-allowlisted file must remove that input from the allowlist. All `main`,
-scheduled and manual runs retain the full integration baseline. This selection
-does not change independent review or feature acceptance.
+On a `main` push only the Markdown case qualifies. The checked-out commit
+must match the push and have the previous tip as its only parent. The
+selector uses read-only Actions access and the [preview check](../tools/ci/preview_ci.py)
+to require a successful `main` push and matching `Required` job for that
+exact parent. A missing, ambiguous, unfinished, canceled or failed result
+runs the full suite. Consecutive qualifying edits can carry forward verified
+native coverage. Each commit still needs its own repository checks and
+`Required` result. Record reused coverage accurately in the PR handoff.
+
+Whitespace, Python tool checks (including offline hook tests), workflow lint,
+Rust formatting and dependency/advisory policy always run. Unknown inputs,
+deletions, renames, nonregular files, an unexpected checkout or an unavailable
+diff select the full path. A new build or fixture consumer of an allowlisted
+file must remove that input from the allowlist. Scheduled and manual runs
+always run in full. Independent review, release and feature gates still apply.
 
 Dedicated runs cover opt-in native CPU
 execution and Vulkan across the renderer and the host, desktop, headless, and
@@ -923,11 +964,10 @@ equivalent required hosted evidence. Broaden checks for a concrete interaction o
 required gate. Native/device evidence follows [TESTING.md](TESTING.md); a passing
 compile or synthetic diagnostic does not finish unrelated platform qualification.
 
-Cancel superseded automatic revisions of the same PR or `main`; keep manual
-qualification independent. The latest `main` integration run covers the full
-applicable baseline so canceled earlier pushes cannot leave gaps. A canceled run
-does not verify its commit. Failed integration requires repair or revert and
-combined-source verification before further dependent delivery.
+Cancel superseded automatic revisions of the same PR or `main`. Keep manual
+qualification independent. A canceled run cannot verify its commit or supply
+a baseline for the next push. Failed integration requires repair or revert
+and combined-source verification before further dependent delivery.
 
 Freeze the candidate during final checks. Retry a failed job on unchanged inputs
 only for a diagnosed transient; avoid rerunning successful independent work.

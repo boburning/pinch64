@@ -3,12 +3,13 @@
 
 import contextlib
 import io
+import json
 import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import select_checks
 
@@ -115,13 +116,90 @@ class Selection(unittest.TestCase):
         self.commit()
         self.assertTrue(self.native())
 
-    def test_non_pr_events_never_use_path_selection(self):
+    def test_scheduled_manual_and_unknown_events_never_use_path_selection(self):
         self.write("docs/TESTING.md", "changed\n")
         self.commit()
-        for event in ("push", "schedule", "workflow_dispatch", "", "unknown"):
+        for event in ("schedule", "workflow_dispatch", "", "unknown"):
             with self.subTest(event=event), patch.object(select_checks.subprocess, "run") as run:
                 self.assertTrue(self.native(event))
                 run.assert_not_called()
+
+    def push(self, *, before=None, event_changes=None, env_changes=None, api=None):
+        head, parent, *_ = self.git("rev-list", "--parents", "-1", "HEAD").stdout.decode().split()
+        event = dict(ref="refs/heads/main", before=before or parent, after=head, forced=False)
+        event.update(event_changes or {})
+        path = self.root / ".git" / "push.json"
+        path.write_text(json.dumps(event), encoding="utf-8")
+        env = dict(GITHUB_REPOSITORY="boburning/pinch64", GITHUB_REF="refs/heads/main",
+                   GITHUB_SHA=head, GITHUB_EVENT_PATH=str(path))
+        env.update(env_changes or {})
+        with patch.dict(os.environ, env), patch(
+            "wait_for_ci.GitHub", return_value=api,
+        ) as client, contextlib.redirect_stdout(io.StringIO()):
+            result = self.native("push")
+        if api is None:
+            client.assert_not_called()
+        return result
+
+    def test_main_prose_requires_the_successful_parent_push_and_job(self):
+        self.write("docs/TESTING.md", "new prose")
+        self.git("commit", "-qam", "prose")
+        parent = self.git("rev-parse", "HEAD^").stdout.decode().strip()
+        run = dict(id=15, run_attempt=2, path=".github/workflows/ci.yml", event="push",
+                   head_branch="main", head_sha=parent, status="completed", conclusion="success")
+        job = dict(id=16, name="Required", run_id=15, run_attempt=2, head_sha=parent,
+                   status="completed", conclusion="success", completed_at="2026-12-16T12:00:00Z")
+        for runs, jobs, native in (
+            ([run], [job], False),
+            ([], [], True),
+            ([dict(run, status="in_progress", conclusion=None)], [], True),
+            ([dict(run, conclusion="cancelled")], [], True),
+            ([dict(run, conclusion="failure")], [], True),
+            ([dict(run, head_sha="a" * 40)], [job], True),
+            ([run], [], True),
+            ([run], [dict(job, run_attempt=1)], True),
+            ([run], [dict(job, conclusion="failure")], True),
+        ):
+            with self.subTest(runs=runs, jobs=jobs):
+                api = Mock()
+                api.get.side_effect = [dict(total_count=len(runs), workflow_runs=runs),
+                                       dict(total_count=len(jobs), jobs=jobs)]
+                self.assertEqual(self.push(api=api), native)
+                self.assertIn(f"head_sha={parent}", api.get.call_args_list[0].args[0])
+        for error in (OSError(), subprocess.TimeoutExpired("gh", 20), ValueError(), KeyError()):
+            api = Mock()
+            api.get.side_effect = error
+            self.assertTrue(self.push(api=api))
+
+    def test_ineligible_pushes_do_not_look_up_ci(self):
+        self.write("docs/TESTING.md", "merged")
+        self.commit()
+        self.assertTrue(self.push())  # merge, not a single-parent squash
+        self.write("docs/TESTING.md", "squashed")
+        self.git("commit", "-qam", "prose")
+        for key, value in (("GITHUB_REPOSITORY", "other/fork"), ("GITHUB_SHA", "a" * 40),
+                           ("GITHUB_REF", "refs/heads/topic"), ("GITHUB_EVENT_PATH", "missing")):
+            with self.subTest(key=key):
+                self.assertTrue(self.push(env_changes={key: value}))
+        for change in (dict(forced=True), dict(ref="refs/heads/topic"), dict(after="a" * 40)):
+            self.assertTrue(self.push(event_changes=change))
+        self.git("commit", "--allow-empty", "-qm", "empty")
+        self.assertTrue(self.push())
+        for name, content in (("docs/compatibility.json", "added"),
+                              ("docs/compatibility.json", "updated"),
+                              ("crates/core.rs", "code")):
+            self.write(name, content)
+            self.git("add", ".")
+            self.git("commit", "-qm", "non-prose")
+            self.assertTrue(self.push())
+
+    def test_code_followed_by_prose_in_one_push_cannot_hide_the_code(self):
+        before = self.git("rev-parse", "HEAD").stdout.decode().strip()
+        self.write("crates/core.rs", "untested")
+        self.git("commit", "-qam", "code")
+        self.write("README.md", "new prose")
+        self.git("commit", "-qam", "prose")
+        self.assertTrue(self.push(before=before))
 
     def test_missing_or_single_parent_and_empty_diff_require_native_checks(self):
         with contextlib.redirect_stdout(io.StringIO()):
