@@ -76,7 +76,7 @@ dependencyLocking {
 }
 
 dependencies {
-    implementation("androidx.activity:activity-ktx:1.13.0")
+    implementation("androidx.activity:activity-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
     testImplementation("junit:junit:4.13.2")
