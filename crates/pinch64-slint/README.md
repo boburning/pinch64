@@ -922,6 +922,11 @@ Read the file names and advice for each problem. Use Up and Down to
 scroll. Choose **Back** to return to the pause menu. Keep a separate
 copy of any files changed by another program.
 
+If the drive filled before Pinch64 could replace a save, free space on
+that drive. During solo play Pinch64 waits a second before trying that
+file again. **Retry save and end** tries immediately with your latest
+progress.
+
 If the game is still saving, you’ll see **End session…**. Confirming
 discards the unfinished write. To let it finish, choose **Resume** if
 available, wait for the game to finish saving and pause again.
