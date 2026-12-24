@@ -40,9 +40,19 @@ int hybrid_interpret(Ctx *c) {
     const u32 w = be32(p);
     const int kind = branch_kind(w);
     if (kind == NOT_BRANCH) {
+      u32 wait = 0;
+      if (w >> 26 >= 0x20 && !ends_page(pc)) {
+        // It is on the page of W. As below, wait for RDP output first.
+        if (UNLIKELY(c->map[(u32)pc >> 12] & NO_READ)) {
+          (void)fetch(c, pc + 4);
+          if (c->publish) { why = STEP; break; }
+        }
+        wait = waits(w, be32(p + 4));
+      }
       if (UNLIKELY(!op(c, r, w, 1))) { why = STEP; break; }
       c->left--;
       fetched(c, (u32)pc, (u32)(p - c->ram));
+      stall(c, wait);
       pc += 4;
       continue;
     }

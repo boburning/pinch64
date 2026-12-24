@@ -56,6 +56,7 @@ struct Ctx {
     data: *mut u32,
     data_fills: u64,
     data_fill_cost: i64,
+    stalls: u64,
     slot: u32,
     cop1: u32,
     fast_fp: u32,
@@ -719,6 +720,7 @@ impl FlatEngine for Hybrid {
             data: burst.data.as_mut_ptr(),
             data_fills: 0,
             data_fill_cost: burst.data_fill_instructions.into(),
+            stalls: 0,
             slot: burst.slot.is_some().into(),
             cop1: burst.cop1.into(),
             fast_fp: burst.fast_fp.into(),
@@ -755,6 +757,7 @@ impl FlatEngine for Hybrid {
         burst.left = context.left;
         burst.fills = context.fills;
         burst.data_fills = context.data_fills;
+        burst.stalls = context.stalls;
         burst.slot = (context.slot != 0).then_some((context.branch_pc, context.resume_pc));
         let counters = &mut self.code.as_mut().expect("created above").counters;
         counters.interpreted += context.interpreted;

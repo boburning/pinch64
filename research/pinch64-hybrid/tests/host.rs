@@ -246,8 +246,8 @@ fn slot_guest() -> Vec<u32> {
     let pass = words.len();
     words.extend([
         immediate(ADDIU, S1, S1, 1),
-        immediate(ANDI, S1, T3, 0x7f),
-        immediate(ADDIU, T3, T3, 150),
+        immediate(ANDI, S1, T3, 0xff),
+        immediate(ADDIU, T3, T3, 190),
         T2 << 11 | S1 << 16 | 7 << 6 | 2, // srl t2, s1, 7
         immediate(ANDI, T2, T2, 7),
         immediate(ADDIU, T2, T2, 600),
@@ -264,7 +264,7 @@ fn slot_guest() -> Vec<u32> {
     words.extend([
         immediate(BEQ, 0, 0, 1),
         immediate(SW, T4, S1, 0),
-        immediate(ADDIU, 0, T2, 200),
+        immediate(ADDIU, 0, T2, 250),
     ]);
     words.extend(delay(T2));
     again(&mut words, pass);
@@ -1035,22 +1035,29 @@ fn an_interrupt_comes_before_the_device_access_that_finds_it() {
 /// Parts of a tick are carried, so that code costs the same however slices,
 /// requests and snapshots divide it.
 #[test]
-fn instructions_cost_one_and_a_quarter_ticks() {
-    for request in [None, Some(1), Some(7)] {
+fn instructions_cost_what_the_contract_says() {
+    for (quarters, request) in [(4, None), (5, None), (5, Some(1)), (7, Some(7))] {
         let mut run = Run::new(Host {
             guest: list_guest,
             request,
+            options: Options {
+                contract: Contract {
+                    cpu_quarter_ticks: quarters,
+                    ..Contract::default()
+                },
+                ..Options::default()
+            },
             ..Host::default()
         });
         run.run_until(GuestTime::from_ticks(4_000_000));
         let start = (run.machine.observe_cpu().time, run.register(S1));
         run.run_until(GuestTime::from_ticks(5_000_000));
         let ticks = run.machine.observe_cpu().time.ticks() - start.0.ticks();
-        // A pass is six instructions, 30 quarter ticks, and each end can be
-        // within a pass.
+        // A pass is six instructions that do not wait for one another, and
+        // each end can be within a pass.
         let passes = run.register(S1) - start.1;
         assert!(
-            (4 * ticks).abs_diff(30 * passes) <= 32,
+            (4 * ticks).abs_diff(u64::from(6 * quarters) * passes) <= 44,
             "{ticks} in {passes} passes"
         );
     }
@@ -1058,7 +1065,7 @@ fn instructions_cost_one_and_a_quarter_ticks() {
 
 /// The VR4300's instruction cache is direct mapped, with 16 KiB in lines of 32
 /// bytes. A call between two places 16 KiB apart fills both lines each pass,
-/// at 35 instructions of 1.25 ticks each. One line further on, it fills none.
+/// at 44 ticks each. One line further on, it fills none.
 #[test]
 fn a_call_that_shares_a_cache_line_index_pays_for_two_fills() {
     let pass_quarters = |distance: usize, request| {
@@ -1083,9 +1090,9 @@ fn a_call_that_shares_a_cache_line_index_pays_for_two_fills() {
             pass_quarters(0x4000, request),
             pass_quarters(0x4020, request),
         );
-        assert!((apart - 30.0).abs() < 0.1, "{apart} at request {request:?}");
+        assert!((apart - 24.0).abs() < 0.1, "{apart} at request {request:?}");
         assert!(
-            (shared - 30.0 - 2.0 * 35.0 * 5.0).abs() < 0.5,
+            (shared - 24.0 - 2.0 * 44.0 * 4.0).abs() < 0.5,
             "{shared} at request {request:?}"
         );
     }

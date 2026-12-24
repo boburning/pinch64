@@ -17,12 +17,15 @@
 //!   ([`FETCH_LINES`]) also takes the time of [`Contract::fill_instructions`],
 //!   and a load or store whose line is not among those that its data cache
 //!   would hold ([`DATA_LINES`]) that of [`Contract::data_fill_instructions`].
-//!   Uncached code and data count as cached, and a line written back costs
-//!   nothing more. CACHE drops lines from the two records, or adds one for
-//!   Create Dirty Exclusive, and does nothing else. An Index Store Tag drops
-//!   its line whatever the tag, and Fill I fills none. Reference steps neither
-//!   read nor change them. Multiplies and floating point have no cost of
-//!   their own;
+//!   Uncached code and data count as cached, and a fill that replaces a
+//!   changed line costs nothing more. CACHE drops lines from the two records,
+//!   or adds one for Create Dirty Exclusive, and otherwise only takes time. An
+//!   Index Store Tag drops its line whatever the tag, and Fill I fills none.
+//!   Reference steps neither read nor change them;
+//! * integer multiplies and divides, floating-point operations, CACHE, a load
+//!   whose register the next word names and a store before another load or
+//!   store take the clocks that the core charges for them on their own.
+//!   Waits between floating-point instructions are not counted;
 //! * the FPU Inexact flag is not maintained by the engine;
 //! * the CPU runs a slice of up to [`Contract::slice`] ticks, then the RSP
 //!   runs to the same time, then the devices due by then act. A slice ends
@@ -84,9 +87,9 @@ impl Default for Contract {
     fn default() -> Self {
         Self {
             slice: 3072,
-            cpu_quarter_ticks: 5,
-            fill_instructions: 35,
-            data_fill_instructions: 29,
+            cpu_quarter_ticks: 4,
+            fill_instructions: 44,
+            data_fill_instructions: 44,
             rsp_half_ticks: 3,
         }
     }
@@ -154,6 +157,8 @@ pub struct FlatBurst<'a> {
     pub data: &'a mut [u32; DATA_LINES],
     pub data_fill_instructions: u32,
     pub data_fills: u64,
+    /// Other time taken from `left` beyond one for each instruction.
+    pub stalls: u64,
     pub cop1: bool,
     /// Nearest rounding with Inexact not enabled.
     pub fast_fp: bool,
@@ -227,6 +232,8 @@ pub struct FlatStats {
     /// Instruction lines filled.
     pub fills: u64,
     pub data_fills: u64,
+    /// Time in instructions that others of them took beyond one.
+    pub stalls: u64,
     pub steps: u64,
     /// Reference steps by primary opcode.
     pub step_opcodes: [u64; 64],
@@ -249,6 +256,7 @@ impl Default for FlatStats {
             burst_instructions: 0,
             fills: 0,
             data_fills: 0,
+            stalls: 0,
             steps: 0,
             step_opcodes: [0; 64],
             idle_ticks: 0,
@@ -1033,18 +1041,20 @@ impl Machine {
                 .expect("engaged"),
             data_fill_instructions: self.flat_mode.contract.data_fill_instructions,
             data_fills: 0,
+            stalls: 0,
             cop1,
             fast_fp: cop1 && *fcsr & (3 | 1 << 7) == 0,
             full_fpr: cop0.full_fpr_width(),
             fcsr,
         };
         let exit = engine.burst(&mut burst);
-        let (fills, data_fills) = (burst.fills, burst.data_fills);
+        let (fills, data_fills, stalls) = (burst.fills, burst.data_fills, burst.stalls);
         // Fills take time, but only instructions count as retired.
         let time = (left - burst.left).cast_unsigned();
         let count = time
             - fills * u64::from(burst.fill_instructions)
-            - data_fills * u64::from(burst.data_fill_instructions);
+            - data_fills * u64::from(burst.data_fill_instructions)
+            - stalls;
         self.cpu.pc = VirtualAddress(burst.pc);
         self.cpu.delay_slot = burst.slot.map(|(branch, resume)| DelaySlot {
             branch_pc: VirtualAddress(branch),
@@ -1054,6 +1064,7 @@ impl Machine {
         flat.stats.burst_instructions += count;
         flat.stats.fills += fills;
         flat.stats.data_fills += data_fills;
+        flat.stats.stalls += stalls;
         flat.engine = Some(engine);
         self.flat = Some(flat);
         if count != 0 {

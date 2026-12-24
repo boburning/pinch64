@@ -24,6 +24,34 @@ fn accesses(word: u32) -> bool {
 /// CACHE can drop the line that it is in from the record.
 const CACHE: u32 = 0x2f;
 
+/// The most that `stall` in `sem.h` can take for a word.
+fn most(word: u32) -> usize {
+    let (op, rs, function) = (word >> 26, word >> 21 & 31, word & 63);
+    match op {
+        0 => match function {
+            0x18 | 0x19 => 4,
+            0x1a | 0x1b => 36,
+            0x1c | 0x1d => 7,
+            0x1e | 0x1f => 68,
+            _ => 0,
+        },
+        0x11 if rs >= 16 && function < 0x30 => match function {
+            2 => 7,
+            3 | 4 => 57,
+            _ => 4,
+        },
+        CACHE => match word >> 16 & 31 {
+            0x00 => 5,
+            0x01 => 17,
+            0x15 => 10,
+            0x19 => 44,
+            _ => 0,
+        },
+        _ if accesses(word) => 1,
+        _ => 0,
+    }
+}
+
 const MAX_WORDS: usize = 2048;
 const MAX_BLOCK: usize = 64;
 const JUMP_REACH: u32 = 0x2000;
@@ -272,6 +300,10 @@ impl Region {
                 break None;
             }
             match kind(word) {
+                // Its wait depends on a word that the region does not hold.
+                Kind::Plain if accesses(word) && self.word(pc.wrapping_add(4)).is_none() => {
+                    break None;
+                }
                 Kind::Plain => body.push((pc, word)),
                 Kind::Refused(_) => {
                     body.push((pc, word));
@@ -300,7 +332,8 @@ impl Region {
         let words = body.iter().map(|&(_, word)| word).chain(slot);
         writeln!(
             out,
-            "L{start:x}: if (UNLIKELY(c->left < {length} + {} * c->fill_cost + {} * c->data_fill_cost)) {}",
+            "L{start:x}: if (UNLIKELY(c->left < {} + {} * c->fill_cost + {} * c->data_fill_cost)) {}",
+            length + words.clone().map(most).sum::<usize>(),
             (start as usize % LINE / 4 + length).div_ceil(LINE / 4)
                 + words.clone().filter(|word| word >> 26 == CACHE).count(),
             words.filter(|&word| accesses(word)).count(),
@@ -320,6 +353,10 @@ impl Region {
             // instruction of another line take it out.
             if index == 0 || (*pc as usize).is_multiple_of(LINE) || word >> 26 == CACHE {
                 writeln!(out, "  {}", fetched(*pc)).unwrap();
+            }
+            if accesses(*word) && pc & 0xffc != 0xffc {
+                let next = self.word(pc + 4).expect("checked above");
+                writeln!(out, "  stall(c, waits({word:#010x}u, {next:#010x}u));").unwrap();
             }
         }
         let go = |target: u32| {

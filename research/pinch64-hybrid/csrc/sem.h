@@ -22,6 +22,8 @@ typedef int64_t s64;
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
 
 enum { NO_READ = 1, NO_WRITE = 2, UNFILLED = 4 };
+// In a data cache record: the line was written since it was filled.
+enum { CHANGED = 1 << 30 };
 // GUARD_READ and GUARD_WRITE say that deferred RDP output is the only reason
 // for the refusal three bits below, so an exact test can lift it.
 enum { GUARD_READ = NO_READ << 3, GUARD_WRITE = NO_WRITE << 3 };
@@ -49,6 +51,8 @@ typedef struct Ctx {
   u32 *data;
   u64 data_fills;
   s64 data_fill_cost;
+  // Time that instructions took beyond the first, fills apart.
+  u64 stalls;
   u32 slot, cop1, fast_fp, full;
   u32 (*fill)(void *, u32);
   void *fill_with;
@@ -105,21 +109,54 @@ AI void fetched(Ctx *c, u32 va, u32 pa) {
   }
 }
 
-// The same for the data of a load or store. It must complete.
-AI void accessed(Ctx *c, u32 va, u32 pa) {
+// The same for the data of a load or store. It must complete. A store marks
+// the line as changed, which only CACHE looks at.
+AI void accessed(Ctx *c, u32 va, u32 pa, u32 changed) {
   u32 *held = &c->data[va >> 4 & 511];
   const u32 line = (pa >> 4) + 1;
-  if (UNLIKELY(*held != line)) {
+  if (UNLIKELY((*held & ~CHANGED) != line)) {
     *held = line;
     c->left -= c->data_fill_cost;
     c->data_fills++;
   }
+  if (changed) *held |= changed;
 }
+
+// The whole pipeline waits after an instruction that completes. The costs are
+// those of `cpu_stall.rs` in the core.
+AI void stall(Ctx *c, u32 n) {
+  c->left -= n;
+  c->stalls += n;
+}
+
+AI int is_load(u32 w) { return (w >> 26 >= 0x20 && w >> 26 <= 0x27) || w >> 26 == 0x37; }
+AI int is_store(u32 w) {
+  const u32 op = w >> 26;
+  return (op >= 0x28 && op <= 0x2e) || op == 0x39 || op == 0x3d || op == 0x3f;
+}
+AI int is_transfer(u32 w) {
+  return is_load(w) || is_store(w) || w >> 26 == 0x31 || w >> 26 == 0x35;
+}
+
+// What W waits for the word after it, outside a delay slot: a load if that
+// names its register, and a store if that uses the data cache.
+AI u32 waits(u32 w, u32 next) {
+  const u32 op = next >> 26;
+  if (is_load(w)) {
+    const u32 rt = (w >> 16) & 31;
+    const int first = ((next >> 21) & 31) == rt, second = ((next >> 16) & 31) == rt;
+    if (rt == 0 || op == 2 || op == 3 || op == 0x2f) return 0;
+    return op == 0x11 ? second && ((next >> 21) & 31) < 8 : first || second;
+  }
+  return is_store(w) && is_transfer(next);
+}
+// A word that ends a page is taken not to wait.
+AI int ends_page(u64 pc) { return (pc & 0xffc) == 0xffc; }
 
 // Instructions completed, up to a constant.
 AI u64 completed(const Ctx *c) {
   return 0 - (u64)c->left - c->fills * (u64)c->fill_cost -
-         c->data_fills * (u64)c->data_fill_cost;
+         c->data_fills * (u64)c->data_fill_cost - c->stalls;
 }
 
 AI int readable(Ctx *c, u64 va, u32 *pa) {
@@ -131,7 +168,7 @@ AI int readable(Ctx *c, u64 va, u32 *pa) {
 // The last thing that can refuse a load, as `store_at` is for a store.
 AI int load_at(Ctx *c, u64 va, u32 *pa) {
   if (!readable(c, va, pa)) return 0;
-  accessed(c, (u32)va, *pa);
+  accessed(c, (u32)va, *pa, 0);
   return 1;
 }
 
@@ -145,7 +182,7 @@ AI int store_at(Ctx *c, u64 va, u32 *pa, int interpreter) {
     if (!interpreter) return 0;
     c->code_store(c->engine, *pa, 8);
   }
-  accessed(c, (u32)va, *pa);
+  accessed(c, (u32)va, *pa, CHANGED);
   return 1;
 }
 
@@ -242,6 +279,9 @@ AI int fp_s_binary(Ctx *c, u32 w) {
   }
   *c->fcsr &= ~0x0003f000u;
   f[fd] = d;
+  // Zero operands finish early, as does a multiply by a power of two.
+  if (zero32(a) || zero32(b) || (fn == 2 && (!(a & 0x007fffffu) || !(b & 0x007fffffu)))) stall(c, 1);
+  else stall(c, fn <= 1 ? 2 : fn == 2 ? 4 : 28);
   return 1;
 }
 AI int fp_s_compare(Ctx *c, u32 w) {
@@ -273,6 +313,9 @@ AI int fp_d_binary(Ctx *c, u32 w) {
   }
   *c->fcsr &= ~0x0003f000u;
   f[fd] = d;
+  // Zero operands finish early, as does a multiply by a power of two.
+  if (zero64(a) || zero64(b) || (fn == 2 && (!(a & 0x000fffffffffffffull) || !(b & 0x000fffffffffffffull)))) stall(c, 1);
+  else stall(c, fn <= 1 ? 2 : fn == 2 ? 7 : 57);
   return 1;
 }
 AI int fp_d_compare(Ctx *c, u32 w) {
@@ -283,6 +326,15 @@ AI int fp_d_compare(Ctx *c, u32 w) {
   const u32 rel = x < y ? 4 : x == y ? 2 : 0;
   *c->fcsr = (*c->fcsr & ~0x0083f000u) | (fn & rel ? 0x00800000u : 0);
   return 1;
+}
+// Beyond the first clock of a completed conversion, root or sign change.
+AI u32 fp_waits(u32 fmt, u32 fn, u64 a) {
+  if (fmt == 20) return (u32)a ? 4 : 1;
+  if (fmt == 21) return a ? 4 : 1;
+  const int single = fmt == 16;
+  if (fn == 4) return (single ? zero32(a) : zero64(a)) ? 1 : single ? 28 : 57;
+  if (fn == 0x20) return 1;
+  return fn == 5 || fn == 7 || fn == 0x21 ? 0 : 4;
 }
 AI int fp_arith(Ctx *c, u32 w) {
   FP_DECODE
@@ -370,6 +422,7 @@ AI int fp_arith(Ctx *c, u32 w) {
 done:
   *c->fcsr &= ~0x0003f000u;
   f[fd] = d;
+  stall(c, fp_waits(fmt, fn, a));
   return 1;
 }
 
@@ -451,6 +504,7 @@ AI int sp_18(FIELDS) {
     const u64 p = a * (u64)((s64)(b << 29) >> 29);
     *c->hi = sx((u32)(p >> 32));
     *c->lo = sx((u32)p);
+    stall(c, 4);
     return 1;
   }
 }
@@ -461,6 +515,7 @@ AI int sp_19(FIELDS) {
     const u64 p = (u64)(u32)a * (u32)b;
     *c->hi = sx((u32)(p >> 32));
     *c->lo = sx((u32)p);
+    stall(c, 4);
     return 1;
   }
 }
@@ -472,6 +527,7 @@ AI int sp_1a(FIELDS) {
     const s64 n = (s32)a, d = (s64)b;
     *c->lo = sx((u32)(n / d));
     *c->hi = sx((u32)(n % d));
+    stall(c, 36);
     return 1;
   }
 }
@@ -480,6 +536,7 @@ AI int sp_1b(FIELDS) {
   if ((w & 0xffc0) || (u32)b == 0) return 0;
     *c->lo = sx((u32)a / (u32)b);
     *c->hi = sx((u32)a % (u32)b);
+    stall(c, 36);
     return 1;
 }
 AI int sp_1c(FIELDS) {
@@ -489,6 +546,7 @@ AI int sp_1c(FIELDS) {
     const __int128 p = (__int128)(s64)a * (s64)b;
     *c->hi = (u64)((unsigned __int128)p >> 64);
     *c->lo = (u64)p;
+    stall(c, 7);
     return 1;
   }
 }
@@ -499,6 +557,7 @@ AI int sp_1d(FIELDS) {
     const unsigned __int128 p = (unsigned __int128)a * b;
     *c->hi = (u64)(p >> 64);
     *c->lo = (u64)p;
+    stall(c, 7);
     return 1;
   }
 }
@@ -507,6 +566,7 @@ AI int sp_1e(FIELDS) {
   if ((w & 0xffc0) || b == 0 || b == ~0ull) return 0;
     *c->lo = (u64)((s64)a / (s64)b);
     *c->hi = (u64)((s64)a % (s64)b);
+    stall(c, 68);
     return 1;
 }
 AI int sp_1f(FIELDS) {
@@ -514,6 +574,7 @@ AI int sp_1f(FIELDS) {
   if ((w & 0xffc0) || b == 0) return 0;
     *c->lo = a / b;
     *c->hi = a % b;
+    stall(c, 68);
     return 1;
 }
 AI int sp_20(FIELDS) {
@@ -759,11 +820,21 @@ AI int op_2f(FIELDS) {
   else if (!readable(c, va, &pa)) return 0;
   u32 *const code = &c->fetched[(u32)va >> 5 & 511], *const data = &c->data[(u32)va >> 4 & 511];
   switch (rt) {
-    case 0x00: case 0x08: *code = 0; break;  // Index Invalidate, Index Store Tag
+    case 0x00: stall(c, 5);  // Index Invalidate, and then as Index Store Tag
+    case 0x08: *code = 0; break;
     case 0x10: if (*code == (pa >> 5) + 1) *code = 0; break;  // Hit Invalidate
-    case 0x01: case 0x09: *data = 0; break;
-    case 0x11: case 0x15: if (*data == (pa >> 4) + 1) *data = 0; break;
-    case 0x0d: *data = (pa >> 4) + 1; break;  // Create Dirty Exclusive
+    // Index Writeback Invalidate. Changed lines in a row take 21 ticks each
+    // with a loop of four instructions.
+    case 0x01: stall(c, *data & CHANGED ? 17 : 6); *data = 0; break;
+    case 0x09: *data = 0; break;
+    case 0x0d: *data = ((pa >> 4) + 1) | CHANGED; break;  // Create Dirty Exclusive
+    // Hit Invalidate, Hit Writeback Invalidate and Hit Writeback.
+    case 0x11: case 0x15: case 0x19:
+      if ((*data & ~CHANGED) != (pa >> 4) + 1) break;
+      if (rt == 0x15) stall(c, *data & CHANGED ? 10 : 6);
+      if (rt == 0x19 && *data & CHANGED) stall(c, 44);
+      *data = rt == 0x19 ? *data & ~CHANGED : 0;
+      break;
   }
   return 1;
 }

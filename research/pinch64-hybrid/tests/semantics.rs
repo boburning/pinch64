@@ -336,12 +336,14 @@ impl Bench {
             data: &mut self.data,
             data_fill_instructions: DATA_FILL,
             data_fills: 0,
+            stalls: 0,
             cop1: self.status & CU1 != 0,
             fast_fp,
             full_fpr: self.status & FR != 0,
         };
         let exit = self.engine.burst(&mut burst);
-        let waited = burst.fills * u64::from(FILL) + burst.data_fills * u64::from(DATA_FILL);
+        let waited =
+            burst.fills * u64::from(FILL) + burst.data_fills * u64::from(DATA_FILL) + burst.stalls;
         let count = left - burst.left - waited.cast_signed();
         let left = burst.left;
         (probe.pc, probe.slot) = (burst.pc, burst.slot);
@@ -417,7 +419,9 @@ fn compare(bench: &mut Bench, rng: &mut Rng, first: &FlatProbe, words: &[u32]) -
     let before = (bench.fetched, bench.data);
     let mut bursts = Vec::new();
     let finished = loop {
-        let left = 1 + i64::from(rng.below(40));
+        // Prepared code needs room for its longest waits.
+        let longest = rng.pick(&[40, 400]);
+        let left = 1 + i64::from(rng.below(longest));
         let (exit, count, after) = bench.burst(&mut hybrid, left);
         retired += count as u64;
         bursts.push(Burst {
@@ -496,6 +500,84 @@ fn address(word: u32, probe: &FlatProbe) -> Option<(Option<u32>, u32)> {
     (accesses || matches!(op, 0x1a | 0x1b)).then(|| ((op == 0x2f).then_some(rt), address))
 }
 
+/// The bit of a data cache record that says that a store changed the line.
+const CHANGED: u32 = 1 << 30;
+
+/// Clocks beyond the first of an integer or floating-point operation, from
+/// NEC tables 3-12 and 7-14 and the core's measured short cases.
+fn operation_wait(word: u32, probe: &FlatProbe, status: u32) -> i64 {
+    if word >> 26 == 0 {
+        return match word & 63 {
+            0x18 | 0x19 => 4,  // MULT, MULTU
+            0x1a | 0x1b => 36, // DIV, DIVU
+            0x1c | 0x1d => 7,  // DMULT, DMULTU
+            0x1e | 0x1f => 68, // DDIV, DDIVU
+            _ => 0,
+        };
+    }
+    let (format, function) = (word >> 21 & 31, word & 63);
+    if word >> 26 != 0x11 || format < 16 {
+        return 0;
+    }
+    let (ft, fs) = (word as usize >> 16 & 31, word as usize >> 11 & 31);
+    let source = probe.fpr[if status & FR != 0 { fs } else { fs & !1 }];
+    // A value's magnitude, and whether only its exponent is in use.
+    let shape = |bits: u64| match format {
+        16 => (u64::from(bits as u32 & 0x7fff_ffff), bits & 0x7f_ffff == 0),
+        _ => (bits & (u64::MAX >> 1), bits & ((1 << 52) - 1) == 0),
+    };
+    match (format, function) {
+        (20 | 21, _) => {
+            let zero = if format == 20 {
+                source as u32 == 0
+            } else {
+                source == 0
+            };
+            if zero { 1 } else { 4 }
+        }
+        (_, 0..=3) => {
+            let (a, b) = (shape(source), shape(probe.fpr[ft]));
+            let short = a.0 == 0 || b.0 == 0 || function == 2 && (a.1 || b.1);
+            match (short, function, format) {
+                (true, ..) => 1,
+                (_, 0 | 1, _) => 2,
+                (_, 2, 16) => 4,
+                (_, 2, _) => 7,
+                (_, _, 16) => 28,
+                _ => 57,
+            }
+        }
+        (_, 4) if shape(source).0 == 0 => 1,
+        (16, 4) => 28,
+        (_, 4) => 57,
+        // ABS, MOV, NEG, CVT.D and comparisons take one clock.
+        (_, 5 | 6 | 7 | 0x21 | 0x30..) => 0,
+        (_, 0x20) => 1,
+        _ => 4,
+    }
+}
+
+/// NEC 4.6.5 and 4.6.7: a load whose register the next word names, and a store
+/// before another use of the data cache, hold the pipeline for a clock.
+fn next_wait(word: u32, next: u32) -> i64 {
+    let loads = |word: u32| matches!(word >> 26, 0x20..=0x27 | 0x37);
+    let stores = |word: u32| matches!(word >> 26, 0x28..=0x2e | 0x39 | 0x3d | 0x3f);
+    let floats = |word: u32| matches!(word >> 26, 0x31 | 0x35);
+    if stores(word) {
+        return i64::from(loads(next) || stores(next) || floats(next));
+    }
+    let register = word >> 16 & 31;
+    if !loads(word) || register == 0 {
+        return 0;
+    }
+    let (rs, rt) = (next >> 21 & 31, next >> 16 & 31);
+    i64::from(match next >> 26 {
+        2 | 3 | 0x2f => false,
+        0x11 => rs < 8 && rt == register,
+        _ => rs == register || rt == register,
+    })
+}
+
 /// Follow the program one instruction at a time through the reference CPU and
 /// two written-out direct-mapped caches of 512 lines, of 32 bytes for code and
 /// 16 for data. Each burst must end where, and with the time and lines that,
@@ -514,27 +596,62 @@ fn check_time(
         for index in 0..burst.count {
             // Time can run out before a slot only if it starts the burst.
             assert!(left > 0 || index > 0 && probe.slot.is_some());
-            match address(words[(probe.pc - first.pc) as usize / 4], &probe) {
+            let at = (probe.pc - first.pc) as usize / 4;
+            let word = words[at];
+            left -= operation_wait(word, &probe, bench.status);
+            // The word after a slot is not the one below it.
+            if probe.slot.is_none() && probe.pc & 0xffc != 0xffc {
+                let next = words.get(at + 1).copied().unwrap_or_else(|| {
+                    let at = (probe.pc as usize + 4) & 0x1fff_ffff;
+                    u32::from_be_bytes(probe.ram[at..at + 4].try_into().unwrap())
+                });
+                left -= next_wait(word, next);
+            }
+            match address(word, &probe) {
                 None => {}
                 Some((None, at)) => {
                     let line = at / 16;
-                    if data[line as usize % 512] != line + 1 {
-                        data[line as usize % 512] = line + 1;
+                    let held = &mut data[line as usize % 512];
+                    if *held & !CHANGED != line + 1 {
+                        *held = line + 1;
                         left -= i64::from(DATA_FILL);
+                    }
+                    if word >> 26 >= 0x28 && !matches!(word >> 26, 0x31 | 0x35 | 0x37) {
+                        *held |= CHANGED;
                     }
                 }
                 Some((Some(operation), at)) => {
                     let code = &mut lines[at as usize / 32 % 512];
                     let data = &mut data[at as usize / 16 % 512];
+                    let changed = *data & CHANGED != 0;
+                    let hit = *data & !CHANGED == at / 16 + 1;
                     match operation {
                         // Index Invalidate and Index Store Tag.
-                        0x00 | 0x08 => *code = 0,
-                        0x01 | 0x09 => *data = 0,
+                        0x00 | 0x08 => {
+                            *code = 0;
+                            left -= if operation == 0 { 5 } else { 0 };
+                        }
+                        0x01 | 0x09 => {
+                            *data = 0;
+                            left -= match (operation, changed) {
+                                (1, true) => 17,
+                                (1, false) => 6,
+                                _ => 0,
+                            };
+                        }
                         // Hit Invalidate, for data also with Writeback.
                         0x10 if *code == at / 32 + 1 => *code = 0,
-                        0x11 | 0x15 if *data == at / 16 + 1 => *data = 0,
+                        0x11 if hit => *data = 0,
+                        0x15 if hit => {
+                            *data = 0;
+                            left -= if changed { 10 } else { 6 };
+                        }
+                        0x19 if hit => {
+                            *data &= !CHANGED;
+                            left -= if changed { 44 } else { 0 };
+                        }
                         // Create Dirty Exclusive.
-                        0x0d => *data = at / 16 + 1,
+                        0x0d => *data = (at / 16 + 1) | CHANGED,
                         _ => {}
                     }
                 }
@@ -777,18 +894,19 @@ fn mapped_code_is_indexed_by_its_virtual_address() {
 /// is held again at the end.
 #[test]
 fn cache_operations_make_the_next_use_of_a_line_pay() {
-    // The operation, what it names, and the fills of code and data it causes.
-    for (operation, code, fills, data_fills) in [
-        (0x01, false, 0, 1), // Index Writeback Invalidate
-        (0x11, false, 0, 1), // Hit Invalidate
-        (0x15, false, 0, 1), // Hit Writeback Invalidate
-        (0x19, false, 0, 0), // Hit Writeback
-        (0x0d, false, 0, 0), // Create Dirty Exclusive
-        (0x00, true, 1, 0),  // Index Invalidate
-        (0x10, true, 1, 0),  // Hit Invalidate
-        (0x10, false, 0, 0), // of a line not held
+    // The operation, what it names, the fills of code and data it causes, and
+    // its own time for an unchanged line and one that a store changed.
+    for (operation, code, fills, data_fills, waits) in [
+        (0x01, false, 0, 1, [6, 17]), // Index Writeback Invalidate
+        (0x11, false, 0, 1, [0, 0]),  // Hit Invalidate
+        (0x15, false, 0, 1, [6, 10]), // Hit Writeback Invalidate
+        (0x19, false, 0, 0, [0, 44]), // Hit Writeback
+        (0x0d, false, 0, 0, [0, 0]),  // Create Dirty Exclusive
+        (0x00, true, 1, 0, [5, 5]),   // Index Invalidate
+        (0x10, true, 1, 0, [0, 0]),   // Hit Invalidate
+        (0x10, false, 0, 0, [0, 0]),  // of a line not held
     ] {
-        for prepare in [false, true] {
+        for (prepare, changed) in [(false, 0), (true, 0), (false, 1), (true, 1)] {
             let mut bench = Bench::new(prepare, None);
             let mut probe = blank(CODE);
             // CACHE names its own line, which only its own completion holds.
@@ -810,15 +928,27 @@ fn cache_operations_make_the_next_use_of_a_line_pay() {
             bench.fetched.fill(0);
             bench.data.fill(0);
             bench.fetched[code_line % FETCH_LINES] = code_line as u32 + 1;
-            bench.data[data_line % DATA_LINES] = data_line as u32 + 1;
+            bench.data[data_line % DATA_LINES] =
+                (data_line as u32 + 1) | if changed == 1 { CHANGED } else { 0 };
             let held = (bench.fetched, bench.data);
             let native = bench.engine.counters().native;
-            let (exit, count, left) = bench.burst(&mut probe, 100);
+            let (exit, count, left) = bench.burst(&mut probe, 200);
             assert_eq!((exit, count), (FlatExit::Idle, 3));
             assert_eq!(bench.engine.counters().native > native, prepare);
             let waited = fills * i64::from(FILL) + data_fills * i64::from(DATA_FILL);
-            assert_eq!(left, 100 - 3 - waited, "operation {operation:#x}");
-            assert!(held == (bench.fetched, bench.data), "{operation:#x}");
+            let expected = 200 - 3 - waited - waits[changed];
+            assert_eq!(left, expected, "operation {operation:#x}, {changed}");
+            let mut held = held;
+            held.1[data_line % DATA_LINES] = data_line as u32 + 1;
+            // Only a hit invalidate of code or of another line leaves the
+            // mark, and Create Dirty Exclusive makes it.
+            if operation == 0x0d || changed == 1 && matches!(operation, 0x00 | 0x10) {
+                held.1[data_line % DATA_LINES] |= CHANGED;
+            }
+            assert!(
+                held == (bench.fetched, bench.data),
+                "{operation:#x}, {changed}"
+            );
         }
     }
 }
