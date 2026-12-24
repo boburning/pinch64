@@ -2176,7 +2176,8 @@ end 200
 ```
 
 - The first line names the grammar and is exactly `pinch64-route 1`.
-  `program` is required and must name
+  `count reads` did not change that number: a build from before the
+  line refuses a route that has it. `program` is required and must name
   the booted image. `grid COLUMNSxROWS` is optional and defaults to
   `32x24`; each side is from 1 to 64. Every picture in the file is a
   [signature](#headless-cartridge-field-runs) of that grid, as `--shots`
@@ -2230,6 +2231,9 @@ end 200
   last segment's field `F` and stops there, as a script's `end` names the
   first field it does not cover. `end 0` after a wait stops with the
   wait.
+- `count reads` is the first line of a segment whose fields count
+  controller reads and not requests: see
+  [Segments that count controller reads](#segments-that-count-controller-reads).
 - A picture matches when its distance from `SIG` is at most the
   tolerance. `tol` is a decimal with two places from `0.00` to `255.00`,
   in units of mean cell difference: `tol 6.00` allows a distance of 600.
@@ -2252,10 +2256,11 @@ end 200
 `--fields` is the most requests the run may take, as with
 `--until-memory`, and the report has the requests performed. The route
 reads each request's scan-out after the request and chooses only the next
-request's controllers. It reads nothing of the guest and advances no
-time. Take signatures for a route from `--shots` of a run on the machine
-you author on, and tolerances from `--picture-stats` and from the `best`
-distances of a failed run.
+request's controllers. For a segment that counts reads it also takes how
+many times the request read controller 1. It reads nothing else of the
+guest and advances no time. Take signatures for a route from `--shots` of
+a run on the machine you author on, and tolerances from `--picture-stats`
+and from the `best` distances of a failed run.
 
 An action sees only the requests from its armed one on. If its picture
 already shows when it is armed, it matches at once and its `request`
@@ -2264,6 +2269,18 @@ picture appeared: two machines on which it appeared at different
 requests both report the armed request. To record when a picture
 appears, arm its action before the earliest request at which it can
 show, and treat a match at the armed request as no measurement.
+
+To check that a route does not hang on one request, run a copy of it
+with idle requests added, on the same machine: for example a wait armed
+a few fields later, or a few fields more before a press in a segment
+that counts requests. The copy is another file with the same actions.
+Compare the two reports with
+[`route_compare.py --same-actions --align NAME`](../tools/bench/README.md#compare-one-route-on-two-machines),
+where `NAME` is the first action in play. If the route follows the game,
+its later actions come within the window, and the result says that the
+route files differ. A route whose play fails in the copy times input by
+requests where the game times it by its own frames:
+[count reads](#segments-that-count-controller-reads) in that segment.
 
 What else an author runs into:
 
@@ -2307,11 +2324,21 @@ KIND STATUS armed N best request N distance D` (or `best none`)
 otherwise, and `Action NAME KIND not_armed`. `last_request` is in JSON
 only.
 
+A route with at least one segment that counts reads also has `reads` in
+JSON `route`: `segments`, how many such segments had a request,
+`counted`, the reads of controller 1 counted in them, and `late`, how
+many of those came after their request's first read where the script
+gives them other controllers. Text prints `Route reads segments N
+counted N late N` after the action lines. A route without such a segment
+has neither. The report stays `pinch64-cartridge-run` version 2.
+
 `--route-script-out FILE` writes the controllers the route applied as a
 script for `--input`, to a new file with mode 0600 on Unix subject to
 umask: `program`, the `start boot` line of this run, one line per change
 at its request and `end` at the number of requests performed. The
-changes are those applied, a loop's rounds included. It is
+changes are those applied, a loop's rounds included. The script is by
+request for a segment that counts reads too: it has the controllers of
+each request performed. It is
 written however the run ended. An `--input` run of that many `--fields`
 with the same image and options performs the same requests and ends in
 the same state on the same machine:
@@ -2369,12 +2396,121 @@ controllers 2 to 4, tabs and carriage returns resolves to a script the
 test writes out by hand. The reports of one
 route on both machines are also saved and given to
 [`route_compare.py`](../tools/bench/README.md#compare-one-route-on-two-machines), whose counts the test
-derives from the eight requests between the machines. The route
+derives from the eight requests between the machines. A copy of the
+route with one idle request more before its press is compared with
+`--same-actions`, and the answer comes one request later. The route
 state machine and parser have unit tests on hand-written signatures. Not
 covered: a route on two different Vulkan devices, a request without a
 picture in a rendered run, a halt under a route (unit tests only for
-both) and pictures that are close
-but not equal to their signature, since the public guest's are exact.
+both), pictures that are close
+but not equal to their signature, since the public guest's are exact,
+and a request with no read between requests with one in a rendered run
+(unit tests only).
+
+#### Segments that count controller reads
+
+A game samples its controllers once for each of its own frames, and one
+game frame can take one request or several. Input counted in requests is
+input counted in time. When one request is added before it, or a frame
+takes a request longer, the input lands on another game frame, and one
+frame early or late can change play: a strike misses, or a walk steered
+by the camera goes past a door. Tool-assisted movies avoid this with one
+input per controller read. A segment does the same when its first line
+is `count reads`, as the last segment of these lines of a route:
+
+```text
+300 wait menu picture 32x24:HEX tol 6.00 hold 2 max 900
+0 0x1000 0 0
+2 0x0000 0 0
+40 wait play picture 32x24:HEX tol 6.00 max 900
+count reads
+0 0x0000 80 0
+25 0x8000 80 0
+27 0x0000 0 0
+60 wait door picture 32x24:HEX tol 6.00 max 600
+end 0
+```
+
+- The line is exactly `count reads`. It has no field and comes before
+  every other line of its segment. A segment has it at most once. Each
+  segment is still a script of its own, so the next segment counts
+  requests again unless it has the line too.
+- A read is a connected button read of controller 1: the `count` that
+  `--controller-polls` reports for port 1 in a request. The segment's
+  count is the reads completed since its first request, and starts at 0.
+- Every field number of the segment is a value of that count: the
+  fields of its script lines, the field at which a `mark` or its `wait`
+  is armed, a wait's `loop L` and `end F`.
+- Each request has the controllers that the segment's script gives for
+  the count before the request, on all four ports. After the request
+  the count goes up by the reads of controller 1 in it, which can be
+  none.
+- A wait or mark is armed at the first request that begins with the
+  count at or past its field. A request with two reads steps over a
+  field, and an action at that field is armed at the next request.
+- While a wait with `loop L` is pending, the fields `L` to `F - 1` go
+  round by the count: a request that begins at the count `F + j` has
+  the input of field `L + j mod (F - L)`.
+- `end F` stops the run after the request in which the count reaches
+  `F` or passes it.
+- `hold K` and `max N` still count requests. So does every request in
+  the report: `armed_request`, `request`, `last_request` and the
+  request of `best`.
+- Controller 1 stays plugged in. A `FIELD none` line in such a segment
+  is refused, because the reads of an absent controller cannot be
+  counted. `FIELD port P none` is as elsewhere.
+
+The run observes the reads itself. `--controller-polls` is not needed,
+and `fields[].polls` is in the report only with that option. JSON
+`route` then has `reads`, described with the report above. A route
+without `count reads` runs and reports as it did before the line
+existed.
+
+The limits:
+
+- One request holds one value. When a request has two reads and the
+  script gives the second other controllers than the first, both reads
+  saw the first one's. The second is counted as `late`, and the run goes
+  on. The input written for a late read is first seen at the next
+  request, so check `reads.late` before you rely on a frame-exact
+  press. A script line at a count that begins a request is never late.
+- Only the reads of controller 1 are counted, and ports 2 to 4 follow
+  that count. A game that reads controller 1 more than once in a frame,
+  or outside its frames, moves the count with those reads.
+- A segment in which the game never reads controller 1 stays at its
+  field 0. A wait or mark at a later field is never armed, so its `max`
+  never starts, and an `end` past 0 never comes. The run then ends by
+  `--fields` with `budget_exhausted`. There is no status of its own.
+- The picture still decides a wait, after a request, so the first input
+  after a wait is still on the next request.
+- The count is of this run on this machine. The resolved script is by
+  request, as always.
+
+Count requests in the segments for menus, loads and logos. A game there
+may not read the controller at a steady rate, and a wait for the picture
+is what carries the route across machines. Count reads in the segments
+for play, from a wait that play has started, where a press must land on
+one frame of the game.
+
+For `count reads` the question guest of the route tests reads its
+controllers once in each field, twice, or only before it starts the VI.
+A route waits for the
+question by requests and then counts reads. The test takes the reads of
+each request from `--controller-polls` and the input of each read from
+the route's lines, written out by hand, and checks the bytes that the
+guest read from controllers 1 and 2 in each request, the request the
+run ends at, `reads` and the text line. With two reads in a request the
+two reads at which the input changes are late. The same run without
+`--controller-polls` has the same report less `polls`, and its resolved
+script repeats its fields and final state digest. The same lines without
+`count reads` report no `reads`, take eight requests for the eight
+fields whatever they read, and with one read in a request are the same
+run. The guest that never reads in a field leaves the wait unarmed and
+ends with `budget_exhausted`. Unit tests feed the route state machine
+none, one, two and three reads in a request: fields stepped over, a
+loop, the end, late reads on either controller, `max` in requests,
+segments of both kinds in one route, each refusal, and routes without
+the line under any reads.
 
 ## nemu64-test baseline
 

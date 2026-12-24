@@ -2023,6 +2023,28 @@ if several share it. Nothing is left out then: an action that the
 reference matched earlier is one the candidate did not match, and it
 fails as below.
 
+`--same-actions` also compares the reports of two route files, which the
+tool otherwise refuses. Use it for a route and a copy of it with idle
+requests added, the check that a route
+[does not hang on one request](../../docs/TESTING.md#routes):
+
+```sh
+python3 -I tools/bench/route_compare.py --same-actions --align title \
+  "$work/reference.json" "$work/idle-copy.json"
+```
+
+The two files must list the same actions: the same names and kinds in
+the same order, for the same image and grid. Anything else is refused as
+without the option. The verdict and the counts are those of one file.
+The table then has a `Candidate route SHA-256` line after the
+reference's, JSON has `route_files_differ: true` and
+`candidate_route_sha256`, and the last line ends with `, route files
+differ`. With `--counts-only` the line and JSON `route_files_differ`
+remain, without a digest. The tool reads no route file, so it cannot say
+how far the input of the two is the same: a pass says only that the same
+named actions came within the window. With one route file the option
+changes nothing, and without the option the output is as before.
+
 | Verdict | Meaning |
 | --- | --- |
 | `aligned` | The alignment action, matched in both runs. |
@@ -2104,7 +2126,8 @@ machines again.
 The exit status is 0 for a pass and 1 for a failed comparison. It is 2
 for a usage error or files that cannot be compared: a file that is not a
 version 2 report of a `--route` run, a member of the wrong type, reports
-of different route files, images or grids, different action names or
+of different route files without `--same-actions`, of different images
+or grids, different action names or
 order, an `--align` name the route does not have, or a `--window` that
 is not a decimal number without a sign or a leading zero. It is also 2
 for a report that the route runner cannot have written: a matched action
@@ -2139,7 +2162,11 @@ request it is armed at, so the default alignment on it fails by that
 rule with those counts, and the same route without that mark passes.
 Aligned at the question, the mark above it in the file that the
 reference matched at the same request is judged, and the cheat is the
-one launch setting that differs. It needs `python3` on the path. Without
+one launch setting that differs. A copy of the route with one idle
+request more before its press, run on the first machine, is compared
+with `--same-actions`: its answer is one request later, so a window of 1
+is within and a window of 0 is not, and each line ends with `, route
+files differ`. It needs `python3` on the path. Without
 one it prints `SKIPPED` and compares nothing, except in CI, where it
 fails.
 
