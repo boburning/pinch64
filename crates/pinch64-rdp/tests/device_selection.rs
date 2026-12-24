@@ -30,6 +30,7 @@ use pinch64_rdp::{
 const NONE: SelectionFaults = SelectionFaults {
     refuse: 0,
     fail_creation: 0,
+    storage_ceiling: 0,
 };
 
 fn select(refuse: u32, fail_creation: u32) -> Selection {
@@ -38,6 +39,7 @@ fn select(refuse: u32, fail_creation: u32) -> Selection {
         SelectionFaults {
             refuse,
             fail_creation,
+            storage_ceiling: 0,
         },
     )
 }
@@ -86,6 +88,54 @@ fn two_candidates() -> Option<Vec<RefusedDevice>> {
         "{candidates:?}"
     );
     Some(candidates)
+}
+
+#[test]
+fn the_pinned_layout_refuses_thirteen_storage_buffers_and_accepts_fourteen() {
+    // Both rasterizer and ubershader alias storage variables. Count the
+    // distinct set/binding pairs (13 + 1 and 3 + 11, respectively).
+    let capped = |storage_ceiling| {
+        Rdp::new_refusing(
+            RDRAM_BASE_BYTES,
+            SelectionFaults {
+                storage_ceiling,
+                ..NONE
+            },
+        )
+    };
+    let selection = capped(13);
+    assert!(selection.selected_index.is_none());
+    let Some(RdpError::Capability(failure)) = selection.result.err() else {
+        panic!("expected a specific layout refusal");
+    };
+    assert_eq!(failure.stage, "layout");
+    assert_eq!(failure.property, "maxPerStageDescriptorStorageBuffers");
+    assert_eq!((failure.required, failure.available), (14, 13));
+    assert!(!selection.refused.is_empty());
+    assert!(
+        selection
+            .refused
+            .iter()
+            .all(|d| d.reason == RefusalReason::Capability(failure))
+    );
+    eprintln!("controlled refusal: {failure}");
+
+    let rdp = capped(14).result.unwrap();
+    let p = rdp.device().profile;
+    assert_eq!(p.limits.stage_storage_buffers, 14);
+    assert_eq!(p.minimum.layout_storage_buffers, 14);
+    assert_eq!(p.minimum.stage_resources, 16);
+    assert_eq!(p.minimum.push_bytes, 36);
+    assert_eq!(p.minimum.uniform_bytes, 65536);
+    assert_eq!(p.minimum.storage_bytes, 32 << 20);
+    assert_eq!(p.render_scale, 1);
+    let imported = rdp.device().rdram_imported;
+    assert_eq!(p.minimum.group_x, if imported { 64 } else { 256 });
+    assert_eq!(p.minimum.invocations, if imported { 128 } else { 256 });
+    assert_eq!(p.import_fallback.is_none(), imported);
+    assert_eq!(p.shader_bank_sha256.len(), 64);
+    assert_eq!(p.native_source_sha256.len(), 64);
+    eprintln!("controlled boundary: {} {p}", rdp.device());
 }
 
 #[test]

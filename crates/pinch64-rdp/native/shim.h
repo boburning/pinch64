@@ -37,6 +37,66 @@ enum p64_rdp_host_upload_mode
 	P64_RDP_HOST_UPLOAD_DEVICE_DEFAULT = 3
 };
 
+// Names are null or pointers to immutable, NUL-terminated literals in the shim.
+// They never refer to a driver, a frontend, an environment variable or an input.
+struct p64_rdp_check
+{
+	const char *stage;
+	const char *property;
+	uint32_t required;
+	uint32_t available;
+};
+
+struct p64_rdp_limits
+{
+	uint32_t stage_storage_buffers;
+	uint32_t layout_storage_buffers;
+	uint32_t stage_resources;
+	uint32_t descriptor_sets;
+	uint32_t push_bytes;
+	uint32_t uniform_bytes;
+	uint32_t storage_bytes;
+	uint32_t texel_elements;
+	uint32_t invocations;
+	uint32_t group_x;
+	uint32_t group_y;
+	uint32_t shared_bytes;
+	uint32_t dispatch_x;
+	uint32_t dispatch_y;
+	uint32_t dispatch_z;
+	uint32_t image_2d;
+	uint32_t image_layers;
+	uint32_t attachments;
+};
+
+struct p64_rdp_profile
+{
+	struct p64_rdp_limits minimum;
+	struct p64_rdp_limits limits;
+	uint32_t negotiated_api;
+	uint32_t frontend;
+	uint32_t supported;
+	uint32_t enabled;
+	uint32_t graphics_family;
+	uint32_t compute_family;
+	uint32_t transfer_family;
+	uint32_t compute_on_graphics;
+	uint32_t transfer_on_compute;
+	uint32_t scale;
+	uint32_t small_arithmetic;
+	uint32_t subgroup_binning;
+	uint32_t ubershader;
+	uint32_t synchronous;
+	uint32_t async_fallback;
+	uint32_t host_block;
+	uint32_t host_tile;
+	uint32_t subgroup_size;
+	// Why an import was skipped or a mirror would be unsafe, even if import succeeded.
+	struct p64_rdp_check import_check;
+	struct p64_rdp_check mirror_check;
+	struct p64_rdp_check failure;
+};
+
 struct p64_rdp_device_info
 {
 	uint32_t api_version;
@@ -53,6 +113,7 @@ struct p64_rdp_device_info
 	char device_name[256];
 	char driver_name[256];
 	char driver_info[256];
+	struct p64_rdp_profile profile;
 };
 
 enum p64_rdp_refusal_reason
@@ -73,6 +134,8 @@ struct p64_rdp_refusal
 	// The candidate's position in the instance's physical device enumeration.
 	uint32_t enumeration_index;
 	char device_name[256];
+	struct p64_rdp_check failure;
+	struct p64_rdp_check import_check;
 };
 
 // Candidates refused before a device was selected, in the order tried. `total`
@@ -97,7 +160,8 @@ struct p64_rdp_refusals
 // it names an enumerated device, makes that device the only candidate. For
 // diagnostics and tests, bit i of `refuse_mask` fails the i-th candidate's
 // paraLLEl-RDP support check, after its processor is built, and bit i of
-// `fail_creation_mask` fails its device creation. With no candidate left,
+// `fail_creation_mask` fails its device creation. A nonzero storage ceiling
+// lowers the reported stage limit for a diagnostic. With no candidate left,
 // the status is P64_RDP_DEVICE_UNSUPPORTED when some device was created and
 // then refused, and P64_RDP_NO_DEVICE otherwise. Any other failure, or an
 // exception, ends the search with its own status. After the argument checks,
@@ -108,7 +172,8 @@ struct p64_rdp_refusals
 // readback stay at native resolution. A rebuild keeps it.
 int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
                    unsigned host_block_mode, unsigned host_tile_mode, unsigned scale, uint32_t refuse_mask,
-                   uint32_t fail_creation_mask, p64_rdp **out, struct p64_rdp_device_info *info,
+                   uint32_t fail_creation_mask, uint32_t storage_ceiling, p64_rdp **out,
+                   struct p64_rdp_device_info *info,
                    struct p64_rdp_refusals *refusals);
 // Retire the processor, zero the same caller-owned RDRAM allocation, and
 // initialize a fresh processor on the existing Vulkan context and device, so

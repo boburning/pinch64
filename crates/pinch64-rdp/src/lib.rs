@@ -18,6 +18,9 @@ use std::{
 };
 
 mod ffi;
+mod profile;
+
+pub use profile::{CapabilityFailure, DeviceFeatures, DeviceLimits, DeviceProfile, QueuePaths};
 
 pub use ffi::FrontendDevice;
 
@@ -81,6 +84,8 @@ pub enum RdpError {
     NoDevice,
     /// The device lacks features paraLLEl-RDP requires.
     DeviceUnsupported,
+    /// A specific unmet renderer requirement, including failure on a frontend device.
+    Capability(CapabilityFailure),
     AllocationFailed,
     /// An upstream exception or failed upstream call.
     Internal,
@@ -94,6 +99,7 @@ impl fmt::Display for RdpError {
             Self::LoaderUnavailable => "no Vulkan loader is available",
             Self::NoDevice => "no Vulkan device is available",
             Self::DeviceUnsupported => "the Vulkan device does not meet paraLLEl-RDP requirements",
+            Self::Capability(failure) => return write!(f, "Vulkan renderer refused at {failure}"),
             Self::AllocationFailed => "allocation failed",
             Self::Internal => "paraLLEl-RDP reported an internal error",
             Self::InvalidArgument => "invalid paraLLEl-RDP request",
@@ -169,6 +175,8 @@ pub enum RefusalReason {
     DeviceCreation,
     /// It lacks features paraLLEl-RDP requires.
     Unsupported,
+    /// A specific failed check before processor or mirror use.
+    Capability(CapabilityFailure),
 }
 
 /// Candidates [`Rdp::new_refusing`] treats as failing. Bit i of each mask is
@@ -180,6 +188,8 @@ pub struct SelectionFaults {
     pub refuse: u32,
     /// Refused on the failed-device-creation path.
     pub fail_creation: u32,
+    /// Nonzero clamps the real storage buffer limit for all candidates in a test.
+    pub storage_ceiling: u32,
 }
 
 /// The outcome of [`Rdp::new_refusing`].
@@ -219,6 +229,8 @@ pub struct DeviceInfo {
     /// (its mapping is this crate's allocation) rather than mirroring it.
     pub rdram_imported: bool,
     pub import_alignment: u64,
+    /// Negotiated features, checked limits and selected renderer paths.
+    pub profile: DeviceProfile,
     /// Candidates refused before this device was selected, in the order
     /// tried; at most the first 8 are described. Empty on a frontend's
     /// device, which the frontend selects.
@@ -268,6 +280,7 @@ impl fmt::Display for RefusalReason {
             Self::Requested => "requested by caller",
             Self::DeviceCreation => "device creation failed",
             Self::Unsupported => "does not meet paraLLEl-RDP requirements",
+            Self::Capability(failure) => return failure.fmt(f),
         })
     }
 }
@@ -808,6 +821,7 @@ impl Rdp {
                     scale.factor(),
                     faults.refuse,
                     faults.fail_creation,
+                    faults.storage_ceiling,
                     &mut raw,
                     &mut info,
                     refusals,
@@ -831,7 +845,7 @@ impl Rdp {
                 )
             },
         };
-        check(status)?;
+        check_creation(status, &info)?;
         let raw = NonNull::new(raw).ok_or(RdpError::Internal)?;
         let mut device_info = DeviceInfo::from(info);
         device_info.refused = Vec::from(&*refusals);
@@ -868,7 +882,7 @@ impl Rdp {
         // SAFETY: consuming self excludes live mappings. The original allocation
         // stays live through retirement and reuse. Failure drops the renderer
         // without exposing a partially reconstructed command processor.
-        check(unsafe {
+        let status = unsafe {
             ffi::p64_rdp_rebuild(
                 self.raw.as_ptr(),
                 self.rdram.ptr.as_ptr().cast(),
@@ -879,7 +893,8 @@ impl Rdp {
                 uploads.tile as u32,
                 &mut info,
             )
-        })?;
+        };
+        check_creation(status, &info)?;
         let refused = std::mem::take(&mut self.device.refused);
         self.device = info.into();
         self.device.refused = refused;
@@ -1345,6 +1360,15 @@ impl fmt::Display for CommandError {
 
 impl std::error::Error for CommandError {}
 
+fn check_creation(status: i32, info: &ffi::DeviceInfo) -> Result<(), RdpError> {
+    if status == ffi::DEVICE_UNSUPPORTED
+        && let Some(failure) = info.profile.failure.refusal(info.profile.import_check)
+    {
+        return Err(RdpError::Capability(failure));
+    }
+    check(status)
+}
+
 impl From<ffi::DeviceInfo> for DeviceInfo {
     fn from(info: ffi::DeviceInfo) -> Self {
         let text = c_text;
@@ -1360,6 +1384,7 @@ impl From<ffi::DeviceInfo> for DeviceInfo {
             driver_info: text(&info.driver_info),
             rdram_imported: info.rdram_imported != 0,
             import_alignment: info.import_alignment,
+            profile: DeviceProfile::from_device(&info),
             refused: Vec::new(),
         }
     }
@@ -1385,7 +1410,10 @@ impl From<&ffi::Refusals> for Vec<RefusedDevice> {
                 reason: match entry.reason {
                     ffi::REFUSED_BY_CALLER => RefusalReason::Requested,
                     ffi::REFUSED_DEVICE_CREATION => RefusalReason::DeviceCreation,
-                    _ => RefusalReason::Unsupported,
+                    _ => entry
+                        .failure
+                        .refusal(entry.import_check)
+                        .map_or(RefusalReason::Unsupported, RefusalReason::Capability),
                 },
             })
             .collect()
@@ -1538,13 +1566,21 @@ mod host_upload_tests {
         let capabilities = |mode| {
             let rdp =
                 Rdp::with_host_upload_modes(RDRAM_BASE_BYTES, RDRAM_ALIGNMENT, mode, mode).unwrap();
-            (
-                rdp.device().clone(),
-                [
-                    rdp.host_block_probe_stats().unwrap().0,
-                    rdp.host_tile_probe_stats().unwrap().0,
-                ],
-            )
+            let mut device = rdp.device().clone();
+            let probes = [
+                rdp.host_block_probe_stats().unwrap().0,
+                rdp.host_tile_probe_stats().unwrap().0,
+            ];
+            // Both requested modes use the same device. Check the two
+            // policy-dependent observations separately against the probes.
+            let profile = &mut device.profile;
+            assert_eq!(
+                [profile.host_block_eligible, profile.host_tile_eligible],
+                probes
+            );
+            profile.host_block_eligible = false;
+            profile.host_tile_eligible = false;
+            (device, probes)
         };
         let (device, explicit) = capabilities(HostUploadMode::Host);
         let (default_device, default) = capabilities(HostUploadMode::DeviceDefault);
@@ -1582,6 +1618,11 @@ mod import_alignment_tests {
         );
         if rdp.device().import_alignment > ALLOCATION_ALIGNMENT as u64 {
             assert!(!rdp.device().rdram_imported);
+            let fallback = rdp.device().profile.import_fallback.unwrap();
+            if std::env::var("PARALLEL_RDP_ALLOW_EXTERNAL_HOST").is_err() {
+                assert_eq!(fallback.property, "minImportedHostPointerAlignment");
+                assert_eq!(fallback.available, ALLOCATION_ALIGNMENT as u32);
+            }
         }
 
         // Authored RGBA16 fill of a 64×32 framebuffer. Command fields follow
@@ -1778,9 +1819,25 @@ mod frontend_device_tests {
         for device in [RdpDevice::Own, frontend.device()] {
             let mut rdp = Rdp::on_device(RDRAM_BASE_BYTES, &device).unwrap();
             // Device defaults match on this identity, so a negotiated device
-            // must report what the device's own instance reports. Only the
-            // RDRAM import may differ between the two.
+            // must report what the device's own instance reports. Negotiated
+            // API, extensions, queue use and import can differ.
+            let profile = rdp.device().profile;
+            assert_eq!(
+                profile.frontend,
+                matches!(device, RdpDevice::Frontend { .. })
+            );
+            assert!(profile.supported.storage_buffer_8bit && profile.enabled.storage_buffer_8bit);
+            assert!(profile.supported.storage_buffer_16bit && profile.enabled.storage_buffer_16bit);
+            assert!(profile.enabled.render_pass_2);
+            if profile.frontend {
+                assert!(profile.required.khr_8bit_storage && profile.enabled.khr_8bit_storage);
+                assert!(
+                    profile.required.khr_create_renderpass2
+                        && profile.enabled.khr_create_renderpass2
+                );
+            }
             identities.push(DeviceInfo {
+                profile: DeviceProfile::default(),
                 rdram_imported: false,
                 ..rdp.device().clone()
             });

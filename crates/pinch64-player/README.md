@@ -369,7 +369,14 @@ chooser. The report stays local. Review it before sharing.
   guest renderer. A software UI still needs the guest Vulkan path.
 - `backend.guest_vulkan` requires an active session and usable device
   observation. It reports numeric IDs, raw versions, device type and
-  imported or mirrored RDRAM. The report omits device and driver names.
+  imported or mirrored RDRAM. Its [profile](../../docs/GRAPHICS_STRATEGY.md#device-capability-record)
+  records the checked limits, selected paths and any import fallback.
+  A capability refusal at Home can instead include `backend.guest_refusal`
+  with the stage, property and compared values. The report omits device
+  and driver names. For active sessions check `session.timing_contract`
+  (`exact`), `cpu_engine` and `rsp_engine` separately from graphics.
+  Collect graphics identity outside ordinary timing runs. The Slint
+  graphics observer adds a flush.
 - Read `outcome` and `failure_category` before comparing sessions.
   `observed` means no reported failure category. A failing recovery can
   also identify a `recovery_target`. The JSON omits game names, local

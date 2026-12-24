@@ -718,21 +718,26 @@ impl Format {
     // Preserve the original error for local stderr. Never embed paths, script
     // contents or driver messages in the machine-readable result.
     fn startup_failure(self, stage: StartupStage) {
-        if matches!(self, Format::Json) {
+        if let Some(report) = self.startup_report(stage) {
+            println!("{report}");
+        }
+    }
+
+    fn startup_report(self, stage: StartupStage) -> Option<serde_json::Value> {
+        matches!(self, Format::Json).then(|| {
             let outcome = if matches!(stage, StartupStage::Renderer) && !cfg!(feature = "rdp") {
                 result::Outcome::Unsupported
             } else {
                 result::Outcome::Error
             };
-            let report = serde_json::json!({
+            serde_json::json!({
                 "format": "pinch64-cartridge-startup",
                 "version": 1,
                 "outcome": outcome,
                 "stage": stage,
                 "requests_attempted": 0,
-            });
-            println!("{report}");
-        }
+            })
+        })
     }
 }
 

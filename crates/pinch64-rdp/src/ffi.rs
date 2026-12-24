@@ -59,12 +59,85 @@ pub(crate) const REFUSED_DEVICE_CREATION: u32 = 2;
 // P64_RDP_REFUSED_UNSUPPORTED (3) is every other reason.
 pub(crate) const MAX_REFUSALS: usize = 8;
 
+// The shim supplies a pair of static literals or two nulls. Private pointer
+// fields keep other Rust code from constructing a check with borrowed data.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Check {
+    stage: *const c_char,
+    property: *const c_char,
+    required: u32,
+    available: u32,
+}
+
+impl Check {
+    pub fn failure(self) -> Option<super::CapabilityFailure> {
+        if self.stage.is_null() || self.property.is_null() {
+            return None;
+        }
+        // SAFETY: shim.h restricts both non-null pointers to immutable,
+        // NUL-terminated literals with static lifetime. No driver or frontend
+        // string, or pointer into the returned struct, is accepted here.
+        let (stage, property) = unsafe {
+            (
+                std::ffi::CStr::from_ptr(self.stage),
+                std::ffi::CStr::from_ptr(self.property),
+            )
+        };
+        Some(super::CapabilityFailure {
+            stage: stage.to_str().unwrap_or("unknown"),
+            property: property.to_str().unwrap_or("unknown"),
+            required: self.required,
+            available: self.available,
+            import_blocker: None,
+        })
+    }
+
+    pub fn refusal(self, import_check: Self) -> Option<super::CapabilityFailure> {
+        let mut failure = self.failure()?;
+        if failure.stage == "mirror" {
+            failure.import_blocker = import_check.failure().map(|reason| reason.property);
+        }
+        Some(failure)
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct Profile {
+    pub minimum: super::DeviceLimits,
+    pub limits: super::DeviceLimits,
+    pub negotiated_api: u32,
+    pub frontend: u32,
+    pub supported: u32,
+    pub enabled: u32,
+    pub graphics_family: u32,
+    pub compute_family: u32,
+    pub transfer_family: u32,
+    pub compute_on_graphics: u32,
+    pub transfer_on_compute: u32,
+    pub scale: u32,
+    pub small_arithmetic: u32,
+    pub subgroup_binning: u32,
+    pub ubershader: u32,
+    pub synchronous: u32,
+    pub async_fallback: u32,
+    pub host_block: u32,
+    pub host_tile: u32,
+    pub subgroup_size: u32,
+    pub import_check: Check,
+    pub mirror_check: Check,
+    pub failure: Check,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct Refusal {
     pub reason: u32,
     pub enumeration_index: u32,
     pub device_name: [c_char; 256],
+    pub failure: Check,
+    pub import_check: Check,
 }
 
 #[repr(C)]
@@ -75,8 +148,13 @@ pub(crate) struct Refusals {
 }
 
 // shim.cpp checks the same sizes.
-const _: () =
-    assert!(std::mem::size_of::<Refusal>() == 264 && std::mem::size_of::<Refusals>() == 2120);
+const _: () = {
+    assert!(size_of::<Refusal>() == 264 + 2 * size_of::<Check>());
+    assert!(size_of::<Refusals>() == 8 + MAX_REFUSALS * size_of::<Refusal>());
+    assert!(size_of::<super::DeviceLimits>() == 18 * size_of::<u32>());
+    assert!(size_of::<Profile>() == 54 * size_of::<u32>() + 3 * size_of::<Check>());
+    assert!(size_of::<DeviceInfo>() == 808 + size_of::<Profile>());
+};
 
 impl Refusals {
     pub(crate) fn zeroed() -> Self {
@@ -87,6 +165,8 @@ impl Refusals {
                 reason: 0,
                 enumeration_index: 0,
                 device_name: [0; 256],
+                failure: Check::default(),
+                import_check: Check::default(),
             }; MAX_REFUSALS],
         }
     }
@@ -106,6 +186,7 @@ pub(crate) struct DeviceInfo {
     pub device_name: [c_char; 256],
     pub driver_name: [c_char; 256],
     pub driver_info: [c_char; 256],
+    pub profile: Profile,
 }
 
 impl DeviceInfo {
@@ -123,6 +204,7 @@ impl DeviceInfo {
             device_name: [0; 256],
             driver_name: [0; 256],
             driver_info: [0; 256],
+            profile: Profile::default(),
         }
     }
 }
@@ -138,6 +220,7 @@ unsafe extern "C" {
         scale: u32,
         refuse_mask: u32,
         fail_creation_mask: u32,
+        storage_ceiling: u32,
         out: *mut *mut Rdp,
         info: *mut DeviceInfo,
         refusals: *mut Refusals,
