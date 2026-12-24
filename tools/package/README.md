@@ -164,7 +164,11 @@ and a guest in a folder with spaces and non-ASCII names: ending it from
 the pause menu (with `--fullscreen`, which Xvfb without a window manager
 does not apply) and closing the window during play must each exit with 0
 and keep the save, and a missing game must keep its window until it is
-closed, then exit with 3.
+closed, then exit with 3. Last, a copy with the
+[portable marker](../../crates/pinch64-slint/README.md#try-a-profile-beside-the-application)
+plays a guest from its own folder. After that folder is renamed and moved,
+the recent game on Home must play with its save, and no ordinary profile
+may exist.
 
 The Windows candidate workflow extracts to a path containing a space,
 starts Home from another folder, checks loaded CRT paths and closes the

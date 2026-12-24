@@ -387,6 +387,58 @@ def launch(binary, directory, session, timeout=120):
                 player.wait()
 
 
+def portable(binary, directory, session, timeout=120):
+    """Move a portable copy with its game, then resume that game from Home."""
+    from Xlib import X
+
+    folder = directory / "Tragbar é"
+    archive = binary.parent.name == "bin" and (binary.parent.parent / "MANIFEST.json").is_file()
+    if archive:
+        shutil.copytree(binary.parent.parent, folder)
+    else:
+        folder.mkdir()
+        shutil.copy2(binary, folder)
+    program = Path("bin", binary.name) if archive else Path(binary.name)
+    (folder / "pinch64-portable.txt").touch()
+    (folder / "games").mkdir()
+    rom, save, expected = guest(folder / "games", "moved game.z64")
+    save = Path("Pinch64-profile") / save
+    elsewhere = directory / "ordinary"
+    env = player_env() | {"HOME": str(elsewhere), "XDG_DATA_HOME": str(elsewhere / "data")}
+    moved = directory / "new place" / "umbenannt ü"
+    moved.parent.mkdir()
+    for step in ("play", "resume"):
+        with (directory / "portable.log").open("ab") as log:
+            player = subprocess.Popen(
+                [folder / program, *([rom] if step == "play" else [])], cwd=directory,
+                env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            )
+        try:
+            if step == "resume":
+                window = player_window(session, player, timeout)
+                time.sleep(2)
+                session.set_input_focus(window, X.RevertToParent, X.CurrentTime)
+                session.sync()
+                time.sleep(0.5)
+                # From Open game to the recent game, the first after its heading.
+                press(session, ["Tab"] * 4 + ["Return"])
+            window, _ = wait_for_picture(session, player, folder / save, expected, timeout)
+            close_window(session, window)
+            if player.wait(timeout=30) != 0:
+                raise Failure(f"The portable player closed with {player.returncode} ({step})")
+            if (folder / save).read_bytes() != expected:
+                raise Failure(f"Portable progress changed on close ({step})")
+        finally:
+            if player.poll() is None:
+                player.kill()
+                player.wait()
+        if step == "play":
+            folder.rename(moved)
+            folder = moved
+    if (elsewhere / "data" / "Pinch64").exists():
+        raise Failure("The portable player also used the ordinary profile")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path, nargs="?")
@@ -416,6 +468,8 @@ def main():
                     launch(binary, work, session)
                     print("A launched game exited with 0 after End game and after a close, "
                           "and a missing one with 3")
+                    portable(binary, work, session)
+                    print("A portable copy resumed its game from Home after its folder moved")
     except (Failure, ImportError, OSError, ValueError, subprocess.SubprocessError,
             tarfile.TarError, zipfile.BadZipFile) as error:
         print(f"check_player: {error}", file=sys.stderr)
