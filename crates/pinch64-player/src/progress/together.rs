@@ -146,6 +146,13 @@ fn set_aside(path: &Path) -> io::Result<()> {
             _ => {}
         }
     }
+    #[cfg(unix)]
+    for folder in [
+        folder.as_path(),
+        path.parent().expect("a folder of the profile"),
+    ] {
+        fs::File::open(folder)?.sync_all()?;
+    }
     Ok(())
 }
 
