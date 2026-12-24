@@ -3,7 +3,10 @@
 //! Games that recently started a session, newest first. This is portable
 //! history, not an index: removing the file loses only the list.
 
-use crate::bindings::SettingsFile;
+use crate::{
+    bindings::SettingsFile,
+    portable::{self, encode_in},
+};
 use pinch64_host::{
     WriteStateError,
     native_path::{self, LONGEST, PLATFORM, encode},
@@ -101,6 +104,23 @@ impl Played {
             (Some(add_on), Some(other)) => add_on.same_files(other),
             (None, None) => true,
             _ => false,
+        }
+    }
+
+    /// The same game, named as this profile's list names it.
+    fn settled(&self, profile: &Path) -> Self {
+        let settle = |path: &PathBuf| portable::settle(profile, path);
+        Self {
+            path: settle(&self.path),
+            digest: self.digest,
+            add_on: self.add_on.as_ref().map(|add_on| match add_on {
+                AddOn::Patch(patch) => AddOn::Patch(settle(patch)),
+                AddOn::Cheats { file, on, patch } => AddOn::Cheats {
+                    file: settle(file),
+                    on: on.clone(),
+                    patch: patch.as_ref().map(settle),
+                },
+            }),
         }
     }
 
@@ -202,33 +222,34 @@ impl Recent {
         if platform != PLATFORM {
             return Ok(Self::default());
         }
+        let decode = |units| portable::decode_in(profile, units);
         let games = games
             .into_iter()
             .map(|(path, digest, add_on, on, patch)| Played {
-                path: native_path::decode(path),
+                path: decode(path),
                 digest,
                 add_on: add_on.map(|(kind, path)| {
-                    let path = native_path::decode(path);
+                    let path = decode(path);
                     if kind == 1 {
                         AddOn::Patch(path)
                     } else {
                         AddOn::Cheats {
                             file: path,
                             on,
-                            patch: patch.map(native_path::decode),
+                            patch: patch.map(decode),
                         }
                     }
                 }),
             })
             .collect::<Vec<_>>();
-        if games
-            .iter()
-            .enumerate()
-            .any(|(i, game)| games[..i].iter().any(|other| other.is(game)))
-        {
-            return Err(SETTINGS.invalid());
+        // The folder can have moved to where a file from outside it was.
+        let mut listed = Vec::with_capacity(games.len());
+        for game in games {
+            if game.fits() && !listed.iter().any(|other: &Played| other.is(&game)) {
+                listed.push(game);
+            }
         }
-        Ok(Self { games })
+        Ok(Self { games: listed })
     }
 
     pub fn games(&self) -> &[Played] {
@@ -280,17 +301,23 @@ impl Recent {
 
     /// Put a game first. Returns the list as written.
     pub fn add(profile: &Path, game: &Played) -> Result<Self, WriteStateError> {
-        Self::update(profile, |recent| recent.with(game))
+        let game = game.settled(profile);
+        Self::update(profile, |recent| recent.with(&game))
     }
 
     /// Returns the list as written.
     pub fn relocate(profile: &Path, moves: &[(Played, PathBuf)]) -> Result<Self, WriteStateError> {
-        Self::update(profile, |recent| recent.moved(moves))
+        let moves: Vec<_> = moves
+            .iter()
+            .map(|(game, path)| (game.settled(profile), portable::settle(profile, path)))
+            .collect();
+        Self::update(profile, |recent| recent.moved(&moves))
     }
 
     /// Returns the list as written.
     pub fn forget(profile: &Path, game: &Played) -> Result<Self, WriteStateError> {
-        Self::update(profile, |recent| recent.without(game))
+        let game = game.settled(profile);
+        Self::update(profile, |recent| recent.without(&game))
     }
 
     fn update(profile: &Path, change: impl Fn(&Self) -> Self) -> Result<Self, WriteStateError> {
@@ -301,7 +328,9 @@ impl Recent {
             |next| {
                 let mut payload = vec![PLATFORM, next.games.len() as u8];
                 for game in &next.games {
-                    payload.extend(encode(&game.path).expect("only encodable paths are added"));
+                    payload.extend(
+                        encode_in(profile, &game.path).expect("only encodable paths are added"),
+                    );
                     payload.push(game.digest.is_some().into());
                     payload.extend(game.digest.iter().flatten());
                     payload.push(match game.add_on {
@@ -311,7 +340,9 @@ impl Recent {
                         Some(AddOn::Cheats { patch: Some(_), .. }) => 3,
                     });
                     if let Some(AddOn::Patch(file) | AddOn::Cheats { file, .. }) = &game.add_on {
-                        payload.extend(encode(file).expect("only encodable paths are added"));
+                        payload.extend(
+                            encode_in(profile, file).expect("only encodable paths are added"),
+                        );
                     }
                     if let Some(AddOn::Cheats { on, patch, .. }) = &game.add_on {
                         payload.push(on.is_some().into());
@@ -323,7 +354,9 @@ impl Recent {
                             payload.extend(name.as_bytes());
                         }
                         if let Some(patch) = patch {
-                            payload.extend(encode(patch).expect("only encodable paths are added"));
+                            payload.extend(
+                                encode_in(profile, patch).expect("only encodable paths are added"),
+                            );
                         }
                     }
                 }
@@ -336,7 +369,7 @@ impl Recent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bindings::TestProfile;
+    use crate::{PORTABLE_PROFILE, bindings::TestProfile};
     use std::fs;
 
     fn at(path: &Path) -> Played {
@@ -457,7 +490,6 @@ mod tests {
             b"P64RCT\x03\x00\x01\x02\x00/a\x00",
             b"P64RCT\x03\x00\x01\x02\x00/a\x00\x02",
             b"P64RCT\x03\x00\x01\x02\x00/a\x00\x01\x00\x00",
-            b"P64RCT\x03\x00\x02\x02\x00/a\x00\x00\x02\x00/a\x00\x00",
             b"P64RCT\x02\x00\x01\x02\x00/a",
             b"P64RCT\x02\x00\x01\x02\x00/a\x02",
             b"P64RCT\x02\x00\x01\x02\x00/a\x01*******************************",
@@ -468,7 +500,6 @@ mod tests {
             b"P64RCT\x01\x00\x01\x00\x00",
             b"P64RCT\x01\x00\x01\x03\x00/a",
             b"P64RCT\x01\x00\x01\x02\x00/a\x00",
-            b"P64RCT\x01\x00\x02\x02\x00/a\x02\x00/a",
         ] {
             fs::write(&path, bytes).unwrap();
             assert!(Recent::load(profile).is_err(), "{bytes:?}");
@@ -495,6 +526,66 @@ mod tests {
         writer.join().unwrap();
         assert_eq!(names(&added), ["/b.z64", "/a.z64"]);
         assert_eq!(Recent::load(profile).unwrap(), added);
+    }
+
+    #[test]
+    fn a_portable_list_survives_a_move_of_its_folder() {
+        let TestProfile(folder) = &TestProfile::new();
+        let (old, new) = (folder.join("old"), folder.join("new \u{e9}"));
+        let outside = folder.join("outside.z64");
+        let list = |root: &Path| {
+            let cheats = AddOn::Cheats {
+                file: root.join("codes/c.txt"),
+                on: Some(vec!["A".into()]),
+                patch: Some(root.join("p.bps")),
+            };
+            let game = |path: PathBuf, add_on| Played {
+                digest: Some([7; 32]),
+                add_on,
+                ..at(&path)
+            };
+            [
+                game(root.join("roms/a.z64"), Some(cheats)),
+                game(outside.clone(), Some(AddOn::Patch(root.join("p.bps")))),
+                game(root.join("roms/a.z64"), None),
+            ]
+        };
+        let profile = old.join(PORTABLE_PROFILE);
+        for game in list(&old).iter().rev() {
+            Recent::add(&profile, game).unwrap();
+        }
+        assert_eq!(Recent::load(&profile).unwrap().games(), list(&old));
+        fs::rename(&old, &new).unwrap();
+        let profile = new.join(PORTABLE_PROFILE);
+        assert_eq!(Recent::load(&profile).unwrap().games(), list(&new));
+
+        // The folder moves to where a file from outside it was.
+        Recent::add(&profile, &at(&old.join("roms/a.z64"))).unwrap();
+        fs::rename(&new, &old).unwrap();
+        let profile = old.join(PORTABLE_PROFILE);
+        let mut merged = list(&old);
+        merged.rotate_right(1);
+        merged[0].digest = None;
+        assert_eq!(Recent::load(&profile).unwrap().games(), merged);
+        Recent::forget(&profile, &merged[0]).unwrap();
+        assert_eq!(Recent::load(&profile).unwrap().games(), &merged[1..]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_portable_list_knows_a_game_under_a_link() {
+        let TestProfile(folder) = &TestProfile::new();
+        let profile = folder.join("disk/app").join(PORTABLE_PROFILE);
+        fs::create_dir_all(&profile).unwrap();
+        std::os::unix::fs::symlink(folder.join("disk"), folder.join("link")).unwrap();
+        let linked = at(&folder.join("link/app/a.z64"));
+        let real = at(&folder.join("disk/app/a.z64"));
+        assert_eq!(Recent::add(&profile, &linked).unwrap().games(), [real]);
+        let moves = [(linked, folder.join("link/app/b.z64"))];
+        let moved = Recent::relocate(&profile, &moves).unwrap();
+        assert_eq!(moved.games(), [at(&folder.join("disk/app/b.z64"))]);
+        let forgotten = Recent::forget(&profile, &at(&moves[0].1)).unwrap();
+        assert_eq!(forgotten, Recent::default());
     }
 
     #[test]

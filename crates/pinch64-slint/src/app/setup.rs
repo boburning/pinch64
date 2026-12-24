@@ -358,12 +358,15 @@ impl Editor {
             self.dirty = true;
         }
         // It can come much later, so it must not replace another status.
-        if self.folder.failed() {
-            self.view.folder_failed = true;
-            self.dirty = true;
-        }
+        // Nor does it retire a control: a new key would move the focus to an
+        // older receipt that still shows.
+        let folder_failed = self.folder.failed();
+        self.view.folder_failed |= folder_failed;
         if !std::mem::take(&mut self.dirty) {
-            return false;
+            if folder_failed {
+                ui.set_setup(self.view.clone());
+            }
+            return folder_failed;
         }
         // A new key retires every control on the previous projection,
         // including a picker for the same port in another session.
