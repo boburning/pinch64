@@ -22,6 +22,7 @@ pub use game_card::game_card_title;
 pub(crate) mod cheats;
 mod game_card;
 mod receipt;
+pub(crate) mod together;
 
 use cheats::Unfit;
 
@@ -1983,8 +1984,7 @@ pub(crate) fn sync_media_directory_entry(path: &Path) -> io::Result<()> {
     File::open(profile)?.sync_all()
 }
 
-/// The cartridge progress of ordinary play alone, to start another machine
-/// from. Only read, and refused where an ordinary launch would refuse it.
+/// The cartridge progress of ordinary play alone, to start a room from. Only read, and refused where an ordinary launch would refuse it.
 pub(crate) fn cartridge_copy(
     profile: &Path,
     image: &CartridgeImage,

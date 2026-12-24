@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The cartridge progress of a game played with another player. The host's
+//! profile keeps it apart from ordinary progress, which this never writes,
+//! and with cheats apart from that again.
+
+use super::{FileFailure, Problem, SaveFile, SavePaths, has_history, open_problem, read_file};
+use crate::player::{RoomProblem, RoomProgress, RoomStart};
+use pinch64_core::CartridgeImage;
+use pinch64_host::SaveHistory;
+use std::collections::VecDeque;
+use std::path::Path;
+use std::{fs, io};
+
+/// Requests for which a save must stand still before it is written, and
+/// after which it is written all the same. A game writes one in pieces, and
+/// each write to the disk costs time that the other player waits for.
+const SETTLED: u32 = 30;
+const LONGEST: u32 = 600;
+
+/// The bytes of a cartridge save.
+type Save = Box<[u8]>;
+
+/// The progress file of one room, locked while the room exists.
+pub(crate) struct Together {
+    file: SaveFile,
+    /// The cartridge as both machines last agreed on it.
+    agreed: Save,
+    /// What it became after which request since, not agreed on yet.
+    ahead: VecDeque<(u32, Save)>,
+    /// How many requests this followed.
+    ran: u32,
+    /// Requests since the last and since the first change that is not in the
+    /// file yet.
+    unwritten: Option<[u32; 2]>,
+    failed: bool,
+    /// The file is missing although it has backups, or the game can't use
+    /// it, and the player chose to go on without it.
+    damaged: bool,
+}
+
+fn paths(profile: &Path, image: &CartridgeImage, cheats: bool) -> SavePaths {
+    let digest = image.sha256().map(|byte| format!("{byte:02x}")).concat();
+    let cheats = if cheats { "-cheats" } else { "" };
+    let name = format!("{digest}{cheats}.sav");
+    SavePaths::new(profile.join("together").join(name))
+}
+
+/// The save that a room starts from, if any, and where its progress goes, if
+/// the game keeps any on its cartridge.
+pub(crate) fn open(
+    progress: &RoomProgress,
+    image: &CartridgeImage,
+    cheats: bool,
+) -> Result<(Option<Together>, Option<Save>), Problem> {
+    let profile = &progress.profile;
+    let own = match progress.start {
+        RoomStart::Save => {
+            let save = super::cartridge_copy(profile, image)?;
+            Some(save.ok_or(Problem::Room(RoomProblem::NoSave))?)
+        }
+        RoomStart::Together | RoomStart::Beginning => None,
+    };
+    let Some(capacity) = image.save_capacity() else {
+        return Ok((None, None));
+    };
+    let mut file = SaveFile::open(paths(profile, image, cheats), capacity)
+        .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
+    let damaged = match &file.committed {
+        Some(bytes) => {
+            file.history = SaveHistory::for_mounted_media(&file.path, bytes);
+            bytes.len() != capacity
+        }
+        None => has_history(&file.path)
+            .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?,
+    };
+    let start = match progress.start {
+        RoomStart::Save => own,
+        RoomStart::Beginning => None,
+        RoomStart::Together => last(profile, image, &file, cheats, capacity).map_err(|error| {
+            report_error!("read the last game together: {error}");
+            Problem::Room(RoomProblem::Kept)
+        })?,
+    };
+    let together = Together {
+        file,
+        agreed: Box::default(),
+        ahead: VecDeque::new(),
+        ran: 0,
+        unwritten: None,
+        failed: false,
+        damaged,
+    };
+    Ok((Some(together), start))
+}
+
+/// The progress to go on from. With cheats, the first time, that is a copy of
+/// the progress without.
+fn last(
+    profile: &Path,
+    image: &CartridgeImage,
+    file: &SaveFile,
+    cheats: bool,
+    capacity: usize,
+) -> io::Result<Option<Save>> {
+    let ordinary = paths(profile, image, false).data;
+    let kept = match &file.committed {
+        Some(bytes) => Some(bytes.clone()),
+        None if has_history(&file.path)? => return Err(lost()),
+        None if cheats => match read_file(&ordinary, capacity) {
+            Ok(bytes) => Some(bytes.into()),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            Err(_) if has_history(&ordinary)? => return Err(lost()),
+            Err(_) => None,
+        },
+        None => None,
+    };
+    if kept.as_ref().is_some_and(|bytes| bytes.len() != capacity) {
+        return Err(io::Error::other("the game can't use it"));
+    }
+    Ok(kept)
+}
+
+fn lost() -> io::Error {
+    io::Error::other("it is missing, but its backups are not")
+}
+
+/// Move a damaged file and its backups into a folder of their own beside it.
+/// New progress would replace the backups, which can be all that is left.
+fn set_aside(path: &Path) -> io::Result<()> {
+    let folder = (1..)
+        .map(|number| path.with_added_extension(format!("damaged-{number}")))
+        .find_map(|folder| match fs::create_dir(&folder) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => None,
+            created => Some(created.map(|()| folder)),
+        })
+        .expect("some number is free")?;
+    for part in [path.with_added_extension("previous"), path.to_owned()] {
+        let name = part.file_name().expect("a file of the profile");
+        match fs::rename(&part, folder.join(name)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                // The next try makes its own. This one goes if it is empty.
+                let _ = fs::remove_dir(&folder);
+                return Err(error);
+            }
+            _ => {}
+        }
+    }
+    #[cfg(unix)]
+    for folder in [
+        folder.as_path(),
+        path.parent().expect("a folder of the profile"),
+    ] {
+        fs::File::open(folder)?.sync_all()?;
+    }
+    Ok(())
+}
+
+impl Together {
+    /// The game starts with this on its cartridge. Only what it changes from
+    /// there on replaces the file.
+    pub(crate) fn begin(&mut self, save: &[u8]) {
+        self.agreed = save.into();
+    }
+
+    /// Look at the cartridge after a request. Both machines were the same
+    /// after the first `agreed` of them.
+    pub(crate) fn follow(&mut self, save: &[u8], agreed: u32) {
+        self.ran += 1;
+        let last = self.ahead.back().map_or(&self.agreed, |(_, save)| save);
+        if **last != *save {
+            self.ahead.push_back((self.ran, save.into()));
+        }
+        self.agree(agreed);
+        let Some([still, waited]) = &mut self.unwritten else {
+            return;
+        };
+        *still += 1;
+        *waited += 1;
+        // One that failed is tried again now and then.
+        if (*still >= SETTLED && !self.failed) || *waited >= LONGEST {
+            self.write();
+        }
+    }
+
+    fn agree(&mut self, agreed: u32) {
+        while let Some((_, save)) = self.ahead.pop_front_if(|(after, _)| *after <= agreed) {
+            self.agreed = save;
+            self.unwritten.get_or_insert_default()[0] = 0;
+        }
+    }
+
+    /// Write what is agreed on and not in the file yet.
+    pub(crate) fn flush(&mut self, agreed: u32) {
+        self.agree(agreed);
+        if self.unwritten.is_some() {
+            self.write();
+        }
+    }
+
+    /// Some progress is not in the file, because it can't be written.
+    pub(crate) fn failed(&self) -> bool {
+        self.failed
+    }
+
+    fn publish(&mut self) -> Result<(), FileFailure> {
+        if self.damaged {
+            set_aside(&self.file.path)?;
+            self.damaged = false;
+            self.file.committed = None;
+            self.file.published = false;
+            self.file.history = SaveHistory::default();
+        }
+        self.file.sync(Some(&self.agreed))
+    }
+
+    fn write(&mut self) {
+        match self.publish() {
+            Ok(()) => {
+                self.unwritten = None;
+                self.failed = false;
+            }
+            Err(error) => {
+                if !self.failed {
+                    let path = self.file.path.display();
+                    report_error!("write {path}: {error:?}; it is tried again");
+                }
+                self.unwritten = Some([0; 2]);
+                self.failed = true;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image() -> CartridgeImage {
+        let mut rom = crate::guest::rom(vec![0x1000_ffff, 0]);
+        rom[0x3c..0x40].copy_from_slice(b"ED\0\x10"); // 512 bytes of EEPROM
+        CartridgeImage::from_bytes(rom).unwrap()
+    }
+
+    fn start(profile: &Path, cheats: bool) -> (Together, Option<Save>) {
+        begun(profile, cheats, RoomStart::Together)
+    }
+
+    fn begun(profile: &Path, cheats: bool, start: RoomStart) -> (Together, Option<Save>) {
+        let progress = RoomProgress {
+            profile: profile.to_owned(),
+            start,
+        };
+        let (together, save) = open(&progress, &image(), cheats).ok().unwrap();
+        let mut together = together.unwrap();
+        together.begin(save.as_deref().unwrap_or(&[0; 512]));
+        (together, save)
+    }
+
+    #[test]
+    fn a_save_is_written_once_it_stands_still() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = paths(folder.path(), &image(), false).data;
+        let kept = || fs::read(&file).ok();
+        let (mut together, save) = start(folder.path(), false);
+        assert_eq!(save, None);
+        for _ in 0..2 * LONGEST {
+            together.follow(&[0; 512], u32::MAX);
+        }
+        together.flush(u32::MAX);
+        assert_eq!(kept(), None);
+        // In pieces, and only then done.
+        for piece in 1..=5 {
+            for _ in 0..SETTLED - 1 {
+                together.follow(&[piece; 512], u32::MAX);
+                assert_eq!(kept(), None);
+            }
+        }
+        together.follow(&[5; 512], u32::MAX);
+        assert_eq!(kept(), Some(vec![5; 512]));
+        // One that never stands still is written now and then.
+        for request in 0..LONGEST {
+            assert_eq!(kept(), Some(vec![5; 512]));
+            together.follow(&[10 + (request % 2) as u8; 512], u32::MAX);
+        }
+        assert_eq!(kept(), Some(vec![11; 512]));
+        together.follow(&[7; 512], u32::MAX);
+        together.flush(u32::MAX);
+        assert_eq!(kept(), Some(vec![7; 512]));
+    }
+
+    #[test]
+    fn only_what_both_machines_agree_on_is_written() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = paths(folder.path(), &image(), false).data;
+        let kept = || fs::read(&file).ok().map(|bytes| bytes[0]);
+        let (mut together, _) = start(folder.path(), false);
+        // Each request leaves its own number, and what it did is known 16
+        // requests later.
+        let save = |request: u32| [(request % 251) as u8; 512];
+        for request in 1..=LONGEST + 40 {
+            together.follow(&save(request), request.saturating_sub(16));
+            let written = (request > LONGEST + 15).then(|| save(LONGEST)[0]);
+            assert_eq!(kept(), written, "after request {request}");
+        }
+        // The other one says no more.
+        together.flush(LONGEST + 30);
+        assert_eq!(kept(), Some(save(LONGEST + 30)[0]));
+        together.flush(LONGEST + 30);
+        assert_eq!(kept(), Some(save(LONGEST + 30)[0]));
+        assert!(!together.failed());
+    }
+
+    #[test]
+    fn a_file_that_someone_else_changed_is_left_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = paths(folder.path(), &image(), false).data;
+        let (mut together, _) = start(folder.path(), false);
+        together.follow(&[1; 512], u32::MAX);
+        together.flush(u32::MAX);
+        fs::write(&file, [9; 512]).unwrap();
+        together.follow(&[2; 512], u32::MAX);
+        together.flush(u32::MAX);
+        assert!(together.failed());
+        assert_eq!(fs::read(&file).unwrap(), [9; 512]);
+        // It goes on trying.
+        fs::write(&file, [1; 512]).unwrap();
+        for _ in 0..LONGEST {
+            assert!(together.failed());
+            together.follow(&[2; 512], u32::MAX);
+        }
+        assert!(!together.failed());
+        assert_eq!(fs::read(&file).unwrap(), [2; 512]);
+    }
+
+    #[test]
+    fn damaged_progress_and_its_backups_are_set_aside_before_new_progress() {
+        for damage in [Some(100), Some(4096), None] {
+            let folder = tempfile::tempdir().unwrap();
+            let file = paths(folder.path(), &image(), false).data;
+            let previous = file.with_added_extension("previous");
+            let files = |folder: &Path| -> Vec<Vec<u8>> {
+                let entries = fs::read_dir(folder).unwrap();
+                entries
+                    .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+                    .collect()
+            };
+            let (mut together, _) = start(folder.path(), false);
+            for value in [1, 2] {
+                together.follow(&[value; 512], u32::MAX);
+                together.flush(u32::MAX);
+            }
+            drop(together);
+            assert_eq!(files(&previous), [[1; 512]]);
+            match damage {
+                Some(length) => fs::write(&file, vec![9; length]).unwrap(),
+                None => fs::remove_file(&file).unwrap(),
+            }
+            let (mut together, save) = begun(folder.path(), false, RoomStart::Beginning);
+            assert_eq!(save, None);
+            // Not before there is new progress.
+            together.flush(u32::MAX);
+            assert!(previous.exists());
+            for value in 3..8 {
+                together.follow(&[value; 512], u32::MAX);
+                together.flush(u32::MAX);
+                assert!(!together.failed());
+            }
+            assert_eq!(fs::read(&file).unwrap(), [7; 512]);
+            let aside = file.with_added_extension("damaged-1");
+            assert_eq!(
+                files(&aside.join(previous.file_name().unwrap())),
+                [[1; 512]]
+            );
+            let damaged = fs::read(aside.join(file.file_name().unwrap())).ok();
+            assert_eq!(damaged, damage.map(|length| vec![9; length]));
+            assert!(!file.with_added_extension("damaged-2").exists());
+        }
+    }
+
+    #[test]
+    fn progress_with_cheats_starts_as_a_copy_and_stays_apart() {
+        let folder = tempfile::tempdir().unwrap();
+        let play = |cheats, value: u8| {
+            let (mut together, save) = start(folder.path(), cheats);
+            together.follow(&[value; 512], u32::MAX);
+            together.flush(u32::MAX);
+            save.map(|save| save[0])
+        };
+        assert_eq!(play(false, 1), None);
+        assert_eq!(play(true, 2), Some(1));
+        assert_eq!(play(false, 3), Some(1));
+        assert_eq!(play(true, 4), Some(2));
+        assert_eq!(play(false, 5), Some(3));
+    }
+}

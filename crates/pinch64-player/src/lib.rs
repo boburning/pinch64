@@ -51,8 +51,8 @@ pub use player::{
     Action, CardRisk, FastForward, Frame, FrameUpdate, GameCheats, GameChoice, GameSettings,
     InputSampling, MenuCommand, NativeActivity, Observation, PacingHealth, PakChoice,
     PakPreference, PakResult, Pending, Phase, Picture, Player, PortPlan, Presence, Problem,
-    Recovery, Revision, RoomKnock, RoomPlan, RoomProblem, RoomSeat, RoomView, StateResult,
-    UndoLoad, VulkanDevice, WorkerRun, cheat_file,
+    Recovery, Revision, RoomKnock, RoomPlan, RoomProblem, RoomProgress, RoomSeat, RoomStart,
+    RoomView, StateResult, UndoLoad, VulkanDevice, WorkerRun, cheat_file,
 };
 pub use progress::{
     CopiedCards, ImportError, RecoveryPaths, SaveFault, SaveMedium, WriteStatus, foreign_profile,

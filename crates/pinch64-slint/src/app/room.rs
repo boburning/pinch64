@@ -11,13 +11,15 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, AddOn, Asked, Departure, Pending, Phase, Problem, RoomCode, RoomPlan, RoomProblem,
-    RoomSearch, RoomSeat, RoomView, own_addresses,
+    RoomProgress, RoomSearch, RoomSeat, RoomStart, RoomView, own_addresses,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::launch::{self, Launch, Selection};
 use super::{Desktop, problem_message};
-use crate::{AppWindow, Intent, PlayerMessages, RoomAction, RoomMessages, RoomPanelView, RoomStep};
+use crate::{
+    AppWindow, Intent, PlayerMessages, RoomAction, RoomBegin, RoomMessages, RoomPanelView, RoomStep,
+};
 
 /// Requests between a button and its effect, for both players. Two leave
 /// 33 ms for a trip through a home network.
@@ -36,8 +38,8 @@ pub(super) struct Rooms {
     more: [usize; 2],
     /// The cheats to host with: a file, and what is on in it, or all of it.
     cheats: Option<(PathBuf, Option<Vec<String>>)>,
-    /// Host from a copy of this player's save.
-    save: bool,
+    /// What the next room that this player hosts starts from.
+    start: RoomStart,
     /// The room to open once its game is chosen.
     plan: Option<RoomPlan>,
     /// Runs while its results are on the panel.
@@ -109,7 +111,11 @@ impl Rooms {
 
     /// How this player hosts the next room.
     fn host_plan(&self, addresses: Vec<IpAddr>, profile: &Path) -> RoomPlan {
-        host_plan(addresses, self.more, self.save.then(|| profile.to_owned()))
+        let progress = RoomProgress {
+            profile: profile.to_owned(),
+            start: self.start,
+        };
+        host_plan(addresses, self.more, Some(progress))
     }
 
     fn opening(&self) -> bool {
@@ -120,7 +126,7 @@ impl Rooms {
         self.plan = None;
         self.search = None;
         self.cheats = None;
-        self.save = false;
+        self.start = RoomStart::default();
         self.view = RoomPanelView {
             return_focus: focus,
             ..RoomPanelView::default()
@@ -188,11 +194,11 @@ fn spoken(code: RoomCode) -> SharedString {
 
 /// How this player hosts a game at these addresses, with `more` players besides the
 /// first on this computer and on the other one. This one's come first.
-/// The game can start from the save in a profile.
+/// Without a `progress`, nothing of the game is kept.
 fn host_plan(
     addresses: Vec<IpAddr>,
     [here, there]: [usize; 2],
-    save_from: Option<PathBuf>,
+    progress: Option<RoomProgress>,
 ) -> RoomPlan {
     RoomPlan::Host {
         addresses,
@@ -208,7 +214,7 @@ fn host_plan(
         delay: DELAY,
         fit_delay: true,
         nearby: true,
-        save_from,
+        progress,
     }
 }
 
@@ -242,6 +248,8 @@ pub(super) fn message(ui: &AppWindow, problem: RoomProblem) -> SharedString {
         RoomProblem::Terms => text.get_too_many(),
         RoomProblem::NoCheats => text.get_no_cheats(),
         RoomProblem::NoSave => text.get_no_save(),
+        RoomProblem::Kept => text.get_kept(),
+        RoomProblem::NotKept => text.get_not_kept(),
         RoomProblem::NoAnswer => text.get_no_answer(),
         RoomProblem::Closed => text.get_closed(),
         RoomProblem::OtherVersion => text.get_other_version(),
@@ -290,10 +298,13 @@ impl Desktop {
             }
             RoomAction::Here if choosing => desktop.rooms.change_seats(0),
             RoomAction::There if choosing => desktop.rooms.change_seats(1),
-            RoomAction::Save if choosing => {
+            RoomAction::Start if choosing => {
                 desktop.rooms.view.note = SharedString::default();
-                desktop.rooms.save = !desktop.rooms.save;
-                desktop.rooms.view.save = desktop.rooms.save;
+                (desktop.rooms.start, desktop.rooms.view.begin) = match desktop.rooms.start {
+                    RoomStart::Together => (RoomStart::Save, RoomBegin::Save),
+                    RoomStart::Save => (RoomStart::Beginning, RoomBegin::Beginning),
+                    RoomStart::Beginning => (RoomStart::Together, RoomBegin::Together),
+                };
             }
             RoomAction::Cheats if choosing => {
                 desktop.rooms.view.note = SharedString::default();
@@ -536,6 +547,7 @@ impl Desktop {
         let room = self.view.room.as_ref().filter(|_| !home);
         let (playing, waiting) = (room.is_some(), room.is_some_and(|room| room.waiting));
         let departed = room.is_some_and(|room| room.departed.is_some());
+        let unkept = room.is_some_and(|room| room.unkept);
         let left = room
             .and_then(|room| room.departed)
             .filter(|_| !self.rooms.view.departed);
@@ -588,6 +600,11 @@ impl Desktop {
         {
             self.tell_for(self.rooms.view.players.clone(), super::quick::OFFER);
         }
+        if unkept && !self.rooms.view.unkept && live {
+            let told = ui.global::<RoomMessages>().get_unkept();
+            self.tell_for(told, super::quick::OFFER);
+        }
+        self.rooms.view.unkept = unkept;
         if let Some(reason) = left {
             let text = ui.global::<RoomMessages>();
             let told = match reason {
@@ -611,9 +628,11 @@ mod tests {
 
     use i_slint_backend_testing::ElementHandle;
     use pinch64_player::MenuCommand;
+    use sha2::{Digest, Sha256};
     use slint::platform::{Key, PointerEventButton, WindowEvent};
 
     use super::*;
+    use crate::guest;
 
     const INVITE: &str = concat!(
         "pinch64-room/2/192.168.1.20:50000,[2001:db8::7]:50000/",
@@ -1384,7 +1403,7 @@ mod tests {
         rig.see(Phase::Playing, Pending::None, Problem::None, Some(room));
         assert_eq!(
             rig.ui.get_screen().notice,
-            "You are player 1. The game started from the host’s save. Cheats are on for everyone."
+            "You are player 1. The game started from the host’s saved progress. Cheats are on for everyone."
         );
         rig.see(Phase::Home, Pending::None, Problem::None, None);
         // A game that stopped before it was seen says why.
@@ -1400,45 +1419,169 @@ mod tests {
     }
 
     #[test]
-    fn the_host_can_start_from_their_save() {
+    fn the_host_chooses_what_the_game_starts_from() {
         let rig = Rig::new();
         rig.press("Play with another player…");
-        let from = || {
+        let start = || {
             let desktop = rig.app.borrow();
             match desktop.rooms.host_plan(Vec::new(), &desktop.profile) {
-                RoomPlan::Host { save_from, .. } => save_from,
-                _ => panic!("not a host"),
+                RoomPlan::Host {
+                    progress: Some(progress),
+                    ..
+                } => {
+                    assert_eq!(progress.profile, rig.root.path().join("profile"));
+                    progress.start
+                }
+                _ => panic!("nothing is kept"),
             }
         };
-        assert_eq!(from(), None);
-        rig.press("Start from your save · Off");
-        assert_eq!(from(), Some(rig.root.path().join("profile")));
+        assert_eq!(start(), RoomStart::Together);
+        // Each choice says what it means for the progress so far.
+        assert!(
+            rig.find(
+                "The first game together starts from the beginning. The other computer gets a copy of the progress. Your own save stays as it is."
+            )
+            .is_some()
+        );
+        rig.press("Start from · Your last game together");
+        assert_eq!(start(), RoomStart::Save);
+        assert!(rig.find("The other computer gets a copy of your save. New progress replaces your last game together, not your save.").is_some());
+        rig.press("Start from · Your save");
+        assert_eq!(start(), RoomStart::Beginning);
+        assert!(
+            rig.find("New progress replaces your last game together, not your save.")
+                .is_some()
+        );
         // The row keeps the focus.
-        rig.press("Start from your save · On");
         for _ in 0..3 {
             rig.tap(Key::Tab);
         }
-        for on in [true, false, true] {
+        for next in [RoomStart::Together, RoomStart::Save] {
             rig.tap(Key::Return);
-            assert_eq!(from().is_some(), on);
+            assert_eq!(start(), next);
         }
-        // It is still on where a room that failed leads back to.
-        rig.app.borrow_mut().rooms.view.step = RoomStep::Hosting;
-        let none = Problem::Room(RoomProblem::NoSave);
-        rig.see(Phase::Home, Pending::None, none, None);
-        assert!(rig.ui.get_room().note.contains("no save on this computer"));
-        assert_eq!(rig.ui.get_screen().status, "");
-        assert!(rig.ui.get_room().save && from().is_some());
+        // It stays where a room that failed leads back to.
+        for (problem, note) in [
+            (RoomProblem::Kept, "Couldn’t read the progress"),
+            (RoomProblem::NoSave, "no save on this computer"),
+        ] {
+            rig.app.borrow_mut().rooms.view.step = RoomStep::Hosting;
+            rig.see(Phase::Home, Pending::None, Problem::Room(problem), None);
+            assert!(rig.ui.get_room().note.contains(note));
+            assert_eq!(rig.ui.get_screen().status, "");
+            assert_eq!(start(), RoomStart::Save);
+        }
         // The advice goes once it is followed.
-        rig.press("Start from your save · On");
+        rig.press("Start from · Your save");
         assert_eq!(rig.ui.get_room().note, "");
-        rig.press("Start from your save · Off");
-        // Whoever opens the panel again chooses again.
+        // Whoever opens the panel again goes on from the last game.
         rig.tap(Key::Escape);
         rig.press("Play with another player…");
-        assert!(rig.find("Start from your save · Off").is_some());
-        assert_eq!(from(), None);
+        assert!(rig.find("Start from · Your last game together").is_some());
+        assert_eq!(start(), RoomStart::Together);
+        rig.tap(Key::Escape);
+
+        // Progress that can't be written is told once, stays in the menu, and
+        // is still told after the game.
+        let room = |unkept| {
+            Some(RoomView {
+                ports: [true, false, false, false],
+                unkept,
+                ..RoomView::default()
+            })
+        };
+        let see = |phase, unkept| rig.see(phase, Pending::None, Problem::None, room(unkept));
+        let told = rig.ui.global::<RoomMessages>().get_unkept();
+        see(Phase::Playing, false);
+        see(Phase::Playing, true);
+        assert_eq!(rig.ui.get_screen().notice, told);
+        rig.app.borrow_mut().told.0 = SharedString::default();
+        see(Phase::Playing, true);
+        assert_eq!(rig.ui.get_screen().told, "");
+        see(Phase::Paused, true);
+        settle();
+        assert!(rig.ui.get_room().menu && rig.find(&told).is_some());
+        let lost = Problem::Room(RoomProblem::NotKept);
+        rig.see(Phase::Home, Pending::None, lost, None);
+        let why = rig.ui.global::<RoomMessages>().get_not_kept();
+        assert_eq!(rig.ui.get_screen().status, why);
         rig.finish();
+    }
+
+    #[test]
+    fn closing_the_window_waits_until_lost_progress_was_told() {
+        let (host, guest) = (Rig::new(), Rig::open());
+        let game = host.root.path().join("saves.z64");
+        let mut code = guest::vi_ntsc(0x10_0000);
+        code.extend(guest::count_sram(0x3000));
+        code.extend([0x1000_ffff, 0]);
+        std::fs::write(&game, guest::rom(code)).unwrap();
+        let until = |done: &dyn Fn() -> bool| {
+            let begun = Instant::now();
+            while !done() {
+                assert!(begun.elapsed().as_secs() < 60, "{:?}", host.ui.get_room());
+                for rig in [&host, &guest] {
+                    rig.app.borrow_mut().observe(&rig.ui, false);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let choose = |rig: &Rig, plan: RoomPlan| {
+            rig.press("Play with another player…");
+            let desktop = &mut *rig.app.borrow_mut();
+            desktop.rooms.plan = Some(plan);
+            desktop.finish_room_pick(&rig.ui, Ok(Some((game.clone(), None))));
+            desktop.observe(&rig.ui, false);
+        };
+        let profile = host.root.path().join("profile");
+        let progress = RoomProgress {
+            profile: profile.clone(),
+            start: RoomStart::Together,
+        };
+        choose(
+            &host,
+            host_plan(vec![Ipv4Addr::LOCALHOST.into()], [0, 0], Some(progress)),
+        );
+        until(&|| {
+            let room = host.ui.get_room();
+            room.step != RoomStep::Hosting || !room.invitation.is_empty()
+        });
+        if host.app.borrow().view.problem == Problem::Renderer && std::env::var_os("CI").is_none() {
+            eprintln!("skipped: no Vulkan device");
+            host.finish();
+            guest.finish();
+            return;
+        }
+        let room = host.ui.get_room();
+        assert_eq!(room.step, RoomStep::Hosting, "{}", room.note);
+        let invite = room.invitation.parse().unwrap();
+        // Someone else's file is not replaced.
+        let digest = Sha256::digest(std::fs::read(&game).unwrap());
+        let name = digest.iter().map(|byte| format!("{byte:02x}"));
+        let kept = profile.join("together").join(name.collect::<String>());
+        std::fs::write(kept.with_extension("sav"), "someone else's").unwrap();
+        choose(&guest, RoomPlan::Join(invite));
+        until(&|| {
+            host.ui
+                .get_screen()
+                .notice
+                .contains("can’t be saved right now")
+        });
+
+        let close = || host.ui.window().dispatch_event(WindowEvent::CloseRequested);
+        close();
+        assert!(host.app.borrow().closing);
+        until(&|| host.app.borrow().view.phase == Phase::Home);
+        let why = host.ui.global::<RoomMessages>().get_not_kept();
+        assert_eq!(host.ui.get_screen().status, why);
+        assert!(!host.app.borrow().closing);
+        // The second time it goes.
+        close();
+        assert!(host.app.borrow().closing);
+        host.app.borrow_mut().closing = false;
+        for rig in [host, guest] {
+            Desktop::finish(rig.app).unwrap();
+        }
     }
 
     #[test]

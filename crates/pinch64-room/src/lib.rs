@@ -537,6 +537,14 @@ impl Room {
         self.link.with(|ledger| ledger.parted)
     }
 
+    /// After how many requests both machines were still the same. It is up
+    /// to `delay` + 1 behind the requests taken, because the other player
+    /// has to say so first. With that player gone it is all of them, unless
+    /// what that player last said differs.
+    pub fn agreed(&self) -> u32 {
+        self.link.with(|ledger| ledger.agreed())
+    }
+
     /// Whether the next [`submit`](Self::submit) asks for a pause, which
     /// comes `delay` requests after that one.
     pub fn ask_pause(&mut self, ask: bool) {
@@ -595,11 +603,12 @@ impl Room {
     }
 
     /// Leave once the other player holds every entry of this one's, or
-    /// after two seconds.
-    pub fn leave(self) {
+    /// after two seconds. Returns what [`agreed`](Self::agreed) is by then.
+    pub fn leave(self) -> u32 {
         self.link
             .wait_for(Instant::now() + Duration::from_secs(2), |ledger| {
                 ledger.flushed().then_some(())
             });
+        self.agreed()
     }
 }

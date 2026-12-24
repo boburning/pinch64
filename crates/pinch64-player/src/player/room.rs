@@ -4,7 +4,7 @@
 //! thread in place of an ordinary session. Both machines start alike and get
 //! the same controllers for every request, so nothing here may depend on the
 //! profile, the time of day or what this player does outside the game. Only a
-//! copy of the host's save can come in, for both.
+//! copy of the host's progress can come in, for both.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -16,6 +16,7 @@ use pinch64_room::{
 };
 
 use super::*;
+use crate::progress::together::{self, Together};
 
 /// How long a guest tries to reach its host.
 const JOIN_WAIT: Duration = Duration::from_secs(10);
@@ -24,6 +25,8 @@ const LOOK: Duration = Duration::from_millis(50);
 /// How often a paused player looks whether the other one goes on, which
 /// that one then waits for.
 const PAUSED_LOOK: Duration = Duration::from_millis(5);
+/// How often a paused player tries again to write what it could not.
+const RETRY: Duration = Duration::from_secs(2);
 /// A wait for the other player that is worth telling this one.
 const NOTICED_WAIT: Duration = Duration::from_millis(250);
 
@@ -53,15 +56,36 @@ pub enum RoomPlan {
         /// Tell the local network about the room, and ask about whoever
         /// wants to join from there.
         nearby: bool,
-        /// Start both games from a copy of the cartridge save in this
-        /// profile, of ordinary play alone. The guest gets it once both
-        /// players agree on everything else.
-        save_from: Option<PathBuf>,
+        /// Without it, the game starts from the beginning and its progress
+        /// is lost.
+        progress: Option<RoomProgress>,
     },
     Join(Invite),
     /// Ask the host at this address to let this player in. Only ever on this
     /// player's word: see [`Guest::knock_unless`].
     Knock(SocketAddr),
+}
+
+/// What a host's game starts from, and the profile that keeps its progress,
+/// apart from that of play alone. The guest gets a copy of what it starts
+/// from once both players agree on everything else, and keeps nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomProgress {
+    pub profile: PathBuf,
+    pub start: RoomStart,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RoomStart {
+    /// The progress of the last room with this game, or the beginning if
+    /// there is none.
+    #[default]
+    Together,
+    /// The cartridge save of ordinary play alone. What the game saves then
+    /// replaces the progress of the last room.
+    Save,
+    /// The beginning. What the game saves replaces that progress too.
+    Beginning,
 }
 
 /// Why no room was opened.
@@ -75,6 +99,10 @@ pub enum RoomProblem {
     NoCheats,
     /// The game has no cartridge save to start from.
     NoSave,
+    /// The progress of the last room with this game can't be read.
+    Kept,
+    /// After the game: some of its progress could not be written.
+    NotKept,
     /// Nothing answered at the invitation's addresses.
     NoAnswer,
     /// The invitation is not for a room that is open there now.
@@ -149,8 +177,10 @@ pub struct RoomView {
     /// The host's cheats act in the game, for both players. Known once a
     /// guest has the host's terms.
     pub cheats: bool,
-    /// The game starts from a copy of the host's save. Known as early.
+    /// The game starts from progress that the host has. Known as early.
     pub save: bool,
+    /// In play at the host: progress can't be written. It is tried again.
+    pub unkept: bool,
     /// The other player is gone. Its controllers rest and the game goes on.
     pub departed: Option<Reason>,
     /// Who paused the game, while it is paused. Either player can resume it.
@@ -178,6 +208,8 @@ struct Machine {
     patch: Option<[u8; 32]>,
     /// The SHA-256 of the save it starts with, in hex.
     save: Option<String>,
+    /// Where the host keeps the game's progress.
+    together: Option<Together>,
     hardware: LaunchHardware,
     rendered: bool,
 }
@@ -195,7 +227,7 @@ impl Machine {
     fn boot(
         (image, patch): (CartridgeImage, Option<[u8; 32]>),
         cheats: Option<&AddOn>,
-        save_from: Option<&Path>,
+        progress: Option<&RoomProgress>,
         rendered: bool,
     ) -> Result<Self, Problem> {
         let cartridge = Cartridge::of(&image);
@@ -212,12 +244,10 @@ impl Machine {
             }
             _ => None,
         };
-        let bytes = save_from
-            .map(|profile| {
-                crate::progress::cartridge_copy(profile, &image)?
-                    .ok_or(Problem::Room(RoomProblem::NoSave))
-            })
-            .transpose()?;
+        let (mut together, bytes) = match progress {
+            Some(progress) => together::open(progress, &image, cheats.is_some())?,
+            None => (None, None),
+        };
         let save = bytes.as_deref().map(pinch64_host::sha256_hex);
         let mut session =
             CartridgeSession::boot_with_accessory(image.bytes().to_vec(), bytes, hardware, None)
@@ -226,6 +256,9 @@ impl Machine {
                     Problem::Boot
                 })?;
         session.set_cheats(cheats);
+        if let Some((together, save)) = together.as_mut().zip(session.save()) {
+            together.begin(save);
+        }
         if rendered {
             // Both players name this scale in the contract.
             let renderer =
@@ -245,6 +278,7 @@ impl Machine {
             cartridge,
             patch,
             save,
+            together,
             hardware,
             rendered,
         })
@@ -316,14 +350,30 @@ impl Machine {
         }
     }
 
-    fn run(&mut self, ports: Ports) -> CartridgeField {
+    fn run(&mut self, ports: Ports, agreed: u32) -> CartridgeField {
         self.session.apply_cheats();
         #[cfg(feature = "native-cpu")]
-        return self
+        let ran = self
             .session
             .run_native_field_with_ports(ports, &mut self.native);
         #[cfg(not(feature = "native-cpu"))]
-        self.session.run_field_with_ports(ports)
+        let ran = self.session.run_field_with_ports(ports);
+        if let Some((together, save)) = self.together.as_mut().zip(self.session.save()) {
+            together.follow(save, agreed);
+        }
+        ran
+    }
+
+    fn unkept(&self) -> bool {
+        self.together.as_ref().is_some_and(Together::failed)
+    }
+
+    /// Write the progress up to the request that both machines agree on,
+    /// if it is not kept yet.
+    fn flush(&mut self, agreed: u32) {
+        if let Some(together) = &mut self.together {
+            together.flush(agreed);
+        }
     }
 }
 
@@ -346,7 +396,7 @@ fn meet(
             delay,
             fit_delay,
             nearby,
-            save_from: _,
+            progress: _,
         } => {
             let guest = ports.map(|seat| seat == RoomSeat::Guest);
             let connected = ports.map(|seat| seat != RoomSeat::Empty);
@@ -517,12 +567,27 @@ pub(super) fn play(
         return Err(Problem::None);
     }
     // A guest gets the host's cheats, so its own are not even read.
-    let (own, save_from) = match &request.plan {
-        RoomPlan::Host { save_from, .. } => (add_on, save_from.as_deref()),
+    let (own, progress) = match &request.plan {
+        RoomPlan::Host { progress, .. } => (add_on, progress.as_ref()),
         RoomPlan::Join(_) | RoomPlan::Knock(_) => (None, None),
     };
-    let mut machine = Machine::boot(game, own, save_from, request.rendered)?;
-    let (mut room, view) = meet(exchange, wake, &mut machine, request.plan)?;
+    let mut machine = Machine::boot(game, own, progress, request.rendered)?;
+    let (room, view) = meet(exchange, wake, &mut machine, request.plan)?;
+    play_in(exchange, requests, wake, &mut machine, room, view)?;
+    if machine.unkept() {
+        return Err(Problem::Room(RoomProblem::NotKept));
+    }
+    Ok(())
+}
+
+fn play_in(
+    exchange: &Exchange,
+    requests: &Receiver<Action>,
+    wake: &Wake,
+    machine: &mut Machine,
+    mut room: Room,
+    view: RoomView,
+) -> Result<(), Problem> {
     let ours = view.ports;
     {
         let mut output = exchange.output.lock().unwrap();
@@ -564,7 +629,7 @@ pub(super) fn play(
     };
     let mut deadline = Instant::now();
     loop {
-        match run.stand(exchange, requests, wake, &mut room) {
+        match run.stand(exchange, requests, wake, machine, &mut room) {
             Stand::No => {}
             Stand::Over => deadline = Instant::now(),
             Stand::Ended => break,
@@ -577,10 +642,10 @@ pub(super) fn play(
             },
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        let step = run.step(exchange, requests, wake, &mut machine, &mut room, ours);
+        let step = run.step(exchange, requests, wake, machine, &mut room, ours);
         let step = match room.restarting() {
             Some(asked) if matches!(step, Step::Next(_)) => {
-                run.restart(exchange, wake, &mut machine, asked)
+                run.restart(exchange, wake, machine, asked)
             }
             _ => step,
         };
@@ -588,25 +653,41 @@ pub(super) fn play(
             Step::Next(at) => deadline = at,
             Step::Ended => break,
             Step::Stopped => {
+                keep(exchange, wake, machine, &room);
                 let mut room = Some(room);
                 // A player whose machine differs stops by itself, and must
                 // not hear first that this one left.
                 if let Some(room) = room.take_if(|room| room.parted().is_none()) {
-                    room.leave();
+                    machine.flush(room.leave());
                 }
                 // The picture stays until this player ends the game. A
                 // pause can have been asked for before the player saw this.
                 while let Ok(Action::Pause | Action::Resume | Action::Restart) = requests.recv() {}
                 if let Some(room) = room {
-                    room.leave();
+                    machine.flush(room.leave());
                 }
                 return Ok(());
             }
         }
     }
     run.mixer.clear(&exchange.audio);
-    room.leave();
+    // First, so that the other player does not wait for the disk.
+    machine.flush(room.leave());
     Ok(())
+}
+
+/// Write the progress while nobody waits for this machine, and tell this
+/// player when that begins or stops to fail.
+fn keep(exchange: &Exchange, wake: &Wake, machine: &mut Machine, room: &Room) {
+    let before = machine.unkept();
+    machine.flush(room.agreed());
+    let unkept = machine.unkept();
+    if unkept != before {
+        if let Some(view) = &mut exchange.output.lock().unwrap().room {
+            view.unkept = unkept;
+        }
+        wake();
+    }
 }
 
 enum Step {
@@ -659,6 +740,7 @@ impl Run {
         exchange: &Exchange,
         requests: &Receiver<Action>,
         wake: &Wake,
+        machine: &mut Machine,
         room: &mut Room,
     ) -> Stand {
         let over = |output: &mut Output, room: &Room| {
@@ -691,7 +773,13 @@ impl Run {
         };
         let mut departed = room.departed();
         show(departed);
+        let mut tried = Instant::now();
         while room.paused().is_some() {
+            // What the other machine did last is heard only now.
+            if !machine.unkept() || tried.elapsed() >= RETRY {
+                keep(exchange, wake, machine, room);
+                tried = Instant::now();
+            }
             match requests.recv_timeout(PAUSED_LOOK) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(Action::Resume) => break,
@@ -778,7 +866,7 @@ impl Run {
         ));
         let ports = match room.take(Duration::ZERO) {
             Some(ports) => ports,
-            None => match self.await_other(exchange, requests, wake, room) {
+            None => match self.await_other(exchange, requests, wake, machine, room) {
                 Some(ports) => ports,
                 None => return Step::Ended,
             },
@@ -806,7 +894,7 @@ impl Run {
         };
         let start = Instant::now();
         let before = machine.session.machine().observe_cpu().time.ticks();
-        let outcome = machine.run(ports);
+        let outcome = machine.run(ports, room.agreed());
         let ticks = machine.session.machine().observe_cpu().time.ticks();
         let batches = machine.session.take_audio();
         room.ran(&machine.session.machine().observe_cpu(), &batches);
@@ -843,6 +931,7 @@ impl Run {
             if let Some(view) = &mut output.room {
                 view.waiting = false;
                 view.departed = room.departed();
+                view.unkept = machine.unkept();
             }
             if let CartridgeField::Halted(halt) = &outcome {
                 report_error!("session stopped: {halt:?}");
@@ -874,6 +963,7 @@ impl Run {
         exchange: &Exchange,
         requests: &Receiver<Action>,
         wake: &Wake,
+        machine: &mut Machine,
         room: &mut Room,
     ) -> Option<Ports> {
         let since = Instant::now();
@@ -889,6 +979,7 @@ impl Run {
             }
             if !told && since.elapsed() >= NOTICED_WAIT {
                 told = true;
+                keep(exchange, wake, machine, room);
                 if let Some(view) = &mut exchange.output.lock().unwrap().room {
                     view.waiting = true;
                 }
@@ -928,7 +1019,7 @@ mod tests {
     fn a_pause_asked_for_again_is_over_once() {
         let code = vec![0x1000_ffff, 0];
         let image = CartridgeImage::from_bytes(crate::guest::rom(code)).unwrap();
-        let machine = Machine::boot((image, None), None, None, false).unwrap();
+        let mut machine = Machine::boot((image, None), None, None, false).unwrap();
         let contract = machine.contract([true, true, false, false], 0);
         let offer = Offer::new(contract.clone(), [false, true, false, false]).unwrap();
         let here = [Ipv4Addr::LOCALHOST.into()];
@@ -969,12 +1060,12 @@ mod tests {
                 .unwrap()
                 .pauses
         };
-        let stood = run.stand(&exchange, &requests, wake, &mut room);
+        let stood = run.stand(&exchange, &requests, wake, &mut machine, &mut room);
         assert!(matches!(stood, Stand::No));
         assert_eq!(pauses(), 0);
         assert!(run.asked(&Action::Pause, &mut room));
         sender.send(Action::Resume).unwrap();
-        let stood = run.stand(&exchange, &requests, wake, &mut room);
+        let stood = run.stand(&exchange, &requests, wake, &mut machine, &mut room);
         assert!(matches!(stood, Stand::Over));
         assert_eq!(pauses(), 1);
     }
