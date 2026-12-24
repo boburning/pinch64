@@ -503,6 +503,12 @@ impl Desktop {
                 desktop.ensure_timer(ui);
             }
             RoomAction::Copy if desktop.rooms.menu() && desktop.rooms.view.keeps => {
+                // One at a time: the menu shows the one that runs.
+                let room = desktop.view.room.as_ref();
+                if room.is_some_and(|room| room.copy == Some(RoomCopy::Copying)) {
+                    return;
+                }
+                desktop.message = SharedString::default();
                 drop(desktop);
                 Self::copy_together(state, ui);
                 return;
@@ -561,6 +567,9 @@ impl Desktop {
     fn follow_copy(&mut self, ui: &AppWindow) {
         let room = self.view.room.as_ref();
         self.rooms.view.keeps = room.is_some_and(|room| room.keeps);
+        if room.is_none() {
+            self.rooms.copying = CopyStep::None;
+        }
         let copy = room
             .and_then(|room| room.copy)
             .filter(|_| self.rooms.copying != CopyStep::None);
@@ -1446,6 +1455,11 @@ mod tests {
                 see(Phase::Paused, true, Some(RoomCopy::Copying));
                 assert_eq!(rig.ui.get_room().copied, text.get_copying());
             }
+            if early {
+                // Asking again changes nothing while one runs.
+                rig.press(row);
+                assert_eq!(rig.ui.get_room().copied, text.get_copying());
+            }
             see(Phase::Paused, true, Some(RoomCopy::Failed));
             assert_eq!(rig.ui.get_room().copied, text.get_not_copied());
             assert_eq!(told(), text.get_not_copied());
@@ -1456,6 +1470,12 @@ mod tests {
         see(Phase::Interrupted, true, Some(RoomCopy::Copied(9)));
         assert!(rig.ui.get_room().copied.contains("Pinch64-together-9"));
         assert!(told().contains("Pinch64-together-9"));
+        // Nothing of it is left for a game alone.
+        rig.see(Phase::Home, Pending::None, Problem::None, None);
+        assert!(rig.app.borrow().rooms.copying == CopyStep::None);
+        rig.app.borrow_mut().told.0 = "State saved".into();
+        rig.see(Phase::Interrupted, Pending::None, Problem::None, None);
+        assert!(told().is_empty());
         // A folder that was chosen for a game that is over: that is told.
         see(Phase::Playing, true, None);
         let folder = tempfile::tempdir().unwrap();
