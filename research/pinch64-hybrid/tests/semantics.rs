@@ -870,6 +870,27 @@ fn prepared_code_stops_at_a_page_closed_to_reads() {
     assert_eq!(sum(&mut bench, &probe, 10), (30, true));
 }
 
+/// The reference raises the address error of a PC that is not a multiple of 4
+/// or not sign-extended, even where the rest of the address names a page that
+/// can be read.
+#[test]
+fn a_jump_to_a_bad_address_leaves_it_to_the_reference() {
+    let base = CODE as i32 as u64;
+    let near_zero = [1, 2, 3, 5, 0xffd, 0x1001];
+    let beside_the_jump = [base + 1, base + 2, base + 0xffd, base & 0xffff_ffff];
+    for target in near_zero.into_iter().chain(beside_the_jump) {
+        let mut bench = Bench::new(false, None);
+        bench.map[0] = 0;
+        let mut probe = blank(CODE);
+        write(&mut probe.ram, CODE, &[r(8, 1, 0, 0, 0), 0]); // jr r1
+        probe.gpr[1] = target;
+        let (exit, count, left) = bench.burst(&mut probe, 100);
+        assert_eq!((exit, count, probe.pc), (FlatExit::Step, 2, target));
+        assert_eq!(bench.burst(&mut probe, left), (FlatExit::Step, 0, left));
+        assert_eq!((probe.pc, probe.slot), (target, None));
+    }
+}
+
 /// The VR4300 indexes the cache with the virtual address and compares the
 /// physical one.
 #[test]

@@ -37,8 +37,9 @@ int hybrid_interpret(Ctx *c) {
   u32 waited = 0;
   // The last page of instructions that nothing guarded, and its place in RAM.
   // An entry of the map that lets loads through stays so until the reference
-  // steps, so the page is looked up once.
-  u64 here = 1;
+  // steps, so the page is looked up once. The
+  // first value has a bit that is clear in every page, so no PC matches it.
+  u64 here = 4;
   const u8 *code = 0;
   int why;
   for (;;) {
