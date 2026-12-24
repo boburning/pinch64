@@ -375,6 +375,28 @@ and artwork stay bounded. Rendering modes, portable rollback, interactive debug,
 mobile/store packaging, and full accessibility cross-host qualification cost
 more because their support matrices and regressions remain after initial delivery.
 
+### Practice and playable comparisons
+
+Start with a [headless timing experiment](IMPLEMENTATION_PLAN.md#gameplay-research).
+The player work below is optional after beta. The dates describe possible
+horizons. Each step depends on evidence from the capabilities it uses.
+
+- **Practice (M6-28).** Return to a missed move, watch a successful variation
+  and try it yourself. Keep the recording and ordinary saves intact. Start
+  with one local retry. Consider tutorials and local challenges around
+  2028–29 if players improve on fresh attempts compared with a simple ghost
+  or restart. [Practice checks](https://github.com/boburning/pinch64/issues/1946)
+- **Playable preservation (M6-29).** By 2030–32, aim to let a player try
+  the same move in two regional releases, before and after a patch or
+  enhancement, or under separately qualified emulated and recompiled paths.
+  Start with two authored examples. Show what changed and where the evidence
+  runs out. [Comparison checks](https://github.com/boburning/pinch64/issues/1947)
+
+Use locally supplied content and isolated progress offline. Keep each exact
+replay and its first divergence. Label any realignment or changed inputs as
+a new comparison. Never move a snapshot across editions. Keep private games,
+recordings and saves local.
+
 ## Public presence and release delivery
 
 The [generated public site](https://boburning.github.io/pinch64/) presents the
@@ -528,6 +550,11 @@ declared PC desktop/libretro path and the existing milestone scope.
 | Defer | Automatic patch stacking, IPS/UPS/xdelta, broad texture-pack compatibility and native mod ABI | M6-19's exact-base pilot and M6-20's scoped pack workflow come first. Each added format/pack needs demand, bounded parsing and provenance. M6-25 owns scoped enhancement/cheat delivery; broad catalogs remain deferred. Native-port plugins belong to the separate runtime discussion. |
 | Evaluate later | HDR, VRR certification, encoder/streaming suite and interpolation | M6-20 qualifies native cadence, display recovery and capture first; prefer existing capture tools. Evaluate advanced presentation by visual, latency and guest-behavior evidence. Scoped game-specific widescreen/FPS pilots are planned in M6-25, separate from interpolation. |
 | Defer | Universal movies, cross-version deterministic guarantees, arbitrary remote scripting, TAS editor and hardware playback | Confirm deterministic observation and restore, establish a small movie scope and validate input-poll correspondence on actual hardware. Revisit after verified community use and agreed integrity rules. |
+| Evaluate later | Automatic camera and object tracking | Reconsider for M6-20 if tracking across cuts, occlusion and reused addresses beats simple viewport and address rules on unseen scenes without changing guest state. |
+| Evaluate later | Formally verified optimization and instruction synthesis | Reconsider for a measured hotspot on an authorized path when an independent check covers effects, faults, timing and continuation, and a candidate can beat hand tuning end to end. Respect [D33](DECISIONS.md#d33-delivery-boundaries). |
+| Evaluate later | Automatically generated enhancements | First show M6-25 can detect unintended gameplay and timing changes on unseen routes, refuse incompatible revisions and restore the original behavior. |
+| Evaluate later | Whole-game semantic reconstruction | Reconsider only if narrow M6-01 rules transfer between engines and stay cheaper to validate and maintain than direct checks. |
+| Evaluate later | Automated coaching | First show that verified hints improve unaided performance beyond M6-28 retry and ghost controls, with no false explanations on held-out cases. |
 | Defer | Standalone RetroAchievements, managed online services, all package channels or platforms | [M6-26](https://github.com/boburning/pinch64/issues/973) qualifies supported libretro paths first for achievements, with standalone as a later optional stage. Respect the multiplayer decision for online delivery. Use official package channels only with a qualified build, support owner and sustainable obligations. |
 | Defer | Additional complete product frontends | Keep one Slint desktop player. Require a demonstrated limitation and separate qualification before adding a platform-specific interface. See the [decision checkpoint](FRONTEND.md#decision-checkpoint). |
 | Unsupported | Per-title default fidelity workarounds, automatic native code imports or external executable plugins | Diagnose hardware behavior and use qualified fallback. Local D21 compilation can use verified descriptive hints within the existing pipeline. Behavior-changing enhancements require a separate decision and reproducible scope. |
