@@ -2414,7 +2414,7 @@ and a request with no read between requests with one in a rendered run
 
 #### Segments that count controller reads
 
-A game samples its controllers once for each of its own frames, and one
+Most games sample their controllers once for each of their own frames, and one
 game frame can take one request or several. Input counted in requests is
 input counted in time. When one request is added before it, or a frame
 takes a request longer, the input lands on another game frame, and one
@@ -2441,8 +2441,9 @@ end 0
   segment is still a script of its own, so the next segment counts
   requests again unless it has the line too.
 - A read is a connected button read of controller 1: the `count` that
-  `--controller-polls` reports for port 1 in a request. The segment's
-  count is the reads completed since its first request, and starts at 0.
+  `--controller-polls` reports for port 1 in a request, which takes a
+  read in the request that issued it. The segment's count is the reads
+  counted since its first request, and starts at 0.
 - Every field number of the segment is a value of that count: the
   fields of its script lines, the field at which a `mark` or its `wait`
   is armed, a wait's `loop L` and `end F`.
@@ -2452,7 +2453,10 @@ end 0
   none.
 - A wait or mark is armed at the first request that begins with the
   count at or past its field. A request with two reads steps over a
-  field, and an action at that field is armed at the next request.
+  field, and an action at that field is armed at the next request. The
+  request whose reads reach `end F` has no next one, so it arms every
+  mark the segment has left and compares it. A route therefore never
+  completes with a mark it did not compare.
 - While a wait with `loop L` is pending, the fields `L` to `F - 1` go
   round by the count: a request that begins at the count `F + j` has
   the input of field `L + j mod (F - L)`.
@@ -2476,9 +2480,12 @@ The limits:
 - One request holds one value. When a request has two reads and the
   script gives the second other controllers than the first, both reads
   saw the first one's. The second is counted as `late`, and the run goes
-  on. The input written for a late read is first seen at the next
-  request, so check `reads.late` before you rely on a frame-exact
-  press. A script line at a count that begins a request is never late.
+  on. The input written for a late read is seen at the next request
+  only if the script still gives it then: a press shorter than a
+  request's reads may never be applied. Check `reads.late` before you
+  rely on a frame-exact press. A script line at a count that begins a
+  request is never late, and a read at or past `end F` is not counted
+  as late.
 - Only the reads of controller 1 are counted, and ports 2 to 4 follow
   that count. A game that reads controller 1 more than once in a frame,
   or outside its frames, moves the count with those reads.

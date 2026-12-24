@@ -924,6 +924,13 @@ impl Runner {
         let segment = &self.route.segments[self.segment];
         // A request is one field of a segment that counts requests.
         let step = if segment.reads { reads } else { 1 };
+        let after = position.saturating_add(step);
+        // The fields before `end` are the segment's: a read at or past it
+        // has no input of the script to miss.
+        let end = match segment.exit {
+            Exit::End(end) => u64::from(end),
+            Exit::Wait { .. } => u64::MAX,
+        };
         if segment.reads
             && let Some(counts) = &mut self.reads
         {
@@ -932,7 +939,8 @@ impl Runner {
             // The request held one value: that of its first read.
             let held = segment.ports_at(position);
             let late = (1..reads)
-                .filter(|&read| segment.ports_at(position.saturating_add(read)) != held)
+                .map(|read| position.saturating_add(read))
+                .filter(|&field| field < end && segment.ports_at(field) != held)
                 .count();
             counts.late = counts.late.saturating_add(late as u64);
         }
@@ -940,15 +948,18 @@ impl Runner {
             Exit::Wait { field, action, .. } => Some((field, action)),
             Exit::End(_) => None,
         };
-        // Requests come to each field in turn. Reads can step over one.
+        // Requests come to each field in turn. Reads can step over one,
+        // and the request whose reads reach `end` is the last that can
+        // look: it arms every mark the segment has left, so that a route
+        // never completes with a mark it did not compare.
+        let last = segment.reads && after >= end;
         let due = segment.marks.iter().copied().chain(wait);
-        for (_, action) in due.filter(|&(at, _)| u64::from(at) <= position) {
+        for (_, action) in due.filter(|&(at, _)| last || u64::from(at) <= position) {
             self.progress[action].armed.get_or_insert(request);
         }
         for (action, progress) in self.route.actions.iter().zip(&mut self.progress) {
             progress.see(action, request, ticks, picture);
         }
-        let after = position.saturating_add(step);
         match segment.exit {
             Exit::Wait { action, .. } => match self.progress[action].outcome {
                 Some(Outcome::Matched(_)) => {
@@ -964,8 +975,8 @@ impl Runner {
                 None if segment.reads => self.counted = after,
                 None => {}
             },
-            Exit::End(end) => {
-                if after >= u64::from(end) {
+            Exit::End(_) => {
+                if after >= end {
                     self.stop = Some(Stop::Ended);
                 } else if segment.reads {
                     self.counted = after;
@@ -2030,6 +2041,33 @@ mod tests {
     }
 
     #[test]
+    fn the_last_request_arms_the_marks_its_reads_step_over() {
+        let lines = "\
+            count reads\n\
+            1 mark seen picture 2x1:6464 tol 0.50 max 3\n\
+            1 mark unseen picture 2x1:0101 tol 0.50 max 3\n\
+            end 2\n";
+        // One request holds both reads: it begins before field 1 and is
+        // the route's last, so it arms both marks and compares them.
+        let (_, runner) = follow_reads(route(lines), &[Some((100, 100))], &[2]);
+        assert_eq!(runner.stop, Some(Stop::Ended));
+        let report = report(&runner, 1);
+        assert_eq!(report["status"], "mark_missed");
+        assert_eq!(report["actions"][0]["status"], "matched");
+        assert_eq!(report["actions"][0]["armed_request"], 0);
+        assert_eq!(report["actions"][0]["request"], 0);
+        assert_eq!(report["actions"][1]["status"], "missed");
+        assert_eq!(report["actions"][1]["armed_request"], 0);
+        // With a read in each of two requests the marks are armed at the
+        // second, as before.
+        let (_, runner) = follow_reads(route(lines), &[None, Some((100, 100))], &[1, 1]);
+        let report = self::report(&runner, 2);
+        assert_eq!(report["actions"][0]["armed_request"], 1);
+        assert_eq!(report["actions"][0]["status"], "matched");
+        assert_eq!(report["actions"][1]["status"], "missed");
+    }
+
+    #[test]
     fn a_loop_goes_round_by_reads_in_a_segment_that_counts_them() {
         let lines = "\
             count reads\n\
@@ -2144,6 +2182,21 @@ mod tests {
                 segments: 1,
                 counted: 6,
                 late: 3
+            })
+        );
+        // A read at or past `end` is no field of the script: not late.
+        let mut runner = Runner::new(route(
+            "count reads\n0 0x0001 0 0\n2 0x0002 0 0\n3 0x0004 0 0\nend 5\n",
+        ));
+        runner.observe(0, 0, None, 2);
+        runner.observe(1, 0, None, 5);
+        assert_eq!(runner.stop, Some(Stop::Ended));
+        assert_eq!(
+            report_reads(&runner),
+            Some(Reads {
+                segments: 1,
+                counted: 7,
+                late: 2
             })
         );
         // Reads of one input are not late, however many a request holds.
