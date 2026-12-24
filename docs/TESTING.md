@@ -51,6 +51,12 @@ device claims. For memory visibility, exercise the relevant imported and
 mirrored paths with the same guest inputs. Check [actual selection](GRAPHICS_STRATEGY.md#capability-and-automatic-selection)
 after creation or rebuild, since a request can fall back.
 
+The [Vulkan driver check](../tools/package/README.md#vulkan-driver-check)
+packages selected 1× integration fixtures for another PC. Keep the archive
+digest and local report together. Separate a contributor's exact renderer
+result from host publication, Slint presentation, libretro negotiation and
+player qualification.
+
 Use an available trusted local launcher or a separate native checkout.
 Resolve a ref once and record the commit and submodule pins. For working
 changes, explicitly select the on-disk overlay, including tracked edits,
@@ -1962,7 +1968,10 @@ hardware, port accessories, cheats or `--render` choice; also
 `cartridge rollback --resume`), `room` (`cartridge room` not meeting the other player or its
 terms) and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
 Other startup failures, including Vulkan initialization failures, give
-`error`. Details on stderr can include local paths. A halt during the first
+`error`. A capability refusal can also give `renderer_refusal` with the
+stage, property and compared values. If the missing capability prevents
+mirroring, `import_blocker` explains why import could not be used.
+Details on stderr can include local paths. A halt during the first
 request still produces the ordinary run report. Usage errors exit 2 before
 either report is available.
 
@@ -1980,6 +1989,17 @@ found marker is reported without failing the run on its own.
 cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run \
   --fields 6000 --expansion-pak --is-viewer --render --until-output "Finished in" ROM.z64
 ```
+
+For rendered runs the text output names the timing contract and CPU and RSP
+engines. JSON preserves the device description and adds `timing_contract`
+(`exact`) and the [renderer_profile](GRAPHICS_STRATEGY.md#device-capability-record)
+of the attached renderer, including after a restore. Check `execution.engine`
+for native CPU selection (absent for reference). With a `native-rsp` build
+use `--rsp-block-stats` and record `rsp_blocks.enabled`. Builds without that
+feature use the reference RSP here. Check counters for actual native work.
+Renderer selection alone establishes no pixel, state or timing result.
+Full-report comparisons can reject old reports or different native-source
+hashes. Keep provenance with each run and check the comparison's scope.
 
 The JSON form is `{"format": "pinch64-cartridge-run", "version": 2, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
@@ -2141,7 +2161,15 @@ from a route instead of a script. A route waits for the picture before it
 goes on, and records the request at which each named picture is first
 seen, so that the same route can run on two machines and
 [`route_compare.py`](../tools/bench/README.md#compare-one-route-on-two-machines)
-can compare when each action happened.
+can compare when each action happened. On the same two completed reports,
+[`route_audio.py`](../tools/bench/README.md#compare-audio-in-play)
+compares guest audio frame counts over equal field spans after a named action.
+For a research build that logs per-request clocks, the
+[thread CPU reader](../tools/bench/README.md#measure-emulation-thread-cpu-in-play)
+measures that span using the same process's report and stderr.
+The [save check](../tools/bench/README.md#check-a-save-made-in-play)
+uses two prefixes of the resolved script and two cold boots to check
+progress carried by the ordinary cartridge save.
 
 A wait retimes input to follow the picture, which the rule in
 [Agent control](#agent-control-and-reproduction-qualification) forbids
@@ -2176,7 +2204,8 @@ end 200
 ```
 
 - The first line names the grammar and is exactly `pinch64-route 1`.
-  `program` is required and must name
+  `count reads` did not change that number: a build from before the
+  line refuses a route that has it. `program` is required and must name
   the booted image. `grid COLUMNSxROWS` is optional and defaults to
   `32x24`; each side is from 1 to 64. Every picture in the file is a
   [signature](#headless-cartridge-field-runs) of that grid, as `--shots`
@@ -2230,6 +2259,9 @@ end 200
   last segment's field `F` and stops there, as a script's `end` names the
   first field it does not cover. `end 0` after a wait stops with the
   wait.
+- `count reads` is the first line of a segment whose fields count
+  controller reads and not requests: see
+  [Segments that count controller reads](#segments-that-count-controller-reads).
 - A picture matches when its distance from `SIG` is at most the
   tolerance. `tol` is a decimal with two places from `0.00` to `255.00`,
   in units of mean cell difference: `tol 6.00` allows a distance of 600.
@@ -2252,10 +2284,11 @@ end 200
 `--fields` is the most requests the run may take, as with
 `--until-memory`, and the report has the requests performed. The route
 reads each request's scan-out after the request and chooses only the next
-request's controllers. It reads nothing of the guest and advances no
-time. Take signatures for a route from `--shots` of a run on the machine
-you author on, and tolerances from `--picture-stats` and from the `best`
-distances of a failed run.
+request's controllers. For a segment that counts reads it also takes how
+many times the request read controller 1. It reads nothing else of the
+guest and advances no time. Take signatures for a route from `--shots` of
+a run on the machine you author on, and tolerances from `--picture-stats`
+and from the `best` distances of a failed run.
 
 An action sees only the requests from its armed one on. If its picture
 already shows when it is armed, it matches at once and its `request`
@@ -2264,6 +2297,18 @@ picture appeared: two machines on which it appeared at different
 requests both report the armed request. To record when a picture
 appears, arm its action before the earliest request at which it can
 show, and treat a match at the armed request as no measurement.
+
+To check that a route does not hang on one request, run a copy of it
+with idle requests added, on the same machine: for example a wait armed
+a few fields later, or a few fields more before a press in a segment
+that counts requests. The copy is another file with the same actions.
+Compare the two reports with
+[`route_compare.py --same-actions --align NAME`](../tools/bench/README.md#compare-one-route-on-two-machines),
+where `NAME` is the first action in play. If the route follows the game,
+its later actions come within the window, and the result says that the
+route files differ. A route whose play fails in the copy times input by
+requests where the game times it by its own frames:
+[count reads](#segments-that-count-controller-reads) in that segment.
 
 What else an author runs into:
 
@@ -2307,11 +2352,21 @@ KIND STATUS armed N best request N distance D` (or `best none`)
 otherwise, and `Action NAME KIND not_armed`. `last_request` is in JSON
 only.
 
+A route with at least one segment that counts reads also has `reads` in
+JSON `route`: `segments`, how many such segments had a request,
+`counted`, the reads of controller 1 counted in them, and `late`, how
+many of those came after their request's first read where the script
+gives them other controllers. Text prints `Route reads segments N
+counted N late N` after the action lines. A route without such a segment
+has neither. The report stays `pinch64-cartridge-run` version 2.
+
 `--route-script-out FILE` writes the controllers the route applied as a
 script for `--input`, to a new file with mode 0600 on Unix subject to
 umask: `program`, the `start boot` line of this run, one line per change
 at its request and `end` at the number of requests performed. The
-changes are those applied, a loop's rounds included. It is
+changes are those applied, a loop's rounds included. The script is by
+request for a segment that counts reads too: it has the controllers of
+each request performed. It is
 written however the run ended. An `--input` run of that many `--fields`
 with the same image and options performs the same requests and ends in
 the same state on the same machine:
@@ -2369,12 +2424,135 @@ controllers 2 to 4, tabs and carriage returns resolves to a script the
 test writes out by hand. The reports of one
 route on both machines are also saved and given to
 [`route_compare.py`](../tools/bench/README.md#compare-one-route-on-two-machines), whose counts the test
-derives from the eight requests between the machines. The route
+derives from the eight requests between the machines. A copy of the
+route with one idle request more before its press is compared with
+`--same-actions`, and the answer comes one request later. The
+[frame counter](../tools/bench/README.md#count-frame-flips-between-actions)
+reads a report with `--vi-memory 1`. The rendered test locates the first
+white picture and the first green-over-blue answer in the PPM pixels.
+Those requests bound the elapsed guest ticks and one flip to a different
+picture, including the answer and excluding the onset of white. The route
 state machine and parser have unit tests on hand-written signatures. Not
 covered: a route on two different Vulkan devices, a request without a
 picture in a rendered run, a halt under a route (unit tests only for
-both) and pictures that are close
-but not equal to their signature, since the public guest's are exact.
+both), pictures that are close
+but not equal to their signature, since the public guest's are exact,
+and a request with no read between requests with one in a rendered run
+(unit tests only).
+
+#### Segments that count controller reads
+
+Most games sample their controllers once for each of their own frames, and one
+game frame can take one request or several. Input counted in requests is
+input counted in time. When one request is added before it, or a frame
+takes a request longer, the input lands on another game frame, and one
+frame early or late can change play: a strike misses, or a walk steered
+by the camera goes past a door. Tool-assisted movies avoid this with one
+input per controller read. A segment does the same when its first line
+is `count reads`, as the last segment of these lines of a route:
+
+```text
+300 wait menu picture 32x24:HEX tol 6.00 hold 2 max 900
+0 0x1000 0 0
+2 0x0000 0 0
+40 wait play picture 32x24:HEX tol 6.00 max 900
+count reads
+0 0x0000 80 0
+25 0x8000 80 0
+27 0x0000 0 0
+60 wait door picture 32x24:HEX tol 6.00 max 600
+end 0
+```
+
+- The line is exactly `count reads`. It has no field and comes before
+  every other line of its segment. A segment has it at most once. Each
+  segment is still a script of its own, so the next segment counts
+  requests again unless it has the line too.
+- A read is a connected button read of controller 1: the `count` that
+  `--controller-polls` reports for port 1 in a request, which takes a
+  read in the request that issued it. The segment's count is the reads
+  counted since its first request, and starts at 0.
+- Every field number of the segment is a value of that count: the
+  fields of its script lines, the field at which a `mark` or its `wait`
+  is armed, a wait's `loop L` and `end F`.
+- Each request has the controllers that the segment's script gives for
+  the count before the request, on all four ports. After the request
+  the count goes up by the reads of controller 1 in it, which can be
+  none.
+- A wait or mark is armed at the first request that begins with the
+  count at or past its field. A request with two reads steps over a
+  field, and an action at that field is armed at the next request. The
+  request whose reads reach `end F` has no next one, so it arms every
+  mark the segment has left and compares it. A route therefore never
+  completes with a mark it did not compare. Such a mark has one request
+  to match in, so with `hold 2` or more it is always missed.
+- While a wait with `loop L` is pending, the fields `L` to `F - 1` go
+  round by the count: a request that begins at the count `F + j` has
+  the input of field `L + j mod (F - L)`.
+- `end F` stops the run after the request in which the count reaches
+  `F` or passes it.
+- `hold K` and `max N` still count requests. So does every request in
+  the report: `armed_request`, `request`, `last_request` and the
+  request of `best`.
+- Controller 1 stays plugged in. A `FIELD none` line in such a segment
+  is refused, because the reads of an absent controller cannot be
+  counted. `FIELD port P none` is as elsewhere.
+
+The run observes the reads itself. `--controller-polls` is not needed,
+and `fields[].polls` is in the report only with that option. JSON
+`route` then has `reads`, described with the report above. A route
+without `count reads` runs and reports as it did before the line
+existed.
+
+The limits:
+
+- One request holds one value. When a request has two reads and the
+  script gives the second other controllers than the first, both reads
+  saw the first one's. The second is counted as `late`, and the run goes
+  on. The input written for a late read is seen at the next request
+  only if the script still gives it then: a press shorter than a
+  request's reads may never be applied. Check `reads.late` before you
+  rely on a frame-exact press. A script line at a count that begins a
+  request is never late, and a read at or past `end F` is not counted
+  as late.
+- Only the reads of controller 1 are counted, and ports 2 to 4 follow
+  that count. A game that reads controller 1 more than once in a frame,
+  or outside its frames, moves the count with those reads.
+- A segment in which the game never reads controller 1 stays at its
+  field 0. A wait or mark at a later field is never armed, so its `max`
+  never starts, and an `end` past 0 never comes. The run then ends by
+  `--fields` with `budget_exhausted`. There is no status of its own.
+- The picture still decides a wait, after a request, so the first input
+  after a wait is still on the next request.
+- The count is of this run on this machine. The resolved script is by
+  request, as always.
+
+Count requests in the segments for menus, loads and logos. A game there
+may not read the controller at a steady rate, and a wait for the picture
+is what carries the route across machines. Count reads in the segments
+for play, from a wait that play has started, where a press must land on
+one frame of the game.
+
+For `count reads` the question guest of the route tests reads its
+controllers once in each field, twice, or only before it starts the VI.
+A route waits for the
+question by requests and then counts reads. The test takes the reads of
+each request from `--controller-polls` and the input of each read from
+the route's lines, written out by hand, and checks the bytes that the
+guest read from controllers 1 and 2 in each request, the request the
+run ends at, `reads` and the text line. With two reads in a request the
+two reads at which the input changes are late. The same run without
+`--controller-polls` has the same report less `polls`, and its resolved
+script repeats its fields and final state digest. The same lines without
+`count reads` report no `reads`, take eight requests for the eight
+fields whatever they read, and with one read in a request are the same
+run. The guest that never reads in a field leaves the wait unarmed and
+ends with `budget_exhausted`. Unit tests feed the route state machine
+none, one, two and three reads in a request: fields stepped over, marks
+that the last request steps over, a loop, the end, late reads on either
+controller and none at or past the end, `max` in requests, segments of
+both kinds in one route, each refusal, and routes without the line under
+any reads. A stepped-over mark has no rendered test.
 
 ## nemu64-test baseline
 
@@ -4358,7 +4536,8 @@ Rust sources in `rdp` builds), the render setting, the renderer build
 (`none`, or the SHA-256 of the native sources the renderer was compiled
 from after the pinned patches), the CPU and RSP engines, what the core
 resolved from the image, the canonical SHA-256 of the image that boots,
-each `--patch` file's SHA-256 in order, the script's `start boot` line
+each `--patch` file's SHA-256 in order, the cheat codes (always `none`
+here), the script's `start boot` line
 (memory, EEPROM mode, save, clock and each port's Pak by content), the
 ports connected at the first request, and the timeline: `predict`, or
 `delay D` under `--delay`. `--join FILE` reads another peer's contract
@@ -4471,7 +4650,9 @@ for several seat splits and delays 1, 2 and 15, each with other states
 scripted on the ports that are not its own, with a guest that leaves early,
 and with RDP work under `rdp`. The crate's own tests cover lost, repeated
 and reordered datagrams, pauses under them, wrong invitations, differing
-contracts, a silent player, and datagrams no player sends. They also cover a
+contracts, and datagrams no player sends. A link that is cut twice for
+longer than a connection lasts comes back for the guest alone, and no entry is
+lost. They also cover a
 player who knocks without an invitation, is let in, turned away, gives up or
 is overtaken by the invited one, a computer between two players that passes
 on their numbers, one that tries for a code that fits, and rooms that are
@@ -4480,7 +4661,7 @@ that a host takes over a way that is 0, 30 or 250 ms long. An invitation
 with silent, unusable and other computers' addresses leads to the host all
 the same, and a host for both kinds of address takes guests over each; the
 IPv6 part needs `::1` and must run in Linux CI. They do not cover two
-computers, a real network's multicast or IPv6, a save or Pak, or a halt.
+computers, a real network's multicast or IPv6, a Pak, or a halt.
 
 The [player service's room
 tests](../crates/pinch64-player/src/player/room_tests.rs) run two whole
@@ -4490,10 +4671,12 @@ them, and the same machine after every sixteenth, and a separate machine given t
 test changes the buttons that a single machine sees, and both players must
 stop at the same request. Restarts by either player, in play, from a pause and
 alone, must match a new machine for each start. They also cover refused
-actions, another game, a patched game with the same, another or no patch, giving up on either side, a player who asks to come in
+actions, another game, a patched game with the same, another or no patch, the host's cheats and save across a restart, progress that the host keeps for the next room, on the cartridge and on a Controller Pak, giving up on either side, a player who asks to come in
 without an invitation, a host that was asked ten times, a stalled player,
-pauses that either side starts and ends, one who leaves and a game that
-halts. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,
+pauses that either side starts and ends, one who leaves, a link that is cut
+in play and in a pause until it is back or one goes on alone, a game that
+is writing to its Pak when asked to restart, one that is slow for each of the
+reasons that the players can tell apart, and a game that halts. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,
 release build), two players of the authored guest kept 59.8 requests a
 second at delays 0, 1 and 3, and two of a private commercial game rendered
 on lavapipe matched for 1,107 requests at 24 a second, all that the
@@ -4514,7 +4697,11 @@ desktop hosted, copied and pasted the invitation, joined, showed the same
 picture, refused another game and went on after one left. Their profiles
 kept only the window's place and a screenshot. A gamepad in that menu was
 tested without a device. Wayland, Windows, macOS and a screen reader were
-not tried there.
+not tried there. On December 24, two private commercial games, one that saves
+on its cartridge and one on a Controller Pak, each kept a setting that was
+saved in a room for the next room, on both screens. Two such players whose
+link went through a relay that stopped passing anything went on when it did so
+again, and once one had gone on alone, the other was told.
 
 ### Focused regression cases
 

@@ -75,7 +75,8 @@ where available and uses a square focus outline.
    Native Wayland windows do not support file drops.
 2. If a ZIP or 7z archive contains several games, use Up or Down to
    highlight one. Press Enter to open it. Escape cancels. An archive
-   containing a single game opens directly.
+   containing a single game opens directly. While **Opening game…** is
+   visible, press Escape or choose **Cancel** to stop loading.
 3. Use the controls below. Press Escape to pause and choose **Resume** to
    continue. F11 or Alt+Enter toggles fullscreen during a session.
 4. Save inside the game. Wait for any pending writes. Choose **End game**
@@ -446,7 +447,8 @@ toggles. **Hold every button again** clears the port's toggles.
 
 ## Play with another player
 
-Up to four people can play one game from two computers on the same network.
+Up to four people can play one game from two computers on the same network, or
+[over the internet](#host-over-the-internet).
 Both computers need the same game file and the same Pinch64 download. For a
 game with a BPS patch, both choose the patch in place of the game, then the
 game it is for. The patch must be the same file too.
@@ -487,26 +489,87 @@ reconnected there too. Controls can't be edited during such a game.
 The game starts once both are ready. If a game file, patch or download
 differs, both are told, and the guest can try again.
 
-The game always starts from the beginning, with no Controller Pak, and its
-progress is not kept. Your own saves are not read or changed. Cheats
-can't be used this way yet.
+The host's computer keeps the progress of a game together, apart from
+everybody's own saves, which never change. The next time that computer hosts
+the same game, it goes on from there. If another one hosts, it does not. The
+first game together starts from the beginning.
+
+A game that has no save on its cartridge finds a Controller Pak in controller
+1. The host's computer keeps that Pak in the same way, one for each game and
+apart from the numbered Controller Paks. Other games get none, so extras that
+they keep on one, such as ghosts, are not there. No controller has a Rumble
+Pak.
+
+Before **Host a game…**, **Start from** can be changed for one game:
+
+- **Your last game together** goes on as described above.
+- **Your save** starts from a copy of the host's own save, to play with what
+  they have unlocked. The copy is of the save from playing alone without
+  cheats, also when the room has cheats. A game that saves on a Controller Pak
+  can't start from it.
+- **The beginning** starts over.
+
+With the last two, new progress replaces that of the last game together, as
+soon as the game saves. A game with cheats keeps its progress apart from one
+without, and starts it as a copy of that. Damaged progress is not replaced
+but moved to a `damaged` folder beside it in the profile's `together` folder.
+The other computer gets a copy of what the game starts from once the game,
+patch and download agree, uses it for that game only and does not store it.
+If the host's computer can't write the progress, for example because its disk
+is full, the last progress that it wrote stays, and the game and its menu say
+so. Pinch64 keeps trying, and asks before **End game** or closing the window
+would lose what is not saved. Closing it again then ends the game and closes
+the window.
+
+To use that progress outside such a game, the host pauses once the game has
+finished saving and chooses **Copy progress…** and a folder. Pinch64 makes a
+new `Pinch64-together-1` folder in it, or the next free number, and replaces
+nothing. The copy has what the game kept so far, with its cheats if it has
+any. Keep the files in the folder together. To play alone from the copy, import
+it under **Game setup…**: a `.sav` file with **Import cartridge save…**, a `.mpk`
+file with **Controller Pak files…**. The copy does not change how the next game
+together starts. The guest does not have this choice.
+
+To play with cheats, the host first chooses **Add cheats…** and a
+[cheat file](#play-a-game-with-cheats), turns on the ones to use, and then
+chooses **Host a game…**. The cheats act for everyone, and the other player
+needs no file. The game says at its start, and in the pause menu, that cheats
+are on. They can't be changed during the game.
 
 **Esc**, **Menu** or Back on the gamepad pauses the game on both computers, and
 both get a small menu. Either can resume or restart the game for everyone, or
-end it for the players on that computer. Losing the gamepad of controller 1
+end it for the players on that computer. A game known to
+need its Controller Pak does not restart while it saves there, and says so. Losing the gamepad of controller 1
 pauses it too, if it was the only gamepad on that computer and you kept that
 setting on. Save states, frame advance, fast-forward,
 slow motion and the GameShark button do not work here. Screenshots and
 fullscreen do. If the connection stalls, the game waits for the other
 computer. If its players leave, you can keep playing, and their controllers
-rest. Both computers run the
+rest.
+
+If the connection is lost for more than five seconds, **Connection lost**
+comes up on both computers. The game stands still and goes on by itself, where
+it stopped, soon after they reach each other again. **Keep waiting** closes
+the menu, **Play on without them** goes on alone, and **End game** ends it. The
+other computer also waits like this if Pinch64 was closed there by a crash,
+and a player can't come back into a game that way. After one computer chose
+**Play on without them** or **End game**, the other one often can't be told, and
+its player has to choose too.
+
+Both computers run the
 game themselves. Should the two games ever stop matching, both stop and say
 so; host it again to go on.
 
 Everyone's controls answer about 33 ms late, so that they reach the other
 computer in time. On a slow connection, measured before the game starts, that
-is longer, and the pause menu says how much. It does not change during a
-game.
+is longer. It does not change during a game. The pause menu says how much it
+is, and how long the connection takes to the other computer and back.
+
+The two games run in step, so the slower side sets the speed. If the game ran
+below 95% of its speed in the last seconds, the pause menu says so, and whether
+this computer, the other one, both or the connection is too slow. If Pinch64
+can't tell, it says that instead. When the game stands still because the other
+computer does not keep up, the message on the game says so too.
 
 The computers connect directly and nothing goes through a server. Pinch64
 looks for games only while that list is open, and can be found only while it
@@ -515,8 +578,38 @@ finding each other. The invitation lists up to eight addresses of the host's
 computer, also those of a VPN, and the other computer tries them in turn. It
 has to reach only one. The host's firewall must let
 Pinch64 receive UDP, and so must the other player's to find a game; allow it
-when Windows asks. Playing over the internet
-is not supported.
+when Windows asks.
+
+### Host over the internet
+
+The simplest way to play from two homes is a VPN that connects both computers:
+its address is in the invitation, and nothing else has to be set up in Pinch64.
+
+Without one, the host's router has to send what comes to one of its UDP ports on
+to the host's computer:
+
+1. On the router, forward a UDP port to the host's computer. Pinch64 suggests
+   26464, and any from 1024 to 65535 works.
+2. In Pinch64, choose **Play with another player…**, then **Host over the
+   internet…**. Enter the address that the router has on the internet, which its
+   own pages show, and the port. If the port outside is another one than on the
+   computer, add it to the address, such as `203.0.113.7:40000`. An IPv6 address
+   of the computer itself works too, if the router lets the port through. With a port, write it as
+   `[2001:db8::7]:40000`.
+3. Choose **Use for the next game**, then **Host a game…**, and send the
+   invitation to the other player.
+
+This is on until you leave the panel or a game starts. Pinch64 remembers the
+address and port, but a home's address can change, so check it before you host.
+Players nearby then need the invitation too: nobody can ask to be let in without
+it. Pinch64 can't test the way from outside. If the other player gets no answer,
+check the forwarded port, the address and the firewall on the host's computer.
+Some internet providers share one address between many homes, and then
+forwarding a port has no effect.
+
+Two homes far apart have a slower connection, so everyone's controls answer
+later. This was tried on one computer with a stand-in for the router, not yet
+between two homes.
 
 ## Play a game with a patch
 
@@ -823,7 +916,8 @@ To bring progress into the profile, open **Game setup…** on Home.
 - **Restore previous card…** replaces a whole card. Choose a `.raw` from
   this profile's `.mpk.previous` history or a `.mpk` from a copy with its
   `complete.sha256`. Check the original slot and both paths. Several games
-  may share the same card.
+  may share the same card. It does not take a card that **Copy progress…** made
+  in a game with another player; import that one with **Controller Pak files…**.
 
 ## Report a problem
 

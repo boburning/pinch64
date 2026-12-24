@@ -21,6 +21,7 @@ macro_rules! report_error {
 
 pub mod artwork;
 mod audio;
+pub mod internet;
 #[cfg(feature = "measure")]
 mod measure;
 mod player;
@@ -34,8 +35,8 @@ use std::path::Path;
 pub use audio::{AudioHealth, PullHealth, QueueHealth};
 pub use pinch64_core::{SaveBoard, SaveDevice, SaveSource};
 pub use pinch64_host::cheats::{Cheat, CheatFile};
+pub use pinch64_host::{CapabilityFailure, DeviceProfile, WriteStateError, library};
 pub use pinch64_host::{PakNote, PakSpace, save_migration::Profile as Export};
-pub use pinch64_host::{WriteStateError, library};
 pub use pinch64_room::{
     Asked, Code as RoomCode, Invite, MAX_DELAY, NotAnInvite, Reason as Departure,
     Search as RoomSearch, own_addresses,
@@ -53,8 +54,9 @@ pub use player::{
     Action, CardRisk, FastForward, Frame, FrameUpdate, GameCheats, GameChoice, GameSettings,
     InputSampling, MenuCommand, NativeActivity, Observation, PacingHealth, PakChoice,
     PakPreference, PakResult, Pending, Phase, Picture, Player, PortPlan, Presence, Problem,
-    Recovery, Revision, RoomKnock, RoomPlan, RoomProblem, RoomSeat, RoomView, StateResult,
-    UndoLoad, VulkanDevice, WorkerRun, cheat_file,
+    Recovery, Revision, RoomCopy, RoomInternet, RoomKnock, RoomPlan, RoomProblem, RoomProgress,
+    RoomSeat, RoomStart, RoomView, Slow, SlowCause, StateResult, UndoLoad, VulkanDevice, WorkerRun,
+    cheat_file,
 };
 pub use progress::{
     CopiedCards, ImportError, RecoveryPaths, SaveFault, SaveMedium, WriteStatus, foreign_profile,

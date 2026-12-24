@@ -33,6 +33,8 @@ pub(super) enum Launch {
     // The game for a room with another player.
     HostRoom,
     JoinRoom,
+    // The cheats that a room is hosted with.
+    RoomCheats,
 }
 
 /// What asked for a file.
@@ -118,7 +120,7 @@ impl GameOpen {
 
 // Hold paths only until the one picker transaction ends. Import never asks
 // the worker to open the game if either selection was cancelled.
-enum Selection {
+pub(super) enum Selection {
     Game(PathBuf),
     With {
         game: PathBuf,
@@ -130,6 +132,8 @@ enum Selection {
     },
     /// A file with named cheats to choose from first.
     Cheats(PathBuf, CheatFile),
+    /// A file whose cheats have no names, to host a room with.
+    AllCheats(PathBuf),
     /// A cheat file that no choice makes usable.
     Unusable(Problem),
     Import {
@@ -261,7 +265,7 @@ async fn choose(
             add_on = Some(AddOn::Patch(patch.path().to_owned()));
             text.get_patch_game_title()
         }
-        Launch::Cheats => {
+        Launch::Cheats | Launch::RoomCheats => {
             let cheats = dialog(
                 text.get_cheats_title(),
                 text.get_cheats_filter(),
@@ -271,19 +275,21 @@ async fn choose(
             .await?;
             let file = cheats.path().to_owned();
             // On Auto the game decides, so its start checks the codes again.
+            // A room is always on Auto.
             let expansion_pak = {
                 let desktop = desktop.upgrade()?;
                 let desktop = desktop.borrow();
                 if desktop.closing {
                     return None;
                 }
-                desktop.view.requested_expansion != Some(false)
+                mode == Launch::RoomCheats || desktop.view.requested_expansion != Some(false)
             };
             match pinch64_player::cheat_file(&file, expansion_pak) {
                 Err(problem) => return Some(Selection::Unusable(problem)),
                 Ok(cheats) if !cheats.cheats().is_empty() => {
                     return Some(Selection::Cheats(file, cheats));
                 }
+                Ok(_) if mode == Launch::RoomCheats => return Some(Selection::AllCheats(file)),
                 Ok(_) => {}
             }
             return with_cheats(file, None).await;
@@ -414,6 +420,10 @@ impl Desktop {
             return;
         }
         let mode = match asked {
+            Pick::Setup(SetupAction::CheatGame, key) if desktop.setup.for_room() => {
+                desktop.use_room_cheats(ui, &key);
+                return;
+            }
             Pick::Setup(action, key) => {
                 let desktop = &mut *desktop;
                 let Some(mode) = desktop.setup.begin_launch(&desktop.view, action, key) else {
@@ -454,7 +464,11 @@ impl Desktop {
     fn finish_pick(&mut self, ui: &AppWindow, mode: Launch, file: Result<Option<Selection>, ()>) {
         self.picking = false;
         self.menu.invalidate();
-        if mode.room() {
+        if mode == Launch::RoomCheats {
+            if !self.closing {
+                self.finish_room_cheats(ui, file);
+            }
+        } else if mode.room() {
             if !self.closing {
                 let game = file.map(|file| match file {
                     Some(Selection::Room { game, patch }) => Some((game, patch)),

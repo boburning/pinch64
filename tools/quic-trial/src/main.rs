@@ -6260,7 +6260,7 @@ fn room(args: &[String]) -> Result<ExitCode, String> {
 mod tests {
     use super::*;
 
-    const CONTRACT: &str = "pinch64-session-contract 2
+    const CONTRACT: &str = "pinch64-session-contract 3
 core 6c9d8cd8d8f34d17be824f89f6b20f9fe44887097c5c29ad85492bcafc3a4ac6
 host ed7a78bd5e8a6affefa9201d64b56ea3d4439f0d3217ab04ff3f7f862be5a36a
 render off
@@ -6270,6 +6270,7 @@ rsp reference
 cartridge save none television ntsc clock no
 program c88b04b782682e4d02dad7e6b97a4c46db37d76c3f66affaf4db1de6b03eabf1
 patches none
+cheats none
 start boot
 ports 1 2 3 4
 timeline delay 2

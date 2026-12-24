@@ -676,7 +676,7 @@ requires M4-05. M4-07 is optional.
 | M5-02 | Maintain a compatibility inventory with exact image revisions and evidence levels | M2 onward | Record the [evidence level](TESTING.md#compatibility-evidence-levels), defaults and interventions, requirements and limitations by mode, and changes since comparable evidence. Maintain a machine-readable source for the release inventory with independently scoped evidence origins. Reference M4-01 hardware claims by exact revision and mode. |
 | M5-03 | Compare against appropriate existing emulators and subsystem implementations | Relevant workloads from M2/M3 | Use hardware evidence for guest expectations where available. Compare current alternatives at equivalent accuracy and settings and test the default player workflow separately. [Reuse applicable evidence](TESTING.md#external-performance-comparisons). |
 | M5-04 | Qualify sustained performance, any enabled automatic quality, and workflow reliability for the declared release scope | Applicable PC M4 workflows including M4-08; M4-05 only for a later Android release | Demonstrate that the declared PC host/workload scope meets measured product budgets and disclose unsupported capabilities. The first beta qualifies fixed native 1× only ([D32](DECISIONS.md#d32-delivery-boundaries)). For a release that enables Auto, compare it with fixed qualified settings under actual pacing using guest speed, deadline/tail behavior, audio health, latency, transition cost/frequency, quality recovery, memory, and relevant sustained conditions. Preserve canonical state and visual continuation; report restricted controls honestly. Steam Deck and other-device runs are optional for now, with no mandatory handheld floor or implied support. |
-| M5-05 | Produce reproducible packages, diagnostics, release notes, and recovery instructions | Applicable M4 host workflows, including M4-09 for desktop; M4-05 only for Android | Repeat the qualified journey from the delivered package, including standalone ZIP Open. Deliver M4-09's Slint player with pinned native/runtime inputs, embedded UI resources, clean setup and applicable source/notices without a Qt SDK or checkout. Retain historical Qt source obligations for published builds. Where existing data is applicable, verify the supported upgrade or explicit incompatibility and recovery path. Preserve progress and manual preferences across disposable cache or hint rebuilds. Verify recovery guidance and deliberate diagnostic export for shipped behavior. Disclose unsupported modes and accepted media interchange paths. Record integrity, provenance, redistributed-component obligations and symbol identity for each release artifact. Stage [release channels and updates](#release-channels-and-updates) against the acceptance for each enabled route. |
+| M5-05 | Produce reproducible packages, diagnostics, release notes, and recovery instructions | Applicable M4 host workflows, including M4-09 for desktop; M4-05 only for Android | Repeat the qualified journey from the delivered package, including standalone ZIP Open. Deliver M4-09's Slint player with pinned native/runtime inputs, embedded UI resources, clean setup and applicable source/notices without a Qt SDK or checkout. Retain historical Qt source obligations for published builds. Where existing data is applicable, verify the supported upgrade or explicit incompatibility and recovery path. Preserve progress and manual preferences across disposable cache or hint rebuilds. Verify recovery guidance and deliberate diagnostic export for shipped behavior. Disclose unsupported modes and accepted media interchange paths. Record integrity, provenance, redistributed-component obligations and symbol identity for each release artifact. Stage [release channels and updates](#release-channels-and-updates) and [optional portable mode](#optional-portable-mode) against the acceptance for each enabled route. |
 
 **Exit:** the beta criteria in Section 11 are met. Claims follow observed coverage. A finite test list does not establish universal perfection.
 
@@ -720,14 +720,86 @@ Keep updater-library and package-format choices open until the actual bundle,
 authentication and recovery path is demonstrated. Preserve the existing
 cost/privacy limits and qualify Android separately.
 
+##### Optional portable mode
+
+M5-05 [#41](https://github.com/boburning/pinch64/issues/41) owns this optional
+package/profile route. Reuse [#419](https://github.com/boburning/pinch64/issues/419)
+for remembered content paths and [#36](https://github.com/boburning/pinch64/issues/36)
+for progress safety; require the relevant behavior, not closure of those packages.
+This adds no preview-announcement or first-PC-beta gate. Qualify portable mode
+before advertising it; the ordinary ZIP/default-profile updater trial can proceed
+independently.
+
+The [preview.13 player guide](https://github.com/boburning/pinch64/blob/e30e12660e1003ffa4d5834b2ce6706ae72a1731/tools/package/PLAYER.md)
+describes an install-free Windows ZIP and an explicit `--profile` directory.
+That is a foundation, not evidence that moving a complete portable setup works.
+Plan the same executable and existing package formats with two storage modes:
+
+- **Ordinary:** retain the existing per-user profile locations and launch behavior.
+  Replacing or deleting the application folder leaves that separate profile intact.
+- **Portable:** add an explicit persistent marker and a launch option. A supplied
+  `--profile` takes precedence; otherwise portable selection uses a named profile
+  directory beside the application. Derive the root from the package location,
+  independent of the working directory. For AppImage, use the outer image's
+  location, not the temporary mounted executable directory.
+
+Keep Pinch64-owned persistent data under the selected profile: saves, Paks,
+compatible states, preferences, mappings, durable selections/history and managed
+caches or logs. Show the active location and provide an Open profile folder action.
+Explain an unavailable or unwritable selected profile; never silently switch to
+AppData or another profile. A writable user location is the normal remedy, not
+administrator execution. Keep ordinary OS temporary/runtime facilities separate;
+do not promise that the host leaves no traces.
+
+Persist in-tree games-folder, recent-game, patch and cheat references relative
+to a stable portable root. Keep deliberately external files external, explain
+missing locations and never copy a collection automatically. Revalidate
+machine-specific device choices and cache compatibility after a move; rebuilding
+indexes or native/graphics caches must preserve progress and manual preferences.
+Same-OS relocation is the initial promise. Cross-OS path/history portability and
+cross-version state compatibility require separate evidence.
+
+Keep replaceable application payloads separate from the portable profile.
+Switching modes or adopting an existing profile is deliberate, preserves the
+original and does not silently merge profiles. Updates preserve the selected mode
+and newest progress under the [existing update contract](#release-channels-and-updates);
+binary rollback never restores older saves automatically. Preserve recoverable
+originals for format migrations and refuse incompatible data safely.
+
+Label the current Windows download as an install-free ZIP. Any download explicitly
+labelled Portable must enable the qualified mode already. Use the same build and
+packaging pipeline; no separate installer, mandatory first-run storage question,
+paid service or external-launcher pilot is required. Keep shell integration opt-in.
+Maintain bundled runtime dependencies and state the actual OS/architecture/driver
+requirements. Removal guidance distinguishes application files from profiles:
+deleting the whole portable tree also deletes its data. A future conventional
+uninstaller preserves user progress by default and offers data deletion separately.
+
+**Acceptance before advertising this route:**
+
+| Check on the delivered package | Required observation |
+| --- | --- |
+| Selection and isolation | Ordinary default, explicit profile and portable selection use their documented roots; an ordinary and a portable copy coexist without switching or merging profiles. |
+| Relocation and cold return | Rename/move a folder with spaces and Unicode, change a Windows drive letter and launch from an unrelated working directory. Earned cartridge/Pak progress, preferences and in-tree game/patch/cheat references survive a cold restart. Test each advertised ZIP/AppImage route, including the outer AppImage path. |
+| Missing content and write failure | Missing external content, an unwritable profile and insufficient space produce actionable failures without another profile being used or existing progress being damaged. |
+| Adoption, upgrade and recovery | Copy an existing profile deliberately, preserve the original, update a declared real package pair and reuse applicable interruption/recovery checks. Retain mode and newest progress through binary recovery or explicit incompatibility. Verify documented backup and removal behavior with disposable copies. |
+| Clean host and scope | Run as an ordinary user outside development paths, with runtime/driver prerequisites recorded and Windows runtime deployment checked without relying on a developer installation. Retain exact package identities, observations and untested limits; documentation or a parsed flag alone does not qualify portability. |
+
+Use [Windows Terminal's explicit portable mode](https://learn.microsoft.com/en-us/windows/terminal/distributions#windows-terminal-portable),
+[VS Code's profile migration and update guidance](https://code.visualstudio.com/docs/setup/portable)
+and [AppImage's data-location distinction](https://docs.appimage.org/user-guide/portable-mode.html)
+as precedents. They do not establish Pinch64's runtime acceptance.
+
 ##### Package and updater qualification
 
 Keep the complete delivery path within the [**$0 upfront and $0 recurring** budget](../CONTRIBUTING.md#files-privacy-costs-and-license).
 Use an established updater's package/feed facilities and existing release hosting.
 The delivery boundaries above remain the acceptance contract.
 
-**First, Windows portable.** Trial one maintained updater on the
-[portable Slint player](../tools/package/README.md#make-a-candidate).
+**First, Windows ZIP.** Trial one maintained updater on the
+[Slint ZIP player](../tools/package/README.md#make-a-candidate).
+The ordinary profile route can qualify independently; apply
+[portable-mode acceptance](#optional-portable-mode) when supporting that route.
 Declare a supported pair of versions. Play and save on the older package,
 update, relaunch from a cold start and resume the newest cartridge and Pak
 progress with the same preferences. Current archives need one documented manual move to an
@@ -947,8 +1019,11 @@ do not change.
   under #10. The native CPU path stays frozen with its coverage.
 
 The [five games and their order](https://github.com/boburning/pinch64/issues/4#issuecomment-7991280994)
-were fixed on December 23. Discovery waits for all five scoring routes to be
-frozen. Keep scoring routes and answer keys out of discovery.
+were fixed on December 23. Each game has a scoring route and, by the owner's
+answer of December 23, a coverage script that A1 also counts; the proposal's
+[section 5](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test)
+says why. Discovery waits for all five routes and scripts to be frozen. Keep
+scoring routes, coverage scripts and answer keys out of discovery.
 
 Beyond phase A, the owner confirmed graphics before compiled CPU work after
 the hardware GPU time split. The publishing wait was measured and one setting
@@ -1326,7 +1401,7 @@ Each experiment starts with a written question, comparison workload, correctness
 | E18 | Homegrown native-service ownership (M6-02) | Authored guest timer/message/yield service with independent expected behavior and compiled callbacks | Exercise pending operations, callback return, a dynamic-code/indirect boundary and a second fixture. Establish reference/IR continuation with substitutions disabled at every exposed boundary or define a separate runtime contract. Measure work reduction, host cost, determinism, lifecycle and shared implementation. A positive result permits later game/reuse qualification; an isolated stub cannot close it. |
 | E19 | [Compilation scheduling and tiered promotion](EXECUTION_STRATEGY.md#compiler-scheduling-and-promotion) (M3-02/03/07) | Current synchronous demand execution with the same guest work | Trial only for measured compilation stalls or repeated hot work. Require equivalent guest continuation, reproducible player benefit and bounded contention, memory and wasted work. |
 | E20 | [Prepared native runtime and transfer](#prepared-native-gameplay-and-transfer) (M6-01/02) | Default-player route and scoped reusable component candidate; independent of old E17/E18 success, faster CPU JIT or cache adoption | Declare the runtime and finite budget with numerical route-level gates, demonstrate useful gameplay/preparation/internal fallback, then freeze shared runtime/translator/bridge/recognizers/preparation for a different workload. Account for manual facts, behavioral patches and total cost; decide reuse, adapt, narrow or reject before separate product adoption. [Evidence](TESTING.md#prepared-native-gameplay-and-transfer). Its checkpoints were closed on December 23 as superseded, not as passed; E21 replaces them. |
-| E21 | [Per-game factory test](#december-23-status) (M6-01/02, [D33](DECISIONS.md#d33-delivery-boundaries)) | The interpreted base runtime on each game's frozen scoring route, and the exact machine for named actions, audio and saves | All four parts of the [frozen gate](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) pass over five games: a code map without a decompilation on all five, a working native build on at least three with one unkeyed, a checked gain on one or two, and a median cost within its limit that falls from the first game to the fifth. Its outcome table names the step to propose; a step outside phase A needs its own decision. Headless research only; a pass authorizes no product work by itself. |
+| E21 | [Per-game factory test](#december-23-status) (M6-01/02, [D33](DECISIONS.md#d33-delivery-boundaries)) | The interpreted base runtime on each game's frozen scoring route and coverage script, and the exact machine for named actions, audio and saves | All four parts of the [frozen gate](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) pass over five games: a code map without a decompilation on all five, a working native build on at least three with one unkeyed, a checked gain on one or two, and a median cost within its limit that falls from the first game to the fifth. Its outcome table names the step to propose; a step outside phase A needs its own decision. Headless research only; a pass authorizes no product work by itself. |
 
 E01 measures the approved initial CPU backend and E13 resolves the approved RSP reuse question early. E02–E11 are triggered by concrete evidence or product readiness. E12 and E14 are staged optional late-M3 evaluations. E15/E17/E18 retain M6 ownership and the early research entry points above, separately from later execution/product qualification. A defer or reject decision remains valid when the measured benefit does not justify implementation. E16 begins with renderer capability/state/cost evidence in M3 and validates policy outcomes under actual pacing in M4; it can narrow live control to existing safe effects or startup-only scale selection. Neither a second compiler comparison, E04 shader migration, persistent caching, broader AOT, native-service experiments, nor live internal-resolution switching is an initial delivery gate.
 

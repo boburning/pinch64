@@ -3,7 +3,40 @@
 Build a [standalone player candidate](#standalone-player-candidate) or the
 [libretro core](#libretro-core). Both use committed source and the renderer
 revision recorded in that source. Both print archive and binary SHA-256
-digests. Neither command publishes anything.
+digests. You can also prepare a [driver check](#vulkan-driver-check) on
+demand. These commands keep their outputs local.
+
+## Vulkan driver check
+
+To compare the same authored renderer fixtures on another machine, build
+on native Linux x64 or Windows x64. Use the repository Rust toolchain,
+Git, Python 3.11+, tar and a C++17 compiler. Linux needs binutils. On
+Windows use an x64 developer prompt with MSVC 14.44, dumpbin and its
+Visual C++ redistributables. Use `python` there. Use a short, new output
+path and keep Linux build paths free of whitespace.
+
+```sh
+git submodule update --init third_party/parallel-rdp-standalone
+cargo fetch --locked
+python3 -I -B tools/package/rdp.py --out NEW_DIRECTORY
+```
+
+The command exports HEAD and its pinned renderer, then builds offline.
+It stages the integration executables Cargo reports and a native runner,
+checks the selected test names, and prints the archive SHA-256. Keep
+the digest with the Linux tar.gz or Windows ZIP. The archive contains
+[run instructions](DRIVER.md), notices, direct runtime imports and
+a manifest of the recipe, source, fixture expectations and file hashes.
+No driver or Vulkan loader is bundled. Use the target's installation.
+
+For qualification, extract a fresh copy on the target and follow the
+included README. Check both default selection and forced mirroring in
+the resulting local report. A device may need mirroring in both passes.
+The runner requires the actual fallback reason to match each selection.
+A missing observation, including a second renderer in a reconstruction
+test, fails that case. The [fixture list](../../crates/pinch64-rdp/examples/driver-check/fixtures.json)
+records expectation provenance and coverage limits. These checks are
+optional diagnostics. Publication and release qualification remain separate.
 
 ## Standalone player candidate
 

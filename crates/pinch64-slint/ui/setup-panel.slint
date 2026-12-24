@@ -64,6 +64,9 @@ export struct SetupCheat {
 }
 export struct SetupView {
     live: bool,
+    /// The cheats page is for a game that this player hosts, which the room
+    /// panel opens.
+    room: bool,
     pak: PakView,
     key: string,
     storage: Storage,
@@ -165,10 +168,14 @@ export component Setting inherits ReleaseScope {
         if (!self.enabled) { root.cancel(); }
         else if (self.preferred) {
             self.focus();
-            // Slint scrolls a newly focused row into view. A closing file
-            // chooser can enable the focused row before this window is
-            // active again. Nothing else reveals it then.
-            if (!self.has-focus) { self.reveal(self.y, self.height); }
+            // Slint reveals a new target, but skips the remembered row.
+            // The returning message can push that row out of view, and
+            // window activation while disabled leaves it without focus.
+            if (!self.has-focus) {
+                self.reveal(self.y, self.height);
+                self.clear-focus();
+                self.focus();
+            }
         }
     }
     changed viewport => { if (self.has-focus) { self.reveal(self.y, self.height); } }
@@ -270,6 +277,9 @@ export component SetupPanel inherits FocusScope {
             : root.setup.live && root.setup.cheats-total > root.setup.cheats.length
                 ? @tr("Changes start when you resume. Turning a cheat off doesn’t undo what it already changed. These are the first {} of {}. Search to find the others.", root.setup.cheats.length, root.setup.cheats-total)
             : root.setup.live ? @tr("Changes start when you resume. Turning a cheat off doesn’t undo what it already changed.")
+            : root.setup.room && root.setup.cheats-total > root.setup.cheats.length
+                ? @tr("Turn on the cheats you want from {}. These are the first {} of {}. Search to find the others.", root.setup.cheat-file, root.setup.cheats.length, root.setup.cheats-total)
+            : root.setup.room ? @tr("Turn on the cheats you want from {}.", root.setup.cheat-file)
             : root.setup.cheats-total > root.setup.cheats.length
                 ? @tr("Turn on the cheats you want from {}, then choose the game. These are the first {} of {}. Search to find the others.", root.setup.cheat-file, root.setup.cheats.length, root.setup.cheats-total)
             : @tr("Turn on the cheats you want from {}, then choose the game.", root.setup.cheat-file);
@@ -410,7 +420,7 @@ export component SetupPanel inherits FocusScope {
                 }
                 if root.cheats && !root.setup.live : Setting {
                     enabled: !root.busy && root.can-start;
-                    text: @tr("Choose the game…");
+                    text: root.setup.room ? @tr("Use these cheats") : @tr("Choose the game…");
                     note: @tr("{n} cheat on" | "{n} cheats on" % root.setup.cheats-on);
                     preferred: root.focus-target == SetupAction.cheat-game;
                     viewport: root.viewport;

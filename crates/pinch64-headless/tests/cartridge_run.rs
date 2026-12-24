@@ -738,6 +738,7 @@ fn cpu_drawn_fields_report_the_declared_framebuffer() {
     assert_eq!(json["scanout_written"], false);
     assert_eq!(json["requested_fields"], 3);
     assert_eq!(json["renderer"], Value::Null);
+    assert!(json.get("renderer_profile").is_none());
     assert_eq!(json["halt"], Value::Null);
     assert!(json.get("paks").is_none());
     assert!(json.get("input_sha256").is_none());
@@ -2046,6 +2047,13 @@ mod rendered {
         );
         assert_eq!(actual["fields"][0]["outcome"], "field");
         assert!(actual["fields"][0]["scanout"]["rgb_sha256"].is_string());
+        assert_eq!(actual["timing_contract"], "exact");
+        let profile = &actual["renderer_profile"];
+        assert_eq!(profile["minimum"]["layout_storage_buffers"], 14);
+        assert_eq!(profile["enabled"]["storage_buffer_8bit"], true);
+        assert_eq!(profile["enabled"]["storage_buffer_16bit"], true);
+        assert_eq!(profile["render_scale"], 1);
+        assert_eq!(profile["shader_bank_sha256"].as_str().unwrap().len(), 64);
         eprintln!(
             "renderer: {}; native coverage: {execution}",
             actual["renderer"]

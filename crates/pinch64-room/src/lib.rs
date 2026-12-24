@@ -13,7 +13,11 @@
 //!    the session contract and which ports are the guest's.
 //! 3. The guest answers with the contract of what it would boot. Unless both
 //!    are equal, neither side gets a [`Room`], and each learns every
-//!    difference. No ROM, firmware or save travels.
+//!    difference. No ROM or firmware travels. A cartridge save or Controller
+//!    Pak does only if the host added it to the offer
+//!    ([`Offer::with_saves`]), and only after the contracts agreed. The room
+//!    then opens once the guest has loaded them
+//!    ([`Guest::accept_unless`]).
 //! 4. In the room, each player gives its controllers for every request
 //!    ([`Room::submit`]) and gets everybody's for the same request
 //!    ([`Room::take`]), which on both sides are the ones given `delay`
@@ -25,8 +29,11 @@
 //!    still after the same request, until either goes on.
 //! 7. Either player can ask for a restart ([`Room::ask_restart`]). Both then
 //!    start their machine again after the same request.
-//! 8. When a player leaves or is lost, its ports stay connected with the
-//!    controllers at rest, and the other plays on.
+//! 8. When the link is cut ([`Room::away`]), the guest tries to come back by
+//!    itself. The game waits, unless a player goes on alone
+//!    ([`Room::go_on`]).
+//! 9. When a player is gone ([`Room::departed`]), its ports stay connected
+//!    with the controllers at rest, and the other plays on.
 //!
 //! The link is QUIC with TLS 1.3. The invitation names the host's
 //! certificate, and its secret admits the guest; the code stands for that
@@ -54,9 +61,11 @@ mod witness;
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pinch64_core::{AudioBatch, ControllerState, CpuObservation};
+use pinch64_host::ControllerPak;
 use pinch64_host::session::{Contract, Timeline};
 
 pub use addresses::own_addresses;
@@ -73,7 +82,7 @@ use witness::Witness;
 pub enum Reason {
     /// It left the room.
     Left,
-    /// Nothing was heard of it for some seconds, or its link was cut.
+    /// Its link was cut, and this player went on without waiting for it.
     Lost,
     /// It sent something no player sends, or said that this player did.
     Broken,
@@ -93,6 +102,9 @@ pub enum Error {
     Terms(&'static str),
     /// This computer refused the address or the connection's setup.
     Setup(String),
+    /// The host asked for this port, and this computer can't give it: most
+    /// often, another program has it.
+    Port(u16),
     /// Nothing answered at the host's address.
     NoAnswer,
     /// Another computer or an earlier room answers there.
@@ -120,6 +132,7 @@ impl fmt::Display for Error {
         match self {
             Self::Terms(why) => write!(f, "these settings cannot start a room: {why}"),
             Self::Setup(why) => write!(f, "the room could not be set up: {why}"),
+            Self::Port(port) => write!(f, "UDP port {port} is taken on this computer"),
             Self::NoAnswer => f.write_str("nothing answered at the host's address"),
             Self::OtherHost => f.write_str(
                 "the computer at the invitation's address is not running that room any more",
@@ -155,6 +168,17 @@ pub struct Offer {
     delay: u32,
     /// The link to the guest can make the delay longer.
     fitting: bool,
+    /// What the contract names, for a guest that agrees.
+    saves: Option<Arc<Saves>>,
+}
+
+/// What the game kept earlier and the session starts with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Saves {
+    /// The cartridge save.
+    pub cartridge: Option<Box<[u8]>>,
+    /// The Controller Pak in controller 1.
+    pub pak: Option<ControllerPak>,
 }
 
 impl Offer {
@@ -188,7 +212,29 @@ impl Offer {
             connected,
             delay,
             fitting: false,
+            saves: None,
         })
+    }
+
+    /// Give the guest a copy of the cartridge save and Controller Pak that
+    /// the contract names, once it has agreed to everything.
+    pub fn with_saves(mut self, saves: Saves) -> Result<Self, Error> {
+        if !self.names(&saves) {
+            return Err(Error::Terms("the contract names other saves"));
+        }
+        if link::given(&saves).len() > link::MESSAGE_LIMIT {
+            return Err(Error::Terms("the saves are too long"));
+        }
+        self.saves = (saves != Saves::default()).then(|| Arc::new(saves));
+        Ok(self)
+    }
+
+    /// Whether the session starts with exactly these.
+    fn names(&self, saves: &Saves) -> bool {
+        let hex = |bytes: &[u8]| pinch64_host::sha256_hex(bytes);
+        let save = saves.cartridge.as_deref().map(hex);
+        let pak = saves.pak.as_ref().map(|pak| hex(&pak[..]));
+        (self.contract.save(), self.contract.pak()) == (save.as_deref(), pak.as_deref())
     }
 
     /// Before a guest gets this offer, measure the link to it and offer a
@@ -242,6 +288,8 @@ impl Offer {
 pub struct Host {
     link: Option<Link>,
     addresses: Vec<SocketAddr>,
+    /// See [`Self::advertise`].
+    outside: Option<SocketAddr>,
     pin: [u8; 32],
     secret: [u8; 16],
 }
@@ -282,21 +330,40 @@ impl Host {
                 "an invitation must name 1 to 8 addresses of this computer, not {ips:?}"
             )));
         }
+        // A guest reads no more, also not with the longest delay.
+        if link::proposal(&offer.with_delay(MAX_DELAY)).len() > link::MESSAGE_LIMIT {
+            return Err(Error::Terms("too many patches or cheat codes"));
+        }
         let secret = tls::random().map_err(Error::Setup)?;
         let at = SocketAddr::new(addresses::listening(ips), port);
         let (link, at, pin) = Link::host(at, offer, secret, door)?;
         Ok(Self {
             link: Some(link),
             addresses: ips.iter().map(|&ip| (ip, at.port()).into()).collect(),
+            outside: None,
             pin,
             secret,
         })
     }
 
+    /// Also name this address in the invitation, for guests on another
+    /// network: a router there sends what comes to it on to this host. The
+    /// port can differ from the host's. Nothing checks that it leads here.
+    pub fn advertise(&mut self, outside: SocketAddr) {
+        self.outside = Some(outside);
+    }
+
     /// The invitation, with every address and the port that the host got.
+    /// An advertised one comes second, and takes the place of the last if
+    /// there are too many.
     pub fn invite(&self) -> Invite {
+        let mut addresses = self.addresses.clone();
+        if let Some(outside) = self.outside.filter(|at| !addresses.contains(at)) {
+            addresses.insert(1, outside);
+            addresses.truncate(invite::ADDRESSES);
+        }
         Invite {
-            addresses: self.addresses.clone(),
+            addresses,
             pin: self.pin,
             secret: self.secret,
         }
@@ -340,7 +407,7 @@ impl Host {
             Some(Answer::Open) => {
                 Arrival::Joined(Room::new(self.link.take().expect("checked above")))
             }
-            Some(Answer::Offer(_)) => unreachable!("only a guest gets an offer"),
+            Some(Answer::Offer(_) | Answer::Saves(_)) => unreachable!("only a guest gets an offer"),
         })
     }
 }
@@ -408,7 +475,7 @@ impl Guest {
                 }
                 Some(Answer::Knock(code)) => show(code),
                 Some(Answer::Refused(error)) => return Err(error),
-                Some(Answer::Open | Answer::Withdrawn) => {
+                Some(Answer::Open | Answer::Saves(_) | Answer::Withdrawn) => {
                     unreachable!("a room opens after the guest accepts")
                 }
             }
@@ -422,24 +489,31 @@ impl Guest {
 
     /// Answer with the contract of what this player would boot. The room
     /// opens only if it equals the host's. The host waits two minutes for
-    /// this, and answers it within seconds.
+    /// this, and answers it within seconds. A host that also gives its saves
+    /// is one for [`accept_unless`](Self::accept_unless).
     pub fn accept(self, ours: &Contract) -> Result<Room, Error> {
-        Ok(self
-            .accept_unless(ours, || false)?
-            .expect("nothing stops this"))
+        self.accept_unless(ours, |_| false, || false)?
+            .ok_or(Error::Gone(Reason::Broken))
     }
 
     /// As [`accept`](Self::accept), but `None` soon after `stop` says so,
-    /// which leaves the host.
+    /// which leaves the host. If the host gives its saves, `insert` gets
+    /// them, checked against the contract, and makes the machine start with them. The
+    /// room opens after that. `false` from it leaves as `stop` does.
     pub fn accept_unless(
         self,
         ours: &Contract,
+        mut insert: impl FnMut(Saves) -> bool,
         stop: impl Fn() -> bool,
     ) -> Result<Option<Room>, Error> {
         self.link.accept(ours);
         while !stop() {
             match self.link.answer(Duration::from_millis(100))? {
                 None => {}
+                Some(Answer::Saves(saves)) => match insert(saves) {
+                    true => self.link.ready(),
+                    false => break,
+                },
                 Some(Answer::Open) => return Ok(Some(Room::new(self.link))),
                 Some(Answer::Refused(error)) => return Err(error),
                 Some(Answer::Offer(_) | Answer::Knock(_) | Answer::Withdrawn) => {
@@ -501,6 +575,14 @@ impl Room {
         self.link.with(|ledger| ledger.parted)
     }
 
+    /// After how many requests both machines were still the same. It is up
+    /// to `delay` + 1 behind the requests taken, because the other player
+    /// has to say so first. With that player gone it is all of them, unless
+    /// what that player last said differs.
+    pub fn agreed(&self) -> u32 {
+        self.link.with(|ledger| ledger.agreed())
+    }
+
     /// Whether the next [`submit`](Self::submit) asks for a pause, which
     /// comes `delay` requests after that one.
     pub fn ask_pause(&mut self, ask: bool) {
@@ -558,12 +640,52 @@ impl Room {
         self.link.with(|ledger| ledger.rests_from)
     }
 
-    /// Leave once the other player holds every entry of this one's, or
-    /// after two seconds.
-    pub fn leave(self) {
+    /// Tell the other player how much of the time that the game has this
+    /// computer lately needed to run it, in percent. Above 100 it is too slow.
+    pub fn set_load(&mut self, percent: u8) {
+        self.link.with(|ledger| ledger.load = percent);
+    }
+
+    /// The same of the other player's computer, once it said so.
+    pub fn their_load(&self) -> Option<u8> {
+        self.link
+            .with(|ledger| (ledger.their_load != 0).then_some(ledger.their_load))
+    }
+
+    /// Whether the other player has every controller of this one's. If this
+    /// player still waits for it, its computer is behind and not the link.
+    pub fn flushed(&self) -> bool {
+        self.link.with(|ledger| ledger.flushed())
+    }
+
+    /// About how long a message takes to the other player and back: the least
+    /// since the last call, if one came from it. After the other computer
+    /// stood still for a moment, it seems far longer for a while.
+    pub fn take_round_trip(&mut self) -> Option<Duration> {
+        self.link.take_round_trip()
+    }
+
+    /// Whether the link is cut: nothing was heard of the other player for
+    /// some seconds. The game waits, and goes on where it stood when the
+    /// link comes back, or when this player [goes on](Self::go_on) alone.
+    pub fn away(&self) -> bool {
+        self.link.with(|ledger| ledger.away)
+    }
+
+    /// Go on without the other player instead of waiting for its link to
+    /// come back. It is [`departed`](Self::departed) soon after. Does nothing
+    /// unless it is [`away`](Self::away).
+    pub fn go_on(&mut self) {
+        self.link.go_on();
+    }
+
+    /// Leave once the other player holds every entry of this one's, its
+    /// link is cut, or after two seconds. Returns what [`agreed`](Self::agreed) is by then.
+    pub fn leave(self) -> u32 {
         self.link
             .wait_for(Instant::now() + Duration::from_secs(2), |ledger| {
-                ledger.flushed().then_some(())
+                (ledger.away || ledger.flushed()).then_some(())
             });
+        self.agreed()
     }
 }

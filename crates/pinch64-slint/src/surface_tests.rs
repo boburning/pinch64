@@ -616,6 +616,39 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
         );
         settle();
     };
+    // Simulate Cancel with either order of window activation and the
+    // chooser reply. The testing backend reports PickerFailed on a real
+    // retry, so a fresh key must reach the same action without a Tab first.
+    let cancel_and_retry = |label: &str, intent| {
+        for (active_first, key) in [(false, Key::Space), (true, Key::Return)] {
+            let shown = ui.get_setup();
+            let choose = |status| {
+                ui.set_setup(SetupView {
+                    status,
+                    focus: intent,
+                    ..shown.clone()
+                });
+                settle();
+            };
+            window_activation(ui, false);
+            choose(SetupStatus::Choosing);
+            if active_first {
+                window_activation(ui, true);
+            }
+            choose(SetupStatus::Ready);
+            if !active_first {
+                window_activation(ui, true);
+                settle();
+            }
+            within_scroll(ui, "SetupPanel", label);
+            tap(key);
+            let retry = ui.get_setup();
+            assert_eq!(retry.status, SetupStatus::PickerFailed, "{label}, {key:?}");
+            assert_eq!(retry.focus, intent);
+            assert_eq!(retry.page, shown.page);
+            assert_ne!(retry.key, shown.key);
+        }
+    };
     button(ui, "Game setup…").invoke_accessible_default_action();
     inside(ui, "Done");
     inside(ui, "Console memory · Auto");
@@ -651,26 +684,7 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
                 .unwrap()
                 .contains(hint)
         );
-        // The message is shorter while a chooser is open. Its return after
-        // Cancel must not push the focused row out of view, where the next
-        // press would only scroll. The window is still inactive then.
-        let shown = ui.get_setup();
-        ui.window()
-            .dispatch_event(WindowEvent::WindowActiveChanged(false));
-        for status in [SetupStatus::Choosing, SetupStatus::Ready] {
-            ui.set_setup(SetupView {
-                status,
-                focus: intent,
-                ..shown.clone()
-            });
-            settle();
-        }
-        ui.window()
-            .dispatch_event(WindowEvent::WindowActiveChanged(true));
-        settle();
-        within_scroll(ui, "SetupPanel", label);
-        ui.set_setup(shown);
-        settle();
+        cancel_and_retry(label, intent);
         // A held Enter must never repeat into the native chooser.
         // Moving focus away and back disarms the original press.
         let before = ui.get_setup();
@@ -840,6 +854,7 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
         assert_eq!(setup.page, Page::Accessory);
         assert_eq!(setup.focus, Act::GameBoy);
     };
+    cancel_and_retry(cartridge, Act::GameBoy);
     tap(Key::Return);
     check_picker_failure();
     let shown = |label: &str| {
@@ -972,6 +987,7 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     ] {
         assert!(warning.contains(text), "{text}");
     }
+    cancel_and_retry("Import cards…", Act::ImportCards);
     tap(Key::Return);
     assert_eq!(ui.get_setup().status, SetupStatus::PickerFailed);
     assert_eq!(ui.get_setup().focus, Act::ImportCards);
@@ -2245,7 +2261,13 @@ fn opening_transfers_focus_to_the_game() {
             if draw_opening {
                 inside(&ui, "Cancel");
                 settle();
+                ui.window().dispatch_event(WindowEvent::KeyPressRepeated {
+                    text: Key::Escape.into(),
+                });
+                assert!(seen.take().is_empty());
+                assert_eq!(tap(Key::Escape), [Intent::CancelOpen]);
             }
+            // The game can finish opening before cancellation takes effect.
             ui.set_screen(Screen {
                 playing: true,
                 ..Default::default()

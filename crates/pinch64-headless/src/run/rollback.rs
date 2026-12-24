@@ -893,6 +893,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         cartridge: cartridge.expect("the image booted"),
         program: &lower_hex(&session.cartridge_sha256()),
         patches: &patches,
+        cheats: &[],
         start: &start,
         connected,
         timeline: if options.delay {
@@ -910,10 +911,13 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
         join(path, &contract).inspect_err(|_| fail(StartupStage::Contract))?;
     }
     let renderer = if options.render {
-        Some(
-            super::attach_renderer(&mut session, hardware.expansion_pak, 1, false)
-                .inspect_err(|_| fail(StartupStage::Renderer))?,
-        )
+        Some(super::attach_renderer(
+            &mut session,
+            hardware.expansion_pak,
+            1,
+            false,
+            options.format,
+        )?)
     } else {
         None
     };

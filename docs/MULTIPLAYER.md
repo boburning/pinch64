@@ -300,11 +300,11 @@ then needs:
 
 | Concern | Standalone default and qualification policy |
 | --- | --- |
-| Initial progress | Default to fresh session progress or explicitly choose an owner-supplied copy. Before start, show which cartridge save and per-port Paks are being shared with participants. Confirm the snapshot manifest/digests. Sync validated, bounded images to session-local copies. Keep originals recoverable. |
+| Initial progress | Default to the session progress of the host's last game together, which starts fresh, or explicitly choose a fresh start or an owner-supplied copy. Before start, show which cartridge save and per-port Paks are being shared with participants. Confirm the snapshot manifest/digests. Sync validated, bounded images to session-local copies. Keep originals recoverable. |
 | Ownership and keeping progress | A designated local owner may export the confirmed cartridge progress. Each Pak has a named owner who may export their confirmed Pak separately. Others can keep a separate copy when the owner explicitly enables it. Use explicit destinations, backups, and existing durable-write policy. Never silently overwrite a participant's existing save or merge two branches of bytes. |
 | Speculation and interruption | The guest performs save operations normally in speculative state, including busy deadlines and reads of its own writes. Hold durable writes and output intents outside speculative state. Release eligible writes once from the confirmed branch, recover from a committed versioned session copy after crash/disconnect, and stop publication across an unresolved divergence. Where an online export is allowed, preserve the last agreed state and require explicit promotion outside the session. |
 | Audio, presentation and rumble | Re-execute guest AI and accessory behavior. For initially qualified online audio, buffer to a confirmed watermark where acceptable. If measured latency warrants early audible output, use a separate monotonic delivery frontier with deduplication and a bounded correction/fade policy. Never double-submit replayed PCM. Route rumble only to the owning local seat and deduplicate or deliver on confirmation. Clear pending host effects on abort/reset. |
-| Achievements and cheats | Disable standalone achievement submission and hardcore claims in initial online modes. A later integration needs explicit provider rules and confirmed, deduplicated events with account consent. Disable runtime cheats initially. A supported pre-applied ROM patch must have identical negotiated identity and explicit consent. Treat modified content separately in qualification. |
+| Achievements and cheats | Disable standalone achievement submission and hardcore claims in initial online modes. A later integration needs explicit provider rules and confirmed, deduplicated events with account consent. Runtime cheats are the host's, act for everybody, are named in the contract and are told to every player. A supported pre-applied ROM patch must have identical negotiated identity and explicit consent. Treat modified content separately in qualification. |
 | State slots, rewind, runahead and controls | Disable manual state loads, rewind, runahead and unilateral fast-forward/reset during standalone online play. Initially leave manual save states unavailable in online play. Schedule pause/resume and reset for an agreed boundary with acknowledgments and epoch changes where appropriate. Keep approved replay/export distinct from hotkeys. Ordinary offline controls remain available where independently qualified. |
 
 Check the loaded effective guest configuration and its integrity policy
@@ -604,8 +604,16 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   guest tries the next address after 250 ms, or at once when one is no way
   in, and stays with the first that proves to be the host. If one is another
   computer or refuses it, the rest have three more seconds.
+- **Internet.** A host can name one more address and take a port of the
+  player's choice (`RoomInternet`), for a router that forwards that port. The
+  address comes second in the invitation if it isn't one of the host's own, and its port can be another one than
+  the host listens at. Pinch64 asks no router and no service, and tests nothing:
+  a wrong address shows only as a guest without an answer. Such a room takes no
+  knocks and announces nothing, because a router can pass strangers off as
+  computers of the local network. The desktop player refuses
+  private, shared and reserved addresses, and remembers the last one in the profile.
 - **Nearby.** A host can also let in players of its local network who have no
-  invitation. The desktop player's hosts always do.
+  invitation. The desktop player's hosts do, but not over the internet.
   - *Finding.* The host announces its address and port by multicast DNS
     (`_pinch64._udp`), under a random name and only on the networks of its
     addresses. The announcement names no game, player or computer and holds
@@ -636,16 +644,34 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   and the guest's ports. The guest answers with the contract of what it
   would boot. On any difference neither gets a room, and both learn every
   difference. The invitation stays good, so the guest can try again. No
-  ROM, firmware or save is sent; a save must already be the same file.
+  ROM or firmware is sent. A save or Pak that the terms name is sent only if the
+  host adds it (**Progress**), and must otherwise already be the same file.
 - **Play.** An entry is what a player holds when a request is about to run,
   and it applies the agreed 0 to 15 requests later on both sides. Every
   datagram repeats all entries the other player is not known to hold, and
   an unanswered one goes out again after 10 ms.
-- **Parting.** When the other player leaves or is not heard from for 5
-  seconds, its remaining entries apply and then its ports stay connected
+- **A cut link.** A player not heard from for 5 seconds is away. Its
+  remaining entries apply and then the game stands still. The guest tries to
+  reach the host again from a new socket, at the address that worked before,
+  in tries of 2 seconds. It shows a key that both worked out from their first
+  connection's TLS secrets, and must find the same certificate. The host
+  takes no other guest meanwhile. What the two hold of each other's entries
+  did not change, so the game goes on where it stood, also in a pause. A guest
+  that did not hear that it was let in says so and tries again.
+  A new connection is needed because QUIC probes an old one at growing
+  intervals: over a loopback relay, a break of 3 or 9 seconds took over 5
+  seconds more to notice, and one of 14 or 25 seconds more than 40. There is
+  no limit: either player can choose to go on alone, which can't be undone. A
+  host that did so tells the guest whenever it comes back, until its own game
+  ends. A guest that did so, a game that ended while the link was cut, or a
+  program that ended without a word leaves the other player waiting until
+  that one chooses too. A guest that the host hears before it noticed the
+  break is refused and tries again.
+- **Parting.** When the other player leaves, or this one goes on alone, the
+  remaining entries apply and then the other's ports stay connected
   with the controllers at rest. With two players no agreement is needed:
-  the one that is left is the only machine that goes on. If the link is cut
-  while both still run, each goes on alone.
+  the one that is left is the only machine that goes on. If a player goes
+  on alone and the other one does so too, they play different games.
 - **Delay.** A host can fit the delay to its guest's link. Before it sends
   the terms it measures ten round trips and leaves out the three longest,
   because a lost packet takes far longer there than in play. The delay is the
@@ -658,6 +684,21 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   each way on loopback, a host at a fixed delay of 2 waited at every request,
   and with 50 ms both ran 49 requests a second. At the fitted 5 and 8 neither
   waited in 369 requests.
+- **Speed.** The games run in step, so the slower side sets the speed of
+  both. Every datagram says in a byte how much of the time that the game has
+  the sender's computer needed to run it, over the last two seconds of play:
+  all but the rests that keep the pace and the waits for the other player. A
+  game below 95% of its speed is slow because of each computer that needed
+  98% or more. If neither did, it is the link if at least half of the missing
+  time went into waits for the other player and the way explains them: with a
+  delay of `d`, `d` + 1 requests take at least one trip and the work on one
+  request. The way is the least round trip of the last two such times,
+  because it seems far longer for a while after a computer stood still.
+  Otherwise it is not known: that can be a link or a computer that stood
+  still now and then. The first two seconds after a start and the time while
+  a link is cut are left out. In a wait of a quarter second, a player who has
+  acknowledged every entry by then and gives none itself has a computer that
+  is behind. If not, that or the link can be the reason.
 - **Pause.** Either player can ask for one in an entry. Both stand still
   after the request where that entry applies, without another message. The
   first further entry of either player resumes both, so one that lags may
@@ -671,7 +712,9 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   applies. As after any reset, the cartridge keeps its save and clock, which
   are the same on both sides. Asked for twice before it comes, it comes once.
   The requests keep counting, so entries on the way apply after the reset,
-  and the checks go on from those before.
+  and the checks go on from those before. While a game known to need its
+  Controller Pak writes to it, as the bytes of the Pak say, neither resets
+  and both go on.
 - **Check.** Every entry also carries 32 bits that stand for what its
   player's machine did before it: the CPU's general registers, program
   counter and clock after each request, and all the sound it made. Two
@@ -683,10 +726,62 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   only once the game acts on it. A machine that halts sends no more checks.
   If only one does and no earlier check differed, the other player goes on
   alone. The comparison finds faults and not cheating.
-- **Progress.** The player service starts every room without a save or Paks
-  and keeps nothing of it. A BPS patch is applied on each computer from its
-  own file, and the terms name the result and the patch. Save states, cheats
-  and the speed controls do not work in a room.
+- **Progress.** Controller 1 has a Controller Pak if the game has no save on
+  its cartridge or is in the
+  [table of games that need one](HARDWARE_RESEARCH.md#controller-accessory-recommendations).
+  The Pak is the host's, also where a guest plays controller 1. No other
+  controller has a Pak. The host
+  chooses what the game's cartridge starts with: the progress of its last room
+  with the same game, which is the default and the beginning if there is none,
+  a copy of its save of ordinary play alone, or the beginning. The Pak
+  starts from its last room too, or else is a new one, because a Pak of play
+  alone can't be used yet. The terms then name the save and the Pak by their
+  SHA-256, and the guest takes those over into its own. The bytes come
+  only after everything else agreed, and the guest checks them against the
+  terms. The host opens the room once the guest says that its machine has
+  them, so that both start together and the fitted delay still holds. Whoever
+  the host lets in can get both, also without the game if they changed
+  their Pinch64. The guest keeps the bytes in memory for that game.
+
+  The host's player keeps what the game saves in files of its own in the
+  profile, one for the cartridge and one for the Pak, apart from play alone,
+  and with cheats apart from that again. A
+  room only replaces a file once the game changed what is in it, so waiting for
+  a guest or playing without saving loses nothing, and the replaced progress
+  is retained as for any save. A game that uses both can so go on with one
+  of them older than the other, if it changed only one since. A damaged file and its backups are moved aside
+  first, when the player chose to go on without them.
+
+  Only what both machines agree on is written: a request counts once the
+  other player's entry with a matching check arrived, which is up to the
+  input delay and one request later. Without the other player, the machine
+  that is left decides alone. A save is written once it stood still for half
+  a second or after 10 seconds, and in a wait for the other player, a pause,
+  a stop and the end, because a write to the disk delays both players. What
+  was not yet agreed on when the host ends the game or the machines are
+  found to differ is dropped. The guest keeps nothing: the next room together
+  goes on only where the same computer hosts. A BPS patch is applied on each computer from its
+  own file, and the terms name the result and the patch. Save states and the
+  speed controls do not work in a room.
+  A write that fails leaves the last file as it is and is tried again: every
+  10 seconds in play, and every 2 seconds in a pause, in a longer wait for the
+  other player or after a stop.
+  `RoomView::unkept` tells the host's player, who is asked before the end of the
+  game loses that progress.
+
+  The host's player can export the progress that both machines agree on to a
+  new folder that they choose, with the receipt of **Copy saves…**. It
+  replaces neither a save nor the kept progress. Using it in play alone takes
+  an import, with the review that any import gets. A copy made while the game
+  saves can have half of that save, and one made in play instead of a pause
+  delays both players while it is written. The guest can't export.
+- **Cheats.** The host's cheat codes are in its terms, and the guest takes
+  them from there: it needs no cheat file, and its own would not count. Both
+  apply them before every request, as in play alone, also after a restart.
+  The guest checks each code as if it came from a file, so it can only write
+  to the memory of the game. A host can still send so many that the game runs
+  slowly. `RoomView::cheats` tells the guest's player that there are any.
+  Nobody has a GameShark button in a room.
 - **Pace.** Each player runs at the game's own pace and repays a wait for
   the other's entry like any other lag. The one who is ahead waits, so both
   go at the speed of the slower.
@@ -694,13 +789,15 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   held and every step of the setup are limited. A datagram that no player
   sends ends the link. Eight connections without the invitation, renewed
   every 5 seconds, can still keep the guest out; the guest then hears that
-  the host is busy.
+  the host is busy. They can also keep out one that tries to come back, which
+  goes on trying.
 
 Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
 the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64
 only. Two real machines over IPv4 and IPv6 stay open, as does building the
 provider for Android. Also left for later slices: changing the delay during a
-game, more than two computers, rejoin, and saves and Paks.
+game, more than two computers, joining a running game after the guest's
+program ended, a host whose address changed, and progress for a guest to keep.
 
 ### Observed envelope
 

@@ -18,9 +18,9 @@ use pinch64_host::cheats::{CheatFile, Cheats, LineError};
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::save_migration::Profile;
 use pinch64_host::{
-    ButtonLatch, CartridgeField, CartridgeSession, LaunchHardware, LaunchPlan, PaceDecision, Pacer,
-    PakNote, PakSpace, RdpDevice, RdpError, RenderScale, Renderer, WorkBudget, pace_for,
-    pak_directory,
+    ButtonLatch, CapabilityFailure, CartridgeField, CartridgeSession, DeviceProfile,
+    LaunchHardware, LaunchPlan, PaceDecision, Pacer, PakNote, PakSpace, RdpDevice, RdpError,
+    RenderScale, Renderer, WorkBudget, pace_for, pak_directory,
 };
 use pinch64_room::Code as RoomCode;
 use pinch64_sdl::display::Settings as DisplaySettings;
@@ -301,7 +301,7 @@ fn menu_command(menu: ControllerMenu, button: Button) -> MenuCommand {
     }
 }
 
-// Publish only the numeric Vulkan properties, never driver-provided strings.
+// Numeric Vulkan properties and bounded renderer labels only. Never publish driver-provided strings.
 #[derive(Clone, Copy, Default)]
 pub struct VulkanDevice {
     pub api_version: u32,
@@ -311,6 +311,7 @@ pub struct VulkanDevice {
     pub driver_id: u32,
     pub driver_version: u32,
     pub rdram_imported: bool,
+    pub profile: DeviceProfile,
     // 0 without a renderer.
     pub render_scale: u32,
 }
@@ -326,6 +327,7 @@ impl VulkanDevice {
             driver_id: device.driver_id,
             driver_version: device.driver_version,
             rdram_imported: device.rdram_imported,
+            profile: device.profile,
             render_scale: session.render_scale().map_or(0, RenderScale::factor),
         })
     }
@@ -441,6 +443,7 @@ pub struct Observation {
     pub window_work_ns: u64,
     pub sustained_over_budget: bool,
     pub vulkan: Option<VulkanDevice>,
+    pub renderer_refusal: Option<CapabilityFailure>,
     pub pause_on_disconnect: bool,
     pub requested_expansion: Option<bool>,
     pub expansion_active: bool,
@@ -630,6 +633,13 @@ pub enum Action {
     Resume,
     ResumeForPaks,
     Restart,
+    /// In a room whose link is cut, go on without the other player.
+    GoOnAlone,
+    /// In a room whose progress this player keeps, copy it into a new folder
+    /// in `parent`. [`RoomView::copy`] has the result.
+    CopyTogether {
+        parent: PathBuf,
+    },
     Return {
         discard_programming: bool,
     },
@@ -961,6 +971,7 @@ struct Output {
     native_rsp: Option<bool>,
     work_budget: WorkBudget,
     vulkan: Option<VulkanDevice>,
+    renderer_refusal: Option<CapabilityFailure>,
     phase: Phase,
     pending: Pending,
     problem: Problem,
@@ -1095,7 +1106,8 @@ impl Output {
     // One-based port for a missing recommended save card. Blank cards are
     // identifiable while paused. Unknown space may be a guest update.
     fn missing_save_card(&self, recommendations: [pinch64_host::AutoPak; gamepad::PORTS]) -> u32 {
-        if !matches!(self.phase, Phase::Playing | Phase::Paused) {
+        // A room has the card that its game needs.
+        if self.room.is_some() || !matches!(self.phase, Phase::Playing | Phase::Paused) {
             return 0;
         }
         recommendations
@@ -1177,6 +1189,13 @@ struct Exchange {
     /// Let this player's machine alone see other buttons in a room.
     #[cfg(test)]
     tamper: AtomicBool,
+    /// The game writes to its Controller Pak in a room.
+    #[cfg(test)]
+    writes_pak: AtomicBool,
+    /// Milliseconds that each request of a room takes longer. Unless it is 0
+    /// the machine is not hashed, which would slow the room down too.
+    #[cfg(test)]
+    drag: std::sync::atomic::AtomicU64,
 }
 
 impl Output {
@@ -1673,20 +1692,26 @@ impl Player {
     }
 
     /// Host or join a room and play the game with another player. The room
-    /// always starts the game without a save or Paks and with the memory
-    /// that the game itself asks for. It never reads or writes progress, so
-    /// it needs no profile. Only [`Action::Return`] acts on it: whatever
-    /// else moves a machine would part it from the other player's.
+    /// always starts the game without Paks and with the memory that the game
+    /// itself asks for. It never writes the progress of play alone, and uses
+    /// a profile only as a host asks for with [`RoomProgress`]. Only
+    /// [`Action::Return`], [`Action::Pause`], [`Action::Resume`] and
+    /// [`Action::Restart`] act on it: whatever else moves a machine would
+    /// part it from the other player's.
+    ///
+    /// Both players need the same patch, if any. Only the host's cheats
+    /// count, for both, and a guest needs no file of them. No room has a
+    /// GameShark button.
     ///
     /// While the host waits, [`Observation::room`] has the invitation and
     /// the open stays pending. [`Self::cancel_open`] gives up either side.
-    pub fn open_room(&mut self, game: PathBuf, patch: Option<PathBuf>, plan: RoomPlan) -> bool {
+    pub fn open_room(&mut self, game: PathBuf, add_on: Option<AddOn>, plan: RoomPlan) -> bool {
         self.request(Action::Open(OpenGame {
             room: Some(Box::new(room::Request {
                 plan,
                 rendered: true,
             })),
-            add_on: patch.map(AddOn::Patch),
+            add_on,
             ..OpenGame::for_room(game)
         }))
     }
@@ -1928,11 +1953,20 @@ impl Player {
                 Action::Resume | Action::Restart => {
                     matches!(output.phase, Phase::Playing | Phase::Paused)
                 }
+                Action::GoOnAlone => output.room.as_ref().is_some_and(|room| room.away),
+                Action::CopyTogether { .. } => output
+                    .room
+                    .as_ref()
+                    .is_some_and(|room| room.keeps && room.copy != Some(RoomCopy::Copying)),
                 _ => false,
             };
-            return asked
-                && output.pending == Pending::None
-                && self.requests.as_ref().unwrap().send(action).is_ok();
+            if !asked || output.pending != Pending::None {
+                return false;
+            }
+            if let (Action::CopyTogether { .. }, Some(room)) = (&action, &mut output.room) {
+                room.copy = Some(RoomCopy::Copying);
+            }
+            return self.requests.as_ref().unwrap().send(action).is_ok();
         }
         // A delayed click must not target a newer choice, even if the new
         // archive has the same number of rows or the same card is selected.
@@ -2108,6 +2142,7 @@ impl Player {
             io.reconnect_port = None;
         }
         if prepare_input {
+            output.renderer_refusal = None;
             if self.sdl.is_none() {
                 self.sdl = DesktopIo::new()
                     .inspect_err(|error| report_error!("desktop input/audio: {error}"))
@@ -2451,6 +2486,7 @@ impl Player {
                     window_work_ns: work.as_nanos() as u64,
                     sustained_over_budget: output.work_budget.over_budget(),
                     vulkan: output.vulkan,
+                    renderer_refusal: output.renderer_refusal,
                     pause_on_disconnect: self.pause_on_disconnect,
                     requested_expansion: self.expansion,
                     expansion_active: output.expansion_active,
@@ -2684,8 +2720,13 @@ const KEY_ORDER: [Scancode; 18] = [
 
 mod room;
 mod stick_center;
+mod tempo;
 
-pub use room::{Knock as RoomKnock, RoomPlan, RoomProblem, RoomSeat, RoomView};
+pub use room::{
+    Knock as RoomKnock, RoomCopy, RoomInternet, RoomPlan, RoomProblem, RoomProgress, RoomSeat,
+    RoomStart, RoomView,
+};
+pub use tempo::{Slow, SlowCause};
 
 struct DesktopIo {
     calibration: stick_center::Calibration,
@@ -3500,6 +3541,7 @@ impl Active {
         image: CartridgeImage,
         request: &OpenGame,
         plan: LaunchPlan,
+        renderer_refusal: &mut Option<CapabilityFailure>,
     ) -> Result<Opened, Problem> {
         let hardware = plan.hardware;
         // An explicit per-game request must not silently fall back to Timed.
@@ -3543,6 +3585,10 @@ impl Active {
             // guest memory setting cannot make Vulkan available.
             match error {
                 RdpError::LoaderUnavailable | RdpError::NoDevice => Problem::Renderer,
+                RdpError::Capability(reason) => {
+                    *renderer_refusal = Some(reason);
+                    Problem::Renderer
+                }
                 _ => failure,
             }
         })?;
@@ -4482,12 +4528,14 @@ fn run(
                     Ok((
                         OpenGame {
                             room: Some(request),
+                            add_on,
                             ..
                         },
                         image,
                     )) => {
+                        let game = (image, patch_digest);
                         let ended =
-                            room::play(exchange, requests, wake, (image, patch_digest), *request);
+                            room::play(exchange, requests, wake, game, add_on.as_ref(), *request);
                         *exchange.output.lock().unwrap() = Output {
                             problem: ended.err().unwrap_or_default(),
                             ..Output::default()
@@ -4498,6 +4546,7 @@ fn run(
                 };
                 let mut digest = [0; 32];
                 let mut board = None;
+                let mut renderer_refusal = None;
                 let result = prepared.and_then(|(request, image)| {
                     if exchange.cancel_open.load(Ordering::Relaxed) {
                         return Err(Problem::None);
@@ -4511,7 +4560,7 @@ fn run(
                         request.eeprom_mode == EepromMode::Buffered,
                     );
                     board = plan.save_board;
-                    Active::open(image, &request, plan)
+                    Active::open(image, &request, plan, &mut renderer_refusal)
                         .map(|opened| (opened, plan.expansion_use, request.start))
                 });
                 if let Ok((_, _, Start::AwaitWindow(ready))) = &result {
@@ -4569,6 +4618,7 @@ fn run(
                             output.save_board = board;
                         }
                         output.problem = problem;
+                        output.renderer_refusal = renderer_refusal;
                     }
                 }
             }
@@ -4732,6 +4782,8 @@ fn run(
                 output.pak_result = result;
                 output.pending = Pending::None;
             }
+            // Only a room has another player.
+            Action::GoOnAlone | Action::CopyTogether { .. } => {}
             Action::SetCheats(codes) => {
                 if let Some(active) = &mut active {
                     active.session.set_cheats(Some(codes));
@@ -5276,6 +5328,9 @@ mod tests {
             0
         );
         assert_eq!(output.missing_save_card(recommendations), 1);
+        output.room = Some(RoomView::default());
+        assert_eq!(output.missing_save_card(recommendations), 0);
+        output.room = None;
         output.installed_paks[0] = PakChoice::Rumble;
         assert_eq!(output.missing_save_card(recommendations), 1);
         output.installed_paks[0] = PakChoice::Controller;

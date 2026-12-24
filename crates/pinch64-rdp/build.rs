@@ -41,6 +41,7 @@ fn main() {
     println!("cargo:rerun-if-changed=generated/slangmosh.hpp");
     println!("cargo:rerun-if-changed=native/shim.cpp");
     println!("cargo:rerun-if-changed=native/shim.h");
+    println!("cargo:rerun-if-changed=native/capabilities.hpp");
     let volk = manifest.join("native/volk");
     println!("cargo:rerun-if-changed={}", volk.display());
     let renderer_patches = [
@@ -119,6 +120,7 @@ fn main() {
     apply_patches(&manifest, &granite, "-p2", &granite_patches);
 
     apply_patches(&manifest, &staging, "-p1", &["native/host-flush.patch"]);
+    apply_patches(&manifest, &staging, "-p1", &["native/device-profile.patch"]);
 
     let upstream_renderer = upstream.join("parallel-rdp");
     let upstream_granite = upstream.join("vulkan");
@@ -171,9 +173,13 @@ fn main() {
             .chain(&c_sources)
             .cloned()
             .chain(
-                ["native/shim.cpp", "native/shim.h"]
-                    .into_iter()
-                    .map(|path| manifest.join(path)),
+                [
+                    "native/shim.cpp",
+                    "native/shim.h",
+                    "native/capabilities.hpp",
+                ]
+                .into_iter()
+                .map(|path| manifest.join(path)),
             ),
         &staging.join("source_digest.rs"),
     );
@@ -232,6 +238,14 @@ fn main() {
 /// and the crate's Rust sources count in `pinch64-host`'s build digest, so a
 /// change to them does not compile the renderer again.
 fn fingerprint(roots: &[(&str, &Path)], paths: impl Iterator<Item = PathBuf>, digest: &Path) {
+    fn hex(bytes: &[u8]) -> String {
+        use std::fmt::Write;
+        let mut text = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            write!(text, "{byte:02x}").unwrap();
+        }
+        text
+    }
     fn walk(path: &Path, files: &mut Vec<PathBuf>) {
         if path.is_dir() {
             for entry in fs::read_dir(path).expect("readable renderer directory") {
@@ -267,12 +281,23 @@ fn fingerprint(roots: &[(&str, &Path)], paths: impl Iterator<Item = PathBuf>, di
                 text.push(byte);
             }
         }
+        if name == "out/parallel-rdp/shaders/slangmosh.hpp" {
+            // The limits in capabilities.hpp were checked against this bank.
+            let bank = hex(&Sha256::digest(&text));
+            assert_eq!(
+                bank, "d3e99b8ca44405d260c031a91917fd5da077b4c520089d3f6546548f685dab01",
+                "review RDP device requirements against the new shader bank"
+            );
+            println!("cargo:rustc-env=PINCH64_RDP_SHADER_BANK={bank}");
+        }
         hash.update((name.len() as u64).to_le_bytes());
         hash.update(name.as_bytes());
         hash.update((text.len() as u64).to_le_bytes());
         hash.update(&text);
     }
-    let value: [u8; 32] = hash.finalize().into();
+    let digest_bytes = hash.finalize();
+    println!("cargo:rustc-env=PINCH64_RDP_SOURCE={}", hex(&digest_bytes));
+    let value: [u8; 32] = digest_bytes.into();
     fs::write(digest, format!("{value:?}")).expect("writable OUT_DIR");
 }
 

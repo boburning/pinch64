@@ -22,6 +22,7 @@ pub use game_card::game_card_title;
 pub(crate) mod cheats;
 mod game_card;
 mod receipt;
+pub(crate) mod together;
 
 use cheats::Unfit;
 
@@ -952,6 +953,49 @@ fn create_export_folder(folder: &Path) -> io::Result<()> {
     fs::create_dir(folder)
 }
 
+/// Copy these into a new folder in `parent`, named `name` and the first free
+/// number, which it returns, under their file names in the profile. The
+/// cartridge's comes first.
+fn write_copy(parent: &Path, name: &str, media: &[(&Path, &[u8])]) -> io::Result<u32> {
+    if media.is_empty() || !parent.is_absolute() {
+        return Err(io::Error::other("no media or local destination"));
+    }
+
+    for number in 1..=9999 {
+        let folder = parent.join(format!("{name}-{number}"));
+        match create_export_folder(&folder) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            result => result?,
+        }
+        // Never reuse an incomplete copy. The receipt is created only
+        // after every file has been flushed, including the last card.
+        for (path, bytes) in media {
+            let name = path.file_name().expect("profile media name");
+            let mut output = File::create_new(folder.join(name))?;
+            output.write_all(bytes)?;
+            output.sync_all()?;
+        }
+        // The caller may release the only live copy on success. Verify
+        // all files together before publishing the completion receipt.
+        for (path, bytes) in media {
+            let copy = folder.join(path.file_name().expect("profile media name"));
+            if !fs::symlink_metadata(&copy)?.is_file() || read_file(&copy, bytes.len())? != *bytes {
+                return Err(io::Error::other("save copy did not verify"));
+            }
+        }
+        #[cfg(unix)]
+        File::open(&folder)?.sync_all()?;
+        receipt::publish(&folder, media.iter().copied())?;
+        #[cfg(unix)]
+        {
+            File::open(&folder)?.sync_all()?;
+            File::open(parent)?.sync_all()?;
+        }
+        return Ok(number);
+    }
+    Err(io::Error::other("choose another folder for copies"))
+}
+
 impl Progress {
     /// One-based card and controller numbers for the first duplicate.
     pub(crate) fn card_conflict(
@@ -1159,22 +1203,7 @@ impl Progress {
 
         let mut cartridge = save_paths
             .zip(capacity)
-            .map(|(paths, capacity)| {
-                let file = SaveFile::open_media(
-                    paths,
-                    capacity,
-                    Problem::MissingSaveWithHistory,
-                    |error| open_problem(error, Problem::ReadSave, Problem::GameInUse),
-                )?;
-                if file
-                    .committed
-                    .as_ref()
-                    .is_some_and(|bytes| bytes.len() != capacity)
-                {
-                    return Err(Problem::SaveSize);
-                }
-                Ok(file)
-            })
+            .map(|(paths, capacity)| SaveFile::open_cartridge(paths, capacity))
             .transpose()?;
         let clock = clock_paths
             .map(|paths| {
@@ -1577,59 +1606,16 @@ impl Progress {
         let mut media = Vec::new();
         if let Some(bytes) = session.save() {
             let file = self.cartridge.as_ref().expect("cartridge storage");
-            media.push((file, bytes));
+            media.push((file.path.as_path(), bytes));
         }
         for (port, mounted) in self.controller_paks.iter().enumerate() {
             if let Some(MountedCard { file, .. }) = mounted {
                 let bytes = controller_pak(session, port)
                     .ok_or_else(|| io::Error::other("card is absent"))?;
-                media.push((file, bytes));
+                media.push((file.path.as_path(), bytes));
             }
         }
-        if media.is_empty() || !parent.is_absolute() {
-            return Err(io::Error::other("no ordinary media or local destination"));
-        }
-
-        for number in 1..=9999 {
-            let folder = parent.join(format!("Pinch64-copy-{number}"));
-            match create_export_folder(&folder) {
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                result => result?,
-            }
-            // Never reuse an incomplete copy. The receipt is created only
-            // after every file has been flushed, including the last card.
-            for &(file, bytes) in &media {
-                let name = file.path.file_name().expect("profile media name");
-                let mut output = File::create_new(folder.join(name))?;
-                output.write_all(bytes)?;
-                output.sync_all()?;
-            }
-            // The caller may release the only live copy on success. Verify
-            // all files together before publishing the completion receipt.
-            for &(file, bytes) in &media {
-                let path = folder.join(file.path.file_name().expect("profile media name"));
-                if !fs::symlink_metadata(&path)?.is_file()
-                    || read_file(&path, bytes.len())? != bytes
-                {
-                    return Err(io::Error::other("save copy did not verify"));
-                }
-            }
-            #[cfg(unix)]
-            File::open(&folder)?.sync_all()?;
-            receipt::publish(
-                &folder,
-                media
-                    .into_iter()
-                    .map(|(file, bytes)| (file.path.as_path(), bytes)),
-            )?;
-            #[cfg(unix)]
-            {
-                File::open(&folder)?.sync_all()?;
-                File::open(parent)?.sync_all()?;
-            }
-            return Ok(number);
-        }
-        Err(io::Error::other("choose another folder for copies"))
+        write_copy(parent, "Pinch64-copy", &media)
     }
 
     /// Write the current saves as new files for another emulator, in a new
@@ -1998,7 +1984,36 @@ pub(crate) fn sync_media_directory_entry(path: &Path) -> io::Result<()> {
     File::open(profile)?.sync_all()
 }
 
+/// The cartridge progress of ordinary play alone, to start a room from. Only read, and refused where an ordinary launch would refuse it.
+pub(crate) fn cartridge_copy(
+    profile: &Path,
+    image: &CartridgeImage,
+) -> Result<Option<Box<[u8]>>, Problem> {
+    let Some(capacity) = image.save_capacity() else {
+        return Ok(None);
+    };
+    let paths = SavePaths::cartridge(profile, image);
+    // Opening would make a folder and a lock for a game without progress.
+    let kept = cheats::exists(&paths.data)
+        .and_then(|kept| Ok(kept || has_history(&paths.data)?))
+        .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
+    if !kept {
+        return Ok(None);
+    }
+    Ok(SaveFile::open_cartridge(paths, capacity)?.committed)
+}
+
 impl SaveFile {
+    fn open_cartridge(paths: SavePaths, capacity: usize) -> Result<Self, Problem> {
+        let file = Self::open_media(paths, capacity, Problem::MissingSaveWithHistory, |error| {
+            open_problem(error, Problem::ReadSave, Problem::GameInUse)
+        })?;
+        match &file.committed {
+            Some(bytes) if bytes.len() != capacity => Err(Problem::SaveSize),
+            _ => Ok(file),
+        }
+    }
+
     fn open_card(paths: SavePaths) -> Result<Self, Problem> {
         Self::open_media(
             paths,

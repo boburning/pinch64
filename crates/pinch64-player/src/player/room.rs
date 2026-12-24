@@ -3,18 +3,22 @@
 //! A game played with another player through [`pinch64_room`], on the worker
 //! thread in place of an ordinary session. Both machines start alike and get
 //! the same controllers for every request, so nothing here may depend on the
-//! profile, the time of day or what this player does outside the game.
+//! profile, the time of day or what this player does outside the game. Only a
+//! copy of the host's progress can come in, for both.
 
 use std::net::{IpAddr, SocketAddr};
 
+use pinch64_host::Accessory;
 use pinch64_host::movie::{Cartridge, Render};
-use pinch64_host::script::Start as Boot;
+use pinch64_host::script::{Pak, Start as Boot};
 use pinch64_host::session::{Contract, ContractParts, Timeline, host_build, renderer_build};
 use pinch64_room::{
-    Arrival, Asked, Code, Door, Error, Guest, Host, Invite, KNOCKS, Offer, Reason, Room,
+    Arrival, Asked, Code, Door, Error, Guest, Host, Invite, KNOCKS, Offer, Reason, Room, Saves,
 };
 
+use super::tempo::{Other, Slow, Tempo};
 use super::*;
+use crate::progress::together::{self, Together};
 
 /// How long a guest tries to reach its host.
 const JOIN_WAIT: Duration = Duration::from_secs(10);
@@ -23,6 +27,8 @@ const LOOK: Duration = Duration::from_millis(50);
 /// How often a paused player looks whether the other one goes on, which
 /// that one then waits for.
 const PAUSED_LOOK: Duration = Duration::from_millis(5);
+/// How often a paused player tries again to write what it could not.
+const RETRY: Duration = Duration::from_secs(2);
 /// A wait for the other player that is worth telling this one.
 const NOTICED_WAIT: Duration = Duration::from_millis(250);
 
@@ -52,6 +58,11 @@ pub enum RoomPlan {
         /// Tell the local network about the room, and ask about whoever
         /// wants to join from there.
         nearby: bool,
+        /// Let a guest on another network in too.
+        internet: Option<RoomInternet>,
+        /// Without it, the game starts from the beginning and its progress
+        /// is lost.
+        progress: Option<RoomProgress>,
     },
     Join(Invite),
     /// Ask the host at this address to let this player in. Only ever on this
@@ -59,12 +70,53 @@ pub enum RoomPlan {
     Knock(SocketAddr),
 }
 
+/// How a guest on another network comes in: the host's router sends what comes
+/// to `outside` on to `port` of this computer. The player sets that up there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomInternet {
+    pub port: u16,
+    pub outside: SocketAddr,
+}
+
+/// What a host's game starts from, and the profile that keeps its progress,
+/// apart from that of play alone. The guest gets a copy of what it starts
+/// from once both players agree on everything else, and keeps nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomProgress {
+    pub profile: PathBuf,
+    pub start: RoomStart,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RoomStart {
+    /// The progress of the last room with this game, or the beginning if
+    /// there is none.
+    #[default]
+    Together,
+    /// The cartridge save of ordinary play alone. What the game saves then
+    /// replaces the progress of the last room.
+    Save,
+    /// The beginning. What the game saves replaces that progress too.
+    Beginning,
+}
+
 /// Why no room was opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomProblem {
-    /// This computer refused the addresses, or these ports or this delay make
-    /// no room.
+    /// This computer refused the addresses or the connection.
     Setup,
+    /// This computer can't use the port that the player chose.
+    Port,
+    /// So many cheat codes make no room, or these ports or this delay.
+    Terms,
+    /// None of the cheats to host with is in their file any more.
+    NoCheats,
+    /// The game has no cartridge save to start from.
+    NoSave,
+    /// The progress of the last room with this game can't be read.
+    Kept,
+    /// After the game: some of its progress could not be written.
+    NotKept,
     /// Nothing answered at the invitation's addresses.
     NoAnswer,
     /// The invitation is not for a room that is open there now.
@@ -76,8 +128,9 @@ pub enum RoomProblem {
     /// The host's player did not let this one in, or takes nobody without an
     /// invitation any more.
     TurnedAway,
-    /// The players have different games, patches or Pinch64 builds. The
-    /// error log names every difference.
+    /// The players have different games, patches or Pinch64 builds, or the
+    /// guest can't use the host's cheats. The error log names every
+    /// difference.
     Differs,
     /// The other player went away, or took too long.
     Gone,
@@ -89,7 +142,9 @@ pub enum RoomProblem {
 impl From<&Error> for RoomProblem {
     fn from(error: &Error) -> Self {
         match error {
-            Error::Terms(_) | Error::Setup(_) => Self::Setup,
+            Error::Terms(_) => Self::Terms,
+            Error::Setup(_) => Self::Setup,
+            Error::Port(_) => Self::Port,
             Error::NoAnswer => Self::NoAnswer,
             Error::OtherHost | Error::NotInvited => Self::Closed,
             Error::TurnedAway => Self::TurnedAway,
@@ -115,6 +170,15 @@ pub struct Knock {
     pub admitted: bool,
 }
 
+/// A copy of a game's progress, see [`Action::CopyTogether`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomCopy {
+    Copying,
+    /// It is in the new folder `Pinch64-together-N` with this number.
+    Copied(u32),
+    Failed,
+}
+
 /// A room as this player sees it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomView {
@@ -134,6 +198,28 @@ pub struct RoomView {
     pub delay: u32,
     /// The game stands still until the other player's controllers arrive.
     pub waiting: bool,
+    /// What it waits for is the other player's computer, which has all it
+    /// needs. Otherwise nothing says yet whether that or the link is late.
+    pub behind: bool,
+    /// About how many milliseconds a message takes to the other player and
+    /// back, once known.
+    pub round_trip: Option<u32>,
+    /// The game did not keep its speed lately.
+    pub slow: Option<Slow>,
+    /// The link to the other player is cut. The game stands still, and goes
+    /// on when the link is back or this player goes on alone.
+    pub away: bool,
+    /// The host's cheats act in the game, for both players. Known once a
+    /// guest has the host's terms.
+    pub cheats: bool,
+    /// The game starts from progress that the host has. Known as early.
+    pub save: bool,
+    /// In play at the host: progress can't be written. It is tried again.
+    pub unkept: bool,
+    /// In play: this player's computer keeps the game's progress.
+    pub keeps: bool,
+    /// The last copy of it that this player asked for.
+    pub copy: Option<RoomCopy>,
     /// The other player is gone. Its controllers rest and the game goes on.
     pub departed: Option<Reason>,
     /// Who paused the game, while it is paused. Either player can resume it.
@@ -143,6 +229,9 @@ pub struct RoomView {
     /// How many times the game started again, and who asked the last time.
     pub restarts: u32,
     pub restarted: Option<Asked>,
+    /// How many restarts did not come, because the game was writing to its
+    /// Controller Pak.
+    pub refused_restarts: u32,
 }
 
 pub(super) struct Request {
@@ -159,23 +248,112 @@ struct Machine {
     cartridge: Cartridge,
     /// The SHA-256 of the patch that made the game.
     patch: Option<[u8; 32]>,
+    /// The SHA-256 of the cartridge save and of the Controller Pak in
+    /// controller 1 that it starts with, in hex.
+    starts: [Option<String>; 2],
+    /// Where the host keeps the game's progress on each of the two.
+    together: [Option<Together>; 2],
     hardware: LaunchHardware,
     rendered: bool,
 }
 
+/// What the game keeps on its cartridge and on the Controller Pak in
+/// controller 1.
+fn media(session: &CartridgeSession) -> [Option<&[u8]>; 2] {
+    [session.save(), session.controller_pak().map(|pak| &pak[..])]
+}
+
+/// Name them as the contract does.
+fn named(saves: &Saves) -> [Option<String>; 2] {
+    let pak = saves.pak.as_ref().map(|pak| &pak[..]);
+    [saves.cartridge.as_deref(), pak].map(|bytes| bytes.map(pinch64_host::sha256_hex))
+}
+
+/// Whether there is progress in them. A Controller Pak as it was made, which
+/// its serial number tells, has none.
+fn progressed(saves: &Saves) -> bool {
+    let used = |pak: &pinch64_host::ControllerPak| {
+        let serial = pak[0x28..0x30].try_into().expect("8 bytes");
+        *pak != pinch64_host::new_controller_pak(u64::from_be_bytes(serial))
+    };
+    saves.cartridge.is_some() || saves.pak.as_ref().is_some_and(used)
+}
+
 impl Machine {
+    /// The saves it starts with, before the first request.
+    fn saves(&self) -> Saves {
+        let [save, _] = &self.starts;
+        Saves {
+            cartridge: save.as_ref().and(self.session.save()).map(Box::from),
+            pak: self.session.controller_pak().copied().map(Box::new),
+        }
+    }
+
+    /// Take over the host's cheats. If they are not usable here, the
+    /// contract still differs from the host's.
+    fn take_cheats(&mut self, codes: &str) {
+        let rdram = if self.hardware.expansion_pak { 8 } else { 4 } << 20;
+        let cheats = Cheats::parse(codes, rdram)
+            .inspect_err(|error| report_error!("room: the host's cheats: {error}"));
+        self.session.set_cheats(cheats.ok());
+    }
+
     fn boot(
         (image, patch): (CartridgeImage, Option<[u8; 32]>),
+        cheats: Option<&AddOn>,
+        progress: Option<&RoomProgress>,
         rendered: bool,
     ) -> Result<Self, Problem> {
         let cartridge = Cartridge::of(&image);
         let hardware = LaunchHardware::for_play(&image, None, false).hardware;
-        let mut session =
-            CartridgeSession::boot_with_accessory(image.bytes().to_vec(), None, hardware, None)
-                .map_err(|error| {
-                    report_error!("open game: {error}");
-                    Problem::Boot
+        let cheats = match cheats {
+            Some(AddOn::Cheats { file, on, .. }) => {
+                let read = read_cheats(file, on.as_deref(), &image, hardware);
+                let read = read.map_err(|problem| match problem {
+                    // The usual advice leads to play alone.
+                    Problem::NoCheats => Problem::Room(RoomProblem::NoCheats),
+                    problem => problem,
                 })?;
+                Some(read.1)
+            }
+            _ => None,
+        };
+        let [save, pak] = match progress {
+            Some(progress) => together::open(progress, &image, cheats.is_some())?,
+            None => [None, None],
+        };
+        let (kept_save, save) = save.unzip();
+        let (kept_pak, card) = pak.unzip();
+        let card = match card {
+            None => None,
+            Some(Some(kept)) => Some(kept.try_into().expect("a checked length")),
+            Some(None) => {
+                let serial = crate::new_serial().map_err(|_| Problem::Boot)?;
+                Some(pinch64_host::new_controller_pak(serial))
+            }
+        };
+        let saves = Saves {
+            cartridge: save.flatten(),
+            pak: card,
+        };
+        let starts = named(&saves);
+        let mut session = CartridgeSession::boot_with_accessory(
+            image.bytes().to_vec(),
+            saves.cartridge,
+            hardware,
+            saves.pak.map(Accessory::ControllerPak),
+        )
+        .map_err(|error| {
+            report_error!("open game: {error}");
+            Problem::Boot
+        })?;
+        session.set_cheats(cheats);
+        let mut together = [kept_save, kept_pak];
+        for (together, bytes) in together.iter_mut().zip(media(&session)) {
+            if let Some((together, bytes)) = together.as_mut().zip(bytes) {
+                together.begin(bytes);
+            }
+        }
         if rendered {
             // Both players name this scale in the contract.
             let renderer =
@@ -194,6 +372,8 @@ impl Machine {
             native: pinch64_core::NativeCpu::default(),
             cartridge,
             patch,
+            starts,
+            together,
             hardware,
             rendered,
         })
@@ -204,12 +384,12 @@ impl Machine {
         let start = Boot::Boot {
             expansion_pak: self.hardware.expansion_pak,
             eeprom_mode: self.hardware.eeprom_mode,
-            save: None,
+            save: self.starts[0].clone(),
             clock: self
                 .session
                 .cartridge_clock()
                 .map(|clock| Boot::clock_blocks(&clock)),
-            pak: None,
+            pak: self.starts[1].clone().map(Pak::Controller),
             ports: Default::default(),
         };
         let renderer = renderer_build().filter(|_| self.rendered);
@@ -226,10 +406,29 @@ impl Machine {
             cartridge: self.cartridge,
             program: &hex(self.session.cartridge_sha256()),
             patches: self.patch.map(hex).as_slice(),
+            cheats: self.session.cheats().map_or(&[], Cheats::lines),
             start: &start,
             connected,
             timeline: Timeline::Delay(delay),
         })
+    }
+
+    /// Start from the host's saves, before the first request.
+    fn insert(&mut self, saves: Saves) -> Result<(), Problem> {
+        self.session
+            .reset_with_media(saves.cartridge, saves.pak.map(Accessory::ControllerPak))
+            .map_err(|error| {
+                report_error!("room: the host's saves: {error}");
+                Problem::Boot
+            })?;
+        // The renderer's device can go away.
+        match self.session.halted() {
+            Some(halt) => {
+                report_error!("room: start from the host's saves: {halt:?}");
+                Err(Problem::Renderer)
+            }
+            None => Ok(()),
+        }
     }
 
     /// Start again as after a console reset. `false` if it can't go on.
@@ -246,13 +445,32 @@ impl Machine {
         }
     }
 
-    fn run(&mut self, ports: Ports) -> CartridgeField {
+    fn run(&mut self, ports: Ports, agreed: u32) -> CartridgeField {
+        self.session.apply_cheats();
         #[cfg(feature = "native-cpu")]
-        return self
+        let ran = self
             .session
             .run_native_field_with_ports(ports, &mut self.native);
         #[cfg(not(feature = "native-cpu"))]
-        self.session.run_field_with_ports(ports)
+        let ran = self.session.run_field_with_ports(ports);
+        for (together, bytes) in self.together.iter_mut().zip(media(&self.session)) {
+            if let Some((together, bytes)) = together.as_mut().zip(bytes) {
+                together.follow(bytes, agreed);
+            }
+        }
+        ran
+    }
+
+    fn unkept(&self) -> bool {
+        self.together.iter().flatten().any(Together::failed)
+    }
+
+    /// Write the progress up to the request that both machines agree on,
+    /// if it is not kept yet.
+    fn flush(&mut self, agreed: u32) {
+        for together in self.together.iter_mut().flatten() {
+            together.flush(agreed);
+        }
     }
 }
 
@@ -260,7 +478,7 @@ impl Machine {
 fn meet(
     exchange: &Exchange,
     wake: &Wake,
-    machine: &Machine,
+    machine: &mut Machine,
     plan: RoomPlan,
 ) -> Result<(Room, RoomView), Problem> {
     let stopped = || exchange.cancel_open.load(Ordering::Relaxed);
@@ -275,15 +493,26 @@ fn meet(
             delay,
             fit_delay,
             nearby,
+            internet,
+            progress: _,
         } => {
             let guest = ports.map(|seat| seat == RoomSeat::Guest);
             let connected = ports.map(|seat| seat != RoomSeat::Empty);
             let contract = machine.contract(connected, delay);
             let door = if nearby { Door::Nearby } else { Door::Invited };
+            let saves = machine.saves();
+            let progress = progressed(&saves);
             let mut host = Offer::new(contract, guest)
+                .and_then(|offer| offer.with_saves(saves))
                 .map(|offer| if fit_delay { offer.fitting() } else { offer })
-                .and_then(|offer| Host::open(&addresses, 0, offer, door))
+                .and_then(|offer| {
+                    let port = internet.map_or(0, |internet| internet.port);
+                    Host::open(&addresses, port, offer, door)
+                })
                 .map_err(|error| problem(&error))?;
+            if let Some(internet) = internet {
+                host.advertise(internet.outside);
+            }
             // The invitation works without it.
             let mut announced =
                 nearby
@@ -299,6 +528,8 @@ fn meet(
                 ports: ports.map(|seat| seat == RoomSeat::Host),
                 delay,
                 nearby: announced.is_some(),
+                cheats: machine.session.cheats().is_some(),
+                save: progress,
                 ..RoomView::default()
             };
             show(&view);
@@ -383,15 +614,34 @@ fn meet(
             let offer = guest.offer();
             view.ports = offer.guest_ports();
             view.delay = offer.delay();
+            machine.take_cheats(&offer.contract().cheats());
+            view.cheats = machine.session.cheats().is_some();
+            let terms = offer.contract();
+            machine.starts = [terms.save(), terms.pak()].map(|name| name.map(String::from));
             if let Some(knock) = &mut view.knock {
                 knock.admitted = true;
             }
             let contract = machine.contract(offer.connected(), offer.delay());
+            let mut inserted = None;
+            let insert = |saves| {
+                view.save = progressed(&saves);
+                let result = machine.insert(saves);
+                let ready = result.is_ok();
+                inserted = Some(result);
+                ready
+            };
             let room = guest
-                .accept_unless(&contract, stopped)
-                .map_err(|error| problem(&error))?
-                .ok_or(Problem::None)?;
-            Ok((room, view))
+                .accept_unless(&contract, insert, stopped)
+                .map_err(|error| problem(&error))?;
+            match inserted {
+                Some(result) => result?,
+                None if machine.starts != [None, None] && room.is_some() => {
+                    report_error!("room: the host named saves and gave none");
+                    return Err(Problem::Room(RoomProblem::Gone));
+                }
+                None => {}
+            }
+            Ok((room.ok_or(Problem::None)?, view))
         }
     }
 }
@@ -414,14 +664,36 @@ pub(super) fn play(
     requests: &Receiver<Action>,
     wake: &Wake,
     game: (CartridgeImage, Option<[u8; 32]>),
+    add_on: Option<&AddOn>,
     request: Request,
 ) -> Result<(), Problem> {
     if exchange.cancel_open.load(Ordering::Relaxed) {
         return Err(Problem::None);
     }
-    let mut machine = Machine::boot(game, request.rendered)?;
-    let (mut room, view) = meet(exchange, wake, &machine, request.plan)?;
+    // A guest gets the host's cheats, so its own are not even read.
+    let (own, progress) = match &request.plan {
+        RoomPlan::Host { progress, .. } => (add_on, progress.as_ref()),
+        RoomPlan::Join(_) | RoomPlan::Knock(_) => (None, None),
+    };
+    let mut machine = Machine::boot(game, own, progress, request.rendered)?;
+    let (room, view) = meet(exchange, wake, &mut machine, request.plan)?;
+    play_in(exchange, requests, wake, &mut machine, room, view)?;
+    if machine.unkept() {
+        return Err(Problem::Room(RoomProblem::NotKept));
+    }
+    Ok(())
+}
+
+fn play_in(
+    exchange: &Exchange,
+    requests: &Receiver<Action>,
+    wake: &Wake,
+    machine: &mut Machine,
+    mut room: Room,
+    mut view: RoomView,
+) -> Result<(), Problem> {
     let ours = view.ports;
+    view.keeps = machine.together.iter().any(Option::is_some);
     {
         let mut output = exchange.output.lock().unwrap();
         if exchange.cancel_open.load(Ordering::Relaxed) {
@@ -458,27 +730,32 @@ pub(super) fn play(
         pacer: Pacer::new(60.0),
         mixer: Mixer::default(),
         repaying: false,
+        tempo: Tempo::starting(Instant::now()),
         hold: false,
     };
     let mut deadline = Instant::now();
     loop {
-        match run.stand(exchange, requests, wake, &mut room) {
+        match run.stand(exchange, requests, wake, machine, &mut room) {
             Stand::No => {}
             Stand::Over => deadline = Instant::now(),
             Stand::Ended => break,
         }
         match requests.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
+            // The other player resumed the game meanwhile.
+            Ok(Action::CopyTogether { parent }) => {
+                copy(exchange, wake, machine, room.agreed(), &parent);
+            }
             Ok(action) => match run.asked(&action, &mut room) {
                 true => continue,
                 false => break,
             },
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        let step = run.step(exchange, requests, wake, &mut machine, &mut room, ours);
+        let step = run.step(exchange, requests, wake, machine, &mut room, ours);
         let step = match room.restarting() {
             Some(asked) if matches!(step, Step::Next(_)) => {
-                run.restart(exchange, wake, &mut machine, asked)
+                run.restart(exchange, wake, machine, &mut room, asked, step)
             }
             _ => step,
         };
@@ -486,25 +763,72 @@ pub(super) fn play(
             Step::Next(at) => deadline = at,
             Step::Ended => break,
             Step::Stopped => {
+                keep(exchange, wake, machine, room.agreed());
+                let mut agreed = room.agreed();
                 let mut room = Some(room);
                 // A player whose machine differs stops by itself, and must
                 // not hear first that this one left.
                 if let Some(room) = room.take_if(|room| room.parted().is_none()) {
-                    room.leave();
+                    agreed = room.leave();
+                    keep(exchange, wake, machine, agreed);
                 }
                 // The picture stays until this player ends the game. A
                 // pause can have been asked for before the player saw this.
-                while let Ok(Action::Pause | Action::Resume | Action::Restart) = requests.recv() {}
-                if let Some(room) = room {
-                    room.leave();
+                loop {
+                    match requests.recv_timeout(RETRY) {
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if machine.unkept() {
+                                keep(exchange, wake, machine, agreed);
+                            }
+                        }
+                        Ok(Action::CopyTogether { parent }) => {
+                            copy(exchange, wake, machine, agreed, &parent);
+                        }
+                        Ok(
+                            Action::Pause | Action::Resume | Action::Restart | Action::GoOnAlone,
+                        ) => {}
+                        Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
                 }
+                if let Some(room) = room {
+                    agreed = room.leave();
+                }
+                machine.flush(agreed);
                 return Ok(());
             }
         }
     }
     run.mixer.clear(&exchange.audio);
-    room.leave();
+    // First, so that the other player does not wait for the disk.
+    machine.flush(room.leave());
     Ok(())
+}
+
+/// Write the progress while nobody waits for this machine, and tell this
+/// player when that begins or stops to fail.
+fn keep(exchange: &Exchange, wake: &Wake, machine: &mut Machine, agreed: u32) {
+    let before = machine.unkept();
+    machine.flush(agreed);
+    let unkept = machine.unkept();
+    if unkept != before {
+        if let Some(view) = &mut exchange.output.lock().unwrap().room {
+            view.unkept = unkept;
+        }
+        wake();
+    }
+}
+
+/// Copy the progress for this player, who can have asked for it because the
+/// profile can't be written.
+fn copy(exchange: &Exchange, wake: &Wake, machine: &mut Machine, agreed: u32, parent: &Path) {
+    let image = machine.session.machine().cartridge_image();
+    let image = image.expect("a room has a game");
+    let copied = together::copy(&mut machine.together, agreed, image, parent);
+    let copied = copied.map_err(|error| report_error!("room: copy the progress: {error}"));
+    if let Some(view) = &mut exchange.output.lock().unwrap().room {
+        view.copy = Some(copied.map_or(RoomCopy::Failed, RoomCopy::Copied));
+    }
+    wake();
 }
 
 enum Step {
@@ -528,6 +852,7 @@ struct Run {
     mixer: Mixer,
     /// See `Active::repaying`.
     repaying: bool,
+    tempo: Tempo,
     /// This player asked for a pause and did not take it back.
     hold: bool,
 }
@@ -543,6 +868,10 @@ impl Run {
                 room.ask_restart();
                 false
             }
+            Action::GoOnAlone => {
+                room.go_on();
+                return true;
+            }
             _ => return false,
         };
         // The pause it already stands in is enough.
@@ -557,6 +886,7 @@ impl Run {
         exchange: &Exchange,
         requests: &Receiver<Action>,
         wake: &Wake,
+        machine: &mut Machine,
         room: &mut Room,
     ) -> Stand {
         let over = |output: &mut Output, room: &Room| {
@@ -576,20 +906,27 @@ impl Run {
             Some(asked) => asked,
         };
         self.mixer.clear(&exchange.audio);
-        let show = |departed| {
+        let show = |(departed, away)| {
             let mut output = exchange.output.lock().unwrap();
             output.phase = Phase::Paused;
             output.audio_health = self.mixer.health;
             if let Some(view) = &mut output.room {
                 view.paused = Some(asked);
                 view.departed = departed;
+                view.away = away;
             }
             drop(output);
             wake();
         };
-        let mut departed = room.departed();
-        show(departed);
+        let mut link = (room.departed(), room.away());
+        show(link);
+        let mut tried = Instant::now();
         while room.paused().is_some() {
+            // What the other machine did last is heard only now.
+            if !machine.unkept() || tried.elapsed() >= RETRY {
+                keep(exchange, wake, machine, room.agreed());
+                tried = Instant::now();
+            }
             match requests.recv_timeout(PAUSED_LOOK) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(Action::Resume) => break,
@@ -599,11 +936,16 @@ impl Run {
                 }
                 // Asked for before this player saw the pause.
                 Ok(Action::Pause) => {}
+                Ok(Action::GoOnAlone) => room.go_on(),
+                Ok(Action::CopyTogether { parent }) => {
+                    copy(exchange, wake, machine, room.agreed(), &parent);
+                }
                 Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => return Stand::Ended,
             }
-            if room.departed() != departed {
-                departed = room.departed();
-                show(departed);
+            let now = (room.departed(), room.away());
+            if now != link {
+                link = now;
+                show(link);
             }
         }
         {
@@ -616,29 +958,48 @@ impl Run {
         self.hold = false;
         self.pacer = Pacer::new(60.0);
         self.repaying = false;
+        self.tempo = Tempo::new(Instant::now());
+        room.set_load(0);
         Stand::Over
     }
 
-    /// Start the game again, as the other player does after this request.
+    /// Start the game again, as the other player does after this request, or
+    /// go on with the `next` one if both can't now.
     fn restart(
         &mut self,
         exchange: &Exchange,
         wake: &Wake,
         machine: &mut Machine,
+        room: &mut Room,
         asked: Asked,
+        next: Step,
     ) -> Step {
+        let writes = !together::can_restart(&machine.session);
+        #[cfg(test)]
+        let writes = writes || exchange.writes_pak.load(Ordering::Relaxed);
+        // The two machines are the same, so the other player's also goes on.
+        if writes {
+            if let Some(view) = &mut exchange.output.lock().unwrap().room {
+                view.refused_restarts += 1;
+            }
+            wake();
+            return next;
+        }
         // The renderer's device can go away.
         exchange.output.lock().unwrap().vulkan = None;
         self.mixer.clear(&exchange.audio);
         let ready = machine.restart();
         self.pacer = Pacer::new(60.0);
         self.repaying = false;
+        self.tempo = Tempo::starting(Instant::now());
+        room.set_load(0);
         let mut output = exchange.output.lock().unwrap();
         output.vulkan = VulkanDevice::attached(&machine.session);
         output.retire_frame(&machine.session);
         if let Some(view) = &mut output.room {
             view.restarts += 1;
             view.restarted = Some(asked);
+            view.slow = None;
         }
         #[cfg(test)]
         {
@@ -676,7 +1037,7 @@ impl Run {
         ));
         let ports = match room.take(Duration::ZERO) {
             Some(ports) => ports,
-            None => match self.await_other(exchange, requests, wake, room) {
+            None => match self.await_other(exchange, requests, wake, machine, room) {
                 Some(ports) => ports,
                 None => return Step::Ended,
             },
@@ -689,6 +1050,8 @@ impl Run {
             output.problem = Problem::Room(RoomProblem::Parted);
             if let Some(view) = &mut output.room {
                 view.waiting = false;
+                view.behind = false;
+                view.away = false;
             }
             drop(output);
             wake();
@@ -704,7 +1067,7 @@ impl Run {
         };
         let start = Instant::now();
         let before = machine.session.machine().observe_cpu().time.ticks();
-        let outcome = machine.run(ports);
+        let outcome = machine.run(ports, room.agreed());
         let ticks = machine.session.machine().observe_cpu().time.ticks();
         let batches = machine.session.take_audio();
         room.ran(&machine.session.machine().observe_cpu(), &batches);
@@ -717,11 +1080,34 @@ impl Run {
             }
             self.mixer.deliver(&exchange.audio, &batches);
         }
+        #[cfg(test)]
+        {
+            let drag = exchange.drag.load(Ordering::Relaxed);
+            if drag != 0 {
+                // Only this counts, however long a debug build takes.
+                self.tempo.wait(start.elapsed());
+                thread::sleep(Duration::from_millis(drag));
+            }
+        }
         let field = outcome == CartridgeField::Field;
         let frame = field.then(|| Frame::take(&mut machine.session));
         let end = Instant::now();
-        let decision = self.pacer.advance_at(pace_for(ticks - before), end);
+        let pace = pace_for(ticks - before);
+        let decision = self.pacer.advance_at(pace, end);
         self.repaying = !decision.late.is_zero() && !decision.rebased;
+        let departed = room.departed();
+        let other = || match departed {
+            Some(_) => Other::default(),
+            None => Other {
+                load: room.their_load(),
+                round_trip: room.take_round_trip(),
+                delay: room.delay(),
+            },
+        };
+        let judged = self.tempo.step(pace, decision.delay, other, end);
+        if let Some(judged) = &judged {
+            room.set_load(judged.load);
+        }
         {
             let mut output = exchange.output.lock().unwrap();
             output.guest_ticks = ticks;
@@ -734,13 +1120,21 @@ impl Run {
             {
                 // Hashing the whole machine takes a debug build far longer
                 // than running the request.
-                let due = output.room_trace.len() % 16 == 15;
+                let slowed = exchange.drag.load(Ordering::Relaxed) != 0;
+                let due = !slowed && output.room_trace.len() % 16 == 15;
                 let state = due.then(|| machine.session.machine().state_digest());
                 output.room_trace.push((ports, state));
             }
             if let Some(view) = &mut output.room {
                 view.waiting = false;
-                view.departed = room.departed();
+                view.behind = false;
+                view.away = room.away();
+                view.departed = departed;
+                if let Some(judged) = judged {
+                    view.slow = judged.slow;
+                    view.round_trip = judged.round_trip.map(|it| it.as_millis() as u32);
+                }
+                view.unkept = machine.unkept();
             }
             if let CartridgeField::Halted(halt) = &outcome {
                 report_error!("session stopped: {halt:?}");
@@ -765,30 +1159,66 @@ impl Run {
     }
 
     /// Wait for the other player's controllers, or `None` once this player ends
-    /// the game. A player who leaves or is lost ends the wait: its controllers
-    /// then rest.
+    /// the game. A player who leaves ends the wait, and so does this one when
+    /// it goes on without one whose link is cut: those controllers then rest.
     fn await_other(
         &mut self,
         exchange: &Exchange,
         requests: &Receiver<Action>,
         wake: &Wake,
+        machine: &mut Machine,
         room: &mut Room,
     ) -> Option<Ports> {
         let since = Instant::now();
-        let mut told = false;
+        // Whether the other computer is known to be behind.
+        let mut told = None;
+        // When the progress was last written, or could not be.
+        let mut kept: Option<Instant> = None;
+        // A pause can have shown it already.
+        let mut shown = {
+            let output = exchange.output.lock().unwrap();
+            output.room.as_ref().is_some_and(|view| view.away)
+        };
+        let mut cut = shown;
         loop {
             if let Some(ports) = room.take(LOOK) {
+                if cut {
+                    // That it stood still does not say how fast it runs.
+                    self.tempo = Tempo::new(Instant::now());
+                    room.set_load(0);
+                } else {
+                    self.tempo.wait(since.elapsed());
+                }
                 return Some(ports);
             }
             match requests.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {}
+                Ok(Action::CopyTogether { parent }) => {
+                    copy(exchange, wake, machine, room.agreed(), &parent);
+                }
                 Ok(action) if self.asked(&action, room) => {}
                 Ok(_) | Err(mpsc::TryRecvError::Disconnected) => return None,
             }
-            if !told && since.elapsed() >= NOTICED_WAIT {
-                told = true;
+            let behind = room.flushed();
+            let noticed = since.elapsed() >= NOTICED_WAIT;
+            if noticed && kept.is_none_or(|at| machine.unkept() && at.elapsed() >= RETRY) {
+                keep(exchange, wake, machine, room.agreed());
+                kept = Some(Instant::now());
+            }
+            if told != Some(behind) && noticed {
+                told = Some(behind);
                 if let Some(view) = &mut exchange.output.lock().unwrap().room {
                     view.waiting = true;
+                    view.behind = behind;
+                }
+                wake();
+            }
+            let away = room.away();
+            if away != shown {
+                shown = away;
+                cut = true;
+                if let Some(view) = &mut exchange.output.lock().unwrap().room {
+                    view.away = away;
                 }
                 wake();
             }
@@ -802,13 +1232,31 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_guest_takes_only_cheats_that_it_can_use() {
+        let image = CartridgeImage::from_bytes(crate::guest::rom(vec![0x1000_ffff, 0])).unwrap();
+        let mut machine = Machine::boot((image, None), None, None, false).unwrap();
+        let mut taken = |codes: &str| {
+            machine.take_cheats(codes);
+            machine.contract([true; gamepad::PORTS], 0).cheats()
+        };
+        let codes = "D0001000 0001\n817FFFFE 0063";
+        assert_eq!(taken(codes), codes);
+        // Beyond the memory, of no known kind, and nothing.
+        for codes in ["81800000 0063", "2A000000 0000", ""] {
+            assert_eq!(taken(codes), "");
+        }
+        // So these still differ from the host's.
+        assert_eq!(taken("80001abc 0063"), "80001ABC 0063");
+    }
+
     /// A pause that this player took back too late, and asks for again before
     /// the next request, is not over twice.
     #[test]
     fn a_pause_asked_for_again_is_over_once() {
         let code = vec![0x1000_ffff, 0];
         let image = CartridgeImage::from_bytes(crate::guest::rom(code)).unwrap();
-        let machine = Machine::boot((image, None), false).unwrap();
+        let mut machine = Machine::boot((image, None), None, None, false).unwrap();
         let contract = machine.contract([true, true, false, false], 0);
         let offer = Offer::new(contract.clone(), [false, true, false, false]).unwrap();
         let here = [Ipv4Addr::LOCALHOST.into()];
@@ -831,6 +1279,7 @@ mod tests {
             pacer: Pacer::new(60.0),
             mixer: Mixer::default(),
             repaying: false,
+            tempo: Tempo::new(Instant::now()),
             hold: false,
         };
         assert!(run.asked(&Action::Pause, &mut room));
@@ -849,12 +1298,12 @@ mod tests {
                 .unwrap()
                 .pauses
         };
-        let stood = run.stand(&exchange, &requests, wake, &mut room);
+        let stood = run.stand(&exchange, &requests, wake, &mut machine, &mut room);
         assert!(matches!(stood, Stand::No));
         assert_eq!(pauses(), 0);
         assert!(run.asked(&Action::Pause, &mut room));
         sender.send(Action::Resume).unwrap();
-        let stood = run.stand(&exchange, &requests, wake, &mut room);
+        let stood = run.stand(&exchange, &requests, wake, &mut machine, &mut room);
         assert!(matches!(stood, Stand::Over));
         assert_eq!(pauses(), 1);
     }

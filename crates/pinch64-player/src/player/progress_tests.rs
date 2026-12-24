@@ -320,7 +320,7 @@ fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
         };
         let image = CartridgeImage::from_bytes(bytes.clone()).unwrap();
         let plan = LaunchHardware::for_play(&image, None, false);
-        Active::open(image, &request, plan).map(|opened| opened.game_ports)
+        Active::open(image, &request, plan, &mut None).map(|opened| opened.game_ports)
     };
     for pak in [PakChoice::Controller, PakChoice::GameCard] {
         assert!(matches!(open(pak), Err(Problem::UnreadableCardBinding)));

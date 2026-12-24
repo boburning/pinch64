@@ -1,0 +1,588 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The cartridge progress of a game played with another player. The host's
+//! profile keeps it apart from ordinary progress, which this never writes,
+//! and with cheats apart from that again.
+
+use super::{FileFailure, Problem, SaveFile, SavePaths, has_history, open_problem, read_file};
+use crate::player::{RoomProblem, RoomProgress, RoomStart};
+use pinch64_core::CartridgeImage;
+use pinch64_host::{AutoPak, CONTROLLER_PAK_BYTES, SaveHistory};
+use std::collections::VecDeque;
+use std::path::Path;
+use std::{fs, io};
+
+/// Requests for which a save must stand still before it is written, and
+/// after which it is written all the same. A game writes one in pieces, and
+/// each write to the disk costs time that the other player waits for.
+const SETTLED: u32 = 30;
+const LONGEST: u32 = 600;
+
+/// The bytes of a cartridge save or Controller Pak.
+pub(crate) type Save = Box<[u8]>;
+
+/// One progress file of a room, locked while the room exists.
+pub(crate) struct Together {
+    file: SaveFile,
+    /// What the game keeps, as both machines last agreed on it.
+    agreed: Save,
+    /// What it became after which request since, not agreed on yet.
+    ahead: VecDeque<(u32, Save)>,
+    /// How many requests this followed.
+    ran: u32,
+    /// Requests since the last and since the first change that is not in the
+    /// file yet.
+    unwritten: Option<[u32; 2]>,
+    failed: bool,
+    /// The file is missing although it has backups, or the game can't use
+    /// it, and the player chose to go on without it.
+    damaged: bool,
+}
+
+/// Where a game keeps progress in a room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Medium {
+    Cartridge,
+    Pak,
+}
+
+fn paths(profile: &Path, image: &CartridgeImage, cheats: bool, medium: Medium) -> SavePaths {
+    let digest = image.sha256().map(|byte| format!("{byte:02x}")).concat();
+    let cheats = if cheats { "-cheats" } else { "" };
+    // The names differ without the extension, which the lock replaces.
+    let end = match medium {
+        Medium::Cartridge => ".sav",
+        Medium::Pak => "-pak.mpk",
+    };
+    SavePaths::new(
+        profile
+            .join("together")
+            .join(format!("{digest}{cheats}{end}")),
+    )
+}
+
+/// Whether a room puts a Controller Pak in controller 1: if the game has no
+/// save on its cartridge, or is known to need one. The player is not asked,
+/// because a game that can't use it goes on without.
+fn has_pak(cartridge: Option<usize>, known: AutoPak) -> bool {
+    cartridge.is_none() || known == AutoPak::ControllerSave
+}
+
+/// Whether the game can go on from these bytes. A game known to need a Pak
+/// can format one that it left while it wrote a note.
+fn usable(digest: [u8; 32], medium: Medium, capacity: usize, bytes: &[u8]) -> bool {
+    let known = AutoPak::for_cartridge(digest)[0] == AutoPak::ControllerSave;
+    bytes.len() == capacity
+        && (medium == Medium::Cartridge
+            || !known
+            || bytes
+                .try_into()
+                .is_ok_and(|card| AutoPak::can_mount_card(digest, card)))
+}
+
+/// Whether the game can start again now with its Pak in controller 1. Not
+/// while a game known to need it writes a note there.
+pub(crate) fn can_restart(session: &pinch64_host::CartridgeSession) -> bool {
+    restartable(session.cartridge_sha256(), session.controller_pak())
+}
+
+/// Copy what both machines agree on after the first `agreed` requests into a
+/// new `Pinch64-together-N` folder in `parent`, and return its number. As in a
+/// copy of ordinary saves, the names and the receipt let an import tell what
+/// the files are.
+pub(crate) fn copy(
+    kept: &mut [Option<Together>; 2],
+    agreed: u32,
+    image: &CartridgeImage,
+    parent: &Path,
+) -> io::Result<u32> {
+    let names = [
+        SavePaths::by_digest(Path::new(""), image.sha256()),
+        SavePaths::pak(Path::new(""), 0),
+    ];
+    let mut media = Vec::new();
+    for (kept, name) in kept.iter_mut().zip(&names) {
+        if let Some(kept) = kept {
+            kept.agree(agreed);
+            media.push((name.data.as_path(), &*kept.agreed));
+        }
+    }
+    super::write_copy(parent, "Pinch64-together", &media)
+}
+
+fn restartable(digest: [u8; 32], pak: Option<&[u8; CONTROLLER_PAK_BYTES]>) -> bool {
+    pak.is_none_or(|pak| usable(digest, Medium::Pak, CONTROLLER_PAK_BYTES, pak))
+}
+
+/// One of the files and what the room starts with from it, if anything.
+pub(crate) type Opened = (Together, Option<Save>);
+
+/// Open the files for the progress of a room: of the cartridge, if the game
+/// keeps any there, and of the Controller Pak, if the room has one.
+pub(crate) fn open(
+    progress: &RoomProgress,
+    image: &CartridgeImage,
+    cheats: bool,
+) -> Result<[Option<Opened>; 2], Problem> {
+    let own = match progress.start {
+        RoomStart::Save => {
+            let save = super::cartridge_copy(&progress.profile, image)?;
+            Some(save.ok_or(Problem::Room(RoomProblem::NoSave))?)
+        }
+        RoomStart::Together | RoomStart::Beginning => None,
+    };
+    let open = |capacity, medium| open_medium(progress, image, cheats, capacity, medium);
+    let mut cartridge = image
+        .save_capacity()
+        .map(|capacity| open(capacity, Medium::Cartridge))
+        .transpose()?;
+    if let Some(((_, start), own)) = cartridge.as_mut().zip(own) {
+        *start = Some(own);
+    }
+    let known = AutoPak::for_cartridge(image.sha256())[0];
+    let pak = has_pak(image.save_capacity(), known)
+        .then(|| open(CONTROLLER_PAK_BYTES, Medium::Pak))
+        .transpose()?;
+    Ok([cartridge, pak])
+}
+
+fn open_medium(
+    progress: &RoomProgress,
+    image: &CartridgeImage,
+    cheats: bool,
+    capacity: usize,
+    medium: Medium,
+) -> Result<Opened, Problem> {
+    let usable = |bytes: &[u8]| usable(image.sha256(), medium, capacity, bytes);
+    let paths = |cheats| paths(&progress.profile, image, cheats, medium);
+    let mut file = SaveFile::open(paths(cheats), capacity)
+        .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
+    let damaged = match &file.committed {
+        Some(bytes) => {
+            file.history = SaveHistory::for_mounted_media(&file.path, bytes);
+            !usable(bytes)
+        }
+        None => has_history(&file.path)
+            .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?,
+    };
+    let start = match progress.start {
+        RoomStart::Save | RoomStart::Beginning => None,
+        RoomStart::Together => {
+            let ordinary = cheats.then(|| paths(false).data);
+            last(&file, ordinary.as_deref(), capacity, usable).map_err(|error| {
+                report_error!("read the last game together: {error}");
+                Problem::Room(RoomProblem::Kept)
+            })?
+        }
+    };
+    let together = Together {
+        file,
+        agreed: Box::default(),
+        ahead: VecDeque::new(),
+        ran: 0,
+        unwritten: None,
+        failed: false,
+        damaged,
+    };
+    Ok((together, start))
+}
+
+/// The progress to go on from. With cheats, the first time, that is a copy of
+/// the `ordinary` progress without.
+fn last(
+    file: &SaveFile,
+    ordinary: Option<&Path>,
+    capacity: usize,
+    usable: impl Fn(&[u8]) -> bool,
+) -> io::Result<Option<Save>> {
+    let kept = match (&file.committed, ordinary) {
+        (Some(bytes), _) => Some(bytes.clone()),
+        (None, _) if has_history(&file.path)? => return Err(lost()),
+        (None, Some(ordinary)) => match read_file(ordinary, capacity) {
+            Ok(bytes) => Some(bytes.into()),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            Err(_) if has_history(ordinary)? => return Err(lost()),
+            Err(_) => None,
+        },
+        (None, None) => None,
+    };
+    if kept.as_ref().is_some_and(|bytes| !usable(bytes)) {
+        return Err(io::Error::other("the game can't use it"));
+    }
+    Ok(kept)
+}
+
+fn lost() -> io::Error {
+    io::Error::other("it is missing, but its backups are not")
+}
+
+/// Move a damaged file and its backups into a folder of their own beside it.
+/// New progress would replace the backups, which can be all that is left.
+fn set_aside(path: &Path) -> io::Result<()> {
+    let folder = (1..)
+        .map(|number| path.with_added_extension(format!("damaged-{number}")))
+        .find_map(|folder| match fs::create_dir(&folder) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => None,
+            created => Some(created.map(|()| folder)),
+        })
+        .expect("some number is free")?;
+    for part in [path.with_added_extension("previous"), path.to_owned()] {
+        let name = part.file_name().expect("a file of the profile");
+        match fs::rename(&part, folder.join(name)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                // The next try makes its own. This one goes if it is empty.
+                let _ = fs::remove_dir(&folder);
+                return Err(error);
+            }
+            _ => {}
+        }
+    }
+    #[cfg(unix)]
+    for folder in [
+        folder.as_path(),
+        path.parent().expect("a folder of the profile"),
+    ] {
+        fs::File::open(folder)?.sync_all()?;
+    }
+    Ok(())
+}
+
+impl Together {
+    /// The game starts with this. Only what it changes from
+    /// there on replaces the file.
+    pub(crate) fn begin(&mut self, save: &[u8]) {
+        self.agreed = save.into();
+    }
+
+    /// Look at it after a request. Both machines were the same
+    /// after the first `agreed` of them.
+    pub(crate) fn follow(&mut self, save: &[u8], agreed: u32) {
+        self.ran += 1;
+        let last = self.ahead.back().map_or(&self.agreed, |(_, save)| save);
+        if **last != *save {
+            self.ahead.push_back((self.ran, save.into()));
+        }
+        self.agree(agreed);
+        let Some([still, waited]) = &mut self.unwritten else {
+            return;
+        };
+        *still += 1;
+        *waited += 1;
+        // One that failed is tried again now and then.
+        if (*still >= SETTLED && !self.failed) || *waited >= LONGEST {
+            self.write();
+        }
+    }
+
+    fn agree(&mut self, agreed: u32) {
+        while let Some((_, save)) = self.ahead.pop_front_if(|(after, _)| *after <= agreed) {
+            self.agreed = save;
+            self.unwritten.get_or_insert_default()[0] = 0;
+        }
+    }
+
+    /// Write what is agreed on and not in the file yet.
+    pub(crate) fn flush(&mut self, agreed: u32) {
+        self.agree(agreed);
+        if self.unwritten.is_some() {
+            self.write();
+        }
+    }
+
+    /// Some progress is not in the file, because it can't be written.
+    pub(crate) fn failed(&self) -> bool {
+        self.failed
+    }
+
+    fn publish(&mut self) -> Result<(), FileFailure> {
+        if self.damaged {
+            set_aside(&self.file.path)?;
+            self.damaged = false;
+            self.file.committed = None;
+            self.file.published = false;
+            self.file.history = SaveHistory::default();
+        }
+        self.file.sync(Some(&self.agreed))
+    }
+
+    fn write(&mut self) {
+        match self.publish() {
+            Ok(()) => {
+                self.unwritten = None;
+                self.failed = false;
+            }
+            Err(error) => {
+                if !self.failed {
+                    let path = self.file.path.display();
+                    report_error!("write {path}: {error:?}; it is tried again");
+                }
+                self.unwritten = Some([0; 2]);
+                self.failed = true;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image() -> CartridgeImage {
+        let mut rom = crate::guest::rom(vec![0x1000_ffff, 0]);
+        rom[0x3c..0x40].copy_from_slice(b"ED\0\x10"); // 512 bytes of EEPROM
+        CartridgeImage::from_bytes(rom).unwrap()
+    }
+
+    fn start(profile: &Path, cheats: bool) -> (Together, Option<Save>) {
+        begun(profile, cheats, RoomStart::Together)
+    }
+
+    fn begun(profile: &Path, cheats: bool, start: RoomStart) -> (Together, Option<Save>) {
+        let progress = RoomProgress {
+            profile: profile.to_owned(),
+            start,
+        };
+        let [cartridge, pak] = open(&progress, &image(), cheats).ok().unwrap();
+        assert!(pak.is_none());
+        let (mut together, save) = cartridge.unwrap();
+        together.begin(save.as_deref().unwrap_or(&[0; 512]));
+        (together, save)
+    }
+
+    #[test]
+    fn a_pak_is_for_games_that_need_one() {
+        assert!(has_pak(None, AutoPak::Empty));
+        assert!(has_pak(None, AutoPak::OptionalRumble));
+        assert!(has_pak(Some(512), AutoPak::ControllerSave));
+        assert!(!has_pak(Some(512), AutoPak::Empty));
+        assert!(!has_pak(Some(512), AutoPak::OptionalRumble));
+    }
+
+    #[test]
+    fn a_half_written_pak_of_a_known_game_is_not_used() {
+        // Free64Doom v0.23, from the table of recommendations.
+        let known = [
+            0x0c, 0x80, 0x36, 0xb2, 0x17, 0x62, 0x28, 0xe8, 0xa9, 0xfd, 0xfc, 0xed, 0x91, 0x87,
+            0x99, 0xb0, 0x73, 0xc7, 0x55, 0xab, 0x5a, 0xa7, 0x6b, 0x93, 0xdd, 0x05, 0x62, 0x45,
+            0xc1, 0xc3, 0x6f, 0xbe,
+        ];
+        assert_eq!(AutoPak::for_cartridge(known)[0], AutoPak::ControllerSave);
+        let mut card = pinch64_host::new_controller_pak(5);
+        let check = |digest, card: &[u8]| usable(digest, Medium::Pak, CONTROLLER_PAK_BYTES, card);
+        assert!(check(known, &card[..]) && check([0; 32], &card[..]));
+        assert!(!check([0; 32], &card[1..]));
+        assert!(restartable(known, Some(&card)) && restartable(known, None));
+        // Neither index table matches its checksum any more.
+        card[0x10b] ^= 1;
+        card[0x20b] ^= 1;
+        assert!(!check(known, &card[..]) && check([0; 32], &card[..]));
+        assert!(!restartable(known, Some(&card)) && restartable([0; 32], Some(&card)));
+    }
+
+    #[test]
+    fn a_copy_has_both_media_for_an_import() {
+        let folder = tempfile::tempdir().unwrap();
+        let profile = folder.path().join("profile");
+        let progress = RoomProgress {
+            profile: profile.clone(),
+            start: RoomStart::Together,
+        };
+        let card = pinch64_host::new_controller_pak(5);
+        let mut kept = [
+            (512, Medium::Cartridge),
+            (CONTROLLER_PAK_BYTES, Medium::Pak),
+        ]
+        .map(|(capacity, medium)| {
+            let opened = open_medium(&progress, &image(), false, capacity, medium);
+            opened.ok().map(|(together, _)| together)
+        });
+        kept[0].as_mut().unwrap().begin(&[1; 512]);
+        kept[1].as_mut().unwrap().begin(&card[..]);
+        // What is not agreed on yet stays out.
+        for value in [2, 3] {
+            kept[0].as_mut().unwrap().follow(&[value; 512], 0);
+        }
+        let parent = folder.path();
+        assert_eq!(copy(&mut kept, 1, &image(), parent).unwrap(), 1);
+        let made = parent.join("Pinch64-together-1");
+        let digest = image().sha256().map(|byte| format!("{byte:02x}")).concat();
+        let save = made.join(format!("{digest}.sav"));
+        assert_eq!(fs::read(&save).unwrap(), [2; 512]);
+        let pak = made.join("controller-1.mpk");
+        assert_eq!(fs::read(&pak).unwrap(), card[..]);
+        let game = folder.path().join("game.z64");
+        crate::progress::recover_cartridge(&profile, &game, &image(), &save, None).unwrap();
+        assert_eq!(crate::progress::import_card(&profile, &pak), Ok(1));
+        // One that was cut short has no receipt.
+        fs::remove_file(made.join("complete.sha256")).unwrap();
+        assert!(crate::progress::import_card(&profile, &pak).is_err());
+        assert!(copy(&mut [None, None], 1, &image(), parent).is_err());
+    }
+
+    #[test]
+    fn a_game_can_keep_progress_on_both_media() {
+        let folder = tempfile::tempdir().unwrap();
+        let progress = RoomProgress {
+            profile: folder.path().to_owned(),
+            start: RoomStart::Together,
+        };
+        let open = |capacity, medium| {
+            open_medium(&progress, &image(), false, capacity, medium)
+                .ok()
+                .unwrap()
+        };
+        let both = || {
+            [
+                open(512, Medium::Cartridge),
+                open(CONTROLLER_PAK_BYTES, Medium::Pak),
+            ]
+        };
+        for round in 1..3u8 {
+            for ((mut together, start), capacity) in both().into_iter().zip([512, 0x8000]) {
+                let last = start.unwrap_or_else(|| vec![0; capacity].into());
+                assert_eq!(last[..], vec![round - 1; capacity]);
+                together.begin(&last);
+                together.follow(&vec![round; capacity], u32::MAX);
+                together.flush(u32::MAX);
+                assert!(!together.failed());
+            }
+        }
+    }
+
+    #[test]
+    fn a_save_is_written_once_it_stands_still() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = paths(folder.path(), &image(), false, Medium::Cartridge).data;
+        let kept = || fs::read(&file).ok();
+        let (mut together, save) = start(folder.path(), false);
+        assert_eq!(save, None);
+        for _ in 0..2 * LONGEST {
+            together.follow(&[0; 512], u32::MAX);
+        }
+        together.flush(u32::MAX);
+        assert_eq!(kept(), None);
+        // In pieces, and only then done.
+        for piece in 1..=5 {
+            for _ in 0..SETTLED - 1 {
+                together.follow(&[piece; 512], u32::MAX);
+                assert_eq!(kept(), None);
+            }
+        }
+        together.follow(&[5; 512], u32::MAX);
+        assert_eq!(kept(), Some(vec![5; 512]));
+        // One that never stands still is written now and then.
+        for request in 0..LONGEST {
+            assert_eq!(kept(), Some(vec![5; 512]));
+            together.follow(&[10 + (request % 2) as u8; 512], u32::MAX);
+        }
+        assert_eq!(kept(), Some(vec![11; 512]));
+        together.follow(&[7; 512], u32::MAX);
+        together.flush(u32::MAX);
+        assert_eq!(kept(), Some(vec![7; 512]));
+    }
+
+    #[test]
+    fn only_what_both_machines_agree_on_is_written() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = paths(folder.path(), &image(), false, Medium::Cartridge).data;
+        let kept = || fs::read(&file).ok().map(|bytes| bytes[0]);
+        let (mut together, _) = start(folder.path(), false);
+        // Each request leaves its own number, and what it did is known 16
+        // requests later.
+        let save = |request: u32| [(request % 251) as u8; 512];
+        for request in 1..=LONGEST + 40 {
+            together.follow(&save(request), request.saturating_sub(16));
+            let written = (request > LONGEST + 15).then(|| save(LONGEST)[0]);
+            assert_eq!(kept(), written, "after request {request}");
+        }
+        // The other one says no more.
+        together.flush(LONGEST + 30);
+        assert_eq!(kept(), Some(save(LONGEST + 30)[0]));
+        together.flush(LONGEST + 30);
+        assert_eq!(kept(), Some(save(LONGEST + 30)[0]));
+        assert!(!together.failed());
+    }
+
+    #[test]
+    fn a_file_that_someone_else_changed_is_left_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = paths(folder.path(), &image(), false, Medium::Cartridge).data;
+        let (mut together, _) = start(folder.path(), false);
+        together.follow(&[1; 512], u32::MAX);
+        together.flush(u32::MAX);
+        fs::write(&file, [9; 512]).unwrap();
+        together.follow(&[2; 512], u32::MAX);
+        together.flush(u32::MAX);
+        assert!(together.failed());
+        assert_eq!(fs::read(&file).unwrap(), [9; 512]);
+        // It goes on trying.
+        fs::write(&file, [1; 512]).unwrap();
+        for _ in 0..LONGEST {
+            assert!(together.failed());
+            together.follow(&[2; 512], u32::MAX);
+        }
+        assert!(!together.failed());
+        assert_eq!(fs::read(&file).unwrap(), [2; 512]);
+    }
+
+    #[test]
+    fn damaged_progress_and_its_backups_are_set_aside_before_new_progress() {
+        for damage in [Some(100), Some(4096), None] {
+            let folder = tempfile::tempdir().unwrap();
+            let file = paths(folder.path(), &image(), false, Medium::Cartridge).data;
+            let previous = file.with_added_extension("previous");
+            let files = |folder: &Path| -> Vec<Vec<u8>> {
+                let entries = fs::read_dir(folder).unwrap();
+                entries
+                    .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+                    .collect()
+            };
+            let (mut together, _) = start(folder.path(), false);
+            for value in [1, 2] {
+                together.follow(&[value; 512], u32::MAX);
+                together.flush(u32::MAX);
+            }
+            drop(together);
+            assert_eq!(files(&previous), [[1; 512]]);
+            match damage {
+                Some(length) => fs::write(&file, vec![9; length]).unwrap(),
+                None => fs::remove_file(&file).unwrap(),
+            }
+            let (mut together, save) = begun(folder.path(), false, RoomStart::Beginning);
+            assert_eq!(save, None);
+            // Not before there is new progress.
+            together.flush(u32::MAX);
+            assert!(previous.exists());
+            for value in 3..8 {
+                together.follow(&[value; 512], u32::MAX);
+                together.flush(u32::MAX);
+                assert!(!together.failed());
+            }
+            assert_eq!(fs::read(&file).unwrap(), [7; 512]);
+            let aside = file.with_added_extension("damaged-1");
+            assert_eq!(
+                files(&aside.join(previous.file_name().unwrap())),
+                [[1; 512]]
+            );
+            let damaged = fs::read(aside.join(file.file_name().unwrap())).ok();
+            assert_eq!(damaged, damage.map(|length| vec![9; length]));
+            assert!(!file.with_added_extension("damaged-2").exists());
+        }
+    }
+
+    #[test]
+    fn progress_with_cheats_starts_as_a_copy_and_stays_apart() {
+        let folder = tempfile::tempdir().unwrap();
+        let play = |cheats, value: u8| {
+            let (mut together, save) = start(folder.path(), cheats);
+            together.follow(&[value; 512], u32::MAX);
+            together.flush(u32::MAX);
+            save.map(|save| save[0])
+        };
+        assert_eq!(play(false, 1), None);
+        assert_eq!(play(true, 2), Some(1));
+        assert_eq!(play(false, 3), Some(1));
+        assert_eq!(play(true, 4), Some(2));
+        assert_eq!(play(false, 5), Some(3));
+    }
+}
