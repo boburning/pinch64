@@ -2369,7 +2369,12 @@ controllers 2 to 4, tabs and carriage returns resolves to a script the
 test writes out by hand. The reports of one
 route on both machines are also saved and given to
 [`route_compare.py`](../tools/bench/README.md#compare-one-route-on-two-machines), whose counts the test
-derives from the eight requests between the machines. The route
+derives from the eight requests between the machines. The
+[frame counter](../tools/bench/README.md#count-frame-flips-between-actions)
+reads a report with `--vi-memory 1`. The rendered test locates the first
+white picture and the first green-over-blue answer in the PPM pixels.
+Those requests bound the elapsed guest ticks and one flip to a different
+picture, including the answer and excluding the onset of white. The route
 state machine and parser have unit tests on hand-written signatures. Not
 covered: a route on two different Vulkan devices, a request without a
 picture in a rendered run, a halt under a route (unit tests only for

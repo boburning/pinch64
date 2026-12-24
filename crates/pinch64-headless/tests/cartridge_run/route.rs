@@ -916,27 +916,79 @@ mod rendered {
         assert!(later_ticks > soon_ticks);
     }
 
-    /// Run `tools/bench/route_compare.py` on two saved reports. Returns
-    /// its exit status and what it printed, or `None` where there is no
-    /// `python3` to run it with.
-    fn compare(reference: &Path, candidate: &Path, options: &[&str]) -> Option<(i32, String)> {
-        let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/bench/route_compare.py");
+    #[test]
+    fn route_frames_counts_the_flip_that_answers_the_question() {
+        let scratch = Scratch::new("route-frames");
+        let image = question_image();
+        let rom = scratch.file("question.z64", &image);
+        let route = scratch.file("question.route", question_route(&image, "").as_bytes());
+        let played = play(
+            &scratch,
+            "shots",
+            &rom,
+            40,
+            &["--route", route.to_str().unwrap(), "--vi-memory", "1"],
+        );
+        assert!(played.output.status.success(), "{}", played.report);
+        // The guest switches from QUESTION to RIGHT. Locate both by the
+        // actual PPM pixels, independently of action requests and digests.
+        let start = first(&played.timeline, Shown::Question);
+        let end = first(&played.timeline, Shown::Right);
+        assert!(end > start + 1);
+        assert!(
+            played.timeline[start as usize..end as usize]
+                .iter()
+                .all(|&picture| picture == Shown::Question)
+        );
+        let elapsed = ticks(&played.report, end) - ticks(&played.report, start);
+        let report = scratch.file("run.json", &played.output.stdout);
+        let Some((status, printed)) = route_tool(
+            "route_frames.py",
+            &["--start", "question", "--end", "answered"],
+            &[&report],
+        ) else {
+            return;
+        };
+        assert_eq!(status, 0, "{printed}");
+        let count: Value = serde_json::from_str(&printed).unwrap();
+        assert_eq!(count["guest_ticks"], elapsed);
+        assert_eq!(count["fields"], end - start);
+        assert_eq!(count["flips"], 1);
+        assert_eq!(count["frames"], 1);
+    }
+
+    /// Run a route tool on the reports the headless command printed.
+    fn route_tool(name: &str, options: &[&str], reports: &[&Path]) -> Option<(i32, String)> {
+        let tool = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/bench")
+            .join(name);
         assert!(tool.is_file(), "{}", tool.display());
         let output = Command::new("python3")
             .args(["-I", "-B"])
             .arg(&tool)
             .args(options)
-            .args([reference, candidate])
+            .args(reports)
             .output();
         let output = match output {
             Ok(output) => output,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                assert!(
+                    std::env::var_os("CI").is_none(),
+                    "python3 is needed to run tools/bench/{name}"
+                );
+                eprintln!("SKIPPED: no python3 to run tools/bench/{name} with");
+                return None;
+            }
             Err(error) => panic!("python3: {error}"),
         };
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.is_empty(), "{options:?}: {stderr}");
         let printed = String::from_utf8(output.stdout).unwrap();
         Some((output.status.code().expect("an exit status"), printed))
+    }
+
+    fn compare(reference: &Path, candidate: &Path, options: &[&str]) -> Option<(i32, String)> {
+        route_tool("route_compare.py", options, &[reference, candidate])
     }
 
     /// The comparer's last line: see its README section. `statuses` are
@@ -1010,12 +1062,6 @@ mod rendered {
         assert_eq!(status, Some(0));
 
         let Some((status, printed)) = compare(&soon, &late, &[]) else {
-            // Not a pass: nothing was compared.
-            assert!(
-                std::env::var_os("CI").is_none(),
-                "python3 is needed to run tools/bench/route_compare.py"
-            );
-            eprintln!("SKIPPED: no python3 to run tools/bench/route_compare.py with");
             return;
         };
         // The machines differ by the eight more fields the later one
