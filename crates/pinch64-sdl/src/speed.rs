@@ -293,31 +293,42 @@ impl Settings {
         self
     }
 
-    /// A record lacks the controls that a later version added. Each in turn
-    /// takes its default, or the first key or gamepad source that nothing
-    /// uses. There are at least as many of both as there are controls.
+    /// A record lacks the controls that later versions added. Those of each
+    /// version in turn keep the defaults that are free. The rest take the
+    /// first keys and gamepad sources that nothing uses. There are at least
+    /// as many of both as there are controls.
     fn place_added(mut self, version: u8) -> Self {
-        for (index, &(added, hotkey)) in ADDED_HOTKEYS.iter().enumerate() {
-            if added <= version {
+        let lacking = |added: u8| added > version;
+        let mut used: Vec<u8> = Self::controls()
+            .filter(|&control| {
+                !ADDED_HOTKEYS
+                    .iter()
+                    .any(|&(added, new)| lacking(added) && control == Control::Hotkey(new))
+            })
+            .map(|control| self.key(control))
+            .collect();
+        for group in ADDED_HOTKEYS.chunk_by(|a, b| a.0 == b.0) {
+            if !lacking(group[0].0) {
+                continue;
+            }
+            let (free, taken): (Vec<_>, Vec<_>) = group
+                .iter()
+                .map(|&(_, hotkey)| hotkey as usize)
+                .partition(|&hotkey| !used.contains(&self.hotkeys[hotkey]));
+            used.extend(free.iter().map(|&hotkey| self.hotkeys[hotkey]));
+            for hotkey in taken {
+                let key = (key::F1..=key::F12)
+                    .find(|key| !used.contains(key))
+                    .expect("a function key is free");
+                self.hotkeys[hotkey] = key;
+                used.push(key);
+            }
+        }
+        for (index, &(added, shortcut)) in ADDED_SHORTCUTS.iter().enumerate() {
+            if !lacking(added) {
                 continue;
             }
             // This one and those after it only have their defaults.
-            let unplaced = &ADDED_HOTKEYS[index..];
-            let used = |key| {
-                Self::controls().any(|other| {
-                    let placed = !unplaced.iter().any(|new| other == Control::Hotkey(new.1));
-                    placed && self.key(other) == key
-                })
-            };
-            let key = std::iter::once(self.hotkeys[hotkey as usize])
-                .chain(key::F1..=key::F12)
-                .find(|&key| !used(key));
-            self.hotkeys[hotkey as usize] = key.expect("a function key is free");
-        }
-        for (index, &(added, shortcut)) in ADDED_SHORTCUTS.iter().enumerate() {
-            if added <= version {
-                continue;
-            }
             let unplaced = &ADDED_SHORTCUTS[index..];
             let used = |source| {
                 Shortcut::ALL.into_iter().any(|other| {
@@ -660,9 +671,11 @@ mod tests {
             assert_eq!(loaded.shortcuts[..6], record[8..]);
             assert_eq!((loaded.hotkeys[6], loaded.shortcuts[6]), (hotkey, source));
         }
-        // Version 6 records lack only the volume keys. In the last one the
-        // other controls leave exactly three function keys.
+        // Version 6 records lack only the volume keys. One moves only if its
+        // default is taken. In the last record the other controls leave
+        // exactly three function keys.
         for (record, volume) in [
+            (b"\xf4\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3", [0xFC, 0xF5, 0xF6]),
             (b"\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3", [0xF4, 0xF5, 0xF6]),
             (b"\x09\xf8\xf4\xf1\xf9\xfa\xfb\xf7\xf6", [0xF2, 0xF5, 0xF3]),
             (b"\xf4\xf5\xf6\xf1\xf2\xf3\xf8\xf9\xfa", [0xF7, 0xFB, 0xFC]),

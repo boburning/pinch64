@@ -116,8 +116,7 @@ pub struct Desktop {
     picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
     /// A screenshot being written.
     screenshot: Option<shot::Pending>,
-    /// When to save the volume that the player chose.
-    volume_due: Option<Instant>,
+    volume: volume::Change,
     /// To say in a game that starts before Home was seen: its progress
     /// can't be saved.
     unwritable: Option<SharedString>,
@@ -247,7 +246,7 @@ impl Desktop {
             told: (SharedString::default(), false),
             picture: None,
             screenshot: None,
-            volume_due: None,
+            volume: volume::Change::default(),
             unwritable: unwritable.clone().filter(|_| launch.game.is_some()),
             state_unkept: 0,
             hotkeys: None,
@@ -829,6 +828,7 @@ impl Desktop {
             && self.view.pending == Pending::None;
         if intent != Intent::Controls {
             self.message = SharedString::default();
+            self.volume.clear_note();
         }
         let accepted = match intent {
             Intent::OpenGame => return,
@@ -1190,7 +1190,7 @@ impl Desktop {
         self.warn_unkept(ui);
         self.warn_unwritable();
         self.finish_screenshot(ui);
-        self.save_volume(ui, Instant::now());
+        self.settle_volume(ui, Instant::now());
         self.updates.observe();
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {
@@ -1293,8 +1293,10 @@ impl Desktop {
         {
             // The panel that set the room up says it.
             SharedString::default()
-        } else {
+        } else if view.problem != Problem::None {
             problem_message(ui, view.problem)
+        } else {
+            self.volume.note()
         };
         let (speed, display) = (self.player.speed(), view.display);
         let screen = Screen {

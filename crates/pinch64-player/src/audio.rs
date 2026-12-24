@@ -68,7 +68,7 @@ impl AudioBuffer {
         self.gain.store(gain.to_bits(), Ordering::Relaxed);
     }
 
-    fn gain(&self) -> f32 {
+    pub(crate) fn gain(&self) -> f32 {
         f32::from_bits(self.gain.load(Ordering::Relaxed))
     }
 
@@ -432,6 +432,16 @@ struct Playback {
     gain: f32,
 }
 
+impl Playback {
+    /// The next output, as loud as the player wants it.
+    fn fill(&mut self, queue: &mut Queue, requested: usize) {
+        self.buffer.pull(queue, requested, &mut self.output);
+        let gain = self.buffer.gain();
+        let last = std::mem::replace(&mut self.gain, gain);
+        scale(&mut self.output, last, gain);
+    }
+}
+
 /// Apply the volume, moving evenly from the old one to the new one, because
 /// a jump clicks. Full volume leaves the samples as they are.
 fn scale(output: &mut [[i16; 2]], from: f32, to: f32) {
@@ -450,13 +460,9 @@ impl AudioCallback<i16> for Playback {
         if !self.buffer.available() {
             return;
         }
-        let mut queue = self.buffer.queue.lock().unwrap();
-        let requested_frames = (requested_samples.max(0) as usize) / 2;
-        self.buffer
-            .pull(&mut queue, requested_frames, &mut self.output);
-        let gain = self.buffer.gain();
-        let last = std::mem::replace(&mut self.gain, gain);
-        scale(&mut self.output, last, gain);
+        let buffer = Arc::clone(&self.buffer);
+        let mut queue = buffer.queue.lock().unwrap();
+        self.fill(&mut queue, (requested_samples.max(0) as usize) / 2);
         // SDL fills the remainder with silence if the producer is late.
         if !self.output.is_empty() && stream.put_data_i16(self.output.as_flattened()).is_err() {
             // A final pull can drain queued PCM after the guest goes silent.

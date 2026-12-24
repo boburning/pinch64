@@ -316,7 +316,8 @@ export component AppWindow inherits Window {
                 root.move-focus(event.text == Key.DownArrow);
                 return accept;
             }
-            if (root.screen.modal || event.repeat) {
+            // Holding a key goes on turning the volume up or down.
+            if (root.screen.modal || (event.repeat && event.text != root.hotkeys[8] && event.text != root.hotkeys[9])) {
                 return reject;
             }
             if (root.configuring) {
@@ -405,13 +406,9 @@ export component AppWindow inherits Window {
                 root.request(Intent.screenshot);
                 return accept;
             }
-            // Holding a key goes on turning the volume up or down.
             if ((event.text == root.hotkeys[7] || event.text == root.hotkeys[8] || event.text == root.hotkeys[9]) && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
-                if (event.text != root.hotkeys[7]) {
-                    root.request(event.text == root.hotkeys[8] ? Intent.quieter : Intent.louder);
-                } else if (!event.repeat) {
-                    root.request(Intent.mute);
-                }
+                root.request(event.text == root.hotkeys[7] ? Intent.mute
+                    : event.text == root.hotkeys[8] ? Intent.quieter : Intent.louder);
                 return accept;
             }
             // Alt+Enter also toggles fullscreen. The window filter sends it.

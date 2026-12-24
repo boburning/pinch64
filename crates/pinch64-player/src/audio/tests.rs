@@ -887,3 +887,25 @@ fn volume_changes_without_a_jump_and_full_volume_leaves_samples_alone() {
     assert!(output.iter().all(|frame| frame[0] >= 0 && frame[1] <= 0));
     scale(&mut [], 1.0, 0.0);
 }
+
+#[test]
+fn the_device_gets_the_current_volume() {
+    let buffer = Arc::new(AudioBuffer::default());
+    let mut playback = Playback {
+        buffer: Arc::clone(&buffer),
+        output: Vec::new(),
+        gain: buffer.gain(),
+    };
+    let mut fill = |gain| {
+        buffer.set_gain(gain);
+        let queue = &mut *buffer.queue.lock().unwrap();
+        queue.frames.extend([[1000, -1000]; 100]);
+        playback.fill(queue, 100);
+        (playback.output[0][0], playback.output[99])
+    };
+    assert_eq!(fill(1.0), (1000, [1000, -1000]));
+    // Down over this output, and settled in the next.
+    assert_eq!(fill(0.5), (995, [500, -500]));
+    assert_eq!(fill(0.5), (500, [500, -500]));
+    assert_eq!(fill(0.0), (495, [0, 0]));
+}

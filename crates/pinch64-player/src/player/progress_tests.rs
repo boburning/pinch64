@@ -825,6 +825,28 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
 }
 
 #[test]
+fn the_saved_volume_reaches_the_sound_and_changes_during_play() {
+    let scratch = Scratch::new("volume");
+    let path = scratch.0.join("volume.bin");
+    fs::create_dir_all(&scratch.0).unwrap();
+    fs::write(&path, b"P64VOL\x01\x32").unwrap();
+    let (mut player, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(status.volume);
+    assert_eq!(player.observe(false).volume.level(), 50);
+    assert_eq!(player.audio().gain(), 0.25);
+    player.exchange.output.lock().unwrap().phase = Phase::Playing;
+    player.set_volume(player.volume().toggle_mute());
+    assert!(player.observe(false).volume.muted());
+    assert_eq!(player.audio().gain(), 0.0);
+    drop(player);
+
+    fs::write(&path, b"P64VOL\x02").unwrap();
+    let (player, status) = Player::connect(&scratch.0, || {}).unwrap();
+    assert!(!status.volume && status.speed);
+    assert_eq!((player.volume().level(), player.audio().gain()), (100, 1.0));
+}
+
+#[test]
 fn display_settings_save_only_while_paused() {
     let scratch = Scratch::new("display");
     let (posted, wake) = mpsc::channel();
