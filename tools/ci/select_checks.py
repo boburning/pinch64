@@ -11,9 +11,6 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import preview_ci
-import wait_for_ci as ci
-
 
 def documentation_only(raw_diff: bytes, *, allow_inventory: bool = True) -> bool:
     """Read Git's NUL-delimited raw diff, including statuses and file modes."""
@@ -49,6 +46,11 @@ def documentation_only(raw_diff: bytes, *, allow_inventory: bool = True) -> bool
 
 def verified_parent(head: str, parent: str) -> bool:
     """Reuse only the exact prior main push, never a PR or a newer run."""
+    # The offline hook archive imports documentation_only from this file
+    # without bundling the CI clients.
+    import preview_ci
+    import wait_for_ci as ci
+
     if (os.environ.get("GITHUB_REPOSITORY") != ci.REPO
             or os.environ.get("GITHUB_REF") != "refs/heads/main"
             or os.environ.get("GITHUB_SHA") != head):

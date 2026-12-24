@@ -133,8 +133,8 @@ class Selection(unittest.TestCase):
         env = dict(GITHUB_REPOSITORY="boburning/pinch64", GITHUB_REF="refs/heads/main",
                    GITHUB_SHA=head, GITHUB_EVENT_PATH=str(path))
         env.update(env_changes or {})
-        with patch.dict(os.environ, env), patch.object(
-            select_checks.ci, "GitHub", return_value=api,
+        with patch.dict(os.environ, env), patch(
+            "wait_for_ci.GitHub", return_value=api,
         ) as client, contextlib.redirect_stdout(io.StringIO()):
             result = self.native("push")
         if api is None:
