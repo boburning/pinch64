@@ -98,6 +98,16 @@ To try an upgrade with existing progress, close the player and work with
 a separate copy of the whole profile. Keep `saves`, `paks`, settings and
 history together. A shared Controller Pak may hold saves for several games.
 
+Save in the game before you upgrade. If the new version refuses an old
+state or stops offering **Continue where you left off**, use the game's
+own saves to pick up where you last saved.
+
+**Quick save** (F2 by default) replaces the selected state without asking,
+even if it couldn't load. To keep your old states, pause and open
+**Game progress…**. Choose **State slot** to cycle through the five slots.
+Use **Save state** in an **Empty** slot. If all five are full, save in the
+game until you're ready to replace a state.
+
 If a write fails, pause and check the message. Check free space and close
 any other window using that profile. Keep both copies if the data differs.
 Forcing the player to exit can lose pending writes.
