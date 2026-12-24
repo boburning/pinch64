@@ -21,6 +21,7 @@ it before sharing. It contains the build, OS, device and driver strings,
 renderer profiles, outcomes and a short first error. Nothing is uploaded.
 Keep the report with the archive digest. If reporting a result, also
 identify the host CPU, graphics card variant, driver package and who ran it.
+Include the OS build if the version was unavailable to the runner.
 
 The runner checks one named integration test per process, serially, with
 a 60-second deadline each. On timeout it requests termination and allows

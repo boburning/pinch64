@@ -147,7 +147,8 @@ fn os_version(_pending: &mut Option<u32>) -> String {
     #[cfg(windows)]
     if let Some(root) = env::var_os("SystemRoot")
         && let Ok(output) = capture(
-            Command::new(Path::new(&root).join("System32/cmd.exe")).args(["/d", "/c", "ver"]),
+            Command::new(Path::new(&root).join("System32").join("cmd.exe"))
+                .args(["/d", "/c", "ver"]),
             Duration::from_secs(5),
             _pending,
         )
@@ -159,7 +160,7 @@ fn os_version(_pending: &mut Option<u32>) -> String {
     if let Ok(kernel) = fs::read_to_string("/proc/sys/kernel/osrelease") {
         return format!("Linux {}", kernel.trim());
     }
-    env::consts::OS.to_string()
+    format!("{} (version unavailable)", env::consts::OS)
 }
 
 fn read_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
