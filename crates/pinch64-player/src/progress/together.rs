@@ -12,11 +12,8 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::{fs, io};
 
-/// Requests for which a save must stand still before it is written, and
-/// after which it is written all the same. A game writes one in pieces, and
-/// each write to the disk costs time that the other player waits for.
-const SETTLED: u32 = 30;
-const LONGEST: u32 = 600;
+/// Requests after which a write that failed is tried again.
+const RETRY: u32 = 600;
 
 /// The bytes of a cartridge save or Controller Pak.
 pub(crate) type Save = Box<[u8]>;
@@ -24,6 +21,7 @@ pub(crate) type Save = Box<[u8]>;
 /// One progress file of a room, locked while the room exists.
 pub(crate) struct Together {
     file: SaveFile,
+    medium: Medium,
     /// What the game keeps, as both machines last agreed on it.
     agreed: Save,
     /// What it became after which request since, not agreed on yet.
@@ -44,6 +42,22 @@ pub(crate) struct Together {
 enum Medium {
     Cartridge,
     Pak,
+}
+
+impl Medium {
+    /// Requests for which a save must stand still before it is written, and
+    /// after which it is written all the same. A game writes one in pieces,
+    /// and can't use the file if play ends with only some of them in it. Each
+    /// write also costs time that the other player waits for.
+    ///
+    /// Hexen paused for up to 211 requests within a save on a Pak, which took
+    /// 327 in all. No pause that long was seen on a cartridge.
+    fn waits(self) -> [u32; 2] {
+        match self {
+            Self::Cartridge => [30, 600],
+            Self::Pak => [300, 1200],
+        }
+    }
 }
 
 fn paths(profile: &Path, image: &CartridgeImage, cheats: bool, medium: Medium) -> SavePaths {
@@ -177,6 +191,7 @@ fn open_medium(
     };
     let together = Together {
         file,
+        medium,
         agreed: Box::default(),
         ahead: VecDeque::new(),
         ran: 0,
@@ -268,8 +283,13 @@ impl Together {
         };
         *still += 1;
         *waited += 1;
-        // One that failed is tried again now and then.
-        if (*still >= SETTLED && !self.failed) || *waited >= LONGEST {
+        let [settled, longest] = self.medium.waits();
+        let due = if self.failed {
+            *waited >= RETRY
+        } else {
+            *still >= settled || *waited >= longest
+        };
+        if due {
             self.write();
         }
     }
@@ -326,6 +346,9 @@ impl Together {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SETTLED: u32 = 30;
+    const LONGEST: u32 = 600;
 
     fn image() -> CartridgeImage {
         let mut rom = crate::guest::rom(vec![0x1000_ffff, 0]);
@@ -479,6 +502,91 @@ mod tests {
         together.follow(&[7; 512], u32::MAX);
         together.flush(u32::MAX);
         assert_eq!(kept(), Some(vec![7; 512]));
+    }
+
+    #[test]
+    fn a_pak_save_with_long_pauses_is_written_once_it_is_whole() {
+        // The requests after which Hexen changed its Controller Pak: a first
+        // save, and a second over it. Each ends with its last change. The first
+        // had 16 changes from 2771 to 2791, here one after another.
+        let first = [2683, 2684].into_iter().chain(2771..=2786).chain([3002]);
+        let second = [
+            5009, 5010, 5011, 5016, 5017, 5018, 5019, 5020, 5021, 5022, 5023, 5104, 5105, 5106,
+            5107, 5109, 5110, 5111, 5112, 5114, 5115, 5117, 5119, 5120, 5122, 5124, 5125, 5335,
+        ];
+        let changes: Vec<u32> = first.chain(second).collect();
+        let whole = [3002, 5335];
+        let folder = tempfile::tempdir().unwrap();
+        let progress = RoomProgress {
+            profile: folder.path().to_owned(),
+            start: RoomStart::Together,
+        };
+        let opened = open_medium(
+            &progress,
+            &image(),
+            false,
+            CONTROLLER_PAK_BYTES,
+            Medium::Pak,
+        );
+        let (mut together, _) = opened.ok().unwrap();
+        let file = paths(folder.path(), &image(), false, Medium::Pak).data;
+        let card = |change: u32| {
+            let mut card = vec![0; CONTROLLER_PAK_BYTES];
+            card[..4].copy_from_slice(&change.to_be_bytes());
+            card
+        };
+        together.begin(&card(0));
+        let (mut now, mut written) = (0, Vec::new());
+        for request in 1..=6000 {
+            if changes.contains(&request) {
+                now = request;
+            }
+            together.follow(&card(now), u32::MAX);
+            if let Ok(bytes) = fs::read(&file) {
+                let version = u32::from_be_bytes(bytes[..4].try_into().unwrap());
+                if written.last() != Some(&version) {
+                    written.push(version);
+                }
+            }
+        }
+        assert_eq!(written, whole);
+
+        // One that never stands still is written now and then, and what
+        // there is as the room ends.
+        let kept = || fs::read(&file).unwrap()[..4].to_vec();
+        for request in 6001..=7201u32 {
+            together.follow(&card(request), u32::MAX);
+            let version = if request < 7200 { 5335 } else { 7200 };
+            assert_eq!(kept(), u32::to_be_bytes(version), "after {request}");
+        }
+        together.flush(u32::MAX);
+        assert_eq!(kept(), 7201u32.to_be_bytes());
+    }
+
+    #[test]
+    fn a_pak_that_could_not_be_written_is_tried_again_as_soon_as_a_cartridge() {
+        for medium in [Medium::Cartridge, Medium::Pak] {
+            let folder = tempfile::tempdir().unwrap();
+            let progress = RoomProgress {
+                profile: folder.path().to_owned(),
+                start: RoomStart::Together,
+            };
+            let opened = open_medium(&progress, &image(), false, 512, medium);
+            let (mut together, _) = opened.ok().unwrap();
+            together.begin(&[0; 512]);
+            let file = paths(folder.path(), &image(), false, medium).data;
+            fs::write(&file, [9; 512]).unwrap();
+            together.follow(&[1; 512], u32::MAX);
+            together.flush(u32::MAX);
+            assert!(together.failed());
+            fs::remove_file(&file).unwrap();
+            for _ in 0..RETRY {
+                assert!(together.failed());
+                together.follow(&[1; 512], u32::MAX);
+            }
+            assert!(!together.failed());
+            assert_eq!(fs::read(&file).unwrap(), [1; 512]);
+        }
     }
 
     #[test]

@@ -755,9 +755,14 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   Only what both machines agree on is written: a request counts once the
   other player's entry with a matching check arrived, which is up to the
   input delay and one request later. Without the other player, the machine
-  that is left decides alone. A save is written once it stood still for half
-  a second or after 10 seconds, and in a wait for the other player, a pause,
-  a stop and the end, because a write to the disk delays both players. What
+  that is left decides alone. A cartridge save is written once it stood still
+  for half a second or after 10 seconds. A Controller Pak is written after
+  5 seconds or 20, because a game can pause for longer between the pieces of
+  one save. Hexen did so for 3.5 seconds, and it rejects a Pak with only some of
+  them. If the host's player crashes before that, the file still has the save
+  before. Both are also written in a wait for the other player, a pause,
+  a stop and the end, even in the middle of a save. Nothing is written at
+  once, because a write to the disk delays both players. What
   was not yet agreed on when the host ends the game or the machines are
   found to differ is dropped. The guest keeps nothing: the next room together
   goes on only where the same computer hosts. A BPS patch is applied on each computer from its
