@@ -98,7 +98,10 @@ invitation works all along.
 difference between the players.
 
 With `fit_delay`, the host measures the link to the guest first and takes a
-longer `delay` if the link needs one. `RoomView::delay` has it in play.
+longer `delay` if the link needs one. `RoomView::delay` has it in play, and
+`RoomView::round_trip` about how long the link takes now. `RoomView::slow` is
+there while the game keeps less than 95% of its speed over two seconds of play,
+with the cause as far as the two players can tell. A pause keeps the last one.
 
 A room starts the game with the memory and clock that every computer gives
 it. With a `RoomProgress`, controller 1 has a Controller Pak if the game has
@@ -141,7 +144,8 @@ differed, and otherwise sees a player who left.
 
 [The worker](src/player/room.rs) runs requests at the guest's own pace. A
 wait for the other player's controllers is repaid like any other lag.
-`RoomView::waiting` reports a wait of a quarter second or more, and
+`RoomView::waiting` reports a wait of a quarter second or more, with
+`RoomView::behind` if the other player is known to have all it needs, and
 `RoomView::departed` a player who is gone, after which the game goes on with
 that player's controllers at rest. `RoomView::away` reports a cut link.
 The game stands still until the link is back, however long that takes, or

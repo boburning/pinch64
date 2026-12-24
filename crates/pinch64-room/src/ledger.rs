@@ -11,6 +11,8 @@
 //! ```text
 //! 0..4  held (u32): the sender holds every entry of the receiver's before this
 //! 4..8  first (u32): index of the first entry carried
+//! 8     load (u8): how much of the time that its game has the sender's
+//!       computer lately needed to run it, in percent, or 0 if it can't say
 //! then, per entry:
 //!       asks (u8): 1 if the sender asks for a pause here, plus 2 if it asks
 //!             for a restart
@@ -59,7 +61,7 @@ pub const MAX_DELAY: u32 = 15;
 /// other had then taken request `e - 2 - delay`, so the first entry it still
 /// needed was at least `e - 1 - 2 * delay`: up to `e`, `2 * delay + 2` of them.
 const WINDOW: u32 = 2 * MAX_DELAY + 2;
-const HEADER: usize = 8;
+const HEADER: usize = 9;
 const PAD: usize = 4;
 /// What an entry has before its ports.
 const HEAD: usize = 1 + 4;
@@ -102,6 +104,9 @@ pub struct Ledger {
     pub pauses: u32,
     /// Entries arrived since the last datagram told what is held.
     pub ack_owed: bool,
+    /// How busy each player's computer said it is. See the datagram.
+    pub load: u8,
+    pub their_load: u8,
     /// The link is cut, and can come back until this player goes on alone.
     pub away: bool,
     /// Why the other player is gone.
@@ -130,6 +135,8 @@ impl Ledger {
             restarted: None,
             pauses: 0,
             ack_owed: false,
+            load: 0,
+            their_load: 0,
             away: false,
             gone: None,
             rests_from: None,
@@ -278,6 +285,7 @@ impl Ledger {
         let mut datagram = Vec::with_capacity(HEADER + self.unacked.len() * (HEAD + PAD * 4));
         datagram.extend(self.held().to_le_bytes());
         datagram.extend((self.submitted - self.unacked.len() as u32).to_le_bytes());
+        datagram.push(self.load);
         for entry in &self.unacked {
             datagram.push(u8::from(entry.pause) | u8::from(entry.restart) << 1);
             datagram.extend(entry.check.to_le_bytes());
@@ -300,6 +308,7 @@ impl Ledger {
         };
         let (acknowledged, first) = (word(0)?, word(4)?);
         let entry = HEAD + PAD * self.theirs.iter().filter(|&&theirs| theirs).count();
+        let load = *datagram.get(8).ok_or("a short datagram")?;
         let entries = &datagram[HEADER..];
         if !entries.len().is_multiple_of(entry) {
             return Err("a datagram that ends within an entry");
@@ -327,6 +336,7 @@ impl Ledger {
         while self.submitted - (self.unacked.len() as u32) < acknowledged {
             self.unacked.pop_front();
         }
+        self.their_load = load;
         self.ack_owed |= count > 0;
         for index in held.max(first)..end {
             let at = (index - first) as usize * entry;
@@ -822,6 +832,7 @@ mod tests {
             guest.submit(pads(1, entry), entry);
             guest.take().unwrap();
         }
+        guest.load = 70;
         let good = guest.datagram();
         let with = |at: usize, value: u32| {
             let mut bytes = good.clone();
@@ -836,6 +847,7 @@ mod tests {
         for (bad, why) in [
             (vec![], "short"),
             (good[..7].to_vec(), "short"),
+            (good[..8].to_vec(), "short"),
             (good[..good.len() - 1].to_vec(), "within an entry"),
             // One port's state where the guest has two ports.
             (good[..HEADER + HEAD + PAD].to_vec(), "within an entry"),

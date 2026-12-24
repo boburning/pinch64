@@ -4668,8 +4668,9 @@ alone, must match a new machine for each start. They also cover refused
 actions, another game, a patched game with the same, another or no patch, the host's cheats and save across a restart, progress that the host keeps for the next room, on the cartridge and on a Controller Pak, giving up on either side, a player who asks to come in
 without an invitation, a host that was asked ten times, a stalled player,
 pauses that either side starts and ends, one who leaves, a link that is cut
-in play and in a pause until it is back or one goes on alone, and a game that
-halts. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,
+in play and in a pause until it is back or one goes on alone, a game that
+is writing to its Pak when asked to restart, one that is slow for each of the
+reasons that the players can tell apart, and a game that halts. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,
 release build), two players of the authored guest kept 59.8 requests a
 second at delays 0, 1 and 3, and two of a private commercial game rendered
 on lavapipe matched for 1,107 requests at 24 a second, all that the

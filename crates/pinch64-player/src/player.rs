@@ -1187,6 +1187,10 @@ struct Exchange {
     /// The game writes to its Controller Pak in a room.
     #[cfg(test)]
     writes_pak: AtomicBool,
+    /// Milliseconds that each request of a room takes longer. Unless it is 0
+    /// the machine is not hashed, which would slow the room down too.
+    #[cfg(test)]
+    drag: std::sync::atomic::AtomicU64,
 }
 
 impl Output {
@@ -2703,10 +2707,12 @@ const KEY_ORDER: [Scancode; 18] = [
 
 mod room;
 mod stick_center;
+mod tempo;
 
 pub use room::{
     Knock as RoomKnock, RoomPlan, RoomProblem, RoomProgress, RoomSeat, RoomStart, RoomView,
 };
+pub use tempo::{Slow, SlowCause};
 
 struct DesktopIo {
     calibration: stick_center::Calibration,

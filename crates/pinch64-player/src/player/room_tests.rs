@@ -3,6 +3,7 @@
 //! Two whole players in rooms over loopback, each on its own worker and in
 //! real time, without a renderer.
 
+use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 
 use pinch64_room::{Asked, Invite, KNOCKS, Reason};
@@ -1401,9 +1402,12 @@ fn a_player_who_waits_is_told_and_can_still_end_the_game() {
     let held = stall.output.lock().unwrap();
     let view = until(&mut host, |view| view.room.as_ref().unwrap().waiting);
     assert_eq!(view.room.unwrap().departed, None);
+    // The guest's link answered, so it is not what the host waits for.
+    until(&mut host, |view| view.room.as_ref().unwrap().behind);
     drop(held);
     // The schedule counts the wait, so that it is made up for.
     let view = until(&mut host, |view| !view.room.as_ref().unwrap().waiting);
+    assert!(!view.room.as_ref().unwrap().behind);
     assert!(view.pacing_health.max_late_ns > 200_000_000);
     let held = stall.output.lock().unwrap();
     until(&mut host, |view| view.room.as_ref().unwrap().waiting);
@@ -1446,15 +1450,87 @@ fn a_game_that_halts_halts_for_both_and_can_be_ended() {
     end(&mut guest);
 }
 
-/// The invitation over a way that ends while the switch is on.
-fn behind_a_switch(invite: &Invite) -> (Invite, Arc<AtomicBool>) {
+/// Each player learns why the game does not keep its speed.
+#[test]
+fn a_slow_game_says_what_slows_it_down() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 1);
+    let mut guest = open(&game, RoomPlan::Join(behind_a_long_way(&invite)));
+    for player in [&mut host, &mut guest] {
+        until(player, |view| view.phase == Phase::Playing);
+    }
+    let (hosts, guests) = (host.exchange.clone(), guest.exchange.clone());
+    let drag = |exchange: &Exchange, ms| exchange.drag.store(ms, Ordering::Relaxed);
+    let mut both = |ours: SlowCause, theirs: SlowCause| {
+        for (player, cause) in [(&mut host, ours), (&mut guest, theirs)] {
+            until(player, |view| {
+                let slow = view.room.as_ref().unwrap().slow;
+                slow.is_some_and(|slow| slow.cause == cause && slow.percent < 95)
+            });
+        }
+    };
+    // The way takes longer than the delay covers.
+    drag(&hosts, 1);
+    drag(&guests, 1);
+    both(SlowCause::Link, SlowCause::Link);
+    drag(&guests, 90);
+    both(SlowCause::There, SlowCause::Here);
+    drag(&hosts, 90);
+    both(SlowCause::Both, SlowCause::Both);
+    let way = host.observe(false).room.unwrap().round_trip.unwrap();
+    assert!(way >= 200, "{way}");
+    end(&mut host);
+    end(&mut guest);
+}
+
+/// The invitation over a way that takes 100 ms in each direction.
+fn behind_a_long_way(invite: &Invite) -> Invite {
+    let (relay, inside, invite) = detour(invite);
+    relay
+        .set_read_timeout(Some(Duration::from_millis(1)))
+        .unwrap();
+    // It ends with the test's process.
+    thread::spawn(move || {
+        let mut outside = None;
+        let mut bytes = [0; 2048];
+        let mut on_the_way = VecDeque::new();
+        loop {
+            if let Ok((length, from)) = relay.recv_from(&mut bytes) {
+                let to = if from == inside {
+                    outside
+                } else {
+                    outside = Some(from);
+                    Some(inside)
+                };
+                let there = Instant::now() + Duration::from_millis(100);
+                on_the_way.extend(to.map(|to| (there, to, bytes[..length].to_vec())));
+            }
+            while let Some((_, to, bytes)) =
+                on_the_way.pop_front_if(|(there, ..)| *there <= Instant::now())
+            {
+                let _ = relay.send_to(&bytes, to);
+            }
+        }
+    });
+    invite
+}
+
+/// A socket in front of the host, the host's own address, and the invitation
+/// that leads to the socket.
+fn detour(invite: &Invite) -> (UdpSocket, SocketAddr, Invite) {
     let text = invite.to_string();
     let mut parts: Vec<_> = text.split('/').collect();
-    let inside: SocketAddr = parts[2].parse().unwrap();
+    let inside = parts[2].parse().unwrap();
     let relay = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let front = relay.local_addr().unwrap().to_string();
     parts[2] = &front;
-    let invite = parts.join("/").parse().unwrap();
+    (relay, inside, parts.join("/").parse().unwrap())
+}
+
+/// The invitation over a way that ends while the switch is on.
+fn behind_a_switch(invite: &Invite) -> (Invite, Arc<AtomicBool>) {
+    let (relay, inside, invite) = detour(invite);
     let cut = Arc::new(AtomicBool::new(false));
     let is_cut = cut.clone();
     // It ends with the test's process.
@@ -1502,6 +1578,8 @@ fn a_game_waits_for_a_cut_link_until_a_player_goes_on_alone() {
     hold(&mut host, A, 5);
     hold(&mut guest, START, 5);
     cut.store(true, Ordering::Relaxed);
+    let waiting = |view: &Observation| view.room.as_ref().unwrap().waiting;
+    assert!(!until(&mut host, waiting).room.unwrap().behind);
     for player in [&mut host, &mut guest] {
         let view = until(player, away);
         assert!(playing(&view));

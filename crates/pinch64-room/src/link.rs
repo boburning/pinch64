@@ -138,6 +138,8 @@ struct State {
     leaving: bool,
     /// The player does not wait for a cut link to come back.
     alone: bool,
+    /// The least one measured since the player last asked.
+    round_trip: Option<Duration>,
 }
 
 struct Shared {
@@ -382,6 +384,7 @@ impl Link {
                 ledger: None,
                 leaving: false,
                 alone: false,
+                round_trip: None,
             }),
             changed: Condvar::new(),
             wake: Notify::new(),
@@ -439,6 +442,10 @@ impl Link {
         state.alone = ledger(&mut state).away;
         drop(state);
         self.wake();
+    }
+
+    pub fn take_round_trip(&self) -> Option<Duration> {
+        self.shared.lock().round_trip.take()
     }
 
     pub fn wake(&self) {
@@ -1276,7 +1283,12 @@ async fn play(connection: &Connection, shared: &Shared) -> Option<Reason> {
         let due = tokio::select! {
             datagram = connection.read_datagram() => match datagram {
                 Ok(datagram) => {
-                    let received = ledger(&mut shared.lock()).receive(&datagram);
+                    let received = {
+                        let mut state = shared.lock();
+                        let last = state.round_trip.unwrap_or(Duration::MAX);
+                        state.round_trip = Some(last.min(connection.rtt()));
+                        ledger(&mut state).receive(&datagram)
+                    };
                     shared.changed.notify_all();
                     if let Err(why) = received {
                         connection.close(BROKEN.into(), why.as_bytes());
@@ -1413,6 +1425,7 @@ mod tests {
                 ledger: Some(crate::tests::offer().ledger(true)),
                 leaving: false,
                 alone: false,
+                round_trip: None,
             }),
             changed: Condvar::new(),
             wake: Notify::new(),

@@ -11,14 +11,15 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, AddOn, Asked, Departure, Pending, Phase, Problem, RoomCode, RoomPlan, RoomProblem,
-    RoomProgress, RoomSearch, RoomSeat, RoomStart, RoomView, own_addresses,
+    RoomProgress, RoomSearch, RoomSeat, RoomStart, RoomView, SlowCause, own_addresses,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::launch::{self, Launch, Selection};
 use super::{Desktop, problem_message};
 use crate::{
-    AppWindow, Intent, PlayerMessages, RoomAction, RoomBegin, RoomMessages, RoomPanelView, RoomStep,
+    AppWindow, Intent, PlayerMessages, RoomAction, RoomBegin, RoomMessages, RoomPanelView,
+    RoomSlow, RoomStep,
 };
 
 /// Requests between a button and its effect, for both players. Two leave
@@ -574,6 +575,7 @@ impl Desktop {
             self.rooms.compare = None;
         }
         self.rooms.view.waiting = waiting;
+        self.rooms.view.behind = room.is_some_and(|room| room.behind);
         let away = room.is_some_and(|room| room.away);
         let (cut, back) = (
             away && !self.rooms.view.away,
@@ -581,10 +583,22 @@ impl Desktop {
         );
         self.rooms.view.away = away;
         self.rooms.cut |= cut && !self.rooms.menu();
-        // Only what is more than usual. It stays when the other player leaves.
-        self.rooms.view.late = room
-            .filter(|room| room.delay > DELAY)
-            .map_or(0, |room| (room.delay * 1000 / 60) as i32);
+        // The delay stays when the other player leaves.
+        self.rooms.view.late = room.map_or(0, |room| (room.delay * 1000 / 60) as i32);
+        self.rooms.view.stretched = room.is_some_and(|room| room.delay > DELAY);
+        self.rooms.view.round_trip = room
+            .and_then(|room| room.round_trip)
+            .map_or(-1, |it| it.min(i32::MAX as u32) as i32);
+        let slow = room.and_then(|room| room.slow);
+        // Even a game that hardly moves is not at its speed.
+        self.rooms.view.speed = slow.map_or(0, |slow| i32::from(slow.percent.max(1)));
+        self.rooms.view.slow = match slow.map(|slow| slow.cause) {
+            Some(SlowCause::Here) => RoomSlow::Here,
+            Some(SlowCause::There) => RoomSlow::There,
+            Some(SlowCause::Both) => RoomSlow::Both,
+            Some(SlowCause::Link) => RoomSlow::Link,
+            Some(SlowCause::Unknown) | None => RoomSlow::Unknown,
+        };
         self.rooms.view.departed = departed;
         self.rooms.view.theirs = room.is_some_and(|room| room.paused == Some(Asked::There));
         let paused = room.is_some() && self.view.phase == Phase::Paused;
@@ -1295,17 +1309,17 @@ mod tests {
         rig.app.borrow_mut().rooms.compare = None;
         play(&room);
         assert!(rig.find("Waiting for the other player…").is_some());
-        room.waiting = false;
+        room.behind = true;
+        play(&room);
+        let behind = "Waiting for the other player’s computer, which is behind…";
+        assert!(rig.find(behind).is_some());
+        (room.waiting, room.behind) = (false, false);
         room.delay = DELAY;
         play(&room);
-        assert_eq!(rig.ui.get_room().late, 0);
+        assert_eq!(rig.ui.get_room().late, 33);
+        assert_eq!(rig.ui.get_room().round_trip, -1);
         room.delay = 6;
-        play(&room);
-        assert_eq!(rig.ui.get_room().late, 100);
-        room.departed = Some(Departure::Left);
-        play(&room);
-        assert_eq!(rig.ui.get_room().late, 100);
-        room.departed = None;
+        room.round_trip = Some(70);
         play(&room);
 
         // These would part the two machines.
@@ -1323,9 +1337,34 @@ mod tests {
         assert_eq!(ask(Intent::Pause), (Some(true), true));
         settle();
         assert!(rig.find("Pausing for everyone…").is_some());
-        let late =
-            "The connection was slow at the start, so your controls answer about 100 ms late.";
-        assert!(rig.find(late).is_some());
+        let late = "The connection was slow at the start, so everyone’s controls answer about 100 ms late.";
+        let way = "The connection takes about 70 ms to the other player and back.";
+        assert!(rig.find(late).is_some() && rig.find(way).is_some());
+        for (cause, says) in [
+            (SlowCause::Here, "this computer is too slow"),
+            (SlowCause::There, "the other player’s computer is too slow"),
+            (SlowCause::Both, "both computers are too slow"),
+            (SlowCause::Link, "the connection is too slow"),
+            (SlowCause::Unknown, "Pinch64 can’t tell whether"),
+        ] {
+            room.slow = Some(pinch64_player::Slow { percent: 70, cause });
+            play(&room);
+            let view = rig.ui.get_room();
+            let text = rig.ui.global::<RoomMessages>();
+            let told = text.invoke_slow(view.speed, view.slow);
+            assert!(told.contains("70%") && told.contains(says), "{told}");
+            assert!(rig.find(&told).is_some());
+        }
+        // Neither is about a player who is gone.
+        room.departed = Some(Departure::Left);
+        play(&room);
+        assert!(rig.find(late).is_some() && rig.find(way).is_none());
+        let view = rig.ui.get_room();
+        let text = rig.ui.global::<RoomMessages>();
+        assert!(rig.find(&text.invoke_slow(view.speed, view.slow)).is_none());
+        room.slow = None;
+        room.departed = None;
+        play(&room);
         // The other player can be the one who pauses, and who goes on.
         let mut pauses = 0;
         for (asked, says) in [

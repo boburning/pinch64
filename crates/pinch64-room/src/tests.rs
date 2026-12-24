@@ -909,7 +909,8 @@ fn a_datagram_no_player_sends_ends_the_link() {
             // The offer, then the opening byte.
             let mut answers = vec![0; 4 + 1 + text.len() + 4 + 1];
             receive.read_exact(&mut answers).await.unwrap();
-            connection.send_datagram(vec![1; 9].into()).unwrap();
+            // A head and one byte more.
+            connection.send_datagram(vec![1; 10].into()).unwrap();
             connection.closed().await
         })
     });
@@ -1097,6 +1098,46 @@ fn a_guest_who_does_not_hear_the_answer_comes_back_again() {
     for request in 1..5 {
         both(&mut ours, &mut theirs, request);
     }
+}
+
+/// What a player can know of a wait: how far away the other one is, whether
+/// it has all it needs, and how busy its computer is.
+#[test]
+fn both_players_know_how_the_other_one_is_doing() {
+    let (cable, mut ours, mut theirs) = cabled();
+    assert_eq!((ours.their_load(), theirs.their_load()), (None, None));
+    ours.set_load(40);
+    theirs.set_load(130);
+    for request in 0..4 {
+        both(&mut ours, &mut theirs, request);
+    }
+    assert_eq!(
+        (ours.their_load(), theirs.their_load()),
+        (Some(130), Some(40))
+    );
+    let near = ours.take_round_trip().unwrap();
+    assert!(near < Duration::from_millis(50), "{near:?}");
+    let settles = |room: &Room, flushed: bool| {
+        let begun = Instant::now();
+        while room.flushed() != flushed {
+            assert!(begun.elapsed() < SOON, "still {}", !flushed);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // The other player gets everything and does nothing.
+    let pads = std::array::from_fn(|port| pad(port, 4));
+    settles(&ours, true);
+    ours.submit(pads);
+    settles(&ours, true);
+    // Nothing gets there.
+    theirs.submit(pads);
+    ours.take(SOON).unwrap();
+    theirs.take(SOON).unwrap();
+    settles(&ours, true);
+    cable.cut(true);
+    ours.submit(pads);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!ours.flushed() && !ours.away());
 }
 
 /// Either player can go on alone. The other one's program can have ended
@@ -1391,8 +1432,10 @@ fn a_guest_hears_why_no_address_works() {
     let (error, took) = refused(&[nowhere, silent], wait);
     assert_eq!(error, Error::NoAnswer);
     assert!((wait..wait * 4).contains(&took), "{took:?}");
-    let (error, _) = refused(&[nowhere], wait);
-    assert!(matches!(error, Error::Setup(_)), "{error:?}");
+    for addresses in [&[nowhere][..], &[nowhere, nowhere]] {
+        let (error, _) = refused(addresses, wait);
+        assert!(matches!(error, Error::Setup(_)), "{error:?}");
+    }
 }
 
 #[test]
