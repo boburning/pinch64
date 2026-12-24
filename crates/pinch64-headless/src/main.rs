@@ -562,8 +562,10 @@ enum CartridgeAction {
         /// Scan out without the VI's gamma dither noise, as if the game
         /// left VI_CTRL bit 2 clear, so that equal pictures have equal
         /// digests: with the noise, a still gets different pixels at every
-        /// field. Display only: guest memory, guest time and every other
-        /// result are those of a run without it. JSON reports
+        /// field. Display only: with the same input, guest memory and guest
+        /// time are those of a run without it. Pictures, and so a route's
+        /// distances, differ; a route wait that then matches at another
+        /// request changes the input. JSON reports
         /// `"vi_gamma_dither": false`. A movie carries each field's digest
         /// and no record of this option, so --movie and --movie-out exclude
         /// it. Diagnostic.

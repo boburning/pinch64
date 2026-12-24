@@ -278,6 +278,19 @@ class Counts(unittest.TestCase):
             measure(run(292, last + 2))
         self.assertEqual(last + 2 + 237 * 292 * 2, 4 << 20)
 
+        # Fewer columns than the stride take nothing off the whole strides.
+        def narrow(second):
+            run = report([(A, "a"), (second, "b")])
+            for row in run["fields"]:
+                row["vi_memory"]["registers"][9] = word(0x006c01ac)
+            return run
+
+        whole = 237 * 640 * 2
+        self.assertEqual(tool["source"](narrow(B)["fields"][1], 4 << 20, True)[2], whole)
+        self.assertEqual(measure(narrow(A + whole))["frames"], 1)
+        with self.assertRaisesRegex(Refusal, "overlapping"):
+            measure(narrow(A + whole - 2))
+
     def test_gamma_dither_counts_only_without_the_noise(self):
         # Under gamma dither every scanout differs, a still included, so a
         # report recorded with the noise would count every flip as a frame.

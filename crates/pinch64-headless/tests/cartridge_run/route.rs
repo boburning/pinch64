@@ -1141,6 +1141,13 @@ mod rendered {
                 .unwrap()
         }
 
+        /// The digest of the buffer's bytes at `request`, sampled or not.
+        fn probe(&self, request: usize) -> &str {
+            fields(&self.report)[request]["vi_memory"]["sha256"]
+                .as_str()
+                .unwrap()
+        }
+
         /// The first request that shows the picture at `origin`.
         fn first(&self, origin: u32) -> usize {
             self.origins
@@ -1176,8 +1183,10 @@ mod rendered {
             "--fields",
             "40",
             "--render",
+            // 240 rows of the 640-pixel stride: every byte of a buffer's
+            // picture, the unsampled columns included.
             "--vi-memory",
-            "1",
+            "307200",
             "--shots",
             dir.to_str().unwrap(),
             "--shot-fields",
@@ -1294,6 +1303,16 @@ mod rendered {
         assert_eq!(quiet.origins[start..end], expected);
         assert!(quiet.origins[..start].iter().all(|&o| o == DITHER_BLACK));
         assert!(start > 0);
+        // The buffers' own bytes, from the probe: the second holds what the
+        // first does, and the third differs from them only where the VI
+        // does not sample. A reader that took its pictures from these
+        // bytes would count that flip.
+        for played in [&quiet, &noisy] {
+            let bytes = |origin| played.probe(played.first(origin));
+            assert_eq!(bytes(DITHER_FIRST), bytes(DITHER_SAME));
+            assert_ne!(bytes(DITHER_SAME), bytes(DITHER_PADDING));
+            assert_ne!(bytes(DITHER_PADDING), bytes(DITHER_CHANGED));
+        }
         // Both marks matched there on both runs, after they were armed.
         for played in [&quiet, &noisy] {
             let actions = &played.report["route"]["actions"];

@@ -299,7 +299,7 @@ def setup_of(report):
         "buffered_eeprom": report.get("buffered_eeprom", False),
         "render_scale": report.get("render_scale", 1),
         # Reported only when switched off. A wait compares the pictures.
-        "vi_gamma_dither": report.get("vi_gamma_dither", True),
+        "vi_gamma_dither": report.get("vi_gamma_dither", True) is not False,
         "renderer": report.get("renderer"),
         "cheats": parts(report.get("cheats"), ("sha256",)),
         "patches": report.get("patches"),

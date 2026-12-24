@@ -1196,8 +1196,12 @@ without the bit scans out as before. This is display policy. The guest's
 VI registers, memory, ticks and state digest, the `vi_memory` probe and
 the renderer's continuation are those of a run without the option, and
 only `rgb_sha256`, the pictures and what is derived from them (`picture`,
-`shots[]` signatures, a route's distances) differ. The JSON report then has
-top-level `"vi_gamma_dither": false`. Without the option the member is
+`shots[]` signatures, a route's distances) differ. That holds for the
+same input. A route takes its input from pictures: if a `wait` matches at
+another request with the option, the input and the guest differ from
+there, so compare the two runs' actions before relying on it. The JSON
+report then has top-level `"vi_gamma_dither": false`. Without the option
+the member is
 absent and the report is unchanged. A state file does not hold the choice:
 one written with the option loads without it and the other way round, and
 a run that goes on without it draws the noise an uninterrupted run would.

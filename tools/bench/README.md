@@ -2379,6 +2379,11 @@ the same. The reader needs native scale, stable progressive VI settings and
 scanout size, and a fresh picture and valid probe on every field in the span.
 It refuses interlace because a still can alternate between two fields.
 
+The reader cannot tell motion from a still that the game draws again with
+RDP noise dither. That noise differs from one draw to the next, so the
+buffers hold different pixels and every such flip counts as a frame. Where
+a span has to show motion, as an A3 scene does, check its pictures too.
+
 Under VI gamma dither (`VI_CTRL` bit 2) a still gets different noise at
 every scanout, so its digests never repeat and every flip would count as
 a frame. The reader refuses such a report:
