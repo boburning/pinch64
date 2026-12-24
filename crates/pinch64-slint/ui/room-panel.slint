@@ -5,11 +5,11 @@ import { ActionList, WrappedButton } from "button.slint";
 import { SearchField } from "search-field.slint";
 import { Theme } from "theme.slint";
 
-export enum RoomAction { show, back, host, here, there, cheats, start, find, knock, join, let-in, turn-away, resume, alone, restart, gamepads, end, stay }
+export enum RoomAction { show, back, host, here, there, cheats, start, internet, use-internet, no-internet, find, knock, join, let-in, turn-away, resume, alone, restart, gamepads, end, stay }
 export enum RoomBegin { together, save, beginning }
 // What slows a game with another player down.
 export enum RoomSlow { here, there, both, link, unknown }
-export enum RoomStep { closed, choose, finding, hosting, joining }
+export enum RoomStep { closed, choose, internet, finding, hosting, joining }
 export struct RoomPanelView {
     step: RoomStep,
     return-focus: bool,
@@ -20,6 +20,16 @@ export struct RoomPanelView {
     cheats: string,
     // The player comes back to their row.
     cheats-focus: bool,
+    // The address that a game that this player hosts has on the internet, if
+    // it is meant for a player there.
+    internet: string,
+    // The player comes back to its row.
+    internet-focus: bool,
+    // What the player chose last: that address, and the port on this computer.
+    outside: string,
+    port: string,
+    // The address of this computer in its own network.
+    inside: string,
     // What a game that this player hosts starts from.
     begin: RoomBegin,
     // Joining is what the player tried last.
@@ -73,6 +83,11 @@ export global RoomMessages {
     out property <string> host-title: @tr("Choose the game to play together, or its patch");
     out property <string> join-title: @tr("Choose the same game or patch as the other player");
     out property <string> not-an-invitation: @tr("That isn’t a complete invitation. Copy all of it from the other player’s message.");
+    out property <string> not-public: @tr("That address only works inside a network. Enter the one that your router has on the internet.");
+    out property <string> not-an-address: @tr("That isn’t a complete address. Enter numbers such as 203.0.113.7, or 203.0.113.7:40000 with a port. An IPv6 address with a port needs brackets, such as [2001:db8::7]:40000.");
+    out property <string> shared: @tr("Internet providers share addresses like that one between homes, and some VPNs use them. Forwarding a port has no effect then. With a VPN that connects both computers, the invitation works without this page.");
+    out property <string> not-a-port: @tr("Choose a port from 1024 to 65535.");
+    out property <string> port-taken: @tr("This computer can’t use the port that you chose. Close the other program that uses it, or choose another port here and on your router.");
     out property <string> no-network: @tr("Couldn’t find this computer’s network address. Connect it to a network and try again.");
     out property <string> no-search: @tr("Couldn’t look for games on this network. Ask the other player for an invitation instead.");
     out property <string> turned-away: @tr("The other player didn’t let you in. Ask them for an invitation, or try again.");
@@ -85,7 +100,7 @@ export global RoomMessages {
     out property <string> unkept: @tr("The game’s progress can’t be saved right now. Check the free space on this computer and the profile folder.");
     out property <string> losing: @tr("Progress since the last save would be lost, because it can’t be saved right now. Check the free space on this computer and the profile folder. Pinch64 keeps trying while this menu is open.");
     out property <string> not-kept: @tr("Some progress of your game together couldn’t be saved. Check the free space on this computer and the profile folder.");
-    out property <string> no-answer: @tr("The other player’s computer didn’t answer. Check that both computers are on the same network and that a firewall isn’t blocking Pinch64 on the other one.");
+    out property <string> no-answer: @tr("The other player’s computer didn’t answer. Check that they still wait for you, and that a firewall isn’t blocking Pinch64 there. From another network, both computers need the same VPN, or the host needs Host over the internet… with a forwarded port and the right address.");
     out property <string> closed: @tr("This invitation is no longer open. Ask the other player for a new one.");
     out property <string> other-version: @tr("The other player has a different version of Pinch64. Install the same version on both computers.");
     out property <string> busy: @tr("Someone else is already joining this game. Try again in a moment.");
@@ -134,6 +149,13 @@ component Line inherits Text {
     color: Theme.text;
     accessible-role: text;
     accessible-label: self.text;
+}
+
+// Names the field below it, which says its name itself.
+component Caption inherits Text {
+    horizontal-alignment: Theme.reading;
+    color: Theme.text;
+    accessible-role: none;
 }
 
 component Frame inherits Rectangle {
@@ -188,6 +210,8 @@ export component RoomPanel inherits Frame {
     private property <bool> seats-changed;
     changed seats => { root.seats-changed = root.choosing; }
     private property <bool> finding: root.room.step == RoomStep.finding;
+    private property <bool> connecting: root.room.step == RoomStep.internet;
+    private property <bool> returning: root.room.cheats-focus || root.room.internet-focus;
     // A player nearby waits for this one to decide.
     private property <bool> asked: root.ready && root.room.code != "" && !root.room.admitted;
     // The code that this player had time to see. Its buttons appear where
@@ -211,8 +235,9 @@ export component RoomPanel inherits Frame {
     private property <bool> choosing: root.room.step == RoomStep.choose;
     // The first choice gets the focus, and the heading above it still fits.
     changed choosing => {
-        if (self.choosing && !root.joined && root.room.note == "") { scroll.content-y = 0; }
+        if (self.choosing && !root.joined && !root.returning && root.room.note == "") { scroll.content-y = 0; }
     }
+    changed connecting => { if (self.connecting) { scroll.content-y = 0; } }
     private property <bool> ready: root.room.step == RoomStep.hosting && root.room.invitation != "";
     changed ready => { if (!self.ready) { self.settled = false; } }
     private property <string> typed;
@@ -240,6 +265,7 @@ export component RoomPanel inherits Frame {
     if root.ready && root.settled : Announcement { text: root.heading; }
     if root.room.code != "" && !root.room.admitted : Announcement { text: root.compare + " " + root.room.code; }
     private property <string> heading: root.choosing ? @tr("Play with another player")
+        : root.connecting ? @tr("Host over the internet")
         : root.finding ? (root.found.length == 0 ? @tr("Looking for games on this network…")
             : @tr("{n} game nearby" | "{n} games nearby" % root.found.length))
         : root.room.step == RoomStep.joining ? @tr("Joining the game…")
@@ -268,7 +294,8 @@ export component RoomPanel inherits Frame {
                 font-weight: 700;
             }
             // An older note must not push the question out of sight.
-            if root.room.note != "" && !root.asked : Line {
+            // The page for the internet has it beside the button.
+            if root.room.note != "" && !root.asked && !root.connecting : Line {
                 text: root.room.note;
                 color: Theme.error;
             }
@@ -280,8 +307,8 @@ export component RoomPanel inherits Frame {
                     : @tr("Choose a game, then let the other player find it or send them an invitation.");
                 primary: true;
                 enabled: root.enabled;
-                init => { if (!root.joined && !root.room.cheats-focus) { self.focus(); } }
-                changed enabled => { if (self.enabled && !root.joined && !root.room.cheats-focus) { self.focus(); } }
+                init => { if (!root.joined && !root.returning) { self.focus(); } }
+                changed enabled => { if (self.enabled && !root.joined && !root.returning) { self.focus(); } }
                 // A note above it moves it.
                 private property <length> place: self.y;
                 changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
@@ -342,6 +369,86 @@ export component RoomPanel inherits Frame {
                     root.joined = false;
                     root.action(RoomAction.cheats, root.typed);
                 }
+            }
+            if root.choosing : Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                private property <length> place: self.y;
+                changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
+                caption: root.room.internet == "" ? @tr("Host over the internet…") : @tr("Over the internet at {}…", root.room.internet);
+                description: @tr("For a game that you host, with a player on another network.");
+                enabled: root.enabled;
+                init => { if (root.room.internet-focus) { self.focus(); } }
+                clicked => {
+                    root.joined = false;
+                    root.action(RoomAction.internet, root.typed);
+                }
+            }
+            if root.connecting : Line {
+                text: root.room.inside == "" ? @tr("The other player reaches this computer through your router. On the router, forward a UDP port to this computer.")
+                    : @tr("The other player reaches this computer through your router. On the router, forward a UDP port to this computer, {}.", root.room.inside);
+            }
+            if root.connecting : Line {
+                text: @tr("Then enter the address that the router has on the internet, which its own pages show. If the port outside is another one than on this computer, add it to the address, such as 203.0.113.7:40000. With IPv6, enter this computer’s own address, and let the port through on the router.");
+            }
+            if root.connecting : page := VerticalLayout {
+                spacing: 10px;
+                function use() {
+                    if (root.enabled) { root.action(RoomAction.use-internet, outside.text + "\u{1f}" + port.text); }
+                    page.show-note();
+                }
+                function show-note() {
+                    let top = port.absolute-position.y + port.height;
+                    if (root.room.note != "") { scroll.reveal(top, use.absolute-position.y + use.height - top); }
+                }
+                Caption { text: @tr("Address on the internet"); }
+                outside := SearchField {
+                    label: @tr("Address on the internet");
+                    text: root.room.outside;
+                    enabled: root.enabled;
+                    init => { self.start(); }
+                    private property <length> place: page.y;
+                    changed place => { if (self.focused) { scroll.reveal(self.absolute-position.y, self.height); } }
+                    changed focused => { if (self.focused) { scroll.reveal(self.absolute-position.y, self.height); } }
+                    submit => { page.use(); }
+                    leave => { port.start(); }
+                }
+                Caption { text: @tr("Port on this computer"); }
+                port := SearchField {
+                    label: @tr("Port on this computer");
+                    text: root.room.port;
+                    enabled: root.enabled;
+                    changed focused => { if (self.focused) { scroll.reveal(self.absolute-position.y, self.height); } }
+                    submit => { page.use(); }
+                    leave => { use.focus(); }
+                }
+                if root.room.note != "" : Line {
+                    text: root.room.note;
+                    color: Theme.error;
+                }
+                use := Action {
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    // The note moves it.
+                    private property <length> place: self.y;
+                    changed place => { page.show-note(); }
+                    description: root.room.note;
+                    caption: @tr("Use for the next game");
+                    primary: true;
+                    enabled: root.enabled;
+                    clicked => { page.use(); }
+                }
+                if root.room.internet != "" : Action {
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    caption: @tr("Play on this network only");
+                    enabled: root.enabled;
+                    clicked => { root.action(RoomAction.no-internet, ""); }
+                }
+            }
+            if root.connecting : Line {
+                text: @tr("Send the invitation to the other player only, because it has this address. Players nearby then need it too. With some internet providers, forwarding a port has no effect. A VPN that connects both computers works without any of this.");
+                color: Theme.secondary;
             }
             if root.choosing : Action {
                 viewport: scroll.bounds;
@@ -418,7 +525,7 @@ export component RoomPanel inherits Frame {
                 }
             }
             if root.choosing : Line {
-                text: @tr("For two computers on the same network, with the same game file, patch and Pinch64 download. Up to four can play, and the host sets how many on each computer. The first on each can use the keyboard, and everyone else needs a gamepad. The host’s computer keeps the progress for the next game together. Your own saves stay as they are.");
+                text: @tr("For two computers with the same game file, patch and Pinch64 download, on the same network or VPN. From elsewhere, the host needs Host over the internet…. Up to four can play, and the host sets how many on each computer. The first on each can use the keyboard, and everyone else needs a gamepad. The host’s computer keeps the progress for the next game together. Your own saves stay as they are.");
                 color: Theme.secondary;
             }
             if root.ready && !root.asked && root.room.nearby : Line {
@@ -426,6 +533,10 @@ export component RoomPanel inherits Frame {
             }
             if root.ready && !root.asked : Line {
                 text: @tr("Send this invitation to the other player, for example in a message. It lets one computer join this game.");
+                color: Theme.secondary;
+            }
+            if root.ready && root.room.internet != "" : Line {
+                text: @tr("From another network, it works if your router forwards UDP port {} to this computer.", root.room.port);
                 color: Theme.secondary;
             }
             if root.ready : VerticalLayout {
@@ -474,7 +585,7 @@ export component RoomPanel inherits Frame {
             Action {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
-                caption: root.choosing ? @tr("Back to Home") : root.finding ? @tr("Back") : @tr("Cancel");
+                caption: root.choosing ? @tr("Back to Home") : root.finding || root.connecting ? @tr("Back") : @tr("Cancel");
                 enabled: root.enabled;
                 // Not once the panel closes, when the game takes the focus.
                 private property <bool> alone: root.room.step == RoomStep.joining

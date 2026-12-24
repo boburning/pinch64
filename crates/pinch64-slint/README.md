@@ -447,7 +447,8 @@ toggles. **Hold every button again** clears the port's toggles.
 
 ## Play with another player
 
-Up to four people can play one game from two computers on the same network.
+Up to four people can play one game from two computers on the same network, or
+[over the internet](#host-over-the-internet).
 Both computers need the same game file and the same Pinch64 download. For a
 game with a BPS patch, both choose the patch in place of the game, then the
 game it is for. The patch must be the same file too.
@@ -568,8 +569,38 @@ finding each other. The invitation lists up to eight addresses of the host's
 computer, also those of a VPN, and the other computer tries them in turn. It
 has to reach only one. The host's firewall must let
 Pinch64 receive UDP, and so must the other player's to find a game; allow it
-when Windows asks. Playing over the internet
-is not supported.
+when Windows asks.
+
+### Host over the internet
+
+The simplest way to play from two homes is a VPN that connects both computers:
+its address is in the invitation, and nothing else has to be set up in Pinch64.
+
+Without one, the host's router has to send what comes to one of its UDP ports on
+to the host's computer:
+
+1. On the router, forward a UDP port to the host's computer. Pinch64 suggests
+   26464, and any from 1024 to 65535 works.
+2. In Pinch64, choose **Play with another player…**, then **Host over the
+   internet…**. Enter the address that the router has on the internet, which its
+   own pages show, and the port. If the port outside is another one than on the
+   computer, add it to the address, such as `203.0.113.7:40000`. An IPv6 address
+   of the computer itself works too, if the router lets the port through. With a port, write it as
+   `[2001:db8::7]:40000`.
+3. Choose **Use for the next game**, then **Host a game…**, and send the
+   invitation to the other player.
+
+This is on until you leave the panel or a game starts. Pinch64 remembers the
+address and port, but a home's address can change, so check it before you host.
+Players nearby then need the invitation too: nobody can ask to be let in without
+it. Pinch64 can't test the way from outside. If the other player gets no answer,
+check the forwarded port, the address and the firewall on the host's computer.
+Some internet providers share one address between many homes, and then
+forwarding a port has no effect.
+
+Two homes far apart have a slower connection, so everyone's controls answer
+later. This was tried on one computer with a stand-in for the router, not yet
+between two homes.
 
 ## Play a game with a patch
 

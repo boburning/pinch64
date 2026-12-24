@@ -58,6 +58,8 @@ pub enum RoomPlan {
         /// Tell the local network about the room, and ask about whoever
         /// wants to join from there.
         nearby: bool,
+        /// Let a guest on another network in too.
+        internet: Option<RoomInternet>,
         /// Without it, the game starts from the beginning and its progress
         /// is lost.
         progress: Option<RoomProgress>,
@@ -66,6 +68,14 @@ pub enum RoomPlan {
     /// Ask the host at this address to let this player in. Only ever on this
     /// player's word: see [`Guest::knock_unless`].
     Knock(SocketAddr),
+}
+
+/// How a guest on another network comes in: the host's router sends what comes
+/// to `outside` on to `port` of this computer. The player sets that up there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomInternet {
+    pub port: u16,
+    pub outside: SocketAddr,
 }
 
 /// What a host's game starts from, and the profile that keeps its progress,
@@ -95,6 +105,8 @@ pub enum RoomStart {
 pub enum RoomProblem {
     /// This computer refused the addresses or the connection.
     Setup,
+    /// This computer can't use the port that the player chose.
+    Port,
     /// So many cheat codes make no room, or these ports or this delay.
     Terms,
     /// None of the cheats to host with is in their file any more.
@@ -132,6 +144,7 @@ impl From<&Error> for RoomProblem {
         match error {
             Error::Terms(_) => Self::Terms,
             Error::Setup(_) => Self::Setup,
+            Error::Port(_) => Self::Port,
             Error::NoAnswer => Self::NoAnswer,
             Error::OtherHost | Error::NotInvited => Self::Closed,
             Error::TurnedAway => Self::TurnedAway,
@@ -467,6 +480,7 @@ fn meet(
             delay,
             fit_delay,
             nearby,
+            internet,
             progress: _,
         } => {
             let guest = ports.map(|seat| seat == RoomSeat::Guest);
@@ -478,8 +492,14 @@ fn meet(
             let mut host = Offer::new(contract, guest)
                 .and_then(|offer| offer.with_saves(saves))
                 .map(|offer| if fit_delay { offer.fitting() } else { offer })
-                .and_then(|offer| Host::open(&addresses, 0, offer, door))
+                .and_then(|offer| {
+                    let port = internet.map_or(0, |internet| internet.port);
+                    Host::open(&addresses, port, offer, door)
+                })
                 .map_err(|error| problem(&error))?;
+            if let Some(internet) = internet {
+                host.advertise(internet.outside);
+            }
             // The invitation works without it.
             let mut announced =
                 nearby

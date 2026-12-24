@@ -287,6 +287,13 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
         (RoomStep::Finding, false, "Back", "Båçk··"),
         (RoomStep::Choose, false, "Host a game…", "Höšt·· å gåmé…··"),
         (RoomStep::Choose, true, "Host a game…", "Höšt·· å gåmé…··"),
+        // The focus starts below what the page explains.
+        (
+            RoomStep::Internet,
+            false,
+            "Address on the internet",
+            "Åddréšš··· öñ· thé· îñtérñét···",
+        ),
         (RoomStep::Joining, false, "Cancel", "Çåñçél··"),
         (
             RoomStep::Hosting,
@@ -313,6 +320,10 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
             ..Default::default()
         });
         draw(ui);
+        if step == RoomStep::Internet {
+            // The field comes into sight once the page has its layout.
+            draw(ui);
+        }
         inside(ui, &label(action, long));
         if step == RoomStep::Choose && !note {
             // The list before it was scrolled.

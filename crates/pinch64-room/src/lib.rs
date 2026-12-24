@@ -102,6 +102,9 @@ pub enum Error {
     Terms(&'static str),
     /// This computer refused the address or the connection's setup.
     Setup(String),
+    /// The host asked for this port, and this computer can't give it: most
+    /// often, another program has it.
+    Port(u16),
     /// Nothing answered at the host's address.
     NoAnswer,
     /// Another computer or an earlier room answers there.
@@ -129,6 +132,7 @@ impl fmt::Display for Error {
         match self {
             Self::Terms(why) => write!(f, "these settings cannot start a room: {why}"),
             Self::Setup(why) => write!(f, "the room could not be set up: {why}"),
+            Self::Port(port) => write!(f, "UDP port {port} is taken on this computer"),
             Self::NoAnswer => f.write_str("nothing answered at the host's address"),
             Self::OtherHost => f.write_str(
                 "the computer at the invitation's address is not running that room any more",
@@ -284,6 +288,8 @@ impl Offer {
 pub struct Host {
     link: Option<Link>,
     addresses: Vec<SocketAddr>,
+    /// See [`Self::advertise`].
+    outside: Option<SocketAddr>,
     pin: [u8; 32],
     secret: [u8; 16],
 }
@@ -334,15 +340,30 @@ impl Host {
         Ok(Self {
             link: Some(link),
             addresses: ips.iter().map(|&ip| (ip, at.port()).into()).collect(),
+            outside: None,
             pin,
             secret,
         })
     }
 
+    /// Also name this address in the invitation, for guests on another
+    /// network: a router there sends what comes to it on to this host. The
+    /// port can differ from the host's. Nothing checks that it leads here.
+    pub fn advertise(&mut self, outside: SocketAddr) {
+        self.outside = Some(outside);
+    }
+
     /// The invitation, with every address and the port that the host got.
+    /// An advertised one comes second, and takes the place of the last if
+    /// there are too many.
     pub fn invite(&self) -> Invite {
+        let mut addresses = self.addresses.clone();
+        if let Some(outside) = self.outside.filter(|at| !addresses.contains(at)) {
+            addresses.insert(1, outside);
+            addresses.truncate(invite::ADDRESSES);
+        }
         Invite {
-            addresses: self.addresses.clone(),
+            addresses,
             pin: self.pin,
             secret: self.secret,
         }

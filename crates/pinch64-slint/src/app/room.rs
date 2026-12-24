@@ -10,8 +10,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use pinch64_player::{
-    Action, AddOn, Asked, Departure, Pending, Phase, Problem, RoomCode, RoomPlan, RoomProblem,
-    RoomProgress, RoomSearch, RoomSeat, RoomStart, RoomView, SlowCause, own_addresses,
+    Action, AddOn, Asked, Departure, Pending, Phase, Problem, RoomCode, RoomInternet, RoomPlan,
+    RoomProblem, RoomProgress, RoomSearch, RoomSeat, RoomStart, RoomView, SlowCause, internet,
+    own_addresses,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -41,6 +42,9 @@ pub(super) struct Rooms {
     more: [usize; 2],
     /// The cheats to host with: a file, and what is on in it, or all of it.
     cheats: Option<(PathBuf, Option<Vec<String>>)>,
+    /// How a player on another network gets into the next room that this
+    /// player hosts.
+    internet: Option<RoomInternet>,
     /// What the next room that this player hosts starts from.
     start: RoomStart,
     /// The room to open once its game is chosen.
@@ -112,6 +116,17 @@ impl Rooms {
         self.cheats = cheats;
     }
 
+    /// Let a player on another network into the next room, or not, and go
+    /// back to the panel's first page.
+    fn use_internet(&mut self, internet: Option<RoomInternet>) {
+        self.internet = internet;
+        self.view.internet =
+            internet.map_or_else(Default::default, |it| internet::shown(it).into());
+        self.view.port = internet.map_or_else(Default::default, |it| it.port.to_string().into());
+        self.view.internet_focus = true;
+        self.retry(SharedString::default());
+    }
+
     /// What comes with the game of the next room.
     fn add_on(&self, hosts: bool, patch: Option<PathBuf>) -> Option<AddOn> {
         match self.cheats.clone().filter(|_| hosts) {
@@ -126,7 +141,7 @@ impl Rooms {
             profile: profile.to_owned(),
             start: self.start,
         };
-        host_plan(addresses, self.more, Some(progress))
+        host_plan(addresses, self.more, self.internet, Some(progress))
     }
 
     fn opening(&self) -> bool {
@@ -137,6 +152,7 @@ impl Rooms {
         self.plan = None;
         self.search = None;
         self.cheats = None;
+        self.internet = None;
         self.start = RoomStart::default();
         self.view = RoomPanelView {
             return_focus: focus,
@@ -205,10 +221,12 @@ fn spoken(code: RoomCode) -> SharedString {
 
 /// How this player hosts a game at these addresses, with `more` players besides the
 /// first on this computer and on the other one. This one's come first.
-/// Without a `progress`, nothing of the game is kept.
+/// Without a `progress`, nothing of the game is kept. Whoever can come from the
+/// internet needs the invitation, so nobody is asked about then.
 fn host_plan(
     addresses: Vec<IpAddr>,
     [here, there]: [usize; 2],
+    internet: Option<RoomInternet>,
     progress: Option<RoomProgress>,
 ) -> RoomPlan {
     RoomPlan::Host {
@@ -224,7 +242,8 @@ fn host_plan(
         }),
         delay: DELAY,
         fit_delay: true,
-        nearby: true,
+        nearby: internet.is_none(),
+        internet,
         progress,
     }
 }
@@ -256,6 +275,7 @@ pub(super) fn message(ui: &AppWindow, problem: RoomProblem) -> SharedString {
     let text = ui.global::<RoomMessages>();
     match problem {
         RoomProblem::Setup => text.get_setup(),
+        RoomProblem::Port => text.get_port_taken(),
         RoomProblem::Terms => text.get_too_many(),
         RoomProblem::NoCheats => text.get_no_cheats(),
         RoomProblem::NoSave => text.get_no_save(),
@@ -296,6 +316,7 @@ impl Desktop {
         let choosing = desktop.rooms.view.step == RoomStep::Choose && !desktop.setup.showing();
         if choosing {
             desktop.rooms.view.cheats_focus = false;
+            desktop.rooms.view.internet_focus = false;
         }
         match action {
             RoomAction::Show if desktop.idle() => {
@@ -321,6 +342,7 @@ impl Desktop {
                 desktop.rooms.view.note = SharedString::default();
                 desktop.rooms.view.invitation = text.into();
                 desktop.rooms.view.cheats_focus = true;
+                desktop.rooms.view.internet_focus = false;
                 desktop.rooms.view.join_focus = false;
                 if desktop.rooms.cheats.is_none() {
                     drop(desktop);
@@ -328,6 +350,55 @@ impl Desktop {
                     return;
                 }
                 desktop.rooms.use_cheats(None);
+            }
+            RoomAction::Internet if choosing => {
+                let last = desktop.rooms.internet;
+                let last = last.or_else(|| internet::load(&desktop.profile));
+                let view = &mut desktop.rooms.view;
+                view.note = SharedString::default();
+                view.invitation = text.into();
+                view.join_focus = false;
+                let port = last.map_or(internet::PORT, |last| last.port);
+                view.outside =
+                    last.map_or_else(Default::default, |last| internet::shown(last).into());
+                view.port = port.to_string().into();
+                // With a VPN, for one, nobody knows which one the router sees.
+                let inside: Vec<_> = own_addresses()
+                    .into_iter()
+                    .filter(IpAddr::is_ipv4)
+                    .collect();
+                view.inside = match inside[..] {
+                    [inside] => inside.to_string().into(),
+                    _ => SharedString::default(),
+                };
+                view.step = RoomStep::Internet;
+            }
+            RoomAction::UseInternet if desktop.rooms.view.step == RoomStep::Internet => {
+                let (outside, port) = text.split_once('\u{1f}').unwrap_or((text, ""));
+                desktop.rooms.view.outside = outside.into();
+                desktop.rooms.view.port = port.into();
+                match internet::read(outside, port) {
+                    Ok(internet) => {
+                        internet::save(&desktop.profile, internet);
+                        desktop.rooms.use_internet(Some(internet));
+                    }
+                    Err(wrong) => {
+                        let text = ui.global::<RoomMessages>();
+                        desktop.rooms.view.note = match wrong {
+                            internet::Wrong::Address => text.get_not_an_address(),
+                            internet::Wrong::Shared => text.get_shared(),
+                            internet::Wrong::Private => text.get_not_public(),
+                            internet::Wrong::Port => text.get_not_a_port(),
+                        };
+                    }
+                }
+            }
+            RoomAction::NoInternet if desktop.rooms.view.step == RoomStep::Internet => {
+                desktop.rooms.use_internet(None);
+            }
+            RoomAction::Back if desktop.rooms.view.step == RoomStep::Internet => {
+                let internet = desktop.rooms.internet;
+                desktop.rooms.use_internet(internet);
             }
             RoomAction::Back if choosing => desktop.rooms.close(true),
             RoomAction::Back if desktop.rooms.view.step == RoomStep::Finding => {
@@ -746,7 +817,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use i_slint_backend_testing::ElementHandle;
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
     use pinch64_player::MenuCommand;
     use sha2::{Digest, Sha256};
     use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -784,7 +855,7 @@ mod tests {
                 add_on: None,
             };
             let app = Desktop::connect(&ui, startup).unwrap();
-            ui.window().set_size(slint::LogicalSize::new(700., 660.));
+            ui.window().set_size(slint::LogicalSize::new(700., 720.));
             ui.show().unwrap();
             settle();
             Self { ui, app, root }
@@ -878,7 +949,7 @@ mod tests {
             note.starts_with("That isn’t a complete invitation.")
         };
         // Return in the field joins.
-        for _ in 0..6 {
+        for _ in 0..7 {
             rig.tap(Key::Tab);
         }
         rig.tap(Key::Return);
@@ -891,7 +962,7 @@ mod tests {
         let field = rig.find("Invitation").unwrap();
         field.set_accessible_value("pinch64-room/2/half");
         settle();
-        for _ in 0..6 {
+        for _ in 0..7 {
             rig.tap(Key::Tab);
         }
         rig.tap(Key::DownArrow);
@@ -908,7 +979,7 @@ mod tests {
             .window()
             .set_size(slint::LogicalSize::new(420., 400.));
         settle();
-        for _ in 0..6 {
+        for _ in 0..7 {
             rig.tap(Key::Tab);
         }
         rig.tap(Key::DownArrow);
@@ -1067,6 +1138,163 @@ mod tests {
         assert_eq!(rig.ui.get_room().note, failed);
         rig.tap(Key::Escape);
         assert_eq!(rig.ui.get_room().step, RoomStep::Choose);
+        rig.finish();
+    }
+
+    #[test]
+    fn the_host_can_let_a_player_from_the_internet_in() {
+        let rig = Rig::new();
+        let plan = || {
+            let desktop = rig.app.borrow();
+            let here = vec![Ipv4Addr::LOCALHOST.into()];
+            match desktop.rooms.host_plan(here, &desktop.profile) {
+                RoomPlan::Host {
+                    nearby, internet, ..
+                } => (nearby, internet),
+                _ => unreachable!(),
+            }
+        };
+        // Not the caption above it, which only the eye needs.
+        let field = |label: &str| {
+            ElementHandle::find_by_accessible_label(&rig.ui, label)
+                .find(|it| it.accessible_role() == Some(AccessibleRole::TextInput))
+                .unwrap()
+        };
+        let typed = |label: &str, text: &str| {
+            field(label).set_accessible_value(text);
+            settle();
+        };
+        let address = "Address on the internet";
+        let port = "Port on this computer";
+        let note = || rig.ui.get_room().note;
+        rig.press("Play with another player…");
+        typed("Invitation", "what was typed");
+        rig.press("Host over the internet…");
+        let last = |label: &str| field(label).accessible_value().unwrap();
+        assert_eq!((&*last(address), &*last(port)), ("", "26464"));
+        // Nothing changes without a complete address.
+        rig.press("Use for the next game");
+        let text = rig.ui.global::<RoomMessages>();
+        assert_eq!(note(), text.get_not_an_address());
+        typed(address, "192.168.1.20");
+        rig.press("Use for the next game");
+        assert_eq!(note(), text.get_not_public());
+        typed(address, "100.64.0.9");
+        rig.press("Use for the next game");
+        assert_eq!(note(), text.get_shared());
+        typed(address, "203.0.113.7:40000");
+        typed(port, "80");
+        rig.press("Use for the next game");
+        assert_eq!(note(), text.get_not_a_port());
+        assert_eq!(rig.ui.get_room().step, RoomStep::Internet);
+        assert_eq!(plan(), (true, None));
+        // The keyboard is enough: from the address over the port on.
+        typed(port, "5000");
+        rig.tap(Key::Escape);
+        assert_eq!(rig.ui.get_room().step, RoomStep::Choose);
+        assert_eq!(last("Invitation"), "what was typed");
+        rig.tap(Key::Return);
+        assert_eq!(rig.ui.get_room().step, RoomStep::Internet);
+        for key in "203.0.113.7:40000".chars() {
+            rig.tap(key);
+        }
+        rig.tap(Key::DownArrow);
+        for key in "5000".chars() {
+            rig.tap(key);
+        }
+        rig.tap(Key::Return);
+        assert_eq!(rig.ui.get_room().step, RoomStep::Choose);
+        let internet = RoomInternet {
+            port: 5000,
+            outside: "203.0.113.7:40000".parse().unwrap(),
+        };
+        // Strangers there can't knock.
+        assert_eq!(plan(), (false, Some(internet)));
+        let row = "Over the internet at 203.0.113.7:40000…";
+        assert!(rig.find(row).is_some());
+        // The invitation says what it needs.
+        rig.app.borrow_mut().rooms.view.step = RoomStep::Hosting;
+        let room = RoomView {
+            invite: Some(INVITE.parse().unwrap()),
+            ..RoomView::default()
+        };
+        rig.see(Phase::Home, Pending::Opening, Problem::None, Some(room));
+        settle();
+        let needs = "From another network, it works if your router forwards UDP port 5000 to this computer.";
+        assert!(rig.find(needs).is_some());
+        let taken = Problem::Room(RoomProblem::Port);
+        rig.see(Phase::Home, Pending::None, taken, None);
+        settle();
+        assert_eq!(note(), text.get_port_taken());
+        // It is there until the player takes it back.
+        rig.press(row);
+        assert_eq!(
+            (&*last(address), &*last(port)),
+            ("203.0.113.7:40000", "5000")
+        );
+        rig.press("Back");
+        assert_eq!(plan().1, Some(internet));
+        rig.press(row);
+        rig.press("Play on this network only");
+        assert_eq!(plan(), (true, None));
+        rig.press("Host over the internet…");
+        assert_eq!(
+            (&*last(address), &*last(port)),
+            ("203.0.113.7:40000", "5000")
+        );
+        rig.press("Use for the next game");
+        // It is for one visit only, but remembered.
+        rig.tap(Key::Escape);
+        rig.press("Play with another player…");
+        assert_eq!(plan(), (true, None));
+        rig.press("Host over the internet…");
+        assert_eq!(last(address), "203.0.113.7:40000");
+        // Spaces around a pasted number don't matter, nor what is kept.
+        typed(port, "5000 ");
+        std::fs::remove_file(rig.app.borrow().profile.join("internet.txt")).unwrap();
+        rig.press("Use for the next game");
+        assert_eq!(plan(), (false, Some(internet)));
+        std::fs::remove_file(rig.app.borrow().profile.join("internet.txt")).unwrap();
+        rig.press(row);
+        assert_eq!(
+            (&*last(address), &*last(port)),
+            ("203.0.113.7:40000", "5000")
+        );
+        rig.press("Play on this network only");
+        // In a small window, the keyboard brings everything into sight.
+        rig.ui
+            .window()
+            .set_size(slint::LogicalSize::new(420., 400.));
+        settle();
+        let in_sight = |it: ElementHandle| {
+            let top = it.absolute_position().y;
+            let bottom = top + it.size().height;
+            assert!(top >= 0. && bottom <= 400., "{top} to {bottom}");
+        };
+        rig.tap(Key::Return);
+        in_sight(field(address));
+        for _ in 0..12 {
+            rig.tap(Key::Backspace);
+        }
+        rig.tap(Key::Return);
+        // The page for the internet has the reason beside the button.
+        let reason = || {
+            ElementHandle::find_by_accessible_label(&rig.ui, &text.get_not_an_address())
+                // Not the one that is only announced.
+                .find(|it| it.size().height > 10.)
+                .unwrap()
+        };
+        in_sight(reason());
+        rig.tap(Key::Tab);
+        in_sight(field(port));
+        rig.tap(Key::DownArrow);
+        in_sight(rig.find("Use for the next game").unwrap());
+        rig.tap(Key::Return);
+        in_sight(reason());
+        rig.tap(Key::Tab);
+        in_sight(rig.find("Back").unwrap());
+        rig.tap(Key::Escape);
+        in_sight(rig.find("Host over the internet…").unwrap());
         rig.finish();
     }
 
@@ -1669,7 +1897,7 @@ mod tests {
         let seats = |rig: &Rig| {
             let more = rig.app.borrow().rooms.more;
             let RoomPlan::Host { ports, .. } =
-                host_plan(vec![Ipv4Addr::LOCALHOST.into()], more, None)
+                host_plan(vec![Ipv4Addr::LOCALHOST.into()], more, None, None)
             else {
                 panic!("not a host");
             };
@@ -1925,7 +2153,12 @@ mod tests {
         };
         choose(
             &host,
-            host_plan(vec![Ipv4Addr::LOCALHOST.into()], [0, 0], Some(progress)),
+            host_plan(
+                vec![Ipv4Addr::LOCALHOST.into()],
+                [0, 0],
+                None,
+                Some(progress),
+            ),
         );
         until(&|| {
             let room = host.ui.get_room();
@@ -2193,7 +2426,7 @@ mod tests {
         let offer = |game| {
             choose(
                 &host,
-                host_plan(vec![Ipv4Addr::LOCALHOST.into(); 2], [0, 1], None),
+                host_plan(vec![Ipv4Addr::LOCALHOST.into(); 2], [0, 1], None, None),
                 game,
             );
         };
@@ -2202,7 +2435,7 @@ mod tests {
 
         // Loopback is too quick to show it.
         assert!(matches!(
-            host_plan(vec![Ipv4Addr::LOCALHOST.into()], [0, 0], None),
+            host_plan(vec![Ipv4Addr::LOCALHOST.into()], [0, 0], None, None),
             RoomPlan::Host {
                 fit_delay: true,
                 ..
@@ -2214,7 +2447,12 @@ mod tests {
         // A patch comes along, here one that is none.
         {
             let desktop = &mut *host.app.borrow_mut();
-            desktop.rooms.plan = Some(host_plan(vec![Ipv4Addr::LOCALHOST.into()], [0, 0], None));
+            desktop.rooms.plan = Some(host_plan(
+                vec![Ipv4Addr::LOCALHOST.into()],
+                [0, 0],
+                None,
+                None,
+            ));
             let game = (scene.clone(), Some(scene.clone()));
             desktop.finish_room_pick(&host.ui, Ok(Some(game)));
             desktop.observe(&host.ui, false);

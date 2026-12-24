@@ -2710,7 +2710,8 @@ mod stick_center;
 mod tempo;
 
 pub use room::{
-    Knock as RoomKnock, RoomPlan, RoomProblem, RoomProgress, RoomSeat, RoomStart, RoomView,
+    Knock as RoomKnock, RoomInternet, RoomPlan, RoomProblem, RoomProgress, RoomSeat, RoomStart,
+    RoomView,
 };
 pub use tempo::{Slow, SlowCause};
 

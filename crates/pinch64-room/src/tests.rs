@@ -684,12 +684,12 @@ fn a_host_that_closed_or_never_was_does_not_answer() {
 }
 
 #[test]
-fn a_taken_address_is_reported() {
+fn a_taken_port_is_reported() {
     let taken = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let offer = Offer::new(agreed(2), GUEST).unwrap();
     let port = taken.local_addr().unwrap().port();
     let error = refusal(Host::open(&[HERE], port, offer, Door::Invited));
-    assert!(matches!(error, Error::Setup(_)), "{error:?}");
+    assert_eq!(error, Error::Port(port));
 }
 
 #[test]
@@ -1436,6 +1436,74 @@ fn a_guest_hears_why_no_address_works() {
         let (error, _) = refused(addresses, wait);
         assert!(matches!(error, Error::Setup(_)), "{error:?}");
     }
+}
+
+#[test]
+fn a_guest_comes_in_by_the_address_that_a_router_sends_on() {
+    // Holds a port for the host, as a player chooses one for the router.
+    let held = UdpSocket::bind((HERE, 0)).unwrap();
+    let port = held.local_addr().unwrap().port();
+    drop(held);
+    let mut host = Host::open(&[HERE], port, offer(), Door::Invited).unwrap();
+    let inside = host.invite().addresses[0];
+    assert_eq!(inside.port(), port);
+    let outside = detour(inside);
+    assert_ne!(outside.port(), port);
+    host.advertise(outside);
+    let mut invite = host.invite();
+    assert_eq!(invite.addresses, [inside, outside]);
+    // The first one leads nowhere from another network.
+    invite.addresses[0] = (Ipv4Addr::LOCALHOST, 9).into();
+    let guest = Guest::join(&invite, SOON).unwrap();
+    let mut theirs = guest.accept(&agreed(2)).unwrap();
+    let mut ours = joined(&mut host);
+    for room in [&mut ours, &mut theirs] {
+        room.submit([pad(0, 1); 4]);
+    }
+    for room in [&mut ours, &mut theirs] {
+        assert!(room.take(SOON).is_some());
+    }
+
+    // It is one of eight at most, and named once.
+    let every: Vec<_> = (1..=8).map(|last| Ipv4Addr::new(127, 0, 0, last)).collect();
+    let every: Vec<_> = every.into_iter().map(IpAddr::from).collect();
+    let mut host = Host::open(&every, 0, offer(), Door::Invited).unwrap();
+    let own = host.invite().addresses;
+    host.advertise(outside);
+    let named = host.invite().addresses;
+    assert_eq!((named.len(), named[0], named[1]), (8, own[0], outside));
+    assert_eq!(named[2..], own[1..7]);
+    host.advertise(own[7]);
+    assert_eq!(host.invite().addresses, own);
+}
+
+/// A router's port that sends datagrams on to `inside`, and the answers back.
+fn detour(inside: SocketAddr) -> SocketAddr {
+    let outer = UdpSocket::bind((HERE, 0)).unwrap();
+    let inner = UdpSocket::bind((HERE, 0)).unwrap();
+    let outside = outer.local_addr().unwrap();
+    let guest = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let (outer_back, inner_in, to) = (
+        outer.try_clone().unwrap(),
+        inner.try_clone().unwrap(),
+        guest.clone(),
+    );
+    std::thread::spawn(move || {
+        let mut bytes = [0; 2048];
+        while let Ok((length, from)) = outer.recv_from(&mut bytes) {
+            *to.lock().unwrap() = Some(from);
+            let _ = inner.send_to(&bytes[..length], inside);
+        }
+    });
+    std::thread::spawn(move || {
+        let mut bytes = [0; 2048];
+        while let Ok(length) = inner_in.recv(&mut bytes) {
+            if let Some(guest) = *guest.lock().unwrap() {
+                let _ = outer_back.send_to(&bytes[..length], guest);
+            }
+        }
+    });
+    outside
 }
 
 #[test]

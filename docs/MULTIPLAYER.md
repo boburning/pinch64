@@ -604,8 +604,16 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   guest tries the next address after 250 ms, or at once when one is no way
   in, and stays with the first that proves to be the host. If one is another
   computer or refuses it, the rest have three more seconds.
+- **Internet.** A host can name one more address and take a port of the
+  player's choice (`RoomInternet`), for a router that forwards that port. The
+  address comes second in the invitation if it isn't one of the host's own, and its port can be another one than
+  the host listens at. Pinch64 asks no router and no service, and tests nothing:
+  a wrong address shows only as a guest without an answer. Such a room takes no
+  knocks and announces nothing, because a router can pass strangers off as
+  computers of the local network. The desktop player refuses
+  private, shared and reserved addresses, and remembers the last one in the profile.
 - **Nearby.** A host can also let in players of its local network who have no
-  invitation. The desktop player's hosts always do.
+  invitation. The desktop player's hosts do, but not over the internet.
   - *Finding.* The host announces its address and port by multicast DNS
     (`_pinch64._udp`), under a random name and only on the networks of its
     addresses. The announcement names no game, player or computer and holds
