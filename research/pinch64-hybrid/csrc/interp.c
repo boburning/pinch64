@@ -12,10 +12,11 @@ AI const u8 *fetch(Ctx *c, u64 pc) {
   return c->ram + pa;
 }
 
+SELDOM void learn(Ctx *c, u32 pc) { c->hot(c->engine, pc); }
 AI void visit(Ctx *c, u64 pc) {
   // The count wraps, so code that replaced prepared code is learned in turn.
   uint16_t *heat = &c->heat[((u32)pc - 0x80000000u) >> 2];
-  if (c->learn && ++*heat == c->learn) c->hot(c->engine, (u32)pc);
+  if (c->learn && ++*heat == c->learn) learn(c, (u32)pc);
 }
 
 // Whether PC can enter prepared code, counting visits to teach the learner.
@@ -27,112 +28,162 @@ AI int arrive(Ctx *c, u64 pc) {
   return 0;
 }
 
+// What `step` returns when the interpreter goes on, beside the reasons to stop.
+enum { NEXT_WORD = -1, JUMPED = -2 };
+
+// The table entry of a word: its opcode, or for SPECIAL its function.
+AI u32 entry(u32 w) { return w >> 26 ? w >> 26 : 64 | (w & 63); }
+// W, whose entry is E. With E known at compile time, so is the operation.
+AI u32 known(u32 w, u32 e) { return e < 64 ? (w & 0x03ffffff) | e << 26 : (w & 0x03ffffc0) | (e & 63); }
+
+// Each table names one function for each entry.
+#define EACH16(F, n) \
+  F(n##0) F(n##1) F(n##2) F(n##3) F(n##4) F(n##5) F(n##6) F(n##7) \
+  F(n##8) F(n##9) F(n##a) F(n##b) F(n##c) F(n##d) F(n##e) F(n##f)
+#define EACH(F) \
+  EACH16(F, 0x0) EACH16(F, 0x1) EACH16(F, 0x2) EACH16(F, 0x3) \
+  EACH16(F, 0x4) EACH16(F, 0x5) EACH16(F, 0x6) EACH16(F, 0x7)
+
+// A word in a delay slot. Refuses those that transfer control.
+typedef int (*Slot)(Ctx *, u64 *, u32);
+#define SLOT(e) \
+  static int slot_##e(Ctx *c, u64 *r, u32 w) { \
+    w = known(w, e); \
+    return branch_kind(w) == NOT_BRANCH && op(c, r, w, 1); \
+  }
+EACH(SLOT)
+#undef SLOT
+#define NAME(e) slot_##e,
+static const Slot slots[128] = {EACH(NAME)};
+#undef NAME
+
+// Run W, the word at PC and at P in RAM, with its delay slot. OPEN: nothing
+// guards its page.
+AI int step(Ctx *c, u64 *r, u64 *at, u32 w, const u8 *p, s64 *spent, int open) {
+  const u64 pc = *at;
+  const int kind = branch_kind(w);
+  if (kind == NOT_BRANCH) {
+    u32 wait = 0;
+    if (w >> 26 >= 0x20 && !ends_page(pc)) {
+      // It is on the page of W. As below, wait for RDP output first.
+      if (!open) {
+        (void)fetch(c, pc + 4);
+        if (c->publish) return STEP;
+      }
+      // A store may replace the next word.
+      if (!is_in(LOADS, w)) wait = waits(w, be32(p + 4));
+    }
+    if (UNLIKELY(!op(c, r, w, 1))) return STEP;
+    if (is_in(LOADS, w) && !ends_page(pc)) wait = waits(w, be32(p + 4));
+    *spent += 1 + wait;
+    c->stalls += wait;
+    fetched(c, (u32)pc, (u32)(p - c->ram));
+    *at = pc + 4;
+    return NEXT_WORD;
+  }
+  if (kind == REFUSED || ((w >> 26) == 0x11 && !c->cop1)) return STEP;
+  // Before the branch has any effect, so that waiting for RDP output here
+  // leaves nothing half done.
+  const u8 *next = p + 4;
+  if (UNLIKELY(!open || ends_page(pc))) {
+    next = fetch(c, pc + 4);
+    if (UNLIKELY(c->publish)) return STEP;
+  }
+  u64 target = pc + 8;
+  int run_slot = 1;
+  switch (kind) {
+    case COND:
+    case LIKELY:
+      if (taken(c, r, w, pc)) target = pc + 4 + ((u64)(s64)(int16_t)w << 2);
+      else run_slot = kind == COND;
+      break;
+    case JUMP:
+    case JUMP_LINK:
+      target = ((pc + 4) & ~0x0fffffffull) | ((w & 0x03ffffff) << 2);
+      if (kind == JUMP_LINK) r[31] = pc + 8;
+      break;
+    default: {
+      target = r[(w >> 21) & 31];
+      const u32 rd = (w >> 11) & 31;
+      if (kind == JUMP_REG_LINK) SETR(rd, pc + 8);
+    }
+  }
+  const u8 *q = run_slot ? next : 0;
+  if (target == pc && kind != LIKELY && q && be32(q) == 0 &&
+      (w == 0x1000ffff || kind == JUMP)) {
+    return IDLE;
+  }
+  ++*spent;
+  fetched(c, (u32)pc, (u32)(p - c->ram));
+  if (run_slot) {
+    const u32 s = q ? be32(q) : 0;
+    if (UNLIKELY(!q) || (s && UNLIKELY(!slots[entry(s)](c, r, s)))) {
+      c->slot = 1;
+      c->branch_pc = pc;
+      c->resume_pc = target;
+      *at = pc + 4;
+      return STEP;
+    }
+    ++*spent;
+    fetched(c, (u32)pc + 4, (u32)(q - c->ram));
+  }
+  *at = target;
+  return arrive(c, target) ? NEXT : JUMPED;
+}
+
+// The interpreter is a chain of tail calls, one function for each table
+// entry, so that each word takes one jump, from the end of the word before
+// it. SPENT is time taken and not yet in `c->left`. PC + PLACE is the word's
+// place in RAM, on a page that nothing guards. An entry of the map that lets
+// loads through stays so until the reference steps.
+typedef int (*Run)(Ctx *c, u64 *r, u64 pc, u32 w, s64 spent, u64 place);
+#define TAIL __attribute__((musttail)) return
+static const Run runs[128];
+
+static int leave(Ctx *c, u64 pc, s64 spent, int why) {
+  c->left -= spent;
+  c->pc = pc;
+  return why;
+}
+
+// Go on at PC, on any page.
+static int turn(Ctx *c, u64 *r, u64 pc, u32 w, s64 spent, u64 place) {
+  for (;;) {
+    if (c->left <= spent) return leave(c, pc, spent, QUANTUM);
+    const u8 *p = fetch(c, pc);
+    if (UNLIKELY(!p)) return leave(c, pc, spent, STEP);
+    w = be32(p);
+    if (!(c->map[(u32)pc >> 12] & NO_READ)) {
+      place = (u64)p - pc;
+      TAIL runs[entry(w)](c, r, pc, w, spent, place);
+    }
+    const int why = step(c, r, &pc, w, p, &spent, 0);
+    if (why >= 0) return leave(c, pc, spent, why);
+  }
+}
+
+#define RUN(e) \
+  static int run_##e(Ctx *c, u64 *r, u64 pc, u32 w, s64 spent, u64 place) { \
+    const u64 before = pc; \
+    const int why = step(c, r, &pc, known(w, e), (const u8 *)(pc + place), &spent, 1); \
+    if (UNLIKELY(why >= 0)) return leave(c, pc, spent, why); \
+    if (UNLIKELY(why == JUMPED ? ((pc ^ before) & ~0xffcull) != 0 : !(pc & 0xffc))) \
+      TAIL turn(c, r, pc, w, spent, place); \
+    if (UNLIKELY(c->left <= spent)) return leave(c, pc, spent, QUANTUM); \
+    w = be32((const u8 *)(pc + place)); \
+    TAIL runs[entry(w)](c, r, pc, w, spent, place); \
+  }
+EACH(RUN)
+#undef RUN
+#define NAME(e) run_##e,
+static const Run runs[128] = {EACH(NAME)};
+#undef NAME
+
 // Run at least one instruction, then stop at an address that may have
 // prepared code, at the end of the quantum or where the reference must step.
 int hybrid_interpret(Ctx *c) {
-  u64 *r = c->r, pc = c->pc;
   const u64 start = completed(c);
-  // Time taken here and not yet in `c->left`, and how much of it was waiting.
-  s64 spent = 0;
-  u32 waited = 0;
-  // The last page of instructions that nothing guarded, and its place in RAM.
-  // An entry of the map that lets loads through stays so until the reference
-  // steps, so the page is looked up once. The
-  // first value has a bit that is clear in every page, so no PC matches it.
-  u64 here = 4;
-  const u8 *code = 0;
-  int why;
-  for (;;) {
-    if (c->left <= spent) { why = QUANTUM; break; }
-    const u8 *p = code + (pc & 0xffc);
-    const int open = (pc & ~0xffcull) == here;
-    if (UNLIKELY(!open)) {
-      p = fetch(c, pc);
-      if (UNLIKELY(!p)) { why = STEP; break; }
-      if (!(c->map[(u32)pc >> 12] & NO_READ)) {
-        here = pc & ~0xffcull;
-        code = p - (pc & 0xffc);
-      }
-    }
-    const u32 w = be32(p);
-    const int kind = branch_kind(w);
-    if (kind == NOT_BRANCH) {
-      if (w >> 26 >= 0x20) {
-        u32 wait = 0;
-        if (!ends_page(pc)) {
-          // It is on the page of W. As below, wait for RDP output first.
-          if (UNLIKELY(!open) && c->map[(u32)pc >> 12] & NO_READ) {
-            (void)fetch(c, pc + 4);
-            if (c->publish) { why = STEP; break; }
-          }
-          wait = waits(w, be32(p + 4));
-        }
-        if (UNLIKELY(!op(c, r, w, 1))) { why = STEP; break; }
-        spent += wait;
-        waited += wait;
-      } else if (UNLIKELY(!op(c, r, w, 1))) {
-        why = STEP;
-        break;
-      }
-      spent++;
-      fetched(c, (u32)pc, (u32)(p - c->ram));
-      pc += 4;
-      continue;
-    }
-    if (kind == REFUSED || ((w >> 26) == 0x11 && !c->cop1)) { why = STEP; break; }
-    // Before the branch has any effect, so that waiting for RDP output here
-    // leaves nothing half done.
-    const u8 *next = p + 4;
-    if (UNLIKELY(!open || ends_page(pc))) {
-      next = fetch(c, pc + 4);
-      if (UNLIKELY(c->publish)) { why = STEP; break; }
-    }
-    u64 target = pc + 8;
-    int run_slot = 1;
-    switch (kind) {
-      case COND:
-      case LIKELY:
-        if (taken(c, r, w, pc)) target = pc + 4 + ((u64)(s64)(int16_t)w << 2);
-        else run_slot = kind == COND;
-        break;
-      case JUMP:
-      case JUMP_LINK:
-        target = ((pc + 4) & ~0x0fffffffull) | ((w & 0x03ffffff) << 2);
-        if (kind == JUMP_LINK) r[31] = pc + 8;
-        break;
-      default: {
-        target = r[(w >> 21) & 31];
-        const u32 rd = (w >> 11) & 31;
-        if (kind == JUMP_REG_LINK) SETR(rd, pc + 8);
-      }
-    }
-    const u8 *q = run_slot ? next : 0;
-    if (target == pc && kind != LIKELY && q && be32(q) == 0 &&
-        (w == 0x1000ffff || kind == JUMP)) {
-      why = IDLE;
-      break;
-    }
-    spent++;
-    fetched(c, (u32)pc, (u32)(p - c->ram));
-    if (run_slot) {
-      const u32 s = q ? be32(q) : 0;
-      if (UNLIKELY(!q || branch_kind(s) != NOT_BRANCH || !op(c, r, s, 1))) {
-        c->slot = 1;
-        c->branch_pc = pc;
-        c->resume_pc = target;
-        pc += 4;
-        why = STEP;
-        break;
-      }
-      spent++;
-      fetched(c, (u32)pc + 4, (u32)(q - c->ram));
-    }
-    pc = target;
-    if (arrive(c, pc)) { why = NEXT; break; }
-  }
-  c->left -= spent;
-  c->stalls += waited;
-  c->pc = pc;
+  const int why = turn(c, c->r, c->pc, 0, 0, 0);
   c->interpreted += completed(c) - start;
   return why;
 }

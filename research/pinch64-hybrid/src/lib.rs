@@ -322,7 +322,8 @@ fn clock_ns(clock: libc::clockid_t) -> i64 {
         tv_nsec: 0,
     };
     // SAFETY: the call fills the struct it is given.
-    unsafe { libc::clock_gettime(clock, &raw mut time) };
+    let result = unsafe { libc::clock_gettime(clock, &raw mut time) };
+    assert_eq!(result, 0, "the clock can be read");
     time.tv_sec * 1_000_000_000 + time.tv_nsec
 }
 

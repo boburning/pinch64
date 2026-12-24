@@ -80,21 +80,29 @@ AI u32 be32(const u8 *p) {
   return __builtin_bswap32(v);
 }
 
-AI u32 page(Ctx *c, u64 va, u32 refuse) {
-  if (UNLIKELY(sx((u32)va) != va)) return NO_READ | NO_WRITE;
-  u32 e = c->map[(u32)va >> 12];
-  if (UNLIKELY(e & refuse) && (e & UNFILLED)) {
-    e = c->fill(c->fill_with, (u32)va);
-    c->map[(u32)va >> 12] = e;
+// Calls that are seldom made keep every register, so that the code around
+// them need not save any.
+#define SELDOM static __attribute__((noinline, cold, preserve_most, unused))
+
+// The map entry E of VA has a flag of REFUSE.
+SELDOM u32 refused(Ctx *c, u32 va, u32 e, u32 refuse) {
+  if (e & UNFILLED) {
+    e = c->fill(c->fill_with, va);
+    c->map[va >> 12] = e;
   }
-  if (UNLIKELY(e & refuse) && (e & (refuse << 3))) {
-    const u32 pa = (e & ~0xfffu) | ((u32)va & 0xfff);
+  if ((e & refuse) && (e & (refuse << 3))) {
+    const u32 pa = (e & ~0xfffu) | (va & 0xfff);
     if (c->clear(c->engine, pa, refuse == NO_WRITE)) return e & ~refuse;
     c->publish = 1;
     c->publish_at = pa;
     c->publish_store = refuse == NO_WRITE;
   }
   return e;
+}
+AI u32 page(Ctx *c, u64 va, u32 refuse) {
+  if (UNLIKELY(sx((u32)va) != va)) return NO_READ | NO_WRITE;
+  const u32 e = c->map[(u32)va >> 12];
+  return UNLIKELY(e & refuse) ? refused(c, (u32)va, e, refuse) : e;
 }
 
 // The instruction at VA, physical address PA, completed: fill its line if
@@ -178,6 +186,7 @@ AI int load_at(Ctx *c, u64 va, u32 *pa) {
   return 1;
 }
 
+SELDOM void code_stored(Ctx *c, u32 pa) { c->code_store(c->engine, pa, 8); }
 // A store to a line that holds prepared code leaves generated code, so that
 // the interpreter can retire the region first.
 AI int store_at(Ctx *c, u64 va, u32 *pa, int interpreter) {
@@ -186,7 +195,7 @@ AI int store_at(Ctx *c, u64 va, u32 *pa, int interpreter) {
   *pa = (e & ~0xfffu) | ((u32)va & 0xfff);
   if (UNLIKELY(c->code_pages[*pa >> 12]) && c->code_lines[*pa >> 5]) {
     if (!interpreter) return 0;
-    c->code_store(c->engine, *pa, 8);
+    code_stored(c, *pa);
   }
   accessed(c, (u32)va, *pa, CHANGED);
   return 1;
