@@ -2243,7 +2243,10 @@ the route, with no waits, and end after the observation window.
    observation options throughout. Avoid per-request host timing, since
    every recorded row must equal the corresponding row of `play.json`.
    The script digest, image, setup and initial save must also agree.
-   Both exports must have finished with no pending write.
+   Both files must be written with `save.busy` false. That flag covers
+   accepted EEPROM and FlashRAM programming. The reader compares committed
+   bytes. It cannot rule out an SRAM transfer in flight or date the start
+   of a write. Choose settled points and verify the game has finished saving.
 3. On Exact, start a fresh process with each export in turn. Hold
    everything else fixed, including clock, other storage, renderer and
    launch flags. Record `--input-digest` on both runs. Inspect exit
@@ -2271,11 +2274,19 @@ python3 -I -B "$repo/tools/bench/route_save.py" --start begin --end saved \
   --resume continued play.json before.json after.json control.json reload.json
 ```
 
+Keep execution settings fixed within the candidate runs and within the
+Exact runs. With native RSP support, use `--rsp-block-stats` throughout
+to compare `rsp_blocks.enabled`. The reports alone cannot prove the mode
+when that observation is absent. Use no extra interactions, changes of
+accessory, replay checkpoints or GameShark presses.
+
 The reader compares reported committed hashes with what each cold boot
 mounted. It checks the same return route, observed pictures from arming,
 equal request counts and equal offered controller input. Exit 0 requires
 changed, non-erased bytes distinct from the original boot, and a mark
-reached only on reload. Exit 1 reports a failed condition. Exit 2 means
+reached only on reload. If the control already showed a full hold of the
+same qualifying pictures by the time of the match, the evidence conflicts.
+Exit 1 reports a failed condition. Exit 2 means
 bad usage or insufficient or contradictory evidence. Only a verdict and
 fixed failure codes are returned. Keep the build identities and successful
 exports separately. The reports cannot authenticate the binaries, prove

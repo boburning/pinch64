@@ -17,6 +17,10 @@ routes = runpy.run_path(str(Path(__file__).with_name("route_compare.py")))
 Refusal = routes["Refusal"]
 # Exact board sizes in pinch64-core/src/{cartridge,flash}.rs.
 SIZES = {"eeprom": (512, 2048), "sram": (32768, 98304, 131072), "flashram": (131072,)}
+# Route conflicts and attachments excluded by a resolved script's declared start.
+EXCLUDED = ("state", "roundtrip", "pak_changes", "disk_changes", "memory_objective",
+            "verify_trace", "movie", "movie_out", "is_viewer", "sd_card", "disk_drive",
+            "disk", "snap_station")
 
 
 def digest(value):
@@ -43,8 +47,14 @@ def setup(report):
             or type(settings["expansion_pak"]) is not bool
             or type(settings["buffered_eeprom"]) is not bool
             or type(settings["render_scale"]) is not int or settings["render_scale"] not in (1, 2)
-            or report.get("halt", True) is not None or "state" in report):
-        raise Refusal("need a rendered boot without a halt or restored state")
+            or report.get("halt", True) is not None or any(key in report for key in EXCLUDED)):
+        raise Refusal("need an uninterrupted rendered boot compatible with the resolved script")
+    if "voice_unit" in report:
+        voice = report["voice_unit"]
+        if (not isinstance(voice, dict) or voice.get("said") != []
+                or type(voice.get("port")) is not int or not 1 <= voice["port"] <= 4):
+            raise Refusal("invalid voice unit or extra input")
+        settings["voice_unit"] = voice["port"]
     save = board(report)
     settings["save"] = (save["kind"], save["bytes"])
     settings["program"] = program
@@ -53,10 +63,12 @@ def setup(report):
 
 def engine(report):
     execution = report.get("execution", {})
-    if not isinstance(execution, dict):
+    rsp = report.get("rsp_blocks", {})
+    if (not isinstance(execution, dict) or not isinstance(rsp, dict)
+            or "rsp_blocks" in report and type(rsp.get("enabled")) is not bool):
         raise Refusal("invalid execution record")
-    return (report.get("timing_contract"), execution.get("engine"), report.get("host"),
-            report.get("pinch64_version"), report.get("renderer_profile"))
+    return (report.get("timing_contract"), execution.get("engine"), rsp.get("enabled"),
+            report.get("host"), report.get("pinch64_version"), report.get("renderer_profile"))
 
 
 def same(left, right):
@@ -126,7 +138,7 @@ def boot(settings, report, mounted, resume):
     if not isinstance(best, dict):
         raise Refusal("no observed progress comparison")
     nearest = routes["unsigned"](best.get("request"), routes["U32"], "best request")
-    distance = routes["unsigned"](best.get("distance"), routes["U32"], "best distance")
+    distance = routes["unsigned"](best.get("distance"), 25_500, "best distance")
     if not armed <= nearest < len(rows):
         raise Refusal("best comparison outside the observation window")
     pictures = []
@@ -136,11 +148,28 @@ def boot(settings, report, mounted, resume):
     if mark["status"] == "matched":
         routes["measurement"](report, resume)
         matched = report["route"]["actions"][0]["distance"]
-        if (nearest > mark["last_request"] or distance > matched
+        if (nearest > mark["last_request"] or not distance <= matched <= 25_500
                 or nearest == mark["request"] and distance != matched
+                or nearest > mark["request"] and distance == matched
                 or mark["last_request"] == mark["request"] and nearest != mark["request"]):
             raise Refusal("best comparison disagrees with the match")
     return route, mark, pictures, distance
+
+
+def check_hold(left, right, mark):
+    # The mark's tolerance is fixed. Every picture in its reported hold
+    # satisfies it, including an exact repeat at a different request.
+    first = mark["request"] - mark["armed_request"]
+    stop = mark["last_request"] - mark["armed_request"] + 1
+    qualifying = set(right[first:stop])
+    # The route definitely compared through stop. Later pictures on the
+    # control could be past max. Count consecutive hits in linear time.
+    for pictures, limit in ((left, stop), (right, stop - 1)):
+        held = 0
+        for picture in pictures[:limit]:
+            held = held + 1 if picture in qualifying else 0
+            if held == stop - first:
+                raise Refusal("identical qualifying pictures contradict the reported hold")
 
 
 def compare(reports, start, end, resume):
@@ -169,13 +198,8 @@ def compare(reports, start, end, resume):
     if new["status"] != "matched":
         failures.append("reload_missed")
     if not failures:
-        # Identical pixels at every request of the hold would also have
-        # matched on the control with this same route and arming.
-        first = new["request"] - new["armed_request"]
-        stop = new["last_request"] - new["armed_request"] + 1
-        if left[first:stop] == right[first:stop]:
-            raise Refusal("the claimed match has identical control pictures")
-        if stop - first == 1 and prior_distance <= distance:
+        check_hold(left, right, new)
+        if new["request"] == new["last_request"] and prior_distance <= distance:
             raise Refusal("control also met the single-picture tolerance")
     return {"format": "pinch64-route-save", "version": 1,
             "verdict": "fail" if failures else "pass", "failures": failures}

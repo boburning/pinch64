@@ -202,7 +202,9 @@ class Save(unittest.TestCase):
 
     def test_control_needs_an_observed_comparison_that_could_have_missed(self):
         for pos, best in [(3, None), (3, {"request": 4, "distance": 1}),
-                          (4, {"request": 1, "distance": 50})]:
+                          (3, {"request": 1, "distance": 25_501}),
+                          (4, {"request": 1, "distance": 50}),
+                          (4, {"request": 3, "distance": 0})]:
             runs = reports()
             runs[pos]["route"]["actions"][0]["best"] = best
             with self.assertRaises(Refusal):
@@ -214,6 +216,60 @@ class Save(unittest.TestCase):
         runs[4]["route"]["actions"][0]["last_request"] = 2
         with self.assertRaisesRegex(Refusal, "single-picture"):
             check(runs)
+
+    def test_the_control_cannot_have_an_earlier_hold_of_the_same_pictures(self):
+        for start in range(3):
+            runs = reports()
+            for i in (start, start + 1):
+                runs[3]["fields"][i] = row(i, "b")
+            with self.subTest(start=start), self.assertRaisesRegex(Refusal, "identical"):
+                check(runs)
+        runs = reports()
+        runs[4]["fields"][1] = row(1, "b")
+        with self.assertRaisesRegex(Refusal, "identical"):
+            check(runs)
+        runs = reports()
+        runs[3]["fields"][0] = row(0, "b")
+        runs[3]["fields"][2] = row(2, "b")
+        runs[3]["route"]["actions"][0]["best"] = {"request": 0, "distance": 0}
+        self.assertEqual(check(runs)["verdict"], "pass")
+
+    def test_do_not_assume_how_long_the_mark_stays_armed_after_the_match(self):
+        runs = reports()
+        for pos in (3, 4):
+            runs[pos]["fields"].extend([row(4, "b"), row(5, "b")])
+        self.assertEqual(check(runs)["verdict"], "pass")
+
+    def test_replay_interventions_are_not_part_of_the_resolved_route(self):
+        for key in ("roundtrip", "pak_changes", "disk_changes", "movie_out", "memory_objective",
+                    "verify_trace", "is_viewer", "sd_card"):
+            runs = reports()
+            runs[2][key] = {}
+            with self.subTest(key=key), self.assertRaises(Refusal):
+                check(runs)
+        runs = reports()
+        for run in runs:
+            run["voice_unit"] = {"port": 4, "said": []}
+        self.assertEqual(check(runs)["verdict"], "pass")
+        runs[2]["voice_unit"]["said"].append({})
+        with self.assertRaises(Refusal):
+            check(runs)
+
+    def test_optional_rsp_settings_must_agree_within_each_group(self):
+        runs = reports()
+        for i, run in enumerate(runs):
+            run["rsp_blocks"] = {"enabled": i < 3, "runs": i}
+        self.assertEqual(check(runs)["verdict"], "pass")
+        for i in range(5):
+            for rsp in ({"enabled": i >= 3}, {"enabled": 0}, None):
+                changed = deepcopy(runs)
+                changed[i]["rsp_blocks"] = rsp
+                with self.subTest(i=i, rsp=rsp), self.assertRaises(Refusal):
+                    check(changed)
+            changed = deepcopy(runs)
+            del changed[i]["rsp_blocks"]
+            with self.assertRaises(Refusal):
+                check(changed)
 
     def test_roles_and_endpoint_order_are_not_interchangeable(self):
         for i in range(4):
