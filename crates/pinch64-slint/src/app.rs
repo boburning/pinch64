@@ -182,6 +182,17 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
     }
 }
 
+/// Whether the game goes on by itself. `held` is for frame advance, and a
+/// room that is `away` waits for its link, maybe with nobody here. A quick
+/// load pauses only for a moment.
+fn keeps_screen_on(phase: Phase, held: bool, away: bool, loading: bool) -> bool {
+    match phase {
+        Phase::Playing => !held && !away,
+        Phase::Paused => loading,
+        _ => false,
+    }
+}
+
 impl Desktop {
     /// Join the worker. True when a game launched with
     /// `--exit-after-game` did not run cleanly.
@@ -1197,10 +1208,12 @@ impl Desktop {
         self.warn_unwritable();
         self.finish_screenshot(ui);
         self.settle_volume(ui, Instant::now());
-        // A quick save or load can pause the game for a moment.
-        self.awake.set(
-            self.quick.is_some() || self.view.phase == Phase::Playing && self.view.hold.is_none(),
-        );
+        self.awake.set(keeps_screen_on(
+            self.view.phase,
+            self.view.hold.is_some(),
+            self.view.room.as_ref().is_some_and(|room| room.away),
+            self.quick.is_some_and(QuickRun::hides_menu),
+        ));
         self.rest_pointer(ui);
         self.updates.observe();
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
@@ -1592,4 +1605,18 @@ fn game_progress_accepts_its_state_rows() {
     }
     app.borrow_mut().view.phase = Phase::Home;
     Desktop::finish(app).unwrap();
+}
+
+#[test]
+fn the_screen_stays_on_only_while_the_game_goes_on_by_itself() {
+    use Phase::*;
+    assert!(keeps_screen_on(Playing, false, false, false));
+    // Frame advance, and a room whose link is cut, can wait for hours.
+    assert!(!keeps_screen_on(Playing, true, false, false));
+    assert!(!keeps_screen_on(Playing, false, true, false));
+    assert!(!keeps_screen_on(Paused, false, false, false));
+    // A quick load that goes back to play.
+    assert!(keeps_screen_on(Paused, false, false, true));
+    assert!(!keeps_screen_on(Home, false, false, false));
+    assert!(!keeps_screen_on(Interrupted, false, false, true));
 }

@@ -423,9 +423,9 @@ shows which.
 
 While a game plays, the player asks the system to keep the screen on, because
 computers don't count a gamepad as activity. When you pause, hold the game for
-frame advance or go to Home, your usual settings apply again. On Linux this
-needs a desktop that offers the `org.freedesktop.ScreenSaver` service, or an X11
-session. Some small Wayland desktops have neither. Windows can still start a
+frame advance or go to Home, your usual settings apply again. They also apply
+while a two-player game waits for a lost connection. On Linux this needs a
+desktop that offers the `org.freedesktop.ScreenSaver` service, or an X11 session. Some small Wayland desktops have neither. Windows can still start a
 screen saver, if you use one.
 
 The mouse pointer disappears after two seconds without movement over the

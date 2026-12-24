@@ -61,7 +61,9 @@ impl super::Desktop {
     }
 
     pub(super) fn rest_pointer(&mut self, ui: &AppWindow) {
-        let picture = (self.context() == super::Context::Game)
+        // A quick load keeps the picture without a menu.
+        let loading = self.quick.is_some_and(super::QuickRun::hides_menu) && self.focused;
+        let picture = (loading || self.context() == super::Context::Game)
             .then(|| f64::from(ui.get_picture_top() * ui.window().scale_factor()));
         if let Some(hidden) = self.pointer.next(picture, Instant::now()) {
             ui.window()
