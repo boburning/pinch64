@@ -26,7 +26,7 @@
 //! the 32-byte [`Key`], and the host answers with an empty message, which goes
 //! on with the room. A host that went on alone closes the connection with
 //! [`OVER`] instead, and a guest that did not hear the answer in time with
-//! [`AGAIN`].
+//! [`AGAIN`]. A guest that goes on alone just as it is let in leaves.
 
 use std::cell::RefCell;
 use std::convert::Infallible;
@@ -1136,7 +1136,11 @@ async fn entertain(endpoint: &Endpoint, mut connection: Connection, shared: &Sha
         if let Some((guest, mut stream)) = guest {
             // Only a guest that is back hears so.
             if shared.back() {
-                write(&mut stream.0, &[]).await;
+                tokio::select! {
+                    () = write(&mut stream.0, &[]) => {}
+                    // The guest can hold the answer up.
+                    () = shared.left() => return,
+                }
                 connection = guest;
                 continue;
             }
@@ -1364,6 +1368,8 @@ mod tests {
             cable.cut(true);
             until_away(&ours, true);
             until_away(&theirs, true);
+            // Both threads wait for the link and their player by then.
+            std::thread::sleep(Duration::from_secs(1));
             let (chooses, other) = if host_chooses {
                 (&ours, &theirs)
             } else {
@@ -1390,5 +1396,65 @@ mod tests {
             assert_eq!(chooses.departed(), Some(Reason::Lost));
             assert_eq!(other.departed(), Some(Reason::Left));
         }
+    }
+
+    /// A guest that takes no answer cannot keep the host's player there.
+    #[test]
+    fn a_host_leaves_while_its_guest_holds_the_answer_up() {
+        let shared = Shared {
+            state: Mutex::new(State {
+                ledger: Some(crate::tests::offer().ledger(true)),
+                leaving: false,
+                alone: false,
+            }),
+            changed: Condvar::new(),
+            wake: Notify::new(),
+            loses: |_| false,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let away = async |away| {
+            while shared.lock().ledger.as_ref().unwrap().away != away {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let bounded = async {
+            let (config, pin) = tls::server().unwrap();
+            let host = Endpoint::server(config, (Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+            let address = host.local_addr().unwrap();
+            let guest = Endpoint::client(client_address(address)).unwrap();
+            let (first, theirs) = tokio::join!(connect(guest.clone(), address, Some(pin)), async {
+                host.accept().await.unwrap().await.unwrap()
+            });
+            let first = first.unwrap();
+            let shown = key(&first).unwrap();
+            let plays = async {
+                first.close(AGAIN.into(), b"");
+                away(true).await;
+                let (mut config, _) = tls::client(Some(pin)).unwrap();
+                let mut transport = quinn::TransportConfig::default();
+                transport
+                    .stream_receive_window(0u8.into())
+                    .keep_alive_interval(Some(Duration::from_secs(1)));
+                config.transport_config(std::sync::Arc::new(transport));
+                let again = guest.connect_with(config, address, "pinch64-room");
+                let again = again.unwrap().await.unwrap();
+                let mut stream = again.open_bi().await.unwrap();
+                write(&mut stream.0, &shown).await;
+                away(false).await;
+                shared.lock().leaving = true;
+                shared.wake.notify_one();
+                // Its connection stays.
+                (again, stream)
+            };
+            tokio::join!(entertain(&host, theirs, &shared), plays)
+        };
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), bounded)
+                .await
+                .expect("the host leaves");
+        });
     }
 }
