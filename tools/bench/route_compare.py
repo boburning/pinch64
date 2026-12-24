@@ -64,6 +64,13 @@ class Refusal(ValueError):
     """An input that cannot be compared. The text has no name and no digest."""
 
 
+class PrivateParser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse can quote private arguments on a typo.
+        self.print_usage(sys.stderr)
+        self.exit(2, "invalid arguments, see --help\n")
+
+
 def matches(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
@@ -108,14 +115,21 @@ def load(path):
         raise Refusal("not one valid JSON document in UTF-8") from None
 
 
-def route_of(report):
-    """Check a report's types and return what the comparison reads."""
+def program_of(report):
+    """Check the v2 envelope of either a route or a script replay."""
     if (not isinstance(report, dict) or report.get("format") != "pinch64-cartridge-run"
             or type(report.get("version")) is not int or report["version"] != 2):
         raise Refusal("not a version 2 cartridge run report")
-    program, route, source = (report.get(key) for key in ("cartridge_sha256", "route", "input"))
+    program = report.get("cartridge_sha256")
     if not matches(SHA256, program):
         raise Refusal("no cartridge SHA-256")
+    return program
+
+
+def route_of(report):
+    """Check a report's types and return what the comparison reads."""
+    program = program_of(report)
+    route, source = report.get("route"), report.get("input")
     if not isinstance(route, dict):
         raise Refusal("no route: not the report of a --route run")
     digest, grid, status, listed = (route.get(key) for key in ("sha256", "grid", "status", "actions"))
@@ -182,11 +196,8 @@ def check_run(status, actions):
         raise Refusal("the route status disagrees with its actions")
 
 
-def measurement(report, *names):
-    """Check a whole timeline and return the route and first request of each named match."""
-    route = route_of(report)
-    if route["status"] != "completed" or "halt" not in report or report["halt"] is not None:
-        raise Refusal("need a completed route without a halt")
+def timeline(report):
+    """Check one-based row numbers, outcomes and advancing guest ticks."""
     rows = report.get("fields")
     budget = unsigned(report.get("requested_fields"), U32, "field budget")
     # A route can end before its request budget.
@@ -201,7 +212,15 @@ def measurement(report, *names):
         if ticks <= previous:
             raise Refusal("guest ticks must advance")
         previous = ticks
+    return rows
 
+
+def measurement(report, *names):
+    """Check a whole timeline and return the route and first request of each named match."""
+    route = route_of(report)
+    if route["status"] != "completed" or "halt" not in report or report["halt"] is not None:
+        raise Refusal("need a completed route without a halt")
+    rows = timeline(report)
     actions = {action["name"]: action for action in route["actions"]}
 
     def endpoint(name):

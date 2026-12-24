@@ -6,7 +6,6 @@ Align at the first picture of the first action in play. Count the next
 --fields fields after --skip fields. The first file must be the Exact run.
 Only the operator can establish the builds, the action and the span in play.
 """
-import argparse
 import json
 from pathlib import Path
 import runpy
@@ -128,15 +127,8 @@ def compare(reference, candidate, align, skip, fields):
             "reference_frames": exact, "candidate_frames": measured, "difference": difference}
 
 
-class Parser(argparse.ArgumentParser):
-    def error(self, message):
-        # argparse can quote private arguments on a typo.
-        self.print_usage(sys.stderr)
-        self.exit(2, "invalid arguments, see --help\n")
-
-
 def main():
-    parser = Parser(description=__doc__, allow_abbrev=False)
+    parser = routes["PrivateParser"](description=__doc__, allow_abbrev=False)
     parser.add_argument("--align", required=True, metavar="NAME")
     parser.add_argument("--skip", default="0", metavar="N")
     parser.add_argument("--fields", required=True, metavar="N")

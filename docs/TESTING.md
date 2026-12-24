@@ -2164,6 +2164,9 @@ seen, so that the same route can run on two machines and
 can compare when each action happened. On the same two completed reports,
 [`route_audio.py`](../tools/bench/README.md#compare-audio-in-play)
 compares guest audio frame counts over equal field spans after a named action.
+The [save check](../tools/bench/README.md#check-a-save-made-in-play)
+uses two prefixes of the resolved script and two cold boots to check
+progress carried by the ordinary cartridge save.
 
 A wait retimes input to follow the picture, which the rule in
 [Agent control](#agent-control-and-reproduction-qualification) forbids

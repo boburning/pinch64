@@ -2217,6 +2217,86 @@ It sends 512 silent stereo frames while the picture is black and 4096
 after the picture goes white. Each run must report 4608 frames, and the
 comparison aligned on white must count exactly 4096 on each side.
 
+### Check a save made in play
+
+For [§7](../../docs/audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime),
+use `route_save.py` on five private v2 reports. This is an untimed check
+of an ordinary EEPROM, SRAM or FlashRAM save. Keep the game, scripts,
+routes, saves, reports, pictures and command lines private. Use a fresh
+private scratch directory and disposable copies of any initial save.
+
+Before scoring, fix the candidate and Exact builds at the same revision,
+the hardware and starting media, two actions bracketing the save in play,
+and a cold-boot route with **one mark** for the progress the game should
+recognize. Use a picture specific to that progress, such as the resumed
+level, and independently review its meaning. Arm the mark before that
+picture can appear. Give both boots the same controller script within
+the route, with no waits, and end after the observation window.
+
+1. Run the candidate's [route](../../docs/TESTING.md#routes) with
+   `--render --format json --route-script-out play.script`. Keep the
+   report as `play.json`. Read the two actions' zero-based `request`
+   values. Add one to each for the two `--fields` counts below. Use
+   the first picture of a hold. Both actions must match after arming.
+2. From the identical start, run the candidate twice with
+   `--input play.script` through those requests, inclusive. Use the same
+   observation options throughout. Avoid per-request host timing, since
+   every recorded row must equal the corresponding row of `play.json`.
+   The script digest, image, setup and initial save must also agree.
+   Both files must be written with `save.busy` false. That flag covers
+   accepted EEPROM and FlashRAM programming. The reader compares committed
+   bytes. It cannot rule out an SRAM transfer in flight or date the start
+   of a write. Choose settled points and verify the game has finished saving.
+3. On Exact, start a fresh process with each export in turn. Hold
+   everything else fixed, including clock, other storage, renderer and
+   launch flags. Record `--input-digest` on both runs. Inspect exit
+   status and stderr. The earlier save should give only the expected
+   `mark_missed` (exit 1). The later save should complete (exit 0).
+   Neither run should use a state file.
+
+Here is the sequence for an erased start with the default hardware.
+Run it in the scratch directory, using absolute paths for the tools and
+image. Set `before` and `after` from step 1 before the script replays.
+
+```sh
+"$candidate" cartridge run --render --format json --fields 9000 \
+  --route play.route --route-script-out play.script "$image" > play.json
+"$candidate" cartridge run --render --format json --fields "$before" \
+  --input play.script --save-out before.sav "$image" > before.json
+"$candidate" cartridge run --render --format json --fields "$after" \
+  --input play.script --save-out after.sav "$image" > after.json
+"$exact" cartridge run --render --format json --fields 3000 --input-digest \
+  --route return.route --save before.sav "$image" > control.json
+# Check the expected miss and its reason before continuing.
+"$exact" cartridge run --render --format json --fields 3000 --input-digest \
+  --route return.route --save after.sav "$image" > reload.json
+python3 -I -B "$repo/tools/bench/route_save.py" --start begin --end saved \
+  --resume continued play.json before.json after.json control.json reload.json
+```
+
+Keep execution settings fixed within the candidate runs and within the
+Exact runs. With native RSP support, use `--rsp-block-stats` throughout
+to compare `rsp_blocks.enabled`. The reports alone cannot prove the mode
+when that observation is absent. Use no extra interactions, changes of
+accessory, replay checkpoints or GameShark presses.
+
+The reader compares reported committed hashes with what each cold boot
+mounted. It checks the same return route, observed pictures from arming,
+equal request counts and equal offered controller input. Exit 0 requires
+changed, non-erased bytes distinct from the original boot, and a mark
+reached only on reload. If the control already showed a full hold of the
+same qualifying pictures by the time of the match, the evidence conflicts.
+Exit 1 reports a failed condition. Exit 2 means
+bad usage or insufficient or contradictory evidence. Only a verdict and
+fixed failure codes are returned. Keep the build identities and successful
+exports separately. The reports cannot authenticate the binaries, prove
+the chosen interval is in play or establish what the mark means.
+
+The [rendered control](../../crates/pinch64-headless/tests/cartridge_run/route.rs)
+checks every byte of each 32 KiB SRAM file. The guest increments the
+first word after white. Erased SRAM becomes zero and shows green. Only
+the cold boot carrying zero increments it to one and shows red.
+
 ### Count frame flips between actions
 
 For [A3](../../docs/audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test),
