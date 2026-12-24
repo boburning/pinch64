@@ -407,6 +407,11 @@ class Pak(unittest.TestCase):
             # The card of another port is not the chosen one.
             with self.assertRaisesRegex(Refusal, "chosen"):
                 check_pak(pak_reports(), 2)
+            # A record that names no kind is not a card.
+            runs = pak_reports()
+            del runs[pos]["paks"][0]["kind"]
+            with self.assertRaisesRegex(Refusal, "chosen"):
+                check_pak(runs)
             for change in ({"initial_sha256": "bad"}, {"final_sha256": None}, {"changed": 1},
                            {"changed": False}, {"written": 1}, {"written": None}):
                 runs = pak_reports()
@@ -416,6 +421,15 @@ class Pak(unittest.TestCase):
         for port in (0, 5, -1, True, 1.0, "1"):
             with self.subTest(port=port), self.assertRaisesRegex(Refusal, "1 to 4"):
                 check_pak(pak_reports(), port)
+
+    def test_an_empty_save_record_is_not_a_missing_save_board(self):
+        # Only null means no board. Any other value must be a valid record.
+        for wrong in ({}, [], 0, False, ""):
+            runs = pak_reports()
+            for run in runs:
+                run["save"] = wrong
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(Refusal, "cartridge save"):
+                check_pak(runs)
 
     def test_each_replay_must_export_a_pak_that_started_as_the_route_did(self):
         for pos in (1, 2):

@@ -2354,7 +2354,13 @@ names, verdict and exit codes stay the same. In the sequence above, make
 these changes for port 1:
 
 - Add `--controller-pak start.pak` to the play run and both replays. Use
-  a disposable copy of the same starting card for all three.
+  a disposable copy of the same starting card for all three. Start from
+  a card that is already formatted and holds no note for this progress.
+  The earlier boot then mounts a formatted card without the note, which
+  is the case the mark has to tell from the saved one. From an
+  unformatted start with one save between the actions, the earlier card
+  is still unformatted, and a mark that any formatted card reaches would
+  pass.
 - Replace each `--save-out` with `--pak-out 1=before.pak` or
   `--pak-out 1=after.pak`.
 - Replace each `--save` with `--controller-pak before.pak` or
@@ -2367,8 +2373,9 @@ Ports 2 to 4 mount a card with `--port-controller-pak PORT=FILE`. See
 Every report must record a Controller Pak in that port, and both replays
 must record it as `written`. Each cold boot must have mounted the bytes
 its replay ended with. Only that port's starting bytes may differ between
-the runs. Every other port must hold the same accessory, from the same
-starting bytes, in all five.
+the runs. Every other port must hold the same kind of accessory, from
+the same starting bytes, in all five. The reader compares no other
+setting of an accessory.
 
 A cartridge save is other storage in this mode. The reader never carries
 it. All five runs must start it from the same bytes, so the card is the
@@ -2387,7 +2394,9 @@ block whole when it runs the write command. The export reads that same
 memory, so it holds every block written so far and no part of another. A
 game's save takes many blocks, and the reader cannot tell that the last
 one was written. As for SRAM, choose settled points and verify the game
-has finished saving.
+has finished saving. If nothing saves after the end action, the later
+replay's card equal to the play run's final card shows that the save was
+whole at that request.
 
 A [second rendered control](../../crates/pinch64-headless/tests/cartridge_run/route.rs)
 uses a cartridge with no save board and a card of 0xFF bytes in port 1.
