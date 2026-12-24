@@ -60,6 +60,7 @@ owns any later Discussions adoption.
 
 | Task | Start here |
 | --- | --- |
+| Look up expected behavior as scenarios | [Behavior specification](spec/README.md): Gherkin summaries of the guides, with implemented, unqualified, target and planned work marked |
 | Change CPU, translation or cache behavior | [Kernel CPU](ARCHITECTURE.md#kernel-address-error-test-profile), [TLB and caches](ARCHITECTURE.md#translation-caches-and-reservations), [execution engines](ARCHITECTURE.md#memory-code-and-execution) |
 | Change boot or device behavior | [Boot](ARCHITECTURE.md#cartridge-ipl3-handoff), [supported boot variants](ARCHITECTURE.md#supported-cartridge-boot-variants), [cartridge bus and devices](ARCHITECTURE.md#direct-cartridge-execution-test), [device section links](ARCHITECTURE.md#modeled-machine-profiles) |
 | Change renderer, host or adapter behavior | [Ownership](ARCHITECTURE.md#ownership), [graphics and restore](ARCHITECTURE.md#graphics-restore-and-persistence), [host session](ARCHITECTURE.md#cartridge-host-session), [desktop](../crates/pinch64-desktop/README.md), [libretro](../crates/pinch64-libretro/README.md), [Android](../crates/pinch64-android/README.md) |
