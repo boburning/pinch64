@@ -2268,9 +2268,11 @@ need separate evidence.
 
 For [§7](../../docs/audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime),
 use `route_save.py` on five private v2 reports. This is an untimed check
-of an ordinary EEPROM, SRAM or FlashRAM save. Keep the game, scripts,
-routes, saves, reports, pictures and command lines private. Use a fresh
-private scratch directory and disposable copies of any initial save.
+of an ordinary EEPROM, SRAM or FlashRAM save, or of a
+[Controller Pak](#carry-a-controller-pak) with `--pak PORT`. Keep the
+game, scripts, routes, saves, reports, pictures and command lines private.
+Use a fresh private scratch directory and disposable copies of any initial
+save.
 
 Before scoring, fix the candidate and Exact builds at the same revision,
 the hardware and starting media, two actions bracketing the save in play,
@@ -2343,6 +2345,57 @@ The [rendered control](../../crates/pinch64-headless/tests/cartridge_run/route.r
 checks every byte of each 32 KiB SRAM file. The guest increments the
 first word after white. Erased SRAM becomes zero and shows green. Only
 the cold boot carrying zero increments it to one and shows red.
+
+#### Carry a Controller Pak
+
+For a game that saves to a Controller Pak, add `--pak PORT` with the
+card's port, 1 to 4. The carried bytes are then that card, and the steps,
+names, verdict and exit codes stay the same. In the sequence above, make
+these changes for port 1:
+
+- Add `--controller-pak start.pak` to the play run and both replays. Use
+  a disposable copy of the same starting card for all three.
+- Replace each `--save-out` with `--pak-out 1=before.pak` or
+  `--pak-out 1=after.pak`.
+- Replace each `--save` with `--controller-pak before.pak` or
+  `--controller-pak after.pak`.
+- Add `--pak 1` to the reader.
+
+Ports 2 to 4 mount a card with `--port-controller-pak PORT=FILE`. See
+[the export's limits](../../docs/TESTING.md#headless-cartridge-field-runs).
+
+Every report must record a Controller Pak in that port, and both replays
+must record it as `written`. Each cold boot must have mounted the bytes
+its replay ended with. Only that port's starting bytes may differ between
+the runs. Every other port must hold the same accessory, from the same
+starting bytes, in all five.
+
+A cartridge save is other storage in this mode. The reader never carries
+it. All five runs must start it from the same bytes, so the card is the
+only difference between the two cold boots. This is the rule the cartridge
+check already applies to each Pak. A game that needs both media to resume
+misses its mark on the later boot and fails.
+
+`erased` means the later card is all zero or all 0xFF. All zero is the
+new card that the player mounts. Neither holds the ID block that a note
+needs. The reader cannot recognize a formatted card without notes, since
+each has its own serial. The mark must catch a card that was only
+formatted.
+
+A card has no `busy` flag and needs none. The machine stores each 32-byte
+block whole when it runs the write command. The export reads that same
+memory, so it holds every block written so far and no part of another. A
+game's save takes many blocks, and the reader cannot tell that the last
+one was written. As for SRAM, choose settled points and verify the game
+has finished saving.
+
+A [second rendered control](../../crates/pinch64-headless/tests/cartridge_run/route.rs)
+uses a cartridge with no save board and a card of 0xFF bytes in port 1.
+The guest increments the card's first byte after white and clears the
+rest of that block. The first write stores zero and shows green. Only the
+cold boot carrying that card stores one and shows red. The control checks
+every byte of both exports. The reader refuses the same reports without
+`--pak` and with `--pak 2`.
 
 ### Count frame flips between actions
 
