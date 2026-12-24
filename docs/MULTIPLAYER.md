@@ -680,15 +680,17 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   both. Every datagram says in a byte how much of the time that the game has
   the sender's computer needed to run it, over the last two seconds of play:
   all but the rests that keep the pace and the waits for the other player. A
-  game below 95% of its speed is slow because of each computer that needed 98%
-  or more. If neither did, it is the link if at least half of the missing time
-  went into waits for the other player and the way explains them: with a delay
-  of `d`, `d` + 1 requests take at least one trip and the work on one request.
-  Otherwise it is not known: that can be a link or a computer that stood still
-  now and then.
-  The first two seconds after a start and the time while a link is cut are left
-  out. In a wait of a quarter second, a player who has acknowledged every
-  entry by then and gives none itself has a computer that is behind. If not, that or the link can be the reason.
+  game below 95% of its speed is slow because of each computer that needed
+  98% or more. If neither did, it is the link if at least half of the missing
+  time went into waits for the other player and the way explains them: with a
+  delay of `d`, `d` + 1 requests take at least one trip and the work on one
+  request. The way is the least round trip of the last two such times,
+  because it seems far longer for a while after a computer stood still.
+  Otherwise it is not known: that can be a link or a computer that stood
+  still now and then. The first two seconds after a start and the time while
+  a link is cut are left out. In a wait of a quarter second, a player who has
+  acknowledged every entry by then and gives none itself has a computer that
+  is behind. If not, that or the link can be the reason.
 - **Pause.** Either player can ask for one in an entry. Both stand still
   after the request where that entry applies, without another message. The
   first further entry of either player resumes both, so one that lags may

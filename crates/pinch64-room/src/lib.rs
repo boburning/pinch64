@@ -637,10 +637,11 @@ impl Room {
         self.link.with(|ledger| ledger.flushed())
     }
 
-    /// About how long a message takes to the other player and back, once
-    /// one came from it.
-    pub fn round_trip(&self) -> Option<Duration> {
-        self.link.round_trip()
+    /// About how long a message takes to the other player and back: the least
+    /// since the last call, if one came from it. After the other computer
+    /// stood still for a moment, it seems far longer for a while.
+    pub fn take_round_trip(&mut self) -> Option<Duration> {
+        self.link.take_round_trip()
     }
 
     /// Whether the link is cut: nothing was heard of the other player for

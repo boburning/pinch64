@@ -929,6 +929,7 @@ impl Run {
         if let Some(view) = &mut output.room {
             view.restarts += 1;
             view.restarted = Some(asked);
+            view.slow = None;
         }
         #[cfg(test)]
         {
@@ -1029,13 +1030,13 @@ impl Run {
             Some(_) => Other::default(),
             None => Other {
                 load: room.their_load(),
-                round_trip: room.round_trip(),
+                round_trip: room.take_round_trip(),
                 delay: room.delay(),
             },
         };
         let judged = self.tempo.step(pace, decision.delay, other, end);
-        if let Some((load, _)) = judged {
-            room.set_load(load);
+        if let Some(judged) = &judged {
+            room.set_load(judged.load);
         }
         {
             let mut output = exchange.output.lock().unwrap();
@@ -1059,9 +1060,9 @@ impl Run {
                 view.behind = false;
                 view.away = room.away();
                 view.departed = departed;
-                if let Some((_, slow)) = judged {
-                    view.slow = slow;
-                    view.round_trip = room.round_trip().map(|it| it.as_millis() as u32);
+                if let Some(judged) = judged {
+                    view.slow = judged.slow;
+                    view.round_trip = judged.round_trip.map(|it| it.as_millis() as u32);
                 }
                 view.unkept = machine.unkept();
             }

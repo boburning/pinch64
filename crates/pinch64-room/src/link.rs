@@ -138,6 +138,7 @@ struct State {
     leaving: bool,
     /// The player does not wait for a cut link to come back.
     alone: bool,
+    /// The least one measured since the player last asked.
     round_trip: Option<Duration>,
 }
 
@@ -443,8 +444,8 @@ impl Link {
         self.wake();
     }
 
-    pub fn round_trip(&self) -> Option<Duration> {
-        self.shared.lock().round_trip
+    pub fn take_round_trip(&self) -> Option<Duration> {
+        self.shared.lock().round_trip.take()
     }
 
     pub fn wake(&self) {
@@ -1284,7 +1285,8 @@ async fn play(connection: &Connection, shared: &Shared) -> Option<Reason> {
                 Ok(datagram) => {
                     let received = {
                         let mut state = shared.lock();
-                        state.round_trip = Some(connection.rtt());
+                        let last = state.round_trip.unwrap_or(Duration::MAX);
+                        state.round_trip = Some(last.min(connection.rtt()));
                         ledger(&mut state).receive(&datagram)
                     };
                     shared.changed.notify_all();

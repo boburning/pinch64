@@ -1115,7 +1115,7 @@ fn both_players_know_how_the_other_one_is_doing() {
         (ours.their_load(), theirs.their_load()),
         (Some(130), Some(40))
     );
-    let near = ours.round_trip().unwrap();
+    let near = ours.take_round_trip().unwrap();
     assert!(near < Duration::from_millis(50), "{near:?}");
     let settles = |room: &Room, flushed: bool| {
         let begun = Instant::now();
