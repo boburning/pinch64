@@ -2,7 +2,7 @@
 
 import { ActionList, WrappedButton } from "button.slint";
 import { Theme } from "theme.slint";
-import { CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, Screen, StateSlotText } from "screen.slint";
+import { CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, Screen, StateSlotText, VolumeText } from "screen.slint";
 
 component MenuButton inherits WrappedButton {
     in property <bool> preferred;
@@ -335,6 +335,13 @@ export component SessionPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.keyboard); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: VolumeText.row(root.screen.volume, root.screen.muted);
+                    enabled: root.idle;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.volume); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     caption: root.screen.fast-limit == 0 ? @tr("Fast-forward limit · Unlimited")

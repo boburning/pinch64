@@ -261,6 +261,7 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
         max_wait_ns: 7,
         total_wait_ns: 12,
     };
+    view.volume = pinch64_player::Volume::default().quieter().toggle_mute();
     view.audio_health = AudioHealth {
         batches: 79,
         dry_restarts: 4,
@@ -317,6 +318,7 @@ fn active_counters_preserve_units_scopes_and_the_input_digest_opt_in() {
         })
     );
     assert_eq!(session["input_sampling"]["gamepads"]["samples"], 0);
+    assert_eq!(session["volume"], json!({"percent":90, "muted":true}));
     assert_eq!(
         session["audio_producer"],
         json!({
@@ -368,6 +370,7 @@ fn board_identification_can_survive_an_open_error_but_activity_needs_a_game() {
     for key in [
         "audio_callback",
         "audio_producer",
+        "volume",
         "worker_pacing",
         "input_sampling",
         "timing_contract",

@@ -29,6 +29,7 @@ global Bindings {
         @tr("Fast-forward"), @tr("Slow motion"),
         @tr("Quick save"), @tr("Quick load"), @tr("Frame advance"), @tr("Screenshot"), @tr("Fullscreen"),
         @tr("GameShark button"), @tr("Next state slot"),
+        @tr("Mute"), @tr("Quieter"), @tr("Louder"),
     ];
     pure function key-name(key: string) -> string {
         return key == "<" ? @tr("Left") : key == ">" ? @tr("Right")
@@ -89,6 +90,7 @@ export component ControlsPanel inherits FocusScope {
                 GuideText { text: @tr("Press {} to quick save or {} to quick load. A quick save replaces the state in the current slot without asking. {} changes the slot.", root.keyboard.keys[20], root.keyboard.keys[21], root.keyboard.keys[26]); }
                 GuideText { text: @tr("To quick save or load during frame advance or while running until a Pak change, pause first."); }
                 GuideText { text: @tr("{} saves the game picture in your profile’s screenshots folder.", root.keyboard.keys[23]); }
+                GuideText { text: @tr("Press {} for quieter, {} for louder or {} to mute. Only this computer’s sound changes.", root.keyboard.keys[28], root.keyboard.keys[29], root.keyboard.keys[27]); }
                 GuideText { text: @tr("While playing"); font-weight: 700; }
                 GuideText { text: @tr("Esc pauses the game."); }
                 GuideText { text: @tr("Press {} to hold the game, then {} for each video field. Saves still apply. Pause and choose Resume to play normally. Frame advance is unavailable while running until a Pak change.", root.keyboard.keys[22], root.keyboard.keys[22]); }

@@ -194,6 +194,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `toggles.bin` | Buttons that toggle on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys and the gamepad Back shortcuts. |
+| `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
 | `display.bin` | How the window draws the picture: fit, whole multiple or stretch, how much to crop at the edges, and smooth or sharp scaling. |
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
 | `internet.txt` | The address and port that this player last hosted with over the internet: `<address>:<port outside> <port here>`. Neither is used until the player turns it on for a game. |
@@ -543,29 +544,29 @@ skipped.
 percent), whether fast-forward plays sound (off by default) and the
 fast-forward and slow-motion keys (Tab and F8 by default), then the hotkeys in
 `speed::Hotkey` order: quick save, quick load, frame advance, screenshot,
-fullscreen, the GameShark button and the next state slot (F2, F1, F9, F10,
-F11, F7 and F3 by default), then the first gamepad's Back shortcuts in
-`speed::Shortcut` order: fast-forward, slow motion, quick save, quick load,
-screenshot, the GameShark button and the next state slot (the right trigger,
-left trigger, right bumper, left bumper and the top, right and left face
-buttons by default), as `pad_bindings` sources. A shortcut is a button or
-trigger, not a right-stick direction, the seven differ, and
-`Settings::bind_shortcut` swaps them. A speed key is Tab, Backquote, F1 to F12
-or a punctuation key, a hotkey is F1 to F12, none of them can be a game
-control, and all nine keys differ. `Settings::bind` swaps keys between
-controls only when the other control can use the key it receives. Version 1
-files, without sound or keys, and version 2 and 3 files, without hotkeys or
-shortcuts, still load with the defaults they lack. So do version 4 files,
-without the GameShark button, and version 5 files, without the next state
-slot. If a default of those two is taken, that control gets the first free
-function key or gamepad source instead, so no older control moves. A version 2
-speed key saved as F1, F2 or F10, which became default hotkeys, loads as that
-control's default, or the other default if that one is taken, until the next
-speed save writes it. A version 6 file is unreadable to older builds, which
-then use their defaults and leave it in place. With a limit, each fast-forward
-step waits its guest period divided by the limit on a schedule that restarts
-on entry; those waits, like slow motion's, stay out of `requested_wait_ns` and
-`elapsed_wait_ns`.
+fullscreen, the GameShark button, the next state slot, mute, quieter and
+louder (F2, F1, F9, F10, F11, F7, F3, F4, F5 and F6 by default), then the
+first gamepad's Back shortcuts in `speed::Shortcut` order: fast-forward, slow
+motion, quick save, quick load, screenshot, the GameShark button and the next
+state slot (the right trigger, left trigger, right bumper, left bumper and the
+top, right and left face buttons by default), as `pad_bindings` sources. A
+shortcut is a button or trigger, not a right-stick direction, the seven
+differ, and `Settings::bind_shortcut` swaps them. A speed key is Tab,
+Backquote, F1 to F12 or a punctuation key, a hotkey is F1 to F12, none of them
+can be a game control, and all twelve keys differ. `Settings::bind` swaps keys
+between controls only when the other control can use the key it receives.
+Version 1 files, without sound or keys, and version 2 and 3 files, without
+hotkeys or shortcuts, still load with the defaults they lack. So do version 4
+files, without the GameShark button, version 5 files, without the next state
+slot, and version 6 files, without the volume keys. If a default of those is
+taken, that control gets the first free function key or gamepad source
+instead, so no older control moves. A version 2 speed key saved as F1, F2 or
+F10, which became default hotkeys, loads as that control's default, or the
+other default if that one is taken, until the next speed save writes it. A
+version 7 file is unreadable to older builds, which then use their defaults
+and leave it in place. With a limit, each fast-forward step waits its guest
+period divided by the limit on a schedule that restarts on entry; those waits,
+like slow motion's, stay out of `requested_wait_ns` and `elapsed_wait_ns`.
 
 `Player::set_slow_motion` asks for slower timed play, at the profile's
 slow-motion speed, under the same
@@ -717,6 +718,10 @@ batches, a state load or device reset starts a fresh interval on the next
 delivery and cancels a pending refill. The silence counters exclude
 quiet guest PCM and unmet demand. Some queued silence may be cleared
 before any device receives it.
+
+`volume` in the report is the player's own, in percent, and whether it is
+muted. The callback applies it to what it hands to SDL, so no count depends
+on it, and the volume that the system gives the player is not in it.
 
 For `audio_callback`, positive demand measurement begins with the first
 queued batch, including startup silence. An interval break disarms it

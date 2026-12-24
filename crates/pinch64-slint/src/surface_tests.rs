@@ -2522,6 +2522,7 @@ fn quick_state_keys_and_notice() {
     assert_eq!(tap(Key::F2), [], "a busy game takes no quick keys");
     assert_eq!(tap(Key::F10), [], "a busy game takes no screenshot key");
     assert_eq!(tap(Key::F3), [], "a busy game keeps its state slot");
+    assert_eq!(tap(Key::F5), [], "a busy game keeps its volume");
     ui.set_screen(playing.clone());
     ui.invoke_focus_game();
     settle();
@@ -2537,6 +2538,24 @@ fn quick_state_keys_and_notice() {
     ] {
         app::menu::navigate(&ui, Phase::Playing, Pending::None, vec![command]);
         assert_eq!(seen.take(), [intent]);
+    }
+    // The volume follows a held key. A held mute key mutes once.
+    let volume = [
+        (Key::F4, Intent::Mute, 1),
+        (Key::F5, Intent::Quieter, 3),
+        (Key::F6, Intent::Louder, 3),
+    ];
+    for (key, intent, times) in volume {
+        let text = slint::SharedString::from(key);
+        for event in [
+            WindowEvent::KeyPressed { text: text.clone() },
+            WindowEvent::KeyPressRepeated { text: text.clone() },
+            WindowEvent::KeyPressRepeated { text: text.clone() },
+            WindowEvent::KeyReleased { text },
+        ] {
+            ui.window().dispatch_event(event);
+        }
+        assert_eq!(seen.take(), vec![intent; times]);
     }
     // A notice reads over the game.
     ui.set_screen(Screen {
@@ -2555,6 +2574,23 @@ fn quick_state_keys_and_notice() {
     assert_eq!(tap(Key::F2), [Intent::QuickSave]);
     assert_eq!(tap(Key::F10), [Intent::Screenshot]);
     assert_eq!(tap(Key::F3), [Intent::NextSlot]);
+    for (key, intent, _) in volume {
+        assert_eq!(tap(key), [intent]);
+    }
+    for (level, muted, caption) in [
+        (100, false, "Volume · 100%"),
+        (0, false, "Volume · 0%"),
+        (30, true, "Volume · Muted"),
+    ] {
+        ui.set_screen(Screen {
+            volume: level,
+            muted,
+            ..paused.clone()
+        });
+        settle();
+        button(&ui, caption).invoke_accessible_default_action();
+        assert_eq!(seen.take(), [Intent::Volume]);
+    }
     // The pause before a quick load shows no menu.
     ui.set_screen(Screen {
         quick: true,
@@ -2574,7 +2610,7 @@ fn quick_state_keys_and_notice() {
     guide.controls = true;
     guide.keys = slint::ModelRc::new(slint::VecModel::from(
         std::iter::repeat_n("", 20)
-            .chain(["F2", "F1", "F9", "F10", "F11", "F7", "F3"])
+            .chain(["F2", "F1", "F9", "F10", "F11", "F7", "F3", "F4", "F5", "F6"])
             .map(slint::SharedString::from)
             .collect::<Vec<_>>(),
     ));
@@ -2593,9 +2629,14 @@ fn quick_state_keys_and_notice() {
         &ui,
         "Press F9 to hold the game, then F9 for each video field. Saves still apply. Pause and choose Resume to play normally. Frame advance is unavailable while running until a Pak change."
     ));
+    assert!(shown(
+        &ui,
+        "Press F5 for quieter, F6 for louder or F4 to mute. Only this computer’s sound changes."
+    ));
     assert_eq!(tap(Key::F2), []);
     assert_eq!(tap(Key::F1), []);
     assert_eq!(tap(Key::F10), []);
+    assert_eq!(tap(Key::F4), []);
     app::menu::navigate(
         &ui,
         Phase::Paused,

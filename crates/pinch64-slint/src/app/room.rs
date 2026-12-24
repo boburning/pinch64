@@ -503,6 +503,9 @@ impl Desktop {
                 }
                 desktop.ensure_timer(ui);
             }
+            RoomAction::Volume if desktop.rooms.menu() => {
+                desktop.change_volume(ui, Intent::Volume);
+            }
             RoomAction::Copy if desktop.rooms.menu() && desktop.rooms.view.keeps => {
                 // One at a time: the menu shows the one that runs.
                 let room = desktop.view.room.as_ref();
@@ -743,7 +746,11 @@ impl Desktop {
             return None;
         }
         match intent {
-            Intent::Screenshot | Intent::Fullscreen => return None,
+            Intent::Screenshot
+            | Intent::Fullscreen
+            | Intent::Mute
+            | Intent::Quieter
+            | Intent::Louder => return None,
             Intent::Pause if self.view.phase == Phase::Playing => {
                 self.show_room_menu(true);
                 self.player.request(Action::Pause);
@@ -1713,6 +1720,8 @@ mod tests {
         play(&room);
         assert!(rig.ui.get_room().menu);
         assert!(rig.find("Restart game…").is_some());
+        rig.press("Volume · 100%");
+        assert_eq!(seen.take(), [RoomAction::Volume]);
 
         // Rows go away with the link and come with it, also the one with
         // the focus. The keys still work.
@@ -1847,6 +1856,9 @@ mod tests {
         }
         assert_eq!(ask(Intent::Resume), (Some(false), false));
         assert_eq!(ask(Intent::Screenshot), (None, false));
+        for intent in [Intent::Mute, Intent::Quieter, Intent::Louder] {
+            assert_eq!(ask(intent), (None, false), "{intent:?}");
+        }
         assert_eq!(ask(Intent::Pause), (Some(true), true));
         settle();
         assert!(rig.find("Pausing for everyone…").is_some());

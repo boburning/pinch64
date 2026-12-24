@@ -133,6 +133,8 @@ export global PlayerMessages {
     out property <string> screenshot-saved: @tr("Screenshot saved");
     out property <string> screenshot-failed: @tr("Couldn’t save the screenshot");
     out property <string> no-picture: @tr("No picture to save yet");
+    pure public function volume(level: int, muted: bool) -> string { return muted ? @tr("Muted") : @tr("Volume {}%", level); }
+    out property <string> volume-not-saved: @tr("Couldn’t save the volume, so it lasts until you close Pinch64. Check the profile folder.");
 }
 
 component PlayNotice inherits Text {
@@ -157,9 +159,9 @@ export component AppWindow inherits Window {
     in property <Screen> screen;
     // Bound player hotkeys: quick save, quick load, frame advance,
     // screenshot, fullscreen, the GameShark button, which the app reads
-    // itself, and the next state slot. The Keyboard panel changes them. The
-    // defaults match `speed::Hotkey::DEFAULTS`.
-    in property <[string]> hotkeys: [Key.F2, Key.F1, Key.F9, Key.F10, Key.F11, Key.F7, Key.F3];
+    // itself, the next state slot, mute, quieter and louder. The Keyboard
+    // panel changes them. The defaults match `speed::Hotkey::DEFAULTS`.
+    in property <[string]> hotkeys: [Key.F2, Key.F1, Key.F9, Key.F10, Key.F11, Key.F7, Key.F3, Key.F4, Key.F5, Key.F6];
     // How the bound frame-advance key reads in notices.
     in property <string> advance-key: "F9";
     in property <ProgressView> progress;
@@ -314,7 +316,8 @@ export component AppWindow inherits Window {
                 root.move-focus(event.text == Key.DownArrow);
                 return accept;
             }
-            if (root.screen.modal || event.repeat) {
+            // Holding a key goes on turning the volume up or down.
+            if (root.screen.modal || (event.repeat && event.text != root.hotkeys[8] && event.text != root.hotkeys[9])) {
                 return reject;
             }
             if (root.configuring) {
@@ -401,6 +404,11 @@ export component AppWindow inherits Window {
             // Save the game picture, as in DuckStation.
             if (event.text == root.hotkeys[3] && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
                 root.request(Intent.screenshot);
+                return accept;
+            }
+            if ((event.text == root.hotkeys[7] || event.text == root.hotkeys[8] || event.text == root.hotkeys[9]) && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
+                root.request(event.text == root.hotkeys[7] ? Intent.mute
+                    : event.text == root.hotkeys[8] ? Intent.quieter : Intent.louder);
                 return accept;
             }
             // Alt+Enter also toggles fullscreen. The window filter sends it.
@@ -749,6 +757,8 @@ export component AppWindow inherits Window {
                         notice: root.screen.paused ? root.screen.notice : "";
                         reconnect: root.screen.paused && root.screen.pad-missing ? root.reconnect-hint : "";
                         enabled: !root.busy;
+                        volume: root.screen.volume;
+                        muted: root.screen.muted;
                         action(kind, text) => { root.room-action(kind, text); }
                     }
                 }

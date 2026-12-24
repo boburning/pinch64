@@ -20,6 +20,7 @@ mod sound;
 pub mod speed;
 pub mod stick_settings;
 pub mod toggles;
+pub mod volume;
 pub mod window;
 
 pub use portable::{PORTABLE_PROFILE, adopt, settle};
