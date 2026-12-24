@@ -5,9 +5,10 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 const RELEASES: &str = "https://api.github.com/repos/boburning/pinch64/releases?per_page=10";
@@ -16,6 +17,7 @@ const TAGS: &str = "https://api.github.com/repos/boburning/pinch64/tags?per_page
 const PAGE: &str = "https://github.com/boburning/pinch64/releases/tag/";
 /// What tools/package/player.py calls its manifests.
 const FORMAT: &str = "pinch64-player-candidate/";
+/// For the whole check.
 const PATIENCE: Duration = Duration::from_secs(15);
 /// Ten releases with their files and notes take about 300 KB.
 const LARGEST: u64 = 4 << 20;
@@ -97,30 +99,41 @@ pub fn commit(program: &Path) -> Option<String> {
     hash.then(|| commit.to_owned())
 }
 
-/// Ask GitHub. `None` if it gave no usable answer.
-pub fn check(commit: Option<&str>) -> Option<Found> {
+/// Without a feature for them, `ureq` goes past SOCKS proxies and those of the
+/// Windows settings, and shows an address that the player's browser hides.
+fn agent() -> Agent {
     let tls = TlsConfig::builder()
         .provider(TlsProvider::Rustls)
         .root_certs(RootCerts::PlatformVerifier)
         .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .build();
-    let agent = ureq::Agent::config_builder()
+    Agent::config_builder()
         .https_only(true)
-        .timeout_global(Some(PATIENCE))
         // GitHub wants a name. It says nothing about this computer.
         .user_agent("Pinch64")
         .tls_config(tls)
         .build()
-        .new_agent();
-    look(commit, |address| {
-        let request = agent
-            .get(address)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28");
-        let mut answer = request.call().ok()?;
-        let body = answer.body_mut().with_config().limit(LARGEST);
-        serde_json::from_slice(&body.read_to_vec().ok()?).ok()
-    })
+        .new_agent()
+}
+
+/// Ask GitHub. `None` if it gave no usable answer.
+pub fn check(commit: Option<&str>) -> Option<Found> {
+    let (agent, end) = (agent(), Instant::now() + PATIENCE);
+    look(commit, |address| get(&agent, address, end))
+}
+
+fn get(agent: &Agent, address: &str, end: Instant) -> Option<Value> {
+    let left = end.checked_duration_since(Instant::now())?;
+    let request = agent
+        .get(address)
+        .config()
+        .timeout_global(Some(left))
+        .build()
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    let mut answer = request.call().ok()?;
+    let body = answer.body_mut().with_config().limit(LARGEST);
+    serde_json::from_slice(&body.read_to_vec().ok()?).ok()
 }
 
 fn look(commit: Option<&str>, get: impl Fn(&str) -> Option<Value>) -> Option<Found> {
@@ -232,6 +245,61 @@ mod tests {
         let releases = json!([{"tag_name": "v0.1.0-preview.14", "draft": false}]);
         let half = |address: &str| (address == RELEASES).then(|| releases.clone());
         assert_eq!(look(Some(OLD), half), None);
+    }
+
+    /// Answers each connection with one body, a few bytes at a time.
+    fn slow_server(body: Vec<u8>, pause: Duration) -> String {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            while let Ok((mut guest, _)) = server.accept() {
+                let _ = guest.read(&mut [0; 4096]);
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                let _ = guest.write_all(head.as_bytes());
+                for part in body.chunks(body.len().div_ceil(20)) {
+                    if guest.write_all(part).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(pause);
+                }
+            }
+        });
+        address
+    }
+
+    #[test]
+    fn an_answer_has_to_come_in_time_over_https_and_fit() {
+        let soon = || Instant::now() + Duration::from_secs(10);
+        let direct = || Agent::config_builder().proxy(None).build().new_agent();
+        let quick = slow_server(b"[1, 2, 3, 4, 5]".to_vec(), Duration::ZERO);
+        assert_eq!(get(&direct(), &quick, soon()), Some(json!([1, 2, 3, 4, 5])));
+        // The player's own agent asks nobody without encryption.
+        assert_eq!(get(&agent(), &quick, soon()), None);
+        assert_eq!(get(&direct(), &quick, Instant::now()), None);
+
+        let slow = slow_server(b"[1, 2, 3, 4, 5]".to_vec(), Duration::from_millis(200));
+        let begun = Instant::now();
+        let end = begun + Duration::from_millis(300);
+        assert_eq!(get(&direct(), &slow, end), None);
+        assert!(begun.elapsed() < Duration::from_secs(2));
+
+        let mut large = vec![b' '; LARGEST as usize];
+        large.extend(b"[]");
+        let large = slow_server(large, Duration::ZERO);
+        assert_eq!(get(&direct(), &large, soon()), None);
+    }
+
+    #[test]
+    fn a_socks_proxy_is_not_bypassed() {
+        let server = slow_server(b"[]".to_vec(), Duration::ZERO);
+        let end = Instant::now() + Duration::from_secs(10);
+        // Nobody listens on this port.
+        for proxy in ["socks5://127.0.0.1:1", "socks4://127.0.0.1:1"] {
+            let proxy = Some(ureq::Proxy::new(proxy).unwrap());
+            let agent = Agent::config_builder().proxy(proxy).build().new_agent();
+            assert_eq!(get(&agent, &server, end), None);
+        }
     }
 
     #[test]

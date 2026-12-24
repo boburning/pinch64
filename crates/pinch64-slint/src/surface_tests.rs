@@ -4220,6 +4220,12 @@ fn update_row_on_home() {
     let asked = std::rc::Rc::new(std::cell::Cell::new(0));
     let count = asked.clone();
     ui.on_check_updates(move || count.set(count.get() + 1));
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let pages = opened.clone();
+    ui.on_open_page(move |page| {
+        pages.borrow_mut().push(page.to_string());
+        true
+    });
     ui.show().unwrap();
     settle();
     button(&ui, "Check for updates").invoke_accessible_default_action();
@@ -4257,33 +4263,56 @@ fn update_row_on_home() {
             UpdateStep::Failed,
             "",
             "Check for updates",
-            "GitHub didn’t answer. Check your internet connection, or try again later.",
+            "Couldn’t get an answer from GitHub. Check your internet connection, or try again later.",
         ),
     ] {
         ui.set_updates(view(step, page));
         settle();
         let row = button(&ui, caption);
         assert_eq!(row.accessible_description().unwrap(), text);
-        // On the page, and for a screen reader that is on the row already.
         if !text.is_empty() {
             let shown = ElementHandle::find_by_accessible_label(&ui, text).count();
-            assert_eq!(shown, 2, "{text}");
+            assert_eq!(shown, 1, "{text}");
         }
         // Only a release worth a visit is opened, and it isn't asked for.
         asked.set(0);
         row.invoke_accessible_default_action();
         assert_eq!(asked.get(), i32::from(page.is_empty()), "{caption}");
+        let expected: &[&str] = if page.is_empty() { &[] } else { &[page] };
+        assert_eq!(opened.take(), expected, "{caption}");
     }
 
-    // Nothing is said about it over a game.
-    ui.set_screen(Screen {
-        playing: true,
+    // The answer stays on Home, not over a game.
+    let count = |text: &str| ElementHandle::find_by_accessible_label(&ui, text).count();
+    let failed =
+        "Couldn’t get an answer from GitHub. Check your internet connection, or try again later.";
+    let screen = |home| Screen {
+        home,
+        playing: !home,
         ..Default::default()
-    });
+    };
+    ui.set_updates(view(UpdateStep::Failed, ""));
+    for (home, shown) in [(false, 0), (true, 1)] {
+        ui.set_screen(screen(home));
+        settle();
+        assert_eq!(count(failed), shown);
+    }
+
+    // Without a browser, the page's address is there until Home is left.
+    ui.on_open_page(|_| false);
+    ui.set_updates(view(UpdateStep::Newer, page));
     settle();
-    let text = "GitHub didn’t answer. Check your internet connection, or try again later.";
+    button(&ui, open).invoke_accessible_default_action();
+    settle();
+    let unopened = format!("Couldn’t open your browser. The page is {page}");
+    assert_eq!(count(&unopened), 1);
+    ui.set_screen(screen(false));
+    settle();
+    ui.set_screen(screen(true));
+    settle();
+    assert_eq!(count(&unopened), 0);
     assert_eq!(
-        ElementHandle::find_by_accessible_label(&ui, text).count(),
-        0
+        count("0.1.0-preview.15 is out. You have 0.1.0-preview.14."),
+        1
     );
 }

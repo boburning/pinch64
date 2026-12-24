@@ -259,7 +259,11 @@ does when you visit the release page, and the name Pinch64. Nothing about your
 games, your profile or your version is sent. A build that you made from source, or
 a package that was never published, is told the newest release only.
 
-If GitHub doesn't answer within 15 seconds, Home says so. Playing never waits
+The requests use the proxy of your environment variables or Windows settings. Your
+system checks GitHub's certificate, and Windows may ask the authority that issued
+it whether it still counts.
+
+If there is no answer within 15 seconds, Home says so. Playing never waits
 for it and needs no connection.
 
 ## Launch from another program

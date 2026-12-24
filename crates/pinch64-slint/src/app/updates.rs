@@ -9,8 +9,18 @@ use std::time::{Duration, Instant};
 use crate::updates::{self, Found};
 use crate::{AppWindow, UpdateStep, UpdateView};
 
-/// The second press of a double click must not reach the row's next action.
+/// The second press of a double click must not reach the row's next action,
+/// also where the system's own interval isn't known.
 const LEAST: Duration = Duration::from_millis(700);
+
+/// Wakes the window even if the check breaks.
+struct Wake<F: Fn()>(F);
+
+impl<F: Fn()> Drop for Wake<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
 
 /// The answer to the last request. Its thread can outlive the window, which
 /// never waits for it.
@@ -22,7 +32,8 @@ pub(super) struct Updates {
 
 impl Updates {
     pub(super) fn ask(&mut self, wake: impl Fn() + Send + 'static) {
-        self.ask_with(wake, || {
+        let least = super::confirmation_delay().map_or(LEAST, |it| it.max(LEAST));
+        self.ask_with(least, wake, || {
             let program = std::env::current_exe().ok();
             updates::check(program.as_deref().and_then(updates::commit).as_deref())
         });
@@ -30,6 +41,7 @@ impl Updates {
 
     fn ask_with(
         &mut self,
+        least: Duration,
         wake: impl Fn() + Send + 'static,
         check: impl FnOnce() -> Option<Found> + Send + 'static,
     ) {
@@ -44,11 +56,13 @@ impl Updates {
         };
         // Without a thread, the answer is that nobody will answer.
         let _ = thread::Builder::new().spawn(move || {
+            // Dropped last, after the answer or its sender.
+            let _wake = Wake(wake);
+            let answer = answer;
             let begun = Instant::now();
             let found = check();
-            thread::sleep(LEAST.saturating_sub(begun.elapsed()));
+            thread::sleep(least.saturating_sub(begun.elapsed()));
             let _ = answer.send(found);
-            wake();
         });
     }
 
@@ -149,21 +163,24 @@ mod tests {
     fn one_question_at_a_time_and_no_answer_within_a_double_click() {
         let mut updates = Updates::default();
         let (wake, woken) = mpsc::channel();
+        let least = Duration::from_millis(300);
         let begun = Instant::now();
-        updates.ask_with(move || wake.send(()).unwrap(), || None);
-        updates.ask_with(|| (), || unreachable!("asked twice"));
+        updates.ask_with(least, move || wake.send(()).unwrap(), || None);
+        updates.ask_with(least, || (), || unreachable!("asked twice"));
         updates.observe();
         assert_eq!(updates.view.step, UpdateStep::Asking);
         woken.recv().unwrap();
-        assert!(begun.elapsed() >= LEAST);
+        assert!(begun.elapsed() >= least);
         updates.observe();
         assert_eq!(updates.view.step, UpdateStep::Failed);
-        // It can be asked again, also after a check that broke.
-        updates.ask_with(|| (), || panic!("a broken check"));
-        while updates.view.step == UpdateStep::Asking {
-            updates.observe();
-            thread::sleep(Duration::from_millis(5));
-        }
+        // It can be asked again, also after a check that broke, which wakes
+        // the window too.
+        let (wake, woken) = mpsc::channel();
+        let woke = move || wake.send(()).unwrap();
+        updates.ask_with(Duration::ZERO, woke, || panic!("a broken check"));
+        assert_eq!(updates.view.step, UpdateStep::Asking);
+        woken.recv().unwrap();
+        updates.observe();
         assert_eq!(updates.view.step, UpdateStep::Failed);
     }
 }
