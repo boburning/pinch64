@@ -15,8 +15,8 @@ const SETTINGS: SettingsFile = SettingsFile {
     header: HEADER,
 };
 
-/// Keyboard controls in bridge bit order, the last one half tilt. Arrows use `<`, `>`, `v` and `^`,
-/// and both Enter keys use carriage return.
+/// Keyboard controls in bridge bit order, the last one half tilt. Arrows use
+/// `<`, `>`, `v` and `^`, and both Enter keys use carriage return.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Bindings(pub [u8; KEY_COUNT]);
 
@@ -75,12 +75,13 @@ impl Bindings {
     }
 
     /// Version 1 keys keep their controls. Half tilt takes the key of the
-    /// layout they come from, or else the first one that is free.
+    /// layout whose stick keys they have, or else the first one that is free.
     fn add_half_tilt(keys: &[u8; HALF_TILT]) -> Option<Self> {
-        let of_layout = [Layout::Default, Layout::LeftHand, Layout::RightHand]
+        let of_layout = [Layout::LeftHand, Layout::RightHand]
             .map(Self::layout)
             .into_iter()
-            .max_by_key(|layout| layout.0.iter().zip(keys).filter(|(a, b)| a == b).count())?
+            .find(|layout| layout.0[..4] == keys[..4])
+            .unwrap_or_default()
             .0[HALF_TILT];
         let free = std::iter::once(of_layout)
             .chain(b'A'..=b'Z')
@@ -150,6 +151,9 @@ mod tests {
             // A changed layout is still that layout.
             (b"ADSW1234 EZXQTGFHV", b'C'),
             (b"<>v^TGFHXCASZIKJD\r", b'B'),
+            // Only the stick tells the hand, not Space or Enter.
+            (b"SFDE5678 ZXCVTGHY\r", b'A'),
+            (b"SFWE5678 ZXCVTGHY\r", b'D'),
             // Every arrow, digit, Space and Enter, so only letters are left.
             (b"<>v^0123456789 \rDA", b'B'),
         ] {

@@ -2612,8 +2612,10 @@ fn quick_state_keys_and_notice() {
     guide.showing = true;
     guide.controls = true;
     guide.keys = slint::ModelRc::new(slint::VecModel::from(
-        std::iter::repeat_n("", 21)
-            .chain(["F2", "F1", "F9", "F10", "F11", "F7", "F3", "F4", "F5", "F6"])
+        std::iter::repeat_n("", 18)
+            .chain([
+                "<", "Tab", "F8", "F2", "F1", "F9", "F10", "F11", "F7", "F3", "F4", "F5", "F6",
+            ])
             .map(slint::SharedString::from)
             .collect::<Vec<_>>(),
     ));
@@ -2624,6 +2626,14 @@ fn quick_state_keys_and_notice() {
         &ui,
         "Press F2 to quick save or F1 to quick load. A quick save replaces the state in the current slot without asking. F3 changes the slot."
     ));
+    for line in [
+        "F11 or Alt+Enter switches fullscreen.",
+        "Hold Left with the stick keys to tilt the stick only half way, for example to walk.",
+        "Hold Tab to fast-forward or F8 for slow motion. Press Shift with either key to toggle it.",
+        "Hold F7 as the GameShark button. Only cheats made for that button use it.",
+    ] {
+        assert!(shown(&ui, line), "{line}");
+    }
     assert!(shown(
         &ui,
         "To quick save or load during frame advance or while running until a Pak change, pause first."
