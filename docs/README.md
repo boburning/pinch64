@@ -60,7 +60,6 @@ owns any later Discussions adoption.
 
 | Task | Start here |
 | --- | --- |
-| Look up expected behavior as scenarios | [Behavior specification](spec/README.md): Gherkin summaries of the guides, with implemented, unqualified, target and planned work marked |
 | Change CPU, translation or cache behavior | [Kernel CPU](ARCHITECTURE.md#kernel-address-error-test-profile), [TLB and caches](ARCHITECTURE.md#translation-caches-and-reservations), [execution engines](ARCHITECTURE.md#memory-code-and-execution) |
 | Change boot or device behavior | [Boot](ARCHITECTURE.md#cartridge-ipl3-handoff), [supported boot variants](ARCHITECTURE.md#supported-cartridge-boot-variants), [cartridge bus and devices](ARCHITECTURE.md#direct-cartridge-execution-test), [device section links](ARCHITECTURE.md#modeled-machine-profiles) |
 | Change renderer, host or adapter behavior | [Ownership](ARCHITECTURE.md#ownership), [graphics and restore](ARCHITECTURE.md#graphics-restore-and-persistence), [host session](ARCHITECTURE.md#cartridge-host-session), [desktop](../crates/pinch64-desktop/README.md), [libretro](../crates/pinch64-libretro/README.md), [Android](../crates/pinch64-android/README.md) |
@@ -83,6 +82,7 @@ owns any later Discussions adoption.
 | Apply the December 15 audit dispositions | [Speed, preview and compatibility follow-through](IMPLEMENTATION_PLAN.md#december-15-audit-follow-through), [audit record and proposals not adopted](audits/2026-12-15-roadmap.md) |
 | Review the December 22 native-builds proposal and what D33 accepted of it | [Proposed outcome, phases, gates and owner decisions](audits/2026-12-22-native-builds-proposal.md), [what the repository reuses, extends, freezes and removes](audits/2026-12-22-reuse-audit.md), [what D33 accepted](DECISIONS.md#d33-delivery-boundaries), [current D29/D30 direction](DECISIONS.md#d29-delivery-boundaries), [hybrid evidence](EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel) |
 | Review the December 23 execution architecture direction | [Design direction and how its inputs differed](audits/2026-12-23-execution-architecture.md), [accepted contracts](ARCHITECTURE.md#memory-code-and-execution), [what D33 authorizes](DECISIONS.md#d33-delivery-boundaries) |
+| Review the December 24 comparison with an idealized architecture | [Verdict, ranked changes and next slice](audits/2026-12-24-architecture-assessment.md), [the original proposal](audits/2026-12-24-architecture-proposal.md), [its Gherkin behavior snapshot](spec/README.md), which may differ from current behavior; the guides own the contracts |
 
 ## Find an implementation
 
