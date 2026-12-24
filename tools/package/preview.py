@@ -84,8 +84,15 @@ def follow(api, state, path, end, evidence):
         run = api.get(endpoint, conditional=True)
         if run is None:
             continue
+        request_id = state.get("request_id")
         if (not main_release(run) or ci.run_url(run) != url or
-                (state.get("request_id") and run["display_title"] != f"Preview {state['request_id']}")):
+                (request_id and run["event"] != "workflow_dispatch")):
+            raise RuntimeError("unexpected release attempt; inspect request state")
+        if request_id and run["display_title"] != f"Preview {request_id}":
+            # GitHub can return the workflow name before evaluating run-name.
+            # Wait on this exact dispatch without accepting the placeholder.
+            if run["status"] == "queued" and run["display_title"] == "Release":
+                continue
             raise RuntimeError("unexpected release attempt; inspect request state")
         evidence["workflow_sha"] = run["head_sha"]
         if run["status"] != "completed":
