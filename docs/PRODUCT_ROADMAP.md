@@ -397,6 +397,33 @@ replay and its first divergence. Label any realignment or changed inputs as
 a new comparison. Never move a snapshot across editions. Keep private games,
 recordings and saves local.
 
+### Checking progress and personalizing play
+
+The player features are optional after beta. Only the [E23 fixture](https://github.com/boburning/pinch64/issues/1956)
+starts as a near-term experiment. Preserve ordinary offline launch without
+preparation. Keep private inputs local and use no new service.
+
+- **Check progress before switching.** If E23 earns the extra work,
+  [M6-31](https://github.com/boburning/pinch64/issues/1958) lets a player
+  check a disposable copy before importing a save or updating. Show which
+  slot, objective and recovery steps worked. Never adopt the test's writes.
+  Compare with the existing backup and preview workflow.
+- **Teach a prompt by example.** In [M6-30](https://github.com/boburning/pinch64/issues/1957),
+  mark a prompt to annotate and the same icon to leave alone. Seek scenes
+  where possible rules disagree. Show the current binding beside the original
+  only when the context is clear. Try HUD placement or texture replacement
+  only after this transfers to an unrelated engine.
+- **Follow local seats.** After ordinary rooms qualify, compare a manual
+  crop with [M6-20](https://github.com/boburning/pinch64/issues/420) following
+  the local players during split-screen play. Choose before joining. Restore
+  the full picture for shared menus, results or uncertain assignments.
+  Preserve critical cues, shared audio, room rules and guest behavior.
+- **Reproduce a mod conflict.** [M6-25](https://github.com/boburning/pinch64/issues/499)
+  defines the promised effect. [M6-29](https://github.com/boburning/pinch64/issues/1947)
+  can compare the original, each change alone and a supported combination
+  from independent starts. Refuse invalid patch orders. Show a reproducible
+  failure without promising general compatibility or automatic merging.
+
 ## Public presence and release delivery
 
 The [generated public site](https://boburning.github.io/pinch64/) presents the
@@ -551,7 +578,11 @@ declared PC desktop/libretro path and the existing milestone scope.
 | Evaluate later | HDR, VRR certification, encoder/streaming suite and interpolation | M6-20 qualifies native cadence, display recovery and capture first; prefer existing capture tools. Evaluate advanced presentation by visual, latency and guest-behavior evidence. Scoped game-specific widescreen/FPS pilots are planned in M6-25, separate from interpolation. |
 | Defer | Universal movies, cross-version deterministic guarantees, arbitrary remote scripting, TAS editor and hardware playback | Confirm deterministic observation and restore, establish a small movie scope and validate input-poll correspondence on actual hardware. Revisit after verified community use and agreed integrity rules. |
 | Evaluate later | Automatic camera and object tracking | Reconsider for M6-20 if tracking across cuts, occlusion and reused addresses beats simple viewport and address rules on unseen scenes without changing guest state. |
-| Evaluate later | Formally verified optimization and instruction synthesis | Reconsider for a measured hotspot on an authorized path when an independent check covers effects, faults, timing and continuation, and a candidate can beat hand tuning end to end. Respect [D33](DECISIONS.md#d33-delivery-boundaries). |
+| Evaluate later | Finding a route out of a possible softlock | Once scoped M6-01 rules and isolated replay work, try a small authored puzzle against a static hint. Require a concrete replay from the declared start. A search timeout cannot prove the player is trapped. |
+| Evaluate later | Scheduling around controller reads | After sustained full speed, compare M4-04 host scheduling with simple late polling. Keep guest timing fixed. Require a measured latency win without worse tail latency or sound. Separate host timestamps from physical response. |
+| Evaluate later | Profile-guided native code layout | After a native path proves useful and instruction fetch limits it, compare layout by call frequency with compiler defaults on held-out scenes. Include preparation, startup and fallback costs. |
+| Evaluate later | Local models for game analysis | When independent checks are practical, try suggesting counterexamples to a rule on authored cases. Beat manual and deterministic search on total review cost and missed errors. Keep private data local. A suggestion cannot validate itself. |
+| Evaluate later | Formally verified optimization and instruction synthesis | Start with a measured hotspot on an authorized path, such as one RSP vector sequence. Independently verify effects, faults, timing and continuation. Require an end-to-end gain over hand tuning. Respect [D33](DECISIONS.md#d33-delivery-boundaries). |
 | Evaluate later | Automatically generated enhancements | First show M6-25 can detect unintended gameplay and timing changes on unseen routes, refuse incompatible revisions and restore the original behavior. |
 | Evaluate later | Whole-game semantic reconstruction | Reconsider only if narrow M6-01 rules transfer between engines and stay cheaper to validate and maintain than direct checks. |
 | Evaluate later | Automated coaching | First show that verified hints improve unaided performance beyond M6-28 retry and ghost controls, with no false explanations on held-out cases. |
