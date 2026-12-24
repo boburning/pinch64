@@ -109,6 +109,13 @@ def source(row, memory):
     if (control > 0x1FFFF or (control & 3) not in (2, 3) or not 0 < width <= 4095
             or not 3 <= vi[6] <= 1021 or vi[4] > 1023 or vi[10] >> 17 >= (vi[6] + 1) // 2):
         raise Refusal("need an active 16-bit or 32-bit VI source")
+    # As in the host's readback check, exclude negative starts.
+    # VideoInterface::decode_vi_registers moves the source offset when it
+    # clips the top or left, without shortening the vertical sample count.
+    left, top, bottom = (128, 44, 620) if vi[6] > 550 else (108, 34, 514)
+    x, y = vi[9] >> 16, vi[10] >> 16
+    if not (left <= x < left + 640 and top <= y < bottom and (vi[10] & 1023) >= y + 2):
+        raise Refusal("clipped VI start or empty scanout window")
     size = 2 if (control & 3) == 2 else 4
     columns = source_extent(vi[9], vi[12], 1)
     lines = source_extent(vi[10], vi[13], 2)

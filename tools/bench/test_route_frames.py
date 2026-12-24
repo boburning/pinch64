@@ -144,6 +144,35 @@ class Counts(unittest.TestCase):
         with self.assertRaisesRegex(Refusal, "overlap"):
             measure(report([(A, "a"), (C, "a"), (A + 1280, "b")]))
 
+    def test_clipping_can_shift_the_last_sample_into_the_next_buffer(self):
+        # At half step, 236 nominal lines use rows 0..117. Starting at
+        # half-line 32 instead of 34 adds 512 to Y without shortening the
+        # scan, so the last center sample is in row 118. It aliases the next
+        # buffer in the first case and falls past 4 MiB in the second.
+        for origin in (A + 118 * 1280, (4 << 20) - 118 * 1280):
+            run = report([(A, "a"), (origin, "b")])
+            for row in run["fields"]:
+                vi = row["vi_memory"]["registers"]
+                vi[10], vi[13] = word(0x002001f8), word(512)
+            with self.subTest(origin=origin), self.assertRaises(Refusal):
+                measure(run)
+
+    def test_visible_start_of_ntsc_and_pal_windows(self):
+        for sync, left, top, bottom in [(525, 108, 34, 514), (625, 128, 44, 620)]:
+            for x, y, end in [(left, top, bottom), (left - 1, top, bottom),
+                              (left, top - 1, bottom), (left, top, top + 1),
+                              (left + 640, top, bottom), (left, bottom, bottom + 4)]:
+                run = report()
+                for row in run["fields"]:
+                    vi = row["vi_memory"]["registers"]
+                    vi[6] = word(sync)
+                    vi[9], vi[10] = word(x << 16 | x + 128), word(y << 16 | end)
+                if (x, y, end) == (left, top, bottom):
+                    self.assertEqual(measure(run)["frames"], 1)
+                else:
+                    with self.subTest(x=x, y=y, end=end), self.assertRaises(Refusal):
+                        measure(run)
+
     def test_half_width_with_an_offset_and_expansion_memory(self):
         # 640 positions at half step use 320 columns. The source starts
         # one line in, so the 237 lines occupy 238 strides from the origin.

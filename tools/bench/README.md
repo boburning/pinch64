@@ -2183,7 +2183,10 @@ Use full VI strides through the last sampled row. For each axis, the extent
 is one plus the integer part of `(offset + (positions - 1) * step) / 1024`
 from the VI scale register. Use the active window in pixels horizontally
 and in lines vertically, rounding a partial line up. Columns must fit the
-stride. This tests separation, without tracing drawing or filter reads.
+stride. The window must start on the visible canvas and span at least one
+line. A start before the left or top edge can shift the source coordinates
+when the renderer clips it. This tests separation, without tracing drawing
+or filter reads.
 
 On success the command exits 0 and prints one `pinch64-route-frames`
 version 1 JSON object. The span rate is `frames * 93750000 / guest_ticks`,
