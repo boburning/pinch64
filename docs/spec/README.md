@@ -84,7 +84,7 @@ for failures and limits, `@nfr` for a quality requirement. Area tags such as
   guide states.
 - **Maintain a scenario only for an ongoing use.** None has one yet. The
   [assessment](../audits/2026-12-24-architecture-assessment.md#6-the-gherkin-catalogue)
-  lists the candidates, the tests that already cover them and when a
+  lists the candidates, which tests cover them already and when a
   maintained set would be worth it. Such a set goes in a separate folder,
   `docs/spec/maintained/`, and is tagged `@maintained`. Each scenario there
   names its owning contract and the automated test or manual procedure that
