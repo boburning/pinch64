@@ -523,8 +523,8 @@ are on. They can't be changed during the game.
 
 **Esc**, **Menu** or Back on the gamepad pauses the game on both computers, and
 both get a small menu. Either can resume or restart the game for everyone, or
-end it for the players on that computer. While a game is saving to its
-Controller Pak it does not restart, and says so. Losing the gamepad of controller 1
+end it for the players on that computer. A game known to
+need its Controller Pak does not restart while it saves there, and says so. Losing the gamepad of controller 1
 pauses it too, if it was the only gamepad on that computer and you kept that
 setting on. Save states, frame advance, fast-forward,
 slow motion and the GameShark button do not work here. Screenshots and
@@ -547,8 +547,14 @@ so; host it again to go on.
 
 Everyone's controls answer about 33 ms late, so that they reach the other
 computer in time. On a slow connection, measured before the game starts, that
-is longer, and the pause menu says how much. It does not change during a
-game.
+is longer. It does not change during a game. The pause menu says how much it
+is, and how long the connection takes to the other computer and back.
+
+The two games run in step, so the slower side sets the speed. If the game ran
+below 95% of its speed in the last seconds, the pause menu says so, and whether
+this computer, the other one, both or the connection is too slow. If Pinch64
+can't tell, it says that instead. When the game stands still because the other
+computer does not keep up, the message on the game says so too.
 
 The computers connect directly and nothing goes through a server. Pinch64
 looks for games only while that list is open, and can be found only while it

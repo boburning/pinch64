@@ -619,6 +619,30 @@ impl Room {
         self.link.with(|ledger| ledger.rests_from)
     }
 
+    /// Tell the other player how much of the time that the game has this
+    /// computer lately needed to run it, in percent. Above 100 it is too slow.
+    pub fn set_load(&mut self, percent: u8) {
+        self.link.with(|ledger| ledger.load = percent);
+    }
+
+    /// The same of the other player's computer, once it said so.
+    pub fn their_load(&self) -> Option<u8> {
+        self.link
+            .with(|ledger| (ledger.their_load != 0).then_some(ledger.their_load))
+    }
+
+    /// Whether the other player has every controller of this one's. If this
+    /// player still waits for it, its computer is behind and not the link.
+    pub fn flushed(&self) -> bool {
+        self.link.with(|ledger| ledger.flushed())
+    }
+
+    /// About how long a message takes to the other player and back, once
+    /// one came from it.
+    pub fn round_trip(&self) -> Option<Duration> {
+        self.link.round_trip()
+    }
+
     /// Whether the link is cut: nothing was heard of the other player for
     /// some seconds. The game waits, and goes on where it stood when the
     /// link comes back, or when this player [goes on](Self::go_on) alone.

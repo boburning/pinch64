@@ -83,10 +83,11 @@ fn usable(digest: [u8; 32], medium: Medium, capacity: usize, bytes: &[u8]) -> bo
 /// Whether the game can start again now with its Pak in controller 1. Not
 /// while a game known to need it writes a note there.
 pub(crate) fn can_restart(session: &pinch64_host::CartridgeSession) -> bool {
-    let digest = session.cartridge_sha256();
-    session
-        .controller_pak()
-        .is_none_or(|pak| usable(digest, Medium::Pak, CONTROLLER_PAK_BYTES, pak))
+    restartable(session.cartridge_sha256(), session.controller_pak())
+}
+
+fn restartable(digest: [u8; 32], pak: Option<&[u8; CONTROLLER_PAK_BYTES]>) -> bool {
+    pak.is_none_or(|pak| usable(digest, Medium::Pak, CONTROLLER_PAK_BYTES, pak))
 }
 
 /// One of the files and what the room starts with from it, if anything.
@@ -346,10 +347,12 @@ mod tests {
         let check = |digest, card: &[u8]| usable(digest, Medium::Pak, CONTROLLER_PAK_BYTES, card);
         assert!(check(known, &card[..]) && check([0; 32], &card[..]));
         assert!(!check([0; 32], &card[1..]));
+        assert!(restartable(known, Some(&card)) && restartable(known, None));
         // Neither index table matches its checksum any more.
         card[0x10b] ^= 1;
         card[0x20b] ^= 1;
         assert!(!check(known, &card[..]) && check([0; 32], &card[..]));
+        assert!(!restartable(known, Some(&card)) && restartable([0; 32], Some(&card)));
     }
 
     #[test]

@@ -676,6 +676,19 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   each way on loopback, a host at a fixed delay of 2 waited at every request,
   and with 50 ms both ran 49 requests a second. At the fitted 5 and 8 neither
   waited in 369 requests.
+- **Speed.** The games run in step, so the slower side sets the speed of
+  both. Every datagram says in a byte how much of the time that the game has
+  the sender's computer needed to run it, over the last two seconds of play:
+  all but the rests that keep the pace and the waits for the other player. A
+  game below 95% of its speed is slow because of each computer that needed 98%
+  or more. If neither did, it is the link if at least half of the missing time
+  went into waits for the other player and the way explains them: with a delay
+  of `d`, `d` + 1 requests take at least one trip and the work on one request.
+  Otherwise it is not known: that can be a link or a computer that stood still
+  now and then.
+  A wait of a quarter second is left out of that. If the other player
+  has acknowledged every entry by then and gives none itself, its computer is
+  behind. If not, that or the link can be the reason.
 - **Pause.** Either player can ask for one in an entry. Both stand still
   after the request where that entry applies, without another message. The
   first further entry of either player resumes both, so one that lags may
@@ -688,10 +701,10 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   a pause. Both reset their console after the request where that entry
   applies. As after any reset, the cartridge keeps its save and clock, which
   are the same on both sides. Asked for twice before it comes, it comes once.
-  While a game known to need its Controller Pak writes to it, as the bytes of
-  the Pak say, neither resets and both go on.
   The requests keep counting, so entries on the way apply after the reset,
-  and the checks go on from those before.
+  and the checks go on from those before. While a game known to need its
+  Controller Pak writes to it, as the bytes of the Pak say, neither resets
+  and both go on.
 - **Check.** Every entry also carries 32 bits that stand for what its
   player's machine did before it: the CPU's general registers, program
   counter and clock after each request, and all the sound it made. Two

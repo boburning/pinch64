@@ -16,6 +16,7 @@ use pinch64_room::{
     Arrival, Asked, Code, Door, Error, Guest, Host, Invite, KNOCKS, Offer, Reason, Room, Saves,
 };
 
+use super::tempo::{Other, Slow, Tempo};
 use super::*;
 use crate::progress::together::{self, Together};
 
@@ -175,6 +176,14 @@ pub struct RoomView {
     pub delay: u32,
     /// The game stands still until the other player's controllers arrive.
     pub waiting: bool,
+    /// What it waits for is the other player's computer, which has all it
+    /// needs. Otherwise nothing says yet whether that or the link is late.
+    pub behind: bool,
+    /// About how many milliseconds a message takes to the other player and
+    /// back, once known.
+    pub round_trip: Option<u32>,
+    /// The game did not keep its speed lately.
+    pub slow: Option<Slow>,
     /// The link to the other player is cut. The game stands still, and goes
     /// on when the link is back or this player goes on alone.
     pub away: bool,
@@ -687,6 +696,7 @@ fn play_in(
         pacer: Pacer::new(60.0),
         mixer: Mixer::default(),
         repaying: false,
+        tempo: Tempo::new(Instant::now()),
         hold: false,
     };
     let mut deadline = Instant::now();
@@ -775,6 +785,7 @@ struct Run {
     mixer: Mixer,
     /// See `Active::repaying`.
     repaying: bool,
+    tempo: Tempo,
     /// This player asked for a pause and did not take it back.
     hold: bool,
 }
@@ -877,6 +888,7 @@ impl Run {
         self.hold = false;
         self.pacer = Pacer::new(60.0);
         self.repaying = false;
+        self.tempo = Tempo::new(Instant::now());
         Stand::Over
     }
 
@@ -907,6 +919,7 @@ impl Run {
         let ready = machine.restart();
         self.pacer = Pacer::new(60.0);
         self.repaying = false;
+        self.tempo = Tempo::new(Instant::now());
         let mut output = exchange.output.lock().unwrap();
         output.vulkan = VulkanDevice::attached(&machine.session);
         output.retire_frame(&machine.session);
@@ -963,6 +976,7 @@ impl Run {
             output.problem = Problem::Room(RoomProblem::Parted);
             if let Some(view) = &mut output.room {
                 view.waiting = false;
+                view.behind = false;
                 view.away = false;
             }
             drop(output);
@@ -992,11 +1006,27 @@ impl Run {
             }
             self.mixer.deliver(&exchange.audio, &batches);
         }
+        #[cfg(test)]
+        thread::sleep(Duration::from_millis(exchange.drag.load(Ordering::Relaxed)));
         let field = outcome == CartridgeField::Field;
         let frame = field.then(|| Frame::take(&mut machine.session));
         let end = Instant::now();
-        let decision = self.pacer.advance_at(pace_for(ticks - before), end);
+        let pace = pace_for(ticks - before);
+        let decision = self.pacer.advance_at(pace, end);
         self.repaying = !decision.late.is_zero() && !decision.rebased;
+        let departed = room.departed();
+        let other = || match departed {
+            Some(_) => Other::default(),
+            None => Other {
+                load: room.their_load(),
+                round_trip: room.round_trip(),
+                delay: room.delay(),
+            },
+        };
+        let judged = self.tempo.step(pace, decision.delay, other, end);
+        if let Some((load, _)) = judged {
+            room.set_load(load);
+        }
         {
             let mut output = exchange.output.lock().unwrap();
             output.guest_ticks = ticks;
@@ -1009,14 +1039,20 @@ impl Run {
             {
                 // Hashing the whole machine takes a debug build far longer
                 // than running the request.
-                let due = output.room_trace.len() % 16 == 15;
+                let slowed = exchange.drag.load(Ordering::Relaxed) != 0;
+                let due = !slowed && output.room_trace.len() % 16 == 15;
                 let state = due.then(|| machine.session.machine().state_digest());
                 output.room_trace.push((ports, state));
             }
             if let Some(view) = &mut output.room {
                 view.waiting = false;
+                view.behind = false;
                 view.away = room.away();
-                view.departed = room.departed();
+                view.departed = departed;
+                if let Some((_, slow)) = judged {
+                    view.slow = slow;
+                    view.round_trip = room.round_trip().map(|it| it.as_millis() as u32);
+                }
                 view.unkept = machine.unkept();
             }
             if let CartridgeField::Halted(halt) = &outcome {
@@ -1053,7 +1089,8 @@ impl Run {
         room: &mut Room,
     ) -> Option<Ports> {
         let since = Instant::now();
-        let mut told = false;
+        // Whether the other computer is known to be behind.
+        let mut told = None;
         // A pause can have shown it already.
         let mut shown = {
             let output = exchange.output.lock().unwrap();
@@ -1061,6 +1098,11 @@ impl Run {
         };
         loop {
             if let Some(ports) = room.take(LOOK) {
+                match told {
+                    // That it stood still does not say how fast it runs.
+                    Some(_) => self.tempo = Tempo::new(Instant::now()),
+                    None => self.tempo.wait(since.elapsed()),
+                }
                 return Some(ports);
             }
             match requests.try_recv() {
@@ -1068,11 +1110,15 @@ impl Run {
                 Ok(action) if self.asked(&action, room) => {}
                 Ok(_) | Err(mpsc::TryRecvError::Disconnected) => return None,
             }
-            if !told && since.elapsed() >= NOTICED_WAIT {
-                told = true;
-                keep(exchange, wake, machine, room);
+            let behind = room.flushed();
+            if told != Some(behind) && since.elapsed() >= NOTICED_WAIT {
+                if told.is_none() {
+                    keep(exchange, wake, machine, room);
+                }
+                told = Some(behind);
                 if let Some(view) = &mut exchange.output.lock().unwrap().room {
                     view.waiting = true;
+                    view.behind = behind;
                 }
                 wake();
             }
@@ -1141,6 +1187,7 @@ mod tests {
             pacer: Pacer::new(60.0),
             mixer: Mixer::default(),
             repaying: false,
+            tempo: Tempo::new(Instant::now()),
             hold: false,
         };
         assert!(run.asked(&Action::Pause, &mut room));

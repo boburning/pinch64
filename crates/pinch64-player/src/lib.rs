@@ -52,7 +52,7 @@ pub use player::{
     InputSampling, MenuCommand, NativeActivity, Observation, PacingHealth, PakChoice,
     PakPreference, PakResult, Pending, Phase, Picture, Player, PortPlan, Presence, Problem,
     Recovery, Revision, RoomKnock, RoomPlan, RoomProblem, RoomProgress, RoomSeat, RoomStart,
-    RoomView, StateResult, UndoLoad, VulkanDevice, WorkerRun, cheat_file,
+    RoomView, Slow, SlowCause, StateResult, UndoLoad, VulkanDevice, WorkerRun, cheat_file,
 };
 pub use progress::{
     CopiedCards, ImportError, RecoveryPaths, SaveFault, SaveMedium, WriteStatus, foreign_profile,

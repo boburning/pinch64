@@ -7,6 +7,8 @@ import { Theme } from "theme.slint";
 
 export enum RoomAction { show, back, host, here, there, cheats, start, find, knock, join, let-in, turn-away, resume, alone, restart, gamepads, end }
 export enum RoomBegin { together, save, beginning }
+// What slows a game with another player down.
+export enum RoomSlow { here, there, both, link, unknown }
 export enum RoomStep { closed, choose, finding, hosting, joining }
 export struct RoomPanelView {
     step: RoomStep,
@@ -46,13 +48,21 @@ export struct RoomPanelView {
     // The other player paused it.
     theirs: bool,
     waiting: bool,
+    // The other player's computer is what the game waits for.
+    behind: bool,
     // The connection to the other player is lost, and the game stands still.
     away: bool,
     // This player hosts, and the progress can't be written.
     unkept: bool,
-    // Milliseconds that the controls answer late, if a slow connection needs
-    // more than usual.
+    // Milliseconds that everyone's controls answer late, and whether a slow
+    // connection needs more than usual.
     late: int,
+    stretched: bool,
+    // Milliseconds to the other player and back, or -1 if that isn't known.
+    round-trip: int,
+    // Percent of its speed that the game kept lately, or 0 if it kept it all.
+    speed: int,
+    slow: RoomSlow,
     departed: bool,
 }
 
@@ -91,6 +101,17 @@ export global RoomMessages {
         count == 1 ? @tr("You are player {}.", first)
             : count == 2 ? @tr("On this computer, you are players {} and {}.", first, second)
             : @tr("On this computer, you are players {}, {} and {}.", first, second, third)
+    }
+    pure public function waiting(behind: bool) -> string {
+        behind ? @tr("Waiting for the other player’s computer, which is behind…")
+            : @tr("Waiting for the other player…")
+    }
+    pure public function slow(speed: int, cause: RoomSlow) -> string {
+        cause == RoomSlow.here ? @tr("The game only reached {}% of its speed, because this computer is too slow for it.", speed)
+            : cause == RoomSlow.there ? @tr("The game only reached {}% of its speed, because the other player’s computer is too slow for it.", speed)
+            : cause == RoomSlow.both ? @tr("The game only reached {}% of its speed, because both computers are too slow for it.", speed)
+            : cause == RoomSlow.link ? @tr("The game only reached {}% of its speed, because the connection is too slow. Host the game again so that Pinch64 measures the connection anew.", speed)
+            : @tr("The game only reached {}% of its speed. Pinch64 can’t tell whether the connection or a computer held it up.", speed)
     }
     out property <string> from-save: @tr("The game started from the host’s saved progress.");
     out property <string> cheats-on: @tr("Cheats are on for everyone.");
@@ -535,7 +556,7 @@ export component RoomMenu inherits Frame {
                     : root.room.departed ? @tr("The other player is gone. You can keep playing without them.")
                     : root.away && root.room.paused ? @tr("The game is paused. This computer is trying to reach the other player again.")
                     : root.away ? @tr("The game stands still while this computer tries to reach the other player again. It then goes on where it stopped.")
-                    : root.room.waiting ? @tr("Waiting for the other player…")
+                    : root.room.waiting ? RoomMessages.waiting(root.room.behind)
                     : !root.room.paused ? @tr("Pausing for everyone…")
                     : root.room.theirs ? @tr("The other player paused the game. Anyone can resume it.")
                     : @tr("The game is paused for everyone. Anyone can resume it.");
@@ -550,8 +571,19 @@ export component RoomMenu inherits Frame {
                 color: Theme.secondary;
             }
             if root.room.joined != "" && !root.stopped : Line { text: root.room.joined; }
+            if root.room.speed != 0 && !root.stopped : Line {
+                text: RoomMessages.slow(root.room.speed, root.room.slow);
+            }
             if root.room.late != 0 && !root.stopped : Line {
-                text: @tr("The connection was slow at the start, so your controls answer about {} ms late.", root.room.late);
+                text: root.room.stretched
+                    ? @tr("The connection was slow at the start, so everyone’s controls answer about {} ms late.", root.room.late)
+                    : @tr("Everyone’s controls answer about {} ms late.", root.room.late);
+                color: Theme.secondary;
+            }
+            if root.room.round-trip >= 0 && !root.room.departed && !root.away && !root.stopped : Line {
+                text: root.room.round-trip == 0
+                    ? @tr("The connection takes less than 1 ms to the other player and back.")
+                    : @tr("The connection takes about {} ms to the other player and back.", root.room.round-trip);
                 color: Theme.secondary;
             }
             if root.reconnect != "" : Line { text: root.reconnect; }
