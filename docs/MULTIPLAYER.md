@@ -706,7 +706,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   and with cheats apart from that again. A
   room only replaces a file once the game changed what is in it, so waiting for
   a guest or playing without saving loses nothing, and the replaced progress
-  is retained as for any save. A damaged file and its backups are moved aside
+  is retained as for any save. A game that uses both can so go on with one
+  of them older than the other, if it changed only one since. A damaged file and its backups are moved aside
   first, when the player chose to go on without them.
 
   Only what both machines agree on is written: a request counts once the

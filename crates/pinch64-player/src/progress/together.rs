@@ -64,9 +64,20 @@ fn paths(profile: &Path, image: &CartridgeImage, cheats: bool, medium: Medium) -
 /// Whether a room puts a Controller Pak in controller 1: if the game has no
 /// save on its cartridge, or is known to need one. The player is not asked,
 /// because a game that can't use it goes on without.
-fn has_pak(image: &CartridgeImage) -> bool {
-    let known = AutoPak::for_cartridge(image.sha256())[0];
-    image.save_capacity().is_none() || known == AutoPak::ControllerSave
+fn has_pak(cartridge: Option<usize>, known: AutoPak) -> bool {
+    cartridge.is_none() || known == AutoPak::ControllerSave
+}
+
+/// Whether the game can go on from these bytes. A game known to need a Pak
+/// can format one that it left while it wrote a note.
+fn usable(digest: [u8; 32], medium: Medium, capacity: usize, bytes: &[u8]) -> bool {
+    let known = AutoPak::for_cartridge(digest)[0] == AutoPak::ControllerSave;
+    bytes.len() == capacity
+        && (medium == Medium::Cartridge
+            || !known
+            || bytes
+                .try_into()
+                .is_ok_and(|card| AutoPak::can_mount_card(digest, card)))
 }
 
 /// One of the files and what the room starts with from it, if anything.
@@ -94,7 +105,8 @@ pub(crate) fn open(
     if let Some(((_, start), own)) = cartridge.as_mut().zip(own) {
         *start = Some(own);
     }
-    let pak = has_pak(image)
+    let known = AutoPak::for_cartridge(image.sha256())[0];
+    let pak = has_pak(image.save_capacity(), known)
         .then(|| open(CONTROLLER_PAK_BYTES, Medium::Pak))
         .transpose()?;
     Ok([cartridge, pak])
@@ -107,13 +119,14 @@ fn open_medium(
     capacity: usize,
     medium: Medium,
 ) -> Result<Opened, Problem> {
+    let usable = |bytes: &[u8]| usable(image.sha256(), medium, capacity, bytes);
     let paths = |cheats| paths(&progress.profile, image, cheats, medium);
     let mut file = SaveFile::open(paths(cheats), capacity)
         .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
     let damaged = match &file.committed {
         Some(bytes) => {
             file.history = SaveHistory::for_mounted_media(&file.path, bytes);
-            bytes.len() != capacity
+            !usable(bytes)
         }
         None => has_history(&file.path)
             .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?,
@@ -122,7 +135,7 @@ fn open_medium(
         RoomStart::Save | RoomStart::Beginning => None,
         RoomStart::Together => {
             let ordinary = cheats.then(|| paths(false).data);
-            last(&file, ordinary.as_deref(), capacity).map_err(|error| {
+            last(&file, ordinary.as_deref(), capacity, usable).map_err(|error| {
                 report_error!("read the last game together: {error}");
                 Problem::Room(RoomProblem::Kept)
             })?
@@ -142,7 +155,12 @@ fn open_medium(
 
 /// The progress to go on from. With cheats, the first time, that is a copy of
 /// the `ordinary` progress without.
-fn last(file: &SaveFile, ordinary: Option<&Path>, capacity: usize) -> io::Result<Option<Save>> {
+fn last(
+    file: &SaveFile,
+    ordinary: Option<&Path>,
+    capacity: usize,
+    usable: impl Fn(&[u8]) -> bool,
+) -> io::Result<Option<Save>> {
     let kept = match (&file.committed, ordinary) {
         (Some(bytes), _) => Some(bytes.clone()),
         (None, _) if has_history(&file.path)? => return Err(lost()),
@@ -154,7 +172,7 @@ fn last(file: &SaveFile, ordinary: Option<&Path>, capacity: usize) -> io::Result
         },
         (None, None) => None,
     };
-    if kept.as_ref().is_some_and(|bytes| bytes.len() != capacity) {
+    if kept.as_ref().is_some_and(|bytes| !usable(bytes)) {
         return Err(io::Error::other("the game can't use it"));
     }
     Ok(kept)
@@ -295,6 +313,64 @@ mod tests {
         let (mut together, save) = cartridge.unwrap();
         together.begin(save.as_deref().unwrap_or(&[0; 512]));
         (together, save)
+    }
+
+    #[test]
+    fn a_pak_is_for_games_that_need_one() {
+        assert!(has_pak(None, AutoPak::Empty));
+        assert!(has_pak(None, AutoPak::OptionalRumble));
+        assert!(has_pak(Some(512), AutoPak::ControllerSave));
+        assert!(!has_pak(Some(512), AutoPak::Empty));
+        assert!(!has_pak(Some(512), AutoPak::OptionalRumble));
+    }
+
+    #[test]
+    fn a_half_written_pak_of_a_known_game_is_not_used() {
+        // Free64Doom v0.23, from the table of recommendations.
+        let known = [
+            0x0c, 0x80, 0x36, 0xb2, 0x17, 0x62, 0x28, 0xe8, 0xa9, 0xfd, 0xfc, 0xed, 0x91, 0x87,
+            0x99, 0xb0, 0x73, 0xc7, 0x55, 0xab, 0x5a, 0xa7, 0x6b, 0x93, 0xdd, 0x05, 0x62, 0x45,
+            0xc1, 0xc3, 0x6f, 0xbe,
+        ];
+        assert_eq!(AutoPak::for_cartridge(known)[0], AutoPak::ControllerSave);
+        let mut card = pinch64_host::new_controller_pak(5);
+        let check = |digest, card: &[u8]| usable(digest, Medium::Pak, CONTROLLER_PAK_BYTES, card);
+        assert!(check(known, &card[..]) && check([0; 32], &card[..]));
+        assert!(!check([0; 32], &card[1..]));
+        // Neither index table matches its checksum any more.
+        card[0x10b] ^= 1;
+        card[0x20b] ^= 1;
+        assert!(!check(known, &card[..]) && check([0; 32], &card[..]));
+    }
+
+    #[test]
+    fn a_game_can_keep_progress_on_both_media() {
+        let folder = tempfile::tempdir().unwrap();
+        let progress = RoomProgress {
+            profile: folder.path().to_owned(),
+            start: RoomStart::Together,
+        };
+        let open = |capacity, medium| {
+            open_medium(&progress, &image(), false, capacity, medium)
+                .ok()
+                .unwrap()
+        };
+        let both = || {
+            [
+                open(512, Medium::Cartridge),
+                open(CONTROLLER_PAK_BYTES, Medium::Pak),
+            ]
+        };
+        for round in 1..3u8 {
+            for ((mut together, start), capacity) in both().into_iter().zip([512, 0x8000]) {
+                let last = start.unwrap_or_else(|| vec![0; capacity].into());
+                assert_eq!(last[..], vec![round - 1; capacity]);
+                together.begin(&last);
+                together.follow(&vec![round; capacity], u32::MAX);
+                together.flush(u32::MAX);
+                assert!(!together.failed());
+            }
+        }
     }
 
     #[test]
