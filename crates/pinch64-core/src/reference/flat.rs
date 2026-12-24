@@ -24,8 +24,8 @@
 //!   Reference steps neither read nor change them;
 //! * integer multiplies and divides, floating-point operations, CACHE, a load
 //!   whose register the next word names and a store before another load or
-//!   store take the clocks that the core charges for them on their own.
-//!   Waits between floating-point instructions are not counted;
+//!   store take the clocks that the core charges for them. The crate's README
+//!   lists what is simpler;
 //! * the FPU Inexact flag is not maintained by the engine;
 //! * the CPU runs a slice of up to [`Contract::slice`] ticks, then the RSP
 //!   runs to the same time, then the devices due by then act. A slice ends
@@ -232,7 +232,7 @@ pub struct FlatStats {
     /// Instruction lines filled.
     pub fills: u64,
     pub data_fills: u64,
-    /// Time in instructions that others of them took beyond one.
+    /// Time beyond one for each instruction, line fills apart.
     pub stalls: u64,
     pub steps: u64,
     /// Reference steps by primary opcode.
@@ -1049,7 +1049,7 @@ impl Machine {
         };
         let exit = engine.burst(&mut burst);
         let (fills, data_fills, stalls) = (burst.fills, burst.data_fills, burst.stalls);
-        // Fills take time, but only instructions count as retired.
+        // Fills and waits take time, but only instructions count as retired.
         let time = (left - burst.left).cast_unsigned();
         let count = time
             - fills * u64::from(burst.fill_instructions)

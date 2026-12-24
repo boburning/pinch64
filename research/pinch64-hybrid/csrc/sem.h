@@ -135,7 +135,8 @@ AI int is_store(u32 w) {
   return (op >= 0x28 && op <= 0x2e) || op == 0x39 || op == 0x3d || op == 0x3f;
 }
 AI int is_transfer(u32 w) {
-  return is_load(w) || is_store(w) || w >> 26 == 0x31 || w >> 26 == 0x35;
+  const u32 op = w >> 26;  // The first two are LDL and LDR.
+  return op == 0x1a || op == 0x1b || is_load(w) || is_store(w) || op == 0x31 || op == 0x35;
 }
 
 // What W waits for the word after it, outside a delay slot: a load if that
@@ -145,8 +146,13 @@ AI u32 waits(u32 w, u32 next) {
   if (is_load(w)) {
     const u32 rt = (w >> 16) & 31;
     const int first = ((next >> 21) & 31) == rt, second = ((next >> 16) & 31) == rt;
-    if (rt == 0 || op == 2 || op == 3 || op == 0x2f) return 0;
-    return op == 0x11 ? second && ((next >> 21) & 31) < 8 : first || second;
+    switch (rt == 0 ? 2 : op) {
+      case 2: case 3: return 0;  // J, JAL
+      case 0x10: case 0x11: return second && ((next >> 21) & 31) < 8;
+      case 0x31: case 0x35: case 0x39: case 0x3d: return first;  // rt is an FPR.
+      case 0x2f: return first && ((next >> 16) & 31) == 5;
+      default: return first || second;
+    }
   }
   return is_store(w) && is_transfer(next);
 }
@@ -822,9 +828,10 @@ AI int op_2f(FIELDS) {
   switch (rt) {
     case 0x00: stall(c, 5);  // Index Invalidate, and then as Index Store Tag
     case 0x08: *code = 0; break;
+    case 0x05: stall(c, 5); break;  // Index Load Tag
     case 0x10: if (*code == (pa >> 5) + 1) *code = 0; break;  // Hit Invalidate
-    // Index Writeback Invalidate. Changed lines in a row take 21 ticks each
-    // with a loop of four instructions.
+    // Index Writeback Invalidate. The core takes 10 for a changed line on its
+    // own and 17 for each of a row of them with a loop of four instructions.
     case 0x01: stall(c, *data & CHANGED ? 17 : 6); *data = 0; break;
     case 0x09: *data = 0; break;
     case 0x0d: *data = ((pa >> 4) + 1) | CHANGED; break;  // Create Dirty Exclusive

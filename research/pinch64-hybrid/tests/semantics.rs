@@ -562,9 +562,9 @@ fn operation_wait(word: u32, probe: &FlatProbe, status: u32) -> i64 {
 fn next_wait(word: u32, next: u32) -> i64 {
     let loads = |word: u32| matches!(word >> 26, 0x20..=0x27 | 0x37);
     let stores = |word: u32| matches!(word >> 26, 0x28..=0x2e | 0x39 | 0x3d | 0x3f);
-    let floats = |word: u32| matches!(word >> 26, 0x31 | 0x35);
+    let others = |word: u32| matches!(word >> 26, 0x1a | 0x1b | 0x31 | 0x35);
     if stores(word) {
-        return i64::from(loads(next) || stores(next) || floats(next));
+        return i64::from(loads(next) || stores(next) || others(next));
     }
     let register = word >> 16 & 31;
     if !loads(word) || register == 0 {
@@ -572,8 +572,10 @@ fn next_wait(word: u32, next: u32) -> i64 {
     }
     let (rs, rt) = (next >> 21 & 31, next >> 16 & 31);
     i64::from(match next >> 26 {
-        2 | 3 | 0x2f => false,
-        0x11 => rs < 8 && rt == register,
+        2 | 3 => false,
+        0x2f => rs == register && rt == 5,
+        0x10 | 0x11 => rs < 8 && rt == register,
+        0x31 | 0x35 | 0x39 | 0x3d => rs == register,
         _ => rs == register || rt == register,
     })
 }
@@ -639,6 +641,7 @@ fn check_time(
                                 _ => 0,
                             };
                         }
+                        0x05 => left -= 5, // Index Load Tag
                         // Hit Invalidate, for data also with Writeback.
                         0x10 if *code == at / 32 + 1 => *code = 0,
                         0x11 if hit => *data = 0,
@@ -953,9 +956,80 @@ fn cache_operations_make_the_next_use_of_a_line_pay() {
     }
 }
 
+/// Each pair runs once with every line held, so that only its waits and the two
+/// instructions take time. The expected waits are written out from the
+/// VR4300 manual's 4.6.5 and 4.6.7 and the core's measured cases.
+#[test]
+fn a_word_waits_for_the_one_after_it() {
+    let load = |base, rt| i(0x23, base, rt, 0);
+    let addu = |rd: u32, rs: u32, rt: u32| rs << 21 | rt << 16 | rd << 11 | 0x21;
+    let double = |fd: u32, fs: u32, ft: u32, function: u32| {
+        0x4620_0000 | ft << 16 | fs << 11 | fd << 6 | function
+    };
+    for (name, first, next, wait) in [
+        ("a use as rs", load(1, 6), addu(7, 6, 5), 1),
+        ("a use as rt", load(1, 6), addu(7, 5, 6), 1),
+        ("another register", load(1, 6), addu(6, 5, 7), 0),
+        ("the zero register", load(1, 0), addu(7, 0, 0), 0),
+        ("a base", load(1, 8), i(0x31, 8, 6, 0), 1),
+        ("an FPR of the same number", load(1, 6), i(0x31, 1, 6, 0), 0),
+        (
+            "a stored FPR of that number",
+            load(1, 6),
+            i(0x39, 1, 6, 0),
+            0,
+        ),
+        ("MTC1", load(1, 6), 0x4480_0000 | 6 << 16, 1),
+        ("a stored value", load(1, 6), i(0x2b, 1, 6, 0), 1),
+        ("Index Load Tag", load(1, 6), i(0x2f, 6, 5, 0), 1 + 5),
+        ("Hit Writeback", load(1, 6), i(0x2f, 6, 0x19, 0), 0),
+        ("LUI's target", load(1, 6), i(0x0f, 0, 6, 1), 1),
+        ("a loaded FPR", i(0x31, 1, 6, 0), addu(7, 6, 6), 0),
+        ("a load after a store", i(0x2b, 1, 5, 0), load(1, 6), 1),
+        (
+            "a store after a store",
+            i(0x2b, 1, 5, 0),
+            i(0x2b, 1, 5, 4),
+            1,
+        ),
+        ("LDC1 after SDC1", i(0x3d, 1, 6, 0), i(0x35, 1, 8, 0), 1),
+        ("ADDU after a store", i(0x2b, 1, 5, 0), addu(7, 5, 5), 0),
+        ("DDIV", addu(7, 5, 5), 1 << 21 | 5 << 16 | 0x1e, 68),
+        ("DIV", addu(7, 5, 5), 5 << 21 | 5 << 16 | 0x1a, 36),
+        ("MULTU", addu(7, 5, 5), 5 << 21 | 5 << 16 | 0x19, 4),
+        ("DIV.D", 0, double(4, 2, 2, 3), 57),
+        ("ADD.D", 0, double(4, 2, 2, 0), 2),
+        ("MUL.D", 0, double(4, 2, 2, 2), 7),
+        ("MUL.D by zero", 0, double(4, 2, 0, 2), 1),
+        ("MOV.D", 0, double(4, 2, 0, 6), 0),
+    ] {
+        for prepare in [false, true] {
+            let mut bench = Bench::new(prepare, None);
+            let mut probe = blank(CODE);
+            write(&mut probe.ram, CODE, &[first, next, 0x1000_ffff, 0]);
+            probe.gpr[1] = DATA as i32 as u64;
+            // What the first word loads is a base too.
+            write(&mut probe.ram, DATA, &[DATA]);
+            probe.gpr[5] = 3;
+            probe.fpr[2] = 1.1f64.to_bits();
+            if prepare {
+                bench.prepare(&probe, &[CODE]);
+            }
+            bench.fetched[(CODE as usize & 0x1fff_ffff) / FETCH_LINE % FETCH_LINES] =
+                (CODE & 0x1fff_ffff) / FETCH_LINE as u32 + 1;
+            bench.data[(DATA as usize & 0x1fff_ffff) / DATA_LINE % DATA_LINES] =
+                (DATA & 0x1fff_ffff) / DATA_LINE as u32 + 1;
+            let native = bench.engine.counters().native;
+            let end = bench.burst(&mut probe, 500);
+            assert_eq!(end, (FlatExit::Idle, 2, 498 - wait), "{name}, {prepare}");
+            assert_eq!(bench.engine.counters().native > native, prepare, "{name}");
+        }
+    }
+}
+
 /// Prepared code starts a block only if its time cannot run out within it.
-/// Here six CACHE operations drop the block's own line each time, and every
-/// line is absent at first.
+/// Here six CACHE operations drop the block's own line each time, every line is
+/// absent at first, and the longest waits of each kind follow one another.
 #[test]
 fn prepared_code_ends_a_burst_where_the_interpreter_does() {
     let words = [
@@ -966,6 +1040,10 @@ fn prepared_code_ends_a_burst_where_the_interpreter_does() {
         i(0x2f, 2, 0x10, 0),
         i(0x2f, 2, 0x10, 0),
         i(0x2f, 2, 0x10, 0),
+        1 << 21 | 1 << 16 | 0x1e, // DDIV
+        0x4622_1103,              // DIV.D
+        i(0x2b, 1, 6, 0),
+        i(0x2f, 1, 0x19, 0),
         2 << 26 | (CODE >> 2) & 0x03ff_ffff,
         i(0x2b, 1, 6, 0x20),
     ];
@@ -975,7 +1053,8 @@ fn prepared_code_ends_a_burst_where_the_interpreter_does() {
     probe.gpr[1] = DATA as i32 as u64;
     probe.gpr[2] = CODE as i32 as u64;
     benches[1].prepare(&probe, &[CODE]);
-    for left in 1..120 {
+    probe.fpr[2] = 1.1f64.to_bits();
+    for left in 1..600 {
         let [interpreted, prepared] = benches.each_mut().map(|bench| {
             bench.fetched.fill(0);
             bench.data.fill(0);
@@ -1027,5 +1106,26 @@ fn code_beside_deferred_output_runs_and_code_under_it_waits() {
         bench.deferred = usize::MAX;
         assert_eq!(bench.burst(&mut probe, 98).0, FlatExit::Idle);
         assert_eq!(probe.gpr[6], 30);
+
+        // So does a load, before it has run, for the word that decides its wait.
+        write(
+            &mut probe.ram,
+            entry,
+            &[i(0x23, 1, 6, 0), i(ADDIU, 6, 6, 3)],
+        );
+        probe.gpr[1] = DATA as i32 as u64;
+        probe.pc = entry as i32 as u64;
+        let mut bench = Bench::new(prepare, None);
+        if prepare {
+            bench.prepare(&probe, &[entry]);
+        }
+        bench.map[CODE as usize >> 12] |= NO_READ | GUARD_READ;
+        bench.deferred = (entry as usize & 0x1fff_ffff) + 4;
+        let wait = FlatExit::Publish {
+            physical: (entry & 0x1fff_ffff) + 4,
+            store: false,
+        };
+        assert_eq!(bench.burst(&mut probe, 100), (wait, 0, 100));
+        assert_eq!(probe.pc as u32, entry);
     }
 }
