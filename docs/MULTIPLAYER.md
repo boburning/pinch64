@@ -756,7 +756,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   own file, and the terms name the result and the patch. Save states and the
   speed controls do not work in a room.
   A write that fails leaves the last file as it is and is tried again: every
-  10 seconds in play, and every 2 seconds in a pause or after a stop.
+  10 seconds in play, and every 2 seconds in a pause, in a longer wait for the
+  other player or after a stop.
   `RoomView::unkept` tells the host's player, who is asked before the end of the
   game loses that progress.
 - **Cheats.** The host's cheat codes are in its terms, and the guest takes

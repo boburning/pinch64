@@ -30,6 +30,8 @@ const PORTS: usize = 4;
 /// How long a guest without an invitation has its code in sight in the game.
 /// The players compare it by talking.
 const COMPARE: Duration = Duration::from_secs(20);
+/// As long as the buttons of a question wait, too.
+const SETTLED: Duration = Duration::from_millis(700);
 
 #[derive(Default)]
 pub(super) struct Rooms {
@@ -47,6 +49,9 @@ pub(super) struct Rooms {
     search: Option<RoomSearch>,
     /// What it found, as the panel shows it.
     found: Rc<VecModel<SharedString>>,
+    /// When this player was last asked whether to, or tried to close the window
+    /// just after.
+    asked: Option<Instant>,
     /// This player ends the game although its progress can't be written.
     lose: bool,
     /// The menu opened because the link was cut, and closes with that.
@@ -452,8 +457,23 @@ impl Desktop {
         if self.view.phase == Phase::Playing {
             self.player.request(Action::Pause);
         }
+        // The link coming back does not answer it.
+        self.rooms.cut = false;
         self.rooms.view.losing = true;
+        self.rooms.asked = Some(Instant::now());
         true
+    }
+
+    /// Whether the window can close now, or this player is asked first. A
+    /// second click or a held key is not an answer yet.
+    pub(super) fn may_close(&mut self) -> bool {
+        let now = Instant::now();
+        let early = |at: Instant| now.duration_since(at) < SETTLED;
+        if self.rooms.view.losing && self.rooms.asked.is_some_and(early) {
+            self.rooms.asked = Some(now);
+            return false;
+        }
+        !self.ask_to_lose()
     }
 
     /// The player knows that progress is lost, and need not be told.
@@ -1943,6 +1963,11 @@ mod tests {
         assert!(!asks() && host.ui.get_room().menu);
         close();
         assert!(asks() && !host.app.borrow().closing);
+        // Not by a double click.
+        close();
+        assert!(asks() && !host.app.borrow().closing);
+        let before = Instant::now() - 2 * SETTLED;
+        host.app.borrow_mut().rooms.asked = Some(before);
         close();
         assert!(host.app.borrow().closing);
         // As if the last try had been the first to fail.

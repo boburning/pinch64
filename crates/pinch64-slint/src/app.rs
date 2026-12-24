@@ -431,7 +431,7 @@ impl Desktop {
                 return CloseRequestResponse::HideWindow;
             };
             let mut desktop = state.borrow_mut();
-            desktop.closing = !desktop.ask_to_lose();
+            desktop.closing = desktop.may_close();
             desktop.observe(&ui, false);
             CloseRequestResponse::KeepWindowShown
         });
@@ -974,7 +974,7 @@ impl Desktop {
                 self.message = SharedString::default();
             }
         } else if next.quit_requested {
-            self.closing = true;
+            self.closing = self.closing || self.may_close();
         }
         // A game with another player ends whether its progress could be written
         // or not. When it could not, say so before the window goes, if the player

@@ -516,7 +516,8 @@ patch and download agree, uses it for that game only and does not store it.
 If the host's computer can't write the progress, for example because its disk
 is full, the last progress that it wrote stays, and the game and its menu say
 so. Pinch64 keeps trying, and asks before **End game** or closing the window
-would lose what is not saved.
+would lose what is not saved. Closing it again then ends the game and closes
+the window.
 
 To play with cheats, the host first chooses **Add cheats…** and a
 [cheat file](#play-a-game-with-cheats), turns on the ones to use, and then

@@ -1115,6 +1115,8 @@ impl Run {
         let since = Instant::now();
         // Whether the other computer is known to be behind.
         let mut told = None;
+        // When the progress was last written, or could not be.
+        let mut kept: Option<Instant> = None;
         // A pause can have shown it already.
         let mut shown = {
             let output = exchange.output.lock().unwrap();
@@ -1138,10 +1140,12 @@ impl Run {
                 Ok(_) | Err(mpsc::TryRecvError::Disconnected) => return None,
             }
             let behind = room.flushed();
-            if told != Some(behind) && since.elapsed() >= NOTICED_WAIT {
-                if told.is_none() {
-                    keep(exchange, wake, machine, room.agreed());
-                }
+            let noticed = since.elapsed() >= NOTICED_WAIT;
+            if noticed && kept.is_none_or(|at| machine.unkept() && at.elapsed() >= RETRY) {
+                keep(exchange, wake, machine, room.agreed());
+                kept = Some(Instant::now());
+            }
+            if told != Some(behind) && noticed {
                 told = Some(behind);
                 if let Some(view) = &mut exchange.output.lock().unwrap().room {
                     view.waiting = true;
