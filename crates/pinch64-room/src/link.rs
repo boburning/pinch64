@@ -252,7 +252,16 @@ impl Link {
                     (at, endpoint)
                 }
                 Err(error) => {
-                    let _ = sender.send(Err(Error::Setup(format!("{address}: {error}"))));
+                    // Windows keeps some ports for itself.
+                    let taken = matches!(
+                        error.kind(),
+                        std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+                    );
+                    let _ = sender.send(Err(if taken && address.port() != 0 {
+                        Error::Port(address.port())
+                    } else {
+                        Error::Setup(format!("{address}: {error}"))
+                    }));
                     return;
                 }
             };
