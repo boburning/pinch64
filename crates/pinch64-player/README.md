@@ -281,8 +281,16 @@ For cartridge saves and cards, compare the active file with the last
 known bytes before publishing changed progress. Closing also rechecks
 previously published data. An external replacement can block closing even
 when the guest has made no further change. Report the affected medium,
-keep the session for retry and let independent media save. A failed
-write to the clock alone still allows the game to end. Clock control and
+keep the session for retry and let independent media save.
+
+If storage fills before replacement during solo play, keep the warning
+and wait one second of host time before automatically retrying that file.
+Other files can still save. Use the latest guest bytes at each attempt.
+Ending the session or choosing **Retry save and end** rechecks immediately.
+A conflict or a failed directory sync after replacement keeps its usual
+checks without that delay.
+
+A failed write to the clock alone still allows the game to end. Clock control and
 block 1 are protected progress. Clock time follows the loaded state.
 During play the service retries the initial write and changes to the
 clock settings. Ordinary close also tries to save the resulting time.
@@ -291,8 +299,9 @@ and end…** leaves the clock out and skips that last attempt. A wrong-length
 `.rtc` stays untouched and unused. In that case the clock starts at
 local time and runs without saving.
 
-A Game Boy save follows the cartridge rules. A RAM change is written at
-the next field. A timer change alone is written as the session ends, and
+A Game Boy save follows the cartridge rules. The service tries to write
+a RAM change at the next field unless the file is waiting for space.
+A timer change alone is written as the session ends, and
 the footer's write time is never compared, so a session that changed
 nothing rewrites nothing. A cartridge without a file gets one at the
 guest's first RAM change, or as the session ends if a timer is all it

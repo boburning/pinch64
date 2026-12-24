@@ -437,6 +437,32 @@ fn a_failed_write_blocks_and_is_retried() {
 }
 
 #[test]
+fn one_full_transfer_pak_does_not_delay_another_and_copy_rechecks_both() {
+    let scratch = scratch("game-boy-full");
+    let game = counter_game(&scratch, 2);
+    let battery = game_boy_rom(&scratch, "battery.gb", 0x03, 2);
+    let timer = game_boy_rom(&scratch, "timer.gb", 0x10, 2);
+    let profile = scratch.0.join("profile");
+    let roms = [Some(battery.as_path()), None, Some(timer.as_path()), None];
+    let (mut session, mut owner) = boot_transfer(&game, &profile, roms).unwrap();
+    run_until(&mut session, |session| first_byte(session, 2) == 1);
+
+    // The failed first save reverted to its original bytes before retry.
+    // Its status stays pending while the other port publishes changed RAM.
+    let busy = &mut owner.game_boys[0].as_mut().unwrap().file;
+    busy.retry_sync = true;
+    busy.retry_at = Some(Instant::now() + Duration::from_secs(3600));
+    let failure = owner.sync(&session).unwrap_err();
+    assert!(failure.blocks());
+    assert_eq!(failure.status.full, 1 << GAME_BOY_SLOT);
+    assert!(!save_of(&profile, &battery).exists());
+    assert_eq!(fs::read(save_of(&profile, &timer)).unwrap()[0], 1);
+
+    owner.close_game_boys(&session).unwrap();
+    assert_eq!(fs::read(save_of(&profile, &battery)).unwrap(), vec![0; RAM]);
+}
+
+#[test]
 fn ending_by_copy_first_writes_each_game_boy_save_or_keeps_the_session() {
     let scratch = scratch("game-boy-close");
     let game = counter_game(&scratch, 0);
