@@ -208,7 +208,15 @@ export component AppWindow inherits Window {
     // The browser didn't open for the page of a release, on this visit.
     private property <bool> page-unopened;
     private property <bool> at-home: root.screen.home;
-    changed at-home => { root.page-unopened = false; }
+    // What a screen reader says of it: each answer when it comes, wherever
+    // focus is, and not again after a game. A description of the button would
+    // make Orca say it twice and is silent in NVDA when it changes.
+    private property <string> update-news;
+    changed update-text => { root.update-news = root.at-home ? root.update-text : ""; }
+    changed at-home => {
+        root.page-unopened = false;
+        root.update-news = "";
+    }
     private property <string> update-text: root.page-unopened ? @tr("Couldn’t open your browser. The page is {}", root.updates.page)
         : root.updates.step == UpdateStep.newest ? @tr("You have the newest release, {}.", root.updates.newest)
         : root.updates.step == UpdateStep.newer ? @tr("{} is out. You have {}.", root.updates.newest, root.updates.own)
@@ -997,9 +1005,6 @@ export component AppWindow inherits Window {
                                     caption: root.updates.step == UpdateStep.asking ? @tr("Checking for updates…")
                                         : root.updates.page != "" ? @tr("Open the page of {}…", root.updates.newest)
                                         : @tr("Check for updates");
-                                    // Orca speaks it when it changes under focus, so
-                                    // an announcement would say it twice.
-                                    description: root.update-text;
                                     enabled: !root.busy;
                                     clicked => {
                                         // The app ignores a press while it asks.
@@ -1039,6 +1044,8 @@ export component AppWindow inherits Window {
             }
         }
     }
+
+    Announcement { text: root.update-news; }
 
     // A hotkey result such as "State saved" is shown over the game or on
     // the pause menu, away from focus. A new announcer speaks it, so each

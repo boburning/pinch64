@@ -99,8 +99,9 @@ pub fn commit(program: &Path) -> Option<String> {
     hash.then(|| commit.to_owned())
 }
 
-/// Without a feature for them, `ureq` goes past SOCKS proxies and those of the
-/// Windows settings, and shows an address that the player's browser hides.
+/// Without a feature for them, `ureq` goes past SOCKS proxies and the one of
+/// the Windows settings, and shows an address that the player's browser hides.
+/// It still knows no setup scripts and no list with a proxy for each protocol.
 fn agent() -> Agent {
     let tls = TlsConfig::builder()
         .provider(TlsProvider::Rustls)

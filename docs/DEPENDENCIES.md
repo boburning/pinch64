@@ -314,17 +314,17 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   `rcgen` crates that nothing builds.
 - **Update check.** The Slint player sends one or two HTTPS requests to
   GitHub's public API when the player asks for updates, and none otherwise.
-  `ureq` blocks one background thread. It follows the proxy variables and the
-  Windows proxy setting, and without `socks-proxy` it would go past a SOCKS
-  proxy without a word. It uses the `rustls` and `aws-lc-rs` that rooms
-  already bring and turns on `tls12` and `logging` of `rustls`. Rooms still
-  name TLS 1.3, and nothing collects a log. The operating system decides which
-  certificates it trusts: its verifier on Windows, the certificate files of
-  the distribution on Linux. New crates in the player are `ureq`,
-  `ureq-proto`, `utf8-zero`, `http`, `httparse`, `rustls-platform-verifier`,
-  on Linux `rustls-native-certs` and `openssl-probe`, and on Windows `winreg`,
-  all MIT or Apache-2.0. `Cargo.lock` also records crates for Apple, Android
-  and browser targets.
+  `ureq` blocks one background thread. It follows the proxy variables and a
+  single proxy address in the Windows settings, and without `socks-proxy` it
+  would go past a SOCKS proxy without a word. It uses the `rustls` and
+  `aws-lc-rs` that rooms already bring and turns on `tls12` and `logging` of
+  `rustls`. Rooms still name TLS 1.3, and nothing collects a log. The
+  operating system decides which certificates it trusts: its verifier on
+  Windows, the certificate files of the distribution on Linux. New crates in
+  the player are `ureq`, `ureq-proto`, `utf8-zero`, `http`, `httparse`,
+  `rustls-platform-verifier`, on Linux `rustls-native-certs` and
+  `openssl-probe`, and on Windows `winreg`, all MIT or Apache-2.0.
+  `Cargo.lock` also records crates for Apple, Android and browser targets.
 - **CPU and RSP compilation.** RSP blocks (`native-rsp`) are built by default
   into the desktop, libretro and standalone player and run by default on x86-64; CPU
   compilation stays opt-in.

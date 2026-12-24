@@ -4269,10 +4269,11 @@ fn update_row_on_home() {
         ui.set_updates(view(step, page));
         settle();
         let row = button(&ui, caption);
-        assert_eq!(row.accessible_description().unwrap(), text);
+        // A second voice beside the announcement.
+        assert_eq!(row.accessible_description().unwrap(), "");
         if !text.is_empty() {
             let shown = ElementHandle::find_by_accessible_label(&ui, text).count();
-            assert_eq!(shown, 1, "{text}");
+            assert_eq!(shown, 2, "{text}");
         }
         // Only a release worth a visit is opened, and it isn't asked for.
         asked.set(0);
@@ -4282,7 +4283,7 @@ fn update_row_on_home() {
         assert_eq!(opened.take(), expected, "{caption}");
     }
 
-    // The answer stays on Home, not over a game.
+    // Home still shows the answer after a game, but doesn't say it again.
     let count = |text: &str| ElementHandle::find_by_accessible_label(&ui, text).count();
     let failed =
         "Couldn’t get an answer from GitHub. Check your internet connection, or try again later.";
@@ -4305,7 +4306,7 @@ fn update_row_on_home() {
     button(&ui, open).invoke_accessible_default_action();
     settle();
     let unopened = format!("Couldn’t open your browser. The page is {page}");
-    assert_eq!(count(&unopened), 1);
+    assert_eq!(count(&unopened), 2);
     ui.set_screen(screen(false));
     settle();
     ui.set_screen(screen(true));
