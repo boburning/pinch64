@@ -11,14 +11,15 @@
 
 use std::time::Duration;
 
-/// How many requests an average is about, against single late entries.
-const ENOUGH: u32 = 32;
+/// How many requests a verdict is about.
+const ENOUGH: usize = 32;
 /// About how long a request lasts.
 const REQUEST: Duration = Duration::from_nanos(1_000_000_000 / 60);
 /// Less than this apart is even, in milliseconds.
 const EVEN: f64 = 6.;
-/// A request takes at most a 200th longer, which the sound can follow.
-const STRETCH: u32 = 200;
+/// A request takes at most a 400th longer. That is half of what the sound can
+/// be slowed down by, so its queue does not run dry meanwhile.
+const STRETCH: u32 = 400;
 
 /// This player's part in that.
 #[derive(Default)]
@@ -26,8 +27,7 @@ pub(super) struct Reserve {
     /// The first controllers after a start or a pause can be older than the
     /// game, so these requests don't count.
     skip: u32,
-    requests: u32,
-    sum: f64,
+    margins: Vec<f64>,
     /// How far this player still has to fall back.
     back: Duration,
     /// The game has just started or a cut link came back, so the game may
@@ -52,8 +52,9 @@ impl Reserve {
     }
 
     /// Count the margin of a request, in milliseconds. Once there are enough,
-    /// give their average for the other player and compare it with what that
-    /// one said last.
+    /// give their median for the other player and compare it with what that
+    /// one said last. A single moment in which a computer stood still does
+    /// not change it.
     pub(super) fn count(
         &mut self,
         margin: Option<f64>,
@@ -65,18 +66,18 @@ impl Reserve {
             self.skip -= 1;
             return None;
         }
-        self.requests += 1;
-        self.sum += margin;
-        if self.requests < ENOUGH {
+        self.margins.push(margin);
+        if self.margins.len() < ENOUGH {
             return None;
         }
-        let ours = self.sum / f64::from(self.requests);
-        (self.requests, self.sum) = (0, 0.);
+        self.margins.sort_unstable_by(f64::total_cmp);
+        let ours = self.margins[ENOUGH / 2];
+        self.margins.clear();
         // Falling back by one gives this player one more and the other one
         // less.
         let ahead = theirs.map_or(0., |theirs| f64::from(theirs) - ours);
         self.back = match ahead > EVEN {
-            // A margin can't be more than the delay, whatever they say.
+            // Never by more than the delay, whatever they say.
             true => Duration::from_secs_f64(ahead / 2e3).min(REQUEST * delay),
             false => Duration::ZERO,
         };
@@ -134,10 +135,10 @@ mod tests {
     #[test]
     fn the_player_ahead_falls_back_until_both_have_the_same_reserve() {
         for apart in [100., -100., 30., 0.] {
-            let (left, waits, longest) = play(apart, Reserve::new, 60);
+            let (left, waits, longest) = play(apart, Reserve::new, 90);
             assert!(left.abs() < 6., "{apart}: {left}");
             assert_eq!(waits, 0);
-            assert!(longest <= 0.084, "{longest}");
+            assert!(longest <= 0.042, "{longest}");
             // A start does it before two seconds are over.
             let (left, ..) = play(apart, Reserve::starting, 2);
             assert!(left.abs() < 6., "{apart}: {left}");

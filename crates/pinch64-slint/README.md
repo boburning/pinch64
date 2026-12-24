@@ -91,7 +91,7 @@ once you move it.
 To update, close Pinch64 and copy the application's whole folder as a backup.
 Extract the new version to a new folder, or put the new AppImage in one, and
 start it from there once you have moved `Pinch64-profile`,
-`pinch64-portable.txt` and your own files over from the old folder. To go back,
+`pinch64-portable.txt` and your own files to the same places in it. To go back,
 move them the same way. Saves and settings stay, but a save state may not load in another
 version. If the old version doesn't accept something from the new one, use the
 backup, which has the progress from before the update.

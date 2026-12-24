@@ -1146,6 +1146,32 @@ fn both_players_know_how_the_other_one_is_doing() {
     assert!(!ours.flushed() && !ours.away());
 }
 
+/// The margin is that of the entry which the taken request needs.
+#[test]
+fn a_player_knows_how_early_the_controllers_were_there() {
+    let (_cable, mut ours, mut theirs) = cabled();
+    ours.submit(Default::default());
+    ours.take(SOON).unwrap();
+    assert_eq!(ours.margin(), None, "the first requests need none");
+    assert_eq!(step(&mut theirs, 0), expected(0, 2));
+    for request in 1..4 {
+        both(&mut ours, &mut theirs, request);
+    }
+    // Requests 4 and 5 need what the other player gave at 2 and 3.
+    std::thread::sleep(Duration::from_millis(60));
+    for _ in 4..6 {
+        ours.submit(Default::default());
+        ours.take(SOON).unwrap();
+        let early = ours.margin().unwrap();
+        assert!((50.0..2e3).contains(&early), "{early}");
+    }
+    ours.submit(Default::default());
+    assert_eq!(ours.take(Duration::from_millis(60)), None);
+    theirs.submit(Default::default());
+    ours.take(SOON).unwrap();
+    assert!(ours.margin().unwrap() <= -60.);
+}
+
 /// Either player can go on alone. The other one's program can have ended
 /// without a word.
 #[test]

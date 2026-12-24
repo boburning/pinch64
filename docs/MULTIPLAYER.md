@@ -689,16 +689,18 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   begin, and that stays as the start left it, so one player could wait at
   every late entry while the other had time to spare. Every datagram now also
   says how early the receiver's entries lately arrived. The player that has
-  less of it makes its requests up to 0.5% longer until both have the same,
-  and right after a start or a cut link stands still once for all of it. Two
+  less of it makes its requests up to 0.25% longer until both have the same.
+  Right after a start or a cut link it stands still once instead, as far as it
+  isn't late itself. Jitter can make both fall back in turn, by a fraction of
+  that. Two
   players in network namespaces of one computer, joined by a virtual Ethernet
-  with 70 ms each way, jitter with a deviation of 20 ms and 3% loss, ran 2,070
-  requests of an authored guest at a delay of 13 like this:
+  with 70 ms each way, jitter with a deviation of 20 ms and 3% loss, ran about
+  2,050 requests of an authored guest, at a delay of 13 before and 12 after:
 
   | | Waits over 16 ms, host and guest | Sound breaks, host and guest |
   | --- | --- | --- |
   | Before | 343 and 0 | 114 and 5 |
-  | Shared | 9 and 14 | 8 and 7 |
+  | Shared | 37 and 7 | 12 and 5 |
 
   The guest's own sound breaks about 5 times in that time without a network.
 - **Speed.** The games run in step, so the slower side sets the speed of
