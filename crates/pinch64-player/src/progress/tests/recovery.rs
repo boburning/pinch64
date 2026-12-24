@@ -258,7 +258,10 @@ fn selected_previous_generation_survives_rotation_and_cold_loads() {
     let mut save = Occupied::new("recovery-prune");
     save.source = save.previous(&SELECTED);
     fs::create_dir(save.source.parent().unwrap()).unwrap();
-    for (index, bytes) in [SELECTED, [1; 512], [2; 512], [3; 512]].iter().enumerate() {
+    for (index, bytes) in [SELECTED, [1; 512], [2; 512], [3; 512], [4; 512]]
+        .iter()
+        .enumerate()
+    {
         let mut file = File::create_new(save.previous(bytes)).unwrap();
         file.write_all(bytes).unwrap();
         file.set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000 + index as u64 * 60))
@@ -268,6 +271,10 @@ fn selected_previous_generation_survives_rotation_and_cold_loads() {
     save.recover(Some(&save.prompt())).unwrap();
     assert_eq!(fs::read(&save.source).unwrap(), SELECTED);
     assert_eq!(fs::read(save.previous(&STORED)).unwrap(), STORED);
+    // A wrong choice leaves the latest three others to choose from.
+    for byte in 2..=4 {
+        assert_eq!(fs::read(save.previous(&[byte; 512])).unwrap(), [byte; 512]);
+    }
     assert!(!save.previous(&[1; 512]).exists());
     let (session, _owner) = boot(
         &save.game,
