@@ -167,8 +167,8 @@ and keep the save, and a missing game must keep its window until it is
 closed, then exit with 3. Last, a copy with the
 [portable marker](../../crates/pinch64-slint/README.md#try-a-profile-beside-the-application)
 plays a guest from its own folder. After that folder is renamed and moved,
-the recent game on Home must play with its save, and no ordinary profile
-may exist.
+the recent game on Home must play and keep what is in its save, and no
+ordinary profile may exist.
 
 The Windows candidate workflow extracts to a path containing a space,
 starts Home from another folder, checks loaded CRT paths and closes the

@@ -388,7 +388,11 @@ def launch(binary, directory, session, timeout=120):
 
 
 def portable(binary, directory, session, timeout=120):
-    """Move a portable copy with its game, then resume that game from Home."""
+    """Move a portable copy with its game, then resume that game from Home.
+
+    The guest writes the first word of its save and leaves the rest. After the
+    move, the other bytes tell the save that came along from a new one.
+    """
     from Xlib import X
 
     folder = directory / "Tragbar é"
@@ -404,11 +408,13 @@ def portable(binary, directory, session, timeout=120):
     rom, save, expected = guest(folder / "games", "moved game.z64")
     save = Path("Pinch64-profile") / save
     elsewhere = directory / "ordinary"
+    ordinary = elsewhere / "data" / "Pinch64"
+    log_path = directory / "portable.log"
     env = player_env() | {"HOME": str(elsewhere), "XDG_DATA_HOME": str(elsewhere / "data")}
     moved = directory / "new place" / "umbenannt ü"
     moved.parent.mkdir()
     for step in ("play", "resume"):
-        with (directory / "portable.log").open("ab") as log:
+        with log_path.open("ab") as log:
             player = subprocess.Popen(
                 [folder / program, *([rom] if step == "play" else [])], cwd=directory,
                 env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -425,9 +431,16 @@ def portable(binary, directory, session, timeout=120):
             window, _ = wait_for_picture(session, player, folder / save, expected, timeout)
             close_window(session, window)
             if player.wait(timeout=30) != 0:
-                raise Failure(f"The portable player closed with {player.returncode} ({step})")
+                raise Failure(f"The player closed with {player.returncode}")
             if (folder / save).read_bytes() != expected:
-                raise Failure(f"Portable progress changed on close ({step})")
+                raise Failure("Progress changed on close")
+            if ordinary.exists():
+                raise Failure("The player also used the ordinary profile")
+        except Failure as error:
+            place = "used" if ordinary.exists() else "did not use"
+            output = log_path.read_text(errors="replace")[-2000:]
+            raise Failure(f"Portable {step}: {error}. It {place} the ordinary profile. "
+                          f"Output:\n{output}") from None
         finally:
             if player.poll() is None:
                 player.kill()
@@ -435,8 +448,9 @@ def portable(binary, directory, session, timeout=120):
         if step == "play":
             folder.rename(moved)
             folder = moved
-    if (elsewhere / "data" / "Pinch64").exists():
-        raise Failure("The portable player also used the ordinary profile")
+            earned = b"\xa5" * (len(expected) - 4)
+            (folder / save).write_bytes(bytes(4) + earned)
+            expected = expected[:4] + earned
 
 
 def main():

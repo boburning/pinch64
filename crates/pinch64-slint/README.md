@@ -80,12 +80,12 @@ you add the file above, and close Pinch64. Copy that whole folder beside the
 application under the name `Pinch64-profile`. If there is one already, rename
 that first to keep it. The original stays as it is, and the two don't share
 progress from then on. Start the portable copy once before you move it. If the
-old profile knew a file in the application's folder through a link, choose the
-file again after the move.
+old profile knew a file or the games folder below the application's folder
+through a link, choose it again after the move.
 
 Everything below the application's folder counts as part of it. If an AppImage
 is in a folder with other things, such as Downloads, move it to a folder of its
-own first. Otherwise Pinch64 looks for games from Downloads beside the AppImage
+own before you use this mode. Otherwise Pinch64 looks for games from Downloads beside the AppImage
 once you move it.
 
 To back up, copy the application's whole folder while Pinch64 is closed. To
