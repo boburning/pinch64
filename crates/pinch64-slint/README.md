@@ -260,9 +260,9 @@ games, your profile or your version is sent. A build that you made from source, 
 a package that was never published, is told the newest release only.
 
 The requests use a proxy from your environment variables, or the one address in
-the Windows proxy settings. They go past a proxy that only a setup script or a
-list for each protocol names, so use the release page in your browser then. Your
-system checks GitHub's certificate, and Windows may ask the authority that issued
+the Windows proxy settings. They don't follow a setup script or a list with a
+proxy for each protocol. If you use one of those, visit the release page in your
+browser instead. Your system checks GitHub's certificate, and Windows may ask the authority that issued
 it whether it still counts.
 
 If there is no answer within about 15 seconds, Home says so. Playing never waits

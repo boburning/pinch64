@@ -209,7 +209,7 @@ export component AppWindow inherits Window {
     private property <bool> page-unopened;
     private property <bool> at-home: root.screen.home;
     // What a screen reader says of it: each answer when it comes, wherever
-    // focus is, and not again after a game. A description of the button would
+    // focus is, but not over a game or again after it. A description of the button would
     // make Orca say it twice and is silent in NVDA when it changes.
     private property <string> update-news;
     changed update-text => { root.update-news = root.at-home ? root.update-text : ""; }

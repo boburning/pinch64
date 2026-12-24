@@ -41,7 +41,7 @@ slint = { version = "~1.19.1", optional = true, default-features = false, featur
     "unstable-wgpu-30",
 ] }
 # Ask GitHub for newer releases, only when the player says so. The system
-# decides which certificates it trusts and which proxy to use, and `pinch64-room` has the same TLS.
+# decides which certificates it trusts, and `pinch64-room` has the same TLS.
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"], optional = true }
 ureq = { version = "3.6.0", default-features = false, features = ["platform-verifier", "rustls-no-provider", "socks-proxy", "win-system-proxy"], optional = true }
 

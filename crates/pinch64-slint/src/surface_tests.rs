@@ -4299,6 +4299,17 @@ fn update_row_on_home() {
         assert_eq!(count(failed), shown);
     }
 
+    // An answer that comes during a game isn't said over it.
+    ui.set_updates(view(UpdateStep::Asking, ""));
+    ui.set_screen(screen(false));
+    settle();
+    ui.set_updates(view(UpdateStep::Failed, ""));
+    settle();
+    assert_eq!(count(failed), 0);
+    ui.set_screen(screen(true));
+    settle();
+    assert_eq!(count(failed), 1);
+
     // Without a browser, the page's address is there until Home is left.
     ui.on_open_page(|_| false);
     ui.set_updates(view(UpdateStep::Newer, page));
