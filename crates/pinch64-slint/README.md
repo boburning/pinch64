@@ -490,15 +490,21 @@ differs, both are told, and the guest can try again.
 The host's computer keeps the progress of a game together, apart from
 everybody's own saves, which never change. The next time that computer hosts
 the same game, it goes on from there. If another one hosts, it does not. The
-first game together starts from the beginning. There is no Controller Pak, so
-progress that a game keeps on one is lost.
+first game together starts from the beginning.
+
+A game that has no save on its cartridge finds a Controller Pak in controller
+1. The host's computer keeps that Pak in the same way, one for each game and
+apart from the numbered Controller Paks. Other games get none, so extras that
+they keep on one, such as ghosts, are not there. No controller has a Rumble
+Pak.
 
 Before **Host a game…**, **Start from** can be changed for one game:
 
 - **Your last game together** goes on as described above.
 - **Your save** starts from a copy of the host's own save, to play with what
   they have unlocked. The copy is of the save from playing alone without
-  cheats, also when the room has cheats.
+  cheats, also when the room has cheats. A game that saves on a Controller Pak
+  can't start from it.
 - **The beginning** starts over.
 
 With the last two, new progress replaces that of the last game together, as

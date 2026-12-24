@@ -13,9 +13,10 @@
 //!    the session contract and which ports are the guest's.
 //! 3. The guest answers with the contract of what it would boot. Unless both
 //!    are equal, neither side gets a [`Room`], and each learns every
-//!    difference. No ROM or firmware travels. A cartridge save does only if
-//!    the host added it to the offer ([`Offer::with_save`]), and only after
-//!    the contracts agreed. The room then opens once the guest has loaded it
+//!    difference. No ROM or firmware travels. A cartridge save or Controller
+//!    Pak does only if the host added it to the offer
+//!    ([`Offer::with_saves`]), and only after the contracts agreed. The room
+//!    then opens once the guest has loaded them
 //!    ([`Guest::accept_unless`]).
 //! 4. In the room, each player gives its controllers for every request
 //!    ([`Room::submit`]) and gets everybody's for the same request
@@ -61,6 +62,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pinch64_core::{AudioBatch, ControllerState, CpuObservation};
+use pinch64_host::ControllerPak;
 use pinch64_host::session::{Contract, Timeline};
 
 pub use addresses::own_addresses;
@@ -159,8 +161,17 @@ pub struct Offer {
     delay: u32,
     /// The link to the guest can make the delay longer.
     fitting: bool,
-    /// The save that the contract names, for a guest that agrees.
-    save: Option<Arc<[u8]>>,
+    /// What the contract names, for a guest that agrees.
+    saves: Option<Arc<Saves>>,
+}
+
+/// What the game kept earlier and the session starts with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Saves {
+    /// The cartridge save.
+    pub cartridge: Option<Box<[u8]>>,
+    /// The Controller Pak in controller 1.
+    pub pak: Option<ControllerPak>,
 }
 
 impl Offer {
@@ -194,26 +205,29 @@ impl Offer {
             connected,
             delay,
             fitting: false,
-            save: None,
+            saves: None,
         })
     }
 
-    /// Give the guest a copy of the cartridge save that the contract names,
-    /// once it has agreed to everything.
-    pub fn with_save(mut self, save: &[u8]) -> Result<Self, Error> {
-        if !self.names(save) {
-            return Err(Error::Terms("the contract names another save"));
+    /// Give the guest a copy of the cartridge save and Controller Pak that
+    /// the contract names, once it has agreed to everything.
+    pub fn with_saves(mut self, saves: Saves) -> Result<Self, Error> {
+        if !self.names(&saves) {
+            return Err(Error::Terms("the contract names other saves"));
         }
-        if save.len() > link::SAVE_LIMIT {
-            return Err(Error::Terms("the save is too long"));
+        if link::given(&saves).len() > link::MESSAGE_LIMIT {
+            return Err(Error::Terms("the saves are too long"));
         }
-        self.save = Some(save.into());
+        self.saves = (saves != Saves::default()).then(|| Arc::new(saves));
         Ok(self)
     }
 
-    /// Whether the session starts with this save.
-    fn names(&self, save: &[u8]) -> bool {
-        self.contract.save() == Some(&pinch64_host::sha256_hex(save))
+    /// Whether the session starts with exactly these.
+    fn names(&self, saves: &Saves) -> bool {
+        let hex = |bytes: &[u8]| pinch64_host::sha256_hex(bytes);
+        let save = saves.cartridge.as_deref().map(hex);
+        let pak = saves.pak.as_ref().map(|pak| hex(&pak[..]));
+        (self.contract.save(), self.contract.pak()) == (save.as_deref(), pak.as_deref())
     }
 
     /// Before a guest gets this offer, measure the link to it and offer a
@@ -369,7 +383,7 @@ impl Host {
             Some(Answer::Open) => {
                 Arrival::Joined(Room::new(self.link.take().expect("checked above")))
             }
-            Some(Answer::Offer(_) | Answer::Save(_)) => unreachable!("only a guest gets an offer"),
+            Some(Answer::Offer(_) | Answer::Saves(_)) => unreachable!("only a guest gets an offer"),
         })
     }
 }
@@ -437,7 +451,7 @@ impl Guest {
                 }
                 Some(Answer::Knock(code)) => show(code),
                 Some(Answer::Refused(error)) => return Err(error),
-                Some(Answer::Open | Answer::Save(_) | Answer::Withdrawn) => {
+                Some(Answer::Open | Answer::Saves(_) | Answer::Withdrawn) => {
                     unreachable!("a room opens after the guest accepts")
                 }
             }
@@ -451,7 +465,7 @@ impl Guest {
 
     /// Answer with the contract of what this player would boot. The room
     /// opens only if it equals the host's. The host waits two minutes for
-    /// this, and answers it within seconds. A host that also gives its save
+    /// this, and answers it within seconds. A host that also gives its saves
     /// is one for [`accept_unless`](Self::accept_unless).
     pub fn accept(self, ours: &Contract) -> Result<Room, Error> {
         self.accept_unless(ours, |_| false, || false)?
@@ -459,20 +473,20 @@ impl Guest {
     }
 
     /// As [`accept`](Self::accept), but `None` soon after `stop` says so,
-    /// which leaves the host. If the host gives its save, `insert` gets it,
-    /// checked against the contract, and makes the machine start with it. The
+    /// which leaves the host. If the host gives its saves, `insert` gets
+    /// them, checked against the contract, and makes the machine start with them. The
     /// room opens after that. `false` from it leaves as `stop` does.
     pub fn accept_unless(
         self,
         ours: &Contract,
-        mut insert: impl FnMut(Box<[u8]>) -> bool,
+        mut insert: impl FnMut(Saves) -> bool,
         stop: impl Fn() -> bool,
     ) -> Result<Option<Room>, Error> {
         self.link.accept(ours);
         while !stop() {
             match self.link.answer(Duration::from_millis(100))? {
                 None => {}
-                Some(Answer::Save(save)) => match insert(save) {
+                Some(Answer::Saves(saves)) => match insert(saves) {
                     true => self.link.ready(),
                     false => break,
                 },

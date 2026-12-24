@@ -1095,7 +1095,8 @@ impl Output {
     // One-based port for a missing recommended save card. Blank cards are
     // identifiable while paused. Unknown space may be a guest update.
     fn missing_save_card(&self, recommendations: [pinch64_host::AutoPak; gamepad::PORTS]) -> u32 {
-        if !matches!(self.phase, Phase::Playing | Phase::Paused) {
+        // A room has the card that its game needs.
+        if self.room.is_some() || !matches!(self.phase, Phase::Playing | Phase::Paused) {
             return 0;
         }
         recommendations
@@ -5248,6 +5249,9 @@ mod tests {
             0
         );
         assert_eq!(output.missing_save_card(recommendations), 1);
+        output.room = Some(RoomView::default());
+        assert_eq!(output.missing_save_card(recommendations), 0);
+        output.room = None;
         output.installed_paks[0] = PakChoice::Rumble;
         assert_eq!(output.missing_save_card(recommendations), 1);
         output.installed_paks[0] = PakChoice::Controller;
