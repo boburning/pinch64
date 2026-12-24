@@ -413,11 +413,12 @@ preparation. Keep private inputs local and use no new service.
   where possible rules disagree. Show the current binding beside the original
   only when the context is clear. Try HUD placement or texture replacement
   only after this transfers to an unrelated engine.
-- **Follow local seats.** After ordinary rooms qualify, compare a manual
-  crop with [M6-20](https://github.com/boburning/pinch64/issues/420) following
-  the local players during split-screen play. Choose before joining. Restore
-  the full picture for shared menus, results or uncertain assignments.
-  Preserve critical cues, shared audio, room rules and guest behavior.
+- **Follow local seats.** Start offline. Compare a manual crop with a
+  [view that follows local players](https://github.com/boburning/pinch64/issues/420)
+  during split-screen play. Restore the full picture for shared menus,
+  results or uncertain assignments. Preserve critical cues, shared audio
+  and guest behavior. Test in rooms only after ordinary rooms qualify.
+  Choose the view before joining and respect the room rules.
 - **Reproduce a mod conflict.** [M6-25](https://github.com/boburning/pinch64/issues/499)
   defines the promised effect. [M6-29](https://github.com/boburning/pinch64/issues/1947)
   can compare the original, each change alone and a supported combination
