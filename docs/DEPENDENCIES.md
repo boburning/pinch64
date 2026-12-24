@@ -215,7 +215,7 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 | --- | --- | --- | --- | --- | --- |
 | `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host`; `pinch64-rdp` build and driver example | Renderer source and fixture binary identities, canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
-| `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.138.2 (exact) | `pinch64-native` | Compile and run guarded CPU diagnostic loops and blocks, and RSP blocks (default in the desktop, libretro and standalone player builds) | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/64d947f7a7e9d4f7e57514242653738f63d19dce/cranelift) |
+| `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.139.0 (exact) | `pinch64-native` | Compile and run guarded CPU diagnostic loops and blocks, and RSP blocks (default in the desktop, libretro and standalone player builds) | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/78604e5c0d89dbd6eabf7cf79b190cd653a470fd/cranelift) |
 | `slint` 1.19.1 | `pinch64-slint` | Desktop window, accessibility and presentation | No defaults. `std`, `compat-1-18`, `accessibility`, `backend-winit`, `renderer-femtovg-wgpu`, `renderer-software`, `raw-window-handle-06`, `unstable-winit-030`, `unstable-wgpu-30` | GPL-3.0-only selected | [slint-ui/slint](https://github.com/slint-ui/slint/tree/v1.19.1/api/rs/slint) |
 | `slint-build` 1.19.1, `i-slint-backend-testing` 1.19.1 (exact) | `pinch64-slint` | Build-time UI compiler and test-only backend | Default build features and test-only `renderer-software` | GPL-3.0-only selected | [Slint build](https://docs.rs/slint-build/1.19.1/slint_build/), [testing](https://github.com/slint-ui/slint/tree/v1.19.1/internal/backends/testing) |
 | `rfd` 0.18.0 | `pinch64-slint` | Native file and folder choosers | `xdg-portal` only | MIT | [rfd](https://docs.rs/rfd/0.18.0/rfd/) |
@@ -331,7 +331,7 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   pair. One 32-bit result carries earlier complete passes, the final prefix
   length and the sampled condition, including a refused slot.
   The direct Cranelift family uses published commit
-  `64d947f7a7e9d4f7e57514242653738f63d19dce`. Native build and runtime inputs
+  `78604e5c0d89dbd6eabf7cf79b190cd653a470fd`. Native build and runtime inputs
   include the selected ISA code generator, `regalloc2`, `region`, `memmap2`,
   platform allocation APIs and the Wasmtime instruction-cache coherence helper.
   Keep the notices for linked crates in each player and libretro package.
