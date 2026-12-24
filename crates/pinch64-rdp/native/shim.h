@@ -282,6 +282,11 @@ int p64_rdp_set_continuation(p64_rdp *rdp, const struct p64_rdp_continuation *st
 
 // VI register indices follow RDP::VIRegister.
 int p64_rdp_set_vi_register(p64_rdp *rdp, unsigned reg, uint32_t value);
+// Host display policy for later scanouts, on by default: with `enabled` zero
+// the VI scans out as if VI_CTRL bit 2 (gamma dither) were clear, so a still
+// source gives the same pixels every time. Guest registers, RDRAM and the
+// continuation are untouched, and a rebuild keeps the setting. Cannot fail.
+void p64_rdp_set_vi_gamma_dither(p64_rdp *rdp, int enabled);
 
 // Rotate Granite's frame context after a completed rendering request without VI.
 int p64_rdp_rotate_frame_context(p64_rdp *rdp);
@@ -294,7 +299,8 @@ int p64_rdp_repeat_scanout(p64_rdp *rdp);
 int p64_rdp_set_pass_budget(p64_rdp *rdp, uint64_t passes);
 int p64_rdp_pass_budget_stats(const p64_rdp *rdp, uint64_t *passes, uint64_t *rotations);
 
-// Synchronously scans out with upstream default options; `out_rgba` receives
+// Synchronously scans out with upstream default options, less gamma dither
+// after p64_rdp_set_vi_gamma_dither switched it off; `out_rgba` receives
 // width * height RGBA8 pixels when `capacity` bytes suffice.
 int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity, unsigned *width, unsigned *height);
 

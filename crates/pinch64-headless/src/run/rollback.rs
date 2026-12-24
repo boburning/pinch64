@@ -915,6 +915,7 @@ pub fn run(options: &RollbackOptions) -> Result<ExitCode, String> {
             &mut session,
             hardware.expansion_pak,
             1,
+            true,
             false,
             options.format,
         )?)

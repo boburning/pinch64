@@ -696,8 +696,13 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   fetch and scale shaders, and the default scanout options. The host
   relies on forced full coverage with AA disabled, no previous-image
   blending or invalid-input persistence, and one VI counter increment
-  per visible field. Remove this patch when the export can itself
-  repeat a field without another draw and readback.
+  per visible field. The shim changes one of those options on request:
+  with `vi.gamma_dither` off a field scans out as if `VI_CTRL` bit 2 were
+  clear (headless `--no-vi-gamma-dither`). The guard never repeats a
+  field whose control sets that bit, so its proof holds either way, and
+  upstream clears the bit only after decoding the registers and before
+  its blank-field test, which does not read it. Remove this patch when
+  the export can itself repeat a field without another draw and readback.
 - **Queued render-pass boundary.** The build applies
   [`queued-render-pass.patch`](../crates/pinch64-rdp/native/queued-render-pass.patch)
   to the staged export. It adds a host-only FIFO operation that ends the
