@@ -45,10 +45,24 @@ pub fn save_folder(
     folder: &Path,
     previous: Option<&Path>,
 ) -> Result<(), WriteStateError> {
+    SETTINGS.save(profile, &payload(profile, folder)?, || {
+        Ok(load_folder(profile)?.as_deref() == previous)
+    })
+}
+
+fn payload(profile: &Path, folder: &Path) -> io::Result<Vec<u8>> {
     let mut payload = vec![PLATFORM];
     payload.extend(portable::encode_in(profile, folder).ok_or_else(|| SETTINGS.invalid())?);
-    SETTINGS.save(profile, &payload, || {
-        Ok(load_folder(profile)?.as_deref() == previous)
+    Ok(payload)
+}
+
+/// Write a choice that moves with this profile, but does not say so yet.
+pub(crate) fn adopt(profile: &Path) -> Result<(), WriteStateError> {
+    let Some(folder) = load_folder(profile)? else {
+        return Ok(());
+    };
+    SETTINGS.replace(profile, &payload(profile, &folder)?, || {
+        Ok(load_folder(profile)?.as_ref() == Some(&folder))
     })
 }
 

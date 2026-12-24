@@ -194,6 +194,9 @@ impl Desktop {
     }
 
     pub fn connect(ui: &AppWindow, launch: Startup) -> std::io::Result<Rc<RefCell<Self>>> {
+        if launch.portable {
+            pinch64_player::adopt_portable(&launch.profile);
+        }
         let (mut player, settings) = Player::connect(&launch.profile, wakeup(ui.as_weak()))?;
         let view = player.observe(false);
         let window = window::Placement::load(&launch.profile);

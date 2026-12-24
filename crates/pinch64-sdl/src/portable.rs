@@ -78,10 +78,21 @@ pub fn decode_in(profile: &Path, units: &[u8]) -> PathBuf {
     }
 }
 
+/// Get a portable profile ready to move. One that was copied from another
+/// place still has the full paths of files that move with it now. What can't
+/// be written stays as it is, and its files are found until the next move.
+pub fn adopt(profile: &Path) {
+    if portable_root(profile).is_some() {
+        let _ = crate::recent::Recent::adopt(profile);
+        let _ = crate::library::adopt(profile);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::bindings::TestProfile;
+    use pinch64_host::native_path::PLATFORM;
 
     fn units(profile: &Path, path: &Path) -> Vec<u8> {
         encode_in(profile, &settle(profile, path)).unwrap()[2..].to_vec()
@@ -121,6 +132,53 @@ mod tests {
         // An ordinary profile keeps the whole path.
         let path = old.join("a.z64");
         assert_eq!(decode(&units(&old.join("Pinch64"), &path)), path);
+    }
+
+    #[test]
+    fn an_adopted_profile_moves_with_its_new_folder() {
+        use crate::{
+            library::{load_folder, save_folder},
+            recent::{Played, Recent},
+        };
+        let TestProfile(folder) = &TestProfile::new();
+        let (app, moved) = (folder.join("app"), folder.join("moved"));
+        let ordinary = folder.join("Pinch64");
+        let game = |path: PathBuf| Played {
+            path,
+            digest: None,
+            add_on: None,
+        };
+        let outside = folder.join("b.z64");
+        Recent::add(&ordinary, &game(app.join("a.z64"))).unwrap();
+        Recent::add(&ordinary, &game(outside.clone())).unwrap();
+        save_folder(&ordinary, &app.join("roms"), None).unwrap();
+        let files = ["recent.bin", "library-folder.bin"];
+        let read = |profile: &Path| files.map(|file| fs::read(profile.join(file)).unwrap());
+        let before = read(&ordinary);
+        adopt(&ordinary);
+        assert_eq!(read(&ordinary), before);
+
+        let profile = app.join(PORTABLE_PROFILE);
+        fs::create_dir_all(&profile).unwrap();
+        adopt(&profile);
+        assert_eq!(fs::read_dir(&profile).unwrap().count(), 0);
+        for file in files {
+            fs::copy(ordinary.join(file), profile.join(file)).unwrap();
+        }
+        adopt(&profile);
+        fs::rename(&app, &moved).unwrap();
+        let profile = moved.join(PORTABLE_PROFILE);
+        let recent = Recent::load(&profile).unwrap();
+        assert_eq!(recent.games(), [game(outside), game(moved.join("a.z64"))]);
+        let roms = load_folder(&profile).unwrap();
+        assert_eq!(roms, Some(moved.join("roms")));
+
+        // A list from another system waits for its return.
+        let foreign = [&b"P64RCT\x06"[..], &[1 - PLATFORM, 0]].concat();
+        fs::write(profile.join("recent.bin"), &foreign).unwrap();
+        fs::write(profile.join("library-folder.bin"), "damaged").unwrap();
+        adopt(&profile);
+        assert_eq!(read(&profile), [foreign, b"damaged".to_vec()]);
     }
 
     #[cfg(unix)]

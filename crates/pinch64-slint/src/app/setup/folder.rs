@@ -132,6 +132,34 @@ mod tests {
     }
 
     #[test]
+    fn a_copied_profile_can_move_after_one_portable_start() {
+        use pinch64_player::{Played, Recent};
+        i_slint_backend_testing::init_no_event_loop();
+        let folder = tempfile::tempdir().unwrap();
+        let [app, moved] = ["app", "moved"].map(|name| folder.path().join(name));
+        let profile = app.join(pinch64_player::PORTABLE_PROFILE);
+        let ordinary = folder.path().join("Pinch64");
+        let game = |root: &std::path::Path| Played {
+            path: root.join("a.z64"),
+            digest: None,
+            add_on: None,
+        };
+        Recent::add(&ordinary, &game(&app)).unwrap();
+        pinch64_player::save_folder(&ordinary, &app, None).unwrap();
+        std::fs::create_dir_all(&profile).unwrap();
+        for file in ["recent.bin", "library-folder.bin"] {
+            std::fs::copy(ordinary.join(file), profile.join(file)).unwrap();
+        }
+        let (_ui, app_window) = connect(&profile, true, None);
+        drop(Desktop::finish(app_window));
+        std::fs::rename(&app, &moved).unwrap();
+        let profile = moved.join(pinch64_player::PORTABLE_PROFILE);
+        assert_eq!(Recent::load(&profile).unwrap().games(), [game(&moved)]);
+        let roms = pinch64_player::load_folder(&profile).unwrap();
+        assert_eq!(roms, Some(moved));
+    }
+
+    #[test]
     fn the_player_sees_which_profile_is_used_and_whether_it_works() {
         i_slint_backend_testing::init_no_event_loop();
         let folder = tempfile::tempdir().unwrap();
