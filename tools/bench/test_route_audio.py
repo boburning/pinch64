@@ -157,6 +157,27 @@ class Audio(unittest.TestCase):
         with self.assertRaisesRegex(Refusal, "route files"):
             compare(run)
 
+    def test_explicit_timing_label_applies_to_the_reference_only(self):
+        coarse = dict(report(), timing_contract="coarse")
+        exact = dict(report(), timing_contract="exact")
+        self.assertEqual(compare(coarse, exact)["verdict"], "pass")
+        for label in ("coarse", None, True):
+            with self.subTest(label=label), self.assertRaisesRegex(Refusal, "timing"):
+                compare(exact, dict(report(), timing_contract=label))
+
+    def test_inconsistent_holds_and_impossible_other_matches(self):
+        run = report()
+        run["route"]["actions"][0]["last_request"] = 1
+        with self.assertRaisesRegex(Refusal, "hold"):
+            compare(run)
+        for request, last, ticks in [(3, 3, 6_250_001), (3, 5, 6_250_000), (5, 5, 9_375_000)]:
+            run = report()
+            run["route"]["actions"].append({
+                "kind": "mark", "name": "other", "armed_request": 3, "status": "matched",
+                "request": request, "last_request": last, "ticks": ticks, "distance": 0})
+            with self.subTest(request=request, last=last), self.assertRaises(Refusal):
+                compare(run, run)
+
     def test_cli_only_prints_counts_or_a_private_safe_error(self):
         with tempfile.TemporaryDirectory() as folder:
             exact, candidate = (Path(folder) / name for name in ("secret-one", "secret-two"))

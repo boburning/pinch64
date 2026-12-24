@@ -72,6 +72,13 @@ def count(report, align, skip, fields):
     rows = report["fields"]
     if stop > len(rows):
         raise Refusal("not enough requests after alignment")
+    for action in route["actions"]:
+        if action["status"] == "matched":
+            first, last = action["request"], action["last_request"]
+            if last >= len(rows) or rows[first]["ticks"] != action["ticks"]:
+                raise Refusal("a match disagrees with the recorded requests")
+            routes["scanout"](rows[first])
+            routes["scanout"](rows[last])
     total = selected = 0
     lost = False
     for request, row in enumerate(rows):
@@ -100,7 +107,15 @@ def compare(reference, candidate, align, skip, fields):
         except Refusal as error:
             raise Refusal(f"{role} report: {error}") from None
     (first, exact), (second, measured) = runs
-    routes["action_pairs"](first, second)
+    # Older v2 reports predate the timing label. Build provenance must
+    # still be checked independently, even when the report says Exact.
+    if "timing_contract" in reference and reference["timing_contract"] != "exact":
+        raise Refusal("the reference timing contract is not Exact")
+    for left, right in routes["action_pairs"](first, second):
+        # A hold is a fixed number of consecutive requests in the route.
+        if left["status"] == right["status"] == "matched":
+            if left["last_request"] - left["request"] != right["last_request"] - right["request"]:
+                raise Refusal("the reports disagree on a matched action's hold")
     if first["setup"] != second["setup"]:
         raise Refusal("the reports differ in launch settings")
     if not exact:

@@ -2189,8 +2189,11 @@ Each file is one completed v2 route report under the action comparer's
 input limits. The image, route file, grid, action names and kinds in order,
 and the launch settings compared by that tool must agree. The alignment
 action must first match **after** arming. Use its first matching picture,
-including for a hold. Audio up to and including that request is outside
-the span. Every subsequent request through the end of the span must yield
+including for a hold. Matches must fit their run's timeline and the same
+action must have the same hold length when matched in both. A reference
+with a `timing_contract` must say `exact`. Older v2 reports can lack that
+label, so always check the builds. Audio up to and including the alignment
+request is outside the span. Every subsequent request up to its end must yield
 a field, even during the skip. Never shorten a span to fit a run.
 
 Count guest stereo frames. A request with `audio: null` delivered zero.
