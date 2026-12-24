@@ -459,6 +459,9 @@ Authorized, as headless research with no player change and no product code:
   names the step to propose; a step outside phase A needs its own decision. On December 23 the owner
   added a coverage script per game, on which A1's share applies as well as on the route, as
   [recorded on #1887](https://github.com/boburning/pinch64/issues/1887#issuecomment-8010158577).
+  On December 24 the owner asked for A3 to be measured apart from the scoring routes: a game may
+  have scene routes, frozen with its scoring route, and a kit still has to pass the scoring route,
+  as [recorded on #1893](https://github.com/boburning/pinch64/issues/1893#issuecomment-8034364671).
 - **The base runtime's gate.** Work on the gate in the proposal's [section 7](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)
   runs alongside phase A, not after it. It replaces the adoption proposal, starting with a check on
   the owner's Steam Deck, that the earlier speed-test plan named as its next step. A run on the
