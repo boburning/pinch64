@@ -36,6 +36,8 @@ Feature: Keep, copy and recover in-game progress
     Scenario: Keep earlier versions
       Given a save changes several times in one session
       Then the two latest replaced versions and the version from the start are kept in its ".previous" folder
+      And so is the last version that the game had left alone for about ten seconds before it changed
+      And so are the four latest versions from before the session
 
   Rule: A save problem is shown, and the game stays open
 
