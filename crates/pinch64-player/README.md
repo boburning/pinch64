@@ -559,7 +559,7 @@ taken, that control gets the first free function key or gamepad source
 instead, so no older control moves. A version 2 speed key saved as F1, F2 or
 F10, which became default hotkeys, loads as that control's default, or the
 other default if that one is taken, until the next speed save writes it. A
-version 6 file is unreadable to older builds, which then use their defaults
+version 7 file is unreadable to older builds, which then use their defaults
 and leave it in place. With a limit, each fast-forward step waits its guest
 period divided by the limit on a schedule that restarts on entry; those waits,
 like slow motion's, stay out of `requested_wait_ns` and `elapsed_wait_ns`.

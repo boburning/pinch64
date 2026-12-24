@@ -24,15 +24,13 @@ pub(super) struct Change {
     last_key: Option<Instant>,
     /// The last key came too soon to say its result then.
     untold: bool,
-    /// For the pause menu and Home, where everything else matters more.
+    /// The result of a key in the pause menu.
     note: SharedString,
+    /// The last save failed.
+    failed: bool,
 }
 
 impl Change {
-    pub(super) fn note(&self) -> SharedString {
-        self.note.clone()
-    }
-
     pub(super) fn clear_note(&mut self) {
         self.note = SharedString::default();
     }
@@ -55,8 +53,10 @@ impl super::Desktop {
         if next.level() != before.level() {
             self.volume.save_at = Some(now + SETTLED);
         }
-        // The row itself reads the new level.
-        if intent != Intent::Volume {
+        if intent == Intent::Volume {
+            // The row itself reads the new level.
+            self.volume.untold = false;
+        } else {
             let text = self.volume_text(ui);
             if self.view.phase == Phase::Playing || self.view.room.is_some() {
                 self.show_notice(text.clone());
@@ -72,10 +72,26 @@ impl super::Desktop {
         true
     }
 
+    fn in_paused_room(&self) -> bool {
+        self.view.phase == Phase::Paused && self.view.room.is_some()
+    }
+
     fn volume_text(&self, ui: &AppWindow) -> SharedString {
         let volume = self.player.volume();
         ui.global::<PlayerMessages>()
             .invoke_volume(volume.level().into(), volume.muted())
+    }
+
+    /// For the solo pause menu and Home, where everything else matters more.
+    /// A room's menu has its own things to explain there.
+    pub(super) fn volume_status(&self, ui: &AppWindow) -> SharedString {
+        if self.in_paused_room() {
+            SharedString::default()
+        } else if self.volume.note.is_empty() && self.volume.failed {
+            ui.global::<PlayerMessages>().get_volume_not_saved()
+        } else {
+            self.volume.note.clone()
+        }
     }
 
     /// Say and save a change once no other followed for a moment.
@@ -94,22 +110,24 @@ impl super::Desktop {
         let Some(due) = self.volume.save_at else {
             return;
         };
-        // Home doesn't wait, because the player may close.
-        let home = self.view.phase == Phase::Home;
+        // Home doesn't wait with the first try, because the player may close.
+        let hurry = self.view.phase == Phase::Home && !self.volume.failed;
         // A quick load pauses for a moment, which is still play.
-        if self.view.phase == Phase::Playing || self.quick.is_some() || (!home && now < due) {
+        if self.view.phase == Phase::Playing || self.quick.is_some() || (!hurry && now < due) {
             return;
         }
         let failed = matches!(
             self.player.volume().save(&self.profile),
             Err(WriteStateError::BeforeReplacement(_))
         );
-        self.volume.save_at = (failed && !home).then(|| now + RETRY);
-        let text = ui.global::<PlayerMessages>().get_volume_not_saved();
-        if failed {
-            self.volume.note = text;
-        } else if self.volume.note == text {
+        self.volume.save_at = failed.then(|| now + RETRY);
+        let before = std::mem::replace(&mut self.volume.failed, failed);
+        if failed && !before {
             self.volume.clear_note();
+            if self.in_paused_room() {
+                let text = ui.global::<PlayerMessages>().get_volume_not_saved();
+                self.tell_for(text, super::quick::OFFER);
+            }
         }
     }
 }
@@ -118,7 +136,7 @@ impl super::Desktop {
 mod tests {
     use super::*;
     use crate::app::Desktop;
-    use pinch64_player::Problem;
+    use pinch64_player::{Problem, RoomView};
 
     #[test]
     fn the_level_is_heard_at_once_and_said_and_saved_after_the_last_change() {
@@ -208,8 +226,22 @@ mod tests {
             desktop.view.save_blocked = true;
             assert!(!status(desktop).contains("volume"));
             desktop.view.save_blocked = false;
-            std::fs::remove_file(&file).unwrap();
+            // It stays through other requests, so that the menu holds still.
+            desktop.volume.clear_note();
+            assert!(status(desktop).starts_with("Couldn’t save the volume"));
+            // A room's menu explains other things there and is told once.
+            desktop.view.room = Some(RoomView::default());
+            assert_eq!(status(desktop), "");
+            desktop.volume.failed = false;
             desktop.settle_volume(&ui, failed + RETRY);
+            assert!(desktop.notice().starts_with("Couldn’t save the volume"));
+            assert_eq!(desktop.notice(), desktop.told.0);
+            desktop.notice = None;
+            desktop.settle_volume(&ui, failed + 2 * RETRY);
+            assert_eq!(desktop.notice(), "");
+            desktop.view.room = None;
+            std::fs::remove_file(&file).unwrap();
+            desktop.settle_volume(&ui, failed + 3 * RETRY);
             assert_eq!(std::fs::read(&file).unwrap(), b"P64VOL\x01\x3c");
             assert_eq!(status(desktop), "");
 

@@ -1296,7 +1296,7 @@ impl Desktop {
         } else if view.problem != Problem::None {
             problem_message(ui, view.problem)
         } else {
-            self.volume.note()
+            self.volume_status(ui)
         };
         let (speed, display) = (self.player.speed(), view.display);
         let screen = Screen {
