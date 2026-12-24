@@ -49,6 +49,9 @@ pub(super) struct Other {
 /// The time that has run since the last verdict.
 pub(super) struct Tempo {
     begun: Instant,
+    /// The game has just started, which takes time of its own. No verdict is
+    /// about that.
+    starts: bool,
     requests: u32,
     /// How much time passed in the game.
     game: Duration,
@@ -62,10 +65,18 @@ impl Tempo {
     pub(super) fn new(now: Instant) -> Self {
         Self {
             begun: now,
+            starts: false,
             requests: 0,
             game: Duration::ZERO,
             rest: Duration::ZERO,
             waited: Duration::ZERO,
+        }
+    }
+
+    pub(super) fn starting(now: Instant) -> Self {
+        Self {
+            starts: true,
+            ..Self::new(now)
         }
     }
 
@@ -94,9 +105,10 @@ impl Tempo {
         let work = ran.saturating_sub(self.rest + self.waited);
         let load = percent(work, self.game).clamp(1, u8::MAX.into()) as u8;
         let slow = self.judge(ran, work, load, other());
+        let starts = self.starts;
         *self = Self::new(now);
         self.rest = rest;
-        Some((load, slow))
+        (!starts).then_some((load, slow))
     }
 
     fn judge(&self, ran: Duration, work: Duration, load: u8, other: Other) -> Option<Slow> {
@@ -195,6 +207,12 @@ mod tests {
             let told = tempo.step(ms(16), ms(6), other, begun + ms(16) * request);
             let expected = (request == 125).then_some((62, None));
             assert_eq!(told, expected, "{request}");
+        }
+        // The first two seconds of a game do not count.
+        let mut tempo = Tempo::starting(begun);
+        for request in 1..=100 {
+            let told = tempo.step(ms(16), ms(0), Other::default, begun + ms(40) * request);
+            assert_eq!(told.is_some(), request == 100, "{request}");
         }
     }
 }

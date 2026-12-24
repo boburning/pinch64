@@ -1355,10 +1355,14 @@ mod tests {
             assert!(told.contains("70%") && told.contains(says), "{told}");
             assert!(rig.find(&told).is_some());
         }
-        room.slow = None;
+        // Neither is about a player who is gone.
         room.departed = Some(Departure::Left);
         play(&room);
         assert!(rig.find(late).is_some() && rig.find(way).is_none());
+        let view = rig.ui.get_room();
+        let text = rig.ui.global::<RoomMessages>();
+        assert!(rig.find(&text.invoke_slow(view.speed, view.slow)).is_none());
+        room.slow = None;
         room.departed = None;
         play(&room);
         // The other player can be the one who pauses, and who goes on.

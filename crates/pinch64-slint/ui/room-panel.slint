@@ -571,7 +571,7 @@ export component RoomMenu inherits Frame {
                 color: Theme.secondary;
             }
             if root.room.joined != "" && !root.stopped : Line { text: root.room.joined; }
-            if root.room.speed != 0 && !root.stopped : Line {
+            if root.room.speed != 0 && !root.room.departed && !root.stopped : Line {
                 text: RoomMessages.slow(root.room.speed, root.room.slow);
             }
             if root.room.late != 0 && !root.stopped : Line {

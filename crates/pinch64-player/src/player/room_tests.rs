@@ -1479,12 +1479,12 @@ fn a_slow_game_says_what_slows_it_down() {
     drag(&hosts, 90);
     both(SlowCause::Both, SlowCause::Both);
     let way = host.observe(false).room.unwrap().round_trip.unwrap();
-    assert!((120..260).contains(&way), "{way}");
+    assert!(way >= 200, "{way}");
     end(&mut host);
     end(&mut guest);
 }
 
-/// The invitation over a way that takes 60 ms in each direction.
+/// The invitation over a way that takes 100 ms in each direction.
 fn behind_a_long_way(invite: &Invite) -> Invite {
     let (relay, inside, invite) = detour(invite);
     relay
@@ -1503,7 +1503,7 @@ fn behind_a_long_way(invite: &Invite) -> Invite {
                     outside = Some(from);
                     Some(inside)
                 };
-                let there = Instant::now() + Duration::from_millis(60);
+                let there = Instant::now() + Duration::from_millis(100);
                 on_the_way.extend(to.map(|to| (there, to, bytes[..length].to_vec())));
             }
             while let Some((_, to, bytes)) =

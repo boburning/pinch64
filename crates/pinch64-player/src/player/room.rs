@@ -696,7 +696,7 @@ fn play_in(
         pacer: Pacer::new(60.0),
         mixer: Mixer::default(),
         repaying: false,
-        tempo: Tempo::new(Instant::now()),
+        tempo: Tempo::starting(Instant::now()),
         hold: false,
     };
     let mut deadline = Instant::now();
@@ -717,7 +717,7 @@ fn play_in(
         let step = run.step(exchange, requests, wake, machine, &mut room, ours);
         let step = match room.restarting() {
             Some(asked) if matches!(step, Step::Next(_)) => {
-                run.restart(exchange, wake, machine, asked, step)
+                run.restart(exchange, wake, machine, &mut room, asked, step)
             }
             _ => step,
         };
@@ -889,6 +889,7 @@ impl Run {
         self.pacer = Pacer::new(60.0);
         self.repaying = false;
         self.tempo = Tempo::new(Instant::now());
+        room.set_load(0);
         Stand::Over
     }
 
@@ -899,6 +900,7 @@ impl Run {
         exchange: &Exchange,
         wake: &Wake,
         machine: &mut Machine,
+        room: &mut Room,
         asked: Asked,
         next: Step,
     ) -> Step {
@@ -919,7 +921,8 @@ impl Run {
         let ready = machine.restart();
         self.pacer = Pacer::new(60.0);
         self.repaying = false;
-        self.tempo = Tempo::new(Instant::now());
+        self.tempo = Tempo::starting(Instant::now());
+        room.set_load(0);
         let mut output = exchange.output.lock().unwrap();
         output.vulkan = VulkanDevice::attached(&machine.session);
         output.retire_frame(&machine.session);
@@ -1007,7 +1010,14 @@ impl Run {
             self.mixer.deliver(&exchange.audio, &batches);
         }
         #[cfg(test)]
-        thread::sleep(Duration::from_millis(exchange.drag.load(Ordering::Relaxed)));
+        {
+            let drag = exchange.drag.load(Ordering::Relaxed);
+            if drag != 0 {
+                // Only this counts, however long a debug build takes.
+                self.tempo.wait(start.elapsed());
+                thread::sleep(Duration::from_millis(drag));
+            }
+        }
         let field = outcome == CartridgeField::Field;
         let frame = field.then(|| Frame::take(&mut machine.session));
         let end = Instant::now();
@@ -1096,12 +1106,15 @@ impl Run {
             let output = exchange.output.lock().unwrap();
             output.room.as_ref().is_some_and(|view| view.away)
         };
+        let mut cut = shown;
         loop {
             if let Some(ports) = room.take(LOOK) {
-                match told {
+                if cut {
                     // That it stood still does not say how fast it runs.
-                    Some(_) => self.tempo = Tempo::new(Instant::now()),
-                    None => self.tempo.wait(since.elapsed()),
+                    self.tempo = Tempo::new(Instant::now());
+                    room.set_load(0);
+                } else {
+                    self.tempo.wait(since.elapsed());
                 }
                 return Some(ports);
             }
@@ -1125,6 +1138,7 @@ impl Run {
             let away = room.away();
             if away != shown {
                 shown = away;
+                cut = true;
                 if let Some(view) = &mut exchange.output.lock().unwrap().room {
                     view.away = away;
                 }

@@ -686,9 +686,9 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   of `d`, `d` + 1 requests take at least one trip and the work on one request.
   Otherwise it is not known: that can be a link or a computer that stood still
   now and then.
-  A wait of a quarter second is left out of that. If the other player
-  has acknowledged every entry by then and gives none itself, its computer is
-  behind. If not, that or the link can be the reason.
+  The first two seconds after a start and the time while a link is cut are left
+  out. In a wait of a quarter second, a player who has acknowledged every
+  entry by then and gives none itself has a computer that is behind. If not, that or the link can be the reason.
 - **Pause.** Either player can ask for one in an entry. Both stand still
   after the request where that entry applies, without another message. The
   first further entry of either player resumes both, so one that lags may
