@@ -19,6 +19,7 @@ player = [
     "dep:async-io", "dep:futures-lite", "dep:url", "dep:x11rb", "dep:zbus",
     "dep:windows", "dep:windows-core",
     "dep:serde_json", "dep:sha2", "dep:slint", "dep:slint-build", "dep:tempfile", "dep:toml",
+    "dep:rustls", "dep:ureq",
 ]
 native-cpu = ["player", "pinch64-player/native-cpu"]
 
@@ -39,6 +40,10 @@ slint = { version = "~1.19.1", optional = true, default-features = false, featur
     # Identify the graphics API of Slint's own device in local reports.
     "unstable-wgpu-30",
 ] }
+# Ask GitHub for newer releases, only when the player says so. The system
+# decides which certificates it trusts, and `pinch64-room` has the same TLS.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"], optional = true }
+ureq = { version = "3.6.0", default-features = false, features = ["platform-verifier", "rustls-no-provider", "socks-proxy", "win-system-proxy"], optional = true }
 
 # Use facilities already built for the Slint player to read system contrast
 # and negotiate copy-only drops with the source before opening a game.

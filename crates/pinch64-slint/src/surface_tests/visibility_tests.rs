@@ -837,6 +837,7 @@ fn compact_home_reveals_each_action_including_the_return_from_reports() {
     };
     for name in [
         "Diagnostics…",
+        "Check for updates",
         "Open game",
         "Game setup…",
         "Games folder…",

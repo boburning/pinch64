@@ -4205,3 +4205,126 @@ fn recent_games_on_home() {
         b"damaged"
     );
 }
+
+#[test]
+fn update_row_on_home() {
+    i_slint_backend_testing::init_no_event_loop();
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = asked.clone();
+    ui.on_check_updates(move || count.set(count.get() + 1));
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let pages = opened.clone();
+    ui.on_open_page(move |page| {
+        pages.borrow_mut().push(page.to_string());
+        true
+    });
+    ui.show().unwrap();
+    settle();
+    button(&ui, "Check for updates").invoke_accessible_default_action();
+    assert_eq!(asked.get(), 1);
+
+    let view = |step, page: &str| UpdateView {
+        step,
+        newest: "0.1.0-preview.15".into(),
+        own: "0.1.0-preview.14".into(),
+        page: page.into(),
+    };
+    let page = "https://github.com/boburning/pinch64/releases/tag/v0.1.0-preview.15";
+    let open = "Open the page of 0.1.0-preview.15…";
+    for (step, page, caption, text) in [
+        (UpdateStep::Asking, "", "Checking for updates…", ""),
+        (
+            UpdateStep::Newer,
+            page,
+            open,
+            "0.1.0-preview.15 is out. You have 0.1.0-preview.14.",
+        ),
+        (
+            UpdateStep::Unpublished,
+            page,
+            open,
+            "The newest release is 0.1.0-preview.15. This Pinch64 isn’t one of the published builds.",
+        ),
+        (
+            UpdateStep::Newest,
+            "",
+            "Check for updates",
+            "You have the newest release, 0.1.0-preview.15.",
+        ),
+        (
+            UpdateStep::Failed,
+            "",
+            "Check for updates",
+            "Couldn’t get an answer from GitHub. Check your internet connection, or try again later.",
+        ),
+    ] {
+        ui.set_updates(view(step, page));
+        settle();
+        let row = button(&ui, caption);
+        // A second voice beside the announcement.
+        assert_eq!(row.accessible_description().unwrap(), "");
+        if !text.is_empty() {
+            let shown = ElementHandle::find_by_accessible_label(&ui, text).count();
+            assert_eq!(shown, 2, "{text}");
+        }
+        // Only a release worth a visit is opened, and it isn't asked for.
+        asked.set(0);
+        row.invoke_accessible_default_action();
+        assert_eq!(asked.get(), i32::from(page.is_empty()), "{caption}");
+        let expected: &[&str] = if page.is_empty() { &[] } else { &[page] };
+        assert_eq!(opened.take(), expected, "{caption}");
+    }
+
+    // Home still shows the answer after a game, but doesn't say it again.
+    let count = |text: &str| ElementHandle::find_by_accessible_label(&ui, text).count();
+    let failed =
+        "Couldn’t get an answer from GitHub. Check your internet connection, or try again later.";
+    let screen = |home| Screen {
+        home,
+        playing: !home,
+        ..Default::default()
+    };
+    ui.set_updates(view(UpdateStep::Failed, ""));
+    for (home, shown) in [(false, 0), (true, 1)] {
+        ui.set_screen(screen(home));
+        settle();
+        assert_eq!(count(failed), shown);
+    }
+
+    // An answer that comes during a game isn't said over it.
+    ui.set_updates(view(UpdateStep::Asking, ""));
+    ui.set_screen(screen(false));
+    settle();
+    ui.set_updates(view(UpdateStep::Failed, ""));
+    settle();
+    assert_eq!(count(failed), 0);
+    ui.set_screen(screen(true));
+    settle();
+    assert_eq!(count(failed), 1);
+
+    // Without a browser, the page's address is there until Home is left.
+    ui.on_open_page(|_| false);
+    ui.set_updates(view(UpdateStep::Newer, page));
+    settle();
+    button(&ui, open).invoke_accessible_default_action();
+    settle();
+    let unopened = format!("Couldn’t open your browser. The page is {page}");
+    assert_eq!(count(&unopened), 2);
+    ui.set_screen(screen(false));
+    settle();
+    ui.set_screen(screen(true));
+    settle();
+    assert_eq!(count(&unopened), 0);
+    assert_eq!(
+        count("0.1.0-preview.15 is out. You have 0.1.0-preview.14."),
+        1
+    );
+}

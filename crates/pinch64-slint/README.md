@@ -246,6 +246,28 @@ Down or Up to read it before the selection moves on. On controller 1, use
 the D-pad, the bottom face button to open the selection and Back to cancel.
 Release the button before using it in the game.
 
+## Check for updates
+
+Pinch64 doesn't look for updates by itself. Choose **Check for updates** on
+Home to ask GitHub which release is the newest. Home then says whether you have
+it. If a newer one is out, press the same button again to open its page in your
+browser, with its notes and downloads. Nothing is downloaded or installed, so
+follow the steps in the guide of the new version.
+
+The question goes to `api.github.com`. GitHub sees your internet address, as it
+does when you visit the release page, and the name Pinch64. Nothing about your
+games, your profile or your version is sent. A build that you made from source, or
+a package that was never published, is told the newest release only.
+
+The requests use a proxy from your environment variables, or the one address in
+the Windows proxy settings. They don't follow a setup script or a list with a
+proxy for each protocol. If you use one of those, visit the release page in your
+browser instead. Your system checks GitHub's certificate, and Windows may ask the authority that issued
+it whether it still counts.
+
+If there is no answer within about 15 seconds, Home says so. Playing never waits
+for it and needs no connection.
+
 ## Launch from another program
 
 A game launcher can start Pinch64 with one game and get control back when

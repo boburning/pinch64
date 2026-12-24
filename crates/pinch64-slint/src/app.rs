@@ -42,6 +42,7 @@ mod recovery;
 mod room;
 mod setup;
 mod shot;
+mod updates;
 mod window;
 use launch::{GameOpen, Launch};
 use progress::Progress;
@@ -128,6 +129,7 @@ pub struct Desktop {
     library: library::Library,
     recents: recent::Recents,
     rooms: room::Rooms,
+    updates: updates::Updates,
     /// A listed game is being opened. If it fails, focus goes to Open game.
     listed_open: bool,
 }
@@ -252,6 +254,7 @@ impl Desktop {
             library,
             recents,
             rooms: room::Rooms::default(),
+            updates: updates::Updates::default(),
             listed_open: false,
         }));
 
@@ -298,6 +301,16 @@ impl Desktop {
                     Self::pick(&state, &ui, launch::Pick::Play);
                 } else {
                     state.borrow_mut().request(&ui, intent);
+                }
+            }
+        });
+        let (state, window) = weak();
+        ui.on_check_updates(move || {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                let mut desktop = state.borrow_mut();
+                if desktop.idle() {
+                    desktop.updates.ask(wakeup(ui.as_weak()));
+                    desktop.observe(&ui, false);
                 }
             }
         });
@@ -1169,6 +1182,7 @@ impl Desktop {
         self.warn_unkept(ui);
         self.warn_unwritable();
         self.finish_screenshot(ui);
+        self.updates.observe();
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {
             250
@@ -1365,6 +1379,7 @@ impl Desktop {
             let advance = hotkeys[pinch64_player::speed::Hotkey::FrameAdvance as usize];
             ui.set_advance_key(crate::input::speed_label(advance).into());
         }
+        self.updates.project(ui);
         if self.rooms.project(ui) {
             self.menu.invalidate();
         }

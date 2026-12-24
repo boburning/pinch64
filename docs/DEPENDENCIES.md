@@ -239,6 +239,7 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 | `quinn` 0.11.12, `rustls` 0.23.49, `rcgen` 0.14.12 | `pinch64-room` | Encrypted link between two players, the host's certificate check, and that certificate | No defaults. `quinn`: `runtime-tokio`, `rustls-aws-lc-rs`; `rustls`: `aws_lc_rs`, `std`; `rcgen`: `aws_lc_rs`, `crypto` | MIT OR Apache-2.0 (`rustls` also ISC) | [quinn](https://github.com/quinn-rs/quinn), [rustls](https://github.com/rustls/rustls), [rcgen](https://github.com/rustls/rcgen) |
 | `if-addrs` 0.15.0 | `pinch64-room` | List the addresses of this computer for an invitation; `mdns-sd` already used it | Default | MIT OR BSD-3-Clause | [if-addrs](https://github.com/messense/if-addrs) |
 | `mdns-sd` 0.23.1 | `pinch64-room` | Announce and find rooms on the local network, by multicast DNS | None (no async API, no logging) | MIT OR Apache-2.0 | [mdns-sd](https://github.com/keepsimple1/mdns-sd) |
+| `ureq` 3.6.0, `rustls` 0.23.49 | `pinch64-slint` | Ask GitHub for newer releases when the player chooses **Check for updates** | No defaults. `ureq`: `platform-verifier`, `rustls-no-provider`, `socks-proxy`, `win-system-proxy`; `rustls`: `aws_lc_rs`, `std` | MIT OR Apache-2.0 (`rustls` also ISC) | [ureq](https://github.com/algesten/ureq), [rustls](https://github.com/rustls/rustls) |
 | `tokio` 1.54.2 | `pinch64-room` | The one thread that runs a room's link | No defaults. `macros`, `rt`, `sync`, `time` | MIT | [tokio](https://github.com/tokio-rs/tokio) |
 | `sdl3-src` 3.4.22 (build) | `pinch64-sdl` | Pinned SDL source for Linux | Default | Zlib | [SDL](https://github.com/libsdl-org/SDL/tree/release-3.4.22) |
 | `cmake` 0.1.58 (build) | `pinch64-sdl` | Build the staged SDL source on Linux | Default | MIT OR Apache-2.0 | [cmake-rs](https://github.com/rust-lang/cmake-rs) |
@@ -311,6 +312,19 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   includes the crate must keep these notices. `Cargo.lock` also records
   `ring`, which `quinn-proto` names for browser targets only, and optional
   `rcgen` crates that nothing builds.
+- **Update check.** The Slint player sends one or two HTTPS requests to
+  GitHub's public API when the player asks for updates, and none otherwise.
+  `ureq` blocks one background thread. It follows the proxy variables and a
+  single proxy address in the Windows settings, and without `socks-proxy` it
+  would go past a SOCKS proxy without a word. It uses the `rustls` and
+  `aws-lc-rs` that rooms already bring and turns on `tls12` and `logging` of
+  `rustls`. Rooms still name TLS 1.3, and nothing collects a log. The
+  operating system decides which certificates it trusts: its verifier on
+  Windows, the certificate files of the distribution on Linux. New crates in
+  the player are `ureq`, `ureq-proto`, `utf8-zero`, `http`, `httparse`,
+  `rustls-platform-verifier`, on Linux `rustls-native-certs` and
+  `openssl-probe`, and on Windows `winreg`, all MIT or Apache-2.0.
+  `Cargo.lock` also records crates for Apple, Android and browser targets.
 - **CPU and RSP compilation.** RSP blocks (`native-rsp`) are built by default
   into the desktop, libretro and standalone player and run by default on x86-64; CPU
   compilation stays opt-in.
