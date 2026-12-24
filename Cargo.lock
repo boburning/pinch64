@@ -4023,6 +4023,7 @@ dependencies = [
  "cc",
  "pinch64-core",
  "serde",
+ "serde_json",
  "sha2",
 ]
 
