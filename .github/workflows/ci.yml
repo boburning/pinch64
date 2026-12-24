@@ -240,6 +240,16 @@ jobs:
           cargo test --locked -p pinch64-slint
       - name: Run the standalone player service tests without Slint
         run: cargo test --locked -p pinch64-player --lib
+      - name: End a room on a full disk
+        # Real ENOSPC in the last write. The test fills a dedicated, empty
+        # 1 MiB tmpfs.
+        shell: bash
+        run: |
+          small="$RUNNER_TEMP/small-room"
+          mkdir "$small"
+          sudo mount -t tmpfs -o "size=1m,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs "$small"
+          trap 'sudo umount "$small"' EXIT
+          PINCH64_SMALL_TMPFS="$small" cargo test --locked -p pinch64-player --lib a_full_disk_is_found_as_it_ends -- --ignored
       - name: Show the effective SDL configuration
         shell: bash
         run: |

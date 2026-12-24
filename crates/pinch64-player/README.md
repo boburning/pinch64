@@ -116,7 +116,10 @@ chooses what the game starts from: the last room, a copy of the save of play
 alone, or the beginning. A Pak comes from the last room or is new, never from
 play alone. No other controller has a Pak, and without a `RoomProgress` none
 does. `RoomView::save` says whether that was any progress, and
-`RoomView::unkept` that some can't be written. A room never writes the
+`RoomView::unkept` that some can't be written. A `Return` first writes what is
+agreed on. If that fails, the room stays open and paused, and
+`RoomView::refused_ends` counts it. With `discard_programming`, which here means
+that this player gives that progress up, it ends anyway. A room never writes the
 progress of play alone, and a guest keeps nothing.
 
 Where `RoomView::keeps` is set, which is only on the host,

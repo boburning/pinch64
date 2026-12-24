@@ -772,9 +772,12 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   10 seconds in play, and every 2 seconds in a pause, in a longer wait for the
   other player or after a stop.
   `RoomView::unkept` tells the host's player, who is asked before the end of the
-  game loses that progress. It is known once a write was tried. If the first one
-  to fail is that at the end, as within 5 seconds of a save on a Pak, the player
-  is only told afterwards.
+  game loses that progress. The end writes first. If that fails, the room stays
+  open and paused for both players, also when no write had failed before, and
+  the host's player can try again or end the game without that progress. The
+  last file stays as it is either way. If the link is so slow that the other
+  player's answer takes more than 2 seconds, what is agreed on after that is
+  written as the room closes. The player is only told if that write fails.
 
   The host's player can export the progress that both machines agree on to a
   new folder that they choose, with the receipt of **Copy saves…**. It

@@ -641,6 +641,9 @@ pub enum Action {
         parent: PathBuf,
     },
     Return {
+        /// Also with a write that the game has not finished. In a room, also
+        /// with progress that can't be written; without it, the room stays
+        /// open then, and [`RoomView::refused_ends`] counts that.
         discard_programming: bool,
     },
     CopySaves {
@@ -2043,6 +2046,11 @@ impl Player {
                 Phase::Paused | Phase::Interrupted,
                 Pending::None,
             ) if output.save_programming => Pending::Returning,
+            (
+                Action::Return { .. },
+                Phase::Playing | Phase::Paused | Phase::Interrupted,
+                Pending::None,
+            ) if output.room.is_some() => Pending::Returning,
             (
                 Action::CopySaves {
                     end_after_copy,
