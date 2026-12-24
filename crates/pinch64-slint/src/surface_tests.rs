@@ -2261,7 +2261,13 @@ fn opening_transfers_focus_to_the_game() {
             if draw_opening {
                 inside(&ui, "Cancel");
                 settle();
+                ui.window().dispatch_event(WindowEvent::KeyPressRepeated {
+                    text: Key::Escape.into(),
+                });
+                assert!(seen.take().is_empty());
+                assert_eq!(tap(Key::Escape), [Intent::CancelOpen]);
             }
+            // The game can finish opening before cancellation takes effect.
             ui.set_screen(Screen {
                 playing: true,
                 ..Default::default()

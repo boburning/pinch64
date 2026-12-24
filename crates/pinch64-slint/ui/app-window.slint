@@ -973,6 +973,8 @@ export component AppWindow inherits Window {
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
                                     caption: @tr("Cancel");
+                                    // The previous control is gone. Keep Escape in the shortcut scope.
+                                    init => { self.focus(); }
                                     clicked => { root.request(Intent.cancel-open); }
                                 }
                             }

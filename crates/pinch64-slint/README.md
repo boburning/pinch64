@@ -75,7 +75,8 @@ where available and uses a square focus outline.
    Native Wayland windows do not support file drops.
 2. If a ZIP or 7z archive contains several games, use Up or Down to
    highlight one. Press Enter to open it. Escape cancels. An archive
-   containing a single game opens directly.
+   containing a single game opens directly. While **Opening game…** is
+   visible, press Escape or choose **Cancel** to stop loading.
 3. Use the controls below. Press Escape to pause and choose **Resume** to
    continue. F11 or Alt+Enter toggles fullscreen during a session.
 4. Save inside the game. Wait for any pending writes. Choose **End game**
