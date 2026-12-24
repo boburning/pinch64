@@ -44,8 +44,11 @@ Otherwise the generator prefers Playable on defaults, Playable with a
 setting, Played to the end, then Early test only. The title leads with
 the strongest qualifying result across setups, then Known problem or
 Early test only. An ending alone establishes no speed claim. For Playable,
-review the session, sound and limits, and cite the same interactive run for
-the platform, players, working save and any required setting.
+check its measured speed, sound, save after a cold start and limits against the
+[full definition](../../docs/TESTING.md#compatibility-evidence-levels). The
+generator checks only the citations, so say in the PR where the evidence
+shows the speed. Cite the same interactive run for the platform, players,
+working save (or nothing to save) and any required setting.
 
 A failed or timed-out recheck can challenge a qualifying result even when
 omitted from the summary. Review direct comparisons and matching scenarios

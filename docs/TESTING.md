@@ -4075,8 +4075,29 @@ scenario, and host path. A lower level is useful during development.
 | Boots | Normal cartridge boot hands control to game code. A loader, logo, or lit VI alone cannot establish the handoff. Direct-load diagnostics are recorded separately. |
 | Title/menu | Reaches a recognizable in-game title or menu and responds where interaction is expected. |
 | Gameplay demonstrated | Completes a named interactive objective with the required video, audio and input available. Record the path and any material issue. |
-| Playable | A representative session meets its predefined objectives with usable video, sound, input and progress handling, without blocking faults. Record whether stock settings sufficed, the tested modes and the session limits. |
+| Playable | A representative session meets its predefined objectives at the game's intended speed, with usable video, sound that keeps playing and working input, without blocking faults. Its progress is there after an ordinary save, quit and cold start. Record whether stock settings sufficed, the tested modes and the session limits. |
 | Verified through completion | A recorded playthrough reaches the declared ending or completion objective from a specified start, with material issues and settings recorded. This covers the paths played. |
+
+Playable is what the site promises a player, so all of it must hold on the
+tested edition, platform and settings ([#1967](https://github.com/boburning/pinch64/issues/1967)):
+
+- **Speed.** In ordinary 1× play, without fast-forward or slow motion, guest
+  time keeps up with real time. Compare the two over the
+  [whole paced interval](../crates/pinch64-player/README.md#timing-boundaries),
+  stalls included. A displayed frame rate can't show this, because many games
+  draw 20 or 30 frames per second at full speed. There is no universal
+  threshold. Record the measured rate and every slow part, and judge whether a
+  player would call it full speed.
+- **Sound.** A listener or a capture of the device's output confirms it through
+  the session. Queue counters help find breaks but can't confirm sound.
+- **Progress.** The game's own save survives closing the player and a cold
+  start. A restored save state proves nothing about that. Use the saving state
+  `not-applicable` for a game that keeps nothing.
+
+For example, a session that reaches every objective at 0.6 times real time is
+Gameplay demonstrated, however usable it felt. So is one at full speed whose
+progress came back only from a save state. The same session at full speed,
+continued from the game's own save after a cold start, is Playable.
 
 Keep outcome separate from level. A failed objective at Boots can mean the
 game started and a later check failed. Diagnose a startup failure only with
@@ -4132,6 +4153,7 @@ one player unless more are listed and makes no completion claim. Record
 `default_settings` (true or false) on Playable. Cite the qualifying run in
 the summary and the answers it supports. Include `players` except for test
 programs. A `works` or `with-setting` saving state cites a passed observation.
+On Playable, `not-applicable` cites the qualifying run too.
 List the required setting under `before_you_start` for `with-setting`.
 
 Review contrary retests and changed defaults in the same PR, including

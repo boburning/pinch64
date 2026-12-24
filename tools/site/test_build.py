@@ -472,6 +472,14 @@ class PlayerView(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must cite case-after for a working save"):
             build.validate_inventory(data)
 
+    def test_a_game_with_nothing_to_save_can_be_playable(self):
+        data = summarized("playable")
+        data["games"][0]["saving"]["state"] = "not-applicable"
+        self.assertEqual(build.validate_inventory(copy.deepcopy(data))["games"][0]["label"], "playable")
+        data["games"][0]["saving"]["sources"] = ["case-before"]
+        with self.assertRaisesRegex(ValueError, "must cite case-after for a working save, or for nothing to save"):
+            build.validate_inventory(data)
+
     def test_headline_prefers_a_good_result_then_a_problem(self):
         pick = lambda *labels: build.best_label(labels)
         self.assertEqual(pick("known-problem", "playable-with-setting"), "playable-with-setting")
