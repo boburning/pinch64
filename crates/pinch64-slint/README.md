@@ -48,6 +48,30 @@ For an upgrade test, close the player, back up the whole profile and point
 `--profile` at a **separate working copy**. Keep saves, cards, history and
 settings together.
 
+**Game setup…** on Home shows which profile is in use, and **Open profile
+folder** shows it in the file manager.
+
+### Try a profile beside the application
+
+This is [optional portable mode](../../docs/IMPLEMENTATION_PLAN.md#optional-portable-mode).
+It is not qualified on the packages yet. So far, a recent game, the games
+folder, a patch or a cheat file is still remembered by its full path, so moving
+the folder loses track of those that move with it. Saves and settings move
+with the profile.
+
+Start the player with `--portable`, or put a file named `pinch64-portable.txt`
+beside the application to do the same at every start. What is in the file does
+not matter. If Windows hides file extensions, look that the name isn't
+`pinch64-portable.txt.txt`. The profile is then the folder `Pinch64-profile` in the same place:
+
+- in the folder of `pinch64.exe` on Windows
+- in the folder of the AppImage itself
+- at the top of an extracted Linux archive, beside its `bin` folder
+
+`--profile` comes first if you give both. Pinch64 copies nothing from another
+profile. If it can't write there, it says so on Home and uses no other profile.
+Deleting the application's whole folder also deletes this profile.
+
 Resize or maximize the window, then close normally to keep that choice
 in the profile. Closing while minimized or in fullscreen keeps the last
 windowed size and maximized state. Pinch64 fits the size to the current

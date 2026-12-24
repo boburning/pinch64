@@ -36,6 +36,7 @@ fn connect(profile: &Path) -> (AppWindow, std::rc::Rc<std::cell::RefCell<app::De
             profile: profile.to_owned(),
             brand: None,
             game: None,
+            portable: false,
             exit_after_game: false,
             fullscreen: false,
             add_on: None,

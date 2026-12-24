@@ -3,13 +3,14 @@
 //! Window defaults and the next launch of this exact game are separate
 //! editing contexts. The service owns saved settings and the active ports.
 mod cheats;
+mod folder;
 mod paks;
 
 use pinch64_player::{
     EditResult, GameChoice, Observation, PORTS, PakChoice, PakPreference, Pending, Phase, Presence,
     Problem, SaveDevice, SaveSource,
 };
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::{
     AppWindow, SetupAction as Action, SetupChoice as Choice, SetupPage as Page, SetupPort,
@@ -145,11 +146,12 @@ pub(super) struct Editor {
     saving: Option<Status>,
     view: SetupView,
     cheats: cheats::Choice,
+    folder: folder::Opener,
     dirty: bool,
 }
 
 impl Editor {
-    pub fn new(readable: bool) -> Self {
+    pub fn new(readable: bool, profile: SharedString, portable: bool) -> Self {
         Self {
             scope: None,
             serial: 0,
@@ -157,9 +159,12 @@ impl Editor {
             saving: None,
             view: SetupView {
                 readable,
+                profile,
+                portable,
                 ..Default::default()
             },
             cheats: cheats::Choice::default(),
+            folder: folder::Opener::default(),
             dirty: false,
         }
     }
@@ -315,6 +320,7 @@ impl Editor {
         self.view.live = false;
         self.view.room = false;
         self.view.focus = Action::Back;
+        self.view.folder_failed = false;
         self.view.port = 0;
         self.view.return_focus = false;
         self.view.status = Status::Ready;
@@ -349,6 +355,11 @@ impl Editor {
         {
             self.view.status = Status::Ready;
             self.view.receipt = super::cards::receipt(result);
+            self.dirty = true;
+        }
+        // It can come much later, so it must not replace another status.
+        if self.folder.failed() {
+            self.view.folder_failed = true;
             self.dirty = true;
         }
         if !std::mem::take(&mut self.dirty) {
@@ -612,6 +623,13 @@ impl super::Desktop {
                     .set_pause_on_disconnect(!self.view.pause_on_disconnect);
                 panel.status = Status::Changed;
             }
+            Action::OpenProfile if home => {
+                panel.status = Status::Ready;
+                panel.folder_failed = false;
+                self.setup
+                    .folder
+                    .open(&self.profile, super::wakeup(ui.as_weak()));
+            }
             Action::Save if home && panel.readable => {
                 let accepted = self.player.save_setup(&self.profile);
                 self.setup.view.status = self.setup.submitted(accepted, Status::SavedDefaults);
@@ -651,7 +669,7 @@ fn zip_retry_restores_only_the_cancelled_setup_launch() {
             (Phase::Home, Problem::ArchiveChanged, false, false),
             (Phase::Home, Problem::None, true, false),
         ] {
-            let mut editor = Editor::new(settings.hardware);
+            let mut editor = Editor::new(settings.hardware, SharedString::default(), false);
             editor.launched(mode);
             for pending in [Pending::Opening, Pending::Choosing, Pending::Opening] {
                 view.pending = pending;
@@ -678,7 +696,7 @@ fn zip_retry_restores_only_the_cancelled_setup_launch() {
             }
         }
     }
-    let mut ordinary = Editor::new(settings.hardware);
+    let mut ordinary = Editor::new(settings.hardware, SharedString::default(), false);
     ordinary.launched(Launch::Play);
     ordinary.restore_launch_focus(&view, false);
     assert!(!ordinary.showing());

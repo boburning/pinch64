@@ -113,6 +113,9 @@ export global PlayerMessages {
     pure public function favorite-game(name: string) -> string { return @tr("{} (favorite)", name); }
     pure public function several-games(name: string) -> string { return @tr("{} (several games)", name); }
     out property <string> recent-not-saved: @tr("Couldn’t update recent games. Check the profile folder.");
+    pure public function portable-unwritable(folder: string) -> string {
+        @tr("Pinch64 can’t write to its portable profile, so nothing would be saved. Move the application to a folder that you can write to. The profile is {}", folder)
+    }
     out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
     out property <string> speed-unsynced: @tr("Speed updated. Storage could not confirm the save. Check your settings next time.");
     out property <string> speed-not-saved: @tr("Couldn’t save the speed setting. Check the profile folder. The previous setting is unchanged.");

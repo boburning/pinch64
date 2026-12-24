@@ -260,7 +260,7 @@ fn a_paused_game_lists_its_cheats_as_they_are_now() {
     let directory = tempfile::tempdir().unwrap();
     let (mut service, _) = Player::connect(directory.path(), || {}).unwrap();
     let mut view = service.observe(false);
-    let mut editor = Editor::new(true);
+    let mut editor = Editor::new(true, "".into(), false);
     view.phase = Phase::Paused;
     view.pending = Pending::None;
     assert!(!editor.open_cheats(&view), "opened without a cheat file");

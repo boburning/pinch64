@@ -509,6 +509,7 @@ fn compact_setup_keeps_the_focused_action_in_view() {
     use slint::platform::Key;
     let ui = compact_setup();
     for label in [
+        "Open profile folder",
         "Open buffered…",
         "Open paused…",
         "Open with cheats…",
@@ -677,7 +678,7 @@ fn compact_setup_shows_both_import_consequences_in_either_direction() {
             SetupPage::Overview,
             "Import cartridge save…",
             "Creates missing saves immediately.",
-            6,
+            7,
         ),
         (SetupPage::Cards, "Import cards…", "Copies on selection.", 1),
     ] {
@@ -826,7 +827,7 @@ fn compact_setup_shows_pending_and_returns_to_a_safe_action() {
         ui.set_setup(view);
         draw(&ui, false);
     };
-    for _ in 0..8 {
+    for _ in 0..9 {
         tap(Key::Backtab);
     }
     within_scroll(&ui, "SetupPanel", "Save as defaults");
@@ -844,7 +845,7 @@ fn compact_setup_shows_pending_and_returns_to_a_safe_action() {
         .enumerate()
     {
         if i == 1 {
-            for _ in 0..8 {
+            for _ in 0..9 {
                 tap(Key::Backtab);
             }
             within_scroll(&ui, "SetupPanel", "Save as defaults");
@@ -890,7 +891,7 @@ fn compact_setup_shows_pending_and_returns_to_a_safe_action() {
 fn compact_setup_identifies_window_changes_while_scrolled() {
     use slint::platform::Key;
     let ui = compact_setup();
-    for _ in 0..6 {
+    for _ in 0..7 {
         setup_tap(&ui, Key::Backtab);
     }
     for (status, label) in [

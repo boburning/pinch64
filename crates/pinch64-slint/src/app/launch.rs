@@ -638,6 +638,7 @@ fn cheats_are_chosen_from_their_file_before_the_game() {
         profile,
         brand: None,
         game: None,
+        portable: false,
         exit_after_game: false,
         fullscreen: false,
         add_on: None,

@@ -94,7 +94,7 @@ fn main() -> ExitCode {
                          To try a software-rendered interface, open PowerShell in the folder \
                          containing pinch64.exe and run these two lines.\n\n\
                          $env:SLINT_BACKEND = 'winit-software'\n.\\pinch64.exe\n\n\
-                         If you use --profile, keep that option on the second line. \
+                         If you use --profile or --portable, keep that option on the second line. \
                          Games still require Vulkan."
                     ))
                     .show();
