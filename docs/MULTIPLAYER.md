@@ -761,8 +761,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   one save. Hexen did so for 3.5 seconds, and it rejects a Pak with only some of
   them. If the host's player crashes before that, the file still has the save
   before. Both are also written in a wait for the other player, a pause,
-  a stop and the end, even in the middle of a save. Nothing is written at
-  once, because a write to the disk delays both players. What
+  a stop and the end, even in the middle of a save. In play a change is not
+  written at once, because a write to the disk delays both players. What
   was not yet agreed on when the host ends the game or the machines are
   found to differ is dropped. The guest keeps nothing: the next room together
   goes on only where the same computer hosts. A BPS patch is applied on each computer from its
@@ -772,7 +772,9 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   10 seconds in play, and every 2 seconds in a pause, in a longer wait for the
   other player or after a stop.
   `RoomView::unkept` tells the host's player, who is asked before the end of the
-  game loses that progress.
+  game loses that progress. It is known once a write was tried. If the first one
+  to fail is that at the end, as within 5 seconds of a save on a Pak, the player
+  is only told afterwards.
 
   The host's player can export the progress that both machines agree on to a
   new folder that they choose, with the receipt of **Copy saves…**. It

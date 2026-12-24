@@ -51,7 +51,8 @@ impl Medium {
     /// write also costs time that the other player waits for.
     ///
     /// Hexen paused for up to 211 requests within a save on a Pak, which took
-    /// 327 in all. No pause that long was seen on a cartridge.
+    /// 327 in all. The limit leaves room for a second save soon after. The few
+    /// games checked had no pause that long on a cartridge.
     fn waits(self) -> [u32; 2] {
         match self {
             Self::Cartridge => [30, 600],
