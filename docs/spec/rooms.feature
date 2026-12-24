@@ -48,10 +48,10 @@ Feature: Play together from two computers
       Then the guest's message begins with "<advice>"
 
       Examples:
-        | problem                                           | advice                                                                            |
-        | is only partly copied                             | That isn’t a complete invitation. Copy all of it from the other player’s message. |
-        | is for an earlier game of a host that waits again | This invitation is no longer open. Ask the other player for a new one.            |
-        | names a host that no longer waits                 | The other player’s computer didn’t answer.                                        |
+        | problem                                                                | advice                                                                            |
+        | is only partly copied                                                  | That isn’t a complete invitation. Copy all of it from the other player’s message. |
+        | is for an earlier game of a host that waits again on the same port     | This invitation is no longer open. Ask the other player for a new one.            |
+        | names a host that no longer waits, or that waits again on another port | The other player’s computer didn’t answer.                                        |
 
     @unqualified @edge
     Scenario Outline: The computers don't match

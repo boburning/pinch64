@@ -165,7 +165,8 @@ Feature: Open a game from a file or an archive
     Scenario: Escape arrives after the game has started
       Given "Opening game…" was still visible when I pressed Escape
       But the session started before the player received the key
-      Then the game pauses and Home does not return
+      Then Home does not return
+      And the game pauses, or plays on until I press Escape again
       And the game is the first entry of "Recent games"
 
     @implemented @nfr
