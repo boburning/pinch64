@@ -360,6 +360,7 @@ impl Library {
     }
 
     fn choose(&mut self, profile: &Path, folder: PathBuf) {
+        let folder = pinch64_player::settle(profile, &folder);
         match pinch64_player::save_folder(profile, &folder, self.folder.as_deref()) {
             // Replaced, though storage did not confirm it. A lost choice only
             // means to choose again.
@@ -1068,6 +1069,39 @@ mod tests {
         finish(&mut library);
         assert_eq!(library.status, LibraryStatus::Ready);
         assert!(library.check.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_portable_games_folder_can_be_chosen_under_a_link() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("disk/app");
+        std::fs::create_dir_all(app.join("roms")).unwrap();
+        std::os::unix::fs::symlink(root.path().join("disk"), root.path().join("link")).unwrap();
+        let profile = app.join(pinch64_player::PORTABLE_PROFILE);
+        let linked = root.path().join("link/app/roms");
+        let mut library = Library::load(&profile, || {});
+        library.choose(&profile, linked.clone());
+        assert_eq!(library.folder, Some(app.join("roms")));
+        std::fs::rename(&app, root.path().join("moved")).unwrap();
+        let profile = root.path().join("moved/Pinch64-profile");
+        let moved = Some(root.path().join("moved/roms"));
+        assert_eq!(pinch64_player::load_folder(&profile).unwrap(), moved);
+
+        // A choice stored under the other name can be replaced.
+        std::fs::rename(root.path().join("moved"), &app).unwrap();
+        let ordinary = app.join("ordinary");
+        pinch64_player::save_folder(&ordinary, &linked, None).unwrap();
+        let profile = app.join(pinch64_player::PORTABLE_PROFILE);
+        std::fs::copy(
+            ordinary.join("library-folder.bin"),
+            profile.join("library-folder.bin"),
+        )
+        .unwrap();
+        let mut library = Library::load(&profile, || {});
+        library.choose(&profile, app.clone());
+        assert_eq!(library.trouble, None);
+        assert_eq!(pinch64_player::load_folder(&profile).unwrap(), Some(app));
     }
 
     #[test]

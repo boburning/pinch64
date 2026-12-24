@@ -45,11 +45,11 @@ pub fn save_folder(
     folder: &Path,
     previous: Option<&Path>,
 ) -> Result<(), WriteStateError> {
-    let folder = portable::settle(profile, folder);
-    let previous = previous.map(|previous| portable::settle(profile, previous));
     let mut payload = vec![PLATFORM];
-    payload.extend(portable::encode_in(profile, &folder).ok_or_else(|| SETTINGS.invalid())?);
-    SETTINGS.save(profile, &payload, || Ok(load_folder(profile)? == previous))
+    payload.extend(portable::encode_in(profile, folder).ok_or_else(|| SETTINGS.invalid())?);
+    SETTINGS.save(profile, &payload, || {
+        Ok(load_folder(profile)?.as_deref() == previous)
+    })
 }
 
 #[cfg(test)]

@@ -107,8 +107,9 @@ impl Played {
         }
     }
 
-    /// The same game, named as this profile's list names it.
-    fn settled(&self, profile: &Path) -> Self {
+    /// The game with its files under the paths this profile keeps, for one
+    /// that was just chosen. A listed game stays as listed.
+    pub fn settled(&self, profile: &Path) -> Self {
         let settle = |path: &PathBuf| portable::settle(profile, path);
         Self {
             path: settle(&self.path),
@@ -301,23 +302,17 @@ impl Recent {
 
     /// Put a game first. Returns the list as written.
     pub fn add(profile: &Path, game: &Played) -> Result<Self, WriteStateError> {
-        let game = game.settled(profile);
-        Self::update(profile, |recent| recent.with(&game))
+        Self::update(profile, |recent| recent.with(game))
     }
 
     /// Returns the list as written.
     pub fn relocate(profile: &Path, moves: &[(Played, PathBuf)]) -> Result<Self, WriteStateError> {
-        let moves: Vec<_> = moves
-            .iter()
-            .map(|(game, path)| (game.settled(profile), portable::settle(profile, path)))
-            .collect();
-        Self::update(profile, |recent| recent.moved(&moves))
+        Self::update(profile, |recent| recent.moved(moves))
     }
 
     /// Returns the list as written.
     pub fn forget(profile: &Path, game: &Played) -> Result<Self, WriteStateError> {
-        let game = game.settled(profile);
-        Self::update(profile, |recent| recent.without(&game))
+        Self::update(profile, |recent| recent.without(game))
     }
 
     fn update(profile: &Path, change: impl Fn(&Self) -> Self) -> Result<Self, WriteStateError> {
@@ -573,19 +568,53 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_portable_list_knows_a_game_under_a_link() {
+    fn a_portable_list_changes_entries_under_either_name_of_its_folder() {
         let TestProfile(folder) = &TestProfile::new();
-        let profile = folder.join("disk/app").join(PORTABLE_PROFILE);
+        let (real, link) = (folder.join("disk/App"), folder.join("link/App"));
+        let profile = real.join(PORTABLE_PROFILE);
         fs::create_dir_all(&profile).unwrap();
         std::os::unix::fs::symlink(folder.join("disk"), folder.join("link")).unwrap();
-        let linked = at(&folder.join("link/app/a.z64"));
-        let real = at(&folder.join("disk/app/a.z64"));
-        assert_eq!(Recent::add(&profile, &linked).unwrap().games(), [real]);
-        let moves = [(linked, folder.join("link/app/b.z64"))];
+        let game = |root: &Path, patch| Played {
+            add_on: Some(AddOn::Cheats {
+                file: root.join("c.txt"),
+                on: None,
+                patch: Some(root.join(patch)),
+            }),
+            ..at(&root.join("a.z64"))
+        };
+        assert_eq!(game(&link, "p").settled(&profile), game(&real, "p"));
+        let patched = |root: &Path| Played {
+            add_on: Some(AddOn::Patch(root.join("p"))),
+            ..at(&root.join("a.z64"))
+        };
+        assert_eq!(patched(&link).settled(&profile), patched(&real));
+
+        // An adopted list can have the other name.
+        let [first, second] = ["p", "q"].map(|patch| game(&link, patch));
+        for listed in [&first, &second] {
+            Recent::add(&profile, listed).unwrap();
+        }
+        let moves = [(first.clone(), real.join("b.z64"))];
         let moved = Recent::relocate(&profile, &moves).unwrap();
-        assert_eq!(moved.games(), [at(&folder.join("disk/app/b.z64"))]);
-        let forgotten = Recent::forget(&profile, &at(&moves[0].1)).unwrap();
-        assert_eq!(forgotten, Recent::default());
+        assert_eq!(moved.games()[1].path, real.join("b.z64"));
+        assert_eq!(Recent::load(&profile).unwrap(), moved);
+        let kept = Recent::forget(&profile, &second).unwrap();
+        assert_eq!(kept.games(), &moved.games()[1..]);
+    }
+
+    #[test]
+    fn a_path_that_a_move_makes_too_long_is_dropped() {
+        let TestProfile(folder) = &TestProfile::new();
+        let short = Path::new("/s").join(PORTABLE_PROFILE);
+        let name = "a".repeat(LONGEST);
+        let units = encode_in(&short, &Path::new("/s").join(&name)).unwrap();
+        fs::write(
+            folder.join("recent.bin"),
+            [&b"P64RCT\x01"[..], &[PLATFORM, 1], &units].concat(),
+        )
+        .unwrap();
+        assert!(Recent::load(folder).unwrap().games().is_empty());
+        Recent::add(folder, &at(&folder.join("b.z64"))).unwrap();
     }
 
     #[test]

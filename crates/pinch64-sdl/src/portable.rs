@@ -62,7 +62,7 @@ fn join(root: &Path, rest: &Path) -> PathBuf {
     }
 }
 
-/// Encode a settled path for this profile. None as for `encode`.
+/// Encode a path for this profile. None as for `encode`.
 pub fn encode_in(profile: &Path, path: &Path) -> Option<Vec<u8>> {
     let inside = portable_root(profile).and_then(|root| below(path, root));
     encode(inside.unwrap_or(path))

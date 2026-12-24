@@ -72,7 +72,10 @@ Deleting the application's whole folder also deletes this profile.
 You can move or rename the application's folder while Pinch64 is closed. Games,
 patches, cheat files and a games folder inside it move along, and Pinch64 still
 finds them. It remembers anything outside by its full path, so that has to stay
-where it is. The profile's folder has to keep its name.
+where it is. The profile's folder has to keep its name and stay in that folder:
+a copy of the profile alone finds none of the files beside the original. If you
+put a copy of an existing profile there, choose its games folder again before
+you move anything.
 
 Resize or maximize the window, then close normally to keep that choice
 in the profile. Closing while minimized or in fullscreen keeps the last
