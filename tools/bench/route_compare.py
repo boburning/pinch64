@@ -81,17 +81,8 @@ def unsigned(value, limit, what):
     return value
 
 
-def load(path):
-    """Read one bounded JSON document without duplicate members."""
-    def unique(pairs):
-        members = dict(pairs)
-        if len(members) != len(pairs):
-            raise Refusal("a member is given twice")
-        return members
-
-    def constant(_):
-        raise Refusal("a number is not finite")
-
+def read_bytes(path):
+    """Bound each report or companion log without quoting a private path."""
     try:
         if not path.is_file():
             raise Refusal("expected a regular file")
@@ -105,6 +96,21 @@ def load(path):
         raise Refusal("could not read the file") from None
     if len(data) > LIMIT:
         raise Refusal(f"larger than {LIMIT} bytes")
+    return data
+
+
+def load(path):
+    """Read one bounded JSON document without duplicate members."""
+    def unique(pairs):
+        members = dict(pairs)
+        if len(members) != len(pairs):
+            raise Refusal("a member is given twice")
+        return members
+
+    def constant(_):
+        raise Refusal("a number is not finite")
+
+    data = read_bytes(path)
     try:
         return json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=constant)
     except Refusal:
@@ -237,6 +243,35 @@ def measurement(report, *names):
         return first
 
     return route, [endpoint(name) for name in names]
+
+
+def play_window(report, align, skip, fields):
+    """Return the route and a half-open request range after the first matching picture."""
+    unsigned(skip, U32, "skip")
+    if not unsigned(fields, U32, "fields"):
+        raise Refusal("need at least one field")
+    route, (anchor,) = measurement(report, align)
+    if (not isinstance(report.get("renderer"), str) or not report["renderer"]
+            or type(report.get("expansion_pak")) is not bool
+            or type(report.get("render_scale", 1)) is not int
+            or report.get("render_scale", 1) not in (1, 2)
+            or type(report.get("buffered_eeprom", False)) is not bool):
+        raise Refusal("invalid launch settings")
+    start = anchor + 1 + skip
+    stop = start + fields
+    rows = report["fields"]
+    if stop > len(rows):
+        raise Refusal("not enough requests after alignment")
+    for action in route["actions"]:
+        if action["status"] == "matched":
+            first, last = action["request"], action["last_request"]
+            if last >= len(rows) or rows[first]["ticks"] != action["ticks"]:
+                raise Refusal("a match disagrees with the recorded requests")
+            scanout(rows[first])
+            scanout(rows[last])
+    if any(rows[i]["outcome"] != "field" for i in range(anchor + 1, stop)):
+        raise Refusal("missing field between alignment and the end of the span")
+    return route, start, stop
 
 
 def scanout(row):

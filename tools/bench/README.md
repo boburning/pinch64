@@ -2217,6 +2217,52 @@ It sends 512 silent stereo frames while the picture is black and 4096
 after the picture goes white. Each run must report 4608 frames, and the
 comparison aligned on white must count exactly 4096 on each side.
 
+### Measure emulation-thread CPU in play
+
+The [research writer](https://github.com/boburning/pinch64/blob/f92b2b5ba706b02fbde1fc0b290919513335368d/research/pinch64-hybrid/src/lib.rs#L315-L383)
+on #1838 has an opt-in clock. Use an authorized Linux research build
+with `rdp,hybrid` and the prescribed arm settings. Main has no such
+writer. In a private directory, save both streams of **one process**
+separately, without appending, filtering or combining runs. For example,
+with the build, settings, budget and span chosen in advance, run
+
+```sh
+PINCH64_FIELD_CPU=1 "$research" cartridge run --render --fields "$budget" \
+  --route "$route" --format json "$image" >"$work/run.json" 2>"$work/run.stderr"
+python3 -I -B tools/bench/route_thread.py --align begin --skip 0 --fields 600 \
+  "$work/run.json" "$work/run.stderr"
+```
+
+Keep the command, build identity, settings, host, device, exit status and
+hashes of both files together. The log has no request numbers or run ID.
+The reader cannot detect a different run of the same length or prove that
+the clocks worked. Check provenance and successful capture separately.
+Keep raw evidence private. Share only authorized aggregates.
+
+Use the [audio check's field span](#compare-audio-in-play) on a completed
+v2 route. The reader requires one eleven-number `fieldcpu` line per
+request, even outside the span. It ignores other diagnostics without that
+tag. Each file is limited to 64 MiB. Missing or malformed records,
+non-advancing clocks, backward cumulative counters and unusable spans
+give exit 2. Exit 0 means a measurement was read.
+
+The [sample point](https://github.com/boburning/pinch64/blob/f92b2b5ba706b02fbde1fc0b290919513335368d/crates/pinch64-headless/src/run.rs#L1356-L1416)
+follows a request and its audio drain, before inspecting its picture.
+Subtract the sample at onset (or the last skipped field) from that at
+the last counted field. The writer subtracts the thread CPU spent
+hashing PCM and RGB. Other work between samples, including route
+observation and logging, remains. Use `thread_cpu_ns` divided by `fields`
+for comparisons. The displayed `thread_cpu_ns_per_field` rounds to the
+nearest nanosecond, halves up. `monotonic_ns` is the separately sampled
+elapsed interval. Investigate `cpu_exceeds_monotonic` and check the host
+clocks before drawing any speed conclusion.
+
+This measures only the emulation thread. The process remainder cannot
+identify runtime helpers. The origin counter cannot establish distinct
+pictures. Helper CPU, renderer work, equal work, ordered rounds and the
+interval in the [base runtime gate](../../docs/audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)
+need separate evidence.
+
 ### Check a save made in play
 
 For [§7](../../docs/audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime),

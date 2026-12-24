@@ -59,33 +59,13 @@ def capture(row):
 
 
 def count(report, align, skip, fields):
-    route, (anchor,) = routes["measurement"](report, align)
-    if (not isinstance(report.get("renderer"), str) or not report["renderer"]
-            or type(report.get("expansion_pak")) is not bool
-            or type(report.get("render_scale", 1)) is not int
-            or report.get("render_scale", 1) not in (1, 2)
-            or type(report.get("buffered_eeprom", False)) is not bool):
-        raise Refusal("invalid launch settings")
-    start = anchor + 1 + skip
-    stop = start + fields
-    rows = report["fields"]
-    if stop > len(rows):
-        raise Refusal("not enough requests after alignment")
-    for action in route["actions"]:
-        if action["status"] == "matched":
-            first, last = action["request"], action["last_request"]
-            if last >= len(rows) or rows[first]["ticks"] != action["ticks"]:
-                raise Refusal("a match disagrees with the recorded requests")
-            routes["scanout"](rows[first])
-            routes["scanout"](rows[last])
+    route, start, stop = routes["play_window"](report, align, skip, fields)
     total = selected = 0
     lost = False
-    for request, row in enumerate(rows):
+    for request, row in enumerate(report["fields"]):
         frames, incomplete = capture(row)
         total += frames
         lost |= incomplete
-        if anchor < request < stop and row["outcome"] != "field":
-            raise Refusal("missing field between alignment and the end of the span")
         if start <= request < stop:
             if incomplete:
                 raise Refusal("incomplete audio in the span")
@@ -96,9 +76,6 @@ def count(report, align, skip, fields):
 
 
 def compare(reference, candidate, align, skip, fields):
-    unsigned(skip, routes["U32"], "skip")
-    if not unsigned(fields, routes["U32"], "fields"):
-        raise Refusal("need at least one field")
     runs = []
     for role, report in (("reference", reference), ("candidate", candidate)):
         try:
