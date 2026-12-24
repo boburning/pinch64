@@ -163,6 +163,9 @@ def sources(value, where, known):
 
 
 QUALIFYING_LEVELS = ("Playable", "Verified through completion")
+# docs/TESTING.md#compatibility-evidence-levels defines this vocabulary.
+# An observation with no established level uses null, not a new label.
+EVIDENCE_LEVELS = ("Boots", "Title/menu", "Gameplay demonstrated", *QUALIFYING_LEVELS)
 
 
 def qualifying_label(item, name):
@@ -461,6 +464,8 @@ def validate_inventory(value):
             if build is not None and (not isinstance(build, str) or not SHA.fullmatch(build)):
                 fail(f"{identifier}.build must be an exact commit SHA or null")
             text(observation["level"], f"{identifier}.level", nullable=True)
+            if observation["level"] is not None and observation["level"] not in EVIDENCE_LEVELS:
+                fail(f"{identifier}.level must be a recognized evidence level or null")
             text(observation.get("outcome"), f"{identifier}.outcome")
             if observation["level"] in QUALIFYING_LEVELS and observation["outcome"] == "passed":
                 if identifier.startswith("survey-"):

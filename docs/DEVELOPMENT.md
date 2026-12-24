@@ -641,6 +641,13 @@ requirement, apply [decision authority](#resolving-tradeoffs) and reconcile
 the accepted change with its guide, affected checks and issue criteria.
 Preserve lasting rationale in the owning guide or decision record.
 
+When an accepted decision changes, search its ID and the superseded direction
+across active guides and the owning issue. Reconcile affected entry points in
+the same delivery; prefer a link to the current sequence over another copy.
+Keep historical results tied to their original inputs and mark supersession
+without rewriting them as current instructions. A newer proposal, passing
+implementation or generated summary does not itself change accepted intent.
+
 ### Establish the expectation
 
 Identify the source of expected behavior before deriving tests from new code.

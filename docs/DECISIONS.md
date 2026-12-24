@@ -349,16 +349,18 @@ beta scope, D23 host qualification, D22 quality authority or offline operation.
 
 ## D30 delivery boundaries
 
-M6-02 retains one native routine under the shared-machine contract (E17) and
-authored native-service feasibility (E18). Their delivered findings remain scoped
-inputs. With M6-01, E20 independently evaluates a prepared native runtime: choose
-components and declare ownership, run a useful real-game route, freeze for a
-different engine/service workload, then decide reuse, adapt, narrow or reject.
-The [delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
-and [evidence](TESTING.md#prepared-native-gameplay-and-transfer) own that proof.
-Entry depends on the behavior it consumes, not a positive old E17/E18 result,
+M6-02 retains the scoped findings from the shared-machine native routine (E17)
+and authored native-service feasibility (E18). E20's
+[delivery checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
+are historical: [D33](#d33-delivery-boundaries) closed them as superseded,
+not passed. Current headless research follows the
+[December 23 sequence](IMPLEMENTATION_PLAN.md#december-23-status).
+The ownership, continuation and adoption conditions below remain in force,
+with their [evidence requirements](TESTING.md#prepared-native-gameplay-and-transfer).
+They do not authorize a new experiment or product path. Entry to the earlier
+E20 proof depended on the behavior it consumed, not a positive E17/E18 result,
 all-M2/all-M5 closure, optional persistence, whole-game support or a production
-JIT speedup. Existing fixtures need only the additional cases the candidate uses.
+JIT speedup. Existing fixtures needed only the additional cases the candidate used.
 
 A specialization must refuse unsupported cases before effects and preserve
 aliasing, faults, relevant flags, memory observers, timing and debug boundaries.
@@ -398,7 +400,7 @@ the declared runtime; instruction fallback does not supply missing device/servic
 semantics. Transferring a running session to the exact emulator requires separate
 conversion evidence.
 
-E20 measures gameplay, input, audio, ordinary save/reload, preparation and
+E20's evidence rules measure gameplay, input, audio, ordinary save/reload, preparation and
 fallback costs, resource bounds and manual intervention. A longer initial
 preparation is permitted when its benefit is demonstrated. The second workload
 uses the frozen shared implementation and the declared knowledge interface;

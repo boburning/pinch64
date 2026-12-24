@@ -29,6 +29,7 @@ owns any later Discussions adoption.
 
 | Task | Start here |
 | --- | --- |
+| Add, prioritize or refine roadmap work | [Issue-first roadmap updates](DEVELOPMENT.md#roadmap-updates), [Issues](https://github.com/boburning/pinch64/issues), [Project #3](https://github.com/users/boburning/projects/3) |
 | Select and claim an available slice | [Ready work in Project #3](https://github.com/users/boburning/projects/3), [claim and handoff](DEVELOPMENT.md#claim-and-hand-off-a-slice), [status requests](DEVELOPMENT.md#project-status-labels) |
 | Resume or hand off a slice | [Startup checkpoint](DEVELOPMENT.md#start-or-resume), [interruption recovery](DEVELOPMENT.md#recover-interruption) |
 | Review or deliver a change | [Accepted policy and instruction trust](DEVELOPMENT.md#instruction-trust-and-policy-changes), [independent review](DEVELOPMENT.md#independent-review), [CI and guarded merge](DEVELOPMENT.md#ci-and-merge-contract), [post-merge verification](DEVELOPMENT.md#complete-a-merged-pr) |
