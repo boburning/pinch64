@@ -1020,6 +1020,13 @@ fn the_host_keeps_the_progress_for_the_next_room() {
     assert_eq!(ours.len() - first, 16);
     let unkept = |view: &Observation| view.room.as_ref().unwrap().unkept;
     until(&mut host, unkept);
+    // Nor does the end lose it then.
+    assert!(host.request(Action::Return {
+        discard_programming: false
+    }));
+    let view = until(&mut host, |view| view.pending == Pending::None);
+    assert_eq!(view.phase, Phase::Interrupted);
+    assert_eq!(view.room.unwrap().refused_ends, 1);
     std::fs::remove_dir(&file).unwrap();
     std::fs::rename(&aside, &file).unwrap();
     until(&mut host, |view| !unkept(view));
@@ -1388,6 +1395,60 @@ fn a_room_stays_open_if_its_first_write_fails_as_it_ends() {
             std::fs::rename(&aside, &file).unwrap();
         }
     });
+}
+
+#[test]
+fn a_resume_while_an_end_fails_does_not_undo_its_pause() {
+    let table = Table::new();
+    let profile = table.folder.path().join("profile");
+    let game = table.folder.path().join("pak.z64");
+    std::fs::write(&game, pak_game()).unwrap();
+    let plan = RoomPlan::Host {
+        addresses: vec![Ipv4Addr::LOCALHOST.into()],
+        ports: ONE_EACH,
+        delay: 2,
+        fit_delay: false,
+        nearby: false,
+        internet: None,
+        progress: Some(RoomProgress {
+            profile: profile.clone(),
+            start: RoomStart::Together,
+        }),
+    };
+    let mut host = open(&game, plan);
+    let invite = invitation(&mut host);
+    // Something else is in its place.
+    let file = pak_file(&profile);
+    std::fs::create_dir(&file).unwrap();
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    until_ran(&host, 20);
+    assert!(guest.request(Action::Pause));
+    for player in [&mut host, &mut guest] {
+        until(player, |view| view.phase == Phase::Paused);
+    }
+    host.exchange.refuses_late.store(300, Ordering::Relaxed);
+    assert!(host.request(Action::Return {
+        discard_programming: false
+    }));
+    assert!(guest.request(Action::Resume));
+    let view = until(&mut host, |view| view.pending == Pending::None);
+    assert_eq!(view.room.unwrap().refused_ends, 1);
+    // The resume counts, and then both stand again until somebody goes on.
+    for player in [&mut host, &mut guest] {
+        until(player, |view| {
+            let room = view.room.as_ref().unwrap();
+            view.phase == Phase::Paused && room.pauses == 1 && room.paused.is_some()
+        });
+    }
+    let stands = requests(&host);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(requests(&host), stands);
+    assert!(host.request(Action::Resume));
+    until_ran(&host, stands + 5);
+    std::fs::remove_dir(&file).unwrap();
+    end(&mut host);
+    end(&mut guest);
+    assert!(file.is_file());
 }
 
 /// The same on a disk that is really full.

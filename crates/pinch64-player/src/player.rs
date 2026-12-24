@@ -1195,6 +1195,9 @@ struct Exchange {
     /// The game writes to its Controller Pak in a room.
     #[cfg(test)]
     writes_pak: AtomicBool,
+    /// Milliseconds from a failed last write until the room stays open.
+    #[cfg(test)]
+    refuses_late: std::sync::atomic::AtomicU64,
     /// Milliseconds that each request of a room takes longer. Unless it is 0
     /// the machine is not hashed, which would slow the room down too.
     #[cfg(test)]

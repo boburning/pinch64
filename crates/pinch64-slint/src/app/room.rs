@@ -2372,13 +2372,20 @@ mod tests {
     fn closing_the_window_asks_or_tells_before_progress_is_lost() {
         i_slint_backend_testing::init_no_event_loop();
         for (known, asked) in [(true, true), (true, false), (false, true)] {
-            close_with_unkept_progress(known, asked);
+            close_with_unkept_progress(known, asked, false);
         }
     }
 
+    #[cfg_attr(windows, ignore = "requires a Windows Vulkan device")]
+    #[test]
+    fn ending_the_game_from_its_menu_asks_if_the_last_write_fails() {
+        i_slint_backend_testing::init_no_event_loop();
+        close_with_unkept_progress(false, true, true);
+    }
+
     /// `known` if a write failed before the window closes. Otherwise the one
-    /// at the end is the first.
-    fn close_with_unkept_progress(known: bool, asked: bool) {
+    /// at the end is the first. `menu` if **End game** is what tries it.
+    fn close_with_unkept_progress(known: bool, asked: bool, menu: bool) {
         let (host, guest) = (Rig::open(), Rig::open());
         let game = host.root.path().join("saves.z64");
         let mut code = guest::vi_ntsc(0x10_0000);
@@ -2465,8 +2472,16 @@ mod tests {
             block();
             assert!(!host.ui.get_room().unkept);
             // Nothing is known yet, so it tries, and then asks.
-            close();
-            assert!(!asks() && host.app.borrow().closing);
+            if menu {
+                // At once, before the pause that comes with the menu writes.
+                host.tap(Key::Escape);
+                assert!(host.ui.get_room().menu && !host.ui.get_room().unkept);
+                host.press("End game");
+                assert!(!asks());
+            } else {
+                close();
+                assert!(!asks() && host.app.borrow().closing);
+            }
             until(&asks);
             let still_open = host.ui.global::<crate::PlayerMessages>().get_still_open();
             assert_ne!(host.app.borrow().message, still_open);

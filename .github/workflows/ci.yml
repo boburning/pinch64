@@ -249,7 +249,10 @@ jobs:
           mkdir "$small"
           sudo mount -t tmpfs -o "size=1m,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs "$small"
           trap 'sudo umount "$small"' EXIT
-          PINCH64_SMALL_TMPFS="$small" cargo test --locked -p pinch64-player --lib a_full_disk_is_found_as_it_ends -- --ignored
+          name=player::room_tests::a_room_stays_open_if_a_full_disk_is_found_as_it_ends
+          PINCH64_SMALL_TMPFS="$small" cargo test --locked -p pinch64-player --lib "$name" -- --ignored --exact \
+            | tee "$RUNNER_TEMP/small-room.log"
+          grep -Fx "test $name ... ok" "$RUNNER_TEMP/small-room.log"
       - name: Show the effective SDL configuration
         shell: bash
         run: |

@@ -855,6 +855,10 @@ fn may_end(
     if !machine.unkept() {
         return true;
     }
+    #[cfg(test)]
+    std::thread::sleep(Duration::from_millis(
+        exchange.refuses_late.load(Ordering::Relaxed),
+    ));
     {
         let mut output = exchange.output.lock().unwrap();
         output.pending = Pending::None;
@@ -991,6 +995,9 @@ impl Run {
         let mut link = (room.departed(), room.away());
         show(link);
         let mut tried = Instant::now();
+        // The other player can resume the game while this one's end fails. It
+        // stands again then.
+        let mut refused = false;
         while room.paused().is_some() {
             // What the other machine did last is heard only now.
             if !machine.unkept() || tried.elapsed() >= RETRY {
@@ -999,8 +1006,12 @@ impl Run {
             }
             match requests.recv_timeout(PAUSED_LOOK) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Ok(Action::Resume) => break,
+                Ok(Action::Resume) => {
+                    refused = false;
+                    break;
+                }
                 Ok(Action::Restart) => {
+                    refused = false;
                     room.ask_restart();
                     break;
                 }
@@ -1014,6 +1025,7 @@ impl Run {
                     if self.ends(exchange, wake, machine, room, &action) {
                         return Stand::Ended;
                     }
+                    refused = true;
                     tried = Instant::now();
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Stand::Ended,
@@ -1031,7 +1043,7 @@ impl Run {
             over(&mut output, room);
         }
         wake();
-        self.hold = false;
+        self.hold = refused;
         self.pacer = Pacer::new(60.0);
         self.repaying = false;
         self.tempo = Tempo::new(Instant::now());
