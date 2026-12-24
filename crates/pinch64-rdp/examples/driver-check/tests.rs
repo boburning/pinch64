@@ -118,13 +118,38 @@ fn preserve_the_assertion_and_distinguish_unavailable_vulkan() {
 #[test]
 fn deadline_terminates_the_test_process() {
     const CHILD: &str = "PINCH64_DRIVER_DEADLINE_CHILD";
-    if env::var_os(CHILD).is_some() {
-        thread::sleep(Duration::from_secs(10));
+    if let Ok(mode) = env::var(CHILD) {
+        thread::sleep(Duration::from_millis(if mode == "late" {
+            8
+        } else {
+            10_000
+        }));
         return;
     }
-    let mut cmd = Command::new(env::current_exe().unwrap());
-    cmd.env(CHILD, "1")
-        .args(["--exact", "tests::deadline_terminates_the_test_process"]);
-    assert!(matches!(capture(&mut cmd, Duration::from_millis(100)),
-        Err(e) if e.kind() == io::ErrorKind::TimedOut));
+    // A child can finish between the deadline and the next poll.
+    for (mode, budget) in [("late", 2), ("hung", 100)] {
+        let mut pending = None;
+        let mut cmd = Command::new(env::current_exe().unwrap());
+        cmd.env(CHILD, mode)
+            .args(["--exact", "tests::deadline_terminates_the_test_process"]);
+        assert!(
+            matches!(capture(&mut cmd, Duration::from_millis(budget), &mut pending),
+            Err(e) if e.kind() == io::ErrorKind::TimedOut)
+        );
+        assert_eq!(pending, None);
+    }
+    let mut pending = Some(42);
+    let result = capture(&mut Command::new("unused"), TIMEOUT, &mut pending);
+    assert!(result.err().unwrap().to_string().contains("not started"));
+}
+
+#[test]
+fn keep_the_panic_after_a_verbose_driver_log() {
+    let input = format!(
+        "{}panicked at texture.rs:42:\nwrong texel",
+        ".".repeat(LIMIT * 3)
+    );
+    let error = drain(io::Cursor::new(input), true).recv().unwrap().unwrap();
+    assert_eq!(error.len(), LIMIT);
+    assert!(error.ends_with("wrong texel"));
 }

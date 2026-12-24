@@ -54,64 +54,102 @@ struct Capture {
     stderr: String,
 }
 
-// Each fixture runs in one process with no child commands. Drain both pipes
-// concurrently, keeping a bounded prefix even if a driver emits a huge log.
-fn drain(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<io::Result<String>> {
+// Drain both pipes concurrently. Keep a bounded prefix on stdout and the
+// tail of stderr, where libtest prints the panic after Vulkan startup logs.
+fn drain(mut pipe: impl Read + Send + 'static, tail: bool) -> mpsc::Receiver<io::Result<String>> {
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = (&mut pipe)
-            .take(LIMIT as u64)
-            .read_to_end(&mut bytes)
-            .and_then(|_| io::copy(&mut pipe, &mut io::sink()))
-            .map(|_| String::from_utf8_lossy(&bytes).into_owned());
-        let _ = send.send(result);
+        let mut read = || -> io::Result<String> {
+            let mut bytes = Vec::new();
+            let mut buf = [0; 8192];
+            loop {
+                let n = pipe.read(&mut buf)?;
+                if n == 0 {
+                    return Ok(String::from_utf8_lossy(&bytes).into_owned());
+                }
+                bytes.extend_from_slice(&buf[..n]);
+                if bytes.len() > LIMIT {
+                    if tail {
+                        bytes.drain(..bytes.len() - LIMIT);
+                    } else {
+                        bytes.truncate(LIMIT);
+                        io::copy(&mut pipe, &mut io::sink())?;
+                        return Ok(String::from_utf8_lossy(&bytes).into_owned());
+                    }
+                }
+            }
+        };
+        let _ = send.send(read());
     });
     receive
 }
 
-fn capture(cmd: &mut Command, timeout: Duration) -> io::Result<Capture> {
+fn capture(cmd: &mut Command, timeout: Duration, pending: &mut Option<u32>) -> io::Result<Capture> {
+    if let Some(pid) = pending {
+        return Err(io::Error::other(format!(
+            "not started, process {pid} may still be running"
+        )));
+    }
+    let deadline = Instant::now() + timeout;
+    let expired = || io::Error::new(io::ErrorKind::TimedOut, "fixture timed out");
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let deadline = Instant::now() + timeout;
-    let out = drain(child.stdout.take().unwrap());
-    let err = drain(child.stderr.take().unwrap());
+    *pending = Some(child.id());
+    let out = drain(child.stdout.take().unwrap(), false);
+    let err = drain(child.stderr.take().unwrap(), true);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                // A driver helper could still have an inherited pipe open.
+                *pending = None;
                 let finish = |pipe: mpsc::Receiver<_>| {
                     pipe.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                        .map_err(|_| {
-                            io::Error::new(io::ErrorKind::TimedOut, "fixture output timed out")
-                        })?
+                        .map_err(|_| expired())?
                 };
+                let stdout = finish(out)?;
+                let stderr = finish(err)?;
+                // A completed child and already queued output can both be late.
+                if Instant::now() >= deadline {
+                    return Err(expired());
+                }
                 return Ok(Capture {
                     success: status.success(),
-                    stdout: finish(out)?,
-                    stderr: finish(err)?,
+                    stdout,
+                    stderr,
                 });
             }
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
             other => {
+                let failure = other.err().unwrap_or_else(expired);
+                // Termination is a request. Require observed exit before
+                // starting anything else, even if the driver is stuck.
                 let _ = child.kill();
-                child.wait()?;
-                other?;
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "fixture timed out"));
+                let grace = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < grace {
+                    if let Ok(Some(_)) = child.try_wait() {
+                        *pending = None;
+                        return Err(failure);
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                return Err(io::Error::other(format!(
+                    "{failure}, could not confirm exit of process {}",
+                    child.id()
+                )));
             }
         }
     }
 }
 
-fn os_version() -> String {
+fn os_version(_pending: &mut Option<u32>) -> String {
     #[cfg(windows)]
     if let Some(root) = env::var_os("SystemRoot")
         && let Ok(output) = capture(
             Command::new(Path::new(&root).join("System32/cmd.exe")).args(["/d", "/c", "ver"]),
             Duration::from_secs(5),
+            _pending,
         )
         && output.success
     {
@@ -138,10 +176,19 @@ fn read_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn verified(path: &Path, manifest: &Value) -> Result<(), String> {
-    let name = path.file_name().unwrap().to_string_lossy();
-    let expected = &manifest["files"][&*name];
-    let bytes = read_file(path, 128 << 20).map_err(|error| format!("{name}: {error}"))?;
+fn verified(root: &Path, name: &str, manifest: &Value) -> Result<(), String> {
+    let mut path = root.to_owned();
+    for part in name.split('/') {
+        if matches!(part, "" | "." | "..") || part.contains(['\\', ':']) {
+            return Err("invalid package file name".into());
+        }
+        path.push(part);
+        if path.is_symlink() {
+            return Err(format!("unexpected link for {name}"));
+        }
+    }
+    let expected = &manifest["files"][name];
+    let bytes = read_file(&path, 128 << 20).map_err(|error| format!("{name}: {error}"))?;
     let digest: String = Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -217,7 +264,13 @@ fn assess(
             .stderr
             .split_once("panicked at ")
             .map(|(_, message)| message.lines().take(6).collect::<Vec<_>>().join("\n"))
-            .unwrap_or_else(|| "test process failed".into()));
+            .unwrap_or_else(|| {
+                if output.stderr.len() >= LIMIT {
+                    "test process failed (stderr truncated)".into()
+                } else {
+                    "test process failed".into()
+                }
+            }));
     }
     if row.observations.len() != fixture.renderers {
         return Err("missing renderer observation".into());
@@ -231,13 +284,15 @@ fn run_fixture(
     fixture: &Fixture,
     mirror: bool,
     row: &mut ResultRow,
+    pending: &mut Option<u32>,
 ) -> Result<(), String> {
-    let binary = root.join(format!("{}{}", fixture.binary, env::consts::EXE_SUFFIX));
-    verified(&binary, manifest)?;
-    let mut command = Command::new(binary);
+    let binary = format!("{}{}", fixture.binary, env::consts::EXE_SUFFIX);
+    verified(root, &binary, manifest)?;
+    let mut command = Command::new(root.join(binary));
     for (name, _) in env::vars_os() {
         let upper = name.to_string_lossy().to_ascii_uppercase();
         if [
+            "PINCH64_RDP_",
             "PARALLEL_RDP_",
             "RDP_DEBUG",
             "VI_DEBUG",
@@ -263,25 +318,42 @@ fn run_fixture(
             "--test-threads=1",
             "--color=never",
         ]);
-    let output = capture(&mut command, TIMEOUT).map_err(|error| error.to_string())?;
+    let output = capture(&mut command, TIMEOUT, pending).map_err(|error| error.to_string())?;
     assess(row, output, fixture, mirror)
 }
 
 fn qualify(root: &Path, manifest: Value, executable: &Path) -> (Value, bool) {
     let fixtures: Vec<Fixture> = serde_json::from_str(FIXTURES).expect("built-in fixture list");
-    let package = verified(executable, &manifest).and_then(|()| {
+    let runner = executable.file_name().unwrap().to_string_lossy();
+    let package = verified(root, &runner, &manifest).and_then(|()| {
         if manifest["format"] != "pinch64-driver-package/v1"
             || manifest["commit"] != option_env!("PINCH64_DRIVER_COMMIT").unwrap_or("")
             || manifest["fixtures"] != json!(fixtures)
             || manifest["native_source_sha256"] != env!("PINCH64_RDP_SOURCE")
             || manifest["shader_bank_sha256"] != env!("PINCH64_RDP_SHADER_BANK")
         {
-            Err("package identity or fixture list mismatch".to_string())
-        } else {
-            Ok(())
+            return Err("package identity or fixture list mismatch".to_string());
         }
+        // Check notices and app-local runtime files too. A system-wide DLL
+        // could otherwise hide a damaged extraction. Verify each fixture
+        // executable immediately before use so other tests can still run.
+        let files = manifest["files"]
+            .as_object()
+            .ok_or("missing file inventory")?;
+        for name in files.keys() {
+            if name != &*runner
+                && !fixtures
+                    .iter()
+                    .any(|case| *name == format!("{}{}", case.binary, env::consts::EXE_SUFFIX))
+            {
+                verified(root, name, &manifest)?;
+            }
+        }
+        Ok(())
     });
 
+    let mut pending = None;
+    let os = os_version(&mut pending);
     let mut counts = Counts::default();
     let mut rows = Vec::new();
     let mut observations = Vec::new();
@@ -289,9 +361,9 @@ fn qualify(root: &Path, manifest: Value, executable: &Path) -> (Value, bool) {
     for (mode, mirror) in [("default", false), ("forced_mirror", true)] {
         for fixture in &fixtures {
             let mut row = ResultRow::default();
-            let result = package
-                .clone()
-                .and_then(|()| run_fixture(root, &manifest, fixture, mirror, &mut row));
+            let result = package.clone().and_then(|()| {
+                run_fixture(root, &manifest, fixture, mirror, &mut row, &mut pending)
+            });
             counts.executed += usize::from(row.executed);
             let problem = result
                 .err()
@@ -339,7 +411,7 @@ fn qualify(root: &Path, manifest: Value, executable: &Path) -> (Value, bool) {
     );
     (
         json!({
-            "format": "pinch64-driver-report/v1", "os": os_version(),
+            "format": "pinch64-driver-report/v1", "os": os,
             "arch": env::consts::ARCH, "package": manifest,
             "timeout_seconds": TIMEOUT.as_secs(), "counts": counts,
             "passed": passed, "first_problem": first_problem,

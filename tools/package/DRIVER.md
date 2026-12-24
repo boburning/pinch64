@@ -23,19 +23,22 @@ Keep the report with the archive digest. If reporting a result, also
 identify the host CPU, graphics card variant, driver package and who ran it.
 
 The runner checks one named integration test per process, serially, with
-a 60-second deadline each. It clears renderer debug and path overrides.
+a 60-second deadline each. On timeout it requests termination and allows
+up to two seconds to confirm exit. If exit is uncertain the remaining
+tests fail without starting. It clears renderer debug and path overrides.
 The first pass allows the normal choice of imported or mirrored RDRAM.
 The second requires mirroring. Compare the recorded devices for both
 passes. Each row's `observations` lists zero-based indices into the report's
 `observations` array in creation order. A repeated index means two renderers
-reported the same device and profile.
+gave the same device report or setup error.
 
 `executed` counts named tests with a single completed harness outcome,
 including setup failures. `passed` requires every assertion and the expected
 renderer observations. `unsupported` records a missing Vulkan loader,
 device or required capability. Missing files, wrong digests, missing or
 ignored tests, timeouts, assertion failures and unexpected renderer paths
-count as `failed`. Any non-pass gives a nonzero exit. Check `first_problem`
+count as `failed`. A missing shared file such as a notice or runtime DLL
+invalidates the package. Any non-pass gives a nonzero exit. Check `first_problem`
 and the individual results.
 
 ## Coverage
