@@ -248,6 +248,8 @@ export component AppWindow inherits Window {
     callback forget-recent(int);
     in property <string> archive-key;
     out property <bool> game-focused: game-scope.has-focus;
+    // Below the header, which fullscreen hides.
+    out property <length> picture-top: stage.absolute-position.y;
     callback game-focus-changed(bool);
     public function cancel-activation() { Activation.generation += 1; }
     public function focus-game() { game-scope.focus(); }

@@ -35,6 +35,7 @@ mod keyboard;
 mod launch;
 mod library;
 pub(crate) mod menu;
+mod pointer;
 mod progress;
 mod quick;
 mod recent;
@@ -117,6 +118,8 @@ pub struct Desktop {
     /// A screenshot being written.
     screenshot: Option<shot::Pending>,
     volume: volume::Change,
+    awake: crate::awake::Awake,
+    pointer: pointer::Pointer,
     /// To say in a game that starts before Home was seen: its progress
     /// can't be saved.
     unwritable: Option<SharedString>,
@@ -247,6 +250,8 @@ impl Desktop {
             picture: None,
             screenshot: None,
             volume: volume::Change::default(),
+            awake: crate::awake::Awake::default(),
+            pointer: pointer::Pointer::default(),
             unwritable: unwritable.clone().filter(|_| launch.game.is_some()),
             state_unkept: 0,
             hotkeys: None,
@@ -638,6 +643,7 @@ impl Desktop {
     }
 
     fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
+        self.pointer_event(ui, event);
         match event {
             WindowEvent::RedrawRequested if self.awaiting_window => {
                 self.awaiting_window = false;
@@ -1191,6 +1197,11 @@ impl Desktop {
         self.warn_unwritable();
         self.finish_screenshot(ui);
         self.settle_volume(ui, Instant::now());
+        // A quick save or load can pause the game for a moment.
+        self.awake.set(
+            self.quick.is_some() || self.view.phase == Phase::Playing && self.view.hold.is_none(),
+        );
+        self.rest_pointer(ui);
         self.updates.observe();
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {
