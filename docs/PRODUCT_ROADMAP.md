@@ -55,21 +55,22 @@ only when they can inform a specific decision.
 ## Shared execution direction — December 10, 2026
 
 D29/D30 make emulation, program analysis, recompilation and native technology one
-long-term objective. The December 20 revision makes reusable preparation and
-native gameplay the next research priority under existing M6-01/#3 and M6-02/#4
-owners. Ordinary Windows/Linux player delivery continues alongside it. Preserve
+long-term objective. Current research follows [D33](DECISIONS.md#d33-delivery-boundaries)
+and the [December 23 sequence](IMPLEMENTATION_PLAN.md#december-23-status) under
+existing M6-01/#3 and M6-02/#4 owners. Ordinary Windows/Linux player delivery
+continues alongside it. Preserve
 ordinary cartridge execution, arbitrary covered RSP microcode, suitable shared
 host services and the existing M0–M6 IDs.
 
 E20's [prepared-gameplay checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
-select a bounded runtime integration, demonstrate useful gameplay and fallback,
-freeze the shared implementation for a different workload, then decide whether to
-adopt it. Established translator and runtime components may be reused where they
+closed as superseded, not passed. They remain a historical record rather than
+the current delivery sequence. [D30's adoption conditions](DECISIONS.md#d30-delivery-boundaries)
+still apply to a runtime proposed for production. Established translator and runtime components may be reused where they
 fit. A separate contract can use different live state, memory access and scheduling
 while sharing content identity, knowledge, diagnostics, tests and qualified product
 services. The target remains one original-ROM application. Prototype the candidate
 through a coarse headless session adapter, then extract the shared player interfaces
-its proof actually needs. This research decision does not adopt a second production
+its proof actually needs. D33 authorizes headless research only; it does not adopt a second production
 engine or commit to a general rewrite.
 
 Optional cache and known-code preparation remain M3-08/09 within their current
@@ -92,19 +93,21 @@ symbols or a prepared port. The Windows/Linux beta scope stays unchanged.
 The [execution experiments](IMPLEMENTATION_PLAN.md#execution-research-priorities)
 ask whether a new scene can start smoothly while the player keeps control.
 Measure stalls and sound interruptions on first visit and replay against
-the current player defaults. Test native CPU execution separately from
-RSP improvements. Background compilation and learned hints remain optional.
+the current player defaults. Preserve the frozen native CPU path and its coverage
+under D33; new execution work follows the authorized research gate.
+RSP improvements remain distinct. Background compilation and learned hints remain optional.
 Keep ordinary execution available for unknown or changed code and when
 the host refuses compilation.
 
 E17's equivalent routine and E18's authored service results remain scoped evidence;
-their completion is not a prerequisite for E20. A shared-machine substitution
+they do not establish a new research prerequisite or authorization. A shared-machine substitution
 must still prove ordinary reference/IR continuation at every exposed boundary
 with substitutions disabled. A separate runtime qualifies its own behavior and
 exercises interpreted fallback within that contract; transfer into an ordinary
 running machine needs its own proof.
 
-The [qualification](TESTING.md#prepared-native-gameplay-and-transfer) measures real
+For a production adoption request, the retained
+[qualification](TESTING.md#prepared-native-gameplay-and-transfer) measures real
 game progression, input, audio, ordinary save/reload, first preparation, repeat
 launch, sustained headroom and resources against the current default player.
 Longer preparation is allowed when its measured benefit earns the cost. Freeze
@@ -113,7 +116,7 @@ reusable continuation machinery before the second game; account separately for
 manual facts, reconstruction adaptations and behavioral patches. Retain negative
 results and distinguish runtime reuse from automated preparation.
 
-Between first gameplay and the frozen transfer trial, require the
+Under D30's retained adoption conditions, require the
 [bounded continuation demonstration](TESTING.md#native-continuation-before-adoption)
 before substantial production commitment:
 capture, destroy/recreate and resume with pending work and the unprepared-code
@@ -275,7 +278,7 @@ paths. Measure each pillar independently.
 | --- | --- |
 | Dependable defaults | Time clean-profile Open to usable output and first control response. Count required choices, restarts and workarounds. The declared default cohort needs zero technical per-title changes. Verify applicable memory, save hardware and per-port accessory defaults, with an intelligible recovery path when media or capabilities are missing. |
 | Intelligent performance | For the first beta, qualify fixed native 1× under actual pacing ([D32](DECISIONS.md#d32-delivery-boundaries)). Once a release enables Auto, compare it with qualified fixed native settings under actual pacing. Report 1× guest progression, deadline and audio misses, latency, effective quality, transition costs and recovery. Admit a smaller set of controls when a transition cannot preserve the guest contract. |
-| Modern execution | Compare exact observations for shared-machine claims and equivalent game outcomes for declared separate runtimes. Attribute preparation, actual native/service work, fallback, tail stalls, memory and sustained benefit against the current default player. Keep M3-09's local-before-metadata comparison within its scope. E20 demonstrates useful native gameplay and frozen transfer, accounting separately for inferred/learned facts, imported knowledge, manual work and behavioral patches. |
+| Modern execution | Compare exact observations for shared-machine claims and equivalent game outcomes for declared separate runtimes. Attribute preparation, actual native/service work, fallback, tail stalls, memory and sustained benefit against the current default player. Keep M3-09's local-before-metadata comparison within its scope. Use [D33's current research boundary](DECISIONS.md#d33-delivery-boundaries); E20's superseded checkpoints are not demonstrated outcomes. Account separately for inferred/learned facts, imported knowledge, manual work and behavioral patches. |
 | Preservation and player progress | Interrupt ordinary save commits and verify the last durable or complete new save. Restore unfinished guest work and compare continuation. For each claimed import, show progress on the exact revision after cold reload, byte-level reversibility where claimed, and original preservation. |
 | Connected N64 ecosystem | Reproduce a hardware or homebrew issue with redistributable inputs and trace the first expected difference. Launch a supported content profile from an external frontend with the same identity/save owner. Count publicly reproducible compatibility observations by scenario and build. |
 | Accessible, consistent usability | Observe a fresh evaluator completing Open, Play, Pause, Return and recovery with supported input and assistive technology. Record task completion, interventions and unusable focus or status transitions. Qualify per platform and frontend. |
@@ -290,10 +293,9 @@ of canonical guest state. Apply file and execution trust boundaries when their
 owning paths are introduced. Existing M2/M3 and M4 packages can advance
 independently wherever their consumed contracts already hold.
 
-**Shared execution research.** Prioritize E20's [prepared-gameplay and transfer proof](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
-through #3/#4, consuming the completed diagnostic, compiler and service evidence.
-From December 23 that priority is the factory test and the base runtime's gate
-under [D33](DECISIONS.md#d33-delivery-boundaries).
+**Shared execution research.** Follow the [current sequence](IMPLEMENTATION_PLAN.md#december-23-status)
+through #3/#4 under [D33](DECISIONS.md#d33-delivery-boundaries).
+E20's checkpoints remain historical, closed as superseded rather than passed.
 Whole-M5 closure, optional persistence, a production-JIT speedup and completion of
 E17/E18 are not prerequisites. Keep measured default-player improvements active
 and preserve the prior CPU campaign's stop decision within its scope. Product

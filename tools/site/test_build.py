@@ -192,6 +192,14 @@ class Evidence(unittest.TestCase):
         self.assertNotIn("Highest level", source)
         self.assertIn("Scenario passed", source)
 
+    def test_misspelled_or_invented_levels_refuse_publication(self):
+        for level in ("Playble", "title/menu", "Untested"):
+            with self.subTest(level=level):
+                data = inventory()
+                data["revisions"][0]["observations"][0]["level"] = level
+                with self.assertRaisesRegex(ValueError, r"case-before\.level.*recognized evidence level"):
+                    build.validate_inventory(data)
+
     def test_bad_evidence_and_broken_ids_refuse_publication(self):
         for url in ("javascript:alert(1)", "http://example.com/evidence", "https://user:secret@example.com/", "https://example.com/\nother"):
             with self.subTest(url=url):
