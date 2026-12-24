@@ -1,0 +1,62 @@
+[
+  {
+    "binary": "texture",
+    "test": "load_tile_places_padded_rows_with_odd_lines_swapped",
+    "renderers": 1,
+    "expectation": "N64brew 5947 and libdragon 98154da. Check 6 by 4 texels in TMEM with 16-byte stride and guard bytes. The odd-row swap is inferred. Padding values are unspecified."
+  },
+  {
+    "binary": "texture",
+    "test": "copy_mode_texture_rectangle_copies_texels_verbatim",
+    "renderers": 1,
+    "expectation": "N64brew 5947 and libdragon 98154da. Exact 8 by 4 COPY with alternating alpha and exterior sentinels."
+  },
+  {
+    "binary": "blend_depth",
+    "test": "a_forced_blend_at_full_fog_alpha_writes_p",
+    "renderers": 1,
+    "expectation": "Manual section 15.5. Full fog alpha gives RGB5 (16, 8, 24) inside the rectangle, with exterior guards. The inputs tolerate rounding."
+  },
+  {
+    "binary": "blend_depth",
+    "test": "primitive_depth_passes_only_nearer_pixels_and_updates_only_when_enabled",
+    "renderers": 1,
+    "expectation": "Manual section 15.5. Red, blue and white interior probes and an outside guard check depth compare and selective writes through color. Equal depths and stored Z encoding are outside scope."
+  },
+  {
+    "binary": "coverage",
+    "test": "coverage_destination_modes_store_full_coverage",
+    "renderers": 1,
+    "expectation": "Manual section 15.7.9, libdragon and angrylion. Check RGB and visible plus hidden coverage [7, 2, 7, 7, 6, 6] on fully covered interiors with exterior guards. Edges and partial coverage are excluded. Clamp and zap coincide here, as do wrap and save with image read."
+  },
+  {
+    "binary": "vi_filters",
+    "test": "gamma_dither_adds_noise_within_its_bounds",
+    "renderers": 2,
+    "expectation": "Gamma off and on. Angrylion-derived allowed channel values and eight-standard-deviation frequency bounds in the checked window. Shared comparator lineage, no fixed noise sequence."
+  },
+  {
+    "binary": "vi_filters",
+    "test": "the_dither_filter_moves_each_channel_toward_its_neighbors",
+    "renderers": 1,
+    "expectation": "Angrylion 9c8b9ed eight-neighbor RGB calculation on the active window excluding blanked edges. Shared comparator lineage limits this to agreement with that model."
+  },
+  {
+    "binary": "guest_submission",
+    "test": "guest_submitted_fill_reaches_machine_rdram_before_the_guest_continues",
+    "renderers": 1,
+    "expectation": "Authored reference CPU submission, pending exit, DPC and interrupt state, guest loads of 0xf80107c1 and 0x5a5a5a5a with guards. The fixture copies machine memory in both Vulkan modes."
+  },
+  {
+    "binary": "guest_submission",
+    "test": "fill_ninth_bits_reach_machine_hidden_rdram_and_return_to_a_new_renderer",
+    "renderers": 2,
+    "expectation": "FILL low bits give hidden 0 or 3 and guards across two submissions to fresh renderers. Based on repeater64 and paraLLEl-RDP. The machine stays live."
+  },
+  {
+    "binary": "vi_scanout",
+    "test": "steady_blank_type_outputs_no_image",
+    "renderers": 2,
+    "expectation": "Visible control then steady TYPE 0, empty or black. Ignore the transition. Check dimensions and RGBA parity after restoring VI continuation on a fresh renderer. Parity provides no independent pixel oracle."
+  }
+]

@@ -64,6 +64,13 @@ class Refusal(ValueError):
     """An input that cannot be compared. The text has no name and no digest."""
 
 
+class PrivateParser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse can quote private arguments on a typo.
+        self.print_usage(sys.stderr)
+        self.exit(2, "invalid arguments, see --help\n")
+
+
 def matches(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
@@ -74,17 +81,8 @@ def unsigned(value, limit, what):
     return value
 
 
-def load(path):
-    """Read one bounded JSON document without duplicate members."""
-    def unique(pairs):
-        members = dict(pairs)
-        if len(members) != len(pairs):
-            raise Refusal("a member is given twice")
-        return members
-
-    def constant(_):
-        raise Refusal("a number is not finite")
-
+def read_bytes(path):
+    """Bound each report or companion log without quoting a private path."""
     try:
         if not path.is_file():
             raise Refusal("expected a regular file")
@@ -98,6 +96,21 @@ def load(path):
         raise Refusal("could not read the file") from None
     if len(data) > LIMIT:
         raise Refusal(f"larger than {LIMIT} bytes")
+    return data
+
+
+def load(path):
+    """Read one bounded JSON document without duplicate members."""
+    def unique(pairs):
+        members = dict(pairs)
+        if len(members) != len(pairs):
+            raise Refusal("a member is given twice")
+        return members
+
+    def constant(_):
+        raise Refusal("a number is not finite")
+
+    data = read_bytes(path)
     try:
         return json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=constant)
     except Refusal:
@@ -108,14 +121,21 @@ def load(path):
         raise Refusal("not one valid JSON document in UTF-8") from None
 
 
-def route_of(report):
-    """Check a report's types and return what the comparison reads."""
+def program_of(report):
+    """Check the v2 envelope of either a route or a script replay."""
     if (not isinstance(report, dict) or report.get("format") != "pinch64-cartridge-run"
             or type(report.get("version")) is not int or report["version"] != 2):
         raise Refusal("not a version 2 cartridge run report")
-    program, route, source = (report.get(key) for key in ("cartridge_sha256", "route", "input"))
+    program = report.get("cartridge_sha256")
     if not matches(SHA256, program):
         raise Refusal("no cartridge SHA-256")
+    return program
+
+
+def route_of(report):
+    """Check a report's types and return what the comparison reads."""
+    program = program_of(report)
+    route, source = report.get("route"), report.get("input")
     if not isinstance(route, dict):
         raise Refusal("no route: not the report of a --route run")
     digest, grid, status, listed = (route.get(key) for key in ("sha256", "grid", "status", "actions"))
@@ -180,6 +200,89 @@ def check_run(status, actions):
         agree = ("timed_out" in statuses) == (status == "wait_timed_out")
     if not agree:
         raise Refusal("the route status disagrees with its actions")
+
+
+def timeline(report):
+    """Check one-based row numbers, outcomes and advancing guest ticks."""
+    rows = report.get("fields")
+    budget = unsigned(report.get("requested_fields"), U32, "field budget")
+    # A route can end before its request budget.
+    if not isinstance(rows, list) or not 0 < len(rows) <= budget:
+        raise Refusal("invalid field count")
+    previous = -1
+    for index, row in enumerate(rows, 1):
+        if (not isinstance(row, dict) or type(row.get("index")) is not int
+                or row["index"] != index or row.get("outcome") not in ("field", "no_field")):
+            raise Refusal("missing or invalid request")
+        ticks = unsigned(row.get("ticks"), U64, "guest ticks")
+        if ticks <= previous:
+            raise Refusal("guest ticks must advance")
+        previous = ticks
+    return rows
+
+
+def measurement(report, *names):
+    """Check a whole timeline and return the route and first request of each named match."""
+    route = route_of(report)
+    if route["status"] != "completed" or "halt" not in report or report["halt"] is not None:
+        raise Refusal("need a completed route without a halt")
+    rows = timeline(report)
+    actions = {action["name"]: action for action in route["actions"]}
+
+    def endpoint(name):
+        action = actions.get(name)
+        if action is None or action["status"] != "matched":
+            raise Refusal("each named action must have matched")
+        first, last = action["request"], action["last_request"]
+        if first == action["armed_request"]:
+            raise Refusal("an endpoint matched at arming")
+        if last >= len(rows) or rows[first]["ticks"] != action["ticks"]:
+            raise Refusal("a match disagrees with the recorded requests")
+        for index in range(first, last + 1):
+            scanout(rows[index])
+        return first
+
+    return route, [endpoint(name) for name in names]
+
+
+def play_window(report, align, skip, fields):
+    """Return the route and a half-open request range after the first matching picture."""
+    unsigned(skip, U32, "skip")
+    if not unsigned(fields, U32, "fields"):
+        raise Refusal("need at least one field")
+    route, (anchor,) = measurement(report, align)
+    if (not isinstance(report.get("renderer"), str) or not report["renderer"]
+            or type(report.get("expansion_pak")) is not bool
+            or type(report.get("render_scale", 1)) is not int
+            or report.get("render_scale", 1) not in (1, 2)
+            or type(report.get("buffered_eeprom", False)) is not bool):
+        raise Refusal("invalid launch settings")
+    start = anchor + 1 + skip
+    stop = start + fields
+    rows = report["fields"]
+    if stop > len(rows):
+        raise Refusal("not enough requests after alignment")
+    for action in route["actions"]:
+        if action["status"] == "matched":
+            first, last = action["request"], action["last_request"]
+            if last >= len(rows) or rows[first]["ticks"] != action["ticks"]:
+                raise Refusal("a match disagrees with the recorded requests")
+            scanout(rows[first])
+            scanout(rows[last])
+    if any(rows[i]["outcome"] != "field" for i in range(anchor + 1, stop)):
+        raise Refusal("missing field between alignment and the end of the span")
+    return route, start, stop
+
+
+def scanout(row):
+    image = row.get("scanout")
+    if (row["outcome"] != "field" or not isinstance(image, dict)
+            or image.get("capture_stage") != "renderer_scanout"
+            or not matches(SHA256, image.get("rgb_sha256"))
+            or any(type(image.get(side)) is not int or not 0 < image[side] <= 65535
+                   for side in ("width", "height"))):
+        raise Refusal("need each field's own RGB8 renderer scanout")
+    return image
 
 
 def setup_of(report):
@@ -285,13 +388,8 @@ def inversions(measured):
     return count, pair
 
 
-def compare(reference, candidate, align, window, same_actions=False):
-    """Judge the candidate's actions against the reference's. Return the result.
-
-    With `same_actions`, two route files are compared if they list the same
-    actions, and the result says that the files differ.
-    """
-    files_differ = reference["route"] != candidate["route"]
+def action_pairs(reference, candidate, same_actions=False):
+    """Require the same image, grid, action list and (by default) route file."""
     for key, what in (("route", "route files"), ("program", "cartridge images"), ("grid", "grids")):
         if reference[key] != candidate[key] and not (key == "route" and same_actions):
             raise Refusal(f"the reports name different {what}")
@@ -301,6 +399,18 @@ def compare(reference, candidate, align, window, same_actions=False):
         raise Refusal("the reports list different action names, or in a different order")
     if any(first["kind"] != second["kind"] for first, second in pairs):
         raise Refusal("an action has a different kind in each report")
+    return pairs
+
+
+def compare(reference, candidate, align, window, same_actions=False):
+    """Judge the candidate's actions against the reference's. Return the result.
+
+    With `same_actions`, two route files are compared if they list the same
+    actions, and the result says that the files differ.
+    """
+    files_differ = reference["route"] != candidate["route"]
+    pairs = action_pairs(reference, candidate, same_actions)
+    names = [action["name"] for action in reference["actions"]]
     both = [first["request"] is not None and second["request"] is not None
             for first, second in pairs]
     if align is None:

@@ -984,6 +984,170 @@ mod rendered {
         assert_eq!(count["frames"], 1);
     }
 
+    /// With t0 at VI, wait for one wrap of VI_V_CURRENT.
+    const WRAP: [u32; 6] = [
+        0x8d09_0010, // t1 = VI_V_CURRENT
+        0x0120_5025, // line: t2 = t1
+        0x8d09_0010, // t1 = VI_V_CURRENT
+        0x012a_582b, // t3 = t1 < t2
+        0x1160_fffc, // beq t3, zero, line
+        0,
+    ];
+
+    #[test]
+    fn route_audio_counts_only_the_second_transfer() {
+        // Start a silent 512-frame DMA while black. Switch to white four
+        // fields later. Two fields after that, transfer 4096 more frames.
+        let mut code = fill(QUESTION, QUESTION + PICTURE, 0xffff);
+        code.extend(video());
+        code.push(0x3c08_a450); // t0 = AI
+        for (offset, value) in [(16, 1520), (20, 15), (8, 1), (0, 0x20_0000), (4, 512 * 4)] {
+            code.extend(store(offset, value));
+        }
+        code.push(0x3c08_a440); // t0 = VI
+        code.extend(WRAP.repeat(4));
+        code.extend(store(4, QUESTION));
+        code.extend(WRAP.repeat(2));
+        code.push(0x3c08_a450);
+        code.extend(store(0, 0x20_0000));
+        code.extend(store(4, 4096 * 4));
+        code.extend(IDLE);
+
+        let scratch = Scratch::new("route-audio");
+        let image = image(&code, &[]);
+        let rom = scratch.file("silent.z64", &image);
+        let route = format!(
+            "pinch64-route 1\nprogram {}\n\
+             0 wait white picture {} {INSIDE} tol 1.00 hold 2 max 12\nend 12\n",
+            sha256_hex(&image),
+            flat(WHITE_LUMA),
+        );
+        let route = scratch.file("silent.route", route.as_bytes());
+        let reports = ["exact.json", "candidate.json"].map(|name| {
+            let args = [
+                "--fields",
+                "24",
+                "--render",
+                "--route",
+                route.to_str().unwrap(),
+            ];
+            let (output, report) = run_json(&rom, &args);
+            assert!(output.status.success(), "{report}");
+            assert_eq!(report["audio"]["frames"], 512 + 4096);
+            scratch.file(name, &output.stdout)
+        });
+        let Some((status, printed)) = route_tool(
+            "route_audio.py",
+            &["--align", "white", "--fields", "12"],
+            &[&reports[0], &reports[1]],
+        ) else {
+            return;
+        };
+        assert_eq!(status, 0, "{printed}");
+        let counts: Value = serde_json::from_str(&printed).unwrap();
+        assert_eq!(counts["reference_frames"], 4096);
+        assert_eq!(counts["candidate_frames"], 4096);
+    }
+
+    #[test]
+    fn route_save_sees_progress_only_after_the_sram_write() {
+        // Black, then white, then increment SRAM. An erased board's -1
+        // becomes 0 (green). Booting with that 0 gives 1 (red).
+        let mut code = fill(QUESTION, QUESTION + PICTURE, 0xffff);
+        code.extend(fill(RIGHT, RIGHT + PICTURE, GREEN));
+        code.extend(fill(TOO_LATE, TOO_LATE + PICTURE, RED));
+        code.extend(video());
+        code.extend(WRAP.repeat(3));
+        code.extend(store(4, QUESTION));
+        code.extend(WRAP.repeat(3));
+        code.extend(count_sram());
+        code.extend([
+            0x3c08_a440,                  // t0 = VI
+            0x11c0_0002,                  // beq t6 (the new word), zero, show
+            0x3c09_0000 | RIGHT >> 16,    // t1 = green
+            0x3c09_0000 | TOO_LATE >> 16, // t1 = red
+            0xad09_0004,                  // show: VI_ORIGIN = t1
+        ]);
+        code.extend(IDLE);
+        let mut image = image(&code, &[]);
+        image[0x3c..0x40].copy_from_slice(b"EDE\x30"); // 32 KiB SRAM
+        let scratch = Scratch::new("route-save");
+        let rom = scratch.file("counter.z64", &image);
+        let route = |name, marks: String| {
+            let text = format!(
+                "pinch64-route 1\nprogram {}\n{marks}end 10\n",
+                sha256_hex(&image)
+            );
+            scratch.file(name, text.as_bytes())
+        };
+        let mark = |name: &str, luma| {
+            format!(
+                "1 mark {name} picture {} {INSIDE} tol 1.00 hold 2 max 9\n",
+                flat(luma)
+            )
+        };
+        let play = route(
+            "play.route",
+            mark("white", WHITE_LUMA) + &mark("green", GREEN_LUMA),
+        );
+        let resume = route("resume.route", mark("red", 74)); // 77 * 248 >> 8
+        let script = scratch.0.join("play.script");
+        let run = |name: &str, fields: &str, args: &[&str], exit| {
+            let options = [
+                &["--fields", fields, "--render", "--input-digest"][..],
+                args,
+            ]
+            .concat();
+            let (output, report) = run_json(&rom, &options);
+            assert_eq!(output.status.code(), Some(exit), "{report}");
+            scratch.file(name, &output.stdout)
+        };
+        let report = run(
+            "play.json",
+            "12",
+            &[
+                "--route",
+                play.to_str().unwrap(),
+                "--route-script-out",
+                script.to_str().unwrap(),
+            ],
+            0,
+        );
+        // Stop on white and green, before their second confirming pictures.
+        let capture = |name: &str, fields, word, exit| {
+            let save = scratch.0.join(format!("{name}.sav"));
+            let path = save.to_str().unwrap();
+            let replay = run(
+                &format!("{name}.json"),
+                fields,
+                &["--input", script.to_str().unwrap(), "--save-out", path],
+                0,
+            );
+            assert_eq!(std::fs::read(path).unwrap(), sram_with(word));
+            let cold = run(
+                &format!("cold-{name}.json"),
+                "12",
+                &["--route", resume.to_str().unwrap(), "--save", path],
+                exit,
+            );
+            (replay, cold)
+        };
+        let (before, control) = capture("before", "4", !0, 1);
+        let (after, reload) = capture("after", "7", 0, 0);
+        let Some((status, printed)) = route_tool(
+            "route_save.py",
+            &["--start", "white", "--end", "green", "--resume", "red"],
+            &[&report, &before, &after, &control, &reload],
+        ) else {
+            return;
+        };
+        assert_eq!(status, 0, "{printed}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&printed).unwrap()["verdict"],
+            "pass"
+        );
+    }
+
     /// Run a route tool on the reports the headless command printed.
     fn route_tool(name: &str, options: &[&str], reports: &[&Path]) -> Option<(i32, String)> {
         let tool = Path::new(env!("CARGO_MANIFEST_DIR"))

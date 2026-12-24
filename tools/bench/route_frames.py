@@ -18,60 +18,9 @@ routes = runpy.run_path(str(Path(__file__).with_name("route_compare.py")))
 Refusal = routes["Refusal"]
 unsigned = routes["unsigned"]
 matches = routes["matches"]
+scanout = routes["scanout"]
 WORD = re.compile("0x[0-9A-F]{8}")
 GUEST_HZ = 93_750_000  # CPU PClock, pinch64-core/src/m1.rs.
-
-
-def span(report, start, end):
-    """Return the zero-based requests of the first pictures in the two matches."""
-    route = routes["route_of"](report)
-    if route["status"] != "completed" or "halt" not in report or report["halt"] is not None:
-        raise Refusal("need a completed route without a halt")
-    rows = report.get("fields")
-    budget = unsigned(report.get("requested_fields"), routes["U32"], "field budget")
-    # A route can end before its request budget.
-    if not isinstance(rows, list) or not 0 < len(rows) <= budget:
-        raise Refusal("invalid field count")
-    previous = -1
-    for index, row in enumerate(rows, 1):
-        if (not isinstance(row, dict) or type(row.get("index")) is not int
-                or row["index"] != index or row.get("outcome") not in ("field", "no_field")):
-            raise Refusal("missing or invalid request")
-        ticks = unsigned(row.get("ticks"), routes["U64"], "guest ticks")
-        if ticks <= previous:
-            raise Refusal("guest ticks must advance")
-        previous = ticks
-
-    actions = {action["name"]: action for action in route["actions"]}
-
-    def endpoint(name):
-        action = actions.get(name)
-        if action is None or action["status"] != "matched":
-            raise Refusal("both actions must have matched")
-        first, last = action["request"], action["last_request"]
-        if first == action["armed_request"]:
-            raise Refusal("an endpoint matched at arming")
-        if last >= len(rows) or rows[first]["ticks"] != action["ticks"]:
-            raise Refusal("a match disagrees with the recorded requests")
-        for index in range(first, last + 1):
-            scanout(rows[index])
-        return first
-
-    first, last = endpoint(start), endpoint(end)
-    if first >= last:
-        raise Refusal("the start action must match before the end action")
-    return first, last
-
-
-def scanout(row):
-    image = row.get("scanout")
-    if (row["outcome"] != "field" or not isinstance(image, dict)
-            or image.get("capture_stage") != "renderer_scanout"
-            or not matches(routes["SHA256"], image.get("rgb_sha256"))
-            or any(type(image.get(side)) is not int or not 0 < image[side] <= 65535
-                   for side in ("width", "height"))):
-        raise Refusal("need each field's own RGB8 renderer scanout")
-    return image
 
 
 def source_extent(window, scale, divisor):
@@ -129,7 +78,9 @@ def source(row, memory):
 
 
 def measure(report, start, end):
-    first, last = span(report, start, end)
+    _, (first, last) = routes["measurement"](report, start, end)
+    if first >= last:
+        raise Refusal("the start action must match before the end action")
     scale = report.get("render_scale", 1)
     if (not isinstance(report.get("renderer"), str) or not report["renderer"]
             or type(scale) is not int or scale != 1 or type(report.get("expansion_pak")) is not bool):

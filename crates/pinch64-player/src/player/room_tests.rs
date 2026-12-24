@@ -3,7 +3,8 @@
 //! Two whole players in rooms over loopback, each on its own worker and in
 //! real time, without a renderer.
 
-use std::net::Ipv4Addr;
+use std::collections::VecDeque;
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 
 use pinch64_room::{Asked, Invite, KNOCKS, Reason};
 
@@ -162,6 +163,7 @@ fn host(game: &Path, ports: [RoomSeat; 4], delay: u32) -> (Player, Invite) {
             delay,
             fit_delay: false,
             nearby: false,
+            internet: None,
             progress: None,
         },
     );
@@ -338,6 +340,7 @@ fn both_players_see_the_delay_that_was_fitted_to_the_link() {
             delay: 0,
             fit_delay: true,
             nearby: false,
+            internet: None,
             progress: None,
         },
     );
@@ -566,6 +569,25 @@ fn either_player_restarts_the_game_for_both() {
         until_ran(&guest, before + 40);
     }
 
+    // Not while the game writes to its Controller Pak. Both go on.
+    for player in [&host, &guest] {
+        player.exchange.writes_pak.store(true, Ordering::Relaxed);
+    }
+    assert!(guest.request(Action::Restart));
+    for player in [&mut host, &mut guest] {
+        let view = until(player, |view| {
+            view.room.as_ref().unwrap().refused_restarts == 1
+        });
+        assert_eq!(view.room.unwrap().restarts, 3);
+        assert_eq!(view.phase, Phase::Playing);
+    }
+    let ran = requests(&host).max(requests(&guest));
+    until_ran(&host, ran + 20);
+    until_ran(&guest, ran + 20);
+    for player in [&host, &guest] {
+        player.exchange.writes_pak.store(false, Ordering::Relaxed);
+    }
+
     // It works alone too.
     let theirs = trace(&guest);
     end(&mut guest);
@@ -651,6 +673,40 @@ fn a_guest_with_another_game_is_told_and_the_host_waits_on() {
     end(&mut host);
 }
 
+#[test]
+fn a_host_on_the_internet_has_the_port_that_was_chosen() {
+    let table = Table::new();
+    let game = table.game(0);
+    let held = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = held.local_addr().unwrap().port();
+    let outside = SocketAddr::from(([203, 0, 113, 7], 40000));
+    let plan = || RoomPlan::Host {
+        addresses: vec![Ipv4Addr::LOCALHOST.into()],
+        ports: ONE_EACH,
+        delay: 1,
+        fit_delay: false,
+        nearby: false,
+        internet: Some(RoomInternet { port, outside }),
+        progress: None,
+    };
+    // Another program has the port, until it ends.
+    let mut host = open(&game, plan());
+    let view = until(&mut host, |view| view.pending == Pending::None);
+    assert_eq!(view.phase, Phase::Home);
+    assert_eq!(view.problem, Problem::Room(RoomProblem::Port));
+    drop(held);
+    assert!(enter(&mut host, &game, plan()));
+    let invite = invitation(&mut host);
+    let start = format!("pinch64-room/2/127.0.0.1:{port},{outside}/");
+    assert!(invite.to_string().starts_with(&start));
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    for player in [&mut host, &mut guest] {
+        until(player, |view| view.phase == Phase::Playing);
+    }
+    end(&mut guest);
+    end(&mut host);
+}
+
 /// A BPS patch that makes `target` of `source` and copies nothing. `note` is
 /// its metadata, which changes nothing in the game.
 fn bps(source: &[u8], target: &[u8], note: &str) -> Vec<u8> {
@@ -700,6 +756,7 @@ fn both_players_patch_the_game_they_play() {
         delay: 1,
         fit_delay: false,
         nearby: false,
+        internet: None,
         progress: None,
     };
     let mut host = Player::new(|| {}).unwrap();
@@ -761,6 +818,7 @@ fn the_cheats_of_the_host_act_for_both_players() {
         delay: 1,
         fit_delay: false,
         nearby: false,
+        internet: None,
         progress: None,
     };
     let mut host = Player::new(|| {}).unwrap();
@@ -819,6 +877,7 @@ fn both_games_start_from_a_copy_of_the_hosts_save() {
         delay: 1,
         fit_delay: false,
         nearby: false,
+        internet: None,
         progress: Some(RoomProgress {
             profile: profile.clone(),
             start: RoomStart::Save,
@@ -885,6 +944,7 @@ fn the_host_keeps_the_progress_for_the_next_room() {
         delay: 1,
         fit_delay: false,
         nearby: false,
+        internet: None,
         progress: Some(RoomProgress {
             profile: profile.clone(),
             start,
@@ -946,6 +1006,10 @@ fn the_host_keeps_the_progress_for_the_next_room() {
     let invite = invitation(&mut host);
     assert!(enter(&mut guest, &game, RoomPlan::Join(invite)));
     until_ran(&guest, 20);
+    // It can't be written until the games have stopped.
+    let aside = file.with_extension("aside");
+    std::fs::rename(&file, &aside).unwrap();
+    std::fs::create_dir(&file).unwrap();
     guest.exchange.tamper.store(true, Ordering::Relaxed);
     for player in [&mut host, &mut guest] {
         until(player, |view| view.phase == Phase::Interrupted);
@@ -954,9 +1018,15 @@ fn the_host_keeps_the_progress_for_the_next_room() {
     let first = ours.iter().zip(&theirs).position(|(a, b)| a.0 != b.0);
     let first = first.unwrap();
     assert_eq!(ours.len() - first, 16);
+    let unkept = |view: &Observation| view.room.as_ref().unwrap().unkept;
+    until(&mut host, unkept);
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&aside, &file).unwrap();
+    until(&mut host, |view| !unkept(view));
+    let agreed = plain_save(&game, &ours[..first], kept.as_deref());
+    assert_eq!(std::fs::read(&file).unwrap(), agreed);
     end(&mut host);
     end(&mut guest);
-    let agreed = plain_save(&game, &ours[..first], kept.as_deref());
     assert_eq!(std::fs::read(&file).unwrap(), agreed);
 
     // A room never starts over by itself because it can't read them.
@@ -1032,6 +1102,7 @@ fn a_game_without_a_cartridge_save_keeps_a_controller_pak() {
         delay: 1,
         fit_delay: false,
         nearby: false,
+        internet: None,
         progress: Some(RoomProgress {
             profile: profile.clone(),
             start,
@@ -1118,6 +1189,7 @@ fn a_room_replaces_only_the_progress_it_adds_to() {
             delay: 1,
             fit_delay: false,
             nearby: false,
+            internet: None,
             progress: Some(RoomProgress {
                 profile: profile.clone(),
                 start,
@@ -1188,6 +1260,138 @@ fn a_room_replaces_only_the_progress_it_adds_to() {
 }
 
 #[test]
+fn the_host_copies_the_progress_into_new_folders() {
+    let table = Table::new();
+    let profile = table.folder.path().join("profile");
+    let game = table.folder.path().join("game.z64");
+    let rom = saving_game();
+    std::fs::write(&game, &rom).unwrap();
+    let plan = RoomPlan::Host {
+        addresses: vec![Ipv4Addr::LOCALHOST.into()],
+        ports: ONE_EACH,
+        delay: 1,
+        fit_delay: false,
+        nearby: false,
+        internet: None,
+        progress: Some(RoomProgress {
+            profile: profile.clone(),
+            start: RoomStart::Together,
+        }),
+    };
+    let mut host = open(&game, plan);
+    let invite = invitation(&mut host);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    until_ran(&host, 20);
+    let parent = table.folder.path().join("copies");
+    std::fs::create_dir(&parent).unwrap();
+    let copy = |player: &mut Player, parent: &Path| {
+        player.request(Action::CopyTogether {
+            parent: parent.to_owned(),
+        })
+    };
+    let copied = |player: &mut Player| {
+        let made = |view: &Observation| view.room.as_ref().unwrap().copy;
+        let done = |view: &Observation| made(view) != Some(RoomCopy::Copying);
+        made(&until(player, done)).unwrap()
+    };
+    // The guest keeps nothing.
+    assert!(!copy(&mut guest, &parent));
+    // The other player can have resumed the game while this one chose.
+    assert!(copy(&mut host, &parent));
+    assert_eq!(copied(&mut host), RoomCopy::Copied(1));
+    assert!(host.request(Action::Pause));
+    let paused = |view: &Observation| view.phase == Phase::Paused;
+    for player in [&mut host, &mut guest] {
+        until(player, paused);
+    }
+    let image = CartridgeImage::from_bytes(rom).unwrap();
+    let name = image.sha256().map(|byte| format!("{byte:02x}")).concat() + ".sav";
+    let kept = profile.join("together").join(&name);
+    let first = parent.join("Pinch64-together-1").join(&name);
+    let before = std::fs::read(&first).unwrap();
+    assert!(copy(&mut host, &parent));
+    assert_eq!(copied(&mut host), RoomCopy::Copied(2));
+    let second = parent.join("Pinch64-together-2").join(&name);
+    let after = std::fs::read(&second).unwrap();
+    assert_eq!(after.len(), 0x8000);
+    assert_ne!(after, before);
+    assert_eq!(std::fs::read(&first).unwrap(), before);
+    assert!(copy(&mut host, &parent.join("nowhere")));
+    assert_eq!(copied(&mut host), RoomCopy::Failed);
+    // It is what the next game together goes on from, and nothing else changed.
+    until(&mut host, |_| {
+        std::fs::read(&kept).is_ok_and(|kept| kept == after)
+    });
+    assert!(!profile.join("saves").exists());
+    // An import takes it for playing alone.
+    let own = profile.join("saves").join(&name);
+    crate::progress::recover_cartridge(&profile, &game, &image, &second, None).unwrap();
+    assert_eq!(std::fs::read(own).unwrap(), after);
+    assert!(host.request(Action::Resume));
+    for player in [&mut host, &mut guest] {
+        until(player, |view| view.phase == Phase::Playing);
+    }
+    assert_eq!(copied(&mut host), RoomCopy::Failed);
+    // It still can be copied once the game stopped.
+    guest.exchange.tamper.store(true, Ordering::Relaxed);
+    until(&mut host, |view| view.phase == Phase::Interrupted);
+    assert!(copy(&mut host, &parent));
+    assert_eq!(copied(&mut host), RoomCopy::Copied(3));
+    let third = std::fs::read(parent.join("Pinch64-together-3").join(&name)).unwrap();
+    assert_eq!(third, std::fs::read(&kept).unwrap());
+    let view = until(&mut host, |_| true);
+    assert_eq!(view.phase, Phase::Interrupted);
+    end(&mut guest);
+    end(&mut host);
+}
+
+#[test]
+fn progress_is_written_while_the_link_is_cut_once_it_can_be() {
+    let table = Table::new();
+    let profile = table.folder.path().join("profile");
+    let game = table.folder.path().join("game.z64");
+    std::fs::write(&game, saving_game()).unwrap();
+    let plan = RoomPlan::Host {
+        addresses: vec![Ipv4Addr::LOCALHOST.into()],
+        ports: ONE_EACH,
+        delay: 1,
+        fit_delay: false,
+        nearby: false,
+        internet: None,
+        progress: Some(RoomProgress {
+            profile: profile.clone(),
+            start: RoomStart::Together,
+        }),
+    };
+    let mut host = open(&game, plan);
+    let (invite, cut) = behind_a_switch(&invitation(&mut host));
+    let digest = CartridgeImage::from_bytes(saving_game()).unwrap().sha256();
+    let name = digest.map(|byte| format!("{byte:02x}")).concat();
+    let file = profile.join("together").join(format!("{name}.sav"));
+    // Something else is in its place, from before the first request.
+    std::fs::create_dir(&file).unwrap();
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    until_ran(&host, 20);
+    cut.both.store(true, Ordering::Relaxed);
+    let room = |view: &Observation| view.room.clone().unwrap();
+    until(&mut host, |view| room(view).away && room(view).unkept);
+    // A copy can be made in the wait, which goes on.
+    let parent = table.folder.path().to_owned();
+    assert!(host.request(Action::CopyTogether { parent }));
+    let view = until(&mut host, |view| room(view).copy != Some(RoomCopy::Copying));
+    assert_eq!(room(&view).copy, Some(RoomCopy::Copied(1)));
+    assert!(host.request(Action::Pause));
+    std::fs::remove_dir(&file).unwrap();
+    let view = until(&mut host, |view| !room(view).unkept);
+    assert!(room(&view).away && file.is_file());
+    let copy = table.folder.path().join("Pinch64-together-1");
+    let copy = std::fs::read(copy.join(format!("{name}.sav"))).unwrap();
+    assert_eq!(copy, std::fs::read(&file).unwrap());
+    end(&mut host);
+    end(&mut guest);
+}
+
+#[test]
 fn a_player_without_an_invitation_is_let_in_or_turned_away() {
     let table = Table::new();
     let game = table.game(0);
@@ -1199,6 +1403,7 @@ fn a_player_without_an_invitation_is_let_in_or_turned_away() {
             delay: 1,
             fit_delay: false,
             nearby: true,
+            internet: None,
             progress: None,
         },
     );
@@ -1276,6 +1481,7 @@ fn a_host_takes_only_so_many_knocks() {
             delay: 1,
             fit_delay: false,
             nearby: true,
+            internet: None,
             progress: None,
         },
     );
@@ -1345,6 +1551,7 @@ fn either_side_can_give_up_before_the_room_opens() {
         delay: 1,
         fit_delay: false,
         nearby: false,
+        internet: None,
         progress: None,
     };
     // Nor can an invitation name every address at once.
@@ -1354,6 +1561,7 @@ fn either_side_can_give_up_before_the_room_opens() {
         delay: 1,
         fit_delay: false,
         nearby: false,
+        internet: None,
         progress: None,
     };
     for (refused, problem) in [
@@ -1382,9 +1590,12 @@ fn a_player_who_waits_is_told_and_can_still_end_the_game() {
     let held = stall.output.lock().unwrap();
     let view = until(&mut host, |view| view.room.as_ref().unwrap().waiting);
     assert_eq!(view.room.unwrap().departed, None);
+    // The guest's link answered, so it is not what the host waits for.
+    until(&mut host, |view| view.room.as_ref().unwrap().behind);
     drop(held);
     // The schedule counts the wait, so that it is made up for.
     let view = until(&mut host, |view| !view.room.as_ref().unwrap().waiting);
+    assert!(!view.room.as_ref().unwrap().behind);
     assert!(view.pacing_health.max_late_ns > 200_000_000);
     let held = stall.output.lock().unwrap();
     until(&mut host, |view| view.room.as_ref().unwrap().waiting);
@@ -1425,4 +1636,211 @@ fn a_game_that_halts_halts_for_both_and_can_be_ended() {
     );
     end(&mut host);
     end(&mut guest);
+}
+
+/// Each player learns why the game does not keep its speed.
+#[test]
+fn a_slow_game_says_what_slows_it_down() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 1);
+    let mut guest = open(&game, RoomPlan::Join(behind_a_long_way(&invite)));
+    for player in [&mut host, &mut guest] {
+        until(player, |view| view.phase == Phase::Playing);
+    }
+    let (hosts, guests) = (host.exchange.clone(), guest.exchange.clone());
+    let drag = |exchange: &Exchange, ms| exchange.drag.store(ms, Ordering::Relaxed);
+    let mut both = |ours: SlowCause, theirs: SlowCause| {
+        for (player, cause) in [(&mut host, ours), (&mut guest, theirs)] {
+            until(player, |view| {
+                let slow = view.room.as_ref().unwrap().slow;
+                slow.is_some_and(|slow| slow.cause == cause && slow.percent < 95)
+            });
+        }
+    };
+    // The way takes longer than the delay covers.
+    drag(&hosts, 1);
+    drag(&guests, 1);
+    both(SlowCause::Link, SlowCause::Link);
+    drag(&guests, 90);
+    both(SlowCause::There, SlowCause::Here);
+    drag(&hosts, 90);
+    both(SlowCause::Both, SlowCause::Both);
+    let way = host.observe(false).room.unwrap().round_trip.unwrap();
+    assert!(way >= 200, "{way}");
+    end(&mut host);
+    end(&mut guest);
+}
+
+/// The invitation over a way that takes 100 ms in each direction.
+fn behind_a_long_way(invite: &Invite) -> Invite {
+    let (relay, inside, invite) = detour(invite);
+    relay
+        .set_read_timeout(Some(Duration::from_millis(1)))
+        .unwrap();
+    // It ends with the test's process.
+    thread::spawn(move || {
+        let mut outside = None;
+        let mut bytes = [0; 2048];
+        let mut on_the_way = VecDeque::new();
+        loop {
+            if let Ok((length, from)) = relay.recv_from(&mut bytes) {
+                let to = if from == inside {
+                    outside
+                } else {
+                    outside = Some(from);
+                    Some(inside)
+                };
+                let there = Instant::now() + Duration::from_millis(100);
+                on_the_way.extend(to.map(|to| (there, to, bytes[..length].to_vec())));
+            }
+            while let Some((_, to, bytes)) =
+                on_the_way.pop_front_if(|(there, ..)| *there <= Instant::now())
+            {
+                let _ = relay.send_to(&bytes, to);
+            }
+        }
+    });
+    invite
+}
+
+/// A socket in front of the host, the host's own address, and the invitation
+/// that leads to the socket.
+fn detour(invite: &Invite) -> (UdpSocket, SocketAddr, Invite) {
+    let text = invite.to_string();
+    let mut parts: Vec<_> = text.split('/').collect();
+    let inside = parts[2].parse().unwrap();
+    let relay = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let front = relay.local_addr().unwrap().to_string();
+    parts[2] = &front;
+    (relay, inside, parts.join("/").parse().unwrap())
+}
+
+/// Which ways of a link are cut.
+#[derive(Default)]
+struct Cut {
+    both: AtomicBool,
+    to_guest: AtomicBool,
+}
+
+/// The invitation over a link that can be cut.
+fn behind_a_switch(invite: &Invite) -> (Invite, Arc<Cut>) {
+    let (relay, inside, invite) = detour(invite);
+    let cut = Arc::new(Cut::default());
+    let switch = cut.clone();
+    // It ends with the test's process.
+    thread::spawn(move || {
+        let mut outside = None;
+        let mut bytes = [0; 2048];
+        loop {
+            // A socket that is gone gives an error, once.
+            let Ok((length, from)) = relay.recv_from(&mut bytes) else {
+                continue;
+            };
+            if from != inside {
+                outside = Some(from);
+            }
+            let to = if from == inside {
+                outside
+            } else {
+                Some(inside)
+            };
+            let is_cut = switch.both.load(Ordering::Relaxed)
+                || from == inside && switch.to_guest.load(Ordering::Relaxed);
+            if let Some(to) = to.filter(|_| !is_cut) {
+                let _ = relay.send_to(&bytes[..length], to);
+            }
+        }
+    });
+    (invite, cut)
+}
+
+/// Both games stand still while the network is gone, in play and in a pause,
+/// and go on as if nothing had happened. A player who does not wait goes on
+/// alone.
+#[test]
+fn a_game_waits_for_a_cut_link_until_a_player_goes_on_alone() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 2);
+    let (invite, cut) = behind_a_switch(&invite);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    let playing = |view: &Observation| view.phase == Phase::Playing;
+    let paused = |view: &Observation| view.phase == Phase::Paused;
+    let away = |view: &Observation| view.room.as_ref().unwrap().away;
+    for player in [&mut host, &mut guest] {
+        until(player, playing);
+    }
+    assert!(!host.request(Action::GoOnAlone), "the guest is there");
+    hold(&mut host, A, 5);
+    hold(&mut guest, START, 5);
+    // One way first: with both cut at once, the guest may just have confirmed
+    // all that the host sent, and then its computer looks slow.
+    cut.to_guest.store(true, Ordering::Relaxed);
+    until(&mut host, |view| {
+        let room = view.room.as_ref().unwrap();
+        room.waiting && !room.behind
+    });
+    cut.both.store(true, Ordering::Relaxed);
+    cut.to_guest.store(false, Ordering::Relaxed);
+    for player in [&mut host, &mut guest] {
+        let view = until(player, away);
+        assert!(playing(&view));
+        assert_eq!(view.room.unwrap().departed, None);
+    }
+    let stood = [requests(&host), requests(&guest)];
+    // This pause comes once they can agree on it.
+    assert!(guest.request(Action::Pause));
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(stood, [requests(&host), requests(&guest)]);
+    cut.both.store(false, Ordering::Relaxed);
+    for player in [&mut host, &mut guest] {
+        let view = until(player, paused);
+        assert!(!view.room.unwrap().away);
+    }
+    assert_eq!(trace(&host), trace(&guest));
+
+    cut.both.store(true, Ordering::Relaxed);
+    for player in [&mut host, &mut guest] {
+        assert!(paused(&until(player, away)));
+    }
+    cut.both.store(false, Ordering::Relaxed);
+    for player in [&mut host, &mut guest] {
+        assert!(paused(&until(player, |view| !away(view))));
+    }
+    assert!(host.request(Action::Resume));
+    for player in [&mut host, &mut guest] {
+        let ran = requests(player);
+        until(player, playing);
+        until_ran(player, ran + 20);
+    }
+
+    // Going on alone does not end a pause by itself.
+    assert!(guest.request(Action::Pause));
+    until(&mut host, paused);
+    until(&mut guest, paused);
+    cut.both.store(true, Ordering::Relaxed);
+    until(&mut host, away);
+    until(&mut guest, away);
+    assert!(host.request(Action::GoOnAlone));
+    let gone = |view: &Observation| view.room.as_ref().unwrap().departed;
+    let view = until(&mut host, |view| gone(view).is_some());
+    assert_eq!(gone(&view), Some(Reason::Lost));
+    assert!(!away(&view) && paused(&view));
+    assert!(host.request(Action::Resume));
+    assert!(guest.request(Action::Resume));
+    until(&mut guest, playing);
+    let ran = requests(&host);
+    until_ran(&host, ran + 20);
+    assert!(away(&guest.observe(false)));
+    cut.both.store(false, Ordering::Relaxed);
+    let view = until(&mut guest, |view| gone(view).is_some());
+    assert_eq!(gone(&view), Some(Reason::Left));
+    let ran = requests(&guest);
+    until_ran(&guest, ran + 20);
+    let theirs = trace(&guest);
+    assert_plain_run_matches(&game, &theirs);
+    assert_plain_run_matches(&game, &trace(&host));
+    end(&mut guest);
+    end(&mut host);
 }

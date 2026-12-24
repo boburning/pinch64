@@ -2170,6 +2170,179 @@ files differ`. It needs `python3` on the path. Without
 one it prints `SKIPPED` and compares nothing, except in CI, where it
 fails.
 
+### Compare audio in play
+
+For the [base runtime check](../../docs/audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime),
+record the Exact reference **at the candidate's revision**. Use the
+[same route and image](#compare-one-route-on-two-machines) and keep the
+builds, launch settings, device and reports in the private evidence.
+Before scoring, specify the first action in play, how many fields to skip
+after its onset (default 0) and how many fields to measure. For example,
+to count the first 600 fields after the action in each run, use
+
+```sh
+python3 -I -B tools/bench/route_audio.py --align begin --skip 0 --fields 600 \
+  "$work/reference.json" "$work/candidate.json"
+```
+
+Each file is one completed v2 route report under the action comparer's
+input limits. The image, route file, grid, action names and kinds in order,
+and the launch settings compared by that tool must agree. The alignment
+action must first match **after** arming. Use its first matching picture,
+including for a hold. Matches must fit their run's timeline and the same
+action must have the same hold length when matched in both. A reference
+with a `timing_contract` must say `exact`. Older v2 reports can lack that
+label, so always check the builds. Audio up to and including the alignment
+request is outside the span. Every subsequent request up to its end must yield
+a field, even during the skip. Never shorten a span to fit a run.
+
+Count guest stereo frames. A request with `audio: null` delivered zero.
+The reader checks the rate segments against each capture and reconciles
+the run's total and incomplete flag with all requests. It refuses missing
+records, incomplete capture in the measured span and a zero reference
+count. Pre-play and later frames never enter the difference.
+
+The JSON gives the skip, field count, both frame counts and the candidate
+count minus the reference count. With equal field counts, the one-percent
+test on frames per field passes when 100 times the absolute difference
+is at most the reference count. Exit 0 means within this limit, 1 means
+outside it, and 2 means usage error or insufficient evidence. Share only
+authorized aggregate counts. Verify build provenance and the span in play
+separately. This result says nothing about PCM equality, playback quality,
+action timing, save recovery or the other gates.
+
+The [rendered test](../../crates/pinch64-headless/tests/cartridge_run/route.rs)
+`route_audio_counts_only_the_second_transfer` boots a public guest twice.
+It sends 512 silent stereo frames while the picture is black and 4096
+after the picture goes white. Each run must report 4608 frames, and the
+comparison aligned on white must count exactly 4096 on each side.
+
+### Measure emulation-thread CPU in play
+
+The [research writer](https://github.com/boburning/pinch64/blob/f92b2b5ba706b02fbde1fc0b290919513335368d/research/pinch64-hybrid/src/lib.rs#L315-L383)
+on #1838 has an opt-in clock. Use an authorized Linux research build
+with `rdp,hybrid` and the prescribed arm settings. Main has no such
+writer. In a private directory, save both streams of **one process**
+separately, without appending, filtering or combining runs. For example,
+with the build, settings, budget and span chosen in advance, run
+
+```sh
+PINCH64_FIELD_CPU=1 "$research" cartridge run --render --fields "$budget" \
+  --route "$route" --format json "$image" >"$work/run.json" 2>"$work/run.stderr"
+python3 -I -B tools/bench/route_thread.py --align begin --skip 0 --fields 600 \
+  "$work/run.json" "$work/run.stderr"
+```
+
+Keep the command, build identity, settings, host, device, exit status and
+hashes of both files together. The log has no request numbers or run ID.
+The reader cannot detect a different run of the same length or prove that
+the clocks worked. Check provenance and successful capture separately.
+Keep raw evidence private. Share only authorized aggregates.
+
+Use the [audio check's field span](#compare-audio-in-play) on a completed
+v2 route. The reader requires one eleven-number `fieldcpu` line per
+request, even outside the span. It ignores other diagnostics without that
+tag. Each file is limited to 64 MiB. Missing or malformed records,
+non-advancing clocks, backward cumulative counters and unusable spans
+give exit 2. Exit 0 means a measurement was read.
+
+The [sample point](https://github.com/boburning/pinch64/blob/f92b2b5ba706b02fbde1fc0b290919513335368d/crates/pinch64-headless/src/run.rs#L1356-L1416)
+follows a request and its audio drain, before inspecting its picture.
+Subtract the sample at onset (or the last skipped field) from that at
+the last counted field. The writer subtracts the thread CPU spent
+hashing PCM and RGB. Other work between samples, including route
+observation and logging, remains. Use `thread_cpu_ns` divided by `fields`
+for comparisons. The displayed `thread_cpu_ns_per_field` rounds to the
+nearest nanosecond, halves up. `monotonic_ns` is the separately sampled
+elapsed interval. Investigate `cpu_exceeds_monotonic` and check the host
+clocks before drawing any speed conclusion.
+
+This measures only the emulation thread. The process remainder cannot
+identify runtime helpers. The origin counter cannot establish distinct
+pictures. Helper CPU, renderer work, equal work, ordered rounds and the
+interval in the [base runtime gate](../../docs/audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime)
+need separate evidence.
+
+### Check a save made in play
+
+For [§7](../../docs/audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime),
+use `route_save.py` on five private v2 reports. This is an untimed check
+of an ordinary EEPROM, SRAM or FlashRAM save. Keep the game, scripts,
+routes, saves, reports, pictures and command lines private. Use a fresh
+private scratch directory and disposable copies of any initial save.
+
+Before scoring, fix the candidate and Exact builds at the same revision,
+the hardware and starting media, two actions bracketing the save in play,
+and a cold-boot route with **one mark** for the progress the game should
+recognize. Use a picture specific to that progress, such as the resumed
+level, and independently review its meaning. Arm the mark before that
+picture can appear. Give both boots the same controller script within
+the route, with no waits, and end after the observation window.
+
+1. Run the candidate's [route](../../docs/TESTING.md#routes) with
+   `--render --format json --route-script-out play.script`. Keep the
+   report as `play.json`. Read the two actions' zero-based `request`
+   values. Add one to each for the two `--fields` counts below. Use
+   the first picture of a hold. Both actions must match after arming.
+2. From the identical start, run the candidate twice with
+   `--input play.script` through those requests, inclusive. Use the same
+   observation options throughout. Avoid per-request host timing, since
+   every recorded row must equal the corresponding row of `play.json`.
+   The script digest, image, setup and initial save must also agree.
+   Both files must be written with `save.busy` false. That flag covers
+   accepted EEPROM and FlashRAM programming. The reader compares committed
+   bytes. It cannot rule out an SRAM transfer in flight or date the start
+   of a write. Choose settled points and verify the game has finished saving.
+3. On Exact, start a fresh process with each export in turn. Hold
+   everything else fixed, including clock, other storage, renderer and
+   launch flags. Record `--input-digest` on both runs. Inspect exit
+   status and stderr. The earlier save should give only the expected
+   `mark_missed` (exit 1). The later save should complete (exit 0).
+   Neither run should use a state file.
+
+Here is the sequence for an erased start with the default hardware.
+Run it in the scratch directory, using absolute paths for the tools and
+image. Set `before` and `after` from step 1 before the script replays.
+
+```sh
+"$candidate" cartridge run --render --format json --fields 9000 \
+  --route play.route --route-script-out play.script "$image" > play.json
+"$candidate" cartridge run --render --format json --fields "$before" \
+  --input play.script --save-out before.sav "$image" > before.json
+"$candidate" cartridge run --render --format json --fields "$after" \
+  --input play.script --save-out after.sav "$image" > after.json
+"$exact" cartridge run --render --format json --fields 3000 --input-digest \
+  --route return.route --save before.sav "$image" > control.json
+# Check the expected miss and its reason before continuing.
+"$exact" cartridge run --render --format json --fields 3000 --input-digest \
+  --route return.route --save after.sav "$image" > reload.json
+python3 -I -B "$repo/tools/bench/route_save.py" --start begin --end saved \
+  --resume continued play.json before.json after.json control.json reload.json
+```
+
+Keep execution settings fixed within the candidate runs and within the
+Exact runs. With native RSP support, use `--rsp-block-stats` throughout
+to compare `rsp_blocks.enabled`. The reports alone cannot prove the mode
+when that observation is absent. Use no extra interactions, changes of
+accessory, replay checkpoints or GameShark presses.
+
+The reader compares reported committed hashes with what each cold boot
+mounted. It checks the same return route, observed pictures from arming,
+equal request counts and equal offered controller input. Exit 0 requires
+changed, non-erased bytes distinct from the original boot, and a mark
+reached only on reload. If the control already showed a full hold of the
+same qualifying pictures by the time of the match, the evidence conflicts.
+Exit 1 reports a failed condition. Exit 2 means
+bad usage or insufficient or contradictory evidence. Only a verdict and
+fixed failure codes are returned. Keep the build identities and successful
+exports separately. The reports cannot authenticate the binaries, prove
+the chosen interval is in play or establish what the mark means.
+
+The [rendered control](../../crates/pinch64-headless/tests/cartridge_run/route.rs)
+checks every byte of each 32 KiB SRAM file. The guest increments the
+first word after white. Erased SRAM becomes zero and shows green. Only
+the cold boot carrying zero increments it to one and shows red.
+
 ### Count frame flips between actions
 
 For [A3](../../docs/audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test),

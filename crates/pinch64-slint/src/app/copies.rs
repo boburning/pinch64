@@ -163,11 +163,30 @@ impl Desktop {
         }
         desktop.progress.select(intent);
         desktop.message = SharedString::default();
-        if !ui.window().has_winit_window() {
-            desktop.reject_copy(CopyStatus::NoPicker);
+        drop(desktop);
+        let picked =
+            Self::pick_folder(state, ui, selection.title(ui), move |desktop, _, folder| {
+                desktop.finish_choice(selection, folder);
+            });
+        if let Err(status) = picked {
+            let mut desktop = state.borrow_mut();
+            desktop.reject_copy(status);
             desktop.project(ui);
-            return;
         }
+    }
+
+    /// Ask for a folder in the system's chooser. Its answer does not count
+    /// once the player asked to close the window.
+    pub(super) fn pick_folder(
+        state: &Rc<RefCell<Self>>,
+        ui: &AppWindow,
+        title: SharedString,
+        finish: impl FnOnce(&mut Self, &AppWindow, Option<PathBuf>) + 'static,
+    ) -> Result<(), CopyStatus> {
+        if !ui.window().has_winit_window() {
+            return Err(CopyStatus::NoPicker);
+        }
+        let mut desktop = state.borrow_mut();
         desktop.picking = true;
         desktop.menu.invalidate();
         desktop.publish_keys();
@@ -175,7 +194,7 @@ impl Desktop {
 
         // Keep the native parent alive while the portal or system chooser
         // has its raw handle. An accepted Close invalidates any selection.
-        let title = selection.title(ui).to_string();
+        let title = title.to_string();
         let parent = ui.clone_strong();
         let weak = Rc::downgrade(state);
         let task = slint::spawn_local(async move {
@@ -186,27 +205,25 @@ impl Desktop {
                 .await;
             let Some(state) = weak.upgrade() else { return };
             let mut desktop = state.borrow_mut();
-            desktop.finish_choice(selection, folder.map(|f| f.path().to_owned()));
+            desktop.picking = false;
+            desktop.menu.invalidate();
+            desktop.publish_keys();
+            // Closing a native picker must never authorize ending the game
+            // or a fresh attempt to write conflicting profile saves.
+            if !std::mem::take(&mut desktop.closing) {
+                finish(&mut desktop, &parent, folder.map(|f| f.path().to_owned()));
+            }
             desktop.observe(&parent, false);
         });
         if task.is_err() {
             desktop.picking = false;
-            desktop.reject_copy(CopyStatus::PickerFailed);
             desktop.publish_keys();
-            desktop.project(ui);
+            return Err(CopyStatus::PickerFailed);
         }
+        Ok(())
     }
 
     fn finish_choice(&mut self, selection: Selection, folder: Option<PathBuf>) {
-        self.picking = false;
-        self.menu.invalidate();
-        self.publish_keys();
-        if self.closing {
-            // Closing a native picker must never authorize ending the game
-            // or a fresh attempt to write conflicting profile saves.
-            self.closing = false;
-            return;
-        }
         let Some(folder) = folder else { return };
         if self.progress.page != super::progress::Page::Progress || self.progress.confirming() {
             return;

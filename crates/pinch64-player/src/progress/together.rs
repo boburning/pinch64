@@ -80,6 +80,40 @@ fn usable(digest: [u8; 32], medium: Medium, capacity: usize, bytes: &[u8]) -> bo
                 .is_ok_and(|card| AutoPak::can_mount_card(digest, card)))
 }
 
+/// Whether the game can start again now with its Pak in controller 1. Not
+/// while a game known to need it writes a note there.
+pub(crate) fn can_restart(session: &pinch64_host::CartridgeSession) -> bool {
+    restartable(session.cartridge_sha256(), session.controller_pak())
+}
+
+/// Copy what both machines agree on after the first `agreed` requests into a
+/// new `Pinch64-together-N` folder in `parent`, and return its number. As in a
+/// copy of ordinary saves, the names and the receipt let an import tell what
+/// the files are.
+pub(crate) fn copy(
+    kept: &mut [Option<Together>; 2],
+    agreed: u32,
+    image: &CartridgeImage,
+    parent: &Path,
+) -> io::Result<u32> {
+    let names = [
+        SavePaths::by_digest(Path::new(""), image.sha256()),
+        SavePaths::pak(Path::new(""), 0),
+    ];
+    let mut media = Vec::new();
+    for (kept, name) in kept.iter_mut().zip(&names) {
+        if let Some(kept) = kept {
+            kept.agree(agreed);
+            media.push((name.data.as_path(), &*kept.agreed));
+        }
+    }
+    super::write_copy(parent, "Pinch64-together", &media)
+}
+
+fn restartable(digest: [u8; 32], pak: Option<&[u8; CONTROLLER_PAK_BYTES]>) -> bool {
+    pak.is_none_or(|pak| usable(digest, Medium::Pak, CONTROLLER_PAK_BYTES, pak))
+}
+
 /// One of the files and what the room starts with from it, if anything.
 pub(crate) type Opened = (Together, Option<Save>);
 
@@ -337,10 +371,52 @@ mod tests {
         let check = |digest, card: &[u8]| usable(digest, Medium::Pak, CONTROLLER_PAK_BYTES, card);
         assert!(check(known, &card[..]) && check([0; 32], &card[..]));
         assert!(!check([0; 32], &card[1..]));
+        assert!(restartable(known, Some(&card)) && restartable(known, None));
         // Neither index table matches its checksum any more.
         card[0x10b] ^= 1;
         card[0x20b] ^= 1;
         assert!(!check(known, &card[..]) && check([0; 32], &card[..]));
+        assert!(!restartable(known, Some(&card)) && restartable([0; 32], Some(&card)));
+    }
+
+    #[test]
+    fn a_copy_has_both_media_for_an_import() {
+        let folder = tempfile::tempdir().unwrap();
+        let profile = folder.path().join("profile");
+        let progress = RoomProgress {
+            profile: profile.clone(),
+            start: RoomStart::Together,
+        };
+        let card = pinch64_host::new_controller_pak(5);
+        let mut kept = [
+            (512, Medium::Cartridge),
+            (CONTROLLER_PAK_BYTES, Medium::Pak),
+        ]
+        .map(|(capacity, medium)| {
+            let opened = open_medium(&progress, &image(), false, capacity, medium);
+            opened.ok().map(|(together, _)| together)
+        });
+        kept[0].as_mut().unwrap().begin(&[1; 512]);
+        kept[1].as_mut().unwrap().begin(&card[..]);
+        // What is not agreed on yet stays out.
+        for value in [2, 3] {
+            kept[0].as_mut().unwrap().follow(&[value; 512], 0);
+        }
+        let parent = folder.path();
+        assert_eq!(copy(&mut kept, 1, &image(), parent).unwrap(), 1);
+        let made = parent.join("Pinch64-together-1");
+        let digest = image().sha256().map(|byte| format!("{byte:02x}")).concat();
+        let save = made.join(format!("{digest}.sav"));
+        assert_eq!(fs::read(&save).unwrap(), [2; 512]);
+        let pak = made.join("controller-1.mpk");
+        assert_eq!(fs::read(&pak).unwrap(), card[..]);
+        let game = folder.path().join("game.z64");
+        crate::progress::recover_cartridge(&profile, &game, &image(), &save, None).unwrap();
+        assert_eq!(crate::progress::import_card(&profile, &pak), Ok(1));
+        // One that was cut short has no receipt.
+        fs::remove_file(made.join("complete.sha256")).unwrap();
+        assert!(crate::progress::import_card(&profile, &pak).is_err());
+        assert!(copy(&mut [None, None], 1, &image(), parent).is_err());
     }
 
     #[test]

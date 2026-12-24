@@ -431,7 +431,7 @@ impl Desktop {
                 return CloseRequestResponse::HideWindow;
             };
             let mut desktop = state.borrow_mut();
-            desktop.closing = true;
+            desktop.closing = desktop.may_close();
             desktop.observe(&ui, false);
             CloseRequestResponse::KeepWindowShown
         });
@@ -648,17 +648,26 @@ impl Desktop {
                         return EventResult::PreventDefault;
                     }
                 }
-                // Opening blocks gameplay, but its Cancel shortcut still
-                // belongs to Slint. Never turn a repeated or synthetic
-                // press into a fresh activation.
+                // Opening blocks gameplay. Send only a fresh Escape to
+                // Slint and let the normal release path clear its press.
                 if self.focused
                     && !self.picking
                     && !self.closing
                     && self.view.pending == Pending::Opening
-                    && !*is_synthetic
+                    && event.state == ElementState::Pressed
                     && event.logical_key == slint::winit_030::winit::keyboard::NamedKey::Escape
                 {
-                    return EventResult::Propagate;
+                    let fresh = match event.physical_key {
+                        PhysicalKey::Code(key) => {
+                            self.keys.take_press(key, event.repeat, *is_synthetic)
+                        }
+                        _ => !event.repeat && !*is_synthetic,
+                    };
+                    return if fresh {
+                        EventResult::Propagate
+                    } else {
+                        EventResult::PreventDefault
+                    };
                 }
                 // Alt+Enter toggles fullscreen in a game, as in Dolphin and
                 // PCSX2. Handle it here, before menus treat it as Enter.
@@ -974,12 +983,13 @@ impl Desktop {
                 self.message = SharedString::default();
             }
         } else if next.quit_requested {
-            self.closing = true;
+            self.closing = self.closing || self.may_close();
         }
         // A game with another player ends whether its progress could be written
-        // or not. When it could not, say so before the window goes.
+        // or not. When it could not, say so before the window goes, if the player
+        // was not asked.
         let lost = Problem::Room(RoomProblem::NotKept);
-        if next.problem == lost && self.view.problem != lost {
+        if next.problem == lost && self.view.problem != lost && !self.loses() {
             self.closing = false;
             self.ending = false;
         }
@@ -1207,7 +1217,11 @@ impl Desktop {
         }
         // A result belongs to its session: leave none for object navigation.
         if !matches!(self.view.phase, Phase::Playing | Phase::Paused) {
-            self.told.0 = SharedString::default();
+            // A room that stopped can still be asked for a copy.
+            let stopped = self.view.phase == Phase::Interrupted;
+            if !stopped || self.rooms.copying == room::CopyStep::None {
+                self.told.0 = SharedString::default();
+            }
             self.notice = None;
         }
         let notice = self.notice();

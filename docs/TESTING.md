@@ -51,6 +51,12 @@ device claims. For memory visibility, exercise the relevant imported and
 mirrored paths with the same guest inputs. Check [actual selection](GRAPHICS_STRATEGY.md#capability-and-automatic-selection)
 after creation or rebuild, since a request can fall back.
 
+The [Vulkan driver check](../tools/package/README.md#vulkan-driver-check)
+packages selected 1× integration fixtures for another PC. Keep the archive
+digest and local report together. Separate a contributor's exact renderer
+result from host publication, Slint presentation, libretro negotiation and
+player qualification.
+
 Use an available trusted local launcher or a separate native checkout.
 Resolve a ref once and record the commit and submodule pins. For working
 changes, explicitly select the on-disk overlay, including tracked edits,
@@ -2155,7 +2161,15 @@ from a route instead of a script. A route waits for the picture before it
 goes on, and records the request at which each named picture is first
 seen, so that the same route can run on two machines and
 [`route_compare.py`](../tools/bench/README.md#compare-one-route-on-two-machines)
-can compare when each action happened.
+can compare when each action happened. On the same two completed reports,
+[`route_audio.py`](../tools/bench/README.md#compare-audio-in-play)
+compares guest audio frame counts over equal field spans after a named action.
+For a research build that logs per-request clocks, the
+[thread CPU reader](../tools/bench/README.md#measure-emulation-thread-cpu-in-play)
+measures that span using the same process's report and stderr.
+The [save check](../tools/bench/README.md#check-a-save-made-in-play)
+uses two prefixes of the resolved script and two cold boots to check
+progress carried by the ordinary cartridge save.
 
 A wait retimes input to follow the picture, which the rule in
 [Agent control](#agent-control-and-reproduction-qualification) forbids
@@ -4636,7 +4650,9 @@ for several seat splits and delays 1, 2 and 15, each with other states
 scripted on the ports that are not its own, with a guest that leaves early,
 and with RDP work under `rdp`. The crate's own tests cover lost, repeated
 and reordered datagrams, pauses under them, wrong invitations, differing
-contracts, a silent player, and datagrams no player sends. They also cover a
+contracts, and datagrams no player sends. A link that is cut twice for
+longer than a connection lasts comes back for the guest alone, and no entry is
+lost. They also cover a
 player who knocks without an invitation, is let in, turned away, gives up or
 is overtaken by the invited one, a computer between two players that passes
 on their numbers, one that tries for a code that fits, and rooms that are
@@ -4657,8 +4673,10 @@ stop at the same request. Restarts by either player, in play, from a pause and
 alone, must match a new machine for each start. They also cover refused
 actions, another game, a patched game with the same, another or no patch, the host's cheats and save across a restart, progress that the host keeps for the next room, on the cartridge and on a Controller Pak, giving up on either side, a player who asks to come in
 without an invitation, a host that was asked ten times, a stalled player,
-pauses that either side starts and ends, one who leaves and a game that
-halts. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,
+pauses that either side starts and ends, one who leaves, a link that is cut
+in play and in a pause until it is back or one goes on alone, a game that
+is writing to its Pak when asked to restart, one that is slow for each of the
+reasons that the players can tell apart, and a game that halts. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,
 release build), two players of the authored guest kept 59.8 requests a
 second at delays 0, 1 and 3, and two of a private commercial game rendered
 on lavapipe matched for 1,107 requests at 24 a second, all that the
@@ -4679,7 +4697,11 @@ desktop hosted, copied and pasted the invitation, joined, showed the same
 picture, refused another game and went on after one left. Their profiles
 kept only the window's place and a screenshot. A gamepad in that menu was
 tested without a device. Wayland, Windows, macOS and a screen reader were
-not tried there.
+not tried there. On December 24, two private commercial games, one that saves
+on its cartridge and one on a Controller Pak, each kept a setting that was
+saved in a room for the next room, on both screens. Two such players whose
+link went through a relay that stopped passing anything went on when it did so
+again, and once one had gone on alone, the other was told.
 
 ### Focused regression cases
 

@@ -94,11 +94,19 @@ in sight in play, and never knock again without its player asking.
 `RoomView::nearby` turns false once the host takes no more of them. The
 invitation works all along.
 
+With `RoomPlan::Host { internet: Some(..), .. }`, the room takes the port that
+the player chose, and the invitation also names the address that a router sends
+on to it. `RoomProblem::Port` says that this computer can't use the port. Leave
+`nearby` off then: a router can make strangers look like local computers.
+
 `Problem::Room` says why there was no room, and the error log names every
 difference between the players.
 
 With `fit_delay`, the host measures the link to the guest first and takes a
-longer `delay` if the link needs one. `RoomView::delay` has it in play.
+longer `delay` if the link needs one. `RoomView::delay` has it in play, and
+`RoomView::round_trip` about how long the link takes now. `RoomView::slow` is
+there while the game keeps less than 95% of its speed over two seconds of play,
+with the cause as far as the two players can tell. A pause keeps the last one.
 
 A room starts the game with the memory and clock that every computer gives
 it. With a `RoomProgress`, controller 1 has a Controller Pak if the game has
@@ -109,8 +117,15 @@ alone, or the beginning. A Pak comes from the last room or is new, never from
 play alone. No other controller has a Pak, and without a `RoomProgress` none
 does. `RoomView::save` says whether that was any progress, and
 `RoomView::unkept` that some can't be written. A room never writes the
-progress of play alone, and a guest keeps nothing. In play
-only `Action::Return`, `Pause`, `Resume` and `Restart` are accepted. Frame
+progress of play alone, and a guest keeps nothing.
+
+Where `RoomView::keeps` is set, which is only on the host,
+`Action::CopyTogether` copies the progress that both machines agree on into a
+new folder. It is accepted in play, in a pause, in a wait and after a stop,
+and refused while another copy runs. `RoomView::copy` says how it went.
+
+Otherwise only `Action::Return`, `Pause`, `Resume` and `Restart` are accepted
+in play. Frame
 advance, save states, cheats and Pak changes would part the two machines
 and are refused. Fast-forward, slow motion and the GameShark button do
 nothing. This player's controllers, from the first on, play its ports in
@@ -128,7 +143,9 @@ paused game, and every change of the settings is refused.
 
 `Restart` works in play and while paused, and also acts for both: it goes on
 from a pause, and after the same request a moment later both machines start
-again. `RoomView::restarts` counts them and `restarted` says who asked.
+again. `RoomView::restarts` counts them and `restarted` says who asked. It
+does not come while a game known to need its Controller Pak writes to it: both
+play on, and `RoomView::refused_restarts` counts that.
 
 If the two machines are ever no longer the same, both players stop at the
 same request with `Phase::Interrupted` and
@@ -139,9 +156,12 @@ differed, and otherwise sees a player who left.
 
 [The worker](src/player/room.rs) runs requests at the guest's own pace. A
 wait for the other player's controllers is repaid like any other lag.
-`RoomView::waiting` reports a wait of a quarter second or more, and
+`RoomView::waiting` reports a wait of a quarter second or more, with
+`RoomView::behind` if the other player is known to have all it needs, and
 `RoomView::departed` a player who is gone, after which the game goes on with
-that player's controllers at rest.
+that player's controllers at rest. `RoomView::away` reports a cut link.
+The game stands still until the link is back, however long that takes, or
+until `Action::GoOnAlone` gives the other player up.
 
 ## Local profile
 
@@ -173,6 +193,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys and the gamepad Back shortcuts. |
 | `display.bin` | How the window draws the picture: fit, whole multiple or stretch, how much to crop at the edges, and smooth or sharp scaling. |
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
+| `internet.txt` | The address and port that this player last hosted with over the internet: `<address>:<port outside> <port here>`. Neither is used until the player turns it on for a game. |
 | `window.bin` | Normal desktop window size and maximized preference. |
 | `recent.bin` | Paths, patch and cheat file paths, the names of the chosen cheats and SHA-256 before any patch of up to eight games that recently started, newest first (Slint Home). Deleting it also forgets which cheats were on, so `--cheats` starts from the file's own state; it holds no progress. |
 | `library-folder.bin` | The games folder (Slint Home). |
@@ -334,6 +355,10 @@ the source, active files, owner records and history.
   session stays open if one cannot be written then. After a transfer
   between the two cartridges, the profile holds only the Game Boy half
   until the copy's cartridge save is restored.
+- **Copy progress of a room.** A new `Pinch64-together-N` directory holds the
+  progress that a room keeps, under the raw filenames of play alone:
+  `<digest>.sav`, `controller-1.mpk`, or both. It has the same receipt, so
+  the import below takes it.
 - **Receipt.** [The receipt reader and writer](src/progress/receipt.rs)
   use `complete.sha256`. The ASCII first line is `Pinch64 copy 2`. Each
   entry has a lowercase SHA-256, two spaces and the original filename.
