@@ -1296,7 +1296,7 @@ async fn play(connection: &Connection, shared: &Shared) -> Option<Reason> {
                         let mut state = shared.lock();
                         let last = state.round_trip.unwrap_or(Duration::MAX);
                         state.round_trip = Some(last.min(connection.rtt()));
-                        ledger(&mut state).receive(&datagram)
+                        ledger(&mut state).receive(&datagram, Instant::now())
                     };
                     shared.changed.notify_all();
                     if let Err(why) = received {

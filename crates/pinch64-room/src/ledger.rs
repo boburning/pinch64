@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! One player's record of both players' controllers, and the datagrams that
-//! keep it filled. It knows nothing of sockets or time.
+//! keep it filled. It knows nothing of sockets, and reads no clock.
 //!
 //! Entry `e` is what a player's controllers held when request `e` was about
 //! to run. It applies at request `e + delay`, on both sides, so a request
@@ -13,6 +13,9 @@
 //! 4..8  first (u32): index of the first entry carried
 //! 8     load (u8): how much of the time that its game has the sender's
 //!       computer lately needed to run it, in percent, or 0 if it can't say
+//! 9..11 margin (i16): how many ms the receiver's entries lately arrived
+//!       before the sender needed them, negative if it waited, or the least
+//!       value if it can't say
 //! then, per entry:
 //!       asks (u8): 1 if the sender asks for a pause here, plus 2 if it asks
 //!             for a restart
@@ -47,6 +50,7 @@
 //! and none leaves a gap.
 
 use std::collections::VecDeque;
+use std::time::Instant;
 
 use pinch64_core::ControllerState;
 
@@ -61,7 +65,9 @@ pub const MAX_DELAY: u32 = 15;
 /// other had then taken request `e - 2 - delay`, so the first entry it still
 /// needed was at least `e - 1 - 2 * delay`: up to `e`, `2 * delay + 2` of them.
 const WINDOW: u32 = 2 * MAX_DELAY + 2;
-const HEADER: usize = 9;
+const HEADER: usize = 11;
+/// The margin of a player that can't say.
+const NO_MARGIN: i16 = i16::MIN;
 const PAD: usize = 4;
 /// What an entry has before its ports.
 const HEAD: usize = 1 + 4;
@@ -92,6 +98,10 @@ pub struct Ledger {
     unacked: VecDeque<Entry>,
     /// The other player's entries from the first not yet applied.
     remote: VecDeque<Entry>,
+    /// When each of `remote` arrived.
+    arrivals: VecDeque<Instant>,
+    /// When the other player's entry of the last taken request arrived.
+    pub arrival: Option<Instant>,
     /// The next entry asks for a pause.
     pub pause: bool,
     /// The last request the players paused after, and who asked.
@@ -107,6 +117,9 @@ pub struct Ledger {
     /// How busy each player's computer said it is. See the datagram.
     pub load: u8,
     pub their_load: u8,
+    /// How early each player gets the other's entries. See the datagram.
+    pub margin: Option<i16>,
+    pub their_margin: Option<i16>,
     /// The link is cut, and can come back until this player goes on alone.
     pub away: bool,
     /// Why the other player is gone.
@@ -129,6 +142,8 @@ impl Ledger {
             local: VecDeque::new(),
             unacked: VecDeque::new(),
             remote: VecDeque::new(),
+            arrivals: VecDeque::new(),
+            arrival: None,
             pause: false,
             paused: None,
             restart: false,
@@ -137,6 +152,8 @@ impl Ledger {
             ack_owed: false,
             load: 0,
             their_load: 0,
+            margin: None,
+            their_margin: None,
             away: false,
             gone: None,
             rests_from: None,
@@ -205,6 +222,7 @@ impl Ledger {
         let mut ports = self.connected.map(|on| on.then(ControllerState::default));
         if self.taken >= self.delay {
             let remote = self.remote.pop_front();
+            self.arrival = self.arrivals.pop_front();
             if remote.is_none() {
                 self.gone?;
                 self.rests_from.get_or_insert(self.taken);
@@ -286,6 +304,7 @@ impl Ledger {
         datagram.extend(self.held().to_le_bytes());
         datagram.extend((self.submitted - self.unacked.len() as u32).to_le_bytes());
         datagram.push(self.load);
+        datagram.extend(self.margin.unwrap_or(NO_MARGIN).to_le_bytes());
         for entry in &self.unacked {
             datagram.push(u8::from(entry.pause) | u8::from(entry.restart) << 1);
             datagram.extend(entry.check.to_le_bytes());
@@ -299,16 +318,19 @@ impl Ledger {
         datagram
     }
 
-    /// Read what the other player sent. An error is something no player
-    /// running this protocol sends, and changes nothing.
-    pub fn receive(&mut self, datagram: &[u8]) -> Result<(), &'static str> {
+    /// Read what the other player sent, which arrived at `now`. An error is
+    /// something no player running this protocol sends, and changes nothing.
+    pub fn receive(&mut self, datagram: &[u8], now: Instant) -> Result<(), &'static str> {
         let word = |at: usize| {
             let bytes = datagram.get(at..at + 4).ok_or("a short datagram")?;
             Ok::<_, &'static str>(u32::from_le_bytes(bytes.try_into().expect("4 bytes")))
         };
         let (acknowledged, first) = (word(0)?, word(4)?);
         let entry = HEAD + PAD * self.theirs.iter().filter(|&&theirs| theirs).count();
-        let load = *datagram.get(8).ok_or("a short datagram")?;
+        let &[load, low, high] = datagram
+            .get(8..HEADER)
+            .and_then(|bytes| bytes.as_array())
+            .ok_or("a short datagram")?;
         let entries = &datagram[HEADER..];
         if !entries.len().is_multiple_of(entry) {
             return Err("a datagram that ends within an entry");
@@ -337,6 +359,7 @@ impl Ledger {
             self.unacked.pop_front();
         }
         self.their_load = load;
+        self.their_margin = Some(i16::from_le_bytes([low, high])).filter(|&it| it != NO_MARGIN);
         self.ack_owed |= count > 0;
         for index in held.max(first)..end {
             let at = (index - first) as usize * entry;
@@ -359,6 +382,7 @@ impl Ledger {
                 restart: entries[at] & 2 != 0,
                 check: u32::from_le_bytes(*check),
             });
+            self.arrivals.push_back(now);
         }
         Ok(())
     }
@@ -457,7 +481,7 @@ mod tests {
                             } else {
                                 way[me].swap_remove(at)
                             };
-                            players[me].receive(&datagram).unwrap();
+                            players[me].receive(&datagram, Instant::now()).unwrap();
                         }
                     }
                     assert!(step & 0xffff_ffff < 1_000_000, "stuck at {ran:?}");
@@ -518,7 +542,7 @@ mod tests {
                         _ => {
                             let at = (choice >> 8) as usize % way[me].len();
                             let datagram = way[me].swap_remove(at);
-                            player.receive(&datagram).unwrap();
+                            player.receive(&datagram, Instant::now()).unwrap();
                         }
                     }
                     assert!(step & 0x7fff_ffff < 1_000_000, "stuck");
@@ -565,7 +589,7 @@ mod tests {
                 }
                 for me in 0..2 {
                     let datagram = players[me].datagram();
-                    players[1 - me].receive(&datagram).unwrap();
+                    players[1 - me].receive(&datagram, Instant::now()).unwrap();
                 }
                 for player in &mut players {
                     assert_eq!(player.take(), Some(expected(request, delay)));
@@ -590,8 +614,8 @@ mod tests {
                 for request in 0..20 {
                     stays.submit(pads(0, request), request);
                     leaves.submit(pads(1, request), request);
-                    leaves.receive(&stays.datagram()).unwrap();
-                    stays.receive(&leaves.datagram()).unwrap();
+                    leaves.receive(&stays.datagram(), Instant::now()).unwrap();
+                    stays.receive(&leaves.datagram(), Instant::now()).unwrap();
                     stays.take().unwrap();
                     leaves.take().unwrap();
                 }
@@ -608,7 +632,7 @@ mod tests {
                         break;
                     }
                 }
-                stays.receive(&leaves.datagram()).unwrap();
+                stays.receive(&leaves.datagram(), Instant::now()).unwrap();
                 stays.part(Reason::Left);
                 let mut before = 0;
                 for request in 20..60 {
@@ -639,7 +663,7 @@ mod tests {
                 let exchange = |players: &mut [Ledger; 2]| {
                     for me in 0..2 {
                         let datagram = players[me].datagram();
-                        players[1 - me].receive(&datagram).unwrap();
+                        players[1 - me].receive(&datagram, Instant::now()).unwrap();
                     }
                 };
                 let submit = |players: &mut [Ledger; 2], me: usize| {
@@ -709,7 +733,7 @@ mod tests {
                 }
                 for me in 0..2 {
                     let datagram = players[me].datagram();
-                    players[1 - me].receive(&datagram).unwrap();
+                    players[1 - me].receive(&datagram, Instant::now()).unwrap();
                 }
                 let now = comes.iter().find(|&&(at, _)| at == request);
                 for (me, player) in players.iter_mut().enumerate() {
@@ -730,7 +754,7 @@ mod tests {
                 players[me].restart |= (me, request) == (0, 1);
                 players[me].submit(pads(me as u16, request), request);
                 let datagram = players[me].datagram();
-                players[1 - me].receive(&datagram).unwrap();
+                players[1 - me].receive(&datagram, Instant::now()).unwrap();
             }
             // Not sent yet, and before this player can see the one that comes.
             players[1].restart |= request == 2;
@@ -757,15 +781,15 @@ mod tests {
             }
         };
         run(&mut host, 0);
-        guest.receive(&host.datagram()).unwrap();
+        guest.receive(&host.datagram(), Instant::now()).unwrap();
         run(&mut guest, 1);
         // The host now holds the guest's entries, and gets as far as it can
         // while the guest hears nothing.
-        host.receive(&guest.datagram()).unwrap();
+        host.receive(&guest.datagram(), Instant::now()).unwrap();
         run(&mut host, 0);
         let datagram = host.datagram();
         assert_eq!(guest.taken, 2 * MAX_DELAY + 1);
-        guest.receive(&datagram).unwrap();
+        guest.receive(&datagram, Instant::now()).unwrap();
         run(&mut guest, 1);
         assert!(guest.taken > 2 * MAX_DELAY + 1);
     }
@@ -781,7 +805,7 @@ mod tests {
                 assert_eq!(host.take(), Some(expected(entry, 2)));
             }
         }
-        host.receive(&guest.datagram()).unwrap();
+        host.receive(&guest.datagram(), Instant::now()).unwrap();
         host.part(Reason::Left);
         assert!(!host.outstanding());
         // The guest's entries 0 to 2 apply at requests 2 to 4.
@@ -809,8 +833,11 @@ mod tests {
         assert_eq!(ports.map(|port| port.is_some()), connected);
         // One port per entry travels each way.
         assert_eq!(host.datagram().len(), HEADER + HEAD + PAD);
-        host.receive(&[&[0; HEADER][..], &[0, 9, 0, 0, 0, 1, 0, 2, 3]].concat())
-            .unwrap();
+        host.receive(
+            &[&[0; HEADER][..], &[0, 9, 0, 0, 0, 1, 0, 2, 3]].concat(),
+            Instant::now(),
+        )
+        .unwrap();
         host.submit(pads(0, 1), 1);
         let ports = host.take().unwrap();
         assert_eq!(ports.map(|port| port.is_some()), connected);
@@ -847,7 +874,7 @@ mod tests {
         for (bad, why) in [
             (vec![], "short"),
             (good[..7].to_vec(), "short"),
-            (good[..8].to_vec(), "short"),
+            (good[..HEADER - 1].to_vec(), "short"),
             (good[..good.len() - 1].to_vec(), "within an entry"),
             // One port's state where the guest has two ports.
             (good[..HEADER + HEAD + PAD].to_vec(), "within an entry"),
@@ -859,19 +886,21 @@ mod tests {
             (with(4, u32::MAX), "a gap"),
             (entries(0, WINDOW as usize + 1), "more entries"),
         ] {
-            let error = host.receive(&bad).unwrap_err();
+            let error = host.receive(&bad, Instant::now()).unwrap_err();
             assert!(error.contains(why), "{error}: expected {why}");
             assert_eq!((host.held(), host.unacked.len()), (0, 1));
             assert!(!host.ack_owed);
         }
-        host.receive(&good).unwrap();
+        host.receive(&good, Instant::now()).unwrap();
         assert_eq!(host.held(), 2);
-        let error = host.receive(&entries(2, WINDOW as usize)).unwrap_err();
+        let error = host
+            .receive(&entries(2, WINDOW as usize), Instant::now())
+            .unwrap_err();
         assert!(error.contains("further ahead"), "{error}");
         assert_eq!(host.held(), 2);
         // The same entries again only ask for the answer again.
         host.ack_owed = false;
-        host.receive(&good).unwrap();
+        host.receive(&good, Instant::now()).unwrap();
         assert!(host.ack_owed);
         assert_eq!(host.held(), 2);
     }

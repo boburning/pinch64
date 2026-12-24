@@ -910,7 +910,7 @@ fn a_datagram_no_player_sends_ends_the_link() {
             let mut answers = vec![0; 4 + 1 + text.len() + 4 + 1];
             receive.read_exact(&mut answers).await.unwrap();
             // A head and one byte more.
-            connection.send_datagram(vec![1; 10].into()).unwrap();
+            connection.send_datagram(vec![1; 12].into()).unwrap();
             connection.closed().await
         })
     });
@@ -1106,14 +1106,20 @@ fn a_guest_who_does_not_hear_the_answer_comes_back_again() {
 fn both_players_know_how_the_other_one_is_doing() {
     let (cable, mut ours, mut theirs) = cabled();
     assert_eq!((ours.their_load(), theirs.their_load()), (None, None));
+    assert_eq!((ours.their_margin(), theirs.their_margin()), (None, None));
     ours.set_load(40);
     theirs.set_load(130);
+    ours.set_margin(Some(-30));
     for request in 0..4 {
         both(&mut ours, &mut theirs, request);
     }
     assert_eq!(
         (ours.their_load(), theirs.their_load()),
         (Some(130), Some(40))
+    );
+    assert_eq!(
+        (ours.their_margin(), theirs.their_margin()),
+        (None, Some(-30))
     );
     let near = ours.take_round_trip().unwrap();
     assert!(near < Duration::from_millis(50), "{near:?}");

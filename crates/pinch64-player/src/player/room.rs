@@ -16,6 +16,7 @@ use pinch64_room::{
     Arrival, Asked, Code, Door, Error, Guest, Host, Invite, KNOCKS, Offer, Reason, Room, Saves,
 };
 
+use super::reserve::Reserve;
 use super::tempo::{Other, Slow, Tempo};
 use super::*;
 use crate::progress::together::{self, Together};
@@ -731,6 +732,7 @@ fn play_in(
         mixer: Mixer::default(),
         repaying: false,
         tempo: Tempo::starting(Instant::now()),
+        reserve: Reserve::starting(room.delay()),
         hold: false,
     };
     let mut deadline = Instant::now();
@@ -853,6 +855,7 @@ struct Run {
     /// See `Active::repaying`.
     repaying: bool,
     tempo: Tempo,
+    reserve: Reserve,
     /// This player asked for a pause and did not take it back.
     hold: bool,
 }
@@ -960,6 +963,8 @@ impl Run {
         self.repaying = false;
         self.tempo = Tempo::new(Instant::now());
         room.set_load(0);
+        self.reserve = Reserve::new(room.delay());
+        room.set_margin(None);
         Stand::Over
     }
 
@@ -993,6 +998,8 @@ impl Run {
         self.repaying = false;
         self.tempo = Tempo::starting(Instant::now());
         room.set_load(0);
+        self.reserve = Reserve::starting(room.delay());
+        room.set_margin(None);
         let mut output = exchange.output.lock().unwrap();
         output.vulkan = VulkanDevice::attached(&machine.session);
         output.retire_frame(&machine.session);
@@ -1093,7 +1100,15 @@ impl Run {
         let frame = field.then(|| Frame::take(&mut machine.session));
         let end = Instant::now();
         let pace = pace_for(ticks - before);
-        let decision = self.pacer.advance_at(pace, end);
+        if room.departed().is_none()
+            && let Some(margin) =
+                self.reserve
+                    .count(room.margin(), room.their_margin(), room.delay())
+        {
+            room.set_margin(Some(margin));
+        }
+        let longer = pace + self.reserve.stretch(pace);
+        let decision = self.pacer.advance_at(longer, end);
         self.repaying = !decision.late.is_zero() && !decision.rebased;
         let departed = room.departed();
         let other = || match departed {
@@ -1186,6 +1201,9 @@ impl Run {
                     // That it stood still does not say how fast it runs.
                     self.tempo = Tempo::new(Instant::now());
                     room.set_load(0);
+                    // The sound broke off anyway.
+                    self.reserve = Reserve::starting(room.delay());
+                    room.set_margin(None);
                 } else {
                     self.tempo.wait(since.elapsed());
                 }
@@ -1280,6 +1298,7 @@ mod tests {
             mixer: Mixer::default(),
             repaying: false,
             tempo: Tempo::new(Instant::now()),
+            reserve: Reserve::default(),
             hold: false,
         };
         assert!(run.asked(&Action::Pause, &mut room));
