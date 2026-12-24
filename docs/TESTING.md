@@ -4739,6 +4739,21 @@ saved in a room for the next room, on both screens. Two such players whose
 link went through a relay that stopped passing anything went on when it did so
 again, and once one had gone on alone, the other was told.
 
+Both player packages require the semantic UI test for closing a room with
+unsaved progress. It supplies the room's observations and checks a double
+click, cancellation, a successful save retry and deliberate confirmation.
+The separate integration test opens two rendered games, causes a save
+conflict and sends window close events. It runs in Linux CI. The hosted
+Windows runner has no Vulkan device, so the test is marked ignored on Windows.
+On a Windows machine with Vulkan, run it explicitly from the repository root.
+
+```powershell
+cargo test --locked -p pinch64-slint --features player --bin pinch64 -- app::room::tests::closing_the_window_asks_or_tells_before_progress_is_lost --exact --ignored --nocapture
+```
+
+Check that the named test passed. An explicit Windows run fails if the
+renderer cannot start.
+
 ### Focused regression cases
 
 - Author a redistributable guest that reads all four separate digital/analog
