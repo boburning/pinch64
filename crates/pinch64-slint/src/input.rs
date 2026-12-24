@@ -193,15 +193,19 @@ impl Keys {
         false
     }
 
-    /// Consume a physical press until its own release. A press that opened
-    /// the editor still belongs to its original control.
-    pub fn capture(&mut self, key: KeyCode, repeat: bool, synthetic: bool) -> bool {
+    /// Consume a physical press until release. On X11 the first repeat
+    /// after a synthetic press on focus gain can lack the repeat flag.
+    pub fn take_press(&mut self, key: KeyCode, repeat: bool, synthetic: bool) -> bool {
         use std::collections::hash_map::Entry;
         if let Entry::Vacant(slot) = self.down.entry(key) {
             slot.insert(Held::Suppress);
-            return !repeat && !synthetic && self.context == Context::Menu;
+            return !repeat && !synthetic;
         }
         false
+    }
+
+    pub fn capture(&mut self, key: KeyCode, repeat: bool, synthetic: bool) -> bool {
+        self.take_press(key, repeat, synthetic) && self.context == Context::Menu
     }
 
     pub fn release(&mut self, key: KeyCode) -> bool {
@@ -495,6 +499,21 @@ mod tests {
             assert!(!keys.press_mapped(press, settings, Mods::None, false, false, DEFAULT));
             assert!(!keys.release(physical));
         }
+    }
+
+    #[test]
+    fn opening_only_takes_a_fresh_escape() {
+        let mut keys = Keys::default();
+        // A key held in another window is reported when focus returns.
+        assert!(!keys.take_press(Escape, false, true));
+        assert!(!keys.take_press(Escape, false, false));
+        assert!(keys.release(Escape));
+        assert!(keys.take_press(Escape, false, false));
+        assert!(!keys.take_press(Escape, true, false));
+        keys.context(Context::Game);
+        assert!(keys.press(Escape, Mods::None, true, false, DEFAULT));
+        assert!(keys.release(Escape));
+        assert!(!keys.press(Escape, Mods::None, false, false, DEFAULT));
     }
 
     #[test]

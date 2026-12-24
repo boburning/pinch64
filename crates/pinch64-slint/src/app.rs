@@ -648,17 +648,26 @@ impl Desktop {
                         return EventResult::PreventDefault;
                     }
                 }
-                // Opening blocks gameplay, but its Cancel shortcut still
-                // belongs to Slint. Never turn a repeated or synthetic
-                // press into a fresh activation.
+                // Opening blocks gameplay. Send only a fresh Escape to
+                // Slint and let the normal release path clear its press.
                 if self.focused
                     && !self.picking
                     && !self.closing
                     && self.view.pending == Pending::Opening
-                    && !*is_synthetic
+                    && event.state == ElementState::Pressed
                     && event.logical_key == slint::winit_030::winit::keyboard::NamedKey::Escape
                 {
-                    return EventResult::Propagate;
+                    let fresh = match event.physical_key {
+                        PhysicalKey::Code(key) => {
+                            self.keys.take_press(key, event.repeat, *is_synthetic)
+                        }
+                        _ => !event.repeat && !*is_synthetic,
+                    };
+                    return if fresh {
+                        EventResult::Propagate
+                    } else {
+                        EventResult::PreventDefault
+                    };
                 }
                 // Alt+Enter toggles fullscreen in a game, as in Dolphin and
                 // PCSX2. Handle it here, before menus treat it as Enter.
