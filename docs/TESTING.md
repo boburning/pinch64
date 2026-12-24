@@ -4082,22 +4082,24 @@ Playable is what the site promises a player, so all of it must hold on the
 tested edition, platform and settings ([#1967](https://github.com/boburning/pinch64/issues/1967)):
 
 - **Speed.** In ordinary 1× play, without fast-forward or slow motion, guest
-  time keeps up with real time. Compare the two over the
-  [whole paced interval](../crates/pinch64-player/README.md#timing-boundaries),
-  stalls included. A displayed frame rate can't show this, because many games
-  draw 20 or 30 frames per second at full speed. There is no universal
-  threshold. Record the measured rate and every slow part, and judge whether a
-  player would call it full speed.
-- **Sound.** A listener or a capture of the device's output confirms it through
-  the session. Queue counters help find breaks but can't confirm sound.
+  time keeps up with real time. Compare the two over each
+  [paced interval](../crates/pinch64-player/README.md#timing-boundaries),
+  stalls included. Record the rate and every stretch below real time. A
+  repeated or sustained deficit does not qualify. Slowdown that the original
+  console also had, at 1× guest time, does. A displayed frame rate can't show
+  any of this, because many games draw 20 or 30 frames per second at full speed.
+- **Sound.** A listener or a capture from the real output device confirms it
+  through the session. A file or dummy output and queue counters can help find
+  breaks but can't confirm sound.
 - **Progress.** The game's own save survives closing the player and a cold
   start. A restored save state proves nothing about that. Use the saving state
-  `not-applicable` for a game that keeps nothing.
+  `not-applicable` only when no listed edition keeps anything, on the cartridge
+  or a Controller Pak, and say in its note how that was established.
 
 For example, a session that reaches every objective at 0.6 times real time is
 Gameplay demonstrated, however usable it felt. So is one at full speed whose
-progress came back only from a save state. The same session at full speed,
-continued from the game's own save after a cold start, is Playable.
+progress came back only from a save state. One at full speed with confirmed
+sound, continued from the game's own save after a cold start, is Playable.
 
 Keep outcome separate from level. A failed objective at Boots can mean the
 game started and a later check failed. Diagnose a startup failure only with

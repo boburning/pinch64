@@ -475,6 +475,10 @@ class PlayerView(unittest.TestCase):
     def test_a_game_with_nothing_to_save_can_be_playable(self):
         data = summarized("playable")
         data["games"][0]["saving"]["state"] = "not-applicable"
+        for revision in data["revisions"]:
+            with self.assertRaisesRegex(ValueError, "an edition with a save_board"):
+                build.validate_inventory(copy.deepcopy(data))
+            revision["save_board"] = None
         self.assertEqual(build.validate_inventory(copy.deepcopy(data))["games"][0]["label"], "playable")
         data["games"][0]["saving"]["sources"] = ["case-before"]
         with self.assertRaisesRegex(ValueError, "must cite case-after for a working save, or for nothing to save"):
