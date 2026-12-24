@@ -942,6 +942,7 @@ mod tests {
                 profile: root.path().join("profile"),
                 brand: None,
                 game: None,
+                portable: false,
                 exit_after_game: false,
                 fullscreen: false,
                 add_on: None,

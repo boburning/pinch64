@@ -197,6 +197,13 @@ impl Desktop {
         let window_readable = window.readable();
         let library = library::Library::load(&launch.profile, wakeup(ui.as_weak()));
         let recents = recent::Recents::load(&launch.profile, wakeup(ui.as_weak()));
+        let profile = recovery::display(&launch.profile);
+        // The player must not learn it from the first save that is lost.
+        let unwritable = launch.portable && !crate::startup::writable(&launch.profile);
+        if unwritable {
+            let text = ui.global::<crate::PlayerMessages>();
+            ui.set_settings_warning(text.invoke_portable_unwritable(profile.clone()));
+        }
         let desktop = Rc::new(RefCell::new(Self {
             player,
             view,
@@ -228,7 +235,7 @@ impl Desktop {
             screenshot: None,
             state_unkept: 0,
             hotkeys: None,
-            setup: setup::Editor::new(settings.hardware),
+            setup: setup::Editor::new(settings.hardware, profile, launch.portable),
             diagnostics: diagnostics::Diagnostics::default(),
             exit_after: exit_after::ExitAfter::new(launch.exit_after_game),
             start_fullscreen: launch::StartFullscreen::Off,
@@ -238,7 +245,7 @@ impl Desktop {
             listed_open: false,
         }));
 
-        if !(settings.keyboard
+        let readable = settings.keyboard
             && settings.pads
             && settings.sticks
             && settings.toggles
@@ -247,8 +254,8 @@ impl Desktop {
             && window_readable
             && settings.hardware
             && desktop.borrow().recents.readable()
-            && desktop.borrow().library.readable())
-        {
+            && desktop.borrow().library.readable();
+        if !readable && !unwritable {
             ui.set_settings_warning(ui.global::<crate::PlayerMessages>().get_read_settings());
         }
         brand::connect(ui, launch.brand.as_deref());
@@ -1376,6 +1383,7 @@ fn each_state_that_could_not_be_kept_is_reported_once() {
         profile: root.path().to_owned(),
         brand: None,
         game: None,
+        portable: false,
         exit_after_game: false,
         fullscreen: false,
         add_on: None,
@@ -1419,6 +1427,7 @@ fn picture_rows_follow_the_file_in_use() {
         profile,
         brand: None,
         game: None,
+        portable: false,
         exit_after_game: false,
         fullscreen: false,
         add_on: None,
@@ -1454,6 +1463,7 @@ fn a_game_that_opens_says_where_it_can_go_on() {
         profile: root.path().to_owned(),
         brand: None,
         game: None,
+        portable: false,
         exit_after_game: false,
         fullscreen: false,
         add_on: None,
@@ -1500,6 +1510,7 @@ fn game_progress_accepts_its_state_rows() {
         profile: root.path().to_owned(),
         brand: None,
         game: None,
+        portable: false,
         exit_after_game: false,
         fullscreen: false,
         add_on: None,

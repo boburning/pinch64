@@ -448,6 +448,7 @@ fn unreadable_defaults(profile: &std::path::Path) {
             profile: profile.into(),
             brand: None,
             game: None,
+            portable: false,
             exit_after_game: false,
             fullscreen: false,
             add_on: None,
@@ -656,6 +657,8 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     // must report that failure and stay on Home without starting a game.
     let stale = ui.get_setup().key;
     settle();
+    tap(Key::Backtab);
+    within_scroll(ui, "SetupPanel", "Open profile folder");
     for (label, intent, hint) in [
         ("Open buffered…", Act::OpenBuffered, "homebrew"),
         ("Open paused…", Act::OpenPaused, "copy saves"),
@@ -742,7 +745,7 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
         ui.invoke_setup_action(intent, 0, Choice::Auto, stale.clone());
         assert_eq!(ui.get_setup().key, after.key);
     }
-    for _ in 0..6 {
+    for _ in 0..7 {
         tap(Key::Tab);
     }
     // A mouse click leaves focus on Done. Slint then scrolls to the chosen
@@ -773,7 +776,7 @@ fn setup_controls(ui: &AppWindow, profile: &std::path::Path) {
     within_scroll(ui, "SetupPanel", "Restore previous card…");
     ui.set_setup(shown);
     settle();
-    for _ in 0..5 {
+    for _ in 0..6 {
         tap(Key::Tab);
     }
     assert!(!profile.exists());
@@ -2698,6 +2701,7 @@ fn desktop_controls_on_the_semantic_backend() {
             profile: profile.clone(),
             brand: None,
             game: None,
+            portable: false,
             exit_after_game: false,
             fullscreen: false,
             add_on: None,
@@ -2762,6 +2766,7 @@ fn desktop_controls_on_the_semantic_backend() {
             profile: profile.clone(),
             brand: None,
             game: None,
+            portable: false,
             exit_after_game: false,
             fullscreen: false,
             add_on: None,
@@ -2783,6 +2788,7 @@ fn desktop_controls_on_the_semantic_backend() {
             profile: profile.clone(),
             brand: None,
             game: None,
+            portable: false,
             exit_after_game: false,
             fullscreen: false,
             add_on: None,
@@ -2805,6 +2811,7 @@ fn desktop_controls_on_the_semantic_backend() {
             profile: profile.clone(),
             brand: None,
             game: None,
+            portable: false,
             exit_after_game: false,
             fullscreen: false,
             add_on: None,
@@ -3987,6 +3994,7 @@ fn recent_games_on_home() {
             profile: profile.clone(),
             brand: None,
             game: None,
+            portable: false,
             exit_after_game: false,
             fullscreen: false,
             add_on: None,
@@ -4133,6 +4141,7 @@ fn recent_games_on_home() {
             profile: profile.clone(),
             brand: None,
             game: None,
+            portable: false,
             exit_after_game: false,
             fullscreen: false,
             add_on: None,
@@ -4181,6 +4190,7 @@ fn recent_games_on_home() {
             profile: profile.clone(),
             brand: None,
             game: None,
+            portable: false,
             exit_after_game: false,
             fullscreen: false,
             add_on: None,
