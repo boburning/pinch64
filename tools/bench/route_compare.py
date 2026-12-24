@@ -182,6 +182,55 @@ def check_run(status, actions):
         raise Refusal("the route status disagrees with its actions")
 
 
+def measurement(report, *names):
+    """Check a whole timeline and return the route and first request of each named match."""
+    route = route_of(report)
+    if route["status"] != "completed" or "halt" not in report or report["halt"] is not None:
+        raise Refusal("need a completed route without a halt")
+    rows = report.get("fields")
+    budget = unsigned(report.get("requested_fields"), U32, "field budget")
+    # A route can end before its request budget.
+    if not isinstance(rows, list) or not 0 < len(rows) <= budget:
+        raise Refusal("invalid field count")
+    previous = -1
+    for index, row in enumerate(rows, 1):
+        if (not isinstance(row, dict) or type(row.get("index")) is not int
+                or row["index"] != index or row.get("outcome") not in ("field", "no_field")):
+            raise Refusal("missing or invalid request")
+        ticks = unsigned(row.get("ticks"), U64, "guest ticks")
+        if ticks <= previous:
+            raise Refusal("guest ticks must advance")
+        previous = ticks
+
+    actions = {action["name"]: action for action in route["actions"]}
+
+    def endpoint(name):
+        action = actions.get(name)
+        if action is None or action["status"] != "matched":
+            raise Refusal("each named action must have matched")
+        first, last = action["request"], action["last_request"]
+        if first == action["armed_request"]:
+            raise Refusal("an endpoint matched at arming")
+        if last >= len(rows) or rows[first]["ticks"] != action["ticks"]:
+            raise Refusal("a match disagrees with the recorded requests")
+        for index in range(first, last + 1):
+            scanout(rows[index])
+        return first
+
+    return route, [endpoint(name) for name in names]
+
+
+def scanout(row):
+    image = row.get("scanout")
+    if (row["outcome"] != "field" or not isinstance(image, dict)
+            or image.get("capture_stage") != "renderer_scanout"
+            or not matches(SHA256, image.get("rgb_sha256"))
+            or any(type(image.get(side)) is not int or not 0 < image[side] <= 65535
+                   for side in ("width", "height"))):
+        raise Refusal("need each field's own RGB8 renderer scanout")
+    return image
+
+
 def setup_of(report):
     """What the run was started with, by member. Compared and never printed."""
     def parts(value, keys):
@@ -285,13 +334,8 @@ def inversions(measured):
     return count, pair
 
 
-def compare(reference, candidate, align, window, same_actions=False):
-    """Judge the candidate's actions against the reference's. Return the result.
-
-    With `same_actions`, two route files are compared if they list the same
-    actions, and the result says that the files differ.
-    """
-    files_differ = reference["route"] != candidate["route"]
+def action_pairs(reference, candidate, same_actions=False):
+    """Require the same image, grid, action list and (by default) route file."""
     for key, what in (("route", "route files"), ("program", "cartridge images"), ("grid", "grids")):
         if reference[key] != candidate[key] and not (key == "route" and same_actions):
             raise Refusal(f"the reports name different {what}")
@@ -301,6 +345,18 @@ def compare(reference, candidate, align, window, same_actions=False):
         raise Refusal("the reports list different action names, or in a different order")
     if any(first["kind"] != second["kind"] for first, second in pairs):
         raise Refusal("an action has a different kind in each report")
+    return pairs
+
+
+def compare(reference, candidate, align, window, same_actions=False):
+    """Judge the candidate's actions against the reference's. Return the result.
+
+    With `same_actions`, two route files are compared if they list the same
+    actions, and the result says that the files differ.
+    """
+    files_differ = reference["route"] != candidate["route"]
+    pairs = action_pairs(reference, candidate, same_actions)
+    names = [action["name"] for action in reference["actions"]]
     both = [first["request"] is not None and second["request"] is not None
             for first, second in pairs]
     if align is None:

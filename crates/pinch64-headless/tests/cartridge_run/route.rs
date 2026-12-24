@@ -984,6 +984,69 @@ mod rendered {
         assert_eq!(count["frames"], 1);
     }
 
+    #[test]
+    fn route_audio_counts_only_the_second_transfer() {
+        // Start a silent 512-frame DMA while black. Switch to white four
+        // fields later. Two fields after that, transfer 4096 more frames.
+        let mut code = fill(QUESTION, QUESTION + PICTURE, 0xffff);
+        code.extend(video());
+        code.push(0x3c08_a450); // t0 = AI
+        for (offset, value) in [(16, 1520), (20, 15), (8, 1), (0, 0x20_0000), (4, 512 * 4)] {
+            code.extend(store(offset, value));
+        }
+        code.push(0x3c08_a440); // t0 = VI
+        let wrap = [
+            0x8d09_0010, // t1 = VI_V_CURRENT
+            0x0120_5025, // line: t2 = t1
+            0x8d09_0010, // t1 = VI_V_CURRENT
+            0x012a_582b, // t3 = t1 < t2
+            0x1160_fffc, // beq t3, zero, line
+            0,
+        ];
+        code.extend(wrap.repeat(4));
+        code.extend(store(4, QUESTION));
+        code.extend(wrap.repeat(2));
+        code.push(0x3c08_a450);
+        code.extend(store(0, 0x20_0000));
+        code.extend(store(4, 4096 * 4));
+        code.extend(IDLE);
+
+        let scratch = Scratch::new("route-audio");
+        let image = image(&code, &[]);
+        let rom = scratch.file("silent.z64", &image);
+        let route = format!(
+            "pinch64-route 1\nprogram {}\n\
+             0 wait white picture {} {INSIDE} tol 1.00 hold 2 max 12\nend 12\n",
+            sha256_hex(&image),
+            flat(WHITE_LUMA),
+        );
+        let route = scratch.file("silent.route", route.as_bytes());
+        let reports = ["exact.json", "candidate.json"].map(|name| {
+            let args = [
+                "--fields",
+                "24",
+                "--render",
+                "--route",
+                route.to_str().unwrap(),
+            ];
+            let (output, report) = run_json(&rom, &args);
+            assert!(output.status.success(), "{report}");
+            assert_eq!(report["audio"]["frames"], 512 + 4096);
+            scratch.file(name, &output.stdout)
+        });
+        let Some((status, printed)) = route_tool(
+            "route_audio.py",
+            &["--align", "white", "--fields", "12"],
+            &[&reports[0], &reports[1]],
+        ) else {
+            return;
+        };
+        assert_eq!(status, 0, "{printed}");
+        let counts: Value = serde_json::from_str(&printed).unwrap();
+        assert_eq!(counts["reference_frames"], 4096);
+        assert_eq!(counts["candidate_frames"], 4096);
+    }
+
     /// Run a route tool on the reports the headless command printed.
     fn route_tool(name: &str, options: &[&str], reports: &[&Path]) -> Option<(i32, String)> {
         let tool = Path::new(env!("CARGO_MANIFEST_DIR"))

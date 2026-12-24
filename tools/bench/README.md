@@ -2170,6 +2170,53 @@ files differ`. It needs `python3` on the path. Without
 one it prints `SKIPPED` and compares nothing, except in CI, where it
 fails.
 
+### Compare audio in play
+
+For the [base runtime check](../../docs/audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime),
+record the Exact reference **at the candidate's revision**. Use the
+[same route and image](#compare-one-route-on-two-machines) and keep the
+builds, launch settings, device and reports in the private evidence.
+Before scoring, specify the first action in play, how many fields to skip
+after its onset (default 0) and how many fields to measure. For example,
+to count the first 600 fields after the action in each run, use
+
+```sh
+python3 -I -B tools/bench/route_audio.py --align begin --skip 0 --fields 600 \
+  "$work/reference.json" "$work/candidate.json"
+```
+
+Each file is one completed v2 route report under the action comparer's
+input limits. The image, route file, grid, action names and kinds in order,
+and the launch settings compared by that tool must agree. The alignment
+action must first match **after** arming. Use its first matching picture,
+including for a hold. Matches must fit their run's timeline and the same
+action must have the same hold length when matched in both. A reference
+with a `timing_contract` must say `exact`. Older v2 reports can lack that
+label, so always check the builds. Audio up to and including the alignment
+request is outside the span. Every subsequent request up to its end must yield
+a field, even during the skip. Never shorten a span to fit a run.
+
+Count guest stereo frames. A request with `audio: null` delivered zero.
+The reader checks the rate segments against each capture and reconciles
+the run's total and incomplete flag with all requests. It refuses missing
+records, incomplete capture in the measured span and a zero reference
+count. Pre-play and later frames never enter the difference.
+
+The JSON gives the skip, field count, both frame counts and the candidate
+count minus the reference count. With equal field counts, the one-percent
+test on frames per field passes when 100 times the absolute difference
+is at most the reference count. Exit 0 means within this limit, 1 means
+outside it, and 2 means usage error or insufficient evidence. Share only
+authorized aggregate counts. Verify build provenance and the span in play
+separately. This result says nothing about PCM equality, playback quality,
+action timing, save recovery or the other gates.
+
+The [rendered test](../../crates/pinch64-headless/tests/cartridge_run/route.rs)
+`route_audio_counts_only_the_second_transfer` boots a public guest twice.
+It sends 512 silent stereo frames while the picture is black and 4096
+after the picture goes white. Each run must report 4608 frames, and the
+comparison aligned on white must count exactly 4096 on each side.
+
 ### Count frame flips between actions
 
 For [A3](../../docs/audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test),
