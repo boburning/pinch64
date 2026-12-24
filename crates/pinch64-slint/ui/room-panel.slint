@@ -687,7 +687,9 @@ export component RoomMenu inherits Frame {
             reason := Line {
                 text: root.losing ? RoomMessages.losing
                     : root.status != "" ? root.status
-                    : root.stopped ? ""
+                    // Only the last write kept it.
+                    : root.stopped && root.room.unkept ? @tr("The room is closed, so the game can’t go on.")
+                    : root.stopped ? @tr("The room is closed, and the progress of your game is saved.")
                     : root.asking && root.room.departed ? @tr("The game starts again from the beginning.")
                     : root.asking ? @tr("The game starts again from the beginning for everyone.")
                     : root.room.departed ? @tr("The other player is gone. You can keep playing without them.")

@@ -783,11 +783,12 @@ fn play_in(
                     agreed = room.leave();
                     keep(exchange, wake, machine, agreed);
                 }
-                let asks = stopped(exchange, requests, wake, machine, agreed);
+                stopped(exchange, requests, wake, machine, agreed);
+                // Nothing more is agreed on after such a stop.
                 if let Some(room) = room {
                     agreed = room.leave();
                 }
-                close(exchange, requests, wake, machine, agreed, asks);
+                machine.flush(agreed);
                 return Ok(());
             }
         }
@@ -831,15 +832,14 @@ fn close(
     machine.flush(agreed);
 }
 
-/// Keep the picture of a stopped game until this player ends it. `false` if
-/// that gives up what can't be written, or the player is gone.
+/// Keep the picture of a stopped game until this player ends it or is gone.
 fn stopped(
     exchange: &Exchange,
     requests: &Receiver<Action>,
     wake: &Wake,
     machine: &mut Machine,
     agreed: u32,
-) -> bool {
+) {
     loop {
         match requests.recv_timeout(RETRY) {
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -854,10 +854,10 @@ fn stopped(
             Ok(Action::Pause | Action::Resume | Action::Restart | Action::GoOnAlone) => {}
             Ok(action) => {
                 if may_end(exchange, wake, machine, &action, || agreed) {
-                    return !gives_up(&action);
+                    return;
                 }
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
     }
 }

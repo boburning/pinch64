@@ -2402,11 +2402,15 @@ mod tests {
         rig.press("Back");
         assert!(!asks() && rig.find("Resume").is_none());
         assert!(rig.find("Copy progress…").is_some());
+        let closed = "The room is closed, so the game can’t go on.";
+        assert!(rig.find(closed).is_some());
         // Each refusal asks again, until it is saved.
         see(Phase::Interrupted, Pending::None, true, 2);
         assert!(asks() && !rig.app.borrow().rooms.lose);
         see(Phase::Interrupted, Pending::None, false, 2);
         assert!(!asks() && rig.find("End game").is_some());
+        let saved = "The room is closed, and the progress of your game is saved.";
+        assert!(rig.find(saved).is_some() && rig.find(closed).is_none());
         rig.finish();
     }
 

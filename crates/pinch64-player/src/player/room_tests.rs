@@ -1467,7 +1467,7 @@ fn a_game_stays_if_its_last_write_fails_as_the_room_closes() {
         }));
         until(player, |view| view.pending == Pending::None)
     };
-    for then in ["saved", "given up", "stopped"] {
+    for then in ["silent", "saved", "given up", "stopped"] {
         let plan = RoomPlan::Host {
             addresses: vec![Ipv4Addr::LOCALHOST.into()],
             ports: ONE_EACH,
@@ -1485,8 +1485,18 @@ fn a_game_stays_if_its_last_write_fails_as_the_room_closes() {
         let mut guest = open(&game, RoomPlan::Join(invite));
         until_ran(&host, 20);
         // The host runs what it has the controllers for, and hears no more.
-        cut.to_host.store(true, Ordering::Relaxed);
-        until(&mut host, |view| view.room.as_ref().unwrap().waiting);
+        loop {
+            cut.to_host.store(true, Ordering::Relaxed);
+            let view = until(&mut host, |view| view.room.as_ref().unwrap().waiting);
+            if !view.room.unwrap().behind {
+                break;
+            }
+            // It heard already that the guest has everything, as on a busy
+            // computer. Then nothing is left to confirm.
+            cut.to_host.store(false, Ordering::Relaxed);
+            let ran = requests(&host);
+            until_ran(&host, ran + 10);
+        }
         let ours = trace(&host);
         assert!(host.request(Action::Return {
             discard_programming: false
@@ -1497,6 +1507,17 @@ fn a_game_stays_if_its_last_write_fails_as_the_room_closes() {
             thread::sleep(Duration::from_millis(2));
         }
         let first = std::fs::read(&file).unwrap();
+        if then == "silent" {
+            // Only this machine is known to have run the rest.
+            let view = until(&mut host, |view| view.pending == Pending::None);
+            assert_eq!((view.phase, view.problem), (Phase::Home, Problem::None));
+            assert_eq!(std::fs::read(&file).unwrap(), first);
+            let paks = plain_paks(&game, &ours, &first_pak(&first));
+            assert_ne!(*paks.last().unwrap(), first);
+            cut.to_host.store(false, Ordering::Relaxed);
+            end(&mut guest);
+            continue;
+        }
         std::fs::rename(&file, &aside).unwrap();
         std::fs::create_dir(&file).unwrap();
         cut.to_host.store(false, Ordering::Relaxed);
@@ -1529,7 +1550,7 @@ fn a_game_stays_if_its_last_write_fails_as_the_room_closes() {
                 assert_ne!(last, first);
                 end(&mut host);
                 assert_eq!(std::fs::read(&file).unwrap(), last);
-                // Both ran what is in it, and no more than that.
+                // What was confirmed late is in it.
                 let paks = plain_paks(&game, &ours, &first_pak(&first));
                 let at = |pak: &[u8]| paks.iter().rposition(|it| it == pak).unwrap();
                 assert!(at(&first) < at(&last), "{} {}", at(&first), at(&last));
