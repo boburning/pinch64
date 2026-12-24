@@ -416,10 +416,14 @@ On refusal Pinch64 returns false to the frontend. For normal loads and
 frontends without a state context query, it requests one on-screen
 warning on the next video-enabled run. If you successfully load a state
 before then, the pending warning clears. If several attempts fail, the
-warning describes the last ordinary refusal. Save protection identifies
-cartridge or Controller Pak progress, Game Boy progress, or the cartridge
-clock. Other refusals keep a generic warning. The frontend controls
-visibility.
+warning describes the last ordinary refusal. The frontend controls
+which warnings you see.
+
+Save protection names the affected save (cartridge, Controller Pak,
+Game Boy, 64DD disk or SD card) or the cartridge clock. Pinch64 can
+also flag a cheat mismatch or warn that loading the state's Controller
+Pak could damage saves. Some refusals give only a generic warning.
+
 Reported runahead, rollback and managed loads neither request nor clear
 this warning.
 RetroArch reports rewind loads as ordinary loads. The same refusal repeated
