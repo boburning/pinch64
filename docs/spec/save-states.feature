@@ -1,0 +1,139 @@
+# Sources: crates/pinch64-slint/README.md ("Manage progress"), crates/pinch64-player/README.md ("Writes, copies and recovery"),
+#          crates/pinch64-player/src/states.rs, docs/DECISIONS.md (D31)
+@desktop @states
+Feature: Save and load the exact point of a game
+  As a player
+  I want to return to any moment
+  So that I can stop anywhere, without states ever replacing newer progress
+
+  Background:
+    Given a game is running
+
+  Rule: Five slots per game
+
+    @implemented
+    Scenario: Quick save and quick load
+      Given the current slot is 1
+      When I press F2
+      Then "State saved in slot 1" shows and the game keeps running
+      When I play on and press F1
+      Then the game continues from the saved point
+
+    @implemented
+    Scenario: Replace a state from the menu
+      Given the current slot has a state
+      When I choose "Replace state…" in "Game progress…"
+      Then the player asks before it replaces that state
+      But F2 replaces it without asking
+
+    @implemented
+    Scenario: States outlast the session
+      Given I saved a state in slot 3
+      When I end the game, close Pinch64 and open the game again
+      Then the current slot is 3, the one saved last
+      And I can load it
+
+    @implemented
+    Scenario: Go through the slots
+      Given the current slot is 5
+      When I press F3
+      Then the current slot is 1
+
+    @implemented @edge
+    Scenario: Load an empty slot
+      Given slot 2 is empty and current
+      When I press F1
+      Then the player says that slot 2 has no state
+      And the game is unchanged
+
+    @implemented @edge
+    Scenario: A state can't be written
+      Given the profile's "states" folder can't be written
+      When I save a state
+      Then the player says that it lasts until I end the game
+      And I can load it until then
+
+  Rule: A load never undoes newer progress or changes hardware
+
+    @implemented @edge
+    Scenario Outline: Refuse a state that doesn't fit
+      Given a state was saved
+      And since then <change>
+      When I load the state
+      Then it is refused with the reason
+      And the game, its saves and the state stay as they are
+
+      Examples:
+        | change                                               |
+        | the game saved to its cartridge                      |
+        | the game saved to a Controller Pak                   |
+        | another card or Pak is in a controller               |
+        | the console memory is different                      |
+        | the game was opened without the buffered mode it had |
+        | Pinch64 was updated and has another emulation core   |
+        | the state file was damaged                           |
+
+    @implemented @edge
+    Scenario: A refused quick load stays paused
+      Given a quick load during play is refused
+      Then "Game progress…" shows the reason
+      And a screen reader hears it on "Back to pause menu"
+
+    @implemented
+    Scenario: Take back a load
+      Given I loaded a state by mistake
+      When I choose "Undo load state"
+      Then the game is where it was just before the load
+      And "Redo load state" takes that back
+
+    @implemented @edge
+    Scenario Outline: Undo is not available forever
+      Given I loaded a state
+      When <event>
+      Then that load can't be undone
+
+      Examples:
+        | event                       |
+        | I load another state        |
+        | I restart the game          |
+        | I end the game              |
+        | the game saves its progress |
+
+  Rule: Continue where you left off
+
+    @implemented
+    Scenario: Return to the last ending
+      Given I ended this game after ten minutes of play
+      When I open it again
+      Then a notice says that there is a point to go back to
+      And "Continue where you left off" in the pause menu plays on from there
+
+    @implemented @edge
+    Scenario Outline: Some endings keep no new point
+      When the game ends <way>
+      Then the earlier point, if any, is kept instead
+
+      Examples:
+        | way                                 |
+        | in its first minute                 |
+        | because it stopped by itself        |
+        | during a save                       |
+        | with saves that couldn't be written |
+
+    @implemented
+    Scenario: Points are kept for the last eight games
+      Given I ended nine different games without cheat files
+      Then the points of the last eight are kept
+
+  Rule: Quick keys don't act at the wrong time
+
+    @implemented @edge
+    Scenario Outline: Quick keys wait for ordinary play
+      Given <mode>
+      When I press F2
+      Then the player shows "Couldn’t save a state now"
+
+      Examples:
+        | mode                                  |
+        | frame advance is holding the game     |
+        | the game runs only until a Pak change |
