@@ -292,7 +292,11 @@ pub fn write_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateErro
 /// always revalidated before removal, even for a remembered path.
 #[derive(Default)]
 pub struct SaveHistory {
-    protected: Option<PathBuf>,
+    /// The version at mount and the latest copies of earlier mounts.
+    mounted: Vec<PathBuf>,
+    whole: Option<PathBuf>,
+    /// The whole save before the one that a restart may have interrupted.
+    interrupted: Option<PathBuf>,
     last: Option<PathBuf>,
     older: Option<PathBuf>,
 }
@@ -301,13 +305,40 @@ impl SaveHistory {
     /// Keep the existing file's recovery copy for this mount. A single guest
     /// save can span many publications before its final checksum or directory entry.
     /// The first replacement still creates and validates the copy as usual.
+    ///
+    /// The existing file can itself be part of a save that an earlier mount did
+    /// not finish. That mount usually left up to three later parts beside the
+    /// last whole save: the two it kept, and one it had no time to remove. Keep
+    /// its latest four copies for this mount too.
     pub fn for_mounted_media(path: &Path, original: &[u8]) -> Self {
+        let original = path
+            .with_added_extension("previous")
+            .join(previous_save_name(original));
+        let mut mounted = earlier_generations(&original);
+        mounted.truncate(4);
+        mounted.push(original);
         Self {
-            protected: Some(
-                path.with_added_extension("previous")
-                    .join(previous_save_name(original)),
-            ),
+            mounted,
             ..Self::default()
+        }
+    }
+
+    /// Keep the recovery copy of these bytes, which the next [`Self::write`]
+    /// replaces, until this names others. Call it for a version that the guest
+    /// finished, so that the parts of its next save cannot rotate that out.
+    pub fn keep_whole(&mut self, path: &Path, outgoing: &[u8]) {
+        self.whole = Some(
+            path.with_added_extension("previous")
+                .join(previous_save_name(outgoing)),
+        );
+    }
+
+    /// The guest restarted, perhaps in the middle of a save. What it left can
+    /// then stand still like a whole one, so keep the last whole save apart
+    /// from later ones, until the next such restart.
+    pub fn interrupted(&mut self) {
+        if self.whole.is_some() {
+            self.interrupted.clone_from(&self.whole);
         }
     }
 
@@ -349,6 +380,14 @@ impl SaveHistory {
         result
     }
 
+    fn keeps(&self, path: &Path) -> bool {
+        self.whole
+            .iter()
+            .chain(&self.interrupted)
+            .chain(&self.mounted)
+            .any(|kept| kept == path)
+    }
+
     fn finish_replacement(
         &mut self,
         copy: PathBuf,
@@ -356,13 +395,10 @@ impl SaveHistory {
         result: &Result<(), WriteStateError>,
     ) {
         self.older = match result {
-            Ok(()) => prune_previous(
-                &copy,
-                size,
-                self.last.take(),
-                self.older.take(),
-                self.protected.as_deref(),
-            ),
+            Ok(()) => {
+                let (last, older) = (self.last.take(), self.older.take());
+                prune_previous(&copy, size, last, older, |path| self.keeps(path))
+            }
             // Rename succeeded. Remember the new order even if the caller
             // retries with identical bytes, but never prune on a failed sync.
             Err(WriteStateError::DirectorySync(_)) => self.last.take(),
@@ -403,6 +439,12 @@ fn retain_previous(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
                 && metadata.len() == bytes.len() as u64
                 && read_generation(&copy, bytes.len())? == bytes =>
         {
+            // It went out again now, which orders it after reopening.
+            // That is only a hint, so go on without it.
+            let _ = File::options()
+                .write(true)
+                .open(&copy)
+                .and_then(|file| file.set_modified(std::time::SystemTime::now()));
             #[cfg(unix)]
             File::open(&directory)?.sync_all()?;
         }
@@ -427,6 +469,38 @@ fn retain_previous(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     Ok(copy)
 }
 
+/// Whether a recovery copy still holds the bytes it is named for.
+fn is_generation(path: &Path, size: usize) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == size as u64)
+        && read_generation(path, size)
+            .is_ok_and(|bytes| path == path.with_file_name(previous_save_name(&bytes)))
+}
+
+/// Intact copies beside this one, the latest first. Modification time is
+/// only a hint, and a tied or missing one falls back to the filename.
+fn earlier_generations(original: &Path) -> Vec<PathBuf> {
+    /// More than any save has. A Game Boy save can change its length.
+    const LARGEST: u64 = 1 << 20;
+
+    let Ok(entries) = fs::read_dir(parent(original)) else {
+        return Vec::new();
+    };
+    let mut found: Vec<_> = entries
+        .take(16)
+        .flatten()
+        .filter_map(|entry| {
+            let (path, metadata) = (entry.path(), entry.metadata().ok()?);
+            (path != original
+                && path.extension().is_some_and(|ext| ext == "raw")
+                && metadata.len() <= LARGEST
+                && is_generation(&path, metadata.len() as usize))
+            .then(|| (metadata.modified().ok(), path))
+        })
+        .collect();
+    found.sort_unstable();
+    found.into_iter().rev().map(|(_, path)| path).collect()
+}
+
 // Only after confirmation. Leave interrupted stages, links, unrelated files
 // and edited copies alone. Failed cleanup costs space, not a failed save.
 fn prune_previous(
@@ -434,7 +508,7 @@ fn prune_previous(
     size: usize,
     last: Option<PathBuf>,
     older: Option<PathBuf>,
-    protected: Option<&Path>,
+    keeps: impl Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
     // Spend up to two of the 16 checks on known generations. A stable
     // prefix of unrelated entries must not hide every new recovery file.
@@ -461,14 +535,14 @@ fn prune_previous(
     });
     let mut keep = None;
     for path in paths.into_iter().rev() {
-        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == size as u64)
-            && let Ok(bytes) = read_generation(&path, size)
-            && bytes.len() == size
-            && path == retained.with_file_name(previous_save_name(&bytes))
-        {
+        // One that stays anyway is only read as the candidate for `keep`.
+        if keep.is_some() && keeps(&path) {
+            continue;
+        }
+        if is_generation(&path, size) {
             if keep.is_none() {
                 keep = Some(path);
-            } else if Some(path.as_path()) != protected {
+            } else {
                 let _ = fs::remove_file(path);
             }
         }

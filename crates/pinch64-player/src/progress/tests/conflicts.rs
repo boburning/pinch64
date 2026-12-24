@@ -296,6 +296,229 @@ fn replacing_a_card_retains_two_raw_generations_across_reopen_and_failed_stage()
     assert_eq!(fs::read(copy(&third)).unwrap(), third);
 }
 
+/// Make recovery copies older than any written now, one minute apart, so that
+/// their order does not depend on the resolution of the file system's clock.
+fn outdate(copies: &[PathBuf]) {
+    use std::time::{Duration, UNIX_EPOCH};
+    for (minute, copy) in (0..).zip(copies) {
+        fs::File::options()
+            .write(true)
+            .open(copy)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000 + minute * 60))
+            .unwrap();
+    }
+}
+
+/// The parts in which a game writes `save` over a 512-byte cartridge save.
+fn parts(bytes: &mut [u8; 512], save: u8) -> impl Iterator<Item = [u8; 512]> {
+    (0..16).map(move |part| {
+        bytes[part * 32..][..32].fill(save);
+        *bytes
+    })
+}
+
+/// Publish these bytes and let them stand for this many requests.
+fn stand(file: &mut SaveFile, bytes: &[u8], requests: u32) {
+    for _ in 0..=requests {
+        file.sync(Some(bytes)).unwrap();
+    }
+}
+
+#[test]
+fn a_finished_save_outlasts_an_interrupted_one_and_the_next_mount() {
+    for torn in 1..=16 {
+        let scratch = scratch("whole-save");
+        let paths = || SavePaths::new(scratch.0.join("test.sav"));
+        let history = paths().data.with_added_extension("previous");
+        let copy = |bytes: &[u8]| history.join(pinch64_host::previous_save_name(bytes));
+        let bytes = &mut [0; 512];
+        fs::write(&paths().data, *bytes).unwrap();
+        let mut file = SaveFile::open_cartridge(paths(), 512).unwrap();
+        // Hexen paused for up to 211 requests between the parts of a save.
+        for part in parts(bytes, 1) {
+            stand(&mut file, &part, 211);
+        }
+        let whole = [1; 512];
+        stand(&mut file, &whole, 600);
+        for part in parts(bytes, 2).take(torn) {
+            stand(&mut file, &part, 211);
+            // Every part is in the file at once.
+            assert_eq!(fs::read(&file.path).unwrap(), part);
+            assert_eq!(fs::read(copy(&whole)).unwrap(), whole);
+        }
+        // The two latest versions, that save and the one at open. At first
+        // that save is one of the latest.
+        let kept = if torn < 3 { 3 } else { 4 };
+        assert_eq!(fs::read_dir(&history).unwrap().count(), kept);
+        drop(file);
+        outdate(&[copy(&[0; 512])]);
+
+        // The game rejects the interrupted save and starts another.
+        let mut file = SaveFile::open_cartridge(paths(), 512).unwrap();
+        for part in parts(bytes, 3) {
+            stand(&mut file, &part, 600);
+            assert_eq!(fs::read(copy(&whole)).unwrap(), whole);
+        }
+        assert!(fs::read_dir(&history).unwrap().count() <= 8);
+    }
+}
+
+#[test]
+fn a_finished_save_outlasts_an_end_before_the_oldest_part_is_removed() {
+    let scratch = scratch("whole-unpruned");
+    let paths = || SavePaths::new(scratch.0.join("test.sav"));
+    let history = paths().data.with_added_extension("previous");
+    let copy = |byte| history.join(pinch64_host::previous_save_name(&[byte; 512]));
+    // Play ended after part 5 was published, before the copy of part 2 went.
+    fs::write(&paths().data, [5; 512]).unwrap();
+    fs::create_dir(&history).unwrap();
+    for byte in 0..=4 {
+        fs::write(copy(byte), [byte; 512]).unwrap();
+    }
+    outdate(&(0..=4).map(copy).collect::<Vec<_>>());
+    let mut file = SaveFile::open_cartridge(paths(), 512).unwrap();
+    for byte in 6..=9 {
+        stand(&mut file, &[byte; 512], 0);
+    }
+    // The finished save, 1, and all that followed. Not the one before it.
+    for byte in [1, 2, 3, 4, 5, 7, 8] {
+        assert!(copy(byte).exists(), "{byte}");
+    }
+    assert_eq!(fs::read_dir(&history).unwrap().count(), 7);
+}
+
+#[test]
+fn a_copy_that_goes_out_again_counts_from_then() {
+    let scratch = scratch("whole-again");
+    let paths = || SavePaths::new(scratch.0.join("test.sav"));
+    let history = paths().data.with_added_extension("previous");
+    let copy = |byte| history.join(pinch64_host::previous_save_name(&[byte; 512]));
+    // The player recovered 1, whose copy is the oldest here.
+    fs::write(&paths().data, [1; 512]).unwrap();
+    fs::create_dir(&history).unwrap();
+    for byte in 1..=5 {
+        fs::write(copy(byte), [byte; 512]).unwrap();
+    }
+    outdate(&(1..=5).map(copy).collect::<Vec<_>>());
+    let mut file = SaveFile::open_cartridge(paths(), 512).unwrap();
+    for byte in 6..=9 {
+        stand(&mut file, &[byte; 512], 0);
+    }
+    drop(file);
+    let mut file = SaveFile::open_cartridge(paths(), 512).unwrap();
+    for byte in 10..=13 {
+        stand(&mut file, &[byte; 512], 0);
+        assert_eq!(fs::read(copy(1)).unwrap(), [1; 512]);
+    }
+}
+
+#[test]
+fn a_finished_save_outlasts_one_that_a_restart_interrupted() {
+    let scratch = scratch("whole-restart");
+    let game = scratch.0.join("game.z64");
+    let profile = scratch.0.join("profile");
+    fs::write(&game, cartridge_bytes(0x10)).unwrap();
+    let (mut session, mut progress) =
+        boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
+    let path = progress.cartridge.as_ref().unwrap().path.clone();
+    let mut save = |progress: &mut Progress, byte: u8, requests| {
+        session.reset_with_save(Box::new([byte; 512])).unwrap();
+        for _ in 0..=requests {
+            progress.sync(&session).unwrap();
+        }
+    };
+    let copy = |byte| {
+        path.with_added_extension("previous")
+            .join(pinch64_host::previous_save_name(&[byte; 512]))
+    };
+    save(&mut progress, 1, 0);
+    save(&mut progress, 2, 600);
+    for part in 3..=6 {
+        save(&mut progress, part, 211);
+    }
+    progress.restarted();
+    // The part stands at the title screen, and the game then saves again.
+    save(&mut progress, 6, 600);
+    for part in 7..=10 {
+        save(&mut progress, part, 600);
+        assert_eq!(fs::read(copy(2)).unwrap(), [2; 512]);
+    }
+    // A restart after a whole save changes nothing. The next one that
+    // may have interrupted a save keeps the whole save before that.
+    let kept = |expected: &[u8]| {
+        for &byte in expected {
+            assert_eq!(fs::read(copy(byte)).unwrap(), [byte; 512]);
+        }
+        let history = path.with_added_extension("previous");
+        assert_eq!(fs::read_dir(history).unwrap().count(), expected.len());
+    };
+    progress.restarted();
+    save(&mut progress, 11, 0);
+    kept(&[2, 9, 10]);
+    progress.restarted();
+    for part in 12..=14 {
+        save(&mut progress, part, 0);
+    }
+    kept(&[10, 12, 13]);
+}
+
+#[test]
+fn earlier_copies_of_another_length_stay_for_the_mount() {
+    let scratch = scratch("whole-length");
+    let paths = SavePaths::new(scratch.0.join("test.sav"));
+    let history = paths.data.with_added_extension("previous");
+    let copy = |byte| history.join(pinch64_host::previous_save_name(&[byte; 512]));
+    // Another emulator's shorter file replaced a Game Boy save.
+    fs::write(&paths.data, [0; 508]).unwrap();
+    fs::create_dir(&history).unwrap();
+    for byte in 1..=4 {
+        fs::write(copy(byte), [byte; 512]).unwrap();
+    }
+    let mut file =
+        SaveFile::open_media(paths, 512, Problem::ReadGameBoy, game_boy_open_problem).unwrap();
+    for byte in 5..=8 {
+        stand(&mut file, &[byte; 512], 0);
+    }
+    for byte in 1..=4 {
+        assert!(copy(byte).exists(), "{byte}");
+    }
+}
+
+#[test]
+fn only_bytes_that_stood_long_enough_replace_the_finished_save() {
+    let scratch = scratch("whole-boundary");
+    let paths = SavePaths::new(scratch.0.join("test.sav"));
+    let history = paths.data.with_added_extension("previous");
+    let copy = |byte| history.join(pinch64_host::previous_save_name(&[byte; 512]));
+    fs::write(&paths.data, [0; 512]).unwrap();
+    let mut file = SaveFile::open_cartridge(paths, 512).unwrap();
+    stand(&mut file, &[1; 512], 600);
+    for byte in 2..=6 {
+        stand(&mut file, &[byte; 512], 599);
+        assert!(copy(1).exists());
+    }
+    // Time in which the guest had other bytes that could not be written
+    // does not count for those in the file.
+    let stage = file.path.with_added_extension("partial");
+    fs::create_dir(&stage).unwrap();
+    for _ in 0..700 {
+        assert!(file.sync(Some(&[7; 512])).is_err());
+    }
+    fs::remove_dir(stage).unwrap();
+    for byte in 7..=10 {
+        stand(&mut file, &[byte; 512], 0);
+        assert!(copy(1).exists());
+    }
+    stand(&mut file, &[11; 512], 600);
+    for byte in 12..=15 {
+        stand(&mut file, &[byte; 512], 0);
+        assert!(copy(11).exists());
+    }
+    assert!(!copy(1).exists());
+    assert_eq!(fs::read_dir(&history).unwrap().count(), 4);
+}
+
 #[test]
 fn a_multi_write_save_keeps_the_card_from_mount_until_remount() {
     let scratch = scratch("mount-history");
@@ -317,16 +540,28 @@ fn a_multi_write_save_keeps_the_card_from_mount_until_remount() {
     assert_eq!(fs::read(copy(6)).unwrap(), image(6));
     drop(card);
 
+    // The latest four copies before a mount stay for it, and no longer.
+    let kept = |expected: &[u8]| {
+        assert_eq!(fs::read_dir(&history).unwrap().count(), expected.len());
+        for &byte in expected {
+            assert_eq!(fs::read(copy(byte)).unwrap(), image(byte));
+        }
+    };
     let mut card = SaveFile::open_card(paths()).unwrap();
     for byte in 8..=11 {
         card.sync(Some(&image(byte))).unwrap();
     }
-    assert!(!copy(1).exists());
-    assert_eq!(fs::read_dir(&history).unwrap().count(), 3);
-    for byte in [7, 9, 10] {
-        assert_eq!(fs::read(copy(byte)).unwrap(), image(byte));
+    kept(&[1, 5, 6, 7, 9, 10]);
+    drop(card);
+    outdate(&[copy(1), copy(5), copy(6)]);
+
+    let mut card = SaveFile::open_card(paths()).unwrap();
+    kept(&[1, 5, 6, 7, 9, 10]);
+    for byte in 12..=15 {
+        card.sync(Some(&image(byte))).unwrap();
     }
-    assert_eq!(fs::read(path).unwrap(), image(11));
+    kept(&[6, 7, 9, 10, 11, 13, 14]);
+    assert_eq!(fs::read(path).unwrap(), image(15));
 }
 
 #[test]
@@ -651,7 +886,7 @@ fn a_multi_block_save_keeps_the_cartridge_from_open_until_reopen() {
     fs::write(&path, bytes).unwrap();
     let first = copy(&bytes);
 
-    for round in 1..=2 {
+    for round in 1..=3 {
         let original = bytes;
         let (mut session, mut progress) =
             boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
@@ -667,9 +902,14 @@ fn a_multi_block_save_keeps_the_cartridge_from_open_until_reopen() {
             assert_eq!(fs::read(&path).unwrap(), bytes);
             assert_eq!(fs::read(copy(&original)).unwrap(), original);
         }
-        assert_eq!(fs::read_dir(&history).unwrap().count(), 3);
+        // This session's three, and up to four from before.
+        let kept = [3, 6, 7][usize::from(round) - 1];
+        assert_eq!(fs::read_dir(&history).unwrap().count(), kept);
+        assert_eq!(first.exists(), round < 3);
+        if round == 1 {
+            outdate(std::slice::from_ref(&first));
+        }
     }
-    assert!(!first.exists());
 }
 
 #[test]
