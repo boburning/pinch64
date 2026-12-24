@@ -629,7 +629,7 @@ fn a_controller_can_read_current_bindings_and_return_to_controls() {
     let weak = ui.as_weak();
     ui.on_request(move |intent| {
         assert_eq!(intent, Intent::Controls);
-        let keys = "<>v^TGFHCXASZIKJL\r"
+        let keys = "<>v^TGFHCXASZIKJL\rD"
             .chars()
             .map(|c| c.to_string())
             .chain(
@@ -902,7 +902,7 @@ fn a_hidden_key_mapping_cannot_begin_capture() {
         showing: true,
         readable: true,
         key: "keyboard".into(),
-        keys: ModelRc::new(VecModel::from(vec![slint::SharedString::from("F"); 18])),
+        keys: ModelRc::new(VecModel::from(vec![slint::SharedString::from("F"); 19])),
         ..Default::default()
     });
     let requests = Rc::new(RefCell::new(Vec::new()));
@@ -941,7 +941,7 @@ fn a_saved_layout_keeps_focus_on_its_button() {
         showing: true,
         readable: true,
         key: "keyboard".into(),
-        keys: ModelRc::new(VecModel::from(vec![slint::SharedString::from("F"); 18])),
+        keys: ModelRc::new(VecModel::from(vec![slint::SharedString::from("F"); 19])),
         ..Default::default()
     };
     ui.set_keyboard(view.clone());

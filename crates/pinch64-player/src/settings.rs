@@ -167,7 +167,7 @@ impl Player {
         self.audio().set_gain(volume.gain());
     }
 
-    pub fn keys(&self) -> &[u8; 18] {
+    pub fn keys(&self) -> &[u8; keyboard::KEY_COUNT] {
         &self.key_bindings.0
     }
 

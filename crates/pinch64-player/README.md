@@ -237,7 +237,12 @@ saved accessory, and a game's port choices cannot select it.
 - [Keyboard](../pinch64-sdl/src/keyboard.rs),
   [gamepad buttons](../pinch64-sdl/src/pad_bindings.rs) and
   [stick settings](../pinch64-sdl/src/stick_settings.rs) use `P64KEY`,
-  `P64PAD` and `P64STK` with version 1. The stick record stores four
+  `P64PAD` and `P64STK` with a version: 2 for the keyboard and 1 for the
+  others. Keyboard version 2 adds the half tilt key after the 18 keys of
+  version 1. A version 1 file still loads: its keys stay, and half tilt takes
+  the key of the layout with the same stick keys, D for any other, or the
+  first free letter if that one is taken. An older build can't read version 2,
+  uses its defaults and leaves the file. The stick record stores four
   dead zone and full travel byte pairs. [Center and travel
   measurements](src/player/stick_center.rs) follow a connected device
   until disconnection, SDL remapping or game exit.
@@ -259,7 +264,9 @@ By default the [shared input code](../pinch64-host/src/input.rs) treats
 a radius of up to 12 signed stick units as rest, about 9% of full travel. Beyond
 that radius, input scales linearly to a guest radius of 85. Full diagonal
 travel gives about 60 per axis. A keyboard direction overrides its axis
-at full travel. Combining both axes still respects the circular limit.
+at full travel, or at a radius of 40 while the half tilt key is held.
+Combining both axes still respects the circular limit, or the smaller
+circle if both are half tilted keys.
 
 The player can change the dead zone and full travel per port. Libretro
 [applies its choice of dead zone](../pinch64-libretro/README.md#left-stick-dead-zone)

@@ -38,7 +38,8 @@ impl StickTravel {
         [self.dead, self.full]
     }
 
-    /// Shape the analog stick and combine digital directions at guest radius 85.
+    /// Shape the analog stick and combine digital directions. A keyboard axis
+    /// at 127 has guest radius 85, and a smaller one that part of it.
     pub fn gameplay(self, mut pad: ControllerState, keyboard: ControllerState) -> ControllerState {
         const MAX: f64 = 85.0;
         let dead = f64::from(self.dead);
@@ -54,18 +55,24 @@ impl StickTravel {
         } else {
             MAX * (radius.min(full) - dead) / ((full - dead) * radius)
         };
-        // Keyboard directions keep their full strength on held axes before
-        // the combined stick is limited to the same circle.
+        // Keyboard directions keep their strength on held axes before the
+        // combined stick is limited to a circle: the full one, or the one of
+        // the keys if both axes are theirs.
         let axis = |key: i8, analog: f64| {
             if key == 0 {
                 analog * gain
             } else {
-                f64::from(key.signum()) * MAX
+                f64::from(key.max(-127)) / 127.0 * MAX
             }
+        };
+        let reach = if keyboard.x != 0 && keyboard.y != 0 {
+            axis(keyboard.x, 0.0).abs().max(axis(keyboard.y, 0.0).abs())
+        } else {
+            MAX
         };
         let x = axis(keyboard.x, x);
         let y = axis(keyboard.y, y);
-        let scale = MAX / (x * x + y * y).sqrt().max(MAX);
+        let scale = reach / (x * x + y * y).sqrt().max(reach);
         pad.x = (x * scale).round() as i8;
         pad.y = (y * scale).round() as i8;
         pad.buttons |= keyboard.buttons;
@@ -161,6 +168,19 @@ mod tests {
                 },
             );
         }
+    }
+
+    #[test]
+    fn keys_tilt_as_far_in_every_direction() {
+        let held = |x, y| {
+            let keys = ControllerState { buttons: 0, x, y };
+            let output = gameplay_input(ControllerState::default(), keys);
+            [output.x, output.y]
+        };
+        assert_eq!(held(127, 0), [85, 0]);
+        assert_eq!(held(-127, 127), [-60, 60]);
+        assert_eq!(held(0, -60), [0, -40]);
+        assert_eq!(held(60, 60), [28, 28]);
     }
 
     #[test]

@@ -2221,12 +2221,17 @@ impl Player {
         // The key event already arrived on the GUI thread. Publish it at
         // once, then combine it with SDL's latest sample at the guest step.
         let keyboard = if active {
-            input::controller(|key| {
+            let mut state = input::controller(|key| {
                 KEY_ORDER
                     .iter()
                     .position(|&candidate| candidate == key)
                     .is_some_and(|index| keys & (1 << index) != 0)
-            })
+            });
+            if keys & HALF_TILT != 0 {
+                state.x = state.x.signum() * input::HALF_STICK;
+                state.y = state.y.signum() * input::HALF_STICK;
+            }
+            state
         } else {
             ControllerState::default()
         };
@@ -2738,6 +2743,9 @@ const KEY_ORDER: [Scancode; 18] = [
     Scancode::L,
     Scancode::Return,
 ];
+
+/// The key after those, which holds the stick keys to half their tilt.
+const HALF_TILT: u32 = 1 << KEY_ORDER.len();
 
 mod reserve;
 mod room;
@@ -6584,6 +6592,33 @@ mod tests {
         player.set_keys(1, true, true);
         player.set_keys(0, false, false);
         assert!(pickup().1.is_none());
+    }
+
+    #[test]
+    fn half_tilt_holds_the_stick_keys_back_and_nothing_else() {
+        let mut player = Player::new(|| {}).unwrap();
+        let mut read = |keys| {
+            player.set_keys(keys, true, true);
+            let input = *player.exchange.input.lock().unwrap();
+            let state = input.gameplay([Presence::Auto; 4])[0].unwrap();
+            (state.buttons, state.x, state.y)
+        };
+        const HALF: u32 = 1 << 18;
+        assert_eq!(read(0b0001), (0, -85, 0));
+        assert_eq!(read(HALF | 0b0001), (0, -40, 0));
+        assert_eq!(read(HALF | 0b1010), (0, 28, 28));
+        assert_eq!(read(HALF | 0b1011), (0, 0, 40));
+        assert_eq!(read(HALF | 1 << 8), (0x8000, 0, 0));
+        assert_eq!(read(HALF), (0, 0, 0));
+        // Gamepads keep their own tilt.
+        player.exchange.input.lock().unwrap().gamepads[0] = Some(ControllerState {
+            buttons: 0,
+            x: 127,
+            y: 0,
+        });
+        player.set_keys(HALF, true, true);
+        let input = *player.exchange.input.lock().unwrap();
+        assert_eq!(input.gameplay([Presence::Auto; 4])[0].unwrap().x, 85);
     }
 
     #[test]
