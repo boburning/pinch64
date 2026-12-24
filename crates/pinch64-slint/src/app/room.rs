@@ -46,6 +46,8 @@ pub(super) struct Rooms {
     search: Option<RoomSearch>,
     /// What it found, as the panel shows it.
     found: Rc<VecModel<SharedString>>,
+    /// The menu opened because the link was cut, and closes with that.
+    cut: bool,
     /// The pauses that were over when the menu opened.
     pauses: u32,
     /// The restarts that this player knows of.
@@ -390,6 +392,16 @@ impl Desktop {
                     ui.invoke_focus_game();
                 }
             }
+            RoomAction::Alone if desktop.rooms.menu() => {
+                // It also ends a pause, so that this player does go on.
+                desktop.player.request(Action::GoOnAlone);
+                desktop.player.request(Action::Resume);
+                if desktop.view.phase == Phase::Playing {
+                    desktop.show_room_menu(false);
+                    desktop.observe(ui, false);
+                    ui.invoke_focus_game();
+                }
+            }
             RoomAction::Gamepads if desktop.rooms.menu() => {
                 desktop.clear_panel_focus();
                 let desktop = &mut *desktop;
@@ -416,6 +428,7 @@ impl Desktop {
 
     fn show_room_menu(&mut self, open: bool) {
         self.rooms.view.menu = open;
+        self.rooms.cut &= open;
         // The menu has this line itself.
         let players = &self.rooms.view.players;
         if open && self.notice.as_ref().is_some_and(|(it, _)| it == players) {
@@ -560,6 +573,13 @@ impl Desktop {
             self.rooms.compare = None;
         }
         self.rooms.view.waiting = waiting;
+        let away = room.is_some_and(|room| room.away);
+        let (cut, back) = (
+            away && !self.rooms.view.away,
+            !away && std::mem::take(&mut self.rooms.cut),
+        );
+        self.rooms.view.away = away;
+        self.rooms.cut |= cut && !self.rooms.menu();
         // Only what is more than usual. It stays when the other player leaves.
         self.rooms.view.late = room
             .filter(|room| room.delay > DELAY)
@@ -578,7 +598,10 @@ impl Desktop {
             .and_then(|room| room.restarted);
         self.rooms.restarts = restarts;
         let menu = playing
-            && (paused || self.view.phase == Phase::Interrupted || self.rooms.menu() && !resumed);
+            && (paused
+                || self.view.phase == Phase::Interrupted
+                || cut
+                || self.rooms.menu() && !resumed && !back);
         let back = self.rooms.menu() && !menu && self.view.phase == Phase::Playing;
         if menu != self.rooms.menu() {
             self.show_room_menu(menu);
@@ -1041,6 +1064,88 @@ mod tests {
             assert_eq!(view.step, RoomStep::Choose);
             assert_eq!(view.invitation, INVITE);
         }
+        rig.finish();
+    }
+
+    /// The menu comes up by itself in the middle of play, so a press meant
+    /// for the game or for another button must not give up on the other
+    /// player.
+    #[test]
+    fn a_cut_link_asks_whether_to_wait() {
+        let rig = Rig::new();
+        let play = |room: &RoomView| {
+            let phase = match room.paused {
+                Some(_) => Phase::Paused,
+                None => Phase::Playing,
+            };
+            rig.see(phase, Pending::None, Problem::None, Some(room.clone()));
+            settle();
+        };
+        let enabled = |label: &str| rig.find(label).unwrap().accessible_enabled();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        rig.ui
+            .on_room_action(move |action, _| log.borrow_mut().push(action));
+        let mut room = RoomView::default();
+        play(&room);
+        room.waiting = true;
+        play(&room);
+        assert!(!rig.ui.get_room().menu);
+        room.away = true;
+        play(&room);
+        assert!(rig.ui.get_room().menu);
+        assert!(rig.find("Connection lost").is_some());
+        assert!(rig.find("Restart game…").is_none());
+        // Whatever this player held or pressed just then keeps waiting.
+        rig.tap(Key::Return);
+        assert_eq!(seen.take(), [RoomAction::Resume]);
+        assert_eq!(enabled("Play on without them"), Some(false));
+        assert_eq!(enabled("End game"), Some(false));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(800));
+        settle();
+        assert_eq!(enabled("End game"), Some(true));
+        rig.press("Play on without them");
+        assert_eq!(seen.take(), [RoomAction::Alone]);
+        // It closes when the link is back.
+        room.away = false;
+        play(&room);
+        assert!(!rig.ui.get_room().menu);
+
+        // Closed by the player, it stays so until the link is cut again.
+        room.away = true;
+        play(&room);
+        rig.app.borrow_mut().show_room_menu(false);
+        play(&room);
+        assert!(!rig.ui.get_room().menu);
+        room.away = false;
+        play(&room);
+        room.away = true;
+        play(&room);
+        assert!(rig.ui.get_room().menu);
+        room.away = false;
+        play(&room);
+        assert!(!rig.ui.get_room().menu);
+
+        // A menu that was open before stays open.
+        rig.app.borrow_mut().show_room_menu(true);
+        for away in [true, false] {
+            room.away = away;
+            play(&room);
+            assert!(rig.ui.get_room().menu);
+        }
+        rig.app.borrow_mut().show_room_menu(false);
+        // And so does a pause.
+        room.paused = Some(Asked::There);
+        play(&room);
+        assert!(rig.find("Gamepads…").is_some());
+        room.away = true;
+        play(&room);
+        assert_eq!(enabled("Play on without them"), Some(false));
+        assert!(rig.find("Resume").is_some());
+        room.away = false;
+        play(&room);
+        assert!(rig.ui.get_room().menu);
+        assert!(rig.find("Restart game…").is_some());
         rig.finish();
     }
 

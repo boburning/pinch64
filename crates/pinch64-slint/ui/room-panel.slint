@@ -5,7 +5,7 @@ import { ActionList, WrappedButton } from "button.slint";
 import { SearchField } from "search-field.slint";
 import { Theme } from "theme.slint";
 
-export enum RoomAction { show, back, host, here, there, cheats, start, find, knock, join, let-in, turn-away, resume, restart, gamepads, end }
+export enum RoomAction { show, back, host, here, there, cheats, start, find, knock, join, let-in, turn-away, resume, alone, restart, gamepads, end }
 export enum RoomBegin { together, save, beginning }
 export enum RoomStep { closed, choose, finding, hosting, joining }
 export struct RoomPanelView {
@@ -46,6 +46,8 @@ export struct RoomPanelView {
     // The other player paused it.
     theirs: bool,
     waiting: bool,
+    // The connection to the other player is lost, and the game stands still.
+    away: bool,
     // This player hosts, and the progress can't be written.
     unkept: bool,
     // Milliseconds that the controls answer late, if a slow connection needs
@@ -95,7 +97,7 @@ export global RoomMessages {
     // Two sentences.
     pure public function both(first: string, second: string) -> string { @tr("{} {}", first, second) }
     out property <string> other-left: @tr("The other player left. You can keep playing.");
-    out property <string> other-lost: @tr("The connection to the other player ended. You can keep playing.");
+    out property <string> other-lost: @tr("You’re playing without the other player now.");
     out property <string> other-restarted: @tr("The other player restarted the game.");
     out property <string> not-together: @tr("Not available while you play with another player");
 }
@@ -491,6 +493,17 @@ export component RoomMenu inherits Frame {
         triggered => { root.armed = true; }
     }
 
+    // Going on alone can't be undone, and its button can take the place of
+    // another one that this player is about to press.
+    private property <bool> away: root.room.away && !root.stopped;
+    private property <bool> settled;
+    changed away => { root.settled = false; }
+    Timer {
+        interval: 700ms;
+        running: root.away && !root.settled;
+        triggered => { root.settled = true; }
+    }
+
     init => { root.asking = false; }
     changed stopped => { root.asking = false; }
 
@@ -504,6 +517,7 @@ export component RoomMenu inherits Frame {
             Line {
                 text: root.asking ? @tr("Restart game?")
                     : root.stopped ? @tr("Game stopped")
+                    : root.away ? @tr("Connection lost")
                     : root.room.paused ? @tr("Paused")
                     : @tr("Playing with another player");
                 font-size: 20px;
@@ -515,6 +529,8 @@ export component RoomMenu inherits Frame {
                     : root.asking && root.room.departed ? @tr("The game starts again from the beginning.")
                     : root.asking ? @tr("The game starts again from the beginning for everyone.")
                     : root.room.departed ? @tr("The other player is gone. You can keep playing without them.")
+                    : root.away && root.room.paused ? @tr("The game is paused. This computer is trying to reach the other player again.")
+                    : root.away ? @tr("The game stands still while this computer tries to reach the other player again. It then goes on where it stopped.")
                     : root.room.waiting ? @tr("Waiting for the other player…")
                     : !root.room.paused ? @tr("Pausing for everyone…")
                     : root.room.theirs ? @tr("The other player paused the game. Anyone can resume it.")
@@ -556,14 +572,22 @@ export component RoomMenu inherits Frame {
             if !root.stopped && !root.asking : Action {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
-                caption: @tr("Resume");
+                caption: root.away && !root.room.paused ? @tr("Keep waiting") : @tr("Resume");
                 description: root.reconnect == "" ? reason.text : reason.text + " " + root.reconnect;
                 primary: true;
                 enabled: root.enabled;
                 init => { if (!root.return-to-gamepads) { self.focus(); } }
                 clicked => { root.action(RoomAction.resume, ""); }
             }
-            if !root.stopped && !root.asking : Action {
+            if root.away && !root.asking : Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                caption: @tr("Play on without them");
+                description: @tr("They can’t come back into this game then.");
+                enabled: root.enabled && root.settled;
+                clicked => { root.action(RoomAction.alone, ""); }
+            }
+            if !root.stopped && !root.asking && !root.away : Action {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("Restart game…");
@@ -573,7 +597,7 @@ export component RoomMenu inherits Frame {
                     root.asking = true;
                 }
             }
-            if !root.stopped && !root.asking : Action {
+            if !root.stopped && !root.asking && !root.away : Action {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("Gamepads…");
@@ -592,7 +616,7 @@ export component RoomMenu inherits Frame {
                 description: root.stopped ? reason.text
                     : root.room.departed ? ""
                     : @tr("The other player can keep playing without you.");
-                enabled: root.enabled;
+                enabled: root.enabled && (!root.away || root.settled);
                 init => { if (root.stopped) { self.focus(); } }
                 clicked => { root.action(RoomAction.end, ""); }
             }

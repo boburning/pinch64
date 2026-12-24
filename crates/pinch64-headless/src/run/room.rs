@@ -279,7 +279,12 @@ pub fn run(args: &RoomArgs) -> Result<ExitCode, String> {
         longest_wait = longest_wait.max(asked.elapsed());
         let Some(ports) = ports else {
             problem = Some(format!(
-                "the other player is there but sent nothing for {} seconds",
+                "{} for {} seconds",
+                if room.away() {
+                    "the link to the other player was cut"
+                } else {
+                    "the other player is there but sent nothing"
+                },
                 args.wait
             ));
             break;

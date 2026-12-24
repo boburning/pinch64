@@ -29,8 +29,11 @@
 //!    still after the same request, until either goes on.
 //! 7. Either player can ask for a restart ([`Room::ask_restart`]). Both then
 //!    start their machine again after the same request.
-//! 8. When a player leaves or is lost, its ports stay connected with the
-//!    controllers at rest, and the other plays on.
+//! 8. When the link is cut ([`Room::away`]), the guest tries to come back by
+//!    itself. The game waits, unless a player goes on alone
+//!    ([`Room::go_on`]).
+//! 9. When a player is gone ([`Room::departed`]), its ports stay connected
+//!    with the controllers at rest, and the other plays on.
 //!
 //! The link is QUIC with TLS 1.3. The invitation names the host's
 //! certificate, and its secret admits the guest; the code stands for that
@@ -79,7 +82,7 @@ use witness::Witness;
 pub enum Reason {
     /// It left the room.
     Left,
-    /// Nothing was heard of it for some seconds, or its link was cut.
+    /// Its link was cut, and this player went on without waiting for it.
     Lost,
     /// It sent something no player sends, or said that this player did.
     Broken,
@@ -616,12 +619,26 @@ impl Room {
         self.link.with(|ledger| ledger.rests_from)
     }
 
-    /// Leave once the other player holds every entry of this one's, or
-    /// after two seconds. Returns what [`agreed`](Self::agreed) is by then.
+    /// Whether the link is cut: nothing was heard of the other player for
+    /// some seconds. The game waits, and goes on where it stood when the
+    /// link comes back, or when this player [goes on](Self::go_on) alone.
+    pub fn away(&self) -> bool {
+        self.link.with(|ledger| ledger.away)
+    }
+
+    /// Go on without the other player instead of waiting for its link to
+    /// come back. It is [`departed`](Self::departed) soon after. Does nothing
+    /// unless it is [`away`](Self::away).
+    pub fn go_on(&mut self) {
+        self.link.go_on();
+    }
+
+    /// Leave once the other player holds every entry of this one's, its
+    /// link is cut, or after two seconds. Returns what [`agreed`](Self::agreed) is by then.
     pub fn leave(self) -> u32 {
         self.link
             .wait_for(Instant::now() + Duration::from_secs(2), |ledger| {
-                ledger.flushed().then_some(())
+                (ledger.away || ledger.flushed()).then_some(())
             });
         self.agreed()
     }

@@ -3,7 +3,7 @@
 //! Two whole players in rooms over loopback, each on its own worker and in
 //! real time, without a renderer.
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 
 use pinch64_room::{Asked, Invite, KNOCKS, Reason};
 
@@ -1425,4 +1425,115 @@ fn a_game_that_halts_halts_for_both_and_can_be_ended() {
     );
     end(&mut host);
     end(&mut guest);
+}
+
+/// The invitation over a way that ends while the switch is on.
+fn behind_a_switch(invite: &Invite) -> (Invite, Arc<AtomicBool>) {
+    let text = invite.to_string();
+    let mut parts: Vec<_> = text.split('/').collect();
+    let inside: SocketAddr = parts[2].parse().unwrap();
+    let relay = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let front = relay.local_addr().unwrap().to_string();
+    parts[2] = &front;
+    let invite = parts.join("/").parse().unwrap();
+    let cut = Arc::new(AtomicBool::new(false));
+    let is_cut = cut.clone();
+    // It ends with the test's process.
+    thread::spawn(move || {
+        let mut outside = None;
+        let mut bytes = [0; 2048];
+        loop {
+            // A socket that is gone gives an error, once.
+            let Ok((length, from)) = relay.recv_from(&mut bytes) else {
+                continue;
+            };
+            if from != inside {
+                outside = Some(from);
+            }
+            let to = if from == inside {
+                outside
+            } else {
+                Some(inside)
+            };
+            if let Some(to) = to.filter(|_| !is_cut.load(Ordering::Relaxed)) {
+                let _ = relay.send_to(&bytes[..length], to);
+            }
+        }
+    });
+    (invite, cut)
+}
+
+/// Both games stand still while the network is gone, in play and in a pause,
+/// and go on as if nothing had happened. A player who does not wait goes on
+/// alone.
+#[test]
+fn a_game_waits_for_a_cut_link_until_a_player_goes_on_alone() {
+    let table = Table::new();
+    let game = table.game(0);
+    let (mut host, invite) = host(&game, ONE_EACH, 2);
+    let (invite, cut) = behind_a_switch(&invite);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    let playing = |view: &Observation| view.phase == Phase::Playing;
+    let paused = |view: &Observation| view.phase == Phase::Paused;
+    let away = |view: &Observation| view.room.as_ref().unwrap().away;
+    for player in [&mut host, &mut guest] {
+        until(player, playing);
+    }
+    assert!(!host.request(Action::GoOnAlone), "the guest is there");
+    hold(&mut host, A, 5);
+    hold(&mut guest, START, 5);
+    cut.store(true, Ordering::Relaxed);
+    for player in [&mut host, &mut guest] {
+        let view = until(player, away);
+        assert!(playing(&view));
+        assert_eq!(view.room.unwrap().departed, None);
+    }
+    let stood = [requests(&host), requests(&guest)];
+    // This pause comes once they can agree on it.
+    assert!(guest.request(Action::Pause));
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(stood, [requests(&host), requests(&guest)]);
+    cut.store(false, Ordering::Relaxed);
+    for player in [&mut host, &mut guest] {
+        let view = until(player, paused);
+        assert!(!view.room.unwrap().away);
+    }
+    assert_eq!(trace(&host), trace(&guest));
+
+    cut.store(true, Ordering::Relaxed);
+    for player in [&mut host, &mut guest] {
+        assert!(paused(&until(player, away)));
+    }
+    cut.store(false, Ordering::Relaxed);
+    for player in [&mut host, &mut guest] {
+        assert!(paused(&until(player, |view| !away(view))));
+    }
+    assert!(host.request(Action::Resume));
+    for player in [&mut host, &mut guest] {
+        let ran = requests(player);
+        until(player, playing);
+        until_ran(player, ran + 20);
+    }
+
+    cut.store(true, Ordering::Relaxed);
+    until(&mut host, away);
+    until(&mut guest, away);
+    assert!(host.request(Action::GoOnAlone));
+    let gone = |view: &Observation| view.room.as_ref().unwrap().departed;
+    let view = until(&mut host, |view| gone(view).is_some());
+    assert_eq!(gone(&view), Some(Reason::Lost));
+    assert!(!away(&view));
+    let ran = requests(&host);
+    until_ran(&host, ran + 20);
+    assert!(away(&guest.observe(false)));
+    cut.store(false, Ordering::Relaxed);
+    let view = until(&mut guest, |view| gone(view).is_some());
+    assert_eq!(gone(&view), Some(Reason::Left));
+    let ran = requests(&guest);
+    until_ran(&guest, ran + 20);
+    let theirs = trace(&guest);
+    assert_plain_run_matches(&game, &theirs);
+    assert_plain_run_matches(&game, &trace(&host));
+    end(&mut guest);
+    end(&mut host);
 }

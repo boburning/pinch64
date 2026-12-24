@@ -70,6 +70,11 @@ const DISTURBED: usize = 3;
 const PROBE_GAP: Duration = Duration::from_millis(20);
 /// The shortest time between two requests.
 const REQUEST: Duration = Duration::from_nanos(1_000_000_000 / 60);
+/// How long a guest whose link was cut tries to reach its host again before
+/// it starts over, and how long it waits before that. QUIC tries less and
+/// less often, so a new try finds a link that is back sooner than an old one.
+const RETURN: Duration = Duration::from_secs(2);
+const RETURN_GAP: Duration = Duration::from_millis(250);
 /// How long a closing link waits for its last packet to leave.
 const CLOSING: Duration = Duration::from_millis(500);
 
@@ -82,8 +87,14 @@ const DIFFERS: u32 = 3;
 const TOO_LATE: u32 = 4;
 const BUSY: u32 = 5;
 const TURNED_AWAY: u32 = 6;
+const OVER: u32 = 7;
+const AGAIN: u32 = 8;
 
 type Stream = (SendStream, RecvStream);
+
+/// What a guest whose link was cut shows to come back. Both players work it
+/// out from their first connection, so nobody else can know it.
+type Key = [u8; 32];
 
 /// How a guest comes to a host.
 pub enum Way {
@@ -117,6 +128,8 @@ struct State {
     ledger: Option<Ledger>,
     /// The player dropped its handle.
     leaving: bool,
+    /// The player does not wait for a cut link to come back.
+    alone: bool,
 }
 
 struct Shared {
@@ -143,6 +156,29 @@ impl Shared {
         while !self.lock().leaving {
             self.wake.notified().await;
         }
+    }
+
+    /// Resolves once the player does not wait for the other one any more.
+    async fn given_up(&self) {
+        let given_up = || {
+            let state = self.lock();
+            state.leaving || state.alone
+        };
+        while !given_up() {
+            self.wake.notified().await;
+        }
+    }
+
+    fn away(&self, away: bool) {
+        let mut state = self.lock();
+        state.alone = false;
+        ledger(&mut state).away = away;
+        self.changed.notify_all();
+    }
+
+    fn part(&self, reason: Reason) {
+        ledger(&mut self.lock()).part(reason);
+        self.changed.notify_all();
     }
 }
 
@@ -215,10 +251,7 @@ impl Link {
                         return;
                     };
                     open(&shared, &answers, offer.ledger(true));
-                    tokio::select! {
-                        () = play(&connection, &shared) => {}
-                        never = turn_away(&endpoint) => match never {},
-                    }
+                    entertain(&endpoint, connection, &shared).await;
                 }
             }
             farewell(&[endpoint]).await;
@@ -300,7 +333,7 @@ impl Link {
                 joined = joined => match joined {
                     Ok((connection, _stream, offer)) => {
                         open(&shared, &answers, offer.ledger(false));
-                        play(&connection, &shared).await;
+                        visit(connection, &shared, &endpoints).await;
                     }
                     Err(error) => {
                         let _ = answers.send(Answer::Refused(error));
@@ -328,6 +361,7 @@ impl Link {
             state: Mutex::new(State {
                 ledger: None,
                 leaving: false,
+                alone: false,
             }),
             changed: Condvar::new(),
             wake: Notify::new(),
@@ -377,6 +411,14 @@ impl Link {
     pub fn decide(&self, code: Code, welcome: bool) {
         // A thread that ended has said why.
         let _ = self.decide.send((code, welcome));
+    }
+
+    /// Do not wait for a link that is cut to come back.
+    pub fn go_on(&self) {
+        let mut state = self.shared.lock();
+        state.alone = ledger(&mut state).away;
+        drop(state);
+        self.wake();
     }
 
     pub fn wake(&self) {
@@ -701,7 +743,7 @@ async fn turn_away(endpoint: &Endpoint) -> Infallible {
 }
 
 /// Whether a guest showed the secret, comparing every byte whatever differs.
-fn same_secret(secret: &[u8; 16], shown: &[u8]) -> bool {
+fn same_secret(secret: &[u8], shown: &[u8]) -> bool {
     shown.len() == secret.len()
         && secret
             .iter()
@@ -831,11 +873,16 @@ async fn show(connection: &Connection, secret: [u8; 16]) -> Option<Stream> {
     Some(stream)
 }
 
-/// The guest's first steps without an invitation, up to the code.
-async fn knock(connection: &Connection, ours: Nonce) -> Option<(Stream, Code)> {
+/// The pin of the host that a guest is connected to.
+fn pin(connection: &Connection) -> Option<[u8; 32]> {
     let certificate = connection.peer_identity()?;
     let certificate: Box<Vec<rustls::pki_types::CertificateDer>> = certificate.downcast().ok()?;
-    let pin = tls::pin_of(certificate.first()?);
+    Some(tls::pin_of(certificate.first()?))
+}
+
+/// The guest's first steps without an invitation, up to the code.
+async fn knock(connection: &Connection, ours: Nonce) -> Option<(Stream, Code)> {
+    let pin = pin(connection)?;
     let mut stream = connection.open_bi().await.ok()?;
     write(&mut stream.0, &[]).await;
     let commitment = read(&mut stream.1).await?;
@@ -927,25 +974,27 @@ async fn ready(connection: &Connection, (send, receive): &mut Stream) -> Result<
     }
 }
 
+/// Whether the other side closed a connection, and for this reason.
+fn closed_with(connection: &Connection, code: u32) -> bool {
+    matches!(
+        connection.close_reason(),
+        Some(ConnectionError::ApplicationClosed(close)) if close.error_code == code.into()
+    )
+}
+
 /// Why a guest's connection closed before the room opened.
 fn refused<T>(connection: &Connection) -> Result<T, Error> {
-    let closed_with = |code: u32| {
-        matches!(
-            connection.close_reason(),
-            Some(ConnectionError::ApplicationClosed(close)) if close.error_code == code.into()
-        )
-    };
-    Err(if closed_with(NOT_INVITED) {
+    Err(if closed_with(connection, NOT_INVITED) {
         Error::NotInvited
-    } else if closed_with(TURNED_AWAY) {
+    } else if closed_with(connection, TURNED_AWAY) {
         Error::TurnedAway
-    } else if closed_with(BUSY)
+    } else if closed_with(connection, BUSY)
         || connection
             .close_reason()
             .is_some_and(|error| turned_away(&error))
     {
         Error::Busy
-    } else if closed_with(TOO_LATE) {
+    } else if closed_with(connection, TOO_LATE) {
         Error::TooLate
     } else {
         Error::Gone(gone(connection))
@@ -1015,6 +1064,10 @@ fn reason(error: &ConnectionError) -> Reason {
         ConnectionError::ApplicationClosed(close) if close.error_code == LEFT.into() => {
             Reason::Left
         }
+        // The guest did not hear that it was back, and tries again.
+        ConnectionError::ApplicationClosed(close) if close.error_code == AGAIN.into() => {
+            Reason::Lost
+        }
         ConnectionError::TimedOut
         | ConnectionError::Reset
         | ConnectionError::ConnectionClosed(_)
@@ -1031,12 +1084,149 @@ fn gone(connection: &Connection) -> Reason {
         .map_or(Reason::Broken, |error| reason(&error))
 }
 
-/// Exchange entries until either player is gone.
-async fn play(connection: &Connection, shared: &Shared) {
+/// The key to come back with, from the first connection of a room.
+fn key(connection: &Connection) -> Option<Key> {
+    let mut key = Key::default();
+    connection
+        .export_keying_material(&mut key, b"pinch64-room return", b"")
+        .ok()?;
+    Some(key)
+}
+
+/// The host's side of a room. A guest whose link was cut can come back until
+/// this player goes on alone or leaves.
+async fn entertain(endpoint: &Endpoint, mut connection: Connection, shared: &Shared) {
+    let Some(key) = key(&connection) else {
+        return shared.part(Reason::Broken);
+    };
+    loop {
+        let gone = tokio::select! {
+            gone = play(&connection, shared) => gone,
+            never = turn_away(endpoint) => match never {},
+        };
+        match gone {
+            None => return,
+            Some(Reason::Lost) => shared.away(true),
+            Some(gone) => return shared.part(gone),
+        }
+        tokio::select! {
+            guest = returned(endpoint, &key) => {
+                connection = guest;
+                shared.away(false);
+            }
+            () = shared.given_up() => {
+                shared.part(Reason::Lost);
+                // A guest who still waits hears that the room is over.
+                tokio::select! {
+                    guest = returned(endpoint, &key) => guest.close(OVER.into(), b""),
+                    () = shared.left() => {}
+                }
+                return;
+            }
+        }
+    }
+}
+
+/// Wait at a host for the guest with this key.
+async fn returned(endpoint: &Endpoint, key: &Key) -> Connection {
+    let mut strangers = JoinSet::new();
+    loop {
+        tokio::select! {
+            Some(incoming) = endpoint.accept() => {
+                if strangers.len() >= STRANGERS {
+                    incoming.refuse();
+                    continue;
+                }
+                strangers.spawn(tokio::time::timeout(ADMISSION, recognize(incoming, *key)));
+            }
+            Some(recognized) = strangers.join_next() => {
+                if let Ok(Ok(Some((connection, mut stream)))) = recognized {
+                    write(&mut stream.0, &[]).await;
+                    return connection;
+                }
+            }
+            // The endpoint no longer works. This player can still give up.
+            else => std::future::pending().await,
+        }
+    }
+}
+
+/// Let a stranger connect and show the key.
+async fn recognize(incoming: quinn::Incoming, key: Key) -> Option<(Connection, Stream)> {
+    let connection = incoming.await.ok()?;
+    let mut stream = connection.accept_bi().await.ok()?;
+    if !same_secret(&key, &read(&mut stream.1).await?) {
+        connection.close(NOT_INVITED.into(), b"");
+        return None;
+    }
+    Some((connection, stream))
+}
+
+/// The guest's side of a room. It comes back when its link was cut, until
+/// this player goes on alone or leaves.
+async fn visit(mut connection: Connection, shared: &Shared, endpoints: &RefCell<Vec<Endpoint>>) {
+    let host = connection.remote_address();
+    let Some((pin, key)) = pin(&connection).zip(key(&connection)) else {
+        return shared.part(Reason::Broken);
+    };
+    loop {
+        match play(&connection, shared).await {
+            None => return,
+            Some(Reason::Lost) => shared.away(true),
+            Some(gone) => return shared.part(gone),
+        }
+        tokio::select! {
+            back = go_back(host, pin, &key) => match back {
+                Ok((endpoint, again)) => {
+                    connection = again;
+                    *endpoints.borrow_mut() = vec![endpoint];
+                    shared.away(false);
+                }
+                Err(gone) => return shared.part(gone),
+            },
+            () = shared.given_up() => return shared.part(Reason::Lost),
+        }
+    }
+}
+
+/// Reach the host again, from a new socket each time: this computer can have
+/// another address by now. Fails only if the host says that the room is over.
+async fn go_back(
+    host: SocketAddr,
+    pin: [u8; 32],
+    key: &Key,
+) -> Result<(Endpoint, Connection), Reason> {
+    loop {
+        let tried = RefCell::new(None);
+        let attempt = async {
+            let endpoint = Endpoint::client(client_address(host)).ok()?;
+            let connection = connect(endpoint.clone(), host, Some(pin)).await.ok()?;
+            *tried.borrow_mut() = Some(connection.clone());
+            let mut stream = connection.open_bi().await.ok()?;
+            write(&mut stream.0, key).await;
+            match read(&mut stream.1).await {
+                Some(message) if message.is_empty() => Some(Ok((endpoint, connection))),
+                Some(_) => Some(Err(Reason::Broken)),
+                None => closed_with(&connection, OVER).then_some(Err(Reason::Left)),
+            }
+        };
+        if let Ok(Some(back)) = tokio::time::timeout(RETURN, attempt).await {
+            return back;
+        }
+        if let Some(connection) = tried.into_inner() {
+            connection.close(AGAIN.into(), b"");
+        }
+        tokio::time::sleep(RETURN_GAP).await;
+    }
+}
+
+/// Exchange entries until the other player is gone, and give why, or until
+/// this one leaves.
+async fn play(connection: &Connection, shared: &Shared) -> Option<Reason> {
     let mut sent = tokio::time::Instant::now();
     #[cfg(test)]
     let mut number = 0;
-    let gone = loop {
+    loop {
         let outstanding = shared.lock().ledger.as_ref().expect("open").outstanding();
         let due = tokio::select! {
             datagram = connection.read_datagram() => match datagram {
@@ -1045,15 +1235,15 @@ async fn play(connection: &Connection, shared: &Shared) {
                     shared.changed.notify_all();
                     if let Err(why) = received {
                         connection.close(BROKEN.into(), why.as_bytes());
-                        break Reason::Broken;
+                        return Some(Reason::Broken);
                     }
                     false
                 }
-                Err(error) => break reason(&error),
+                Err(error) => return Some(reason(&error)),
             },
             () = shared.wake.notified() => {
                 if shared.lock().leaving {
-                    return;
+                    return None;
                 }
                 true
             }
@@ -1073,9 +1263,7 @@ async fn play(connection: &Connection, shared: &Shared) {
             // closed one says so on the next read.
             let _ = connection.send_datagram(datagram.into());
         }
-    };
-    ledger(&mut shared.lock()).part(gone);
-    shared.changed.notify_all();
+    }
 }
 
 #[cfg(test)]

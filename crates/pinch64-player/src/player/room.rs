@@ -175,6 +175,9 @@ pub struct RoomView {
     pub delay: u32,
     /// The game stands still until the other player's controllers arrive.
     pub waiting: bool,
+    /// The link to the other player is cut. The game stands still, and goes
+    /// on when the link is back or this player goes on alone.
+    pub away: bool,
     /// The host's cheats act in the game, for both players. Known once a
     /// guest has the host's terms.
     pub cheats: bool,
@@ -718,7 +721,9 @@ fn play_in(
                 }
                 // The picture stays until this player ends the game. A
                 // pause can have been asked for before the player saw this.
-                while let Ok(Action::Pause | Action::Resume | Action::Restart) = requests.recv() {}
+                while let Ok(Action::Pause | Action::Resume | Action::Restart | Action::GoOnAlone) =
+                    requests.recv()
+                {}
                 if let Some(room) = room {
                     machine.flush(room.leave());
                 }
@@ -782,6 +787,10 @@ impl Run {
                 room.ask_restart();
                 false
             }
+            Action::GoOnAlone => {
+                room.go_on();
+                return true;
+            }
             _ => return false,
         };
         // The pause it already stands in is enough.
@@ -816,19 +825,20 @@ impl Run {
             Some(asked) => asked,
         };
         self.mixer.clear(&exchange.audio);
-        let show = |departed| {
+        let show = |(departed, away)| {
             let mut output = exchange.output.lock().unwrap();
             output.phase = Phase::Paused;
             output.audio_health = self.mixer.health;
             if let Some(view) = &mut output.room {
                 view.paused = Some(asked);
                 view.departed = departed;
+                view.away = away;
             }
             drop(output);
             wake();
         };
-        let mut departed = room.departed();
-        show(departed);
+        let mut link = (room.departed(), room.away());
+        show(link);
         let mut tried = Instant::now();
         while room.paused().is_some() {
             // What the other machine did last is heard only now.
@@ -845,11 +855,13 @@ impl Run {
                 }
                 // Asked for before this player saw the pause.
                 Ok(Action::Pause) => {}
+                Ok(Action::GoOnAlone) => room.go_on(),
                 Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => return Stand::Ended,
             }
-            if room.departed() != departed {
-                departed = room.departed();
-                show(departed);
+            let now = (room.departed(), room.away());
+            if now != link {
+                link = now;
+                show(link);
             }
         }
         {
@@ -935,6 +947,7 @@ impl Run {
             output.problem = Problem::Room(RoomProblem::Parted);
             if let Some(view) = &mut output.room {
                 view.waiting = false;
+                view.away = false;
             }
             drop(output);
             wake();
@@ -986,6 +999,7 @@ impl Run {
             }
             if let Some(view) = &mut output.room {
                 view.waiting = false;
+                view.away = room.away();
                 view.departed = room.departed();
                 view.unkept = machine.unkept();
             }
@@ -1012,8 +1026,8 @@ impl Run {
     }
 
     /// Wait for the other player's controllers, or `None` once this player ends
-    /// the game. A player who leaves or is lost ends the wait: its controllers
-    /// then rest.
+    /// the game. A player who leaves ends the wait, and so does this one when
+    /// it goes on without one whose link is cut: those controllers then rest.
     fn await_other(
         &mut self,
         exchange: &Exchange,
@@ -1024,6 +1038,11 @@ impl Run {
     ) -> Option<Ports> {
         let since = Instant::now();
         let mut told = false;
+        // A pause can have shown it already.
+        let mut shown = {
+            let output = exchange.output.lock().unwrap();
+            output.room.as_ref().is_some_and(|view| view.away)
+        };
         loop {
             if let Some(ports) = room.take(LOOK) {
                 return Some(ports);
@@ -1038,6 +1057,14 @@ impl Run {
                 keep(exchange, wake, machine, room);
                 if let Some(view) = &mut exchange.output.lock().unwrap().room {
                     view.waiting = true;
+                }
+                wake();
+            }
+            let away = room.away();
+            if away != shown {
+                shown = away;
+                if let Some(view) = &mut exchange.output.lock().unwrap().room {
+                    view.away = away;
                 }
                 wake();
             }

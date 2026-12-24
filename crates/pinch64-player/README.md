@@ -141,7 +141,9 @@ differed, and otherwise sees a player who left.
 wait for the other player's controllers is repaid like any other lag.
 `RoomView::waiting` reports a wait of a quarter second or more, and
 `RoomView::departed` a player who is gone, after which the game goes on with
-that player's controllers at rest.
+that player's controllers at rest. `RoomView::away` reports a cut link.
+The game stands still until the link is back, however long that takes, or
+until `Action::GoOnAlone` gives the other player up.
 
 ## Local profile
 
