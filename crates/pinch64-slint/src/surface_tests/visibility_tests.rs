@@ -387,9 +387,9 @@ fn rapid_menu_navigation_keeps_diagnostics_in_view_after_a_full_lap() {
     use MenuCommand::{Next, Previous};
 
     testing_backend();
-    // The eleventh step wraps to Resume. Give the two groups the same time
+    // The twelfth step wraps to Resume. Give the two groups the same time
     // regardless of how many strokes arrive between updates.
-    for (command, first, second) in [(Next, 10, 11), (Next, 11, 10), (Previous, 1, 11)] {
+    for (command, first, second) in [(Next, 11, 12), (Next, 12, 11), (Previous, 1, 12)] {
         let ui = AppWindow::new().unwrap();
         ui.window().set_size(LogicalSize::new(1060., 690.));
         ui.set_screen(Screen {
@@ -632,7 +632,12 @@ fn a_controller_can_read_current_bindings_and_return_to_controls() {
         let keys = "<>v^TGFHCXASZIKJL\r"
             .chars()
             .map(|c| c.to_string())
-            .chain(["F4", "F12", "F2", "F1", "F9", "F6", "F7"].map(String::from))
+            .chain(
+                [
+                    "F4", "F12", "F2", "F1", "F9", "F6", "F7", "F10", "F3", "F5", "F8", "F11",
+                ]
+                .map(String::from),
+            )
             .map(slint::SharedString::from)
             .collect::<Vec<_>>();
         weak.unwrap().set_keyboard(KeyboardView {
@@ -693,7 +698,7 @@ fn a_controller_can_read_current_bindings_and_return_to_controls() {
     }
     assert!(seen_start && seen_end, "{hint}");
     route(vec![ScrollDown; 128]);
-    let last = ElementHandle::find_by_accessible_label(&ui, "Fullscreen · F7")
+    let last = ElementHandle::find_by_accessible_label(&ui, "Louder · F11")
         .next()
         .unwrap();
     assert!(last.absolute_position().y > 0.);
@@ -1610,8 +1615,8 @@ fn repeated_speed_changes_stay_on_their_row() {
     ui.on_request(move |intent| seen.borrow_mut().push(intent));
     ui.show().unwrap();
     draw(&ui);
-    // Resume is first; the limit is the eighth row after it.
-    for _ in 0..7 {
+    // Resume is first; the limit is the ninth row after it.
+    for _ in 0..8 {
         keystroke(&ui, Key::Tab);
     }
     for row in [

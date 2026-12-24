@@ -376,6 +376,8 @@ These are the defaults.
 | Fullscreen | F11 or Alt+Enter |
 | Frame advance | F9 |
 | GameShark button while held | F7 |
+| Mute on or off | F4 |
+| Quieter or louder | F5 or F6 |
 | Fast forward while held | Tab |
 | Fast forward on or off | Shift+Tab |
 | Slow motion while held | F8 |
@@ -396,8 +398,8 @@ you can still pause while holding Z. A shortcut's button or trigger stays out
 of the game until you release it. Only Shift toggles a speed; Tab or F8 with
 Ctrl, Alt or another modifier does nothing during play. The Keyboard panel can
 move fast-forward and slow motion to other keys, and quick save, quick load,
-the next state slot, frame advance, screenshot, fullscreen and the GameShark
-button to other function keys. Escape and Alt+Enter stay fixed. Choosing a key
+the next state slot, frame advance, screenshot, fullscreen, the GameShark
+button and the volume keys to other function keys. Escape and Alt+Enter stay fixed. Choosing a key
 another control has swaps them, unless that control can't use the other key: a
 hotkey can only be F1 to F12, because the pause menu uses Tab, \` and
 punctuation for navigation or typing. The keys named in this guide are the
@@ -408,6 +410,16 @@ picture as a PNG in the profile's `screenshots` folder, named after the
 game and the local time. "Screenshot saved" confirms it. The file has the
 game's own resolution, with lines or columns repeated to the 4:3 shape the
 player shows (640x240 saves as 640x480), without the window or menus.
+
+Press F5 or F6 during play or on the pause menu's first page to make the game
+quieter or louder in steps of 10%. Hold the key to go on. F4 mutes the game, and
+F4 again or a change of the volume ends that. **Volume** in the pause menu turns
+it down in steps of 20%, and after 0% back to 100%. The volume applies to every
+game and is kept for the next start; a mute is not. Together with another player
+it changes only your own computer. It comes on top of the volume that your
+system gives the player. If you updated and one of these keys already had
+another use, that stays, and the volume key took a free one. The Keyboard panel
+shows which.
 
 Press F9 during play to hold the game for frame advance. The picture
 stays and no menu opens. Each later F9 runs the game to its next video
@@ -626,8 +638,8 @@ end it for the players on that computer. A game known to
 need its Controller Pak does not restart while it saves there, and says so. Losing the gamepad of controller 1
 pauses it too, if it was the only gamepad on that computer and you kept that
 setting on. Save states, frame advance, fast-forward,
-slow motion and the GameShark button do not work here. Screenshots and
-fullscreen do. If the connection stalls, the game waits for the other
+slow motion and the GameShark button do not work here. Screenshots,
+fullscreen and the volume keys do. If the connection stalls, the game waits for the other
 computer. If its players leave, you can keep playing, and their controllers
 rest.
 

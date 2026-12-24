@@ -43,6 +43,7 @@ mod room;
 mod setup;
 mod shot;
 mod updates;
+mod volume;
 mod window;
 use launch::{GameOpen, Launch};
 use progress::Progress;
@@ -115,6 +116,8 @@ pub struct Desktop {
     picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
     /// A screenshot being written.
     screenshot: Option<shot::Pending>,
+    /// When to save the volume that the player chose.
+    volume_due: Option<Instant>,
     /// To say in a game that starts before Home was seen: its progress
     /// can't be saved.
     unwritable: Option<SharedString>,
@@ -244,6 +247,7 @@ impl Desktop {
             told: (SharedString::default(), false),
             picture: None,
             screenshot: None,
+            volume_due: None,
             unwritable: unwritable.clone().filter(|_| launch.game.is_some()),
             state_unkept: 0,
             hotkeys: None,
@@ -264,6 +268,7 @@ impl Desktop {
             && settings.toggles
             && settings.speed
             && settings.display
+            && settings.volume
             && window_readable
             && settings.hardware
             && desktop.borrow().recents.readable()
@@ -923,6 +928,9 @@ impl Desktop {
             }
             Intent::NextSlot => self.next_slot(ui),
             Intent::Screenshot => self.take_screenshot(ui),
+            Intent::Mute | Intent::Quieter | Intent::Louder | Intent::Volume => {
+                self.change_volume(ui, intent)
+            }
             Intent::Fullscreen if self.view.phase != Phase::Home => {
                 ui.window().set_fullscreen(!ui.window().is_fullscreen());
                 true
@@ -1182,6 +1190,7 @@ impl Desktop {
         self.warn_unkept(ui);
         self.warn_unwritable();
         self.finish_screenshot(ui);
+        self.save_volume(ui, Instant::now());
         self.updates.observe();
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {
@@ -1330,6 +1339,8 @@ impl Desktop {
             fast_limit: i32::from(speed.fast_limit),
             slow_speed: i32::from(speed.slow_speed),
             fast_audio: speed.fast_audio,
+            volume: view.volume.level().into(),
+            muted: view.volume.muted(),
             notice,
             told: self.told.0.clone(),
             told_odd: self.told.1,

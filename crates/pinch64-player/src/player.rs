@@ -30,6 +30,7 @@ use pinch64_sdl::setup::Setup;
 use pinch64_sdl::speed::{SHORTCUTS, Settings as SpeedSettings, Shortcut};
 use pinch64_sdl::stick_settings::Settings as StickSettings;
 use pinch64_sdl::toggles::Settings as Toggles;
+use pinch64_sdl::volume::Volume;
 use pinch64_sdl::{gamepad, input, pad_bindings::Bindings as PadBindings};
 use sdl3::event::Event;
 use sdl3::gamepad::{Axis, Button, Gamepad};
@@ -429,6 +430,8 @@ pub struct Observation {
     /// Whether the open game has display settings of its own. None without a
     /// game, or if its file can't be read, so it uses the shared ones.
     pub own_display: Option<bool>,
+    /// How loud the sound is, as set by [`Player::set_volume`].
+    pub volume: Volume,
     pub audio_unavailable: bool,
     pub audio_health: AudioHealth,
     pub pacing_health: PacingHealth,
@@ -1381,6 +1384,7 @@ impl InputSample {
 pub struct Player {
     pub(crate) pad_bindings: PadBindings,
     pub(crate) display: DisplaySettings,
+    pub(crate) volume: Volume,
     pub(crate) key_bindings: pinch64_sdl::keyboard::Bindings,
     session: u64,
     request: u64,
@@ -1444,6 +1448,7 @@ impl Player {
             exchange,
             pad_bindings: PadBindings::default(),
             display: DisplaySettings::default(),
+            volume: Volume::default(),
             key_bindings: Default::default(),
             session: 0,
             request: 0,
@@ -2355,6 +2360,10 @@ impl Player {
             .store(self.keyboard_gameshark || pad.gameshark, Ordering::Relaxed);
     }
 
+    pub(crate) fn audio(&self) -> &AudioBuffer {
+        &self.exchange.audio
+    }
+
     pub fn audio_queue(&self) -> QueueHealth {
         self.exchange.audio.snapshot()
     }
@@ -2468,6 +2477,7 @@ impl Player {
                     save_digest: output.save_digest,
                     source_digest: output.source_digest,
                     cheats: output.cheats.clone(),
+                    volume: self.volume,
                     display: output.game_display.own.unwrap_or(self.display),
                     own_display: output
                         .game_display

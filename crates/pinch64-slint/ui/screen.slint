@@ -4,7 +4,8 @@ export enum Intent { open-game, cancel-open, pause, resume, review-card, end-gam
     progress, save-details, back, state-slot, capture, load, undo-load, restart, gamepads, keyboard, controls, setup, paks, cheats,
     copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed, fast-audio,
     picture-scope, picture-size, picture-crop, picture-scaling,
-    quick-save, quick-load, continue-game, next-slot, screenshot }
+    quick-save, quick-load, continue-game, next-slot, screenshot,
+    mute, quieter, louder, volume }
 // Which games the picture settings in the menu are for.
 export enum PictureScope { every-game, this-game, unreadable }
 // The largest 4:3 picture, the largest one that is a whole multiple of the
@@ -30,6 +31,12 @@ export struct CardWarning {
     card: int,
     game-card: bool,
     note: bool,
+}
+// The row that changes the volume, in either pause menu.
+export global VolumeText {
+    pure public function row(level: int, muted: bool) -> string {
+        return muted ? @tr("Volume · Muted") : @tr("Volume · {}%", level);
+    }
 }
 // How a state slot reads in Game progress and in notices.
 export global StateSlotText {
@@ -123,6 +130,9 @@ export struct Screen {
     slow-speed: int,
     // Whether fast-forward plays sound; muted by default.
     fast-audio: bool,
+    // How loud this computer plays the game, in percent.
+    volume: int,
+    muted: bool,
     // A quick save or load is in progress: the pause it may need stays
     // hidden.
     quick: bool,

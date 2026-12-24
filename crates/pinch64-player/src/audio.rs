@@ -8,7 +8,7 @@ use sdl3::event::Event;
 use sdl3::sys::audio::{SDL_AudioDeviceID, SDL_GetAudioDeviceName, SDL_IsAudioDevicePhysical};
 use sdl3::{AudioSubsystem, Sdl};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,9 @@ pub(crate) struct AudioBuffer {
     queue: Mutex<Queue>,
     available: AtomicBool,
     low: AtomicBool,
+    /// The bits of the player's volume as a factor. Only the callback uses
+    /// it, on what it hands to the device.
+    gain: AtomicU32,
 }
 
 impl Default for AudioBuffer {
@@ -51,6 +54,7 @@ impl Default for AudioBuffer {
             }),
             available: AtomicBool::new(false),
             low: AtomicBool::new(false),
+            gain: AtomicU32::new(1.0_f32.to_bits()),
         }
     }
 }
@@ -58,6 +62,14 @@ impl Default for AudioBuffer {
 impl AudioBuffer {
     pub(crate) fn available(&self) -> bool {
         self.available.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_gain(&self, gain: f32) {
+        self.gain.store(gain.to_bits(), Ordering::Relaxed);
+    }
+
+    fn gain(&self) -> f32 {
+        f32::from_bits(self.gain.load(Ordering::Relaxed))
     }
 
     /// Advisory only. No queue lock or SDL call on the worker's decision path.
@@ -416,6 +428,21 @@ impl Mixer {
 struct Playback {
     buffer: Arc<AudioBuffer>,
     output: Vec<[i16; 2]>,
+    /// The volume the last output ended with.
+    gain: f32,
+}
+
+/// Apply the volume, moving evenly from the old one to the new one, because
+/// a jump clicks. Full volume leaves the samples as they are.
+fn scale(output: &mut [[i16; 2]], from: f32, to: f32) {
+    if from == 1.0 && to == 1.0 {
+        return;
+    }
+    let step = (to - from) / output.len() as f32;
+    for (index, frame) in output.iter_mut().enumerate() {
+        let gain = from + step * (index + 1) as f32;
+        *frame = frame.map(|sample| (f32::from(sample) * gain).round() as i16);
+    }
 }
 
 impl AudioCallback<i16> for Playback {
@@ -427,6 +454,9 @@ impl AudioCallback<i16> for Playback {
         let requested_frames = (requested_samples.max(0) as usize) / 2;
         self.buffer
             .pull(&mut queue, requested_frames, &mut self.output);
+        let gain = self.buffer.gain();
+        let last = std::mem::replace(&mut self.gain, gain);
+        scale(&mut self.output, last, gain);
         // SDL fills the remainder with silence if the producer is late.
         if !self.output.is_empty() && stream.put_data_i16(self.output.as_flattened()).is_err() {
             // A final pull can drain queued PCM after the guest goes silent.
@@ -593,6 +623,7 @@ impl DeviceOutput {
         let playback = Playback {
             buffer: Arc::clone(&self.buffer),
             output: Vec::with_capacity(Sound::MAX_QUEUE as usize),
+            gain: self.buffer.gain(),
         };
         self.stream = subsystem
             .default_playback_device()

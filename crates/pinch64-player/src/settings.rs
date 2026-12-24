@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use pinch64_host::WriteStateError;
 use pinch64_sdl::{
     display, game_ports::GamePorts, keyboard, pad_bindings, setup::Setup, speed, stick_settings,
-    toggles,
+    toggles, volume::Volume,
 };
 
 use crate::{Action, Player};
@@ -122,6 +122,7 @@ pub struct SettingsStatus {
     pub toggles: bool,
     pub speed: bool,
     pub display: bool,
+    pub volume: bool,
     pub hardware: bool,
 }
 
@@ -133,6 +134,7 @@ impl Player {
         let toggles = toggles::Settings::load(profile);
         let speed = speed::Settings::load(profile);
         let display = display::Settings::load(profile);
+        let volume = Volume::load(profile);
         let status = SettingsStatus {
             keyboard: keys.is_ok(),
             pads: pads.is_ok(),
@@ -140,6 +142,7 @@ impl Player {
             toggles: toggles.is_ok(),
             speed: speed.is_ok(),
             display: display.is_ok(),
+            volume: volume.is_ok(),
             hardware: self.load_setup(profile),
         };
         self.key_bindings = keys.unwrap_or_default();
@@ -148,7 +151,20 @@ impl Player {
         self.set_toggles(toggles.unwrap_or_default());
         self.set_speed(speed.unwrap_or_default());
         self.display = display.unwrap_or_default();
+        self.set_volume(volume.unwrap_or_default());
         status
+    }
+
+    pub fn volume(&self) -> Volume {
+        self.volume
+    }
+
+    /// Play the sound this loud from now on, also in the middle of a game.
+    /// Nothing is saved here, so no key press waits for a disk:
+    /// [`Volume::save`] keeps the level for the next start.
+    pub fn set_volume(&mut self, volume: Volume) {
+        self.volume = volume;
+        self.audio().set_gain(volume.gain());
     }
 
     pub fn keys(&self) -> &[u8; 18] {
