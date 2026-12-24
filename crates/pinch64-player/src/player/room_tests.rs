@@ -566,6 +566,25 @@ fn either_player_restarts_the_game_for_both() {
         until_ran(&guest, before + 40);
     }
 
+    // Not while the game writes to its Controller Pak. Both go on.
+    for player in [&host, &guest] {
+        player.exchange.writes_pak.store(true, Ordering::Relaxed);
+    }
+    assert!(guest.request(Action::Restart));
+    for player in [&mut host, &mut guest] {
+        let view = until(player, |view| {
+            view.room.as_ref().unwrap().refused_restarts == 1
+        });
+        assert_eq!(view.room.unwrap().restarts, 3);
+        assert_eq!(view.phase, Phase::Playing);
+    }
+    let ran = requests(&host).max(requests(&guest));
+    until_ran(&host, ran + 20);
+    until_ran(&guest, ran + 20);
+    for player in [&host, &guest] {
+        player.exchange.writes_pak.store(false, Ordering::Relaxed);
+    }
+
     // It works alone too.
     let theirs = trace(&guest);
     end(&mut guest);

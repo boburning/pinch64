@@ -1184,6 +1184,9 @@ struct Exchange {
     /// Let this player's machine alone see other buttons in a room.
     #[cfg(test)]
     tamper: AtomicBool,
+    /// The game writes to its Controller Pak in a room.
+    #[cfg(test)]
+    writes_pak: AtomicBool,
 }
 
 impl Output {

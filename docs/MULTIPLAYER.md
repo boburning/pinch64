@@ -688,6 +688,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   a pause. Both reset their console after the request where that entry
   applies. As after any reset, the cartridge keeps its save and clock, which
   are the same on both sides. Asked for twice before it comes, it comes once.
+  While a game known to need its Controller Pak writes to it, as the bytes of
+  the Pak say, neither resets and both go on.
   The requests keep counting, so entries on the way apply after the reset,
   and the checks go on from those before.
 - **Check.** Every entry also carries 32 bits that stand for what its

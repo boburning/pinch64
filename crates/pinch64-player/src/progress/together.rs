@@ -80,6 +80,15 @@ fn usable(digest: [u8; 32], medium: Medium, capacity: usize, bytes: &[u8]) -> bo
                 .is_ok_and(|card| AutoPak::can_mount_card(digest, card)))
 }
 
+/// Whether the game can start again now with its Pak in controller 1. Not
+/// while a game known to need it writes a note there.
+pub(crate) fn can_restart(session: &pinch64_host::CartridgeSession) -> bool {
+    let digest = session.cartridge_sha256();
+    session
+        .controller_pak()
+        .is_none_or(|pak| usable(digest, Medium::Pak, CONTROLLER_PAK_BYTES, pak))
+}
+
 /// One of the files and what the room starts with from it, if anything.
 pub(crate) type Opened = (Together, Option<Save>);
 

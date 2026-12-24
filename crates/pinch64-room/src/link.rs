@@ -522,7 +522,14 @@ async fn reach(
             () = tokio::time::sleep_until(turn), if rest.len() > 0 => {
                 let address = *rest.next().expect("the condition");
                 turn = tokio::time::Instant::now() + HEAD_START;
-                match Endpoint::client(client_address(address)) {
+                // A socket can take long to make, so none for an address that
+                // can't be one.
+                let endpoint = if address.port() == 0 || address.ip().is_unspecified() {
+                    Err(std::io::ErrorKind::AddrNotAvailable.into())
+                } else {
+                    Endpoint::client(client_address(address))
+                };
+                match endpoint {
                     Ok(endpoint) => {
                         endpoints.borrow_mut().push(endpoint.clone());
                         tries.spawn(connect(endpoint, address, pin));
