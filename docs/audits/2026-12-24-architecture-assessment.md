@@ -22,7 +22,7 @@ derived from its behavior alone are worth adopting?
 - Several of its claims were wrong or unsafe once compared with the code
   ([section 9](#9-what-changed-from-the-proposal)).
 - Tracing three changes through both designs found two places where one shared
-  rule would help. Neither needs a new crate.
+  rule might help. Neither needs a new crate.
 - A few small improvements came out of it. The first is
   [merged](https://github.com/boburning/pinch64/pull/1959). The next is small
   and has a trial that works but isn't ready ([section 7](#7-next-slice)).
@@ -67,7 +67,7 @@ Keep the crates. `core` uses no other Pinch64 crate but the optional code genera
 | A runtime with other timing | Runs under its own named contract, chosen at launch. The one under research runs inside `Machine` and needs no new session interface, but must expose its identity, contract version and capabilities. A small interface waits for a runtime that isn't that machine | [December 23 direction](2026-12-23-execution-architecture.md#9-session-interface) |
 | Progress | In memory, visible, confirmed on disk, whole, kept as a copy. Each step fails differently | Exists since #1959 |
 | Replacing a file | One staged publisher in `host`, with two policies: `write_state` follows a link, `write_owned_state` never does | **Libretro has another.** Section 7 |
-| Ending a session | Progress that can't be written holds the end back until the player decides | Exists alone. **Rooms had no such rule.** #1964 |
+| Ending a session | Progress that can't be written holds the end back until the player decides | Exists. **A room asks only about a failure that it already knows of.** #1964 is to close that |
 | Protected media | One list that every surface must answer for | **Written twice.** With the next medium |
 
 ## 4. The critical contracts under realistic conditions
@@ -86,7 +86,7 @@ Keep the crates. `core` uses no other Pinch64 crate but the optional code genera
 | --- | --- | --- | --- | --- | --- |
 | 1 | Keep the last whole save | An interrupted save no longer costs the session's earlier ones | Up to nine small files per medium, briefly ten | Reproduced loss with a real game; #1959 | **Done** |
 | 2 | `host`'s publisher for libretro's files | 64DD and SD card files stop deleting or breaking what is around them, and are confirmed on disk | Four cases where today's code does better must be solved first | Trial and review, section 7 | **Next** |
-| 3 | One rule for ending a session, alone or in a room | A failed last write can't be overlooked in one of them | Small, but the two wait for different things | The exercise below, #1964 | **Fix rooms first,** then see if a shared rule is still worth it |
+| 3 | One rule for ending a session, alone or in a room | The last write is always tried before the player is asked | Small, but the two wait for different things | The exercise below, #1964 | **Fix rooms first,** then see if a shared rule is still worth it |
 | 4 | One list of protected media | A listed medium doesn't compile until each surface decides about it | As much code as now | Trial: adding a medium broke the player and libretro at one place each | **With the next medium** |
 | 5 | A common form for timed input events in movies | The next device needs less recording code | Unknown. The movie format must stay readable | Cost measured below, saving not shown | Try it with the next device, inside `movie.rs` |
 | 6 | One call that applies cheats and runs a request | A rule that can't be forgotten | Four callers, one of which needs the counts | Reading. Nothing is broken | Leave |
@@ -113,13 +113,15 @@ checks.** That is a real benefit of the proposal's single input stream, and the
 first version of this assessment missed it. It would be a change inside
 `movie.rs`. Whether it would make the next device cheaper isn't shown.
 
-**A failed write as the game ends.** Alone, the player holds the game open and
-asks. A room had its own way to end, which wrote after leaving the room
-and could only report the loss. The proposal's one rule, `decide_end`, would
-have covered both. #1964 now adds the missing hold inside `player` and `room`.
-The rule can be shared without new crates, but the two aren't the same: a room
-may write only what both machines agree on, and must keep the other player
-waiting while it asks.
+**A failed write as the game ends.** Alone, the player tries the last write,
+holds the game open if it fails, and asks. A room also asked, but only if a
+write had already failed. Its last write came after leaving, so a first failure
+there could only be reported. The proposal's `decide_end` has the same gap
+unless the write is tried first. What the two should share is the order: try,
+decide, then leave. #1964 is being extended to do that inside `player` and
+`room`. No new crate is needed. The two aren't the same, though: a room may
+write only what both machines agree on, and must keep the other player waiting
+while it asks.
 
 **A new save medium.** Today it needs a comparison in `host`, then a refusal in
 libretro and in the player that nobody is reminded to write. With change 4 the
