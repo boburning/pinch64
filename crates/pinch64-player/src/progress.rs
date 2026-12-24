@@ -14,6 +14,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use crate::player::{PakChoice, PakResult, Problem};
 
@@ -42,6 +43,10 @@ fn unix_now() -> u64 {
 /// does so for up to 211 requests on a Controller Pak. Too long a wait only
 /// keeps an earlier whole save.
 const WHOLE: u32 = 600;
+
+/// A failed attempt can stage a whole primary file and then run out of
+/// space on its recovery copy. Avoid repeating that before every audio batch.
+const FULL_RETRY: Duration = Duration::from_secs(1);
 
 /// Bytes at the end of a Game Boy clock footer that hold the Unix time of
 /// the write, which changes with every write and is not progress.
@@ -236,7 +241,22 @@ impl WriteStatus {
 #[derive(Debug)]
 enum FileFailure {
     Conflict,
+    /// A previous attempt ran out of space. No new write was attempted.
+    WaitingForSpace,
     Write(WriteStateError),
+}
+
+impl FileFailure {
+    fn retry_delay(&self) -> Option<Duration> {
+        match self {
+            Self::Write(WriteStateError::BeforeReplacement(error))
+                if error.kind() == io::ErrorKind::StorageFull =>
+            {
+                Some(FULL_RETRY)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The failure masks' bit for a cartridge clock's file. A clock failure is
@@ -340,13 +360,15 @@ impl SyncFailure {
     /// changing the session must wait. A clock file alone never blocks: it
     /// risks only the clock's state since its last successful write.
     pub(crate) fn blocks(&self) -> bool {
-        self.conflicts & !(1 << CLOCK_SLOT) != 0 || self.write.is_some()
+        // A deferred retry has a status bit but no new I/O error.
+        (self.conflicts | self.status.full) & !(1 << CLOCK_SLOT) != 0 || self.write.is_some()
     }
 
     fn record(&mut self, slot: usize, error: FileFailure) {
         let bit = 1 << slot;
         match error {
             FileFailure::Conflict => self.conflicts |= bit,
+            FileFailure::WaitingForSpace => self.status.full |= bit,
             FileFailure::Write(error) => {
                 let mask = match &error {
                     WriteStateError::DirectorySync(_) => &mut self.status.unconfirmed,
@@ -377,6 +399,8 @@ struct SaveFile {
     history: SaveHistory,
     published: bool,
     retry_sync: bool,
+    /// Only for automatic retries after storage filled before replacement.
+    retry_at: Option<Instant>,
     /// For how many requests the guest has left `committed` as it is.
     still: u32,
     // Unlinking the advisory-lock file could let two writers lock different inodes.
@@ -1724,7 +1748,7 @@ impl Progress {
                 game_boy.file.still = game_boy.file.still.saturating_add(1);
                 continue;
             };
-            if let Err(error) = game_boy.file.sync(Some(&bytes)) {
+            if let Err(error) = game_boy.file.sync_progress(Some(&bytes), closing) {
                 failure.record(GAME_BOY_SLOT + port, error);
             }
             // Published, even if the directory sync failed after it.
@@ -1803,21 +1827,20 @@ impl Progress {
         });
         let mut failure = SyncFailure::default();
         let mut save = |slot, file: &mut SaveFile, bytes| {
-            if let Err(error) = file.sync(bytes) {
+            if let Err(error) = file.sync_progress(bytes, closing) {
                 failure.record(slot, error);
             }
         };
         if let Some(file) = &mut self.cartridge {
             save(0, file, session.save());
         }
-        // A failed clock write leaves `committed` as it was, so it is tried
-        // again on every field while the steady blocks differ from it (or no
-        // file exists), and at the session end. Log once per failure.
+        // Keep reporting the clock failure between attempts. A normal
+        // session end always tries again, even if space just ran out.
         if let Some(file) = &mut self.clock
             && let Some(bytes) = &clock_file
         {
             let mut current = SyncFailure::default();
-            if let Err(error) = file.sync(Some(bytes)) {
+            if let Err(error) = file.sync_progress(Some(bytes), closing) {
                 if closing
                     || (self.clock_failure.status == WriteStatus::default()
                         && self.clock_failure.conflicts == 0)
@@ -2077,6 +2100,7 @@ impl SaveFile {
             history: SaveHistory::default(),
             published: committed.is_some(),
             retry_sync: false,
+            retry_at: None,
             still: 0,
             committed,
             _lock: lock,
@@ -2101,6 +2125,22 @@ impl SaveFile {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    /// Only delay the failed file during play. Keep `retry_sync` set even
+    /// if the guest reverts its changes. The next attempt will compare the
+    /// destination again and use the current bytes, including on close.
+    fn sync_progress(&mut self, bytes: Option<&[u8]>, closing: bool) -> Result<(), FileFailure> {
+        if !closing && self.retry_at.is_some_and(|at| Instant::now() < at) {
+            return Err(FileFailure::WaitingForSpace);
+        }
+        let result = self.sync(bytes);
+        self.retry_at = result
+            .as_ref()
+            .err()
+            .and_then(FileFailure::retry_delay)
+            .map(|delay| Instant::now() + delay);
+        result
     }
 
     fn sync(&mut self, bytes: Option<&[u8]>) -> Result<(), FileFailure> {
