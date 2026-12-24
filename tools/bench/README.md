@@ -2173,7 +2173,7 @@ fails.
 ### Count frame flips between actions
 
 For [A3](../../docs/audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test),
-freeze the route, the two action names in play, the builds, the renderer
+freeze the route, the two action names, the builds, the renderer
 and the picture measure **before** the scored runs. Use the same Vulkan
 device, driver and renderer revision. Record how each run excludes generated
 and interpolated frames. The report alone cannot establish who drew a

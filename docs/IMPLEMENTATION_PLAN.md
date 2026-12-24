@@ -1023,7 +1023,7 @@ were fixed on December 23. Each game has a scoring route and, by the owner's
 answer of December 23, a coverage script that A1 also counts; the proposal's
 [section 5](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test)
 says why. By the owner's answer of December 24 a game may also have scene
-routes, on which A3 alone is measured. Discovery waits for all five routes
+routes, which only A3 uses. Discovery waits for all five routes
 and scripts, and any scene routes, to be frozen. Keep scoring routes, coverage
 scripts, scene routes and answer keys out of discovery.
 
