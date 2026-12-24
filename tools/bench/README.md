@@ -2087,7 +2087,8 @@ the window alone:
   the earlier action that the candidate has last.
 - `setup differences` counts the launch settings that differ between
   the two reports, and the table and JSON `setup_differences` name
-  them: `expansion_pak`, `buffered_eeprom`, `render_scale`, `renderer`,
+  them: `expansion_pak`, `buffered_eeprom`, `render_scale`,
+  `vi_gamma_dither`, `renderer`,
   the `cheats` file, the `patches`, the starting `save`, each port's
   Pak in `paks`, `disk_drive`, whether a `disk` is inserted, the `mouse`
   port, and whether there is an `sd_card`, `voice_unit`, `snap_station`
@@ -2378,22 +2379,26 @@ the same. The reader needs native scale, stable progressive VI settings and
 scanout size, and a fresh picture and valid probe on every field in the span.
 It refuses interlace because a still can alternate between two fields.
 
-Under VI gamma dither a still gets different noise at every scanout, so
-its scanout digests never repeat. The reader then takes each picture from
-the probe's `sha256`: the bytes the VI reads, before its filters. The probe
-must cover the nominal buffer exactly, because a longer one runs into the
-buffer the game is drawing. The first run with `--vi-memory 1` is refused
-with the length to record with:
+Under VI gamma dither (`VI_CTRL` bit 2) a still gets different noise at
+every scanout, so its digests never repeat and every flip would count as
+a frame. The reader refuses such a report:
 
 ```text
-route_frames.py: error: VI gamma dither: record with --vi-memory 140160
+route_frames.py: error: VI gamma dither: record with --no-vi-gamma-dither
 ```
 
-Run again with that length. Output `pictures` is `vi_memory` for such a
-span and `scanout` otherwise. A span never mixes the two, since a change
-of the dither setting is a change of VI mode. Equal bytes are one picture
-even where the VI would filter them differently, and nothing here says
-which draw wrote them.
+Record the run again with
+[`--no-vi-gamma-dither`](../../docs/TESTING.md#headless-cartridge-field-runs)
+on every machine compared. The renderer then scans out as if the game left
+that bit clear, the report says `"vi_gamma_dither": false`, and the reader
+accepts the game. Equal scanouts remain the measure: two buffers count as
+one picture only if the pixels the VI shows from them are equal, whatever
+their unsampled bytes hold. The probe's `sha256` is never the picture. The
+option changes pictures only, so the guest, its ticks and its flips are
+those of a run without it. A wait or mark compares pictures within its
+tolerance, so check that the actions still match at the same requests. A
+report whose `vi_gamma_dither` is anything but `false` is refused as
+invalid.
 
 The reader also refuses ambiguous buffer shifts. Each distinct origin must
 start a separate nominal image in RDRAM, aligned to a 16- or 32-bit pixel.
@@ -2403,7 +2408,8 @@ from the VI scale register. Use the active window in pixels horizontally
 and in lines vertically, rounding a partial line up. Columns must fit the
 stride, or end one sample past it, as a half-pixel step over an odd window
 does. That sample is the next row's first pixel and, on the last row, one
-pixel after the whole strides, which then belongs to the buffer. The window must start on the visible canvas and span at least one
+pixel after the whole strides, which then belongs to the buffer.
+The window must start on the visible canvas and span at least one
 line. A start before the left or top edge can shift the source coordinates
 when the renderer clips it. This tests separation, without tracing drawing
 or filter reads.
@@ -2411,13 +2417,21 @@ or filter reads.
 On success the command exits 0 and prints one `pinch64-route-frames`
 version 1 JSON object. The span rate is `frames * 93750000 / guest_ticks`,
 including repeats and the final partial second. Use the integer counts and
-ticks for comparisons. `pictures` names the source of picture equality. The
-histogram groups complete guest seconds from the start match by frame
-count, including zero. Each second includes its
+ticks for comparisons. The histogram groups complete guest seconds from
+the start match by frame count, including zero. Each second includes its
 right edge. `mode` is the unique most frequent count, or `null` on a tie
 or without a complete second. The tail has its own tick and frame counts.
+`vi_gamma_dither` is `false` for a run recorded with
+`--no-vi-gamma-dither` and `true` otherwise.
 Choose the Exact steady interval separately from the span under test.
 Exit 2 leaves the rate unmeasured. Keep the interval and the refusal.
+
+The [rendered control](../../crates/pinch64-headless/tests/cartridge_run/route.rs)
+sets gamma dither and samples half of each row. After black it shows four
+buffers in turn: a picture, the same picture twice more, the second time
+with other bytes in an unsampled column, and then a visible change. With
+the option the reader counts three flips and one frame. Without it the
+reader refuses, and no two of the stills have the same digest.
 
 Retain raw reports, run inputs, picture evidence and commands privately.
 Publish only authorized unnamed counts and ranges. An observed rate

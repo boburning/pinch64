@@ -617,6 +617,8 @@ pub struct Rdp {
     scanout_bytes: Vec<u8>,
     scanout_size: Option<(u32, u32)>,
     scale: RenderScale,
+    // Mirrors the native setting, which a rebuild keeps.
+    vi_gamma_dither: bool,
 }
 
 // Matches p64_rdp_host_upload_mode in the native shim.
@@ -863,6 +865,7 @@ impl Rdp {
             scanout_bytes: Vec::new(),
             scanout_size: None,
             scale,
+            vi_gamma_dither: true,
         })
     }
 
@@ -1121,15 +1124,37 @@ impl Rdp {
         })
     }
 
+    /// Whether later scanouts add the VI's gamma dither noise where the
+    /// guest's VI control asks for it (bit 2). On by default, as on hardware.
+    /// Off, every scanout is made as if that bit were clear, so equal sources
+    /// give equal pixels: with it, a still picture gets different noise at
+    /// each scanout. Without the bit in the guest's control, the setting
+    /// changes nothing.
+    ///
+    /// This is host display policy. The guest's registers and memory and the
+    /// [`Continuation`] are the same either way, and [`Self::rebuild`] keeps
+    /// the setting.
+    pub fn set_vi_gamma_dither(&mut self, enabled: bool) {
+        // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
+        unsafe { ffi::p64_rdp_set_vi_gamma_dither(self.raw.as_ptr(), i32::from(enabled)) };
+        self.vi_gamma_dither = enabled;
+    }
+
+    /// The setting of [`Self::set_vi_gamma_dither`].
+    pub fn vi_gamma_dither(&self) -> bool {
+        self.vi_gamma_dither
+    }
+
     /// Rotate the native frame context after publishing work without a VI field.
     pub fn rotate_frame_context(&mut self) -> Result<(), RdpError> {
         // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
         check(unsafe { ffi::p64_rdp_rotate_frame_context(self.raw.as_ptr()) })
     }
 
-    /// Repeat the last visible synchronous scanout under the default options.
-    /// The caller must have synchronized memory, sent the registers, ruled
-    /// out intervening draws and proved identical progressive pixels. Above
+    /// Repeat the last visible synchronous scanout under the options of
+    /// [`Self::scanout`]. The caller must have synchronized memory, sent the
+    /// registers, ruled out intervening draws and proved identical
+    /// progressive pixels, whatever [`Self::set_vi_gamma_dither`] says. Above
     /// native scale the scaled samples change only through draws or through
     /// native bytes that differ, so the same proof holds.
     pub fn repeat_scanout(&mut self) -> Result<Scanout, RdpError> {
@@ -1140,8 +1165,10 @@ impl Rdp {
     }
 
     /// Scans out RDRAM with upstream's default options (all VI filters honored, no
-    /// crop, upscale deinterlacing). Upstream drains submitted commands first and orders
-    /// the scanout after their rendering on the GPU; the call returns the finished image.
+    /// crop, upscale deinterlacing), less gamma dither after
+    /// [`Self::set_vi_gamma_dither`] switched it off. Upstream drains submitted
+    /// commands first and orders the scanout after their rendering on the GPU; the
+    /// call returns the finished image.
     pub fn scanout(&mut self) -> Result<Scanout, RdpError> {
         self.scanout_size = None;
         let bytes = &mut self.scanout_bytes;

@@ -321,6 +321,128 @@ fn gamma_dither_adds_noise_within_its_bounds() {
     }
 }
 
+/// A ramp with every code in each channel, in a different order per channel.
+fn ramp(x: u32, y: u32) -> [u8; 3] {
+    let code = |shift: u32| ((x + y * 7 + shift) % 256) as u8;
+    [code(0), code(85), code(170)]
+}
+
+#[test]
+fn a_still_scans_out_the_same_every_time_only_without_gamma_dither() {
+    // The noise is drawn again for every scanout, so a still picture under
+    // gamma dither never gives the same pixels twice in a row. The host can
+    // switch the noise off. The scanout is then what the same registers
+    // give with bit 2 clear: the source itself, or its square root under
+    // gamma (`gamma_takes_the_square_root_of_each_channel`).
+    let width = 640;
+    let gamma = |c: u8| (2 * isqrt(u32::from(c) << 6)) as u8;
+    for (control, name, curve) in [
+        (GAMMA_DITHER, "dither", &(|c| c) as &dyn Fn(u8) -> u8),
+        (GAMMA | GAMMA_DITHER, "gamma dither", &gamma),
+    ] {
+        let mut rdp = renderer();
+        assert!(rdp.vi_gamma_dither(), "{name}: on by default");
+        write_image(&mut rdp, width, false, ramp);
+        program_vi(
+            &mut rdp,
+            TYPE_32 | AA_REPLICATE | control,
+            width,
+            0x400,
+            0x400,
+        );
+        let first = rdp.scanout().unwrap();
+        let second = rdp.scanout().unwrap();
+        assert!(first != second, "{name}: a still repeated under dither");
+
+        rdp.set_vi_gamma_dither(false);
+        assert!(!rdp.vi_gamma_dither());
+        let third = rdp.scanout().unwrap();
+        let fourth = rdp.scanout().unwrap();
+        assert!(third == fourth, "{name}: a still changed without dither");
+        assert_window(&third, |column, line| ramp(column, line).map(curve));
+
+        // Switched on again, the noise is back.
+        rdp.set_vi_gamma_dither(true);
+        let fifth = rdp.scanout().unwrap();
+        assert!(fifth != fourth, "{name}: no noise after switching it on");
+        assert!(fifth != rdp.scanout().unwrap(), "{name}: a still repeated");
+    }
+}
+
+#[test]
+fn switching_gamma_dither_off_changes_nothing_else() {
+    let width = 640;
+    // Without bit 2 in the guest's control there is no noise to remove.
+    for control in [0, GAMMA] {
+        let scan = |dither: bool| {
+            let mut rdp = renderer();
+            rdp.set_vi_gamma_dither(dither);
+            write_image(&mut rdp, width, false, ramp);
+            program_vi(
+                &mut rdp,
+                TYPE_32 | AA_REPLICATE | control,
+                width,
+                0x400,
+                0x400,
+            );
+            [rdp.scanout().unwrap(), rdp.scanout().unwrap()]
+        };
+        let with = scan(true);
+        assert!(with == scan(false), "control {control:#x}");
+        assert!(with[0] == with[1], "control {control:#x}: a still changed");
+    }
+
+    // The continuation advances the same way with the noise on or off, over
+    // visible and blank fields, read back or not. So after the same number
+    // of scanouts both renderers draw the same noise, and a third that was
+    // rebuilt from the continuation of the one without noise draws it too.
+    let dithered = TYPE_32 | AA_REPLICATE | GAMMA_DITHER;
+    let start = |dither: bool| {
+        let mut rdp = renderer();
+        rdp.set_vi_gamma_dither(dither);
+        write_image(&mut rdp, width, false, ramp);
+        program_vi(&mut rdp, dithered, width, 0x400, 0x400);
+        rdp
+    };
+    let mut on = start(true);
+    let mut off = start(false);
+    let words = |rdp: &Rdp| rdp.continuation().unwrap().to_words();
+    assert_eq!(words(&on), words(&off));
+    // Type 0 blanks the VI: the second blank field in a row gives no image.
+    for control in [dithered, dithered, AA_REPLICATE, AA_REPLICATE, dithered] {
+        for rdp in [&mut on, &mut off] {
+            rdp.set_vi_register(ViRegister::Control, control).unwrap();
+        }
+        let (shown, plain) = (on.scanout().unwrap(), off.scanout().unwrap());
+        assert_eq!(
+            (shown.width, shown.height),
+            (plain.width, plain.height),
+            "control {control:#x}"
+        );
+        assert_eq!(words(&on), words(&off), "control {control:#x}");
+    }
+    for rdp in [&mut on, &mut off] {
+        rdp.skip_scanout().unwrap();
+        rdp.scanout_image().unwrap().expect("a visible field");
+    }
+    let continuation = off.continuation().unwrap();
+    assert_eq!(words(&on), continuation.to_words());
+    assert_ne!(continuation.to_words(), words(&start(false)));
+
+    let mut rebuilt = start(true);
+    rebuilt.set_continuation(continuation).unwrap();
+    off.set_vi_gamma_dither(true);
+    let expected = on.scanout().unwrap();
+    assert!(
+        off.scanout().unwrap() == expected,
+        "noise after switching on"
+    );
+    assert!(
+        rebuilt.scanout().unwrap() == expected,
+        "noise after a rebuild"
+    );
+}
+
 const TYPE_16: u32 = 2;
 const DITHER_FILTER: u32 = 1 << 16;
 

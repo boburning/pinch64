@@ -260,7 +260,7 @@ class Counts(unittest.TestCase):
             return run
 
         extent = (237 * 292 + 1) * 2
-        self.assertEqual(tool["source"](run(292, B)["fields"][1], 4 << 20)[2], extent)
+        self.assertEqual(tool["source"](run(292, B)["fields"][1], 4 << 20, True)[2], extent)
         self.assertEqual(measure(run(292, A + extent))["frames"], 1)
         # The pixel after the whole strides belongs to the picture, so the
         # next buffer cannot start on it.
@@ -269,49 +269,58 @@ class Counts(unittest.TestCase):
         # Two samples past the stride is still refused.
         with self.assertRaisesRegex(Refusal, "source range"):
             measure(run(291, B))
+        # That pixel must be guest memory too. It is the last one of 4 MiB
+        # here, and two bytes later the whole strides alone would still fit.
+        last = (4 << 20) - extent
+        self.assertEqual(last, 0x3DE356)
+        self.assertEqual(measure(run(292, last))["frames"], 1)
+        with self.assertRaisesRegex(Refusal, "source range"):
+            measure(run(292, last + 2))
+        self.assertEqual(last + 2 + 237 * 292 * 2, 4 << 20)
 
-    def test_gamma_dither_takes_the_picture_from_the_buffer_bytes(self):
-        # Under gamma dither every scanout differs, a still included, so
-        # only the bytes at the origin can say whether a flip shows another
-        # picture. The scanout digests here change at every field.
-        def dithered(pictures, length=None):
-            run = report([(origin, color) for origin, color, _ in pictures])
-            extent = tool["source"](run["fields"][1], 4 << 20)[2]
+    def test_gamma_dither_counts_only_without_the_noise(self):
+        # Under gamma dither every scanout differs, a still included, so a
+        # report recorded with the noise would count every flip as a frame.
+        # The report says when the run was recorded without it.
+        # Seed, a flip to the same picture, a flip to another, a change in
+        # place, and a flip back to a picture shown before.
+        pictures = [(A, "a"), (B, "a"), (A, "b"), (A, "c"), (B, "a")]
+
+        def run(control, **members):
+            run = {**report(pictures), **members}
             for row in run["fields"]:
-                probe = row["vi_memory"]
-                probe["registers"][0] = word(0x3306)
-                probe["length"] = extent if length is None else length(extent)
-            for row, (_, _, memory) in zip(run["fields"][1:], pictures):
-                row["vi_memory"]["sha256"] = memory * 64
-            return run, extent
+                row["vi_memory"]["registers"][0] = word(control)
+            return run
 
-        # Seed, a flip to the same bytes, a flip to other bytes, a change in
-        # place, and a flip back to bytes shown before.
-        pictures = [(A, "1", "a"), (B, "2", "a"), (A, "3", "b"), (A, "4", "c"), (B, "5", "a")]
-        run, extent = dithered(pictures)
-        result = measure(run)
-        self.assertEqual((result["flips"], result["frames"], result["in_place_changes"]), (3, 2, 1))
-        self.assertEqual(result["pictures"], "vi_memory")
-        self.assertEqual(measure(report())["pictures"], "scanout")
-        # Without dither the same report counts its scanouts: every flip.
-        for row in run["fields"]:
-            row["vi_memory"]["registers"][0] = word(0x3302)
-        result = measure(run)
-        self.assertEqual((result["flips"], result["frames"], result["in_place_changes"]), (3, 3, 1))
-        self.assertEqual(result["pictures"], "scanout")
-        # The probe must cover the buffer and nothing past it, and the
-        # refusal names the length to record with.
-        for length in (lambda extent: 1, lambda extent: extent - 1, lambda extent: extent + 1):
-            run, extent = dithered(pictures, length)
-            with self.subTest(length=length(extent)), self.assertRaisesRegex(
-                    Refusal, f"--vi-memory {extent}$"):
-                measure(run)
-        self.assertEqual(extent, 237 * 640 * 2)
+        def counts(run):
+            result = measure(run)
+            return (result["flips"], result["frames"], result["in_place_changes"],
+                    result["vi_gamma_dither"])
+
+        with self.assertRaisesRegex(Refusal, "^VI gamma dither: record with --no-vi-gamma-dither$"):
+            measure(run(0x3306))
+        self.assertEqual(counts(run(0x3306, vi_gamma_dither=False)), (3, 2, 1, False))
+        # A game without the dither bit counts the same with the member and
+        # without it, and the result says which run it was.
+        self.assertEqual(counts(run(0x3302)), (3, 2, 1, True))
+        self.assertEqual(counts(run(0x3302, vi_gamma_dither=False)), (3, 2, 1, False))
+        # The runner writes the member only as false. Anything else is no
+        # report of it, with the dither bit or without.
+        for value in (True, None, 0, 1, "false", [], {}):
+            for control in (0x3302, 0x3306):
+                with self.subTest(value=value, control=control), self.assertRaisesRegex(
+                        Refusal, "^invalid VI gamma dither setting$"):
+                    measure(run(control, vi_gamma_dither=value))
+        # The probe's digest of the buffer's bytes is never the picture: it
+        # covers bytes the VI does not sample.
+        quiet = run(0x3306, vi_gamma_dither=False)
+        for index, row in enumerate(quiet["fields"]):
+            row["vi_memory"]["sha256"] = f"{index:x}" * 64
+        self.assertEqual(counts(quiet), (3, 2, 1, False))
         # Dither that starts inside the span is a mode change, as before.
-        run, _ = dithered(pictures)
-        run["fields"][1]["vi_memory"]["registers"][0] = word(0x3302)
+        quiet["fields"][1]["vi_memory"]["registers"][0] = word(0x3302)
         with self.assertRaisesRegex(Refusal, "mode"):
-            measure(run)
+            measure(quiet)
 
     def test_command_with_private_inputs(self):
         run = report()

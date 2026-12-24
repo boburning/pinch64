@@ -1187,6 +1187,26 @@ leaves other hard links on the prior frame. On Unix, new captures use mode
 does not guarantee ownership or ACL preservation. A directory sync error
 fails the command even if the new frame is already visible.
 
+A game that sets VI gamma dither (`VI_CTRL` bit 2) gets different noise
+at every scanout, so a still picture never has the same `rgb_sha256`
+twice. Add `--no-vi-gamma-dither` (with `--render`) to compare such
+pictures by digest. The renderer then scans out every field as if the
+game left that bit clear: equal sources give equal pixels, and a game
+without the bit scans out as before. This is display policy. The guest's
+VI registers, memory, ticks and state digest, the `vi_memory` probe and
+the renderer's continuation are those of a run without the option, and
+only `rgb_sha256`, the pictures and what is derived from them (`picture`,
+`shots[]` signatures, a route's distances) differ. The JSON report then has
+top-level `"vi_gamma_dither": false`. Without the option the member is
+absent and the report is unchanged. A state file does not hold the choice:
+one written with the option loads without it and the other way round, and
+a run that goes on without it draws the noise an uninterrupted run would.
+A movie keeps each field's digest and no record of the option, so
+`--movie` and `--movie-out` exclude it. A trace has the same digests:
+verify one with the choice it was recorded with. The pictures are not
+what hardware shows, so use the option to measure and not as accuracy
+evidence.
+
 To look at more than the last field, add `--shots DIR --shot-fields SPEC`
 with `--render`. `SPEC` is a comma list over request numbers, counted from
 0 like script fields: `N`, `A..B` (from `A` up to but not `B`),
@@ -1722,7 +1742,8 @@ A state is refused unless the second run has:
 - the same cheat codes, or none;
 - `--render` if the first run had it, and then the same `--render-scale`.
 
-It is not bound to the execution engine, the Vulkan device, the input or
+It is not bound to the execution engine, the Vulkan device, the input,
+`--no-vi-gamma-dither` or
 the contents of the `--save` and Pak files. The state holds the save,
 Controller Pak and Game Boy RAM contents of its moment, which replace
 what the second run booted with. It also holds all of guest memory, so a
@@ -2039,6 +2060,7 @@ adds `states[]` (`before_request`, `status`, and `bytes` and `sha256` once
 written), `--shots` adds `shots[]` (`request`, `file`, `signature`) and
 `--route` adds [`route`](#routes) (`sha256`, `grid`, `status`,
 `actions[]`, and `script_out` with `--route-script-out`).
+`--no-vi-gamma-dither` adds `vi_gamma_dither`, always `false`.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). With `--cpu-requests`, each field
 also has [per-request `execution`](#measure-a-native-cpu-interval). Consumers ignore
@@ -2428,11 +2450,20 @@ derives from the eight requests between the machines. A copy of the
 route with one idle request more before its press is compared with
 `--same-actions`, and the answer comes one request later. The
 [frame counter](../tools/bench/README.md#count-frame-flips-between-actions)
-reads a report with `--vi-memory 1`, or with the buffer's length where the
-game sets VI gamma dither. The rendered test locates the first
+reads a report with `--vi-memory 1`, and for a game that sets VI gamma
+dither only one recorded with `--no-vi-gamma-dither`. The rendered test
+locates the first
 white picture and the first green-over-blue answer in the PPM pixels.
 Those requests bound the elapsed guest ticks and one flip to a different
-picture, including the answer and excluding the onset of white. The route
+picture, including the answer and excluding the onset of white. A second
+guest sets VI gamma dither and samples half of each 640-pixel row. At
+successive flips it shows a picture, the same picture in another buffer,
+the same again with other bytes in an unsampled column, and a visible
+change. Recorded with `--no-vi-gamma-dither`, the three stills have one
+digest and the counter reports three flips and one frame. Recorded
+without it, no two stills have one digest and the counter refuses. Both
+runs have the same guest state, ticks, VI probes and marks, the two write
+the same state file, and each goes on from the other's. The route
 state machine and parser have unit tests on hand-written signatures. Not
 covered: a route on two different Vulkan devices, a request without a
 picture in a rendered run, a halt under a route (unit tests only for

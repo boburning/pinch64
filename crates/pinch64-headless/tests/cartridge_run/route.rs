@@ -984,6 +984,466 @@ mod rendered {
         assert_eq!(count["frames"], 1);
     }
 
+    // The gamma dither control. Its guest sets VI gamma dither and shows
+    // five 640-pixel-wide buffers in turn, four fields each, of which the VI
+    // samples only the left 320 columns: black, white, white again, white
+    // with red in a column the VI never samples, and white with a green
+    // block in the middle of what it does sample. The second and third
+    // flips show the same picture again, so between the first white field
+    // and the first with green there are three flips and one frame.
+    const DITHER_BLACK: u32 = FB;
+    const DITHER_FIRST: u32 = FB + 0x8_0000;
+    const DITHER_SAME: u32 = FB + 0x10_0000;
+    const DITHER_PADDING: u32 = FB + 0x18_0000;
+    const DITHER_CHANGED: u32 = FB + 0x20_0000;
+    /// The source rows of both blocks: far from the first and last rows the
+    /// VI samples, which its filters reach past.
+    const BLOCK_ROWS: std::ops::Range<u32> = 20..200;
+    /// The sampled columns that change, far from the window's blanked edges.
+    const CHANGED_COLUMNS: std::ops::Range<u32> = 100..200;
+    /// The columns that differ in the padding alone: 180 past the last
+    /// sampled column, 319.
+    const PADDING_COLUMNS: std::ops::Range<u32> = 500..501;
+    /// VI_CTRL: pixel advance 3, antialiasing off (replicate), gamma dither
+    /// (bit 2), 16-bit type.
+    const DITHER_CONTROL: u32 = 0x3306;
+
+    /// Store `colour` in `rows` of `columns` of the 640-pixel-wide picture
+    /// at physical `buffer`, uncached.
+    fn fill_block(
+        buffer: u32,
+        rows: std::ops::Range<u32>,
+        columns: std::ops::Range<u32>,
+        colour: u16,
+    ) -> Vec<u32> {
+        let at = |row: u32| 0xa000_0000 | (buffer + 2 * (row * WIDTH + columns.start));
+        let (from, to) = (at(rows.start), at(rows.end));
+        vec![
+            0x3c09_0000 | from >> 16, // t1 = the block's first pixel
+            0x3529_0000 | from & 0xffff,
+            0x3c0a_0000 | to >> 16, // t2 = the pixel below its last row
+            0x354a_0000 | to & 0xffff,
+            0x340b_0000 | u32::from(colour), // t3 = one pixel
+            0x0120_6025,                     // row: t4 = t1
+            0x252d_0000 | (2 * (columns.end - columns.start)), // t5 = t1 + one row of the block
+            0xa58b_0000,                     // pixel: sh t3, 0(t4)
+            0x258c_0002,                     // addiu t4, t4, 2
+            0x158d_fffd,                     // bne t4, t5, pixel
+            0,
+            0x2529_0000 | (2 * WIDTH), // addiu t1, t1, one stride
+            0x152a_fff8,               // bne t1, t2, row
+            0,
+        ]
+    }
+
+    /// The guest of the gamma dither control, described above. It counts
+    /// fields as the question guest does, by the wraps of VI_V_CURRENT, and
+    /// points VI_ORIGIN at the picture of the step, four fields a step.
+    fn dither_image() -> Vec<u8> {
+        use Asm::{Branch, Label, Word};
+        let mut code = Vec::new();
+        code.extend(fill(DITHER_BLACK, DITHER_BLACK + PICTURE, 0x0001));
+        for buffer in [DITHER_FIRST, DITHER_SAME, DITHER_PADDING, DITHER_CHANGED] {
+            code.extend(fill(buffer, buffer + PICTURE, 0xffff));
+        }
+        code.extend(fill_block(DITHER_PADDING, BLOCK_ROWS, PADDING_COLUMNS, RED));
+        code.extend(fill_block(
+            DITHER_CHANGED,
+            BLOCK_ROWS,
+            CHANGED_COLUMNS,
+            GREEN,
+        ));
+        code.push(0x3c08_a440); // lui t0, VI
+        for (offset, value) in [
+            (0x04, DITHER_BLACK),
+            (0x08, WIDTH),
+            (0x14, 0x03e5_2239),
+            (0x18, 0x0000_020d),
+            (0x1c, 0x0000_0c15),
+            (0x20, 0x0c15_0c15),
+            // 320 pixels from the left edge of the canvas, one source
+            // pixel each: half of each 640-pixel row.
+            (0x24, 0x006c_01ac),
+            (0x28, 0x0025_01ff),
+            (0x2c, 0x000e_0204),
+            (0x30, 0x400),
+            (0x34, 0x400),
+            (0x00, DITHER_CONTROL),
+        ] {
+            code.extend(store(offset, value));
+        }
+        code.push(0x0000_8025); // s0 = 0: the fields counted
+        let mut lines: Vec<Asm> = code.into_iter().map(Word).collect();
+        lines.extend([
+            Label("field"),
+            Word(0x3c08_a440), // t0 = VI
+            Word(0x8d09_0010), // t1 = VI_V_CURRENT
+            Label("line"),
+            Word(0x0120_5025),           // t2 = t1
+            Word(0x8d09_0010),           // t1 = VI_V_CURRENT
+            Word(0x012a_582b),           // t3 = t1 < t2
+            Branch(0x1160_0000, "line"), // beq t3, zero: no new field yet
+            Word(0),
+            Word(0x2610_0001),           // s0 += 1
+            Word(0x0010_6882),           // t5 = s0 >> 2: the step
+            Word(0x2dae_0005),           // t6 = t5 < 5
+            Branch(0x15c0_0000, "show"), // bne t6, zero
+            Word(0),
+            Word(0x340d_0005), // t5 = 5: the last step stays
+            Label("show"),
+            Word(0x000d_6880),            // t5 <<= 2
+            Word(0x3c0c_a000),            // t4 = uncached RDRAM
+            Word(0x018d_6021),            // t4 += t5
+            Word(0x8d99_0000 | RDP_LIST), // t9 = the step's picture
+            Word(0xad19_0004),            // VI_ORIGIN = t9
+            Branch(0x1000_0000, "field"), // beq zero, zero
+            Word(0),
+        ]);
+        // Black for two steps, so that it shows before white does.
+        let steps = [
+            DITHER_BLACK,
+            DITHER_BLACK,
+            DITHER_FIRST,
+            DITHER_SAME,
+            DITHER_PADDING,
+            DITHER_CHANGED,
+        ];
+        image(&assemble(lines), &steps)
+    }
+
+    /// Two marks and no input: the first white picture and the first with
+    /// the green block, each in cells that the picture fills.
+    fn dither_route(rom: &[u8]) -> String {
+        let (white, green) = (flat(WHITE_LUMA), flat(GREEN_LUMA));
+        format!(
+            "pinch64-route 1\n\
+             program {}\n\
+             0 mark shown picture {white} region 1,1,15,23 tol 1.00 max 30\n\
+             0 mark changed picture {green} region 5,3,10,19 tol 1.00 max 40\n\
+             end 30\n",
+            sha256_hex(rom)
+        )
+    }
+
+    /// One run of the dither guest: its report, and each request's VI
+    /// origin from the probe and its picture from the `--shots` file.
+    struct Dithered {
+        output: Output,
+        report: Value,
+        origins: Vec<u32>,
+        pictures: Vec<Vec<u8>>,
+    }
+
+    impl Dithered {
+        fn digest(&self, request: usize) -> &str {
+            fields(&self.report)[request]["scanout"]["rgb_sha256"]
+                .as_str()
+                .unwrap()
+        }
+
+        /// The first request that shows the picture at `origin`.
+        fn first(&self, origin: u32) -> usize {
+            self.origins
+                .iter()
+                .position(|&shown| shown == origin)
+                .unwrap_or_else(|| panic!("no {origin:#x} in {:x?}", self.origins))
+        }
+
+        /// The requests that show the picture at `origin`.
+        fn showing(&self, origin: u32) -> Vec<usize> {
+            (0..self.origins.len())
+                .filter(|&request| self.origins[request] == origin)
+                .collect()
+        }
+    }
+
+    /// Run the dither guest's `rom` with `arguments`, writing every picture
+    /// to a new directory `name`, and check each against what its buffer
+    /// holds in the sampled columns. `noise` is the most a channel may be
+    /// above the 5-bit colour widened to eight bits: 1 under gamma dither
+    /// (`gamma_dither_adds_noise_within_its_bounds` in pinch64-rdp), 0
+    /// without it.
+    fn play_dithered(
+        scratch: &Scratch,
+        name: &str,
+        rom: &Path,
+        arguments: &[&str],
+        noise: u8,
+    ) -> Dithered {
+        let dir = scratch.0.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let common = [
+            "--fields",
+            "40",
+            "--render",
+            "--vi-memory",
+            "1",
+            "--shots",
+            dir.to_str().unwrap(),
+            "--shot-fields",
+            "every:1",
+        ];
+        let (output, report) = run_json(rom, &[&common[..], arguments].concat());
+        let mut origins = Vec::new();
+        let mut pictures = Vec::new();
+        for (request, field) in fields(&report).iter().enumerate() {
+            assert_eq!(field["outcome"], "field", "request {request}");
+            let probe = &field["vi_memory"];
+            assert_eq!(
+                probe["registers"][0],
+                format!("{DITHER_CONTROL:#010X}"),
+                "request {request}: the guest's VI_CTRL keeps its dither bit"
+            );
+            let origin = probe["physical"].as_str().unwrap();
+            let origin = u32::from_str_radix(origin.strip_prefix("0x").unwrap(), 16).unwrap();
+            let file = dir.join(format!("field-{request:06}.ppm"));
+            let bytes = std::fs::read(&file).unwrap_or_else(|error| panic!("{file:?}: {error}"));
+            let (width, height, rgb) = ppm(&bytes);
+            assert_eq!((width, height), (WIDTH, HEIGHT), "request {request}");
+            let near = |x: u32, y: u32, colour: [u8; 3]| {
+                let at = 3 * (y * width + x) as usize;
+                let pixel = &rgb[at..at + 3];
+                assert!(
+                    (0..3).all(|c| (colour[c]..=colour[c] + noise).contains(&pixel[c])),
+                    "request {request} at {origin:#x}: ({x}, {y}) is {pixel:?}, not {colour:?}"
+                );
+            };
+            // Left of the block, in it, and past the window, on a line
+            // that crosses both blocks.
+            const WHITE: [u8; 3] = [248; 3];
+            let (ground, block) = match origin {
+                DITHER_BLACK => ([0; 3], [0; 3]),
+                DITHER_FIRST | DITHER_SAME | DITHER_PADDING => (WHITE, WHITE),
+                DITHER_CHANGED => (WHITE, [0, 248, 0]),
+                other => panic!("request {request} shows {other:#x}"),
+            };
+            near(50, 100, ground);
+            near(150, 100, block);
+            near(250, 100, ground);
+            // Nothing right of the window is shown, the red column least
+            // of all: no pixel of any picture is red.
+            let red = rgb
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .position(|&[r, g, _]| r > 128 && g < 128);
+            assert_eq!(red, None, "request {request} at {origin:#x}");
+            assert_eq!(rgb[3 * (100 * width + 500) as usize..][..3], [0; 3]);
+            origins.push(origin);
+            pictures.push(rgb.to_vec());
+        }
+        Dithered {
+            output,
+            report,
+            origins,
+            pictures,
+        }
+    }
+
+    #[test]
+    fn route_frames_counts_a_dithered_game_only_without_the_noise() {
+        let scratch = Scratch::new("route-frames-dither");
+        let image = dither_image();
+        let rom = scratch.file("dither.z64", &image);
+        let route = scratch.file("dither.route", dither_route(&image).as_bytes());
+        let route = ["--route", route.to_str().unwrap()];
+        let noisy = play_dithered(&scratch, "noisy", &rom, &route, 1);
+        assert!(noisy.output.status.success(), "{}", noisy.report);
+        let quiet = play_dithered(
+            &scratch,
+            "quiet",
+            &rom,
+            &[&route[..], &["--no-vi-gamma-dither"]].concat(),
+            0,
+        );
+        assert!(quiet.output.status.success(), "{}", quiet.report);
+        eprintln!("renderer: {}", quiet.report["renderer"]);
+
+        // The option is display only. The guest ran the same on both: the
+        // same pictures at the same requests and ticks, the same VI
+        // registers and probed bytes, and the same machine at the end.
+        assert_eq!(quiet.report["vi_gamma_dither"], false);
+        assert!(noisy.report.get("vi_gamma_dither").is_none());
+        assert_eq!(quiet.origins, noisy.origins);
+        assert_eq!(quiet.report["state_digest"], noisy.report["state_digest"]);
+        assert!(quiet.report["state_digest"].is_string());
+        let guest = |report: &Value| -> Vec<Value> {
+            fields(report)
+                .iter()
+                .map(|field| {
+                    let mut field = field.clone();
+                    assert!(field.as_object_mut().unwrap().remove("scanout").is_some());
+                    field
+                })
+                .collect()
+        };
+        assert_eq!(guest(&quiet.report), guest(&noisy.report));
+        assert!(
+            fields(&quiet.report)
+                .iter()
+                .all(|field| field["ticks"].is_u64())
+        );
+
+        // What the guest shows, from the origins it was written to show and
+        // the pixels checked above: four requests of each white buffer in
+        // turn, then the green block.
+        let start = quiet.first(DITHER_FIRST);
+        let end = quiet.first(DITHER_CHANGED);
+        let white = [DITHER_FIRST, DITHER_SAME, DITHER_PADDING];
+        let expected: Vec<u32> = white.iter().flat_map(|&origin| [origin; 4]).collect();
+        assert_eq!(quiet.origins[start..end], expected);
+        assert!(quiet.origins[..start].iter().all(|&o| o == DITHER_BLACK));
+        assert!(start > 0);
+        // Both marks matched there on both runs, after they were armed.
+        for played in [&quiet, &noisy] {
+            let actions = &played.report["route"]["actions"];
+            for (action, name, request) in [(0, "shown", start), (1, "changed", end)] {
+                let action = &actions[action];
+                assert_eq!(action["name"], name);
+                assert_eq!(action["status"], "matched", "{action}");
+                assert_eq!(action["armed_request"], 0, "{action}");
+                assert_eq!(action["request"], request, "{action}");
+                assert_eq!(
+                    action["ticks"],
+                    ticks(&played.report, request as u32),
+                    "{action}"
+                );
+            }
+        }
+        // Without noise the hand-written signatures are exact.
+        assert_eq!(
+            quiet.report["route"]["actions"],
+            serde_json::json!([
+                matched(&quiet.report, "shown", "mark", 0, start as u32, 1),
+                matched(&quiet.report, "changed", "mark", 0, end as u32, 1),
+            ])
+        );
+
+        // The problem: under gamma dither the same visible picture never
+        // has the same digest twice, in one buffer or in two, although its
+        // pixels are the quiet run's to within the noise.
+        let mut digests: Vec<&str> = (start..end).map(|request| noisy.digest(request)).collect();
+        assert_ne!(
+            noisy.digest(noisy.first(DITHER_FIRST)),
+            noisy.digest(noisy.first(DITHER_SAME))
+        );
+        digests.sort_unstable();
+        digests.dedup();
+        assert_eq!(digests.len(), end - start, "{digests:?}");
+        for request in start..end + 4 {
+            let (with, without) = (&noisy.pictures[request], &quiet.pictures[request]);
+            assert!(
+                with.iter()
+                    .zip(without)
+                    .all(|(&with, &without)| with == without || with == without + 1),
+                "request {request}"
+            );
+            assert_ne!(with, without, "request {request}: no noise");
+        }
+        // The fix: without the noise, equal visible pictures are equal
+        // pixels and one digest, whichever buffer holds them and whatever
+        // its unsampled columns hold. The green block is another.
+        let still = quiet.digest(start);
+        for &origin in &white {
+            for request in quiet.showing(origin) {
+                assert_eq!(quiet.digest(request), still, "request {request}");
+                assert_eq!(quiet.pictures[request], quiet.pictures[start]);
+            }
+        }
+        let changed = quiet.showing(DITHER_CHANGED);
+        assert!(changed.len() >= 4, "{changed:?}");
+        for &request in &changed {
+            assert_eq!(quiet.digest(request), quiet.digest(end));
+        }
+        assert_ne!(quiet.digest(end), still);
+
+        // The frame counter reads the quiet report: three flips, of which
+        // only the last shows another picture.
+        let report = scratch.file("quiet.json", &quiet.output.stdout);
+        let options = ["--start", "shown", "--end", "changed"];
+        let Some((status, printed, errors)) =
+            route_tool_output("route_frames.py", &options, &[&report])
+        else {
+            return;
+        };
+        assert_eq!((status, errors.as_str()), (0, ""), "{printed}");
+        let count: Value = serde_json::from_str(&printed).unwrap();
+        let elapsed = ticks(&quiet.report, end as u32) - ticks(&quiet.report, start as u32);
+        assert_eq!(count["guest_ticks"], elapsed);
+        assert_eq!(count["fields"], end - start);
+        assert_eq!(count["flips"], 3);
+        assert_eq!(count["in_place_changes"], 0);
+        assert_eq!(count["frames"], 1);
+        assert_eq!(count["vi_gamma_dither"], false);
+        // And refuses the noisy one, whose digests would make every flip a
+        // frame, with the option to record with.
+        let report = scratch.file("noisy.json", &noisy.output.stdout);
+        let (status, printed, errors) =
+            route_tool_output("route_frames.py", &options, &[&report]).unwrap();
+        assert_eq!((status, printed.as_str()), (2, ""), "{errors}");
+        assert!(
+            errors.ends_with(
+                "route_frames.py: error: VI gamma dither: record with --no-vi-gamma-dither\n"
+            ),
+            "{errors}"
+        );
+    }
+
+    /// The option is no part of a state file: the one a run with it writes
+    /// is the one a run without it writes, and each run goes on from the
+    /// other's state as from its own. The noise of a run without the option
+    /// goes on where the continuation in the state left it.
+    #[test]
+    fn a_state_file_goes_between_runs_with_and_without_gamma_dither() {
+        let scratch = Scratch::new("state-dither");
+        let rom = scratch.file("dither.z64", &dither_image());
+        let noisy = ["--fields", "22", "--render"];
+        let quiet = [&noisy[..], &["--no-vi-gamma-dither"]].concat();
+        // Before request 12, among the white pictures.
+        let write = |common: &[&str], name: &str| {
+            let state = scratch.0.join(name);
+            let planned = format!("12={}", state.display());
+            let (output, plain) = run_json(&rom, &[common, &["--state-out", &planned]].concat());
+            assert!(output.status.success(), "{name}: {plain}");
+            assert_eq!(plain["states"][0]["status"], "written", "{name}");
+            (plain, state)
+        };
+        let (noisy_plain, noisy_state) = write(&noisy, "noisy.state");
+        let (quiet_plain, quiet_state) = write(&quiet, "quiet.state");
+        let digests = |report: &Value| -> Vec<String> {
+            fields(report)
+                .iter()
+                .map(|field| field["scanout"]["rgb_sha256"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        // The pictures after the state differ between the runs, and in the
+        // noisy run from each other, so going on is not vacuous.
+        let (with, without) = (digests(&noisy_plain), digests(&quiet_plain));
+        assert!((12..22).all(|request| with[request] != without[request]));
+        let mut later = with[12..].to_vec();
+        later.sort_unstable();
+        later.dedup();
+        assert_eq!(later.len(), 10, "{with:?}");
+        later = without[12..].to_vec();
+        later.dedup();
+        assert!(later.len() > 1, "{without:?}");
+        assert_eq!(
+            std::fs::read(&noisy_state).unwrap(),
+            std::fs::read(&quiet_state).unwrap()
+        );
+        for (common, state, plain) in [
+            (&noisy[..], &quiet_state, &noisy_plain),
+            (&quiet[..], &noisy_state, &quiet_plain),
+        ] {
+            let resume = ["--state", state.to_str().unwrap()];
+            let (output, resumed) = run_json(&rom, &[common, &resume].concat());
+            assert!(output.status.success(), "{common:?}: {resumed}");
+            assert_eq!(resumed["state"]["before_request"], 12, "{common:?}");
+            assert_eq!(fields(&resumed), &fields(plain)[12..], "{common:?}");
+            assert_eq!(resumed["state_digest"], plain["state_digest"], "{common:?}");
+        }
+    }
+
     /// With t0 at VI, wait for one wrap of VI_V_CURRENT.
     const WRAP: [u32; 6] = [
         0x8d09_0010, // t1 = VI_V_CURRENT
@@ -1148,8 +1608,21 @@ mod rendered {
         );
     }
 
-    /// Run a route tool on the reports the headless command printed.
+    /// Run a route tool on the reports the headless command printed, and
+    /// expect nothing on its standard error.
     fn route_tool(name: &str, options: &[&str], reports: &[&Path]) -> Option<(i32, String)> {
+        let (status, printed, errors) = route_tool_output(name, options, reports)?;
+        assert!(errors.is_empty(), "{options:?}: {errors}");
+        Some((status, printed))
+    }
+
+    /// Run a route tool: its exit status, standard output and standard
+    /// error, or `None` where there is no python3 to run it with.
+    fn route_tool_output(
+        name: &str,
+        options: &[&str],
+        reports: &[&Path],
+    ) -> Option<(i32, String, String)> {
         let tool = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tools/bench")
             .join(name);
@@ -1172,10 +1645,13 @@ mod rendered {
             }
             Err(error) => panic!("python3: {error}"),
         };
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.is_empty(), "{options:?}: {stderr}");
+        let errors = String::from_utf8(output.stderr).unwrap();
         let printed = String::from_utf8(output.stdout).unwrap();
-        Some((output.status.code().expect("an exit status"), printed))
+        Some((
+            output.status.code().expect("an exit status"),
+            printed,
+            errors,
+        ))
     }
 
     fn compare(reference: &Path, candidate: &Path, options: &[&str]) -> Option<(i32, String)> {

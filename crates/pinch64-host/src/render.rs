@@ -317,6 +317,15 @@ impl Renderer {
         &self.rdp
     }
 
+    /// Choose whether scanouts add the VI's gamma dither noise where the
+    /// guest asks for it ([`Rdp::set_vi_gamma_dither`]). On by default. This
+    /// is display policy: guest state, guest time and the renderer's
+    /// continuation are the same either way. Set it before attaching; every
+    /// renderer the session later builds in this one's place keeps it.
+    pub fn set_vi_gamma_dither(&mut self, enabled: bool) {
+        self.rdp.set_vi_gamma_dither(enabled);
+    }
+
     /// The device this renderer was created on.
     pub fn device(&self) -> &RdpDevice {
         &self.device

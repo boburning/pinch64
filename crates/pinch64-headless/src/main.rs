@@ -559,6 +559,16 @@ enum CartridgeAction {
         #[arg(long, value_name = "N", default_value_t = 1, requires = "render",
               value_parser = clap::value_parser!(u32).range(1..=2))]
         render_scale: u32,
+        /// Scan out without the VI's gamma dither noise, as if the game
+        /// left VI_CTRL bit 2 clear, so that equal pictures have equal
+        /// digests: with the noise, a still gets different pixels at every
+        /// field. Display only: guest memory, guest time and every other
+        /// result are those of a run without it. JSON reports
+        /// `"vi_gamma_dither": false`. A movie carries each field's digest
+        /// and no record of this option, so --movie and --movie-out exclude
+        /// it. Diagnostic.
+        #[arg(long, requires = "render", conflicts_with_all = ["movie", "movie_out"])]
+        no_vi_gamma_dither: bool,
         /// Count submitted draw commands by color image per request.
         #[arg(long, requires = "render")]
         rdp_draws: bool,
@@ -990,6 +1000,7 @@ fn main() -> ExitCode {
                     rsp,
                     render,
                     render_scale,
+                    no_vi_gamma_dither,
                     rdp_draws,
                     replay_trace,
                     roundtrip_after,
@@ -1046,6 +1057,7 @@ fn main() -> ExitCode {
                     rsp_prepare: &rsp.rsp_prepare,
                     render,
                     render_scale,
+                    vi_gamma_dither: !no_vi_gamma_dither,
                     rdp_draws,
                     replay_trace,
                     roundtrip_after,
