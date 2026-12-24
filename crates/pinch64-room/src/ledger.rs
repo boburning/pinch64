@@ -240,6 +240,25 @@ impl Ledger {
         Some(ports)
     }
 
+    /// After how many requests, counted from the start, both machines were
+    /// still the same as far as this one knows. Each has said so. Once the
+    /// other player is gone, this machine is the only one that goes on.
+    pub fn agreed(&self) -> u32 {
+        // An entry that matches speaks for the requests before its own.
+        if let Some(entry) = self.parted {
+            return entry.saturating_sub(1);
+        }
+        let mut both = self.local.iter().zip(&self.remote);
+        match both.position(|(local, remote)| local.check != remote.check) {
+            Some(same) => (self.needed() + same as u32).saturating_sub(1),
+            None if self.gone.is_some() => self.taken,
+            None => {
+                let same = self.local.len().min(self.remote.len()) as u32;
+                (self.needed() + same).saturating_sub(1)
+            }
+        }
+    }
+
     /// Whether the other player may lack an entry or an answer.
     pub fn outstanding(&self) -> bool {
         self.ack_owed || !self.unacked.is_empty()
@@ -521,6 +540,13 @@ mod tests {
                         request
                     };
                     player.submit(pads(me as u16, request), did);
+                    // Nothing says yet what the last request did.
+                    let known = if request > 7 {
+                        6
+                    } else {
+                        request.saturating_sub(1)
+                    };
+                    assert_eq!(player.agreed(), known);
                 }
                 for me in 0..2 {
                     let datagram = players[me].datagram();
@@ -529,6 +555,8 @@ mod tests {
                 for player in &mut players {
                     assert_eq!(player.take(), Some(expected(request, delay)));
                     assert_eq!(player.parted, (request >= 7 + delay).then_some(7));
+                    // The entries tell it before they apply.
+                    assert_eq!(player.agreed(), request.min(6));
                 }
             }
         }

@@ -700,9 +700,15 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   room only replaces the file once the game changed its save, so waiting for
   a guest or playing without saving loses nothing, and the replaced progress
   is retained as for any save. A damaged file and its backups are moved aside
-  first, when the player chose to go on without them. A save is written once it stood still for half
-  a second, and at a pause, a stop and the end, because a write to the disk
-  delays both players. What was not yet written when the two machines are
+  first, when the player chose to go on without them.
+
+  Only what both machines agree on is written: a request counts once the
+  other player's entry with a matching check arrived, which is up to the
+  input delay and one request later. Without the other player, the machine
+  that is left decides alone. A save is written once it stood still for half
+  a second or after 10 seconds, and in a wait for the other player, a pause,
+  a stop and the end, because a write to the disk delays both players. What
+  was not yet agreed on when the host ends the game or the machines are
   found to differ is dropped. The guest keeps nothing: the next room together
   goes on only where the same computer hosts. A BPS patch is applied on each computer from its
   own file, and the terms name the result and the patch. Save states and the

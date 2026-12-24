@@ -8,6 +8,7 @@ use super::{FileFailure, Problem, SaveFile, SavePaths, has_history, open_problem
 use crate::player::{RoomProblem, RoomProgress, RoomStart};
 use pinch64_core::CartridgeImage;
 use pinch64_host::SaveHistory;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::{fs, io};
 
@@ -23,8 +24,12 @@ type Save = Box<[u8]>;
 /// The progress file of one room, locked while the room exists.
 pub(crate) struct Together {
     file: SaveFile,
-    /// What the game has on its cartridge, as last seen.
-    seen: Save,
+    /// The cartridge as both machines last agreed on it.
+    agreed: Save,
+    /// What it became after which request since, not agreed on yet.
+    ahead: VecDeque<(u32, Save)>,
+    /// How many requests this followed.
+    ran: u32,
     /// Requests since the last and since the first change that is not in the
     /// file yet.
     unwritten: Option<[u32; 2]>,
@@ -79,7 +84,9 @@ pub(crate) fn open(
     };
     let together = Together {
         file,
-        seen: Box::default(),
+        agreed: Box::default(),
+        ahead: VecDeque::new(),
+        ran: 0,
         unwritten: None,
         failed: false,
         damaged,
@@ -146,15 +153,18 @@ impl Together {
     /// The game starts with this on its cartridge. Only what it changes from
     /// there on replaces the file.
     pub(crate) fn begin(&mut self, save: &[u8]) {
-        self.seen = save.into();
+        self.agreed = save.into();
     }
 
-    /// Look at the cartridge after a request.
-    pub(crate) fn follow(&mut self, save: &[u8]) {
-        if *self.seen != *save {
-            self.seen = save.into();
-            self.unwritten.get_or_insert_default()[0] = 0;
+    /// Look at the cartridge after a request. Both machines were the same
+    /// after the first `agreed` of them.
+    pub(crate) fn follow(&mut self, save: &[u8], agreed: u32) {
+        self.ran += 1;
+        let last = self.ahead.back().map_or(&self.agreed, |(_, save)| save);
+        if **last != *save {
+            self.ahead.push_back((self.ran, save.into()));
         }
+        self.agree(agreed);
         let Some([still, waited]) = &mut self.unwritten else {
             return;
         };
@@ -166,8 +176,16 @@ impl Together {
         }
     }
 
-    /// Write what is not in the file yet.
-    pub(crate) fn flush(&mut self) {
+    fn agree(&mut self, agreed: u32) {
+        while let Some((_, save)) = self.ahead.pop_front_if(|(after, _)| *after <= agreed) {
+            self.agreed = save;
+            self.unwritten.get_or_insert_default()[0] = 0;
+        }
+    }
+
+    /// Write what is agreed on and not in the file yet.
+    pub(crate) fn flush(&mut self, agreed: u32) {
+        self.agree(agreed);
         if self.unwritten.is_some() {
             self.write();
         }
@@ -186,7 +204,7 @@ impl Together {
             self.file.published = false;
             self.file.history = SaveHistory::default();
         }
-        self.file.sync(Some(&self.seen))
+        self.file.sync(Some(&self.agreed))
     }
 
     fn write(&mut self) {
@@ -240,28 +258,50 @@ mod tests {
         let (mut together, save) = start(folder.path(), false);
         assert_eq!(save, None);
         for _ in 0..2 * LONGEST {
-            together.follow(&[0; 512]);
+            together.follow(&[0; 512], u32::MAX);
         }
-        together.flush();
+        together.flush(u32::MAX);
         assert_eq!(kept(), None);
         // In pieces, and only then done.
         for piece in 1..=5 {
             for _ in 0..SETTLED - 1 {
-                together.follow(&[piece; 512]);
+                together.follow(&[piece; 512], u32::MAX);
                 assert_eq!(kept(), None);
             }
         }
-        together.follow(&[5; 512]);
+        together.follow(&[5; 512], u32::MAX);
         assert_eq!(kept(), Some(vec![5; 512]));
         // One that never stands still is written now and then.
         for request in 0..LONGEST {
             assert_eq!(kept(), Some(vec![5; 512]));
-            together.follow(&[10 + (request % 2) as u8; 512]);
+            together.follow(&[10 + (request % 2) as u8; 512], u32::MAX);
         }
         assert_eq!(kept(), Some(vec![11; 512]));
-        together.follow(&[7; 512]);
-        together.flush();
+        together.follow(&[7; 512], u32::MAX);
+        together.flush(u32::MAX);
         assert_eq!(kept(), Some(vec![7; 512]));
+    }
+
+    #[test]
+    fn only_what_both_machines_agree_on_is_written() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = paths(folder.path(), &image(), false).data;
+        let kept = || fs::read(&file).ok().map(|bytes| bytes[0]);
+        let (mut together, _) = start(folder.path(), false);
+        // Each request leaves its own number, and what it did is known 16
+        // requests later.
+        let save = |request: u32| [(request % 251) as u8; 512];
+        for request in 1..=LONGEST + 40 {
+            together.follow(&save(request), request.saturating_sub(16));
+            let written = (request > LONGEST + 15).then(|| save(LONGEST)[0]);
+            assert_eq!(kept(), written, "after request {request}");
+        }
+        // The other one says no more.
+        together.flush(LONGEST + 30);
+        assert_eq!(kept(), Some(save(LONGEST + 30)[0]));
+        together.flush(LONGEST + 30);
+        assert_eq!(kept(), Some(save(LONGEST + 30)[0]));
+        assert!(!together.failed());
     }
 
     #[test]
@@ -269,18 +309,18 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = paths(folder.path(), &image(), false).data;
         let (mut together, _) = start(folder.path(), false);
-        together.follow(&[1; 512]);
-        together.flush();
+        together.follow(&[1; 512], u32::MAX);
+        together.flush(u32::MAX);
         fs::write(&file, [9; 512]).unwrap();
-        together.follow(&[2; 512]);
-        together.flush();
+        together.follow(&[2; 512], u32::MAX);
+        together.flush(u32::MAX);
         assert!(together.failed());
         assert_eq!(fs::read(&file).unwrap(), [9; 512]);
         // It goes on trying.
         fs::write(&file, [1; 512]).unwrap();
         for _ in 0..LONGEST {
             assert!(together.failed());
-            together.follow(&[2; 512]);
+            together.follow(&[2; 512], u32::MAX);
         }
         assert!(!together.failed());
         assert_eq!(fs::read(&file).unwrap(), [2; 512]);
@@ -300,8 +340,8 @@ mod tests {
             };
             let (mut together, _) = start(folder.path(), false);
             for value in [1, 2] {
-                together.follow(&[value; 512]);
-                together.flush();
+                together.follow(&[value; 512], u32::MAX);
+                together.flush(u32::MAX);
             }
             drop(together);
             assert_eq!(files(&previous), [[1; 512]]);
@@ -312,11 +352,11 @@ mod tests {
             let (mut together, save) = begun(folder.path(), false, RoomStart::Beginning);
             assert_eq!(save, None);
             // Not before there is new progress.
-            together.flush();
+            together.flush(u32::MAX);
             assert!(previous.exists());
             for value in 3..8 {
-                together.follow(&[value; 512]);
-                together.flush();
+                together.follow(&[value; 512], u32::MAX);
+                together.flush(u32::MAX);
                 assert!(!together.failed());
             }
             assert_eq!(fs::read(&file).unwrap(), [7; 512]);
@@ -336,8 +376,8 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let play = |cheats, value: u8| {
             let (mut together, save) = start(folder.path(), cheats);
-            together.follow(&[value; 512]);
-            together.flush();
+            together.follow(&[value; 512], u32::MAX);
+            together.flush(u32::MAX);
             save.map(|save| save[0])
         };
         assert_eq!(play(false, 1), None);

@@ -628,9 +628,11 @@ mod tests {
 
     use i_slint_backend_testing::ElementHandle;
     use pinch64_player::MenuCommand;
+    use sha2::{Digest, Sha256};
     use slint::platform::{Key, PointerEventButton, WindowEvent};
 
     use super::*;
+    use crate::guest;
 
     const INVITE: &str = concat!(
         "pinch64-room/2/192.168.1.20:50000,[2001:db8::7]:50000/",
@@ -1500,19 +1502,86 @@ mod tests {
         settle();
         assert!(rig.ui.get_room().menu && rig.find(&told).is_some());
         let lost = Problem::Room(RoomProblem::NotKept);
-        // Closing the window waits until this was seen, once.
-        let close = || {
-            let desktop = &mut *rig.app.borrow_mut();
-            desktop.closing = true;
-            desktop.stay_for_lost_progress(lost);
-            std::mem::take(&mut desktop.closing)
-        };
-        assert!(!close());
         rig.see(Phase::Home, Pending::None, lost, None);
         let why = rig.ui.global::<RoomMessages>().get_not_kept();
         assert_eq!(rig.ui.get_screen().status, why);
-        assert!(close());
         rig.finish();
+    }
+
+    #[test]
+    fn closing_the_window_waits_until_lost_progress_was_told() {
+        let (host, guest) = (Rig::new(), Rig::open());
+        let game = host.root.path().join("saves.z64");
+        let mut code = guest::vi_ntsc(0x10_0000);
+        code.extend(guest::count_sram(0x3000));
+        code.extend([0x1000_ffff, 0]);
+        std::fs::write(&game, guest::rom(code)).unwrap();
+        let until = |done: &dyn Fn() -> bool| {
+            let begun = Instant::now();
+            while !done() {
+                assert!(begun.elapsed().as_secs() < 60, "{:?}", host.ui.get_room());
+                for rig in [&host, &guest] {
+                    rig.app.borrow_mut().observe(&rig.ui, false);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let choose = |rig: &Rig, plan: RoomPlan| {
+            rig.press("Play with another player…");
+            let desktop = &mut *rig.app.borrow_mut();
+            desktop.rooms.plan = Some(plan);
+            desktop.finish_room_pick(&rig.ui, Ok(Some((game.clone(), None))));
+            desktop.observe(&rig.ui, false);
+        };
+        let profile = host.root.path().join("profile");
+        let progress = RoomProgress {
+            profile: profile.clone(),
+            start: RoomStart::Together,
+        };
+        choose(
+            &host,
+            host_plan(vec![Ipv4Addr::LOCALHOST.into()], [0, 0], Some(progress)),
+        );
+        until(&|| {
+            let room = host.ui.get_room();
+            room.step != RoomStep::Hosting || !room.invitation.is_empty()
+        });
+        if host.app.borrow().view.problem == Problem::Renderer && std::env::var_os("CI").is_none() {
+            eprintln!("skipped: no Vulkan device");
+            host.finish();
+            guest.finish();
+            return;
+        }
+        let room = host.ui.get_room();
+        assert_eq!(room.step, RoomStep::Hosting, "{}", room.note);
+        let invite = room.invitation.parse().unwrap();
+        // Someone else's file is not replaced.
+        let digest = Sha256::digest(std::fs::read(&game).unwrap());
+        let name = digest.iter().map(|byte| format!("{byte:02x}"));
+        let kept = profile.join("together").join(name.collect::<String>());
+        std::fs::write(kept.with_extension("sav"), "someone else's").unwrap();
+        choose(&guest, RoomPlan::Join(invite));
+        until(&|| {
+            host.ui
+                .get_screen()
+                .notice
+                .contains("can’t be saved right now")
+        });
+
+        let close = || host.ui.window().dispatch_event(WindowEvent::CloseRequested);
+        close();
+        assert!(host.app.borrow().closing);
+        until(&|| host.app.borrow().view.phase == Phase::Home);
+        let why = host.ui.global::<RoomMessages>().get_not_kept();
+        assert_eq!(host.ui.get_screen().status, why);
+        assert!(!host.app.borrow().closing);
+        // The second time it goes.
+        close();
+        assert!(host.app.borrow().closing);
+        host.app.borrow_mut().closing = false;
+        for rig in [host, guest] {
+            Desktop::finish(rig.app).unwrap();
+        }
     }
 
     #[test]

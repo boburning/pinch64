@@ -249,6 +249,19 @@ fn assert_plain_runs_match(
     plain.save().map(<[u8]>::to_vec)
 }
 
+/// The save once exactly these requests ran.
+fn plain_save(game: &Path, trace: &[(Ports, Option<[u8; 32]>)], save: Option<&[u8]>) -> Vec<u8> {
+    assert_plain_runs_match(game, trace, &[], "", save).unwrap()
+}
+
+fn until_kept(file: &Path, save: &[u8]) {
+    let begun = Instant::now();
+    while std::fs::read(file).ok().as_deref() != Some(save) {
+        assert!(begun.elapsed() < Duration::from_secs(10), "it is not kept");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn end(player: &mut Player) {
     assert!(player.request(Action::Return {
         discard_programming: false
@@ -901,13 +914,17 @@ fn the_host_keeps_the_progress_for_the_next_room() {
         for player in [&mut host, &mut guest] {
             until(player, |view| view.phase == Phase::Paused);
         }
-        let [ours, theirs] = [&host, &guest]
-            .map(|player| assert_plain_runs_match(&game, &trace(player), &[], "", from.as_deref()));
-        assert_eq!(ours, theirs);
-        assert_ne!(ours, kept);
-        kept = ours;
-        assert_eq!(std::fs::read(&file).ok(), kept);
+        let ran = trace(&host);
+        assert_eq!(ran.len(), requests(&guest));
+        // What the last request did is told with the first one after the
+        // pause, or is all there is without the other player.
+        let before = plain_save(&game, &ran[..ran.len() - 1], from.as_deref());
+        until_kept(&file, &before);
         end(&mut guest);
+        let all = plain_save(&game, &ran, from.as_deref());
+        assert_ne!(before, all);
+        until_kept(&file, &all);
+        kept = Some(all);
         // Whoever stays plays on, and that is kept too.
         assert!(host.request(Action::Resume));
         until(&mut host, |view| view.phase == Phase::Playing);
@@ -919,17 +936,28 @@ fn the_host_keeps_the_progress_for_the_next_room() {
     // Neither player's progress alone has changed.
     assert!(!profile.join("saves").exists());
 
-    // Two games that part keep nothing of what differs.
-    assert!(enter(&mut host, &game, plan(RoomStart::Together)));
+    // Two games that part keep what both did, and nothing of what differs.
+    // It is heard late here.
+    let mut late = plan(RoomStart::Together);
+    if let RoomPlan::Host { delay, .. } = &mut late {
+        *delay = 15;
+    }
+    assert!(enter(&mut host, &game, late));
     let invite = invitation(&mut host);
     assert!(enter(&mut guest, &game, RoomPlan::Join(invite)));
     until_ran(&guest, 20);
     guest.exchange.tamper.store(true, Ordering::Relaxed);
     for player in [&mut host, &mut guest] {
         until(player, |view| view.phase == Phase::Interrupted);
-        end(player);
     }
-    assert_eq!(std::fs::read(&file).ok(), kept);
+    let [ours, theirs] = [trace(&host), trace(&guest)];
+    let first = ours.iter().zip(&theirs).position(|(a, b)| a.0 != b.0);
+    let first = first.unwrap();
+    assert_eq!(ours.len() - first, 16);
+    end(&mut host);
+    end(&mut guest);
+    let agreed = plain_save(&game, &ours[..first], kept.as_deref());
+    assert_eq!(std::fs::read(&file).unwrap(), agreed);
 
     // A room never starts over by itself because it can't read them.
     std::fs::write(&file, b"short").unwrap();
@@ -1013,14 +1041,24 @@ fn a_room_replaces_only_the_progress_it_adds_to() {
 
     // What can't be written is told at a pause and after the game.
     play(&mut host, &mut guest, RoomStart::Together, None);
+    let ours = [7; 0x8000];
     std::fs::write(&kept, "somebody else's").unwrap();
     let unkept = |view: &Observation| view.room.as_ref().unwrap().unkept;
     assert!(!unkept(&host.observe(false)));
     assert!(host.request(Action::Pause));
-    for (player, tells) in [(&mut host, true), (&mut guest, false)] {
-        let view = until(player, |view| view.phase == Phase::Paused);
-        assert_eq!(unkept(&view), tells);
-    }
+    until(&mut host, |view| {
+        view.phase == Phase::Paused && unkept(view)
+    });
+    // It is tried again meanwhile.
+    std::fs::write(&kept, ours).unwrap();
+    until(&mut host, |view| !unkept(view));
+    assert_ne!(std::fs::read(&kept).unwrap(), ours);
+    std::fs::write(&kept, "somebody else's").unwrap();
+    // In play it is told once it is due.
+    assert!(host.request(Action::Resume));
+    let view = until(&mut host, unkept);
+    assert_eq!(view.phase, Phase::Playing);
+    assert!(!unkept(&guest.observe(false)));
     end(&mut guest);
     assert!(host.request(Action::Return {
         discard_programming: false
