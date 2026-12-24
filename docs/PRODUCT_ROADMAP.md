@@ -16,6 +16,13 @@ the [same candidate and representative sessions](IMPLEMENTATION_PLAN.md#near-ter
 while development continues. All [beta criteria](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
 still apply, including accessible controls, local multiplayer and recovery.
 
+This is the combined PC beta target. The [beta contract](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
+defines the explicit scope decision for a narrower platform-specific beta; such
+a release does not complete the combined milestone. Agents may perform all
+qualification procedures under the [validation operator rule](TESTING.md#validation-operators),
+including checks previously described as manual. Keep each required observation
+and its evidence limits explicit.
+
 | When work competes | What should change the next decision |
 | --- | --- |
 | Verify the desktop player | Follow the [Slint acceptance checks](SLINT_MIGRATION.md#6-final-acceptance-matrix) under #370. Resolve failures in ordinary play on the integrated candidate. Shared services and libretro continue independently. |
@@ -519,9 +526,10 @@ beta; no extra platform updater or distribution framework is scheduled now.
 ### Catalog maintenance and modified games
 
 Keep evidence updates automatic through Pages. Refresh the DAT and check
-project releases by hand when a report, test or release review needs it.
-Only consider an update check if repeated manual work warrants one. Keep
-the offline build and human review of changed identities.
+project releases on demand when a report, test or release review needs it.
+Only consider an update check if repeated work warrants one. Keep the offline
+build and independent review of changed identities; a qualified agent may
+perform that review under the [validation operator rule](TESTING.md#validation-operators).
 
 - **Identity gaps (#34, #39).** Use [local identification](../tools/bench/README.md#check-one-cartridge-against-no-intro)
   or the survey's optional `--matches` when an authorized image is available.

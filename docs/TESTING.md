@@ -42,6 +42,32 @@ experimental scope for uncertain host paths. Repair or contain known
 correctness or data-safety defects. Record pending host checks, then continue
 independent PC work against the accepted behavior.
 
+### Validation operators
+
+An authorized, capable agent or a person may perform any validation procedure,
+including interactive, listening, controller, accessibility and usability checks
+previously described as manual or requiring human or owner validation. The
+operator does not limit the evidence level. No validation check requires the
+owner's attendance or personal sign-off merely because of its operator wording.
+
+Qualify the observation the claim needs. Use the delivered path and applicable
+host, input, output, storage or assistive-technology endpoint. Record the method,
+capture point, independent expectations and limits. An agent may assess sound
+captured from the real playback endpoint, operate the actual UI, verify ordinary
+save/cold return, and assess instrumented controller or rumble observations.
+Guest PCM, dummy/file audio, virtual input and software rumble acknowledgements
+establish only the boundaries they exercise; they do not stand in for an
+unobserved physical endpoint. Choose observations sufficient for the existing
+claim, without adding an unrelated device matrix.
+
+An unavailable required device, capture or observation leaves that check pending
+for a capable runner; it does not create a human-only task. Historical missing
+evidence remains missing until a qualifying run supplies it. A fresh evaluator
+may be an agent. Existing independent-review requirements still apply, and an
+automated route or unsupported assertion alone cannot establish a player judgment.
+This validation authority does not replace owner decisions about product scope,
+cost, privacy or publication.
+
 ### Verify a change on another host
 
 Start at the [smallest useful boundary](#choose-the-smallest-useful-boundary).
@@ -4088,9 +4114,10 @@ tested edition, platform and settings ([#1967](https://github.com/boburning/pinc
   repeated or sustained deficit does not qualify. Slowdown that the original
   console also had is fine while guest time stays at 1×. A displayed frame rate can't show
   any of this, because many games draw 20 or 30 frames per second at full speed.
-- **Sound.** A listener or a capture from the real output device confirms it
-  through the session. A file or dummy output and queue counters can help find
-  breaks but can't confirm sound.
+- **Sound.** Direct listening or an assessed capture from the real output device
+  confirms it through the session. An [agent may perform the assessment](#validation-operators).
+  A file or dummy output and queue counters can help find breaks but can't
+  confirm sound.
 - **Progress.** The game's own save survives closing the player and a cold
   start. A restored save state proves nothing about that. Use the saving state
   `not-applicable` only when no listed edition keeps anything, on the cartridge
@@ -4166,7 +4193,9 @@ cannot establish a fix or a regression.
 
 For revisions with only automated survey records, the site generates a
 limited description of the check. For other revisions, write or update the
-summary in the same change. Player judgments require human review. The
+summary in the same change. Player judgments require [qualified review](#validation-operators),
+which may be performed by an agent. Survey completion alone does not establish
+those judgments. The
 [public view](../tools/site/README.md#sources-and-evidence) shows the labels.
 
 Keep the release inventory in this one versioned, machine-readable source. Record

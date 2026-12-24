@@ -269,7 +269,7 @@ Starts when phase A passes, and then continues for as long as the catalogue grow
 
 - Write the agent bring-up guide and the symptom index from the five games. Each new failure adds one line to the index.
 - Define the kit format and its signing. Development builds accept a test key that agents hold; the release key is an owner item.
-- Do not store a tier in a kit. Record each result as an observation in the existing [compatibility inventory](../TESTING.md#compatibility-evidence-levels) and derive labels from it. An agent-run route establishes at most Gameplay demonstrated; a player judgment needs human review under the existing rule. Two route lengths are used below: a smoke route, and a long route of at least 10 minutes in play with an independent agent picture review.
+- Do not store a tier in a kit. Record each result as an observation in the existing [compatibility inventory](../TESTING.md#compatibility-evidence-levels) and derive labels from it. The evidence determines the level under [validation operators](../TESTING.md#validation-operators), whether a person or an agent runs the route. Route completion alone does not establish Playable. Two route lengths are used below: a smoke route, and a long route of at least 10 minutes in play with an independent agent picture review.
 - Use machine play for discovery and for extra routes, so that agent hours go to faults and not to route writing.
 - Run bring-up across the corpus. Results from private ROMs stay private; a published kit holds only what the owner has cleared.
 - Score a sample of [N64Recomp-X](https://github.com/TechProGabe/N64Recomp-X) builds by route. It reports 246 games building from a ROM alone, and nobody has scored those builds against a reference. The result is a baseline for the catalogue and is reported, not gated.
@@ -383,11 +383,14 @@ The new goal statement, a second renderer, the adopted recompilation stack and e
 
 ### Owner confirmations
 
-Optional. Each adds evidence that a cloud agent cannot produce. None is a gate.
+Optional. These checks can add observations missing from the scored headless
+routes. A capable person or agent may collect them with access to the required
+host and endpoints under [validation operators](../TESTING.md#validation-operators).
+None is a gate.
 
 | Confirmation | What it adds |
 |---|---|
-| Playing a built game | Feel, input latency and sound that scripted routes do not judge |
+| Playing a built game | Visible control response, input-to-output latency at the measured endpoints, and sound from the actual output device. Record subjective preferences separately from measured playability. |
 | A gain in motion | Whether slowdown removal or an enhancement looks right |
 | Paired base-runtime against ordinary run on the Steam Deck and the owner's PC | Real frame rate and pacing on a real GPU. Agent sessions have run totals on the Deck and the PC, and the time split on the Deck, in [section 5](#5-phase-a--the-factory-test). Play is open |
 | A run on an Android phone or a Mac | Device evidence for that host |
@@ -410,7 +413,7 @@ The [reuse audit](2026-12-22-reuse-audit.md) sorts the whole repository into reu
 | Slowdown removal changes little | Measured in attract sequences: large in one of two games whose logic follows frame time, 3% or less in the other six. On December 24 no scoring route or coverage script had a slow second in play. Of three spans tried in sequences two games play by themselves, two meet A3's floors on the exact machine and one does not. The base runtime was as slow as the exact machine on all three. One of the two very likely plays at a rate the game sets, not slowed down. On the other, the base runtime with its RSP cost at a third reaches 23% under the steady rate, against the 5% the first way asks; its CPU cost is already at the setting's floor. So on those settings and with no kit, the first way has one game of the two it needs, and that one short | A3's second way; then kits claim no gain |
 | Cost per game does not fall | Phase B stop rule | Better guide and tools, machine play, then a smaller catalogue |
 | Agent-only gates pass and nobody wants the result | No interest after a preview | The early release and community notes; the owner confirmations |
-| Agents cannot judge how a gain feels | A fault that picture checks miss reaches players | Every switch is opt-in and says what checked it |
+| Limited observations miss a player-facing fault | A fault that picture checks miss reaches players | Every switch is opt-in and says what checked it |
 | Answer keys, scoring routes, coverage scripts or scene routes leak into discovery | A1 scores that do not transfer to the unkeyed games | The A2 requirement for an unkeyed game; keys, scoring routes, coverage scripts and scene routes held by the scoring agent only |
 
 ## 12. First issues to open
