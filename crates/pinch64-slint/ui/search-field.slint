@@ -53,7 +53,8 @@ export component SearchField inherits Rectangle {
         running: root.leaving;
         triggered => {
             root.leaving = false;
-            root.leave();
+            // Opened again already: the keyboard has the focus.
+            if (!Typing.open) { root.leave(); }
         }
     }
 

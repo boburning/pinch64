@@ -1160,6 +1160,6 @@ fn a_gamepad_types_a_search() {
     assert!(typing());
     ui.invoke_library_action(LibraryAction::Back, 0, ui.get_library().key);
     settle();
-    assert!(!typing());
+    assert!(!typing() && !ui.global::<crate::Typing>().get_open());
     app::Desktop::finish(app).unwrap();
 }
