@@ -177,7 +177,7 @@ class Build(unittest.TestCase):
             (17, 20, "inferred", "call_in_code"), (20, 23, "inferred", "after_function")])])
         self.assertNotIn("relocs", text)
         self.assertEqual(summary["functions"], {
-            "mapped": 4, "call": 1, "call_in_code": 1, "call_elsewhere": 0, "retired": 1,
+            "mapped": 4, "call": 1, "call_in_code": 1, "retired": 1,
             "after_function": 1, "bytes": 4 * 23, "smallest_bytes": 12, "median_bytes": 12})
         self.assertEqual(summary["pairs"], {"retired": 15, "anchored": 15, "relocated": 0})
         self.assertEqual(summary["absent_from_image"], {"pairs": 0, "retired": 0})
@@ -286,58 +286,59 @@ class Build(unittest.TestCase):
         self.assertEqual(summary["sections"], {"mapped": 2, "relocated": 0})
         self.assertEqual(measure(taken, text.encode(), image)["share"], "1/1")
 
-    def test_a_call_into_another_overlay_s_address_splits_a_function(self):
-        first, second, image = self.overlays()
+    def test_a_call_into_another_overlay_s_address_splits_no_function(self):
+        _, second, _ = self.overlays()
+        first = [addiu(A0, V0, 0x100 + n) for n in range(12)] + [JR_RA, NOP]
+        image = image_of((0x2000, first), (0x3000, second))
         run = 0x8010_0000
-        # A retired call went to word 10 of the second overlay. The reader
-        # excludes by address, so the first overlay's function is cut there.
+        # A retired call went to word 10 of the second overlay. The first
+        # overlay ran other code at that address, with other registers:
+        # its function is whole, and the reader excludes nothing.
         taken = record(image, ran(first, range(14), run) + ran(second, range(14), run),
                        [(run, first[0]), (run, second[0]), (at(10, run), second[10])])
         found, summary, text = self.built(image, taken)
         self.assertEqual(found, [
-            (0x2000, run, [(0, 10, "observed", "call"), (10, 14, "inferred", "call_elsewhere")]),
+            (0x2000, run, [(0, 14, "observed", "call")]),
             (0x3000, run, [(0, 10, "observed", "call"), (10, 14, "observed", "call")])])
         result = measure(taken, text.encode(), image)
         self.assertEqual((result["share"], result["functions"]["excluded"]), ("1/1", 0))
-        self.assertEqual(summary["functions"]["call_elsewhere"], 1)
+        own = summary["own_records"]
+        self.assertEqual((own["share"], own["outside"]["excluded"]), ("1/1", 0))
+        self.assertNotIn("call_elsewhere", summary["functions"])
+        # Where the two words differ only in a field that a relocation
+        # could cover, the reader takes the call to have landed on the
+        # first overlay's code too, and excludes its function. The
+        # summary says the same.
+        first, second, image = self.overlays()
+        taken = record(image, ran(first, range(14), run) + ran(second, range(14), run),
+                       [(run, first[0]), (run, second[0]), (at(10, run), second[10])])
+        found, summary, text = self.built(image, taken)
+        self.assertEqual(found[0], (0x2000, run, [(0, 14, "observed", "call")]))
+        result = measure(taken, text.encode(), image)
+        own = summary["own_records"]
+        self.assertEqual((result["share"], result["functions"]["excluded"]), ("7/13", 1))
+        self.assertEqual((own["share"], own["outside"]), (result["share"], result["outside"]))
 
-    def test_a_function_that_did_not_run_is_not_split(self):
-        # The first overlay's second function never ran. A retired call
-        # went to word 10 of the second overlay, inside it. Excluding it
-        # costs nothing that a record shows, so no start is put there.
-        first = ([addiu(V0, A0, 0x100 + n) for n in range(6)] + [JR_RA, NOP]
-                 + [addiu(V0, A0, 0x180 + n) for n in range(6)] + [JR_RA, NOP])
+    def test_a_call_target_that_two_overlays_share_starts_a_function_in_both(self):
+        # Two overlays hold the same code at word 10, and a retired call
+        # went there. By the reader's test the call landed on code of
+        # both. Each starts a function there, so neither is excluded,
+        # and the summary agrees with the reader.
+        same = addiu(V0, A0, 0x300)
+        first = [addiu(V0, A0, 0x100 + n) for n in range(10)] + [same, NOP, JR_RA, NOP]
         _, second, _ = self.overlays()
+        self.assertEqual(second[10], same)
         image = image_of((0x2000, first), (0x3000, second))
         run = 0x8010_0000
-        taken = record(image, ran(first, range(8), run) + ran(second, range(14), run),
-                       [(run, first[0]), (run, second[0]), (at(10, run), second[10])])
-        found, summary, _ = self.built(image, taken)
-        self.assertEqual(found, [
-            (0x2000, run, [(0, 8, "observed", "call"), (8, 16, "inferred", "after_function")]),
-            (0x3000, run, [(0, 10, "observed", "call"), (10, 14, "observed", "call")])])
-        self.assertEqual(summary["functions"]["call_elsewhere"], 0)
-
-    def test_a_common_word_that_ran_elsewhere_splits_no_function(self):
-        # As above, but a common word retired at word 12 of the first
-        # overlay's second function. No rule places it there, so that
-        # function did not run and is not split. The reader excludes it,
-        # and the one retirement that it credited there is outside.
-        common = addiu(V0, V0, 0x7777)
-        first = ([addiu(V0, A0, 0x100 + n) for n in range(6)] + [JR_RA, NOP]
-                 + [addiu(V0, A0, 0x180 + n) for n in range(4)]
-                 + [common, addiu(V0, A0, 0x190), JR_RA, NOP])
-        _, second, _ = self.overlays()
-        image = image_of((0x2000, first), (0x3000, second), (0x4000, [common, NOP] * 12))
-        run = 0x8010_0000
-        taken = record(image, ran(first, [*range(8), 12], run) + ran(second, range(14), run),
+        taken = record(image, ran(first, range(10), run) + ran(second, range(14), run),
                        [(run, first[0]), (run, second[0]), (at(10, run), second[10])])
         found, summary, text = self.built(image, taken)
         self.assertEqual(found[0], (0x2000, run, [
-            (0, 8, "observed", "call"), (8, 16, "inferred", "after_function")]))
+            (0, 10, "observed", "call"), (10, 14, "observed", "call")]))
         result = measure(taken, text.encode(), image)
-        self.assertEqual((result["share"], result["outside"]["excluded"]), ("22/23", 1))
-        self.assertEqual(summary["own_records"]["share"], "22/23")
+        own = summary["own_records"]
+        self.assertEqual(result["functions"]["excluded"], 0)
+        self.assertEqual((own["share"], own["outside"]), (result["share"], result["outside"]))
 
     def doubled(self, dead, called=20, reached=False):
         """`called` called functions, `dead` of them with a second return
