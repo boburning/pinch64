@@ -6,14 +6,14 @@ use crate::{RdpError, Scanout, check, ffi};
 use std::{
     fmt, mem,
     ptr::NonNull,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 /// A visible VI scanout that the GPU may still be finishing.
 ///
 /// Any thread can [`finish`](Self::finish) it while the renderer continues.
 /// Dropping it unfinished discards the picture without waiting. It can outlive
-/// its renderer, which reads the pixels of every live one before it goes.
+/// its renderer, which reads the pixels of every one in use before it goes.
 #[derive(Clone)]
 pub struct PendingScanout {
     width: u32,
@@ -37,12 +37,22 @@ unsafe impl Send for Submitted {}
 impl Drop for Submitted {
     fn drop(&mut self) {
         // SAFETY: the pointer came from the shim and is freed once. The
-        // renderer is live, because it settles every slot before it goes.
+        // renderer is live: `Outstanding` shares every slot until it has
+        // settled them, so none frees its scanout later than that.
         unsafe { ffi::p64_rdp_free_pending_scanout(self.0.as_ptr()) }
     }
 }
 
 impl PendingScanout {
+    /// The error of a read that has already failed.
+    pub(crate) fn failure(&self) -> Option<RdpError> {
+        // A slot in use is still being read, so nothing has failed yet.
+        match *self.slot.try_lock().ok()? {
+            Slot::Failed(error) => Some(error),
+            _ => None,
+        }
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }
@@ -112,11 +122,15 @@ fn lock(slot: &Mutex<Slot>) -> MutexGuard<'_, Slot> {
 }
 
 /// The scanouts a renderer has handed out and must settle before it goes.
+///
+/// It shares each of them rather than watching for the last user to leave: a
+/// weak reference would already be dead while that user's thread was still
+/// freeing the scanout.
 #[derive(Default)]
 pub(crate) struct Outstanding {
-    // The latest one, for a field that repeats its picture.
+    /// The latest one, for a field that repeats its picture.
     latest: Option<PendingScanout>,
-    earlier: Vec<(u32, u32, Weak<Mutex<Slot>>)>,
+    earlier: Vec<PendingScanout>,
 }
 
 impl Outstanding {
@@ -136,7 +150,6 @@ impl Outstanding {
             slot: Arc::new(Mutex::new(Slot::Submitted(Submitted(raw)))),
         };
         self.forget_latest();
-        self.earlier.retain(|(_, _, slot)| slot.strong_count() != 0);
         self.latest = Some(pending.clone());
         pending
     }
@@ -147,19 +160,18 @@ impl Outstanding {
 
     /// Later fields cannot repeat the latest one.
     pub(crate) fn forget_latest(&mut self) {
-        if let Some(latest) = self.latest.take() {
-            self.earlier
-                .push((latest.width, latest.height, Arc::downgrade(&latest.slot)));
-        }
+        self.earlier.extend(self.latest.take());
+        // Nobody else can take a new share of one that only this holds.
+        self.earlier
+            .retain(|pending| Arc::strong_count(&pending.slot) > 1);
     }
 
-    /// Read every live scanout back, so that none refers to the renderer.
+    /// Read back every scanout in use and free the rest, so that none refers
+    /// to the renderer.
     pub(crate) fn settle(&mut self) {
         self.forget_latest();
-        for (width, height, slot) in mem::take(&mut self.earlier) {
-            if let Some(slot) = slot.upgrade() {
-                lock(&slot).read(width, height);
-            }
+        for pending in mem::take(&mut self.earlier) {
+            lock(&pending.slot).read(pending.width, pending.height);
         }
     }
 }

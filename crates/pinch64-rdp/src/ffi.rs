@@ -356,4 +356,6 @@ unsafe extern "C" {
         capacity: usize,
     ) -> i32;
     pub(crate) fn p64_rdp_free_pending_scanout(pending: *mut PendingScanout);
+    #[cfg(test)]
+    pub(crate) fn p64_rdp_fail_pending_scanout(rdp: *mut Rdp);
 }

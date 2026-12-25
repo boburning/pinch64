@@ -895,7 +895,8 @@ impl FrameUpdate {
                 pixels: frame.rgba,
             }),
             Some(Err(error)) => {
-                // A lost device also stops the worker at its next submission.
+                // The worker waits for the same scanout before its next one
+                // and halts the session if the device was lost.
                 report_error!("read a picture: {error}");
                 Self::Unchanged
             }

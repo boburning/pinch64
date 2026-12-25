@@ -1194,7 +1194,9 @@ impl Rdp {
     }
 
     /// Scans out as [`Self::scanout`] does and returns before the GPU finishes.
-    /// `None` when VI shows nothing.
+    /// `None` when VI shows nothing. The next host access, scanout or frame
+    /// rotation waits for it, because it still reads RDRAM, and reports a
+    /// device that was lost under it.
     pub fn scanout_pending(&mut self) -> Result<Option<PendingScanout>, RdpError> {
         self.forget_picture();
         let mut raw = std::ptr::null_mut();
@@ -1212,6 +1214,9 @@ impl Rdp {
     /// of [`Self::repeat_scanout`].
     pub fn repeat_scanout_pending(&mut self) -> Result<PendingScanout, RdpError> {
         let latest = self.outstanding.latest().ok_or(RdpError::InvalidArgument)?;
+        if let Some(error) = latest.failure() {
+            return Err(error);
+        }
         // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
         let status = unsafe { ffi::p64_rdp_repeat_scanout(self.raw.as_ptr()) };
         check(status).inspect_err(|_| self.outstanding.forget_latest())?;
@@ -1887,8 +1892,23 @@ mod frontend_device_tests {
         }
         let last = pending.scanout_pending().unwrap().unwrap();
         drop(pending);
-        assert!(!last.finish().unwrap().rgba.is_empty());
+        draw_and_show(&mut waited);
+        assert!(last.finish().unwrap() == waited.scanout().unwrap());
         assert!(reader.join().unwrap() == expected);
+    }
+
+    #[test]
+    fn a_device_lost_under_a_pending_scanout_stops_the_renderer() {
+        let mut rdp = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+        draw_and_show(&mut rdp);
+        rdp.scanout_pending().unwrap().unwrap();
+        // SAFETY: `raw` is live.
+        unsafe { ffi::p64_rdp_fail_pending_scanout(rdp.raw.as_ptr()) };
+        assert!(rdp.rdram().is_err());
+        assert!(rdp.hidden_rdram().is_err());
+        assert!(rdp.rotate_frame_context().is_err());
+        assert!(rdp.repeat_scanout_pending().is_err());
+        assert!(rdp.scanout_pending().is_err());
     }
 
     #[test]

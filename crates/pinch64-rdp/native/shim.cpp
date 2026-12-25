@@ -72,6 +72,11 @@ struct p64_rdp
 	unsigned scale = 1;
 	bool host_access = false;
 	bool processor_work_pending = false;
+	// The latest pending scanout reads RDRAM until this signals, and neither
+	// the processor's idle nor a frame rotation waits for it.
+	Vulkan::Fence pending_scanout;
+	// Test hook: the next wait for `pending_scanout` reports a lost device.
+	bool fail_pending_scanout = false;
 	bool count_host_blocks = false;
 	bool count_host_tiles = false;
 	// Host display policy for every scanout, not guest state: no continuation
@@ -91,6 +96,8 @@ struct p64_rdp
 	// the completed processor wait while no operation can enqueue more work.
 	bool synchronize_processor()
 	{
+		if (!finish_pending_scanout())
+			return false;
 		if (processor_work_pending)
 		{
 			try
@@ -108,6 +115,19 @@ struct p64_rdp
 			processor->arm_host_block_after_idle();
 			processor_work_pending = false;
 		}
+		return true;
+	}
+
+	// Granite only logs a failed submission or wait, so for pending scanouts
+	// this is also where the owning thread learns of a lost device.
+	bool finish_pending_scanout()
+	{
+		if (!pending_scanout)
+			return true;
+		// A failed fence stays, so every later use of the renderer fails too.
+		if (fail_pending_scanout || !pending_scanout->wait_timeout(UINT64_MAX))
+			return false;
+		pending_scanout.reset();
 		return true;
 	}
 
@@ -349,12 +369,13 @@ bool retire_processor(p64_rdp *rdp, bool keep_delivered = false,
                       RDP::Renderer::ScratchBuffers *scratch = nullptr)
 {
 	// Retire all GPU and coherency work before the caller may reuse or free RDRAM.
-	bool ok = true;
+	bool ok = rdp->finish_pending_scanout();
+	rdp->pending_scanout.reset();
 	if (rdp->processor)
 	{
 		rdp->processor->invalidate_host_block_retirement();
 		rdp->processor->idle();
-		ok = !rdp->processor->mirror_read_failed();
+		ok = ok && !rdp->processor->mirror_read_failed();
 		if (rdp->count_host_blocks)
 			std::fprintf(stderr, "p64-host-block capable=%u copied=%" PRIu64 "\n",
 			             unsigned(rdp->processor->host_block_probe_capable()),
@@ -1142,7 +1163,7 @@ static int rotate_without_readback(p64_rdp *rdp, bool repeat)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		if (rdp->processor->mirror_read_failed())
+		if (!rdp->finish_pending_scanout() || rdp->processor->mirror_read_failed())
 			return P64_RDP_INTERNAL_ERROR;
 		rdp->processor->invalidate_host_block_retirement();
 		if (repeat)
@@ -1209,7 +1230,8 @@ extern "C" int p64_rdp_scanout_pending(p64_rdp *rdp, p64_rdp_pending_scanout **o
 	*width = *height = 0;
 	try
 	{
-		if (rdp->processor->mirror_read_failed())
+		// This also reports a mirror copy that failed under the last one.
+		if (!rdp->finish_pending_scanout() || rdp->processor->mirror_read_failed())
 			return P64_RDP_INTERNAL_ERROR;
 		rdp->processor_work_pending = true;
 		rdp->processor->invalidate_host_block_retirement();
@@ -1217,6 +1239,7 @@ extern "C" int p64_rdp_scanout_pending(p64_rdp *rdp, p64_rdp_pending_scanout **o
 		auto &scanout = pending->scanout;
 		if (!rdp->processor->scanout_async_buffer(scanout, rdp->scanout_options()))
 			return P64_RDP_ALLOCATION_FAILED;
+		rdp->pending_scanout = scanout.fence;
 		const bool visible = scanout.width && scanout.height;
 		if (visible && (!scanout.buffer || !scanout.fence))
 			return P64_RDP_INTERNAL_ERROR;
@@ -1255,6 +1278,11 @@ extern "C" int p64_rdp_read_pending_scanout(p64_rdp_pending_scanout *pending, ui
 	{
 		return P64_RDP_INTERNAL_ERROR;
 	}
+}
+
+extern "C" void p64_rdp_fail_pending_scanout(p64_rdp *rdp)
+{
+	rdp->fail_pending_scanout = true;
 }
 
 extern "C" void p64_rdp_free_pending_scanout(p64_rdp_pending_scanout *pending)
