@@ -336,6 +336,8 @@ fn the_engine_reports_each_word_it_retires() {
                 data_fill_instructions: 0,
                 data_fills: 0,
                 stalls: 0,
+                inexact_missing: false,
+                inexact_reads: 0,
                 cop1: false,
                 fast_fp: false,
                 full_fpr: false,

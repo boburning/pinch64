@@ -377,6 +377,8 @@ impl Side {
             data_fill_instructions: DATA_FILL,
             data_fills: 0,
             stalls: 0,
+            inexact_missing: false,
+            inexact_reads: 0,
             cop1: status & CU1 != 0,
             full_fpr: status & FR != 0,
             single: false,

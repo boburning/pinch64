@@ -148,9 +148,10 @@ fn a_compiled_guest_runs_as_the_interpreted_one() {
     let source = Box::new(std::io::Cursor::new(log));
     let mut replay = Replay::new(source, engine(Some(&functions))).unwrap();
     let mut matched = 0;
-    while let Some(_) = replay
+    while replay
         .next_checkpoint()
         .unwrap_or_else(|why| panic!("{why}"))
+        .is_some()
     {
         matched += 1;
     }
@@ -225,11 +226,11 @@ fn a_function_whose_words_changed_is_interpreted() {
     let compiled = words[12..].to_vec();
     // Before the calls: F adds 5.
     let patch = [
-        0x3c08_0000 | function >> 16,              // lui t0, high of F
-        0x3508_0000 | (function & 0xffff) + 4 * 5, // ori t0, t0, low of F
-        0x3c09_2610,                               // lui t1, high of the new add
-        0x3529_0005,                               // ori t1, t1, 5
-        0xad09_0000,                               // sw t1, 0(t0)
+        0x3c08_0000 | function >> 16,                // lui t0, high of F
+        0x3508_0000 | ((function & 0xffff) + 4 * 5), // ori t0, t0, low of F
+        0x3c09_2610,                                 // lui t1, high of the new add
+        0x3529_0005,                                 // ori t1, t1, 5
+        0xad09_0000,                                 // sw t1, 0(t0)
     ];
     words.splice(5..5, patch);
     let function = function + 4 * patch.len() as u32;
