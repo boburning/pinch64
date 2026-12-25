@@ -317,10 +317,12 @@ static int run_burst(Ctx *c, Region (*find)(void *, u32)) {
       const u64 before = completed(c);
       c->stale = 0;
       const int why = region(c);
-      c->native += completed(c) - before;
+      const u64 ran = completed(c) - before;
+      c->native += ran;
       c->native_calls++;
-      if (why == STEP) return STEP;
+      c->ran[c->found] += ran;
       if (why == NEXT) continue;
+      if (why != INTERPRET) return why;
     }
     const u64 at = c->pc, before = completed(c);
     const int why = hybrid_interpret(c);

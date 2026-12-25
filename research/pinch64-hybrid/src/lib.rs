@@ -11,6 +11,9 @@
 
 pub mod auto;
 pub mod bus;
+mod native;
+pub mod share;
+pub use native::build as build_native;
 mod cache;
 mod prepare;
 pub mod region;
@@ -82,6 +85,9 @@ struct Ctx {
     interpreted: u64,
     native: u64,
     native_calls: u64,
+    stepped: u64,
+    ran: *mut u64,
+    found: u32,
 }
 
 unsafe extern "C" {
@@ -122,13 +128,16 @@ pub struct Options {
     pub withhold: Option<u64>,
     /// Timing parameters, for choosing the frozen ones.
     pub contract: Contract,
+    /// Functions that [`build_native`] compiled here.
+    pub functions: Option<PathBuf>,
     /// Run every lap of an RSP loop that waits for DPC_CURRENT, to compare
     /// with passing the steady ones.
     pub every_lap: bool,
 }
 
 impl Options {
-    /// `PINCH64_HYBRID=interpret|rsp|prepare`, `PINCH64_HYBRID_CACHE=DIR`,
+    /// `PINCH64_HYBRID=interpret|rsp|prepare|native`,
+    /// `PINCH64_HYBRID_FUNCTIONS=DIR` for `native`, `PINCH64_HYBRID_CACHE=DIR`,
     /// `PINCH64_HYBRID_FIXED=1`, `PINCH64_HYBRID_COMPILER=clang|cranelift`,
     /// `PINCH64_HYBRID_WITHHOLD=N`, `PINCH64_HYBRID_SLICE=TICKS`,
     /// `PINCH64_HYBRID_CPU=QUARTER_TICKS` (4 or more),
@@ -139,8 +148,8 @@ impl Options {
     pub fn from_environment() -> Option<Self> {
         let mode = std::env::var("PINCH64_HYBRID").ok()?;
         assert!(
-            matches!(mode.as_str(), "interpret" | "rsp" | "prepare"),
-            "PINCH64_HYBRID must be interpret, rsp or prepare"
+            matches!(mode.as_str(), "interpret" | "rsp" | "prepare" | "native"),
+            "PINCH64_HYBRID must be interpret, rsp, prepare or native"
         );
         let prepare = mode != "interpret";
         let number = |name| {
@@ -166,7 +175,12 @@ impl Options {
         }
         Some(Self {
             prepare,
-            rsp_only: mode == "rsp",
+            rsp_only: matches!(mode.as_str(), "rsp" | "native"),
+            functions: (mode == "native").then(|| {
+                std::env::var_os("PINCH64_HYBRID_FUNCTIONS")
+                    .expect("PINCH64_HYBRID_FUNCTIONS names what was compiled")
+                    .into()
+            }),
             fixed: setting("PINCH64_HYBRID_FIXED").is_some_and(|value| value != 0),
             compiler: match std::env::var("PINCH64_HYBRID_COMPILER").as_deref() {
                 Err(_) | Ok("clang") => Compiler::Clang,
@@ -191,6 +205,10 @@ pub struct Counters {
     pub interpreted: u64,
     pub native: u64,
     pub native_calls: u64,
+    /// Of `native`, instructions that ran one at a time near a slice's end or
+    /// from a place that no block begins at. A likely branch that is not taken
+    /// there counts as two.
+    pub stepped: u64,
     pub rsp_native: u64,
     pub rsp_modules: u64,
     pub rsp_from_cache: u64,
@@ -246,6 +264,11 @@ struct Code {
     clear: *const c_void,
     ram_bytes: usize,
     stale: *mut u32,
+    found: *mut u32,
+    /// Instructions that each region ran, and those in it that took the core's
+    /// reference step.
+    ran: Vec<u64>,
+    steps: Vec<u64>,
     counters: Counters,
 }
 
@@ -465,6 +488,9 @@ impl Code {
             clear: std::ptr::null(),
             ram_bytes,
             stale: std::ptr::null_mut(),
+            found: std::ptr::null_mut(),
+            ran: Vec::new(),
+            steps: Vec::new(),
             counters: Counters::default(),
         }
     }
@@ -502,6 +528,8 @@ impl Code {
             run,
             state: State::Stale,
         });
+        self.ran.push(0);
+        self.steps.push(0);
         self.counters.regions_installed += 1;
     }
 
@@ -516,7 +544,8 @@ impl Code {
                 .0
                 .iter()
                 .zip(words)
-                .all(|(bytes, word)| *bytes == word.to_be_bytes())
+                .zip((*start..).step_by(4))
+                .all(|((bytes, word), pc)| region.accepts(pc, *word, u32::from_be_bytes(*bytes)))
         })
     }
 
@@ -572,11 +601,33 @@ impl Code {
                 }
             }
             if self.regions[index].state == State::Matched && self.readable(index) {
+                // SAFETY: set for the burst that makes this call.
+                if let Some(found) = unsafe { self.found.as_mut() } {
+                    *found = region;
+                }
                 return Some(self.regions[index].run);
             }
             node = next;
         }
         None
+    }
+
+    /// Credit a reference step at `pc` to the region that holds it.
+    fn stepped(&mut self, pc: u64) {
+        let at = (pc as u32).wrapping_sub(0x8000_0000) as usize / 4;
+        let mut node = if pc as i32 as u64 == pc {
+            self.entries.get(at).copied().unwrap_or(0)
+        } else {
+            0
+        };
+        while node != 0 {
+            let Node { region, next } = self.nodes[node as usize - 1];
+            if self.regions[region as usize].state == State::Matched {
+                self.steps[region as usize] += 1;
+                return;
+            }
+            node = next;
+        }
     }
 
     fn code_store(&mut self, physical: usize) {
@@ -737,9 +788,18 @@ impl FlatEngine for Hybrid {
     fn burst(&mut self, burst: &mut FlatBurst<'_>) -> FlatExit {
         let ram_bytes = burst.ram.len();
         {
-            let code = self
-                .code
-                .get_or_insert_with(|| Box::new(Code::new(ram_bytes)));
+            let code = self.code.get_or_insert_with(|| {
+                let mut code = Box::new(Code::new(ram_bytes));
+                for installed in self
+                    .options
+                    .functions
+                    .iter()
+                    .flat_map(|from| native::load(from))
+                {
+                    code.install(installed);
+                }
+                code
+            });
             assert_eq!(code.ram_bytes, ram_bytes);
             code.ram = burst.ram.as_ptr();
             code.map = burst.map.as_ptr();
@@ -813,10 +873,17 @@ impl FlatEngine for Hybrid {
             interpreted: 0,
             native: 0,
             native_calls: 0,
+            stepped: 0,
+            // SAFETY: as above.
+            ran: unsafe { (*code).ran.as_mut_ptr() },
+            found: 0,
         };
         // The flag that generated code tests lives in the context.
         // SAFETY: `code` is live and `context` outlives the call below.
-        unsafe { (*code).stale = &raw mut context.stale };
+        unsafe {
+            (*code).stale = &raw mut context.stale;
+            (*code).found = &raw mut context.found;
+        }
         // SAFETY: every pointer above covers the ranges `sem.h` indexes: RDRAM
         // addresses come from map entries, which name only installed pages.
         let exit = unsafe {
@@ -832,7 +899,10 @@ impl FlatEngine for Hybrid {
         burst.data_fills = context.data_fills;
         burst.stalls = context.stalls;
         burst.slot = (context.slot != 0).then_some((context.branch_pc, context.resume_pc));
-        let counters = &mut self.code.as_mut().expect("created above").counters;
+        let code = self.code.as_mut().expect("created above");
+        code.found = std::ptr::null_mut();
+        let counters = &mut code.counters;
+        counters.stepped += context.stepped;
         counters.interpreted += context.interpreted;
         counters.native += context.native;
         counters.native_calls += context.native_calls;
@@ -863,6 +933,14 @@ impl FlatEngine for Hybrid {
     fn pages_written(&mut self, pages: &[u64]) {
         if let Some(code) = &mut self.code {
             code.pages_written(pages);
+        }
+    }
+
+    fn stepped(&mut self, pc: u64) {
+        if self.options.functions.is_some()
+            && let Some(code) = &mut self.code
+        {
+            code.stepped(pc);
         }
     }
 

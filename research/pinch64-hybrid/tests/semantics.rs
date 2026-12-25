@@ -9,7 +9,7 @@ use pinch64_core::flat::{
     DATA_LINE, DATA_LINES, FETCH_LINE, FETCH_LINES, FlatBurst, FlatEngine, FlatExit, FlatProbe,
     GUARD_READ, NO_READ, NO_WRITE,
 };
-use pinch64_hybrid::{Hybrid, Options};
+use pinch64_hybrid::{Hybrid, Options, build_native};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -683,7 +683,37 @@ fn check_time(
     assert_eq!(data, bench.data);
 }
 
-fn against_reference(prepare: bool, floats: bool, programs: u32, runs: u32) {
+/// What runs a program.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Path {
+    Interpreter,
+    /// Regions found while the program runs.
+    Prepared,
+    /// Whole functions compiled before it runs.
+    Functions,
+}
+
+/// A plan for `build_native` with each program as one function. Every other
+/// program leaves open what a loader could change, and gives other bits there.
+fn plan(entries: &[(u32, Vec<u32>)]) -> String {
+    let mut plan = String::new();
+    for (index, (at, words)) in entries.iter().enumerate() {
+        let words: Vec<String> = words
+            .iter()
+            .map(|&word| match word >> 26 {
+                0x09 | 0x0d | 0x0f | 0x20..=0x2b | 0x31 | 0x39 if index % 2 == 1 => {
+                    format!("{:08x}h", word ^ 0x5a5a)
+                }
+                2 | 3 if index % 2 == 1 => format!("{:08x}j", word ^ 0x0155_5555),
+                _ => format!("{word:08x}"),
+            })
+            .collect();
+        plan.push_str(&format!("{at:08x} {}\n", words.join(",")));
+    }
+    plan
+}
+
+fn against_reference(path: Path, floats: bool, programs: u32, runs: u32) {
     let mut rng = Rng(0x5eed + u64::from(floats));
     let mut ram: Vec<u8> = (0..RAM).map(|_| rng.next() as u8).collect();
     let doubles = (DATA + 0x600) as usize & 0x1fff_ffff;
@@ -706,8 +736,16 @@ fn against_reference(prepare: bool, floats: bool, programs: u32, runs: u32) {
         entries.push((at, words.clone()));
         at += 4 * words.len() as u32 + 0x40;
     }
-    let mut bench = Bench::new(prepare, None);
-    if prepare {
+    let mut bench = Bench::new(path == Path::Prepared, None);
+    if path == Path::Functions {
+        let built = build_native(&plan(&entries), &bench.directory, 2).unwrap();
+        assert_eq!(built.functions, entries.len());
+        bench.engine = Hybrid::new(Options {
+            functions: Some(bench.directory.clone()),
+            ..Options::default()
+        });
+    }
+    if path == Path::Prepared {
         let probe = start(&mut rng, &ram, CODE);
         let starts: Vec<u32> = entries.iter().map(|(at, _)| *at).collect();
         bench.prepare(&probe, &starts);
@@ -731,17 +769,24 @@ fn against_reference(prepare: bool, floats: bool, programs: u32, runs: u32) {
         finished > programs * runs / 4,
         "most programs reach their end"
     );
-    assert_eq!(native > interpreted, prepare);
+    match path {
+        Path::Interpreter => assert_eq!(native, 0),
+        Path::Prepared => assert!(native > interpreted),
+        // The interpreter runs only a slot whose branch ran before a burst.
+        Path::Functions => assert!(native > 200 * interpreted),
+    }
+    let blocks = native - (after.stepped - before.stepped);
+    assert_eq!(blocks > native / 4, path != Path::Interpreter);
 }
 
 #[test]
 fn interpreted_integer_code_matches_the_reference() {
-    against_reference(false, false, 400, 10);
+    against_reference(Path::Interpreter, false, 400, 10);
 }
 
 #[test]
 fn interpreted_floating_point_matches_the_reference() {
-    against_reference(false, true, 400, 10);
+    against_reference(Path::Interpreter, true, 400, 10);
 }
 
 /// One instruction at a time, with the slot of a branch still to come, as the
@@ -792,12 +837,22 @@ fn single_instructions_match_the_reference() {
 
 #[test]
 fn prepared_integer_code_matches_the_reference() {
-    against_reference(true, false, 120, 20);
+    against_reference(Path::Prepared, false, 120, 20);
 }
 
 #[test]
 fn prepared_floating_point_matches_the_reference() {
-    against_reference(true, true, 120, 20);
+    against_reference(Path::Prepared, true, 120, 20);
+}
+
+#[test]
+fn compiled_functions_match_the_reference_on_integers() {
+    against_reference(Path::Functions, false, 60, 40);
+}
+
+#[test]
+fn compiled_functions_match_the_reference_on_floating_point() {
+    against_reference(Path::Functions, true, 60, 40);
 }
 
 const ADDIU: u32 = 9;

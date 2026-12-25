@@ -71,6 +71,11 @@ typedef struct Ctx {
   // Set when an access must wait for deferred RDP output at `publish_at`.
   u32 publish, publish_at, publish_store;
   u64 interpreted, native, native_calls;
+  // Of `native`, what ran one instruction at a time.
+  u64 stepped;
+  // Instructions that each region ran, and the one that `find` found.
+  u64 *ran;
+  u32 found;
 } Ctx;
 
 AI u64 sx(u32 v) { return (u64)(s64)(s32)v; }

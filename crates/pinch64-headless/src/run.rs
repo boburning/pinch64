@@ -2059,6 +2059,23 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         if let Some(stats) = session.flat_stats() {
             eprintln!("hybrid machine: {stats:?}");
         }
+        if let Some(path) = std::env::var_os("PINCH64_HYBRID_SHARE") {
+            let at = session.machine().flat_position();
+            let stats = session.flat_stats();
+            let report = session
+                .flat_engine()
+                .zip(stats)
+                .and_then(|(engine, stats)| {
+                    let engine = engine.as_any().downcast_mut()?;
+                    Some(pinch64_hybrid::share::report(engine, &stats, at))
+                });
+            let written = report
+                .ok_or_else(|| "the runtime did not run".to_owned())
+                .and_then(|text| std::fs::write(&path, text).map_err(|error| error.to_string()));
+            if let Err(error) = written {
+                problems.push(format!("PINCH64_HYBRID_SHARE: {error}"));
+            }
+        }
         if let Some(log) = session.detach_bus_log() {
             match log.finish() {
                 Ok(summary) => eprintln!("bus log: {summary:?}"),

@@ -239,6 +239,11 @@ enum CartridgeAction {
     /// PINCH64_HYBRID and its settings choose the engine, as for a run.
     #[cfg(feature = "hybrid")]
     BusReplay { log: PathBuf },
+    /// Research only: compile the functions of a plan that
+    /// research/pinch64-hybrid/tools/native_plan.py made into this directory,
+    /// for PINCH64_HYBRID=native and PINCH64_HYBRID_FUNCTIONS=DIRECTORY.
+    #[cfg(feature = "hybrid")]
+    NativeBuild { plan: PathBuf, directory: PathBuf },
     /// Report normalized identity, header fields and player hardware choices without booting.
     ///
     /// Automatic byte-order detection supports the standard PI timing signature.
@@ -833,6 +838,17 @@ fn main() -> ExitCode {
         }
         Some(Command::Cartridge { action }) => {
             let result = match *action {
+                #[cfg(feature = "hybrid")]
+                CartridgeAction::NativeBuild { plan, directory } => std::fs::read_to_string(&plan)
+                    .map_err(|error| format!("{}: {error}", plan.display()))
+                    .and_then(|plan| {
+                        let jobs = std::thread::available_parallelism().map_or(1, Into::into);
+                        pinch64_hybrid::build_native(&plan, &directory, jobs)
+                    })
+                    .map(|built| {
+                        println!("{built:?}");
+                        ExitCode::SUCCESS
+                    }),
                 #[cfg(feature = "hybrid")]
                 CartridgeAction::BusReplay { log } => {
                     pinch64_hybrid::bus::replay(&log).map(|matched| {

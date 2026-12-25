@@ -241,6 +241,8 @@ pub trait FlatEngine: Send {
     fn learned_rsp(&mut self) -> Vec<crate::RspProgram> {
         Vec::new()
     }
+    /// The instruction at `pc` retired in a reference step. Host attribution.
+    fn stepped(&mut self, _pc: u64) {}
     /// Whether steady DPC_CURRENT poll laps pass without running. Guest
     /// state is the same either way, so refusing is only for comparing.
     fn pass_polls(&self) -> bool {
@@ -1051,7 +1053,8 @@ impl Machine {
     /// The core's own step of the instruction at the PC, with an exception
     /// that it takes.
     fn step_flat(&mut self) -> Result<Step, ExecutionExit> {
-        self.count_flat_step(self.cpu.pc.0);
+        let pc = self.cpu.pc.0;
+        self.count_flat_step(pc);
         self.begin_logged_step();
         let stepped = self.step::<false, false>(None).map_err(|exit| {
             if let ExecutionExit::AddressError { address, access } = exit
@@ -1067,7 +1070,12 @@ impl Machine {
         self.end_logged_step(!matches!(stepped, Err(ExecutionExit::RdpOutputPending)));
         let position = &mut self.flat_mode.position;
         match stepped {
-            Ok(Step::Retired { .. }) => position.retired += 1,
+            Ok(Step::Retired { .. }) => {
+                position.retired += 1;
+                if let Some(engine) = self.flat.as_mut().and_then(|flat| flat.engine.as_mut()) {
+                    engine.stepped(pc);
+                }
+            }
             Err(exit) if delivered(exit) => position.faults += 1,
             _ => {}
         }
