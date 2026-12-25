@@ -8,21 +8,23 @@ use std::path::Path;
 const SETTINGS: SettingsFile = SettingsFile {
     name: "speed.bin",
     kind: "speed",
-    header: *b"P64SPD\x07",
+    header: *b"P64SPD\x08",
 };
 /// The versions that load, each with how many speed settings, hotkeys and
 /// shortcuts it holds. Version 1 held only the limit and slow-motion speed.
 /// Version 2 added fast-forward sound and the speed keys, version 3 the
 /// hotkeys, version 4 the shortcuts, version 5 the GameShark button,
-/// version 6 the next state slot and version 7 the volume keys.
-const VERSIONS: [(u8, [usize; 3]); 7] = [
-    (1, [3, 0, 0]),
-    (2, [SPEEDS, 0, 0]),
-    (3, [SPEEDS, 5, 0]),
-    (4, [SPEEDS, 5, 5]),
-    (5, [SPEEDS, 6, 6]),
-    (6, [SPEEDS, 7, SHORTCUTS]),
-    (7, [SPEEDS, HOTKEYS, SHORTCUTS]),
+/// version 6 the next state slot, version 7 the volume keys and version 8
+/// [`Settings::background`] at the end.
+const VERSIONS: [(u8, [usize; 4]); 8] = [
+    (1, [3, 0, 0, 0]),
+    (2, [SPEEDS, 0, 0, 0]),
+    (3, [SPEEDS, 5, 0, 0]),
+    (4, [SPEEDS, 5, 5, 0]),
+    (5, [SPEEDS, 6, 6, 0]),
+    (6, [SPEEDS, 7, SHORTCUTS, 0]),
+    (7, [SPEEDS, HOTKEYS, SHORTCUTS, 0]),
+    (8, [SPEEDS, HOTKEYS, SHORTCUTS, 1]),
 ];
 /// The controls added since version 4 and the version that added each, in
 /// stored order.
@@ -36,7 +38,8 @@ const ADDED_HOTKEYS: [(u8, Hotkey); 5] = [
 const ADDED_SHORTCUTS: [(u8, Shortcut); 2] = [(5, Shortcut::GameShark), (6, Shortcut::NextSlot)];
 /// Bytes before the hotkeys.
 const SPEEDS: usize = 6;
-const LENGTH: usize = SPEEDS + HOTKEYS + SHORTCUTS;
+const BACKGROUND: usize = SPEEDS + HOTKEYS + SHORTCUTS;
+const LENGTH: usize = BACKGROUND + 1;
 
 /// Keys the player's own controls can use. None of them can drive a game
 /// control, so they never collide with game keys. Escape always pauses and
@@ -201,6 +204,8 @@ pub struct Settings {
     /// Gamepad sources completing the shortcuts, in [`Shortcut::ALL`]
     /// order.
     pub shortcuts: [u8; SHORTCUTS],
+    /// Play on while another window has the focus, instead of pausing.
+    pub background: bool,
 }
 
 impl Default for Settings {
@@ -213,6 +218,7 @@ impl Default for Settings {
             slow_key: key::F8,
             hotkeys: Hotkey::DEFAULTS,
             shortcuts: Shortcut::DEFAULTS,
+            background: false,
         }
     }
 }
@@ -240,23 +246,26 @@ impl Settings {
         // Keep the defaults for what an older record lacks.
         let mut record = Self::default().bytes();
         let mut rest = payload;
-        for (start, length) in [0, SPEEDS, SPEEDS + HOTKEYS].into_iter().zip(lengths) {
+        let starts = [0, SPEEDS, SPEEDS + HOTKEYS, BACKGROUND];
+        for (start, length) in starts.into_iter().zip(lengths) {
             let (stored, after) = rest.split_at(length);
             record[start..start + length].copy_from_slice(stored);
             rest = after;
         }
+        let flag = |byte| match byte {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(SETTINGS.invalid()),
+        };
         let settings = Self {
             fast_limit: u16::from_le_bytes([record[0], record[1]]),
             slow_speed: record[2],
-            fast_audio: match record[3] {
-                0 => false,
-                1 => true,
-                _ => return Err(SETTINGS.invalid()),
-            },
+            fast_audio: flag(record[3])?,
             fast_key: record[4],
             slow_key: record[5],
             hotkeys: record[SPEEDS..SPEEDS + HOTKEYS].try_into().unwrap(),
-            shortcuts: record[SPEEDS + HOTKEYS..].try_into().unwrap(),
+            shortcuts: record[SPEEDS + HOTKEYS..BACKGROUND].try_into().unwrap(),
+            background: flag(record[BACKGROUND])?,
         };
         let settings = match version {
             2 => settings.release_hotkeys(),
@@ -379,6 +388,14 @@ impl Settings {
         }
     }
 
+    /// The settings with the choice for other windows switched.
+    pub fn toggle_background(self) -> Self {
+        Self {
+            background: !self.background,
+            ..self
+        }
+    }
+
     /// The key of a control.
     pub fn key(self, control: Control) -> u8 {
         match control {
@@ -460,7 +477,8 @@ impl Settings {
             self.slow_key,
         ]);
         record[SPEEDS..SPEEDS + HOTKEYS].copy_from_slice(&self.hotkeys);
-        record[SPEEDS + HOTKEYS..].copy_from_slice(&self.shortcuts);
+        record[SPEEDS + HOTKEYS..BACKGROUND].copy_from_slice(&self.shortcuts);
+        record[BACKGROUND] = u8::from(self.background);
         record
     }
 
@@ -515,7 +533,7 @@ mod tests {
         changed.save(profile, defaults).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64SPD\x07\xc8\x00\x4b\x00\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3\xf4\xf5\xf6\x10\x02\x09\x08\x0f\x0e\x01"
+            b"P64SPD\x08\xc8\x00\x4b\x00\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3\xf4\xf5\xf6\x10\x02\x09\x08\x0f\x0e\x01\x00"
                 .to_vec()
         );
         assert_eq!(Settings::load(profile).unwrap(), changed);
@@ -558,7 +576,9 @@ mod tests {
         let mut shortcuts_same = bytes.clone();
         shortcuts_same[29] = shortcuts_same[23];
         let mut version = bytes.clone();
-        version[6] = 8;
+        version[6] = 9;
+        let mut background = bytes.clone();
+        background[30] = 2;
         let mut trailing = bytes.clone();
         trailing.push(0);
         for invalid in [
@@ -568,6 +588,7 @@ mod tests {
             game_key,
             shared,
             same,
+            background,
             hotkey_tab,
             hotkeys_same,
             stick,
@@ -604,7 +625,7 @@ mod tests {
         next.save(profile, loaded).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64SPD\x07\x96\x00\x19\x01\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3\xf4\xf5\xf6\x10\x02\x09\x08\x0f\x0e\x01"
+            b"P64SPD\x08\x96\x00\x19\x01\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3\xf4\xf5\xf6\x10\x02\x09\x08\x0f\x0e\x01\x00"
                 .to_vec()
         );
         // Version 3 records load with the default gamepad shortcuts.
@@ -689,6 +710,19 @@ mod tests {
             assert_eq!(loaded.hotkeys[7..], volume);
             assert_eq!(loaded.shortcuts, Shortcut::DEFAULTS);
         }
+        // Version 7 records lack only the choice for other windows, which
+        // the next save keeps.
+        let keys = b"\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3\xf4\xf5\xf6\x10\x02\x09\x08\x0f\x0e\x01";
+        let file = [&b"P64SPD\x07\x96\x00\x19\x01"[..], keys].concat();
+        fs::write(&path, &file).unwrap();
+        let loaded = Settings::load(profile).unwrap();
+        assert!(!loaded.background);
+        let next = loaded.toggle_background();
+        next.save(profile, loaded).unwrap();
+        let stored = [&b"P64SPD\x08\x96\x00\x19\x01"[..], keys, b"\x01"].concat();
+        assert_eq!(fs::read(&path).unwrap(), stored);
+        assert_eq!(Settings::load(profile).unwrap(), next);
+        assert!(next.default_keys().background);
         // One with equal keys, or as long as another version, stays invalid.
         for record in [
             &b"P64SPD\x04\x96\x00\x19\x01\x09\xf8\xf2\xf2\xf9\xfa\xfb\x10\x02\x09\x08\x0f"[..],

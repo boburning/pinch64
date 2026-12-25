@@ -80,6 +80,10 @@ impl super::Desktop {
 
     /// Report a finished screenshot.
     pub(super) fn finish_screenshot(&mut self, ui: &AppWindow) {
+        // Its result can wait for the player's return.
+        if self.away.hides_menu() {
+            return;
+        }
         let Some(pending) = &self.screenshot else {
             return;
         };
