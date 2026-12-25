@@ -751,6 +751,7 @@ pub(super) static DISK_CONTROL: sys::retro_disk_control_ext_callback =
 
 #[cfg(test)]
 mod tests {
+    use super::super::save_file::Kind;
     use super::*;
 
     /// A retail NDD dump of type 0 for `region` (the system area's first
@@ -907,6 +908,26 @@ mod tests {
                 let bytes = std::fs::read(saves.join(format!("{name}.pinch64-disk"))).unwrap();
                 assert_eq!(bytes, one_block(&image, fill).to_file(&image), "{name}");
             }
+
+            // A disk that is added once the first one's save exists, also in
+            // a save directory that is a link.
+            let linked = directory.join("linked");
+            std::os::unix::fs::symlink(&saves, &linked).unwrap();
+            for saves in [&saves, &linked] {
+                for name in ["Game", "Copy"] {
+                    let _ = std::fs::remove_file(saves.join(format!("{name}.pinch64-disk")));
+                }
+                let open =
+                    |name: &str| Disk::read(&directory.join(name), None, Some(saves)).unwrap();
+                let (mut first, _) = open("Game.ndd");
+                first.writes = one_block(&image, 1);
+                assert_eq!(first.save(), None);
+                std::os::unix::fs::symlink("Game.pinch64-disk", saves.join("Copy.pinch64-disk"))
+                    .unwrap();
+                let (mut added, _) = open("Copy.ndd");
+                assert!(added.share_file(2, [(0, &first)].into_iter()).is_some());
+                assert!(added.save.file.is_none());
+            }
         }
         std::fs::remove_dir_all(&directory).unwrap();
     }
@@ -929,7 +950,7 @@ mod tests {
         // so it isn't written again for as long as nothing changes.
         save.file = save.file.take().map(SaveFile::without_flush);
         let next = one_block(&image, 0x5b);
-        assert!(!save.update(&image, &next).unwrap().unsaved);
+        assert_eq!(save.update(&image, &next).unwrap().kind, Kind::Unconfirmed);
         std::fs::remove_file(&file).unwrap();
         assert_eq!(save.update(&image, &next), None);
         assert!(!file.exists());

@@ -152,6 +152,7 @@ pub(super) fn report(warning: &Warning) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::save_file::Kind;
     use super::*;
 
     fn image() -> SdCardImage {
@@ -176,7 +177,7 @@ mod tests {
         file.extend(1u32.to_be_bytes());
         file.extend([9; 512]);
         let writes = SdCardWrites::from_file(&image, &file).unwrap();
-        assert!(card.keep(writes.clone()).unwrap().unsaved);
+        assert_eq!(card.keep(writes.clone()).unwrap().kind, Kind::Unsaved);
         assert!(card.saved.is_empty());
         std::fs::remove_dir_all(directory.join("card.pinch64-sd")).unwrap();
         assert_eq!(card.keep(writes.clone()), None);

@@ -9,10 +9,11 @@
 //! new file gets the system's default, so a frontend or a synced folder can
 //! read it.
 //!
-//! A link is followed once, before the save is read, and the file it named
-//! then is replaced. A link to nothing makes way for the save instead, also
-//! if its file is gone later, as with a drive that was unplugged. So a file
-//! that turns up behind a link, and that the core never read, is not replaced.
+//! A save that is a link is followed once, before it is read, and the file it
+//! named then is replaced. A link to nothing makes way for the save instead,
+//! also if its file is gone later, as with a drive that was unplugged. So a
+//! file that turns up behind such a link, and that the core never read, is not
+//! replaced. A save directory that is a link is followed each time.
 //!
 //! The temporary file is `<save>.p64`. A crash can leave it behind, and the
 //! next save removes it, but only if it starts as this save does. Anything
@@ -37,9 +38,19 @@ const HEADER_BYTES: u64 = 32;
 pub(super) struct Warning {
     /// For the log.
     pub(super) text: String,
-    /// Whether progress is not in the file. Otherwise it is, but the system
-    /// could not confirm that it stays there if the power fails.
-    pub(super) unsaved: bool,
+    pub(super) kind: Kind,
+}
+
+/// How much a [`Warning`] matters, the least first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Kind {
+    /// Progress is saved where the player might not look. Only for the log.
+    Moved,
+    /// Progress is in the file, but the system could not confirm that it
+    /// stays there if the power fails.
+    Unconfirmed,
+    /// Progress is not in the file.
+    Unsaved,
 }
 
 impl Warning {
@@ -47,7 +58,7 @@ impl Warning {
     pub(super) fn unsaved(text: String) -> Self {
         Self {
             text,
-            unsaved: true,
+            kind: Kind::Unsaved,
         }
     }
 
@@ -55,7 +66,7 @@ impl Warning {
     pub(super) fn and(self, other: Self) -> Self {
         Self {
             text: self.text + &other.text,
-            unsaved: self.unsaved || other.unsaved,
+            kind: self.kind.max(other.kind),
         }
     }
 
@@ -63,8 +74,12 @@ impl Warning {
     /// it without the frontend lock.
     pub(super) fn report(&self, unsaved: &'static CStr, unconfirmed: &'static CStr) {
         warn_text(&self.text);
+        let message = match self.kind {
+            Kind::Moved => return,
+            Kind::Unconfirmed => unconfirmed,
+            Kind::Unsaved => unsaved,
+        };
         if let Some(environment) = environment() {
-            let message = if self.unsaved { unsaved } else { unconfirmed };
             notify_warning(environment, message);
         }
     }
@@ -104,19 +119,45 @@ impl SaveFile {
         &self.target
     }
 
-    /// Whether both save to one file, by its name or through a link.
+    /// Whether both save to one file, by its name or through a link. A save
+    /// that didn't exist when it was opened can exist by now.
     pub(super) fn is_also(&self, other: &Self) -> bool {
-        self.path == other.path || self.target == other.target
+        self.path == other.path || self.resolved() == other.resolved()
+    }
+
+    /// The one path of the file that the next save replaces.
+    fn resolved(&self) -> PathBuf {
+        let link = fs::symlink_metadata(&self.target).is_ok_and(|entry| entry.is_symlink());
+        // A save replaces that link, and doesn't follow it.
+        let whole = (!link).then(|| fs::canonicalize(&self.target).ok());
+        whole.flatten().unwrap_or_else(|| {
+            let parent = fs::canonicalize(directory(&self.target));
+            match (parent, self.target.file_name()) {
+                (Ok(parent), Some(name)) => parent.join(name),
+                _ => self.target.clone(),
+            }
+        })
     }
 
     /// Replace the file with `bytes`, which hold the writes of `medium`.
     /// Returns whether the file holds them now, and what to tell the player.
     pub(super) fn write(&mut self, medium: &str, bytes: &[u8]) -> (bool, Option<Warning>) {
+        let path = self.path.display();
+        let mut moved = None;
         if self.target != self.path && matches!(self.target.try_exists(), Ok(false)) {
+            // Without a link, both name one file.
+            if fs::symlink_metadata(&self.path).is_ok_and(|entry| entry.is_symlink()) {
+                moved = Some(Warning {
+                    text: format!(
+                        "Pinch64: {path} links to {}, which is gone, so {medium}'s writes take the place of the link\n",
+                        self.target.display()
+                    ),
+                    kind: Kind::Moved,
+                });
+            }
             self.target.clone_from(&self.path);
         }
-        let path = self.path.display();
-        match replace(&self.target, bytes, self.flush) {
+        let (saved, warning) = match replace(&self.target, bytes, self.flush) {
             Ok(confirmed) => {
                 self.failing = false;
                 let warning = confirmed
@@ -126,7 +167,7 @@ impl SaveFile {
                     text: format!(
                         "Pinch64: {medium}'s writes were saved to {path}, but a power cut could undo that: its directory could not be flushed: {error}\n"
                     ),
-                    unsaved: false,
+                    kind: Kind::Unconfirmed,
                 });
                 (true, warning)
             }
@@ -138,7 +179,9 @@ impl SaveFile {
                 });
                 (false, warning)
             }
-        }
+        };
+        let warning = moved.into_iter().chain(warning).reduce(Warning::and);
+        (saved, warning)
     }
 
     /// Fail every flush of the directory, as some file systems do.
@@ -238,7 +281,8 @@ fn remove_leftover(temporary: &Path, bytes: &[u8]) {
     let mut start = Vec::new();
     let read = (&file).take(HEADER_BYTES).read_to_end(&mut start);
     if read.is_ok() && bytes.starts_with(&start) {
-        // Still locked, so no other core removes a newer one by this name.
+        // Locked until it is gone, which leaves two cores little time to
+        // remove each other's. The one that loses reports it and tries again.
         let _ = fs::remove_file(temporary);
     }
 }
@@ -326,7 +370,7 @@ mod tests {
         fs::create_dir_all(path.join("kept")).unwrap();
         let (saved, warning) = save.write("the disk", NEW);
         let warning = warning.unwrap();
-        assert!(!saved && warning.unsaved);
+        assert!(!saved && warning.kind == Kind::Unsaved);
         assert!(warning.text.contains("the disk's writes were not saved"));
         assert_eq!(save.write("the disk", NEW), (false, None));
         assert_eq!(names(&directory), ["Game.sav"]);
@@ -349,7 +393,7 @@ mod tests {
         let mut save = SaveFile::new(path.clone()).without_flush();
         let (saved, warning) = save.write("the disk", OLD);
         let warning = warning.unwrap();
-        assert!(saved && !warning.unsaved);
+        assert!(saved && warning.kind == Kind::Unconfirmed);
         assert!(warning.text.contains("no flush: "));
         assert_eq!(fs::read(&path).unwrap(), OLD);
         assert_eq!(save.write("the disk", NEW), (true, None));
@@ -357,7 +401,23 @@ mod tests {
 
         // A failure after that is still reported, as the worse one.
         let both = warning.and(Warning::unsaved("the other\n".to_owned()));
-        assert!(both.unsaved && both.text.ends_with("the other\n"));
+        assert!(both.kind == Kind::Unsaved && both.text.ends_with("the other\n"));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_save_is_recognised_once_it_exists() {
+        let directory = scratch("same");
+        fs::create_dir(directory.join("sub")).unwrap();
+        let mut first = SaveFile::new(directory.join("Game.sav"));
+        let again = || SaveFile::new(directory.join("sub/../Game.sav"));
+        let (early, other) = (again(), SaveFile::new(directory.join("Other.sav")));
+        assert!(first.is_also(&early));
+        assert_eq!(first.write("it", NEW), (true, None));
+        for second in [early, again()] {
+            assert!(first.is_also(&second) && second.is_also(&first));
+        }
+        assert!(!first.is_also(&other));
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -386,7 +446,10 @@ mod tests {
         // The linked file is gone, as on a drive that was unplugged. Progress
         // goes where the link was, and stays there when the file is back.
         fs::remove_dir_all(&synced).unwrap();
-        assert_eq!(save.write("it", OLD), (true, None));
+        let (saved, warning) = save.write("it", OLD);
+        let warning = warning.unwrap();
+        assert!(saved && warning.kind == Kind::Moved);
+        assert!(warning.text.contains("synced/Game.sav, which is gone"));
         assert!(!synced.exists() && fs::symlink_metadata(&path).unwrap().is_file());
         fs::create_dir(&synced).unwrap();
         fs::write(synced.join("Game.sav"), b"P64 from before").unwrap();
@@ -409,6 +472,7 @@ mod tests {
         let late = directory.join("drive/Game.sav");
         fs::create_dir(directory.join("drive")).unwrap();
         fs::write(&late, b"P64 hours of progress").unwrap();
+        assert!(!save.is_also(&SaveFile::new(late.clone())));
         assert_eq!(save.write("it", NEW), (true, None));
         assert_eq!(fs::read(&late).unwrap(), b"P64 hours of progress");
         assert!(fs::symlink_metadata(&path).unwrap().is_file());
@@ -455,7 +519,7 @@ mod tests {
         set(&directory, 0o700);
         assert!(saved);
         assert_eq!(warning.is_none(), readable);
-        assert!(warning.is_none_or(|warning| !warning.unsaved));
+        assert!(warning.is_none_or(|warning| warning.kind == Kind::Unconfirmed));
         assert_eq!(fs::read(&path).unwrap(), OLD);
         fs::remove_dir_all(directory).unwrap();
     }

@@ -414,7 +414,9 @@ keeps its permissions, and a new one gets the system's default.
 If the save is a link when the disk or card is loaded, the file it names is
 replaced and the link stays. A link to nothing is replaced by the save. This
 also happens if the linked file is gone later, for example with an unplugged
-drive. The core never replaces a linked file that turned up after loading.
+drive, and the log says so. A linked file that turned up after loading stays as
+it is. This is about the save itself: a save directory that is a link is
+followed each time.
 
 The temporary file is beside the file that is replaced. A crash can leave it
 behind. The next save removes it if it is empty or starts as that save does,
