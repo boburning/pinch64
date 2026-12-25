@@ -602,6 +602,17 @@ If gamepad 1 disconnects, hold Back and press the bottom face button on
 the returning gamepad when prompted. You can also open **Gamepads…**
 and choose **Reconnect**.
 
+Games use the N64 buttons very differently. To give one game its own, open a
+controller's controls while it is paused and set **Buttons** to **This game**.
+They start as the ones you use now, and what you change from then on stays with
+this game, on all four controllers and also when you play it with another
+player. **Every game** returns to the shared buttons and keeps the game's own
+for later. A changed or patched copy counts as another game. The stick, toggle
+buttons, Back shortcuts and keyboard keys are the same in every game. If the
+page says it couldn't read this game's own buttons, delete the game's
+`gamepads-….bin` in the profile, which is named by its SHA-256, and open the
+game again.
+
 Button bindings, dead zone and the full tilt setting stay with the port.
 If the stick drifts, let it rest before capturing its center. Increase
 the dead zone if needed. If the stick cannot reach full tilt, measure

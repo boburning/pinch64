@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::bindings::SettingsFile;
+use crate::bindings::{SettingsFile, game_name};
 use pinch64_host::{PortPresence, WriteStateError};
 use std::io::{self, Read};
 use std::path::Path;
@@ -43,7 +43,7 @@ impl GamePorts {
     }
 
     pub fn load(profile: &Path, digest: [u8; 32]) -> io::Result<Self> {
-        let name = name(digest);
+        let name = game_name("ports", digest);
         Self::read(&settings(&name, HEADER_V1), profile, digest)
     }
 
@@ -55,7 +55,7 @@ impl GamePorts {
         digest: [u8; 32],
         previous: Self,
     ) -> Result<(), WriteStateError> {
-        let name = name(digest);
+        let name = game_name("ports", digest);
         let (header, payload_len) = if self.paks == [None; 4] {
             (HEADER_V1, PAYLOAD_V1_LEN)
         } else if self
@@ -133,11 +133,6 @@ impl GamePorts {
         }
         Ok(choices)
     }
-}
-
-fn name(digest: [u8; 32]) -> String {
-    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("ports-{hex}.bin")
 }
 
 fn settings(name: &str, header: [u8; 7]) -> SettingsFile<'_> {
