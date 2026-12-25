@@ -1315,6 +1315,136 @@ interprets none of it. In the key's range of addresses at most 5% of the
 reported starts may be absent from the key, as in gate A1, and at least
 90% of its functions must be found. Starts outside that range, at the
 vectors and the assembly entry code, are not compared.
+
+### Check a code map against a decompilation key
+
+`map_key.py` compares the function starts of a code map with a key: a list
+of the functions that a decompilation of the same game names. It reads the
+map, the image that the map's `rom` offsets refer to and the key, and
+prints counts.
+
+```sh
+python3 -I tools/bench/map_key.py MAP.toml IMAGE.z64 KEY.json
+```
+
+It serves the second half of gate A1 of the
+[native builds proposal](../../docs/audits/2026-12-22-native-builds-proposal.md):
+on a keyed game at most 5% of the reported function starts are absent
+from the key, and no library function has a wrong name. Recall and
+unknown names are reported and not gated.
+
+A key is one JSON object:
+
+```json
+{"format": "pinch64-map-key", "version": 1, "functions": [
+  {"vram": 2147487744, "words": ["27bdffe8", "afbf0014"]},
+  {"vram": 2147487744, "words": ["3c028001"], "name": "NAME", "library": true}]}
+```
+
+- `vram` is the address where the function runs: an integer, word aligned.
+- `words` holds the function's first instruction words as the key's own
+  build has them. Each is eight lowercase hexadecimal digits. There are
+  at most eight, and there may be none.
+- `name` is optional text. `library` is optional and `false` when left
+  out. Mark the functions of the system library `true`.
+- A `name` that is given is not empty, and no word lies past the last
+  address.
+- Entries ascend by `vram`, and at one `vram` by their words, compared
+  word by word as numbers. An entry whose words begin another's comes
+  first. Two entries with one `vram` and the same words are
+  refused. So are other members, in an entry or beside `functions`, and a
+  key without a function.
+
+These rules are interpretations of the gate. Its owner has not yet
+accepted them. They were
+[proposed on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8056317911):
+
+- **Place.** A start is compared by its place and not by its address
+  alone. A reported start at an address is present in the key when the
+  key has a function at that address and the image holds each of that
+  function's words at `rom + (address - section vram)` and after. Two
+  overlays that run at one address are two key functions with different
+  words, and two starts in two sections of the map.
+- **Relocations.** A relocation that the map lists at one of those words
+  lets the field it rewrites differ. The rule is
+  [the reader's](#measure-the-share-of-a-run-inside-a-code-map): the same
+  three types on the same instruction kinds, and no credit under
+  `R_MIPS_32`. `through_relocation` counts the starts that are present
+  only so.
+- **Address only.** A key function without words matches every start at
+  its address. `by_address_only` counts the starts that only such a
+  function matches. They are present.
+- **Every start counts.** Each function of the map is one reported start,
+  whatever it came from, and the gated share counts them all.
+  `absent_share` is the absent starts over the reported ones, as an exact
+  fraction and as a percentage rounded down. The verdict passes when it
+  is at most `--threshold` (default 5), compared exactly.
+- **Kinds.** Where the map states a `basis` for its functions, as
+  [the builder](#build-a-code-map-from-retire-records) does, `kinds`
+  gives the same figure for each basis, and `unstated` for functions
+  without one. `without_call_elsewhere` gives it without the
+  `call_elsewhere` starts, which are the reader's rule and not the
+  program's. Both are reported and not gated. Both are `null` when no
+  function states a basis.
+- **Recall.** A key function is found when some reported start matches
+  it. One with words is not found by a start that holds other words at
+  its address. `key` gives the count and the share. It is not gated.
+- **Names.** Only key functions marked `library` that have a name are
+  compared. Each is compared with the name of every start that matches
+  it. A name of the form `func_XXXXXXXX_XXXXXXXX`, which the builder
+  writes, says nothing. The function is `wrong` when a start has another
+  name, `right` when a start has its name and none has another, `unknown`
+  when the starts have only builder names, and `not_reported` when no
+  start matches. Any `wrong` fails the verdict at every threshold.
+
+The output is one JSON object, `pinch64-map-key-check` version 1:
+`verdict`, `threshold_percent`, `reported`, `absent`, `absent_share`,
+`absent_share_percent`, `by_address_only`, `through_relocation`, `kinds`,
+`without_call_elsewhere`, `key` and `library_names`. `--list N` (off by
+default) adds `lowest_absent`: the N lowest absent starts as guest
+addresses. Exit status is 0 for pass, 1 for fail and 2 for usage or an
+input that cannot be checked.
+
+Known limits:
+
+- **A key is as good as the decompilation it came from.** A function
+  that the decompilation lacks is absent here though the game has it. A
+  key of another revision of the game matches by chance.
+- **The tool makes no key** and verifies none. Whoever holds a
+  decompilation writes the key from its symbols and its built image.
+- **A short map looks good.** A map that lists few starts, or large
+  functions, has few starts to be absent. The gate's wording allows
+  that. Only `recall`, which is not gated, shows it.
+- **A section without `rom` has no words.** A start there is present
+  only through a key function without words.
+- **Key words are compared past the function's end**, and past its
+  section's, in the image. Only relocations of the start's own section
+  apply to them.
+- **Few words say little.** A key function without words cannot tell
+  overlays apart, and a library function without words is compared with
+  the name of every start at its address. Short or common first words
+  match other code at the same address.
+- **A relocation is a claim of the map.** The check trusts it, as the
+  reader does.
+- **A name is compared only from the key's side.** A start that carries a
+  library function's name at a place where the key has another function
+  is not counted.
+- **Sizes are not compared.** The check is of starts.
+- Two functions of the map at one place, a section's image offset and an
+  address, are refused: one start would count twice. A `basis` that the
+  builder does not write is refused.
+- The image is read big-endian (z64). A byte-swapped or little-endian
+  cartridge image is refused. Nothing binds the image to the map or to
+  the key.
+
+Keys are private and stay out of Git, as do the map, the image and the
+output of a private game. The output holds counts and no name. Messages
+never repeat a path, a section name or a function name. `lowest_absent`
+names guest addresses. Report only authorized counts.
+
+The public control is `test_map_key.py`, on authored images with
+hand-counted expectations. One case checks a map that the builder made.
+
 ### Derive an image from guest memory
 
 A code map gives each function an offset in an image. A game that holds

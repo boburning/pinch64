@@ -207,6 +207,22 @@ def big_endian(image):
 EXACT, MASKED, UNVERIFIED = "exact", "masked", "unverified"
 
 
+def agreement(stored, word, kind):
+    """How the image word `stored` agrees with `word` under a relocation of
+    type `kind` at its address, or `None`."""
+    if kind == "R_MIPS_32":
+        return UNVERIFIED
+    if stored == word:
+        return EXACT
+    if kind is None:
+        return None
+    mask, opcodes = RELOCATIONS[kind]
+    # Equal opcodes follow from equal bits outside the field.
+    if (stored ^ word) & ~mask & U32 == 0 and stored >> 26 in opcodes:
+        return MASKED
+    return UNVERIFIED
+
+
 def score(record, sections, image):
     """Place every retired instruction and return the counts."""
     spans = sorted((first, end, s, f) for s, section in enumerate(sections)
@@ -220,16 +236,7 @@ def score(record, sections, image):
             return UNVERIFIED
         if delta is None or not 0 <= pc + delta <= len(image) - 4:
             return None
-        stored = int.from_bytes(image[pc + delta:pc + delta + 4], "big")
-        if stored == word:
-            return EXACT
-        if kind is None:
-            return None
-        mask, opcodes = RELOCATIONS[kind]
-        # Equal opcodes follow from equal bits outside the field.
-        if (stored ^ word) & ~mask & U32 == 0 and stored >> 26 in opcodes:
-            return MASKED
-        return UNVERIFIED
+        return agreement(int.from_bytes(image[pc + delta:pc + delta + 4], "big"), word, kind)
 
     active, following = [], 0
     placed, interior, reached = [], set(), set()
