@@ -1070,6 +1070,14 @@ selections reuse the same executable, that run covers both. A rebuild or
 different path runs the standalone suite too. The ignored full-disk room
 test always runs separately on a small tmpfs.
 
+The workspace step sets `PINCH64_PARALLEL_ROOM_TESTS=1` for four long
+loopback tests. They run one at a time in a child of the same test binary
+so another room can use SDL in the parent. The child must report exactly
+one pass for its own test. The chosen-port case excludes those children
+while releasing and rebinding its socket. For diagnosis run
+`cargo test --locked -p pinch64-player --lib player::room_tests` with the
+variable set, then unset it for the ordinary in-process path.
+
 For workspace lint and tests, `Required` checks `pinch64-slint` separately
 to avoid unifying its development features with other crates and compiling
 Cranelift again. The package currently has no default targets. Those commands
