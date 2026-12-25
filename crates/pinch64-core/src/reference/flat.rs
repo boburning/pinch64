@@ -675,8 +675,9 @@ impl Machine {
         self.flat_mode.engaged
     }
 
-    /// The timing contract that the runtime has, or will take over with. It
-    /// is a snapshot's own after a restore.
+    /// The timing contract that the runtime has, or will take over with. A
+    /// restore brings the snapshot's. [`Machine::set_flat_engine`] replaces it
+    /// unless the runtime already runs the guest.
     pub fn flat_contract(&self) -> Contract {
         self.flat_mode.contract
     }

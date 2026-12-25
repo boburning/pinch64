@@ -2096,6 +2096,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         pinch64_hybrid::report_thread_cpu();
     }
     let state_digest = lower_hex(&session.machine().state_digest());
+    // Reported only when it is not the runtime's own, so that a run under a
+    // setting shows it and other reports stay as they were.
+    #[cfg(feature = "hybrid")]
+    let flat_contract =
+        Some(session.machine().flat_contract()).filter(|contract| *contract != Default::default());
     // A halted session runs no further, so the machine is where it stopped.
     let cpu = session.machine().observe_cpu();
     let halt = halt.as_ref().map(|halt| {
@@ -2360,6 +2365,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 );
             }
             println!("State digest {state_digest}");
+            #[cfg(feature = "hybrid")]
+            if let Some(contract) = &flat_contract {
+                println!("Flat contract {contract:?}");
+            }
             #[cfg(feature = "native-rsp")]
             if let Some(stats) = rsp_blocks {
                 println!("RSP blocks {stats}");
@@ -2550,13 +2559,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if !options.vi_gamma_dither {
                 json["vi_gamma_dither"] = false.into();
             }
-            // Likewise, only when the runtime has a contract other than its own.
             #[cfg(feature = "hybrid")]
-            {
-                let contract = session.machine().flat_contract();
-                if contract != Default::default() {
-                    json["flat_contract"] = serde_json::json!(contract);
-                }
+            if let Some(contract) = &flat_contract {
+                json["flat_contract"] = serde_json::json!(contract);
             }
             if let Some(report) = checkpoint_report {
                 json["roundtrip"] = report;

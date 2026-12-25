@@ -1301,12 +1301,12 @@ fn a_wait_for_the_rdp_ends_the_same_around_drawing_pauses() {
 }
 
 /// Draws one thing a pass and waits for its Sync Full. S0 sums the Count
-/// that the waits take.
-fn timed_guest(modes: u32, corner: [u32; 2]) -> Vec<u32> {
+/// that the waits take. The RSP submits the commands with `by_rsp`.
+fn timed_guest(modes: u32, corner: [u32; 2], by_rsp: bool) -> Vec<u32> {
     let mut words = vec![mtc0(ZERO, STATUS)];
     let list = [
         [0x3f10_003f, 0x0020_0000],
-        [0x2d00_0000, (256 * 4) << 12 | 240 * 4],
+        [0x2d00_0000, ((256 * 4) << 12) | (240 * 4)],
         [modes, 0],
         corner,
         [0x2700_0000, 0],
@@ -1318,11 +1318,31 @@ fn timed_guest(modes: u32, corner: [u32; 2]) -> Vec<u32> {
     put(&mut words, 0xa010, 0, list.as_flattened());
     words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
     words.push(immediate(LUI, 0, T4, 0xa430));
+    let rsp = [
+        immediate(LUI, 0, 1, 0x10),
+        immediate(ORI, 1, 2, 64),
+        mtc0(1, 8),
+        mtc0(2, 9),
+        0x0d, // break
+        0,
+    ];
+    put(&mut words, 0xa400, 0x1000, &rsp);
     let pass = words.len();
-    words.extend(&SUBMIT_FILL[..4]);
+    let submit = if by_rsp {
+        words.extend([
+            immediate(LUI, 0, T1, 0xa408),
+            immediate(SW, T1, 0, 0),
+            immediate(LUI, 0, T1, 0xa404),
+            immediate(ADDIU, 0, T2, 5),
+        ]);
+        immediate(SW, T1, T2, 0x10) // clear halt and broke
+    } else {
+        words.extend(&SUBMIT_FILL[..4]);
+        SUBMIT_FILL[4]
+    };
     words.extend([
         mfc0(S2, COUNT),
-        SUBMIT_FILL[4],
+        submit,
         // Until MI_INTR has the RDP's bit.
         immediate(LW, T4, T3, 8),
         immediate(ANDI, T3, T3, 0x20),
@@ -1339,14 +1359,24 @@ fn timed_guest(modes: u32, corner: [u32; 2]) -> Vec<u32> {
     words
 }
 
+const TIMED_RECTANGLE: [u32; 2] = [0x3600_0000 | (256 * 4) << 12 | (64 * 4), 0];
+
 /// 256 by 64 pixels. In one-cycle mode the rows take (322 + 256 * 24) / 16
 /// ticks each, 25,864 in all.
 fn timed_rectangle() -> Vec<u32> {
-    timed_guest(0x2f00_0000, [0x3600_0000 | (256 * 4) << 12 | (64 * 4), 0])
+    timed_guest(0x2f00_0000, TIMED_RECTANGLE, false)
+}
+
+fn timed_by_rsp() -> Vec<u32> {
+    timed_guest(0x2f00_0000, TIMED_RECTANGLE, true)
 }
 
 fn timed_fill() -> Vec<u32> {
-    timed_guest(0x2f30_0000, [0x3600_0000 | (255 * 4) << 12 | (63 * 4), 0])
+    timed_guest(
+        0x2f30_0000,
+        [0x3600_0000 | (255 * 4) << 12 | (63 * 4), 0],
+        false,
+    )
 }
 
 /// A run of `guest` that takes `percent` of the reference's drawing time.
@@ -1390,12 +1420,14 @@ fn near(ticks: u64, expected: u64) {
 
 #[test]
 fn a_contract_scales_the_drawing_time_the_guest_sees() {
-    let mut whole = started(timed(timed_rectangle, 100));
-    let whole = pass_ticks(&mut whole);
-    let mut half = started(timed(timed_rectangle, 50));
-    near(whole - pass_ticks(&mut half), 25_864 / 2);
-    let mut none = started(timed(timed_rectangle, 0));
-    near(whole - pass_ticks(&mut none), 25_864);
+    for guest in [timed_rectangle, timed_by_rsp] {
+        let mut whole = started(timed(guest, 100));
+        let whole = pass_ticks(&mut whole);
+        let mut half = started(timed(guest, 50));
+        near(whole - pass_ticks(&mut half), 25_864 / 2);
+        let mut none = started(timed(guest, 0));
+        near(whole - pass_ticks(&mut none), 25_864);
+    }
 
     let mut filled = started(timed(timed_fill, 100));
     let filled = pass_ticks(&mut filled);
@@ -1446,6 +1478,26 @@ fn a_snapshot_keeps_its_drawing_time() {
         other.machine.restore(&snapshot);
         assert_eq!(other.machine.flat_contract().drawing_percent, taken);
         assert_eq!(other.digests(), run.digests());
+    }
+}
+
+/// No command comes before the takeover, so just after it two
+/// machines differ in their contracts alone.
+#[test]
+fn a_digest_tells_drawing_times_apart() {
+    let mut before = None;
+    for percent in [100, 50, 49] {
+        let mut run = timed(timed_rectangle, percent);
+        while run.machine.flat_engine().unwrap().1.engaged_at.is_none() {
+            let now = run.machine.observe_cpu().time.ticks();
+            run.run_until(GuestTime::from_ticks(now + 100));
+        }
+        assert_eq!(run.pauses, 0);
+        let state = (run.machine.observe_cpu(), run.machine.state_digest());
+        if let Some((cpu, digest)) = before.replace(state) {
+            assert_eq!(cpu, state.0);
+            assert_ne!(digest, state.1);
+        }
     }
 }
 

@@ -218,10 +218,11 @@ python3 -I research/pinch64-hybrid/tools/native_trial.py --binary target/release
 `PINCH64_HYBRID_RSP` for all of its runs. It takes no setting from the
 environment, and gives no verdict if a run reports another contract.
 
-The JSON report of `cartridge run` has `flat_contract`, with every value of the
-contract that the machine had at the end, unless that is the one described
-above. A state file brings the contract that it was saved under, and the
-variables do not change that.
+Both reports of `cartridge run` give the contract that the machine had at the
+end, with all its values, unless that is the one described above: as
+`flat_contract` in JSON and `Flat contract` in text. A state file saved while the runtime ran the
+guest keeps the contract that it was saved under, whatever the variables say.
+One saved while the core ran it takes theirs.
 
 A function's words are compared with RDRAM in parts of up to 1,024. One word
 that differs leaves its whole part to the interpreter, so a map whose
