@@ -8,10 +8,15 @@ export enum FolderAction { back, up, places, enter, use }
 export enum FolderStatus { reading, ready, unreadable, busy }
 export struct FolderView {
     showing: bool,
+    title: string,
+    // Choose a file, not a folder.
+    files: bool,
+    // Choose the folder that holds the games.
+    games: bool,
     // Empty for the places to start from.
     folder: string,
-    // The files in this folder that may be games.
-    games: int,
+    // The files to choose from here. For a folder, those that may be games.
+    count: int,
     status: FolderStatus,
     // Names this set of rows. An action from an earlier set is refused.
     key: string,
@@ -19,7 +24,7 @@ export struct FolderView {
     selected: int,
 }
 
-// Finds the games folder with a gamepad. A keyboard or mouse gets the
+// Finds a file or folder with a gamepad. A keyboard or mouse gets the
 // system's window for it.
 export component FolderPanel inherits Rectangle {
     in property <FolderView> folders;
@@ -35,7 +40,11 @@ export component FolderPanel inherits Rectangle {
         : root.folders.status == FolderStatus.unreadable ? @tr("Can’t open this folder.")
         : root.folders.status == FolderStatus.busy ? @tr("Other folders still don’t answer. Try this one again later.")
         : !root.inside ? @tr("Choose where to look.")
-        : root.folders.games > 0 ? @tr("{n} game file here" | "{n} game files here" % root.folders.games)
+        : root.folders.files ? (root.folders.count > 0 ? @tr("{n} file to choose" | "{n} files to choose" % root.folders.count)
+            : root.rows.length > 0 ? @tr("No files to choose here, only folders.")
+            : @tr("Nothing to choose here."))
+        : !root.folders.games ? (root.rows.length > 0 ? @tr("Open a folder, or use this one.") : @tr("No folders here."))
+        : root.folders.count > 0 ? @tr("{n} game file here" | "{n} game files here" % root.folders.count)
         : root.rows.length > 0 ? @tr("No game files here, only folders.")
         : @tr("No game files or folders here.");
 
@@ -87,7 +96,7 @@ export component FolderPanel inherits Rectangle {
                 spacing: 10px;
                 Text {
                     horizontal-alignment: Theme.reading;
-                    text: @tr("Choose your games folder");
+                    text: root.folders.title;
                     color: Theme.text;
                     font-size: 21px;
                     font-weight: 700;
@@ -121,7 +130,7 @@ export component FolderPanel inherits Rectangle {
                     VerticalLayout {
                         padding: Theme.high-contrast ? 2px : 3px;
                         list := GameList {
-                            accessible-label: @tr("Folders");
+                            accessible-label: root.folders.title;
                             accessible-description: root.status;
                             model: root.rows;
                             request-key: root.key;
@@ -140,10 +149,13 @@ export component FolderPanel inherits Rectangle {
                 // One row, or one column where the row does not fit.
                 Rectangle {
                     private property <length> gap: 8px;
-                    private property <length> spare: (self.width - 3 * self.gap - cancel.unwrapped-width
-                        - places.unwrapped-width - up.unwrapped-width - use.unwrapped-width) / 4;
+                    private property <length> spare: root.folders.files
+                        ? (self.width - 2 * self.gap - cancel.unwrapped-width - places.unwrapped-width - up.unwrapped-width) / 3
+                        : (self.width - 3 * self.gap - cancel.unwrapped-width
+                            - places.unwrapped-width - up.unwrapped-width - use.unwrapped-width) / 4;
                     private property <bool> stacked: self.spare < 0px;
-                    height: self.stacked ? use.y + use.height : cancel.height;
+                    height: !self.stacked ? cancel.height
+                        : root.folders.files ? up.y + up.height : use.y + use.height;
 
                     pure function row-x(start: length, size: length) -> length {
                         return self.stacked ? 0px : Theme.rtl ? self.width - start - size : start;
@@ -189,9 +201,11 @@ export component FolderPanel inherits Rectangle {
                         width: parent.stacked ? parent.width : self.unwrapped-width + parent.spare;
                         x: parent.row-x(cancel.width + parent.gap + places.width + parent.gap + up.width + parent.gap, self.width);
                         y: parent.stacked ? up.y + up.height + parent.gap : 0px;
+                        // A press on a file's row chooses it.
+                        visible: !root.folders.files;
                         caption: @tr("Use this folder");
                         description: root.folders.folder;
-                        enabled: root.enabled && root.inside && root.ready;
+                        enabled: root.enabled && root.inside && root.ready && !root.folders.files;
                         revision: root.key;
                         primary: true;
                         clicked => { root.action(FolderAction.use, 0, root.key); }

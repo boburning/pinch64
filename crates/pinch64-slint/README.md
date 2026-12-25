@@ -179,16 +179,18 @@ entry, whatever their byte order or archive. Highlight a game with Up or Down
 and press Enter to open it, as if you had picked its file. An archive with
 several games is one entry and asks which one to play.
 
-**Choose folder…** opens the system's folder window. When you press it with
-the first gamepad, which can't work that window, Pinch64 shows its own list of
-folders instead. It starts in the folder in use, or else lists your home
-folder and the drives that are connected. The bottom face button opens the
-highlighted folder, and **Up one folder** goes back. **Other places** leads to
-your home folder and the drives from anywhere. **Use this folder** chooses the
-folder whose name is shown, and Back or **Cancel** changes nothing. Hidden
-folders are left out. A link shows as a folder, even if it leads nowhere. The
-games list looks in the folders below too, but does not follow links to other
-folders.
+**Choose folder…** opens the system's folder window. When you press it with the
+first gamepad, which can't work that window, Pinch64 shows its own list
+instead, as it does for every other file or folder a gamepad asks for. It
+starts in the folder in use, or else lists your home folder and the drives that
+are connected. The bottom face button opens the highlighted folder, and **Up
+one folder** goes back. **Other places** leads to your home folder and the
+drives from anywhere. **Use this folder** chooses the folder whose name is
+shown. When you need a file, the ones you can choose come after the folders,
+and the bottom face button chooses one. Back or **Cancel** changes nothing.
+Hidden folders are left out. A link shows as a folder, even if it leads
+nowhere. The games list looks in the folders below too, but does not follow
+links to other folders.
 
 Type in **Search games** to filter the list by file and folder name. Every
 word must match, in any order and case. File endings count only with their
@@ -572,16 +574,17 @@ read as walking instead of running. It leaves gamepads alone. If you updated
 and your keys already use that key, they stay, and **Half tilt** takes a free
 letter. The Keyboard panel shows which.
 
-Use Back on controller 1 to pause. On Home and in the pause menu, use the
-D-pad to move focus, the bottom face button to choose an action and Back to
-leave a page. So you can start a recent game or one from your games folder
-without a keyboard. Hold a direction to keep moving. In the folder's list, up
-and down choose a game, and left and right leave the list. On pages with more
-to read, such as **Game setup…**, up and down scroll, and left and right move
-focus. The system's own file windows, such as the one of **Open game**, need a
-keyboard or mouse. If you scroll a focused button out of view, pressing Enter,
-Space or the bottom face button brings it back into view. Release and press
-again to use it.
+Use Back on controller 1 to pause. On Home and in the pause menu, use the D-pad
+to move focus, the bottom face button to choose an action and Back to leave a
+page. So you can start a recent game or one from your games folder without a
+keyboard. Hold a direction to keep moving. In the folder's list, up and down
+choose a game, and left and right leave the list. On pages with more to read,
+such as **Game setup…**, up and down scroll, and left and right move focus.
+When a gamepad asks for a file or folder, as with **Open game**, Pinch64 shows
+its own list instead of the system's window. Only saving a problem report still
+needs a keyboard or mouse. If you scroll a focused button out of view, pressing
+Enter, Space or the bottom face button brings it back into view. Release and
+press again to use it.
 
 On Home, **Gamepads…** lets you set **Pause on disconnect**. To identify,
 move or adjust a gamepad, open **Gamepads…** while paused. Tilt the left

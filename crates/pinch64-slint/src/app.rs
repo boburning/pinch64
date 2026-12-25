@@ -363,7 +363,7 @@ impl Desktop {
         let (state, window) = weak();
         ui.on_folder_action(move |action, row, key| {
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
-                state.borrow_mut().folder_action(&ui, action, row, &key);
+                Self::folder_action(&state, &ui, action, row, &key);
             }
         });
         let (state, window) = weak();
@@ -643,7 +643,10 @@ impl Desktop {
 
     /// Whether what the player does in this window can still act.
     fn attended(&self) -> bool {
-        self.focused && !self.picking && !self.closing && self.view.problem != Problem::Worker
+        self.focused
+            && !self.native_picker()
+            && !self.closing
+            && self.view.problem != Problem::Worker
     }
 
     fn context(&self) -> Context {
@@ -1300,7 +1303,7 @@ impl Desktop {
         self.project(ui);
         self.menu.sample(
             devices,
-            self.focused && !self.picking && !self.closing,
+            self.focused && !self.native_picker() && !self.closing,
             self.modifiers,
             &mut self.view.menu_commands,
         );
@@ -1497,8 +1500,9 @@ impl Desktop {
         if self.library.project(ui, self.window_active(ui)) {
             self.menu.invalidate();
         }
-        if !self.library.showing() && self.folders.showing() {
-            self.folders.close();
+        if self.closing && self.folders.showing() {
+            self.folders.abandon();
+            self.picking = false;
         }
         if self.folders.project(ui) {
             self.menu.invalidate();

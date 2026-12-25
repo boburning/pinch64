@@ -1325,7 +1325,13 @@ fn compact_games_folder_reveals_each_action() {
 #[test]
 fn compact_folder_choice_reveals_each_action() {
     testing_backend();
-    for size in [22., 35., 56.] {
+    for (size, files) in [
+        (22., false),
+        (35., false),
+        (56., false),
+        (22., true),
+        (56., true),
+    ] {
         let ui = AppWindow::new().unwrap();
         ui.window().set_size(LogicalSize::new(420., 400.));
         ui.set_text_size(size);
@@ -1344,10 +1350,12 @@ fn compact_folder_choice_reveals_each_action() {
         ui.set_folders(crate::FolderView {
             showing: true,
             folder: "/run/media/deck/A long name/Games".into(),
-            games: 12,
+            title: "Choose the game this patch is for".into(),
+            files,
+            count: 12,
             status: crate::FolderStatus::Ready,
             key: "1".into(),
-            selected: 0,
+            ..Default::default()
         });
         ui.show().unwrap();
         draw(&ui);
@@ -1358,7 +1366,10 @@ fn compact_folder_choice_reveals_each_action() {
             .next()
             .unwrap();
         assert_eq!(row.accessible_item_selected(), Some(true), "{size}");
-        for name in ["Cancel", "Other places", "Up one folder", "Use this folder"] {
+        for name in ["Cancel", "Other places", "Up one folder"]
+            .into_iter()
+            .chain((!files).then_some("Use this folder"))
+        {
             keystroke(&ui, Key::Tab);
             draw(&ui);
             within_scroll(&ui, "FolderPanel", name);
