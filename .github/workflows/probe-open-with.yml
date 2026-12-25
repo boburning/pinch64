@@ -51,16 +51,11 @@ jobs:
             'cu offer' = { param($e, $o) MakeClass $cu $o other; Offer $cu $e $o }
           }
           $ways = [ordered]@{
-            'offer' = { param($e, $o, $w, $a) MakeClass $cu $w own; Offer $cu $e $w }
-            'offer+other' = { param($e, $o, $w, $a) MakeClass $cu $w own; Offer $cu $e $o; Offer $cu $e $w }
-            'supported types' = { param($e, $o, $w, $a) Text "$cu\Applications\own.exe\shell\open\command" "`"$dir\own.exe`" /c echo own>`"%1.out`""; $k = "$cu\Applications\own.exe\SupportedTypes"; if (!(Test-Path $k)) { New-Item $k -Force | Out-Null }; New-ItemProperty -LiteralPath $k -Name $e -Value '' -Force | Out-Null }
-            'open with list' = { param($e, $o, $w, $a) Text "$cu\Applications\own.exe\shell\open\command" "`"$dir\own.exe`" /c echo own>`"%1.out`""; New-Item "$cu\$e\OpenWithList\own.exe" -Force | Out-Null }
+            'silent offer' = { param($e, $o, $w, $a) MakeClass $cu $w own; New-ItemProperty -LiteralPath "$cu\$w" -Name AllowSilentDefaultTakeOver -PropertyType None -Value ([byte[]]@()) -Force | Out-Null; Offer $cu $e $w }
           }
           foreach ($other in $others.Keys) {
             foreach ($way in $ways.Keys) {
-              if ($other -eq 'none' -and $way -eq 'offer+other') { continue }
               foreach ($name in 'Aown', 'Zown') {
-                if ($name -eq 'Zown' -and $way -notlike 'offer*') { continue }
                 $n++; $e = ".probe$n"; $o = "Mother.$n"; $w = "$name.$n"
                 & $others[$other] $e $o; Tell
                 Show "$n $other" $e
