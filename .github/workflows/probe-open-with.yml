@@ -1,0 +1,72 @@
+name: Probe open with (temporary, not for merge)
+on:
+  pull_request:
+    paths: [".github/workflows/probe-open-with.yml"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Measure what opens a type
+        shell: pwsh
+        run: |
+          Add-Type -TypeDefinition @'
+          using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+          [ComImport, Guid("973810ae-9599-4b88-9e4d-6ee98c9552da"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+          public interface IEnumH { [PreserveSig] int Next(uint c, [MarshalAs(UnmanagedType.Interface)] out IH h, out uint n); }
+          [ComImport, Guid("F04061AC-1659-4a3f-A954-775AA57FC083"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+          public interface IH { [PreserveSig] int GetName([MarshalAs(UnmanagedType.LPWStr)] out string s); [PreserveSig] int GetUIName([MarshalAs(UnmanagedType.LPWStr)] out string s); }
+          public static class P {
+            [DllImport("shlwapi.dll", CharSet=CharSet.Unicode)] static extern int AssocQueryStringW(uint f, int s, string a, string e, StringBuilder o, ref uint n);
+            [DllImport("shell32.dll")] public static extern void SHChangeNotify(int e, uint f, IntPtr a, IntPtr b);
+            [DllImport("shell32.dll", CharSet=CharSet.Unicode)] static extern int SHAssocEnumHandlers(string e, int f, out IEnumH h);
+            public static string Q(int s, string e) { var b = new StringBuilder(1024); uint n = 1024; int r = AssocQueryStringW(0x420, s, e, null, b, ref n); return r == 0 ? b.ToString() : "0x" + r.ToString("x"); }
+            public static string L(string e) { IEnumH h; int r = SHAssocEnumHandlers(e, 1, out h); if (r != 0) return "0x" + r.ToString("x"); var l = new List<string>(); IH i; uint n; while (h.Next(1, out i, out n) == 0 && n == 1) { string s; i.GetName(out s); l.Add(System.IO.Path.GetFileName(s)); } return string.Join(",", l); }
+          }
+          '@
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP\p"
+          Copy-Item C:\Windows\System32\cmd.exe "$dir\other.exe"; Copy-Item C:\Windows\System32\cmd.exe "$dir\own.exe"
+          $cu = 'HKCU:\Software\Classes'; $lm = 'HKLM:\Software\Classes'
+          function Text($key, $text) { New-Item -Path $key -Force | Out-Null; Set-ItemProperty -LiteralPath $key -Name '(default)' -Value $text }
+          function Offer($root, $ext, $id) { $k = "$root\$ext\OpenWithProgids"; if (!(Test-Path $k)) { New-Item $k -Force | Out-Null }; New-ItemProperty -LiteralPath $k -Name $id -PropertyType None -Value ([byte[]]@()) -Force | Out-Null }
+          function Default($root, $ext, $id) { if (!(Test-Path "$root\$ext")) { New-Item "$root\$ext" -Force | Out-Null }; Set-ItemProperty -LiteralPath "$root\$ext" -Name '(default)' -Value $id }
+          function Cls($root, $id, $exe) { Text "$root\$id" "$id file"; Text "$root\$id\shell\open\command" "`"$dir\$exe.exe`" /c echo $exe>`"%1.out`"" }
+          function Tell { [P]::SHChangeNotify(0x08000000, 0x1000, 0, 0) }
+          function Run($ext) {
+            $f = "$dir\game$ext"; Set-Content $f x; Remove-Item "$f.out" -ErrorAction Ignore
+            try { Start-Process $f -ErrorAction Stop } catch { return "error $($_.Exception.Message.Split([char]10)[0])" }
+            foreach ($i in 1..10) { Start-Sleep -Milliseconds 200; if (Test-Path "$f.out") { return (Get-Content "$f.out").Trim() } }
+            'nothing'
+          }
+          function Show($what, $ext) { "{0,-34} progid={1} exe={2} list={3} run={4}" -f $what, [P]::Q(20, $ext), (Split-Path -Leaf ([P]::Q(2, $ext))), [P]::L($ext), (Run $ext) }
+          $n = 0
+          $others = [ordered]@{
+            'none' = { param($e, $o) }
+            'cu default' = { param($e, $o) Cls $cu $o other; Default $cu $e $o }
+            'cu default+offer' = { param($e, $o) Cls $cu $o other; Default $cu $e $o; Offer $cu $e $o }
+            'lm default' = { param($e, $o) Cls $lm $o other; Default $lm $e $o }
+            'lm default+offer' = { param($e, $o) Cls $lm $o other; Default $lm $e $o; Offer $lm $e $o }
+            'cu offer' = { param($e, $o) Cls $cu $o other; Offer $cu $e $o }
+          }
+          $ways = [ordered]@{
+            'offer' = { param($e, $o, $w, $a) Cls $cu $w own; Offer $cu $e $w }
+            'offer+other' = { param($e, $o, $w, $a) Cls $cu $w own; Offer $cu $e $o; Offer $cu $e $w }
+            'supported types' = { param($e, $o, $w, $a) Text "$cu\Applications\own.exe\shell\open\command" "`"$dir\own.exe`" /c echo own>`"%1.out`""; $k = "$cu\Applications\own.exe\SupportedTypes"; if (!(Test-Path $k)) { New-Item $k -Force | Out-Null }; New-ItemProperty -LiteralPath $k -Name $e -Value '' -Force | Out-Null }
+            'open with list' = { param($e, $o, $w, $a) Text "$cu\Applications\own.exe\shell\open\command" "`"$dir\own.exe`" /c echo own>`"%1.out`""; New-Item "$cu\$e\OpenWithList\own.exe" -Force | Out-Null }
+          }
+          foreach ($other in $others.Keys) {
+            foreach ($way in $ways.Keys) {
+              if ($other -eq 'none' -and $way -eq 'offer+other') { continue }
+              foreach ($name in 'Aown', 'Zown') {
+                if ($name -eq 'Zown' -and $way -notlike 'offer*') { continue }
+                $n++; $e = ".probe$n"; $o = "Mother.$n"; $w = "$name.$n"
+                & $others[$other] $e $o; Tell
+                Show "$n $other" $e
+                & $ways[$way] $e $o $w; Tell
+                Show "$n   + $way ($name)" $e
+                Remove-Item "$cu\Applications\own.exe" -Recurse -ErrorAction Ignore
+              }
+            }
+          }
