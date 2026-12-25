@@ -422,11 +422,12 @@ another use, that stays, and the volume key took a free one. The Keyboard panel
 shows which.
 
 When you switch to another window, the game pauses, because its controls only
-work while the player has the focus. It goes on when you come back. If a gamepad
-with **Pause on disconnect** went missing meanwhile, you get the pause menu
-instead. To let a game run beside other work, set **In another window** in the
-pause menu to **Keep playing**. This is saved in the profile and applies to every
-game. Two-player games and frame advance don't pause this way.
+work while the player has the focus. It goes on when you come back. You get the
+pause menu instead if gamepad 1 went missing meanwhile with **Pause on
+disconnect** on, or if a memory card needs your attention. To let a game run
+beside other work, set **In another window** in the pause menu to **Keep
+playing**. This is saved in the profile and applies to every game. Games over
+the network and frame advance don't pause this way.
 
 While a game plays, the player asks the system to keep the screen on, because
 computers don't count a gamepad as activity. When you pause, hold the game for

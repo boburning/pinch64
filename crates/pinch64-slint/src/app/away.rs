@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use pinch64_player::{Action, Observation, Pending, Phase};
 use slint::{ComponentHandle, SharedString};
 
-use super::quick::primary_missing;
+use super::quick::{NOTICE, primary_missing};
 use crate::{AppWindow, PlayerMessages};
 
 /// Some desktops take the focus for a moment, such as to show a message.
@@ -115,6 +115,14 @@ impl super::Desktop {
             && !self.player.request(action)
         {
             self.away.stage = Stage::None;
+        }
+        // Nobody is reading: a notice from before is there on return.
+        let now = Instant::now();
+        if self.away.hides_menu()
+            && let Some((_, until)) = &mut self.notice
+            && *until > now
+        {
+            *until = (*until).max(now + NOTICE);
         }
     }
 
@@ -254,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn the_setting_a_room_and_a_stopped_game_are_left_alone() {
+    fn a_busy_game_and_a_stopped_game_are_left_alone() {
         let mut away = Away::default();
         away.focus(false, at(0));
         let busy = View {
@@ -269,5 +277,55 @@ mod tests {
         };
         assert!(away.next(stopped, at(9_000)).is_none());
         assert!(!away.hides_menu());
+    }
+    #[test]
+    fn the_window_hides_the_pause_menu_and_keeps_a_notice_while_away() {
+        use slint::winit_030::winit::event::WindowEvent;
+        i_slint_backend_testing::init_no_event_loop();
+        let root = tempfile::tempdir().unwrap();
+        let ui = AppWindow::new().unwrap();
+        let startup = crate::startup::Startup {
+            profile: root.path().to_owned(),
+            brand: None,
+            game: None,
+            portable: false,
+            exit_after_game: false,
+            fullscreen: false,
+            add_on: None,
+        };
+        let app = super::super::Desktop::connect(&ui, startup).unwrap();
+        {
+            let desktop = &mut *app.borrow_mut();
+            desktop.event(&ui, &WindowEvent::Focused(false));
+            assert!(desktop.away.left.is_some());
+            desktop.view.phase = Phase::Playing;
+            desktop.tell("State saved".into());
+            desktop.view.phase = Phase::Paused;
+            desktop.away.stage = Stage::Paused {
+                primary_missing: false,
+            };
+            desktop.notice.as_mut().unwrap().1 = Instant::now() + Duration::from_millis(200);
+            desktop.follow_focus();
+            desktop.project(&ui);
+            let screen = ui.get_screen();
+            assert!(screen.quick && screen.waiting && screen.paused);
+            assert_eq!(screen.notice, "Paused while you are in another window");
+            std::thread::sleep(Duration::from_millis(250));
+            desktop.away.stage = Stage::Resuming;
+            desktop.view.phase = Phase::Playing;
+            desktop.project(&ui);
+            assert_eq!(ui.get_screen().notice, "State saved");
+            // Closing asks its questions in the pause menu.
+            desktop.view.phase = Phase::Paused;
+            desktop.closing = true;
+            desktop.follow_focus();
+            desktop.project(&ui);
+            assert!(!ui.get_screen().quick);
+            desktop.closing = false;
+            desktop.event(&ui, &WindowEvent::Focused(true));
+            assert!(desktop.away.left.is_none());
+            desktop.view.phase = Phase::Home;
+        }
+        super::super::Desktop::finish(app).unwrap();
     }
 }

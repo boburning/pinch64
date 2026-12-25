@@ -16,7 +16,7 @@ use super::progress;
 use crate::{AppWindow, Intent, PlayerMessages, StateSlotText};
 
 /// How long a notice stays over the game.
-const NOTICE: Duration = Duration::from_secs(2);
+pub(super) const NOTICE: Duration = Duration::from_secs(2);
 /// The same for one that offers something to do.
 pub(super) const OFFER: Duration = Duration::from_secs(6);
 
@@ -335,6 +335,7 @@ impl super::Desktop {
     /// "State saved". Blocked progress and a stopped game come first.
     pub(super) fn warn_unkept(&mut self, ui: &AppWindow) {
         if self.quick.is_some()
+            || self.away.hides_menu()
             || self.view.pending != Pending::None
             || self.view.save_blocked
             || self.view.phase == Phase::Interrupted

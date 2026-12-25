@@ -1282,6 +1282,7 @@ impl Desktop {
 
     fn warn_unwritable(&mut self) {
         if self.view.phase == Phase::Playing
+            && !self.away.hides_menu()
             && let Some(warning) = self.unwritable.take()
         {
             self.tell_for(warning, quick::OFFER);

@@ -568,8 +568,8 @@ Version 1 files, without sound or keys, and version 2 and 3 files, without
 hotkeys or shortcuts, still load with the defaults they lack. So do version 4
 files, without the GameShark button, version 5 files, without the next state
 slot, version 6 files, without the volume keys, and version 7 files, without
-`background`, which lets a game go on while another window has the focus. If a default of those is
-taken, that control gets the first free function key or gamepad source
+`background`, which lets a game go on while another window has the focus. If a
+default of those is taken, that control gets the first free function key or gamepad source
 instead, so no older control moves. A version 2 speed key saved as F1, F2 or
 F10, which became default hotkeys, loads as that control's default, or the
 other default if that one is taken, until the next speed save writes it. A
