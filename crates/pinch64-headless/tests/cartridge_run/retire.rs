@@ -1268,3 +1268,165 @@ fn the_builder_finds_the_functions_of_compiled_code() {
     assert_eq!(share["image"], "derived, unverified");
     assert_eq!(share["functions"]["excluded"], 0, "{share}");
 }
+
+/// Run `tools/bench/explore.py`: its exit status, output and errors, or
+/// `None` where there is no python3 to run it with.
+fn explore(arguments: &[&str]) -> Option<(i32, String, String)> {
+    let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/bench/explore.py");
+    assert!(tool.is_file(), "{}", tool.display());
+    let output = Command::new("python3")
+        .args(["-I", "-B"])
+        .arg(&tool)
+        .arg(arguments[0])
+        .args(["--binary", env!("CARGO_BIN_EXE_pinch64"), "--no-render"])
+        .args(&arguments[1..])
+        .output();
+    let output = match output {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "python3 is needed to run tools/bench/explore.py"
+            );
+            eprintln!("SKIPPED: no python3 to run tools/bench/explore.py with");
+            return None;
+        }
+        Err(error) => panic!("python3: {error}"),
+    };
+    Some((
+        output.status.code().expect("an exit status"),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    ))
+}
+
+/// The explorer on the exact machine. The control guest does all of its
+/// work by request 8 whatever the controller holds and then idles, so the
+/// start segment retires everything and no later segment adds a pair.
+/// Two runs with one seed agree to the byte, and a second process that
+/// plays the kept script from boot gets the record and the memory that
+/// the explorer got from its snapshots.
+#[test]
+fn the_explorer_replays_from_its_seed_and_from_boot() {
+    let scratch = Scratch::new("retire-explore");
+    let rom = scratch.file("control.z64", &control_image());
+    let rom_arg = rom.to_str().unwrap();
+    let run = |work: &Path, seed: &str| {
+        explore(&[
+            "run",
+            "--work",
+            work.to_str().unwrap(),
+            "--seed",
+            seed,
+            "--rounds",
+            "3",
+            "--fields",
+            "6",
+            "--start-fields",
+            "12",
+            "--keep",
+            "1",
+            rom_arg,
+        ])
+    };
+    let first_work = scratch.0.join("first");
+    let Some((status, first, errors)) = run(&first_work, "4") else {
+        return;
+    };
+    assert_eq!((status, errors.as_str()), (0, ""), "{first}");
+    let (status, second, _) = run(&scratch.0.join("second"), "4").unwrap();
+    assert_eq!(status, 0);
+    assert_eq!(second, first);
+    let manifest: Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(manifest["format"], "pinch64-explore");
+    assert_eq!(manifest["image_sha256"], sha256_hex(&control_image()));
+    assert_eq!(manifest["trials"], 3);
+    assert_eq!(manifest["fields_run"], 12 + 3 * 6);
+    let nodes = manifest["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 1, "{first}");
+    assert_eq!(nodes[0]["start"], 0);
+    assert_eq!(nodes[0]["end"], 11);
+    // Another seed tries other inputs. This guest reads none of them.
+    let (_, other, _) = run(&scratch.0.join("other"), "5").unwrap();
+    let other: Value = serde_json::from_str(&other).unwrap();
+    assert_eq!(other["nodes"], manifest["nodes"]);
+
+    // The kept record is the one a plain run from boot writes, and the
+    // builder maps it with every retirement inside.
+    let node = first_work.join("nodes/0000");
+    let script = node.join("input.script");
+    let kept = std::fs::read(node.join("retire.json")).unwrap();
+    assert_eq!(nodes[0]["record_sha256"], sha256_hex(&kept));
+    let again = scratch.0.join("again.retire.json");
+    let script_arg = script.to_str().unwrap();
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "12",
+            "--input",
+            script_arg,
+            "--retire-record",
+            again.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{report}");
+    assert_eq!(std::fs::read(&again).unwrap(), kept);
+    let built = scratch.0.join("built.toml");
+    let summary = map_build(&[], &rom, &[&again], &built).unwrap();
+    assert_eq!(summary["own_records"]["share"], "1/1");
+
+    // The derived image is the cartridge and guest memory after the
+    // start segment. A run from boot reports the same digest for it.
+    let derived = scratch.0.join("derived.z64");
+    let (status, layout, errors) = explore(&[
+        "image",
+        "--work",
+        first_work.to_str().unwrap(),
+        "--out",
+        derived.to_str().unwrap(),
+        rom_arg,
+    ])
+    .unwrap();
+    assert_eq!((status, errors.as_str()), (0, ""), "{layout}");
+    let layout: Value = serde_json::from_str(&layout).unwrap();
+    let parts = layout["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 1, "{layout}");
+    assert_eq!(parts[0]["node"], 0);
+    assert_eq!(parts[0]["fields"], 12);
+    assert_eq!(parts[0]["offset"], control_image().len());
+    assert_eq!(parts[0]["bytes"], 0x40_0000);
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "12",
+            "--input",
+            script_arg,
+            "--memory",
+            "0:0x400000",
+        ],
+    );
+    assert!(output.status.success(), "{report}");
+    assert_eq!(parts[0]["sha256"], report["memory"][0]["sha256"]);
+    let image = std::fs::read(&derived).unwrap();
+    assert_eq!(layout["sha256"], sha256_hex(&image));
+    assert_eq!(image[..control_image().len()], control_image()[..]);
+    // The payload ran from RDRAM, so memory holds its retired words and
+    // overlay B, the last one loaded, at the overlay's address.
+    let word = |physical: u32| {
+        let at = control_image().len() + physical as usize;
+        u32::from_be_bytes(image[at..at + 4].try_into().unwrap())
+    };
+    let code = code();
+    assert_eq!(word(at(F1) - 0x8000_0000), code[F1 as usize]);
+    assert_eq!(word(at(LINKED) - 0x8000_0000), jal(at(F1)));
+    assert_eq!(word(OVERLAY - 0x8000_0000), B[0]);
+    // Overlay A's three words are gone from memory, as is boot code that
+    // ran in RDRAM before the payload: the layout counts both.
+    assert!(number(&layout["memory_pairs_in_no_part"]) >= 3, "{layout}");
+    assert!(
+        number(&layout["memory_pairs_in_no_part"]) < number(&layout["memory_pairs"]) / 2,
+        "{layout}"
+    );
+}
