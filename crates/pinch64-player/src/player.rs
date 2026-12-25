@@ -6944,10 +6944,19 @@ mod tests {
         assert_eq!(home(&mut player, Pending::Opening).0, None);
         let opening = (Some(ControllerMenu::Opening), true);
         assert_eq!(home(&mut player, Pending::Opening), opening);
-        assert_eq!(
-            menu_command(ControllerMenu::Opening, Button::Back),
-            MenuCommand::TogglePause
-        );
+        for button in [
+            Button::Back,
+            Button::South,
+            Button::DPadUp,
+            Button::DPadDown,
+            Button::DPadLeft,
+            Button::DPadRight,
+        ] {
+            assert_eq!(
+                menu_command(ControllerMenu::Opening, button),
+                menu_command(ControllerMenu::Pause, button)
+            );
+        }
         player.set_home_activate(false);
         assert_eq!(home(&mut player, Pending::Opening), opening);
         assert_eq!(home(&mut player, Pending::Recovering).0, None);
@@ -6961,8 +6970,13 @@ mod tests {
             for _ in 0..2 {
                 home(&mut player, Pending::Opening);
             }
-            player.set_home_activate(activate);
             assert_eq!(player.sample_menu(phase, Pending::None).0, None);
+            // The window tells of a launch failure after that first look.
+            player.set_home_activate(activate);
+            assert_eq!(
+                player.sample_menu(phase, Pending::None).0.is_none(),
+                activate
+            );
             assert!(player.sample_menu(phase, Pending::None).0.is_some());
         }
         player.set_home_activate(false);
