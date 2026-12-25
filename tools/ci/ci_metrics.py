@@ -166,12 +166,14 @@ def observe(run, jobs, contract):
     classify(row, jobs, steps, contract)
     if attempt != 1:
         return row
-    if state == "failure":
+    # Cancellation can supersede a run after a job has already failed.
+    if state in ("failure", "cancelled"):
         failed = [(s["completed_at"], j["id"], s["name"]) for j, s in steps
                   if s["conclusion"] == "failure" and s["completed_at"]]
         if failed:
             stamp, job, step = min(failed)
-            last = max(j["completed_at"] or "" for j in active)
+            ends = [j["completed_at"] for j in active]
+            last = max(ends) if all(ends) else None
             row["first_failure"] = dict(job=job, step=step, seconds=seconds(run["created_at"], stamp),
                                         to_last_job=seconds(stamp, last))
     if state == "success" and "limit" not in row:
@@ -198,10 +200,12 @@ def workflows(rows):
     for r in rows:
         by_workflow[f"{r['event']} {r['path']}"].append(r)
     for key, group in sorted(by_workflow.items()):
-        success = defaultdict(list)
+        success, failures = defaultdict(list), defaultdict(list)
         for r in group:
             if r["completed_at"]:
                 success[r["scope"]].append(r)
+            if "first_failure" in r:
+                failures[r["state"]].append(r["first_failure"]["seconds"])
         yield key, {
             "runs": len(group), "outcomes": Counter(r["state"] for r in group),
             "limits": Counter(r["limit"] for r in group if "limit" in r),
@@ -214,8 +218,8 @@ def workflows(rows):
                 for scope, runs in success.items()},
             "success_runner_seconds": {
                 scope: distribution(r["work"] for r in runs) for scope, runs in success.items()},
-            "first_failed_step_seconds": distribution(
-                r["first_failure"]["seconds"] for r in group if "first_failure" in r),
+            "first_failed_step_seconds": distribution(failures["failure"]),
+            "cancelled_first_failed_step_seconds": distribution(failures["cancelled"]),
         }
 
 
@@ -268,7 +272,7 @@ def summary(rows, merges, history):
         "shadow": Counter(r["shadow"] for r in rows if "shadow" in r),
         "inspect": [{k: v for k, v in r.items() if k != "queue"} for r in rows
                     if r.get("shadow") in ("site", "tool", "ambiguous", "unknown", "absent") or
-                    r["state"] not in ("success", "cancelled") or "limit" in r],
+                    r["state"] not in ("success", "cancelled") or "first_failure" in r or "limit" in r],
         "main_coverage": Counter(d["coverage"] for d in deliveries_seen),
         "merge_seconds": {key: distribution(d.get(key) for d in deliveries_seen)
                           for key in ("lead", "observed", "residual", "delay")},

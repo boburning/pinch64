@@ -152,6 +152,40 @@ class Metrics(unittest.TestCase):
         self.assertIsNone(stopped["completed_at"])
         self.assertEqual(next(metrics.workflows([stopped]))[1]["cancelled_run_seconds"], 50)
 
+    def test_cancellation_keeps_an_earlier_failed_step_in_its_own_series(self):
+        # Run 51719249872 failed lint at +117 s. Required failed later.
+        lint = "2026-12-24T00:11:57Z"
+        end = "2026-12-24T00:24:23Z"
+        failed = dict(NATIVE, conclusion="failure", completed_at=lint, steps=[
+            dict(name="Lint the workspace", conclusion="failure", completed_at=lint)])
+        last = dict(REQUIRED, conclusion="failure", completed_at=end, steps=[
+            dict(name="Require", conclusion="failure", completed_at=end)])
+        row = metrics.observe(dict(RUN, conclusion="cancelled"), [SELECT, last, failed], CONTRACT)
+        report = metrics.summary([row], [MERGE], [TIP, SQUASH])
+        data = report["workflows"]["push .github/workflows/ci.yml"]
+        self.assertEqual(data["outcomes"], {"cancelled": 1})
+        self.assertEqual(data["cancelled_run_seconds"], data["runner_seconds"])
+        self.assertEqual(data["first_failed_step_seconds"], {"n": 0})
+        self.assertEqual(data["cancelled_first_failed_step_seconds"], {"n": 1, "p50": 117, "max": 117})
+        self.assertEqual(report["inspect"][0]["first_failure"],
+                         dict(job=2, step="Lint the workspace", seconds=117, to_last_job=746))
+        self.assertEqual(report["main_coverage"], {"pending": 1})
+        untimed = dict(REQUIRED, conclusion="cancelled", completed_at=None, steps=[])
+        partial = metrics.observe(dict(RUN, conclusion="cancelled"), [SELECT, failed, untimed], CONTRACT)
+        self.assertEqual(partial["first_failure"]["seconds"], 117)
+        self.assertIsNone(partial["first_failure"]["to_last_job"])
+
+    def test_cancelled_step_and_rerun_do_not_supply_failure_times(self):
+        run = dict(RUN, conclusion="cancelled")
+        step = dict(NATIVE["steps"][0], conclusion="cancelled")
+        cancelled = dict(NATIVE, conclusion="cancelled", steps=[step])
+        failed = dict(NATIVE, conclusion="failure", steps=[dict(step, conclusion="failure")])
+        for source, jobs in ((run, [SELECT, cancelled, REQUIRED]),
+                             (dict(run, run_attempt=2), [SELECT, failed, dict(REQUIRED, run_attempt=2)])):
+            row = metrics.observe(source, jobs, CONTRACT)
+            self.assertNotIn("first_failure", row)
+            self.assertIsNone(row["completed_at"])
+
     def test_rerun_execution_counts_without_a_misleading_first_attempt_time(self):
         row = metrics.observe(dict(RUN, run_attempt=2),
                               JOBS + [dict(REQUIRED, id=4, run_attempt=2)], CONTRACT)
