@@ -27,8 +27,6 @@ on:
     branches: [main]
     paths:
       - .github/workflows/project-status.yml
-      - tools/ci/project_status.py
-      - tools/ci/project_work.py
       - tools/ci/project_snapshot.py
 
 permissions:
