@@ -4544,13 +4544,13 @@ check that the log names a passing test for each library path and name prefix
 in the table.
 
 Then run the [nemu64-test ROM](#nemu64-test-baseline) from the same source.
-Build it with
-`cargo build --locked --release -p pinch64-headless --features rdp,native-cpu,native-rsp`
-and walk the ROM with `--engine reference` and `--engine native`. The packaged player uses the
-reference CPU with compiled RSP blocks. The walk doesn't record those blocks,
-so also run its ROM once and require them:
+Build headless as below and walk the ROM with `--engine reference` and
+`--engine native`. The packaged player uses the reference CPU with compiled
+RSP blocks. The walk doesn't record those blocks, so also run its ROM once and
+require them:
 
 ```sh
+cargo build --locked --release -p pinch64-headless --features rdp,native-cpu,native-rsp
 target/release/pinch64 cartridge run \
     /tmp/nemu64-test/target/mips-nintendo64-none/release/n64-systemtest.z64 \
     --fields 6000 --expansion-pak --is-viewer --until-output "Finished in" \
