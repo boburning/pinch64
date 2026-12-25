@@ -283,18 +283,20 @@ for it and needs no connection.
 
 ## Open games from the file manager
 
-On Linux, choose **Open N64 files with Pinch64** on Home to add Pinch64 to
-your file manager for `.z64`, `.n64` and `.v64` files. If nothing opened them
-before, a double-click then starts the game in Pinch64. If another application
-did, it stays the default, and Pinch64 is under **Open with**. ZIP and 7z files
-stay with your archive program. Pinch64 never does this by itself.
+On Linux and Windows, choose **Open N64 files with Pinch64** on Home to add
+Pinch64 to your file manager for `.z64`, `.n64` and `.v64` files. An application
+that opens them now stays the default, and Pinch64 is under **Open with**. If
+nothing opened them before, a double-click on Linux then starts the game in
+Pinch64. Windows leaves that choice to you and asks: choose Pinch64 there as the
+app to always use. ZIP and 7z files stay with your archive program. Pinch64 never
+does this by itself.
 
-The game opens with the profile that this window uses, also a portable one, so
-it finds the same saves. If you move or replace the application, do it again
-from its new place. Until then your file manager skips the old entry. If
-another copy of Pinch64 is listed, **Open N64 files with this Pinch64** takes its
-place. If you had made that copy the default in your file manager yourself, the
-new one is the default too.
+The game opens with the profile that this window uses, also a portable one, so it
+finds the same saves. If you move or replace the application, do it again from its
+new place. Until then a file manager on Linux skips the old entry. Windows may
+still list it. If another copy of Pinch64 is listed, **Open N64 files with this
+Pinch64** takes its place. If you had made that copy the default in your file
+manager yourself, the new one is the default too.
 
 While Pinch64 is open, a double-click opens a second window. If the same game is
 already open and saves to its cartridge, the second window says so and doesn't
@@ -302,15 +304,14 @@ open it.
 
 **Stop opening N64 files with Pinch64** takes it back. Do this before you delete
 the application. The change is for your account only and needs no administrator
-rights. It is one file, `io.github.boburning.pinch64.desktop`, in
+rights.
+
+On Linux it is one file, `io.github.boburning.pinch64.desktop`, in
 `~/.local/share/applications` and an icon in `~/.local/share/icons`. If another
 application was the default without a choice of yours, Pinch64 also has your
 desktop write that down in `~/.config/mimeapps.list`, where it stays. It uses the
 desktop's own tools `gio`, from GLib, and `update-desktop-database`, from
 `desktop-file-utils`. Without them it changes nothing and says so.
-
-With several windows open, the first change counts. A window that still shows the
-old button changes nothing, says so and shows what is set now.
 
 If Home says that your desktop doesn’t accept Pinch64, you may have removed it
 from **Open with** before. Then `~/.config/mimeapps.list` names
@@ -321,8 +322,17 @@ It asks GLib what opens N64 files now, like the file managers of GNOME, Xfce, MA
 and Cinnamon. KDE decides in its own way: if several other applications open N64
 files there and you never chose one, check afterwards which one is the default.
 
-Windows has no such button yet. There, use **Open with** in Explorer and choose
-`pinch64.exe`.
+On Windows it is the key `Software\Classes\Applications\pinch64.exe` in
+`HKEY_CURRENT_USER`, by the name of the program’s file. Windows makes the same key
+if you once picked `pinch64.exe` yourself for a file. Home then offers to put this
+Pinch64 there, with the profile and all three types. If the path of `pinch64.exe`
+or of the profile contains a percent sign, Home has no such button, because
+Explorer would read it as something else. If you chose Pinch64 as the app to
+always use, Windows remembers that. It counts again when you add Pinch64 later, so
+choose another application first if you don’t want that.
+
+With several windows open, the first change counts. A window that still shows the
+old button changes nothing, says so and shows what is set now.
 
 ## Launch from another program
 
