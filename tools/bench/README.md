@@ -1355,9 +1355,11 @@ A key is one JSON object:
   refused. So are other members, in an entry or beside `functions`, and a
   key without a function.
 
-These rules are interpretations of the gate. Its owner accepted them
-on December 25, 2026, as
-[recorded on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8066820295):
+These rules are interpretations of the gate. On December 25, 2026 its
+owner accepted that starts are compared by place, that every start
+counts and that the figures per kind are reported and not gated, as
+[recorded on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8066820295).
+The other rules are this tool's:
 
 - **Place.** A start is compared by its place and not by its address
   alone. A reported start at an address is present in the key when the

@@ -19,7 +19,10 @@ instruction words as the key's own build has them: at most eight, each of
 eight lowercase hexadecimal digits, or none. `name` and `library` are
 optional. Entries ascend by `vram` and then by `words`, without repeats.
 
-These rules read gate A1. Its owner accepted them on December 25, 2026:
+These rules read gate A1. On December 25, 2026 its owner accepted that
+starts are compared by place, that every start counts and that the
+figures per kind are reported and not gated. The other rules are this
+tool's:
 
 - Place. A reported start at an address is present in the key when the
   key has a function at that address whose words the image holds at the
