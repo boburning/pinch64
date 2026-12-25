@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Home's row that lists this player for N64 files in the file manager.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::question::{self, Question};
+use crate::open_with::{Done, Failure, Listed, Registration};
+use crate::{AppWindow, OpenWithState, OpenWithStep, OpenWithView};
+
+#[derive(Default)]
+pub(super) struct OpenWith {
+    registration: Option<Arc<Registration>>,
+    asked: Question<(Result<Done, Failure>, Listed)>,
+    view: OpenWithView,
+}
+
+impl OpenWith {
+    pub(super) fn new(profile: &Path, portable: bool) -> Self {
+        let registration = Registration::new(profile, portable).map(Arc::new);
+        let view = registration
+            .as_deref()
+            .map_or_else(OpenWithView::default, |it| OpenWithView {
+                state: state(it.listed()),
+                step: OpenWithStep::Idle,
+                folder: super::recovery::display(it.folder()),
+            });
+        Self {
+            registration,
+            asked: Question::default(),
+            view,
+        }
+    }
+
+    /// Do what the row offers now.
+    pub(super) fn change(&mut self, wake: impl Fn() + Send + 'static) {
+        let Some(registration) = self.registration.clone() else {
+            return;
+        };
+        let add = self.view.state != OpenWithState::This;
+        self.change_with(question::least(), wake, move || {
+            let done = registration.change(add);
+            (done, registration.listed())
+        });
+    }
+
+    fn change_with(
+        &mut self,
+        least: Duration,
+        wake: impl Fn() + Send + 'static,
+        work: impl FnOnce() -> (Result<Done, Failure>, Listed) + Send + 'static,
+    ) {
+        if self.asked.ask(least, wake, work) {
+            self.view.step = OpenWithStep::Working;
+        }
+    }
+
+    pub(super) fn observe(&mut self) {
+        let Some(answer) = self.asked.answer() else {
+            return;
+        };
+        let (done, listed) = answer.unwrap_or_else(|| {
+            let listed = self.registration.as_deref().map(Registration::listed);
+            (Err(Failure::Storage), listed.unwrap_or_default())
+        });
+        self.view.state = state(listed);
+        self.view.step = match done {
+            Ok(Done::Opens) => OpenWithStep::Opens,
+            Ok(Done::Offered) => OpenWithStep::Offered,
+            Ok(Done::Removed) => OpenWithStep::Removed,
+            Err(Failure::Tools) => OpenWithStep::NoTools,
+            Err(Failure::Default) => OpenWithStep::DefaultNotKept,
+            Err(Failure::Storage) => OpenWithStep::Failed,
+        };
+    }
+
+    pub(super) fn project(&self, ui: &AppWindow) {
+        if ui.get_open_with() != self.view {
+            ui.set_open_with(self.view.clone());
+        }
+    }
+}
+
+fn state(listed: Listed) -> OpenWithState {
+    match listed {
+        Listed::Nowhere => OpenWithState::Nowhere,
+        Listed::This => OpenWithState::This,
+        Listed::Other => OpenWithState::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn the_row_follows_each_answer_and_ignores_a_second_press() {
+        let mut row = OpenWith::default();
+        for (answer, step, state) in [
+            (
+                (Ok(Done::Opens), Listed::This),
+                OpenWithStep::Opens,
+                OpenWithState::This,
+            ),
+            (
+                (Ok(Done::Offered), Listed::This),
+                OpenWithStep::Offered,
+                OpenWithState::This,
+            ),
+            (
+                (Ok(Done::Removed), Listed::Nowhere),
+                OpenWithStep::Removed,
+                OpenWithState::Nowhere,
+            ),
+            (
+                (Err(Failure::Tools), Listed::Nowhere),
+                OpenWithStep::NoTools,
+                OpenWithState::Nowhere,
+            ),
+            (
+                (Err(Failure::Default), Listed::Nowhere),
+                OpenWithStep::DefaultNotKept,
+                OpenWithState::Nowhere,
+            ),
+            (
+                (Err(Failure::Storage), Listed::Other),
+                OpenWithStep::Failed,
+                OpenWithState::Other,
+            ),
+        ] {
+            let (wake, woken) = mpsc::channel();
+            let woke = move || wake.send(()).unwrap();
+            row.change_with(Duration::from_millis(50), woke, move || answer);
+            row.change_with(Duration::ZERO, || (), || unreachable!("pressed twice"));
+            row.observe();
+            assert_eq!(row.view.step, OpenWithStep::Working);
+            woken.recv().unwrap();
+            row.observe();
+            assert_eq!((row.view.step, row.view.state), (step, state));
+        }
+        // An answer that never comes.
+        let (wake, woken) = mpsc::channel();
+        let woke = move || wake.send(()).unwrap();
+        row.change_with(Duration::ZERO, woke, || panic!("broken"));
+        woken.recv().unwrap();
+        row.observe();
+        assert_eq!(row.view.step, OpenWithStep::Failed);
+        // Where the system has nothing to offer, there is no work to do.
+        row.view.step = OpenWithStep::Idle;
+        row.change(|| ());
+        assert_eq!(row.view.step, OpenWithStep::Idle);
+    }
+}

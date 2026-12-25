@@ -112,6 +112,12 @@ If a write fails, pause and check the message. Check free space and close
 any other window using that profile. Keep both copies if the data differs.
 Forcing the player to exit can lose pending writes.
 
+On Linux, **Open N64 files with Pinch64** on Home adds it to your file manager
+for .z64, .n64 and .v64 files. Another application that opens them now stays
+the default. The games open with the profile you use at that moment. Choose the
+same button again to take it back, also before you delete Pinch64. After an
+upgrade, choose it in the new version.
+
 To see whether a newer version is out, choose **Check for updates** on Home.
 Only then does Pinch64 ask GitHub. It can open the page of the newer release
 in your browser, and downloads or installs nothing itself.

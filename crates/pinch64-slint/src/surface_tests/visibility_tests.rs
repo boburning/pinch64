@@ -2089,3 +2089,61 @@ fn the_keyboard_on_the_screen_fits_a_small_window() {
         ui.hide().unwrap();
     }
 }
+
+#[test]
+fn an_answer_below_the_last_visible_row_comes_into_sight_once() {
+    let ui = compact();
+    let home = |home| Screen {
+        home,
+        ..Default::default()
+    };
+    ui.set_screen(home(true));
+    ui.set_open_with(OpenWithView {
+        state: OpenWithState::Nowhere,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "AppWindow::home")
+        .next()
+        .unwrap();
+    // The line, and not the announcement of the same words, which has no
+    // size. A line that is scrolled away isn't found at all.
+    let visible = |text: &str| {
+        ElementHandle::find_by_accessible_label(&ui, text).any(|line| {
+            let top = line.absolute_position().y - list.absolute_position().y;
+            line.size().height > 20.
+                && top >= -1.
+                && top + line.size().height <= list.size().height + 1.
+        })
+    };
+    let settle = || {
+        for _ in 0..3 {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+            draw(&ui);
+        }
+    };
+    let tools = "Nothing was changed, because system tools are missing. Install xdg-utils and desktop-file-utils, then try again.";
+    let offline =
+        "Couldn’t get an answer from GitHub. Check your internet connection, or try again later.";
+    ui.set_open_with(OpenWithView {
+        state: OpenWithState::Nowhere,
+        step: OpenWithStep::NoTools,
+        ..Default::default()
+    });
+    settle();
+    assert!(visible(tools));
+    ui.set_updates(UpdateView {
+        step: UpdateStep::Failed,
+        ..Default::default()
+    });
+    settle();
+    assert!(visible(offline));
+    // Back from a game, Home begins at its top.
+    ui.set_screen(home(false));
+    settle();
+    ui.set_screen(home(true));
+    settle();
+    assert!(!visible(tools) && !visible(offline));
+    ui.hide().unwrap();
+}

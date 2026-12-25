@@ -74,15 +74,30 @@ fn absolute(path: &Path) -> io::Result<PathBuf> {
     std::path::absolute(path)
 }
 
+/// The AppImage that this program is in.
+fn image(program: &Path, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let var = |name| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let (image, mount) = (var("APPIMAGE")?, var("APPDIR")?);
+    // Another AppImage that started this program leaves its own variables.
+    // Only those of the image that has the program in it count.
+    program
+        .starts_with(fs::canonicalize(&mount).unwrap_or(mount))
+        .then_some(image)
+}
+
+/// The file that starts this application again.
+#[cfg(target_os = "linux")]
+pub fn application() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    let file = image(&program, |name| std::env::var_os(name)).unwrap_or(program);
+    // A program replaced while it runs has another name here.
+    file.is_file().then_some(file)
+}
+
 /// The folder that the player keeps the application in: where the AppImage
 /// is, the top of an extracted Linux archive, or else the program's folder.
 fn package(program: &Path, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let var = |name| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    // Another AppImage that started this program leaves its own variables.
-    // Only those of the image that has the program in it count.
-    if let (Some(image), Some(mount)) = (var("APPIMAGE"), var("APPDIR"))
-        && program.starts_with(fs::canonicalize(&mount).unwrap_or(mount))
-    {
+    if let Some(image) = image(program, var) {
         return image.parent().map(Path::to_owned);
     }
     let folder = program.parent()?;

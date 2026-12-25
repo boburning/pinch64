@@ -281,6 +281,35 @@ it whether it still counts.
 If there is no answer within about 15 seconds, Home says so. Playing never waits
 for it and needs no connection.
 
+## Open games from the file manager
+
+On Linux, choose **Open N64 files with Pinch64** on Home to add Pinch64 to
+your file manager for `.z64`, `.n64` and `.v64` files. If nothing opened them
+before, a double-click then starts the game in Pinch64. If another application
+did, it stays the default, and Pinch64 is under **Open with**. ZIP and 7z files
+stay with your archive program. Pinch64 never does this by itself.
+
+The game opens with the profile that this window uses, also a portable one, so
+it finds the same saves. If you move or replace the application, do it again
+from its new place. Until then your file manager skips the old entry. If
+another copy of Pinch64 is listed, **Open N64 files with this Pinch64** takes its
+place.
+
+While Pinch64 is open, a double-click opens a second window. If the same game is
+already open and saves to its cartridge, the second window says so and doesn't
+open it.
+
+**Stop opening N64 files with Pinch64** takes it back. Do this before you delete
+the application. The change is for your account only and needs no administrator
+rights. It is one file, `io.github.boburning.pinch64.desktop`, in
+`~/.local/share/applications` and an icon in `~/.local/share/icons`. If another
+application was the default, Pinch64 also has your desktop write that down in
+`~/.config/mimeapps.list`, where it stays. It uses the desktop's own tools from
+the packages `xdg-utils` and `desktop-file-utils`.
+
+Windows has no such button yet. There, use **Open with** in Explorer and choose
+`pinch64.exe`.
+
 ## Launch from another program
 
 A game launcher can start Pinch64 with one game and get control back when

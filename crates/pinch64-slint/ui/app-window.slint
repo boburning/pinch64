@@ -163,6 +163,40 @@ export struct UpdateView {
     page: string,
 }
 
+/// What came of a row on Home, below it.
+component Answer inherits Text {
+    in property <bool> failed;
+    /// It has just come. The row can be the last one in sight.
+    in-out property <bool> fresh;
+    callback reveal(length, length);
+    horizontal-alignment: Theme.reading;
+    color: root.failed ? Theme.error : Theme.secondary;
+    wrap: word-wrap;
+    accessible-role: text;
+    accessible-label: self.text;
+    // Once it has its place.
+    Timer {
+        interval: 1ms;
+        running: root.fresh;
+        triggered => {
+            root.fresh = false;
+            root.reveal(root.absolute-position.y, root.height);
+        }
+    }
+}
+
+/// Which copy of Pinch64 the file manager has for N64 files.
+export enum OpenWithState { unavailable, nowhere, this, other }
+/// How the last change went. With `offered`, another application stays the
+/// default.
+export enum OpenWithStep { idle, working, opens, offered, removed, no-tools, default-not-kept, failed }
+export struct OpenWithView {
+    state: OpenWithState,
+    step: OpenWithStep,
+    /// Where the system keeps the entry.
+    folder: string,
+}
+
 export component AppWindow inherits Window {
     in property <length> text-size <=> root.default-font-size;
     in property <Screen> screen;
@@ -223,16 +257,43 @@ export component AppWindow inherits Window {
     // focus is, but not over a game or again after it. A description of the button would
     // make Orca say it twice and is silent in NVDA when it changes.
     private property <string> update-news;
-    changed update-text => { root.update-news = root.at-home ? root.update-text : ""; }
+    private property <bool> update-fresh;
+    changed update-text => {
+        root.update-news = root.at-home ? root.update-text : "";
+        root.update-fresh = root.update-news != "";
+    }
     changed at-home => {
         root.page-unopened = false;
         root.update-news = "";
+        root.update-fresh = false;
+        root.open-with-news = "";
+        root.open-with-fresh = false;
     }
     private property <string> update-text: root.page-unopened ? @tr("Couldn’t open your browser. The page is {}", root.updates.page)
         : root.updates.step == UpdateStep.newest ? @tr("You have the newest release, {}.", root.updates.newest)
         : root.updates.step == UpdateStep.newer ? @tr("{} is out. You have {}.", root.updates.newest, root.updates.own)
         : root.updates.step == UpdateStep.unpublished ? @tr("The newest release is {}. This Pinch64 isn’t one of the published builds.", root.updates.newest)
         : root.updates.step == UpdateStep.failed ? @tr("Couldn’t get an answer from GitHub. Check your internet connection, or try again later.")
+        : "";
+    in property <OpenWithView> open-with;
+    callback change-open-with();
+    // Said like the answer about updates.
+    private property <string> open-with-news;
+    private property <bool> open-with-fresh;
+    changed open-with-text => {
+        root.open-with-news = root.at-home ? root.open-with-text : "";
+        root.open-with-fresh = root.open-with-news != "";
+    }
+    private property <bool> open-with-failed: root.open-with.step == OpenWithStep.no-tools
+        || root.open-with.step == OpenWithStep.default-not-kept || root.open-with.step == OpenWithStep.failed;
+    private property <string> open-with-text: root.open-with.step == OpenWithStep.opens
+            ? @tr("Your file manager now opens N64 files (.z64, .n64 and .v64) with Pinch64.")
+        : root.open-with.step == OpenWithStep.offered
+            ? @tr("Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). Another application still opens them by default.")
+        : root.open-with.step == OpenWithStep.removed ? @tr("Your file manager no longer lists Pinch64 for N64 files.")
+        : root.open-with.step == OpenWithStep.no-tools ? @tr("Nothing was changed, because system tools are missing. Install xdg-utils and desktop-file-utils, then try again.")
+        : root.open-with.step == OpenWithStep.default-not-kept ? @tr("Nothing was changed, because the application that opens N64 files now might not have stayed the default.")
+        : root.open-with.step == OpenWithStep.failed ? @tr("Couldn’t change which applications open N64 files. Check the folder {}", root.open-with.folder)
         : "";
     in property <image> game-image;
     in property <image> app-icon: @image-url("brand/pinch64-256.png");
@@ -1055,6 +1116,23 @@ export component AppWindow inherits Window {
                                     init => { if (root.report.return-focus) { self.focus(); } }
                                     clicked => { root.report-action(ReportAction.show, ""); }
                                 }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed && root.open-with.state != OpenWithState.unavailable : WrappedButton {
+                                    viewport: home.bounds;
+                                    reveal(position, size) => { home.reveal(position, size); }
+                                    caption: root.open-with.step == OpenWithStep.working ? @tr("Changing how N64 files open…")
+                                        : root.open-with.state == OpenWithState.this ? @tr("Stop opening N64 files with Pinch64")
+                                        : root.open-with.state == OpenWithState.other ? @tr("Open N64 files with this Pinch64")
+                                        : @tr("Open N64 files with Pinch64");
+                                    enabled: !root.busy;
+                                    // The app ignores a press while it works.
+                                    clicked => { root.change-open-with(); }
+                                }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed && root.open-with-text != "" : Answer {
+                                    text: root.open-with-text;
+                                    failed: root.open-with-failed;
+                                    fresh <=> root.open-with-fresh;
+                                    reveal(position, size) => { home.reveal(position, size); }
+                                }
                                 if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
@@ -1071,13 +1149,11 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed && root.update-text != "" : Text {
-                                    horizontal-alignment: Theme.reading;
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed && root.update-text != "" : Answer {
                                     text: root.update-text;
-                                    color: root.page-unopened || root.updates.step == UpdateStep.failed ? Theme.error : Theme.secondary;
-                                    wrap: word-wrap;
-                                    accessible-role: text;
-                                    accessible-label: self.text;
+                                    failed: root.page-unopened || root.updates.step == UpdateStep.failed;
+                                    fresh <=> root.update-fresh;
+                                    reveal(position, size) => { home.reveal(position, size); }
                                 }
                                 if root.screen.failed : WrappedButton {
                                     viewport: home.bounds;
@@ -1123,6 +1199,7 @@ export component AppWindow inherits Window {
     }
 
     Announcement { text: root.update-news; }
+    Announcement { text: root.open-with-news; }
 
     // A hotkey result such as "State saved" is shown over the game or on
     // the pause menu, away from focus. A new announcer speaks it, so each
