@@ -8,7 +8,9 @@ use super::{
     cheats::{self, SaveHome, Unfit},
 };
 use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage};
-use pinch64_host::{AutoPak, check_output_paths, create_owned_state, new_controller_pak};
+use pinch64_host::{
+    AutoPak, PakActivity, check_output_paths, create_owned_state, new_controller_pak,
+};
 use pinch64_sdl::gamepad::PORTS;
 use std::{
     fs, io,
@@ -144,10 +146,42 @@ pub(super) struct Binding {
     data: PathBuf,
     digest: [u8; 32],
     expected: Vec<u8>,
+    activity: Option<PakActivity>,
+    // Only while a tracked card is out. Compare before counting any more
+    // requests, since a different writer can use it in the meantime.
+    removed: Option<pinch64_host::ControllerPak>,
     pub(super) conflict: bool,
 }
 
 impl Binding {
+    pub(super) fn follow(&mut self, bytes: &[u8; CONTROLLER_PAK_BYTES]) {
+        if let Some(activity) = &mut self.activity {
+            activity.follow(bytes);
+        }
+    }
+
+    pub(super) fn awaiting_note(&self) -> bool {
+        self.activity
+            .as_ref()
+            .is_some_and(PakActivity::awaiting_note)
+    }
+
+    pub(super) fn remove(&mut self, bytes: Option<pinch64_host::ControllerPak>) {
+        if self.activity.is_some() {
+            self.removed = bytes;
+        }
+    }
+
+    pub(super) fn reinsert(&mut self, bytes: &[u8; CONTROLLER_PAK_BYTES]) {
+        // Observe a change immediately, but never count an unchanged
+        // reinsertion as time spent playing with this card.
+        if let Some(previous) = self.removed.take()
+            && *previous != *bytes
+        {
+            self.follow(bytes);
+        }
+    }
+
     pub(super) fn check(&mut self) -> bool {
         let owner = self.data.with_extension("owner");
         self.conflict = !fs::symlink_metadata(&owner).is_ok_and(|meta| meta.is_file())
@@ -237,10 +271,13 @@ pub(super) fn open(
         }
         _ => return Err(unavailable),
     }
+    let card = file.committed.as_deref().unwrap();
     let identity = Binding {
         data: file.path.clone(),
         digest,
-        expected: binding(digest, file.committed.as_deref().unwrap()),
+        expected: binding(digest, card),
+        activity: PakActivity::start(digest, card.try_into().map_err(|_| unavailable)?),
+        removed: None,
         conflict: false,
     };
     Ok((file, identity))

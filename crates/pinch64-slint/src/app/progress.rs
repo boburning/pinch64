@@ -268,6 +268,7 @@ impl Progress {
             | Intent::FastLimit
             | Intent::SlowSpeed
             | Intent::FastAudio
+            | Intent::Rewind
             | Intent::Background
             | Intent::PictureScope
             | Intent::PictureSize
@@ -283,6 +284,7 @@ impl Progress {
             | Intent::FastLimit
             | Intent::SlowSpeed
             | Intent::FastAudio
+            | Intent::Rewind
             | Intent::Background
             | Intent::PictureScope
             | Intent::PictureSize
@@ -295,7 +297,18 @@ impl Progress {
             Intent::Resume if view.card_risk != CardRisk::None && card_warning(view).is_none() => {
                 Intent::Progress
             }
-            Intent::Restart if view.phase != Phase::Paused || view.save_blocked => Intent::Back,
+            // Both results direct the player to Resume. Focusing Restart
+            // would scroll the instruction out of view in a small window.
+            Intent::Restart
+                if view.phase != Phase::Paused
+                    || view.save_blocked
+                    || matches!(
+                        view.state_result,
+                        StateResult::RestartPakBusy | StateResult::Restarted
+                    ) =>
+            {
+                Intent::Back
+            }
             Intent::Capture | Intent::StateSlot if view.phase != Phase::Paused => Intent::Back,
             Intent::Load
                 if (view.phase != Phase::Paused || !view.has_state)
@@ -358,6 +371,7 @@ impl Progress {
                     StateResult::OtherMemory => PointStatus::OtherMemory,
                     StateResult::Unreadable => PointStatus::Unreadable,
                     StateResult::Restarted => PointStatus::Restarted,
+                    StateResult::RestartPakBusy => PointStatus::RestartPakBusy,
                     StateResult::RestartFailed if view.phase == Phase::Interrupted => {
                         PointStatus::RestartStopped
                     }
@@ -467,6 +481,18 @@ mod tests {
             focus: Intent::Restart,
             ..Progress::default()
         };
+        view.state_result = StateResult::RestartPakBusy;
+        let saving = progress.project(&view);
+        assert_eq!(
+            (saving.status, saving.focus),
+            (PointStatus::RestartPakBusy, Intent::Back)
+        );
+        view.state_result = StateResult::Restarted;
+        let restarted = progress.project(&view);
+        assert_eq!(
+            (restarted.status, restarted.focus),
+            (PointStatus::Restarted, Intent::Back)
+        );
         view.state_result = StateResult::RestartFailed;
         view.problem = pinch64_player::Problem::GameCardUnavailable;
         let card = progress.project(&view);
@@ -492,6 +518,7 @@ mod tests {
             Intent::FastLimit,
             Intent::SlowSpeed,
             Intent::FastAudio,
+            Intent::Rewind,
             Intent::Background,
             Intent::PictureScope,
             Intent::PictureSize,

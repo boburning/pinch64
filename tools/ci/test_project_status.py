@@ -168,6 +168,78 @@ def apply(api, trigger=None, **kwargs):
 
 
 class TransportTests(unittest.TestCase):
+    @patch("project_status.subprocess.run")
+    def test_job_log_is_a_read_with_plain_text_and_normal_issue_credentials(self, run):
+        log = "\x1b[32mcheckout evidence\x1b[0m\n"
+        run.side_effect = [
+            subprocess.CompletedProcess([], 0, b"  --allow-escape-sequences[=true|false]\n", b""),
+            subprocess.CompletedProcess([], 0, "HTTP/2.0 200 OK\nContent-Type: text/plain\n\n" + log, ""),
+        ]
+        api = status.GitHub(issues_token="issue-token", project_token="project-token")
+        self.assertEqual(api.job_log(123), log)
+        self.assertEqual(run.call_args_list[0].args[0], ["gh", "api", "--help"])
+        self.assertTrue(all(call.kwargs["capture_output"] for call in run.call_args_list))
+        self.assertEqual(run.call_args.args[0][2], "repos/boburning/pinch64/actions/jobs/123/logs")
+        self.assertIn("--allow-escape-sequences", run.call_args.args[0])
+        self.assertEqual(run.call_args.kwargs["env"]["GH_TOKEN"], "issue-token")
+        self.assertEqual((api.reads, api.writes), (1, 0))
+        with self.assertRaises(ValueError):
+            api.job_log(True)
+        self.assertEqual(run.call_count, 2)
+
+    @patch("project_status.subprocess.run")
+    def test_older_cli_reads_job_log_without_unknown_flag(self, run):
+        run.side_effect = [
+            subprocess.CompletedProcess([], 0, b"  --include\n", b""),
+            subprocess.CompletedProcess([], 0, "HTTP/2.0 200 OK\n\ncheckout evidence\n", ""),
+        ]
+        api = status.GitHub(gh="gh-old")
+        self.assertEqual(api.job_log(123), "checkout evidence\n")
+        self.assertEqual(run.call_args_list[0].args[0], ["gh-old", "api", "--help"])
+        self.assertNotIn("--allow-escape-sequences", run.call_args.args[0])
+        self.assertEqual((api.reads, api.writes), (1, 0))
+
+    @patch("project_status.subprocess.run")
+    def test_failed_log_read_never_replays_captured_output(self, run):
+        for code in (200, 403):
+            with self.subTest(code=code):
+                run.reset_mock()
+                run.side_effect = [
+                    subprocess.CompletedProcess([], 0, b"  --allow-escape-sequences\n", b""),
+                    subprocess.CompletedProcess([], 1, f"HTTP/2.0 {code}\n\n\x1b[31mraw", "\x1b[31mraw"),
+                ]
+                api = status.GitHub()
+                with self.assertRaises(status.GitHubError) as caught:
+                    api.job_log(123)
+                self.assertEqual(caught.exception.status, code)
+                self.assertNotIn("\x1b", str(caught.exception))
+                self.assertNotIn("raw", str(caught.exception))
+                self.assertEqual((run.call_count, api.reads, api.writes), (2, 1, 0))
+
+    @patch("project_status.time.monotonic", side_effect=[114, 115])
+    @patch("project_status.subprocess.run")
+    def test_expired_deadline_after_cli_help_prevents_log_read(self, run, _clock):
+        run.return_value = subprocess.CompletedProcess([], 0, b"  --allow-escape-sequences\n", b"")
+        api = status.GitHub(deadline=115)
+        with self.assertRaisesRegex(status.GitHubError, "deadline exceeded"):
+            api.job_log(123)
+        self.assertEqual(run.call_args.kwargs["timeout"], 1)
+        self.assertEqual((run.call_count, api.reads, api.writes), (1, 0, 0))
+
+    @patch("project_status.urllib.request.urlopen")
+    def test_public_job_log_is_plain_text_or_explicitly_unavailable(self, open_url):
+        response = Mock()
+        response.read.return_value = b"checkout evidence\n"
+        response.headers = {"Content-Type": "text/plain"}
+        open_url.return_value.__enter__.return_value = response
+        api = status.GitHub(gh=None)
+        self.assertEqual(api.job_log(123), "checkout evidence\n")
+        open_url.side_effect = status.urllib.error.HTTPError("https://api.github.com", 403, "Forbidden", {}, None)
+        with self.assertRaises(status.GitHubError) as caught:
+            api.job_log(123)
+        self.assertEqual(caught.exception.status, 403)
+        self.assertEqual((api.reads, api.writes), (2, 0))
+
     @patch.dict(os.environ, {"GH_TOKEN": "normal-local-token"}, clear=True)
     @patch("project_status.subprocess.run")
     def test_credentials_json_and_counters_are_separate(self, run):
@@ -182,6 +254,7 @@ class TransportTests(unittest.TestCase):
                          {"user": {"login": "boburning"}})
         api.graphql("mutation { operation }", {})
         calls = run.call_args_list
+        self.assertTrue(all("--allow-escape-sequences" not in call.args[0] for call in calls))
         self.assertEqual(calls[0].kwargs["env"]["GH_TOKEN"], "issue-token")
         self.assertEqual(calls[1].kwargs["env"]["GH_TOKEN"], "project-token")
         self.assertEqual(json.loads(calls[1].kwargs["input"])["variables"], {"owner": "boburning"})

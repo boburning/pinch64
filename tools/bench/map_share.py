@@ -13,7 +13,7 @@ The format is the one `Context::from_symbol_file` reads in N64Recomp's
 an optional `relocs` array of `type`, `vram`, `target_vram`.
 
 Three rules are interpretations of gate A1. Its owner accepted them on
-December 25, 2026:
+December 25, 2026, and the call target rule as it now reads later that day:
 
 - Content. An instruction (PC, word) lies inside a function only if the
   function's range holds the PC and the image holds that word at
@@ -21,10 +21,14 @@ December 25, 2026:
   lets the field it rewrites differ, and only on the instruction kinds
   that carry such a field. `R_MIPS_32` verifies no bit and gives no credit.
 - Idle. Instructions that the machine passed while idle are in neither
-  part of the share. A second share adds them to the total.
-- Call target. A function counts for nothing when the address of a
-  recorded call target lies after its first instruction and inside its
-  range.
+  part of the share. A second share adds them to the total, and to the
+  part inside where a version 2 record places them inside the map.
+- Call target. A function counts for nothing when a recorded call target
+  lies after its first instruction and inside its range, and the
+  instruction that retired at the target is the function's code. The
+  function's bytes also count as that instruction when they differ from
+  it only in a field that a relocation could cover, whether or not the
+  map states one.
 
 The map and its relocations come from whoever made the map. This tool
 does not verify them, and it scores only the image the run loaded unless
@@ -50,7 +54,7 @@ routes = runpy.run_path(str(Path(__file__).with_name("route_compare.py")))
 Refusal, unsigned = routes["Refusal"], routes["unsigned"]
 U32, U64 = routes["U32"], routes["U64"]
 FORMAT = "pinch64-map-share"
-VERSION = 1
+VERSION = 3
 # The types `from_symbol_file` accepts. For each, the field it rewrites and
 # the MIPS III opcodes that carry that field: `j` and `jal` have a 26-bit
 # target, `lui` loads the high half of an address, and its low half is the
@@ -93,8 +97,8 @@ def pairs(rows, width, what):
 def record_of(value):
     """Check a retire record and return its parts."""
     if (not isinstance(value, dict) or value.get("format") != "pinch64-retire-record"
-            or type(value.get("version")) is not int or value["version"] != 1):
-        raise Refusal("not a version 1 retire record")
+            or type(value.get("version")) is not int or value["version"] not in (1, 2)):
+        raise Refusal("not a version 1 or 2 retire record")
     if not routes["matches"](routes["SHA256"], value.get("cartridge_sha256")):
         raise Refusal("no cartridge SHA-256")
     first = unsigned(value.get("from_request"), U32, "the first counted request")
@@ -115,9 +119,25 @@ def record_of(value):
     known = {(pc, word) for pc, word, _ in instructions}
     if any((pc, word) not in known for pc, word in targets):
         raise Refusal("a call target is not among the retired instructions")
+    # Version 1 does not say where the machine stood when it passed idle laps.
+    places = None
+    if value["version"] == 2:
+        places = value.get("idle")
+        if not isinstance(places, list) or any(
+                not isinstance(row, list) or len(row) != 2 for row in places):
+            raise Refusal("idle places are not a list of pairs")
+        for row in places:
+            if unsigned(row[0], U32, "an idle address") % 4:
+                raise Refusal("an idle address is not word aligned")
+            if unsigned(row[1], U64, "an idle count") == 0:
+                raise Refusal("an idle place is listed with no retirement")
+        if any(first[0] >= second[0] for first, second in zip(places, places[1:])):
+            raise Refusal("idle places are not in ascending order without repeats")
+        if sum(row[1] for row in places) != idle:
+            raise Refusal("the idle places do not add up to the idle count")
     return {"cartridge": value["cartridge_sha256"], "from_request": first, "requests": requests,
-            "retired": retired, "idle_skipped": idle, "instructions": instructions,
-            "targets": len(targets), "target_addresses": {pc for pc, _ in targets}}
+            "retired": retired, "idle_skipped": idle, "idle": places, "instructions": instructions,
+            "targets": len(targets), "target_pairs": {(pc, word) for pc, word in targets}}
 
 
 def field(table, name, kind, what):
@@ -190,29 +210,48 @@ def big_endian(image):
 EXACT, MASKED, UNVERIFIED = "exact", "masked", "unverified"
 
 
+def agreement(stored, word, kind):
+    """How the image word `stored` agrees with `word` under a relocation of
+    type `kind` at its address, or `None`."""
+    if kind == "R_MIPS_32":
+        return UNVERIFIED
+    if stored == word:
+        return EXACT
+    if kind is None:
+        return None
+    mask, opcodes = RELOCATIONS[kind]
+    # Equal opcodes follow from equal bits outside the field.
+    if (stored ^ word) & ~mask & U32 == 0 and stored >> 26 in opcodes:
+        return MASKED
+    return UNVERIFIED
+
+
 def score(record, sections, image):
     """Place every retired instruction and return the counts."""
     spans = sorted((first, end, s, f) for s, section in enumerate(sections)
                    for f, (first, end) in enumerate(section["functions"]))
     mapped = len(spans)
 
-    def holds(section, pc, word):
-        """How the section's bytes at `pc` agree with `word`, or `None`."""
-        delta, kind = sections[section]["delta"], sections[section]["relocs"].get(pc)
-        if kind == "R_MIPS_32":
-            return UNVERIFIED
+    def stored(section, pc):
+        """The image word of the section at `pc`, or `None`."""
+        delta = sections[section]["delta"]
         if delta is None or not 0 <= pc + delta <= len(image) - 4:
             return None
-        stored = int.from_bytes(image[pc + delta:pc + delta + 4], "big")
-        if stored == word:
-            return EXACT
-        if kind is None:
-            return None
-        mask, opcodes = RELOCATIONS[kind]
-        # Equal opcodes follow from equal bits outside the field.
-        if (stored ^ word) & ~mask & U32 == 0 and stored >> 26 in opcodes:
-            return MASKED
-        return UNVERIFIED
+        return int.from_bytes(image[pc + delta:pc + delta + 4], "big")
+
+    def holds(section, pc, word):
+        """How the section's bytes at `pc` agree with `word`, or `None`."""
+        kind, there = sections[section]["relocs"].get(pc), stored(section, pc)
+        if kind == "R_MIPS_32":
+            return UNVERIFIED
+        return None if there is None else agreement(there, word, kind)
+
+    def could_hold(section, pc, word):
+        """Whether the section's bytes at `pc` differ from `word` only in a
+        field that some relocation could cover, stated or not."""
+        there = stored(section, pc)
+        return there is not None and any(
+            agreement(there, word, kind) == MASKED for kind in RELOCATIONS)
 
     active, following = [], 0
     placed, interior, reached = [], set(), set()
@@ -224,10 +263,16 @@ def score(record, sections, image):
         active = [span for span in active if span[1] > pc]
         found = [(span, holds(span[2], pc, word)) for span in active]
         reached.update(span for span, how in found if how in (EXACT, MASKED))
-        # By address alone: a map cannot hide a target by leaving out a
-        # relocation or a section.
-        if pc in record["target_addresses"]:
-            interior.update(span for span in active if span[0] != pc)
+        # The instruction at the target must be the function's code. A
+        # relocation that the map states says its bytes vary there, and
+        # one that it leaves out cannot hide the target: the field of
+        # every relocation type is tried.
+        if (pc, word) in record["target_pairs"]:
+            # Without bytes there the function has no code to enter,
+            # whatever relocation the map states.
+            interior.update(span for span, how in found if span[0] != pc
+                            and stored(span[2], pc) is not None
+                            and (how is not None or could_hold(span[2], pc, word)))
         placed.append((pc, count, found))
     excluded = interior & reached
 
@@ -290,6 +335,14 @@ def measure(record, map_bytes, image, threshold="95", listed=0, derived=False):
     retired, inside, masked = record["retired"], counts.pop("inside"), counts.pop("masked")
     assert inside + sum(counts.values()) == retired
     idle = record["idle_skipped"]
+    # An idle lap that was passed counts inside only where every instruction
+    # that retired stepped at its one recorded address is inside. That is an
+    # estimate and neither bound. Version 1 places none.
+    verdicts = {}
+    for pc, _, reason in reasons:
+        verdicts.setdefault(pc, set()).add(reason)
+    idle_inside = sum(count for pc, count in record["idle"] or ()
+                      if verdicts.get(pc) == {"inside"})
     passes = Fraction(inside * 100, retired) >= limit
     loaded = hashlib.sha256(image).hexdigest() == record["cartridge"]
     result = {
@@ -302,11 +355,13 @@ def measure(record, map_bytes, image, threshold="95", listed=0, derived=False):
         # Without the instructions that matched through a relocation.
         **shares("share_exact", inside - masked, retired),
         "masked_changes_verdict": passes != (Fraction((inside - masked) * 100, retired) >= limit),
-        # A lower bound: every idle instruction passed counts as outside.
-        **shares("share_with_idle", inside, retired + idle),
-        "idle_changes_verdict": passes != (Fraction(inside * 100, retired + idle) >= limit),
+        # With the idle instructions passed, placed by where the machine stood.
+        **shares("share_with_idle", inside + idle_inside, retired + idle),
+        "idle_changes_verdict": passes != (
+            Fraction((inside + idle_inside) * 100, retired + idle) >= limit),
         "outside": counts,
-        "idle_skipped": idle,
+        "idle_skipped": idle, "idle_inside": idle_inside,
+        "idle_placed": record["idle"] is not None,
         "from_request": record["from_request"], "requests": record["requests"],
         "functions": functions, "call_targets": record["targets"],
         "image": "cartridge" if loaded else "derived, unverified" if derived else "other",

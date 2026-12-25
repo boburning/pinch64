@@ -8,12 +8,13 @@ export enum GamepadAction {
     back, toggle-pause, edit, select, deselect, move, swap, replace, reconnect, cancel-reconnect,
     choose, bind, ask-reset, confirm-reset, dead-zone, full-travel, reset-stick,
     capture-center, clear-center, begin-travel, apply-travel, clear-travel,
-    open-toggles, toggle, clear-toggles,
+    open-toggles, toggle, clear-toggles, button-scope,
 }
 export enum GamepadStatus {
     idle, moved, swapped, reconnected, changed, unavailable, unchanged, unconfirmed,
     bound, restored, range-saved, centered, center-cleared, release, measured, travel-cleared,
     incomplete, canceled, saving, shortcut-saved, toggles-saved, not-together,
+    own-buttons, shared-buttons,
 }
 export struct GamepadCommand {
     key: string,
@@ -39,6 +40,9 @@ export struct GamepadView {
     stick-warning: bool,
     speed-warning: bool,
     toggle-warning: bool,
+    // The open game uses buttons of its own, on every port.
+    own-buttons: bool,
+    own-buttons-unreadable: bool,
     pause-on-disconnect: bool,
     devices: [GamepadDevice],
     connected: bool,
@@ -194,7 +198,7 @@ export component GamepadPanel inherits Rectangle {
     // order.
     private property <[string]> shortcuts: [
         @tr("Fast-forward"), @tr("Slow motion"), @tr("Quick save"), @tr("Quick load"), @tr("Screenshot"),
-        @tr("GameShark button"), @tr("Next state slot")
+        @tr("GameShark button"), @tr("Next state slot"), @tr("Rewind")
     ];
     private property <[string]> inputs: [
         @tr("Bottom face button"), @tr("Left face button"), @tr("Left trigger"), @tr("Start button"),
@@ -272,6 +276,8 @@ export component GamepadPanel inherits Rectangle {
             : action == GamepadAction.begin-travel
                 ? (root.gamepads.measured ? @tr("Measure left stick travel again…") : @tr("Measure left stick travel…"))
             : action == GamepadAction.clear-travel ? @tr("Clear left stick travel correction")
+            : action == GamepadAction.button-scope
+                ? (root.gamepads.own-buttons ? @tr("Buttons · This game") : @tr("Buttons · Every game"))
             : action == GamepadAction.clear-toggles ? @tr("Hold every button again")
             : @tr("Apply measurement");
     }
@@ -297,7 +303,9 @@ export component GamepadPanel inherits Rectangle {
             : root.page == GamepadPage.source
             ? @tr("Choose an input for N64 {}. Choosing one already in use swaps the bindings.", root.actions[root.gamepads.binding])
             : root.page == GamepadPage.reset
-            ? (root.gamepads.port == 0
+            ? (root.gamepads.own-buttons
+                ? @tr("Restore the default buttons for controller {} in this game? Everything else will stay the same, and so will the buttons for every other game.", root.gamepads.port + 1)
+                : root.gamepads.port == 0
                 ? @tr("Restore the default buttons for controller 1? Stick settings, toggle buttons, Back shortcuts and the other controllers will stay the same.")
                 : @tr("Restore the default buttons for controller {}? Stick settings, toggle buttons and the other controllers will stay the same.", root.gamepads.port + 1))
             : root.page == GamepadPage.toggles
@@ -335,6 +343,8 @@ export component GamepadPanel inherits Rectangle {
             : result == GamepadStatus.unconfirmed ? @tr("The change is active. Saving couldn’t be confirmed.")
             : result == GamepadStatus.bound ? @tr("Button assignment saved.")
             : result == GamepadStatus.shortcut-saved ? @tr("Shortcut saved.")
+            : result == GamepadStatus.own-buttons ? @tr("This game now has its own buttons, on every controller.")
+            : result == GamepadStatus.shared-buttons ? @tr("This game uses the buttons for every game. Its own are kept.")
             : result == GamepadStatus.not-together ? @tr("You can’t edit controls while you play with another player.")
             : result == GamepadStatus.toggles-saved ? @tr("Toggle buttons saved.")
             : result == GamepadStatus.restored ? @tr("Default buttons restored.")
@@ -434,8 +444,13 @@ export component GamepadPanel inherits Rectangle {
                     spacing: 9px;
                     padding: 4px;
                     padding-right: 18px;
-                    if root.gamepads.pad-warning && (root.overview || root.page == GamepadPage.controls) : Explanation {
+                    if root.gamepads.pad-warning && !root.gamepads.own-buttons && (root.overview || root.page == GamepadPage.controls) : Explanation {
                         text: @tr("Using default buttons. Check gamepads.bin in the profile folder.");
+                        color: Theme.error;
+                    }
+                    if root.gamepads.own-buttons-unreadable
+                            && (root.page == GamepadPage.controls || (root.overview && root.in-room)) : Explanation {
+                        text: @tr("Couldn’t read this game’s own buttons. Using the ones for every game. Check gamepads-….bin in the profile folder.");
                         color: Theme.error;
                     }
                     if root.gamepads.stick-warning && (root.overview || root.page == GamepadPage.controls) : Explanation {
@@ -472,6 +487,8 @@ export component GamepadPanel inherits Rectangle {
                         detail: cmd.action == GamepadAction.edit ? root.device(cmd.index) : "";
                         description: cmd.action == GamepadAction.dead-zone ? @tr("Cycle through 0%, 9% and 19%.")
                             : cmd.action == GamepadAction.full-travel ? @tr("Cycle through 100%, 87% and 75%.")
+                            : cmd.action == GamepadAction.button-scope
+                                ? @tr("Switch the N64 buttons of every controller between those for every game and this game’s own.")
                             : cmd.action == GamepadAction.capture-center ? @tr("Release the left stick before capturing its center.")
                             : cmd.action == GamepadAction.cancel-reconnect ? root.reconnect-hint()
                             : cmd.action == GamepadAction.confirm-reset || cmd.action == GamepadAction.apply-travel

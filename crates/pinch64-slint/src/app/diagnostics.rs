@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -10,7 +10,7 @@ use pinch64_player::{Observation, Pending, Phase, Player};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, SharedString};
 
-use super::Desktop;
+use super::{Desktop, folders};
 use crate::report::{self, SaveError, Snapshot};
 use crate::{AppWindow, ReportAction, ReportStep, ReportView};
 
@@ -19,7 +19,15 @@ use graphics::Graphics;
 
 enum Finished {
     Preview(String),
-    Save(Result<(), SaveError>),
+    /// With the name of the file, unless the player gave it.
+    Save(Result<Option<String>, SaveError>),
+}
+
+/// Where a report goes.
+enum Destination {
+    File(PathBuf),
+    /// A gamepad can't type a name.
+    Folder(PathBuf),
 }
 
 #[derive(Default)]
@@ -81,22 +89,28 @@ impl Diagnostics {
         !self.working() && !visible.is_empty() && self.panel.content.as_str() == visible
     }
 
-    fn destination(&mut self, visible: &str, path: Option<PathBuf>) {
+    fn destination(&mut self, visible: &str, to: Option<Destination>) {
         if self.panel.step != ReportStep::Choosing || !self.can_save(visible) {
             return;
         }
         // RFD returns None both for cancellation and when a native chooser
         // fails. Neither is a successful save or a confirmed user decision.
-        match path {
-            Some(path) => self.write(path),
+        match to {
+            Some(to) => self.write(to),
             None => self.panel.step = ReportStep::NoSelection,
         }
     }
 
-    fn write(&mut self, path: PathBuf) {
+    fn write(&mut self, to: Destination) {
         let content = self.panel.content.to_string();
         self.panel.step = ReportStep::Writing;
-        match thread::Builder::new().spawn(move || Finished::Save(report::save(&path, &content))) {
+        let save = move || {
+            Finished::Save(match to {
+                Destination::File(path) => report::save(&path, &content).map(|()| None),
+                Destination::Folder(folder) => report::save_in(&folder, &content).map(Some),
+            })
+        };
+        match thread::Builder::new().spawn(save) {
             Ok(job) => self.job = Some(job),
             Err(_) => self.panel.step = ReportStep::WriteError,
         }
@@ -131,7 +145,10 @@ impl Diagnostics {
                     self.panel.content = text.into();
                     ReportStep::Preview
                 }
-                Ok(Finished::Save(Ok(()))) => ReportStep::Saved,
+                Ok(Finished::Save(Ok(name))) => {
+                    self.panel.name = name.unwrap_or_default().into();
+                    ReportStep::Saved
+                }
                 Ok(Finished::Save(Err(SaveError::AlreadyExists))) => ReportStep::Exists,
                 Ok(Finished::Save(Err(SaveError::NeedsJson))) => ReportStep::NeedsJson,
                 Ok(Finished::Save(Err(SaveError::WriteError))) => ReportStep::WriteError,
@@ -146,6 +163,29 @@ impl Diagnostics {
             self.dismiss(false);
         }
     }
+}
+
+/// Ask where to save the report.
+async fn destination(
+    state: &Weak<RefCell<Desktop>>,
+    ui: &AppWindow,
+    gamepad: bool,
+) -> Option<Destination> {
+    let text = ui.global::<crate::PlayerMessages>();
+    if gamepad {
+        let title = text.get_report_folder_title();
+        return folders::pick_folder(state, ui, gamepad, title, folders::Want::Folder)
+            .await
+            .map(Destination::Folder);
+    }
+    let file = rfd::AsyncFileDialog::new()
+        .set_parent(&ui.window().window_handle())
+        .set_title(text.get_report_title().as_str())
+        .add_filter(text.get_report_filter().as_str(), &["json"])
+        .set_file_name("Pinch64-report.json")
+        .save_file()
+        .await?;
+    Some(Destination::File(file.path().to_owned()))
 }
 
 impl Desktop {
@@ -181,37 +221,32 @@ impl Desktop {
                 desktop.diagnostics.dismiss(true)
             }
             ReportAction::Save if desktop.diagnostics.can_save(&visible) => {
-                if !ui.window().has_winit_window() {
+                let gamepad = ui.get_by_gamepad();
+                if !gamepad && !ui.window().has_winit_window() {
                     desktop.diagnostics.panel.step = ReportStep::NoDialog;
-                } else {
-                    desktop.diagnostics.panel.step = ReportStep::Choosing;
-                    desktop.picking = true;
-                    desktop.publish_keys();
-                    let parent = ui.clone_strong();
-                    let weak = Rc::downgrade(state);
-                    let task = slint::spawn_local(async move {
-                        let text = parent.global::<crate::PlayerMessages>();
-                        let choice = rfd::AsyncFileDialog::new()
-                            .set_parent(&parent.window().window_handle())
-                            .set_title(text.get_report_title().as_str())
-                            .add_filter(text.get_report_filter().as_str(), &["json"])
-                            .set_file_name("Pinch64-report.json")
-                            .save_file()
-                            .await;
-                        let Some(state) = weak.upgrade() else { return };
-                        let mut desktop = state.borrow_mut();
-                        desktop.picking = false;
-                        if !desktop.closing {
-                            desktop
-                                .diagnostics
-                                .destination(&visible, choice.map(|file| file.path().to_owned()));
-                        }
-                        desktop.observe(&parent, false);
-                    });
-                    if task.is_err() {
-                        desktop.picking = false;
-                        desktop.diagnostics.panel.step = ReportStep::NoDialog;
+                    desktop.observe(ui, false);
+                    return;
+                }
+                desktop.diagnostics.panel.step = ReportStep::Choosing;
+                desktop.picking = true;
+                desktop.publish_keys();
+                drop(desktop);
+                let parent = ui.clone_strong();
+                let weak = Rc::downgrade(state);
+                let task = Self::spawn_asker(state, gamepad, async move {
+                    let to = destination(&weak, &parent, gamepad).await;
+                    let Some(state) = weak.upgrade() else { return };
+                    let mut desktop = state.borrow_mut();
+                    desktop.picking = false;
+                    if !desktop.closing {
+                        desktop.diagnostics.destination(&visible, to);
                     }
+                    desktop.observe(&parent, false);
+                });
+                desktop = state.borrow_mut();
+                if task.is_err() {
+                    desktop.picking = false;
+                    desktop.diagnostics.panel.step = ReportStep::NoDialog;
                 }
             }
             _ => return,

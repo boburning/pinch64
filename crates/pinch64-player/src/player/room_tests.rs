@@ -86,6 +86,39 @@ fn game_with(variant: u32, then: &[u32]) -> Vec<u8> {
     guest::rom(code)
 }
 
+// Each room keeps DESKTOP_IO_TEST while its players share SDL. Let a few
+// long loopback cases use a second process with its own SDL state. Limit
+// that lane to one child. Hold the same lock while testing a chosen port
+// so the child cannot claim it between the test's close and rebind.
+static ROOM_PROCESS: Mutex<()> = Mutex::new(());
+
+fn ran_in_child() -> bool {
+    const PARALLEL: &str = "PINCH64_PARALLEL_ROOM_TESTS";
+    if std::env::var(PARALLEL).as_deref() != Ok("1") {
+        return false;
+    }
+    let thread = thread::current();
+    let name = thread.name().unwrap();
+    let child = {
+        let _slot = ROOM_PROCESS.lock().unwrap();
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .env_remove(PARALLEL)
+            .args(["--exact", name, "--format", "pretty", "--color", "never"])
+            .output()
+            .unwrap()
+    };
+    // A filter matching nothing, or only an ignored case, also exits zero.
+    let passed = format!("test {name} ... ok");
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && stdout.lines().filter(|line| *line == passed).count() == 1,
+        "{name} in child ({})\n{stdout}\n{}",
+        child.status,
+        String::from_utf8_lossy(&child.stderr)
+    );
+    true
+}
+
 struct Table {
     _devices: std::sync::MutexGuard<'static, ()>,
     folder: tempfile::TempDir,
@@ -128,6 +161,7 @@ fn enter_with(player: &mut Player, game: &Path, add_on: Option<AddOn>, plan: Roo
     player.request(Action::Open(OpenGame {
         room: Some(Box::new(Request {
             plan,
+            profile: game.parent().unwrap().to_owned(),
             rendered: false,
         })),
         add_on,
@@ -357,6 +391,35 @@ fn both_players_see_the_delay_that_was_fitted_to_the_link() {
 }
 
 #[test]
+fn each_player_uses_its_own_buttons_for_the_game() {
+    let table = Table::new();
+    let game = table.game(0);
+    let folder = table.folder.path().join("guest");
+    std::fs::create_dir(&folder).unwrap();
+    let copy = folder.join("0.z64");
+    std::fs::copy(&game, &copy).unwrap();
+    let bytes = std::fs::read(&game).unwrap();
+    let digest = CartridgeImage::from_bytes(bytes).unwrap().sha256();
+    let own = GameBindings {
+        in_use: true,
+        map: PadBindings::default().bind(0, 0, 15).unwrap(),
+    };
+    own.save(&folder, digest, None).unwrap();
+
+    let (mut host, invite) = host(&game, ONE_EACH, 2);
+    let mut guest = open(&copy, RoomPlan::Join(invite));
+    until_ran(&host, 5);
+    until_ran(&guest, 5);
+    for (player, own, source) in [(&mut host, false, 0), (&mut guest, true, 15)] {
+        assert_eq!(player.observe(false).own_buttons, Some(own));
+        assert_eq!(player.pad_source(0, 0), Some(source));
+    }
+    end(&mut host);
+    end(&mut guest);
+    assert_eq!(guest.pad_source(0, 0), Some(0));
+}
+
+#[test]
 fn both_players_stop_when_their_machines_differ() {
     let table = Table::new();
     let game = table.game(0);
@@ -430,6 +493,7 @@ fn nothing_but_the_controllers_moves_a_room() {
     let rate = (requests(&host) - begun.1) as f64 / begun.0.elapsed().as_secs_f64();
     assert!(rate < 75.0, "{rate} requests per second");
     guest.set_slow_motion(true);
+    guest.set_rewind(true);
     hold(&mut guest, 0, 10);
     let [ours, theirs] = [trace(&host), trace(&guest)];
     let both = ours.len().min(theirs.len());
@@ -447,6 +511,7 @@ fn nothing_but_the_controllers_moves_a_room() {
     assert!(ours.iter().any(|(ports, _)| ports[3] == Some(second)));
     let view = host.observe(false);
     assert!(view.fast_forward.is_none() && !view.slow_motion);
+    assert_eq!(guest.observe(false).rewind, None);
     // Nothing was written beside the game.
     end(&mut guest);
     end(&mut host);
@@ -675,6 +740,7 @@ fn a_guest_with_another_game_is_told_and_the_host_waits_on() {
 
 #[test]
 fn a_host_on_the_internet_has_the_port_that_was_chosen() {
+    let _slot = ROOM_PROCESS.lock().unwrap();
     let table = Table::new();
     let game = table.game(0);
     let held = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -1455,6 +1521,9 @@ fn a_resume_while_an_end_fails_does_not_undo_its_pause() {
 /// written as the room closes. The game is still there if that fails.
 #[test]
 fn a_game_stays_if_its_last_write_fails_as_the_room_closes() {
+    if ran_in_child() {
+        return;
+    }
     let table = Table::new();
     let profile = table.folder.path().join("profile");
     let game = table.folder.path().join("pak.z64");
@@ -1695,6 +1764,9 @@ fn the_host_copies_the_progress_into_new_folders() {
 
 #[test]
 fn progress_is_written_while_the_link_is_cut_once_it_can_be() {
+    if ran_in_child() {
+        return;
+    }
     let table = Table::new();
     let profile = table.folder.path().join("profile");
     let game = table.folder.path().join("game.z64");
@@ -1989,6 +2061,9 @@ fn a_game_that_halts_halts_for_both_and_can_be_ended() {
 /// Each player learns why the game does not keep its speed.
 #[test]
 fn a_slow_game_says_what_slows_it_down() {
+    if ran_in_child() {
+        return;
+    }
     let table = Table::new();
     let game = table.game(0);
     let (mut host, invite) = host(&game, ONE_EACH, 1);
@@ -2110,6 +2185,9 @@ fn behind_a_switch(invite: &Invite) -> (Invite, Arc<Cut>) {
 /// alone.
 #[test]
 fn a_game_waits_for_a_cut_link_until_a_player_goes_on_alone() {
+    if ran_in_child() {
+        return;
+    }
     let table = Table::new();
     let game = table.game(0);
     let (mut host, invite) = host(&game, ONE_EACH, 2);

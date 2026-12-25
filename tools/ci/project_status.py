@@ -63,7 +63,15 @@ class GitHub:
             raise ValueError("Use a full GitHub REST path, not a URL or fragment")
         return path.lstrip("/")
 
-    def _request(self, path, method="GET", payload=None, *, project=False, write=None):
+    def _timeout(self, limit):
+        if self.deadline is None:
+            return limit
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise GitHubError("GitHub request deadline exceeded; results are incomplete")
+        return min(limit, remaining)
+
+    def _request(self, path, method="GET", payload=None, *, project=False, write=None, job_log=False):
         path = self._path(path)
         method = method.upper()
         if method not in ("GET", "POST", "PATCH", "PUT", "DELETE"):
@@ -73,12 +81,17 @@ class GitHub:
             raise GitHubError("Public-read mode cannot mutate GitHub or access Projects")
         if project and not self.project_token:
             raise GitHubError("PROJECT_TOKEN is required for Projects; issue credentials are not reused")
-        timeout = 30 if self.gh is None else 90
-        if self.deadline is not None:
-            remaining = self.deadline - time.monotonic()
-            if remaining <= 0:
-                raise GitHubError("GitHub request deadline exceeded; results are incomplete")
-            timeout = min(timeout, remaining)
+        allow_escapes = False
+        if job_log and self.gh is not None:
+            # Newer gh rejects ANSI even in a pipe. Check local help before
+            # the single GET so older versions never receive an unknown flag.
+            try:
+                help_text = subprocess.run([self.gh, "api", "--help"], capture_output=True,
+                                           timeout=self._timeout(10), check=False)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                raise GitHubError("Could not check GitHub CLI job log support") from error
+            allow_escapes = not help_text.returncode and b"--allow-escape-sequences" in help_text.stdout
+        timeout = self._timeout(30 if self.gh is None else 90)
         if mutation:
             self.writes += 1
         else:
@@ -99,6 +112,8 @@ class GitHub:
         else:
             args = [self.gh, "api", path, "--include", "--method", method,
                     "-H", "Accept: application/vnd.github+json"]
+            if allow_escapes:
+                args.append("--allow-escape-sequences")
             if payload is not None:
                 args.extend(["--input", "-"])
             env = os.environ.copy()
@@ -119,6 +134,10 @@ class GitHub:
             match = re.match(r"HTTP/\S+\s+(\d{3})(?:\s|$)", head)
             status = int(match.group(1)) if match else None
             if result.returncode or status is None or status >= 400:
+                if job_log:
+                    # Neither stream is safe to replay in a terminal.
+                    detail = f"HTTP {status}" if status else "no HTTP status"
+                    raise GitHubError(f"GitHub GET {path} failed: job log unavailable ({detail})", status)
                 message = result.stderr.strip() or "Missing or unsuccessful HTTP response"
                 for secret in (self.issues_token, self.project_token, os.environ.get("GH_TOKEN")):
                     if secret:
@@ -131,6 +150,8 @@ class GitHub:
                 name, colon, value = line.partition(":")
                 if colon:
                     headers[name.lower()] = value.strip()
+        if job_log:
+            return body, headers
         try:
             return (json.loads(body) if body.strip() else None), headers
         except (UnicodeError, json.JSONDecodeError) as error:
@@ -138,6 +159,12 @@ class GitHub:
 
     def rest(self, path, method="GET", payload=None):
         return self._request(path, method, payload)[0]
+
+    def job_log(self, job):
+        if not positive_id(job):
+            raise ValueError("Expected a positive job number")
+        return self._request(
+            f"repos/boburning/pinch64/actions/jobs/{job}/logs", job_log=True)[0]
 
     def graphql(self, query, variables=None):
         operation = re.sub(r"(?m)^\s*#.*$", "", query).lstrip()
@@ -285,7 +312,11 @@ def receipt_body(receipt):
 
 def read_source(api, repo, issue):
     path = issue_path(repo, issue)
-    data = api.rest(path)
+    return validate_source(issue, api.rest(path), api.paginate(path + "/events"))
+
+
+def validate_source(issue, data, events):
+    """Check issue and event observations together before relying on either."""
     if (not isinstance(data, dict) or data.get("number") != issue or data.get("pull_request")
             or data.get("state") not in ("open", "closed") or not data.get("node_id")
             or not isinstance(data.get("labels"), list)):
@@ -297,11 +328,14 @@ def read_source(api, repo, issue):
         if label["name"].startswith("status:"):
             labels.add(label["name"])
     history, seen, latest = [], set(), {}
-    for event in api.paginate(path + "/events"):
+    for event in events:
         if not isinstance(event, dict):
             raise ValueError("Incomplete issue history")
         kind = event.get("event")
-        label = (event.get("label") or {}).get("name")
+        if kind in ("labeled", "unlabeled") and (
+                not isinstance(event.get("label"), dict) or not isinstance(event["label"].get("name"), str)):
+            raise ValueError("Incomplete issue label event")
+        label = event["label"]["name"] if kind in ("labeled", "unlabeled") else None
         if kind not in ("closed", "reopened") and not (
             kind in ("labeled", "unlabeled") and isinstance(label, str) and label.startswith("status:")
         ):

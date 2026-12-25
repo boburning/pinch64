@@ -363,10 +363,10 @@ fn controller_1_lists_its_back_shortcuts() {
         &view,
         command(&seats, Action::Edit, 0),
     );
-    // The seven shortcuts follow the game controls, with their sources.
-    assert_eq!(controls.sources.row_count(), 21);
+    // The eight shortcuts follow the game controls, with their sources.
+    assert_eq!(controls.sources.row_count(), 22);
     assert_eq!(
-        (14..21)
+        (14..22)
             .map(|row| controls.sources.row_data(row).unwrap())
             .collect::<Vec<_>>(),
         Shortcut::DEFAULTS.map(i32::from)
@@ -457,6 +457,82 @@ fn controller_1_lists_its_back_shortcuts() {
     );
     assert!(controls.speed_warning);
     assert_eq!(controls.sources.row_count(), 14);
+    player.finish().unwrap();
+    assert!(!profile.exists());
+}
+
+#[test]
+fn a_game_can_have_its_own_buttons() {
+    let profile = std::env::temp_dir().join(format!("pinch64-pad-own-{}", std::process::id()));
+    let (mut player, mut settings) = Player::connect(&profile, || {}).unwrap();
+    settings.pads = false;
+    let mut view = player.observe(false);
+    view.phase = Phase::Paused;
+    view.own_buttons = Some(false);
+    let mut editor = Editor::new(&settings);
+    assert!(editor.open(&view));
+    let seats = editor.observe(&mut player, &view, true).unwrap();
+    editor.request(
+        &mut player,
+        &view,
+        &profile,
+        command(&seats, Action::Edit, 2),
+    );
+    let controls = editor.observe(&mut player, &view, true).unwrap();
+    assert!(!controls.own_buttons && !controls.own_buttons_unreadable);
+    // The row stands before the first button.
+    let rows = controls.commands.iter().collect::<Vec<_>>();
+    let scope = rows
+        .iter()
+        .position(|cmd| cmd.action == Action::ButtonScope)
+        .unwrap();
+    assert_eq!(rows[scope + 1].action, Action::Choose);
+    // The live service is at Home and refuses the change.
+    let switch = command(&controls, Action::ButtonScope, 2);
+    editor.request(&mut player, &view, &profile, switch);
+    let refused = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!(refused.status, Status::Unavailable);
+
+    // A save stays on the row. It says nothing about gamepads.bin, and
+    // neither does a button of the game's own.
+    for (saved, own, page) in [
+        (Status::OwnButtons, true, Page::Controls),
+        (Status::Bound, true, Page::Controls),
+        (Status::SharedButtons, false, Page::Controls),
+    ] {
+        editor.focus = Some((Action::ButtonScope, 2));
+        if saved == Status::Bound {
+            editor.view.page = Page::Source;
+        }
+        editor.dirty = true;
+        editor.submitted(true, saved);
+        view.revision.request += 1;
+        view.own_buttons = Some(own);
+        view.edit_result = Some(EditResult::Saved);
+        let done = editor.observe(&mut player, &view, true).unwrap();
+        assert_eq!((done.page, done.status), (page, saved));
+        assert_eq!(done.own_buttons, own);
+        assert!(done.pad_warning, "{saved:?}");
+        let row = done.commands.row_data(done.focus_row as usize).unwrap();
+        let expected = if saved == Status::Bound {
+            Action::Choose
+        } else {
+            Action::ButtonScope
+        };
+        assert_eq!(row.action, expected);
+    }
+
+    // With its file unreadable the game can't have its own.
+    view.edit_result = None;
+    view.own_buttons = None;
+    let without = editor.observe(&mut player, &view, true).unwrap();
+    assert!(without.own_buttons_unreadable && !without.own_buttons);
+    assert!(
+        without
+            .commands
+            .iter()
+            .all(|cmd| cmd.action != Action::ButtonScope)
+    );
     player.finish().unwrap();
     assert!(!profile.exists());
 }

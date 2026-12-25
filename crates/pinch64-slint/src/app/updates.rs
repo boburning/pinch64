@@ -2,38 +2,22 @@
 
 //! Home's row that asks for a newer release.
 
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use super::question::{self, Question};
 use crate::updates::{self, Found};
 use crate::{AppWindow, UpdateStep, UpdateView};
 
-/// The second press of a double click must not reach the row's next action,
-/// also where the system's own interval isn't known.
-const LEAST: Duration = Duration::from_millis(700);
-
-/// Wakes the window even if the check breaks.
-struct Wake<F: Fn()>(F);
-
-impl<F: Fn()> Drop for Wake<F> {
-    fn drop(&mut self) {
-        (self.0)();
-    }
-}
-
-/// The answer to the last request. Its thread can outlive the window, which
-/// never waits for it.
+/// The answer to the last request.
 #[derive(Default)]
 pub(super) struct Updates {
-    asked: Option<Receiver<Option<Found>>>,
+    asked: Question<Option<Found>>,
     view: UpdateView,
 }
 
 impl Updates {
     pub(super) fn ask(&mut self, wake: impl Fn() + Send + 'static) {
-        let least = super::confirmation_delay().map_or(LEAST, |it| it.max(LEAST));
-        self.ask_with(least, wake, || {
+        self.ask_with(question::least(), wake, || {
             let program = std::env::current_exe().ok();
             updates::check(program.as_deref().and_then(updates::commit).as_deref())
         });
@@ -45,34 +29,18 @@ impl Updates {
         wake: impl Fn() + Send + 'static,
         check: impl FnOnce() -> Option<Found> + Send + 'static,
     ) {
-        if self.asked.is_some() {
-            return;
+        if self.asked.ask(least, wake, check) {
+            self.view = UpdateView {
+                step: UpdateStep::Asking,
+                ..UpdateView::default()
+            };
         }
-        let (answer, asked) = mpsc::channel();
-        self.asked = Some(asked);
-        self.view = UpdateView {
-            step: UpdateStep::Asking,
-            ..UpdateView::default()
-        };
-        // Without a thread, the answer is that nobody will answer.
-        let _ = thread::Builder::new().spawn(move || {
-            // Dropped last, after the answer or its sender.
-            let _wake = Wake(wake);
-            let answer = answer;
-            let begun = Instant::now();
-            let found = check();
-            thread::sleep(least.saturating_sub(begun.elapsed()));
-            let _ = answer.send(found);
-        });
     }
 
     pub(super) fn observe(&mut self) {
-        let found = match self.asked.as_ref().map(Receiver::try_recv) {
-            None | Some(Err(TryRecvError::Empty)) => return,
-            Some(answer) => answer.ok().flatten(),
-        };
-        self.asked = None;
-        self.view = view(found);
+        if let Some(answer) = self.asked.answer() {
+            self.view = view(answer.flatten());
+        }
     }
 
     pub(super) fn project(&self, ui: &AppWindow) {
@@ -111,6 +79,9 @@ fn view(found: Option<Found>) -> UpdateView {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::time::Instant;
+
     use super::*;
 
     fn found(newest: &str, own: Option<&str>) -> Option<Found> {

@@ -11,6 +11,8 @@ export enum ReportAction { show, back, save }
 export struct ReportView {
     step: ReportStep,
     content: string,
+    // Of the saved file, if the player only chose its folder.
+    name: string,
     return-focus: bool,
 }
 
@@ -25,6 +27,7 @@ export component ReportPanel inherits FocusScope {
         : root.report.step == ReportStep.preparing ? @tr("Preparing report…")
         : root.report.step == ReportStep.no-selection ? @tr("No file selected. Nothing saved.")
         : root.report.step == ReportStep.writing ? @tr("Saving report…")
+        : root.report.step == ReportStep.saved && root.report.name != "" ? @tr("Report saved as {}.", root.report.name)
         : root.report.step == ReportStep.saved ? @tr("Report saved.")
         : root.report.step == ReportStep.needs-json ? @tr("Use a file name ending in .json.")
         : root.report.step == ReportStep.exists ? @tr("That file already exists. Choose a new name.")

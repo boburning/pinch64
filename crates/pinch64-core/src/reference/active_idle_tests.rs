@@ -280,6 +280,17 @@ fn a_retire_record_reports_idle_laps_passed_beside_a_running_rsp() {
     // and the window beside the RSP passed some of them.
     assert_eq!(record.retired + record.idle_skipped, 40);
     assert!(record.idle_skipped > 0, "{record:?}");
+    // They are placed at addresses of the loop, which also retired stepped.
+    assert_eq!(
+        record.idle.iter().map(|entry| entry.1).sum::<u64>(),
+        record.idle_skipped
+    );
+    for &(pc, _) in &record.idle {
+        assert!(
+            record.instructions.iter().any(|entry| entry.0 == pc),
+            "{pc:#x} {record:?}"
+        );
+    }
     let counted: u64 = record.instructions.iter().map(|entry| entry.2).sum();
     assert_eq!(counted, record.retired);
     for entry in &record.instructions {

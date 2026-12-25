@@ -67,7 +67,7 @@ class API:
         if path == work.issue_path(2):
             return issue(2)
         if path == work.issue_path(1) + "/labels" and method == "POST":
-            self.item["labels"] = payload["labels"]
+            self.item["labels"] = [{"name": name} for name in payload["labels"]]
             self.events.append(dict(id=400, event="labeled", label={"name": payload["labels"][0]},
                                     created_at="2026-12-24T12:00:00Z"))
             if self.on_label:
@@ -96,6 +96,11 @@ class API:
 
     def paginate(self, path, **kwargs):
         self.reads += 1
+        if path in self.extra:
+            value = self.extra[path]
+            if isinstance(value, Exception):
+                raise value
+            return copy.deepcopy(value)
         if "/events?" in path or path.endswith("/events"):
             return [dict(created_at="2026-12-24T10:00:00Z", **copy.deepcopy(row))
                     if "created_at" not in row else copy.deepcopy(row) for row in self.events]
@@ -107,6 +112,9 @@ class API:
                 raise value
             return copy.deepcopy(value)
         raise AssertionError(path)
+
+    def job_log(self, job):
+        return self.rest(f"{work.API}/actions/jobs/{job}/logs")
 
 
 def run(identifier, sha, event):
@@ -149,6 +157,38 @@ def implementation(api):
     return value
 
 
+def historical_implementation(api):
+    value = implementation(api)
+    pr = api.extra[work.API + "/pulls/3"]
+    pr.update(number=3, created_at="2026-12-24T10:00:00Z", merged_at="2026-12-24T12:10:00Z")
+    pr["head"].update(ref="work/selected", repo={"full_name": work.REPO})
+    run = api.extra[work.API + "/actions/runs/10"]
+    run.update(pull_requests=[], head_branch="work/selected", repository={"full_name": work.REPO},
+               head_repository={"full_name": work.REPO}, created_at="2026-12-24T11:00:00Z")
+    api.extra[work.API + "/issues/3/events?per_page=100"] = [
+        dict(id=200, event="merged", commit_id=MERGE, created_at=pr["merged_at"]),
+        dict(id=201, event="closed", created_at=pr["merged_at"]),
+        dict(id=202, event="head_ref_deleted", created_at="2026-12-24T12:10:02Z")]
+    for event in api.extra[work.API + "/issues/3/events?per_page=100"]:
+        event["url"] = f"https://api.github.com/{work.API}/issues/events/{event['id']}"
+    checkout = dict(id=31, run_id=10, run_attempt=1, head_sha=HEAD, name="Select native checks",
+                    status="completed", conclusion="success", steps=[
+                        dict(name="Check out the tested source", number=2, status="completed", conclusion="success")])
+    rows = api.extra[work.API + "/actions/runs/10/jobs?filter=latest"]
+    rows["jobs"].append(checkout)
+    rows["total_count"] += 1
+    tested, base = "d" * 40, "e" * 40
+    api.extra[work.API + "/git/commits/" + tested] = {
+        "sha": tested, "parents": [{"sha": base}, {"sha": HEAD}]}
+    api.extra[work.API + "/actions/jobs/31/logs"] = "\n".join([
+        "2026-12-24T11:00:02.1234567Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags "
+        f"--prune --no-recurse-submodules --depth=2 origin +{tested}:refs/remotes/pull/3/merge",
+        "2026-12-24T11:00:03.1234567Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/3/merge",
+        "2026-12-24T11:00:04.1234567Z [command]/usr/bin/git log -1 --format=%H",
+        f"2026-12-24T11:00:04.1234568Z {tested}"])
+    return value
+
+
 def bot_receipt(**changes):
     value = dict(schema=1, repository=work.REPO, issue=1, project_owner="boburning",
                  project_number=3, event_id=400, event="labeled", label="status:review",
@@ -182,6 +222,32 @@ class Finish(unittest.TestCase):
         before = api.writes
         self.assertEqual(work.finish(api, 1, packet(), apply=True)["result"], "already_closed")
         self.assertEqual(api.writes, before)
+
+    def test_delayed_closure_history_keeps_bounded_wait_and_checks_episode(self):
+        for reopened in (False, True):
+            api = API()
+            def lag(target):
+                target.events.clear()
+                target.comments.append(bot_receipt(event="closed", event_id=500, label=None,
+                    acknowledged_through=500, issue_state="closed", requested_status="Done", observed_status="Done"))
+            api.on_close = lag
+            original = api.paginate
+            def delayed(path, **kwargs):
+                rows = original(path, **kwargs)
+                if path.endswith("/events") and not api.events:
+                    if reopened:
+                        api.events.extend([dict(id=498, event="closed"), dict(id=499, event="reopened")])
+                    api.events.append(dict(id=500, event="closed"))
+                return rows
+            api.paginate = delayed
+            with patch.object(work.time, "monotonic", side_effect=[0, 0, 1]):
+                if reopened:
+                    with self.assertRaisesRegex(RuntimeError, "reopening changed"):
+                        work.finish(api, 1, packet(), apply=True, wait_seconds=1)
+                else:
+                    result = work.finish(api, 1, packet(), apply=True, wait_seconds=1)
+                    self.assertTrue(result["projection"]["confirmed"])
+            self.assertEqual(api.writes, 2)
 
     def test_interrupted_disposition_resumes_without_a_second_comment(self):
         api = API()
@@ -384,6 +450,306 @@ class Finish(unittest.TestCase):
             self.assertEqual(api.writes, 0)
 
 
+class HistoricalFinish(unittest.TestCase):
+    def test_merged_deleted_branch_uses_retained_checkout_and_issue_events(self):
+        api = API()
+        value = historical_implementation(api)
+        api.extra[work.API + "/actions/jobs/31/logs"] += "\n\x1b[32mFinished checkout\x1b[0m"
+        result = work.finish(api, 1, value)
+        self.assertEqual(result["result"], "preview")
+        self.assertIn("historical checkout and issue events", result["comment"])
+        self.assertIn('"tested_merge": "' + "d" * 40, result["comment"])
+        self.assertNotIn("Finished checkout", result["comment"])
+        self.assertEqual(api.writes, 0)
+
+    def test_historical_identity_failures_never_write(self):
+        cases = ("wrong_ref", "formatted_ref", "duplicate_fetch", "wrong_logged_sha", "wrong_parent", "missing_log",
+                 "retarget", "automatic_retarget", "incomplete_events", "duplicate_event", "foreign_event",
+                 "missing_merge", "foreign_repo", "foreign_head_repo", "wrong_branch", "wrong_attempt",
+                 "wrong_job_head", "ambiguous_job", "bad_step", "required_after_merge", "run_before_pr",
+                 "run_after_merge", "missing_commit", "known_wrong_pr", "known_wrong_base", "ambiguous_run")
+        for case in cases:
+            api = API()
+            value = historical_implementation(api)
+            run = api.extra[work.API + "/actions/runs/10"]
+            events = api.extra[work.API + "/issues/3/events?per_page=100"]
+            rows = api.extra[work.API + "/actions/runs/10/jobs?filter=latest"]
+            job = rows["jobs"][1]
+            log_path = work.API + "/actions/jobs/31/logs"
+            commit_path = work.API + "/git/commits/" + "d" * 40
+            if case == "wrong_ref":
+                api.extra[log_path] = api.extra[log_path].replace("pull/3/merge", "pull/999/merge")
+            elif case == "formatted_ref":
+                api.extra[log_path] = api.extra[log_path].replace("pull/3/merge", "pull/\x1b[32m3\x1b[0m/merge")
+            elif case == "duplicate_fetch":
+                api.extra[log_path] += "\n" + api.extra[log_path].splitlines()[0]
+            elif case == "wrong_logged_sha":
+                api.extra[log_path] = api.extra[log_path].rsplit("d" * 40, 1)[0] + "e" * 40
+            elif case == "wrong_parent":
+                api.extra[commit_path]["parents"][1]["sha"] = MAIN
+            elif case == "missing_log":
+                api.extra[log_path] = work.status.GitHubError("Logs unavailable", 403)
+            elif case in ("retarget", "automatic_retarget"):
+                events[-1]["event"] = "base_ref_changed" if case == "retarget" else "automatic_base_change_succeeded"
+            elif case == "incomplete_events":
+                api.extra[work.API + "/issues/3/events?per_page=100"] = work.status.GitHubError("Page unavailable")
+            elif case == "duplicate_event":
+                events.append(copy.deepcopy(events[0]))
+            elif case == "foreign_event":
+                events[0]["url"] = "https://api.github.com/repos/other/project/issues/events/200"
+            elif case == "missing_merge":
+                events.pop(0)
+            elif case == "foreign_repo":
+                run["repository"]["full_name"] = "other/project"
+            elif case == "foreign_head_repo":
+                run["head_repository"]["full_name"] = "other/project"
+            elif case == "wrong_branch":
+                run["head_branch"] = "another/branch"
+            elif case == "wrong_attempt":
+                job["run_attempt"] = 2
+            elif case == "wrong_job_head":
+                job["head_sha"] = MAIN
+            elif case == "ambiguous_job":
+                rows["jobs"].append(copy.deepcopy(job))
+                rows["total_count"] += 1
+            elif case == "bad_step":
+                job["steps"][0]["conclusion"] = "failure"
+            elif case == "required_after_merge":
+                rows["jobs"][0]["completed_at"] = "2026-12-24T12:11:00Z"
+            elif case == "run_before_pr":
+                run["created_at"] = "2026-12-24T09:59:59Z"
+            elif case == "run_after_merge":
+                run["created_at"] = "2026-12-24T12:11:00Z"
+            elif case == "missing_commit":
+                api.extra[commit_path] = work.status.GitHubError("Commit unavailable", 404)
+            elif case.startswith("known_wrong"):
+                run["pull_requests"] = [dict(number=999 if case == "known_wrong_pr" else 3,
+                                            head={"sha": HEAD}, base={"ref": "main" if case == "known_wrong_pr" else "other"})]
+            else:
+                listing = api.extra[work.API + f"/actions/runs?event=pull_request&head_sha={HEAD}&per_page=100"]
+                listing["workflow_runs"].append(dict(copy.deepcopy(run), id=12))
+                listing["total_count"] += 1
+            with self.subTest(case=case), self.assertRaises((RuntimeError, ValueError)):
+                work.finish(api, 1, value, apply=True)
+            self.assertEqual(api.writes, 0)
+
+    def test_other_unassociated_workflows_still_have_to_succeed(self):
+        for native in (False, True):
+            for state, conclusion in (("completed", "failure"), ("in_progress", None)):
+                api = API()
+                value = historical_implementation(api)
+                listing = api.extra[work.API + f"/actions/runs?event=pull_request&head_sha={HEAD}&per_page=100"]
+                row = copy.deepcopy(listing["workflow_runs"][0])
+                row.update(id=12, path=".github/workflows/player.yml", status=state, conclusion=conclusion)
+                listing["workflow_runs"].append(row)
+                listing["total_count"] += 1
+                if native:
+                    listing["workflow_runs"][0]["pull_requests"] = [
+                        dict(number=3, head={"sha": HEAD}, base={"ref": "main"})]
+                with self.subTest(native=native, state=state), self.assertRaises((RuntimeError, ValueError)):
+                    work.finish(api, 1, value, apply=True)
+                self.assertEqual(api.writes, 0)
+
+    def test_pr_is_rechecked_after_historical_reads(self):
+        api = API()
+        value = historical_implementation(api)
+        original = api.rest
+        reads = 0
+
+        def changed(path, *args, **kwargs):
+            nonlocal reads
+            observed = original(path, *args, **kwargs)
+            if path == work.API + "/pulls/3":
+                reads += 1
+                if reads == 2:
+                    observed["base"]["ref"] = "other"
+            return observed
+
+        api.rest = changed
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            work.finish(api, 1, value, apply=True)
+        self.assertEqual(api.writes, 0)
+
+    def test_unknown_workflow_identity_never_becomes_irrelevant(self):
+        absent = object()
+        variants = [("head_branch", item) for item in (absent, None, "", " ", 7, {}, [])]
+        variants += [(key, item) for key in ("head_repository", "repository")
+                     for item in (absent, None, "", 7, [], {}, {"full_name": None},
+                                  {"full_name": ""}, {"full_name": 7}, {"full_name": []},
+                                  {"full_name": "missing-owner"})]
+        for native in (False, True):
+            for state, conclusion in (("completed", "failure"), ("in_progress", None)):
+                for key, invalid in variants:
+                    api = API()
+                    value = historical_implementation(api)
+                    listing = api.extra[work.API + f"/actions/runs?event=pull_request&head_sha={HEAD}&per_page=100"]
+                    row = copy.deepcopy(listing["workflow_runs"][0])
+                    row.update(id=12, path=".github/workflows/player.yml", status=state, conclusion=conclusion)
+                    if invalid is absent:
+                        del row[key]
+                    else:
+                        row[key] = invalid
+                    listing["workflow_runs"].append(row)
+                    listing["total_count"] += 1
+                    if native:
+                        listing["workflow_runs"][0]["pull_requests"] = [
+                            dict(number=3, head={"sha": HEAD}, base={"ref": "main"})]
+                    with self.subTest(native=native, state=state, key=key, invalid=invalid), self.assertRaisesRegex(ValueError, "identity is incomplete"):
+                        work.finish(api, 1, value, apply=True)
+                    self.assertEqual(api.writes, 0)
+
+    def test_complete_identity_can_distinguish_an_unrelated_failed_workflow(self):
+        api = API()
+        value = historical_implementation(api)
+        listing = api.extra[work.API + f"/actions/runs?event=pull_request&head_sha={HEAD}&per_page=100"]
+        row = copy.deepcopy(listing["workflow_runs"][0])
+        row.update(id=12, path=".github/workflows/player.yml", head_branch="another/branch", conclusion="failure")
+        listing["workflow_runs"].append(row)
+        listing["total_count"] += 1
+        self.assertEqual(work.finish(api, 1, value)["result"], "preview")
+        self.assertEqual(api.writes, 0)
+
+    def test_unknown_pr_branch_cannot_exclude_an_unassociated_workflow(self):
+        absent = object()
+        for native in (False, True):
+            for state, conclusion in (("completed", "failure"), ("in_progress", None)):
+                for invalid in (absent, None, "", " ", 7, {}, []):
+                    api = API()
+                    value = historical_implementation(api)
+                    listing = api.extra[work.API + f"/actions/runs?event=pull_request&head_sha={HEAD}&per_page=100"]
+                    row = copy.deepcopy(listing["workflow_runs"][0])
+                    row.update(id=12, path=".github/workflows/player.yml", status=state, conclusion=conclusion)
+                    listing["workflow_runs"].append(row)
+                    listing["total_count"] += 1
+                    if native:
+                        listing["workflow_runs"][0]["pull_requests"] = [
+                            dict(number=3, head={"sha": HEAD}, base={"ref": "main"})]
+                    head = api.extra[work.API + "/pulls/3"]["head"]
+                    if invalid is absent:
+                        del head["ref"]
+                    else:
+                        head["ref"] = invalid
+                    with self.subTest(native=native, state=state, invalid=invalid), self.assertRaisesRegex(ValueError, "identity is incomplete"):
+                        work.finish(api, 1, value, apply=True)
+                    self.assertEqual(api.writes, 0)
+
+
+class TaskContext(unittest.TestCase):
+    def reader(self, count=0):
+        api = API()
+        root = work.issue_path(1)
+        api.comments = [comment(i, f"Evidence {i}") for i in range(1, count + 1)]
+        api.extra.update({
+            root + "/parent": OSError("unavailable"),
+            root + "/sub_issues?per_page=100": [],
+            root + "/dependencies/blocked_by?per_page=100": [],
+            root + "/dependencies/blocking?per_page=100": [],
+            root + "/comments?per_page=100&page=1": api.comments,
+            work.API + "/contents/project.json?ref=project-snapshot": OSError("unavailable"),
+            work.API + "/pulls?state=open&per_page=100": [],
+        })
+        return api
+
+    def test_inconsistent_history_withholds_epoch_and_projection_without_losing_claims(self):
+        for state, labels, events in (
+            ("closed", [], []),
+            ("open", [], [dict(id=18, event="labeled", label="bad")]),
+            ("open", [{"name": "status:review"}], []),
+            ("open", [], [dict(id=17, event="closed")]),
+        ):
+            api = self.reader(1)
+            api.item.update(state=state, labels=labels)
+            api.events = events
+            result = work.context(api, 1)
+            self.assertEqual(result["comments"][0]["id"], 1)
+            self.assertNotIn("reopened_event_id", result)
+            self.assertNotIn("project", result)
+            self.assertIn("history", [row["field"] for row in result["unknown"]])
+            with self.assertRaises((work.status.StateChanged, ValueError)):
+                work.finish(api, 1, packet(), apply=True)
+            if state == "open":
+                with self.assertRaises((work.status.StateChanged, ValueError)):
+                    work.request_status(api, 1, "review", wait_seconds=0)
+            self.assertEqual(api.writes, 0)
+
+    def test_overflow_stops_on_issue_read_and_selection_keeps_recent_comments(self):
+        api = self.reader(21)
+        api.item["body"] = "\n".join(c["html_url"] for c in api.comments)
+        for selection in ((), list(range(1, 22))):
+            before = api.reads
+            with self.assertRaisesRegex(ValueError, r"21 .*--comment ID") as error:
+                work.context(api, 1, selection)
+            self.assertIn(api.item["html_url"], str(error.exception))
+            self.assertEqual(api.reads - before, 1)
+        result = work.context(api, 1, [1, 1])
+        self.assertEqual({c["id"] for c in result["comments"]}, {1, *range(12, 22)})
+        self.assertEqual(result["older_comments_before_expansion"], 11)
+        self.assertEqual(result["older_comments_omitted"], 10)
+        self.assertIn("explicit", result["comment_discovery"])
+        self.assertIn("historical_ownership", {x["field"] for x in result["unknown"]})
+        self.assertEqual(api.writes, 0)
+
+    def test_at_limit_count_only_distinct_same_issue_comments_and_retain_warning(self):
+        api = self.reader(20)
+        links = [c["html_url"] for c in api.comments]
+        api.item["body"] = "\n".join(links + [links[0], comment(21, "", number=2)["html_url"]])
+        result = work.context(api, 1)
+        self.assertEqual(len(result["comments"]), 20)
+        self.assertEqual(result["older_comments_before_expansion"], 10)
+        self.assertEqual(result["older_comments_omitted"], 0)
+        self.assertIn("historical_ownership", {x["field"] for x in result["unknown"]})
+
+    def test_recent_page_must_belong_to_this_issue_before_expansion(self):
+        for invalid in (comment(11, "foreign", 2), {"id": 11}, None):
+            api = self.reader(11)
+            api.extra[work.issue_path(1) + "/comments?per_page=100&page=1"] = [
+                *api.comments[:-1], invalid]
+            with self.subTest(row=invalid), self.assertRaises(ValueError):
+                work.context(api, 1, comments=[1])
+            self.assertEqual(api.writes, 0)
+
+    def test_bad_expansion_never_implies_complete_coverage(self):
+        for row in (comment(22, "wrong ID"), comment(21, "foreign", 2), comment(21, "new")):
+            api = self.reader(1)
+            api.extra[work.API + "/issues/comments/21"] = row
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                work.context(api, 1, [21])
+            self.assertEqual(api.writes, 0)
+
+    def test_triage_rejects_incomplete_or_unrelated_pr_identity(self):
+        for number, state in [(99, "closed"), (3, None)]:
+            api = self.reader()
+            api.extra[work.API + "/pulls/3"] = dict(number=number, state=state, head={"sha": HEAD})
+            with self.subTest(number=number, state=state), self.assertRaises(ValueError):
+                work.context(api, 1, prs=[3], defer_closed_ci=True)
+            self.assertEqual(api.writes, 0)
+
+    def test_only_explicit_triage_defers_closed_pr_checks(self):
+        api = self.reader()
+        api.item["body"] = work.WEB + "/pull/3"
+        api.extra[work.API + "/pulls?state=open&per_page=100"] = [{"number": 4, "body": "Refs #1"}]
+        for number, sha, state in [(3, HEAD, "closed"), (4, MAIN, "open")]:
+            api.extra[f"{work.API}/pulls/{number}"] = dict(
+                number=number, state=state, html_url=f"{work.WEB}/pull/{number}", head={"sha": sha},
+                draft=False, merged=state == "closed", merge_commit_sha=MERGE)
+            failed = dict(run(number, sha, "pull_request"), conclusion="failure")
+            api.extra[f"{work.API}/actions/runs?event=pull_request&head_sha={sha}&per_page=100"] = {
+                "total_count": 1, "workflow_runs": [failed]}
+        full = work.context(api, 1)
+        reads = api.reads
+        triage = work.context(api, 1, defer_closed_ci=True)
+        self.assertEqual(api.reads - reads, reads - 1)
+        closed, current = triage["pull_requests"]
+        self.assertTrue(closed["ci_deferred"])
+        self.assertNotIn("ci", closed)
+        self.assertEqual((closed["head"], closed["merge"]), (HEAD, MERGE))
+        self.assertEqual(full["pull_requests"][0]["ci"][0]["conclusion"], "failure")
+        self.assertEqual(current, full["pull_requests"][1])
+        self.assertEqual(current["ci"][0]["conclusion"], "failure")
+        self.assertEqual(triage["unknown"], full["unknown"])
+        self.assertEqual(api.writes, 0)
+
+
 class ContextAndClaims(unittest.TestCase):
     def test_replayed_checkpoint_and_lost_post_response_reuse_one_comment(self):
         for lost in (False, True):
@@ -420,9 +786,21 @@ class ContextAndClaims(unittest.TestCase):
         api.on_label = lambda target: target.comments.append(bot_receipt(state="pending"))
         self.assertEqual(work.request_status(api, 1, "review", wait_seconds=0)["result"], "unconfirmed")
 
+    def test_missing_receipt_history_blocks_writes_and_confirmation(self):
+        api = API()
+        api.comments = [bot_receipt(event_id=399, acknowledged_through=399)]
+        with self.assertRaises(work.status.StateChanged):
+            work.request_status(api, 1, "review", wait_seconds=0)
+        self.assertEqual(api.writes, 0)
+        api = API()
+        api.on_label = lambda target: target.comments.append(bot_receipt(acknowledged_through=401))
+        with self.assertRaises(work.status.StateChanged):
+            work.request_status(api, 1, "review", wait_seconds=0)
+        self.assertEqual(api.writes, 1)
+
     def test_status_confirmation_identifies_request_and_rechecks_current_intent(self):
         api = API()
-        api.on_label = lambda target: target.comments.append(bot_receipt())
+        api.on_label = lambda target: target.comments.append(bot_receipt(acknowledged_through=400))
         result = work.request_status(api, 1, "review", wait_seconds=0)
         self.assertEqual(result["result"], "acknowledged")
         self.assertEqual(result["event_id"], 400)

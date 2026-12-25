@@ -424,6 +424,17 @@ fn an_unverified_card_owner_remains_a_blocking_conflict_in_the_report() {
 }
 
 #[test]
+fn waiting_for_a_pak_save_to_finish_is_not_a_storage_failure() {
+    let mut view = home();
+    view.phase = Phase::Paused;
+    view.state_result = StateResult::RestartPakBusy;
+    let report = capture(&view);
+    assert_eq!(report["session"]["temporary_state"], "RestartPakBusy");
+    assert_eq!(report["failure_category"], "none");
+    assert_eq!(report["outcome"], "observed");
+}
+
+#[test]
 fn state_failures_and_save_conflicts_keep_their_priority_and_each_medium() {
     let mut view = home();
     view.phase = Phase::Interrupted;
@@ -565,4 +576,19 @@ fn export_refuses_live_and_dangling_symlinks() {
     assert_eq!(fs::read(&target).unwrap(), b"original");
     assert_eq!(fs::read_link(path).unwrap(), target);
     assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn a_report_without_a_name_takes_a_free_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let at = |name: &str| folder.path().join(name);
+    std::fs::write(at("Pinch64-report.json"), "mine").unwrap();
+    std::fs::create_dir(at("Pinch64-report-2.json")).unwrap();
+    let name = save_in(folder.path(), "{}").unwrap();
+    assert_eq!(name, "Pinch64-report-3.json");
+    assert_eq!(std::fs::read_to_string(at(&name)).unwrap(), "{}");
+    let mine = std::fs::read_to_string(at("Pinch64-report.json")).unwrap();
+    assert_eq!(mine, "mine");
+    let gone = save_in(&at("absent"), "{}");
+    assert_eq!(gone, Err(SaveError::WriteError));
 }

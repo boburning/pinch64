@@ -51,7 +51,23 @@ jobs:
         # Only an eligible main push looks up its parent's verified CI.
         env:
           GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
-        run: python3 -I tools/ci/select_checks.py
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          selector=tools/ci/select_checks.py
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # A PR cannot authorize omissions with its own selector.
+            selector="$RUNNER_TEMP/select_checks.py"
+            if [[ "$GITHUB_BASE_REF" != main ||
+                  "$(git rev-list -1 --parents HEAD)" != "$GITHUB_SHA $PR_BASE $PR_HEAD" ]] ||
+               ! git cat-file blob "$PR_BASE:tools/ci/select_checks.py" > "$selector"; then
+              echo "Cannot confirm the merge and base selector. Running all native checks."
+              echo "native=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          python3 -I "$selector"
 
   checks:
     name: Repository checks
@@ -195,6 +211,25 @@ jobs:
       - name: Lint the opt-in network room command
         run: cargo clippy --locked -p pinch64-headless --features room --all-targets -- -D warnings
 
+      - name: Execute the opt-in native CPU path
+        # The library and IPL3 integration target must each run tests.
+        shell: bash
+        run: |
+          cargo test --locked -p pinch64-core --features native-cpu --lib --test cartridge_ipl3 | tee "$RUNNER_TEMP/native-cpu.log"
+          test "$(grep -Ec '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/native-cpu.log")" -eq 2
+          grep -Fxq 'test reference::native::tests::a_declined_loop_rechecks_the_mapping_and_changed_words ... ok' "$RUNNER_TEMP/native-cpu.log"
+      - name: Execute the core without native RSP blocks and headless with them
+        # The workspace otherwise unifies native-rsp into the core.
+        # A filter matching zero cases also exits successfully.
+        shell: bash
+        run: |
+          cargo test --locked -p pinch64-core --lib | tee "$RUNNER_TEMP/interpreter.log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/interpreter.log"
+          cargo test --locked -p pinch64-headless --features native-rsp --test cartridge_run rsp_ | tee "$RUNNER_TEMP/native-rsp.log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/native-rsp.log"
+          # A rollback::rsp_ test without native RSP also matches the Cargo filter.
+          grep -Fxq 'test rsp_block_stats_are_opt_in_and_report_generated_execution ... ok' "$RUNNER_TEMP/native-rsp.log"
+
       - name: Run the libretro native CPU and renderer checks
         # Here, not with the other rendered checks, to balance the jobs.
         run: |
@@ -220,26 +255,38 @@ jobs:
           submodules: true
       - name: Set up the native build
         uses: ./.github/actions/native-setup
-      - name: Execute the opt-in native CPU path
-        run: cargo test --locked -p pinch64-core --features native-cpu --lib --test cartridge_ipl3
-      - name: Execute the core without native RSP blocks and headless with them
-        # The workspace tests unify native-rsp into the core, as above.
-        run: |
-          cargo test --locked -p pinch64-core --lib
-          cargo test --locked -p pinch64-headless --features native-rsp --test cartridge_run rsp_
       - name: Play a network room between two processes
-        run: >-
-          cargo test --locked -p pinch64-headless --features room
-          --test cartridge_run room::
+        shell: bash
+        run: |
+          cargo test --locked -p pinch64-headless --features room --test cartridge_run room:: | tee "$RUNNER_TEMP/headless-room.log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/headless-room.log"
       - name: Build the headless executable
         run: cargo build --locked -p pinch64-headless
       - name: Run the workspace tests
-        # Keep the same separation here. The enabled UI runs in player.yml.
+        # Keep the player in the workspace graph. Ask Cargo whether selecting
+        # just its library reuses the test executable we ran, without Slint.
+        shell: bash
         run: |
-          cargo test --locked --workspace --exclude pinch64-rdp --exclude pinch64-slint
+          workspace=(--workspace --exclude pinch64-rdp --exclude pinch64-slint)
+          service=(-p pinch64-player --lib)
+          PINCH64_PARALLEL_ROOM_TESTS=1 cargo test --locked "${workspace[@]}"
+          player_test() {
+            cargo test --locked "$@" --no-run --message-format=json-render-diagnostics |
+              jq -ser '
+                [.[] | select(.reason == "compiler-artifact" and .profile.test and
+                              .target.name == "pinch64_player" and .target.kind == ["lib"])]
+                | if length != 1 or (.[0].executable | type) != "string" then
+                    error("Expected one player library test executable")
+                  elif .[0].fresh == true then .[0].executable else "" end'
+          }
+          combined="$(player_test "${workspace[@]}")"
+          standalone="$(player_test "${service[@]}")"
+          if [[ -n "$combined" && "$combined" == "$standalone" ]]; then
+            echo "Workspace ran the standalone player tests at $standalone"
+          else
+            cargo test --locked "${service[@]}"
+          fi
           cargo test --locked -p pinch64-slint
-      - name: Run the standalone player service tests without Slint
-        run: cargo test --locked -p pinch64-player --lib
       - name: End a room on a full disk
         # Real ENOSPC in the last write. The test fills a dedicated, empty
         # 1 MiB tmpfs.

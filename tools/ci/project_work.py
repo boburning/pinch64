@@ -92,6 +92,16 @@ def history(api, number):
     return api.paginate(f"{issue_path(number)}/events?per_page=100")
 
 
+def checked_history(api, issue, receipt=None):
+    number = issue["number"]
+    source = status.validate_source(number, issue, history(api, number))
+    if receipt:
+        if (receipt["project_owner"], receipt["project_number"]) != ("boburning", 3):
+            raise RuntimeError("Acknowledgement belongs to another Project")
+        status.validate_receipt_history(source, receipt)
+    return source["history"]
+
+
 def reopened_event(events):
     relevant = [e for e in events if e.get("event") == "reopened"]
     return relevant[-1]["id"] if relevant else None
@@ -125,6 +135,13 @@ def comment_view(comment):
     }
 
 
+def checked_comment_id(comment, number):
+    if (not isinstance(comment, dict) or not ci.positive_id(comment.get("id"))
+            or comment.get("issue_url") != f"https://api.github.com/{issue_path(number)}"):
+        raise ValueError("Incomplete comment or comment belongs to another issue")
+    return comment["id"]
+
+
 def recent_comments(api, issue, limit=10):
     """Read the final page(s), explicitly retaining the omitted-history count."""
     count = issue["comments"]
@@ -141,8 +158,8 @@ def recent_comments(api, issue, limit=10):
         if not isinstance(result, list) or len(result) != expected:
             raise ValueError("Comments changed or a page is incomplete; refresh task context")
         rows.extend(result)
-    if (len(rows) < min(count, limit) or any(not ci.positive_id(c.get("id")) for c in rows)
-            or len({c["id"] for c in rows}) != len(rows)):
+    identifiers = {checked_comment_id(c, issue["number"]) for c in rows}
+    if len(rows) < min(count, limit) or len(identifiers) != len(rows):
         raise ValueError("Comments changed during pagination; refresh task context")
     return rows[-limit:], max(0, count - limit)
 
@@ -182,14 +199,22 @@ def optional_read(output, name, function):
         output.setdefault("unknown", []).append({"field": name, "reason": str(error)})
 
 
-def context(api, number, comments=(), prs=()):
+def context(api, number, comments=(), prs=(), *, defer_closed_ci=False):
     issue = read_issue(api, number)
-    events = history(api, number)
+    # This limit needs only the issue body. No history has been checked on refusal.
+    pointed = set(comments) if comments else set(map(int, re.findall(
+        rf"https://github\.com/{re.escape(REPO)}/issues/{number}#issuecomment-(\d+)",
+        issue.get("body") or "")))
+    if len(pointed) > 20:
+        raise ValueError(f"{len(pointed)} distinct comment pointers (limit 20) for {WEB}/issues/{number}. "
+                         "Review the source and repeat --comment ID for selected evidence. "
+                         "History and ownership unchecked.")
+    if not all(ci.positive_id(i) for i in pointed):
+        raise ValueError("Expected positive comment IDs")
     output = {
         "issue": {k: issue.get(k) for k in
                   ("number", "html_url", "title", "body", "state", "state_reason", "updated_at")},
         "body_sha256": digest(issue.get("body") or ""),
-        "reopened_event_id": reopened_event(events),
         "guides": [f"{WEB}/blob/main/docs/DEVELOPMENT.md#claim-and-hand-off-a-slice",
                    f"{WEB}/blob/main/docs/DEVELOPMENT.md#finish-the-claimed-outcome"],
         "unknown": [], "observed_at": now(),
@@ -199,23 +224,29 @@ def context(api, number, comments=(), prs=()):
         optional_read(output, relation, lambda relation=relation: [
             {k: x.get(k) for k in ("number", "html_url", "title", "state", "state_reason")}
             for x in api.paginate(f"{issue_path(number)}/{relation}?per_page=100")])
-    optional_read(output, "project", lambda: observed_phase(project_snapshot(api), issue, events))
+    optional_read(output, "history", lambda: checked_history(api, issue))
+    events = output.pop("history", None)
+    if events is not None:
+        output["reopened_event_id"] = reopened_event(events)
+        optional_read(output, "project", lambda: observed_phase(project_snapshot(api), issue, events))
+    else:
+        output["unknown"].append({"field": "project", "reason": "Cannot assess snapshot freshness without history."})
     recent, omitted = recent_comments(api, issue)
     by_id = {c["id"]: c for c in recent}
-    pointed = set(map(int, re.findall(
-        rf"https://github\.com/{re.escape(REPO)}/issues/{number}#issuecomment-(\d+)",
-        issue.get("body") or "")))
-    pointed = set(comments) if comments else pointed
-    if len(pointed) > 20:
-        raise ValueError("More than 20 comment pointers; select the needed comments explicitly")
     for identifier in sorted(pointed):
         if identifier not in by_id:
             comment = api.rest(f"{API}/issues/comments/{identifier}")
-            if comment.get("issue_url") != f"https://api.github.com/{issue_path(number)}":
-                raise ValueError("Comment pointer belongs to another issue")
+            if checked_comment_id(comment, number) != identifier:
+                raise ValueError("Comment pointer does not match the requested comment")
             by_id[identifier] = comment
+    remaining = issue["comments"] - len(by_id)
+    if remaining < 0:
+        raise ValueError("Comments changed during expansion. Refresh task context.")
     output["comments"] = [comment_view(c) for c in by_id.values()]
-    output["older_comments_omitted"] = omitted
+    if comments:
+        output["comment_discovery"] = "Recent comments and explicit selections only."
+    output["older_comments_before_expansion"] = omitted
+    output["older_comments_omitted"] = remaining
     if omitted:
         output["unknown"].append({"field": "historical_ownership",
                                   "reason": "Read current pointers; older unlinked claims may exist."})
@@ -234,14 +265,20 @@ def context(api, number, comments=(), prs=()):
     output["pull_requests"] = []
     for pr_number in sorted(candidates):
         pr = api.rest(f"{API}/pulls/{pr_number}")
+        if (not isinstance(pr, dict) or not ci.positive_id(pr.get("number"))
+                or pr["number"] != pr_number or pr.get("state") not in ("open", "closed")):
+            raise ValueError("Incomplete or mismatched task PR observation")
         result = {k: pr.get(k) for k in ("number", "html_url", "state", "draft", "merged")}
         result["head"] = pr["head"]["sha"]
         result["merge"] = pr.get("merge_commit_sha") if pr.get("merged") else None
-        runs = api.rest(f"{API}/actions/runs?event=pull_request"
-                        f"&head_sha={pr['head']['sha']}&per_page=100")
-        result["ci"] = [{k: r.get(k) for k in ("html_url", "path", "status", "conclusion")}
-                        for r in ci.records(runs, "workflow_runs", "task PR CI")
-                        if r["head_sha"] == pr["head"]["sha"]]
+        if defer_closed_ci and pr["state"] == "closed":
+            result["ci_deferred"] = True
+        else:
+            runs = api.rest(f"{API}/actions/runs?event=pull_request"
+                            f"&head_sha={pr['head']['sha']}&per_page=100")
+            result["ci"] = [{k: r.get(k) for k in ("html_url", "path", "status", "conclusion")}
+                            for r in ci.records(runs, "workflow_runs", "task PR CI")
+                            if r["head_sha"] == pr["head"]["sha"]]
         output["pull_requests"].append(result)
     output["pr_discovery"] = ("Explicitly selected PRs only." if prs else
                               "Open PR references plus selected comment/body links; not all history.")
@@ -309,12 +346,12 @@ def request_status(api, number, phase, wait_seconds=90, sleep=time.sleep):
         raise ValueError("Status requests require an open issue and a supported phase")
     label = "status:" + phase
     receipt = status.read_receipt(api, REPO, number)
-    before = history(api, number)
+    before = checked_history(api, issue, receipt)
     if label in label_names(issue):
         api.rest(f"{issue_path(number)}/labels/{quote(label, safe='')}", "DELETE")
     api.rest(f"{issue_path(number)}/labels", "POST", {"labels": [label]})
     current = read_issue(api, number)
-    events = history(api, number)
+    events = checked_history(api, current)
     active = status.status_request(events, label_names(current))
     if (not active or active["label"]["name"] != label
             or active["id"] in {e["id"] for e in before}):
@@ -337,7 +374,7 @@ def request_status(api, number, phase, wait_seconds=90, sleep=time.sleep):
             if receipt.get("label") != label or receipt.get("observed_status") != PHASES[phase]:
                 raise RuntimeError("Request acknowledgement contradicts the requested phase")
             latest = read_issue(api, number)
-            latest_request = status.status_request(history(api, number), label_names(latest))
+            latest_request = status.status_request(checked_history(api, latest, receipt), label_names(latest))
             if latest["state"] != "open" or not latest_request or latest_request["id"] != request_id:
                 raise RuntimeError("Request was superseded after acknowledgement")
             return {"result": "acknowledged", "event_id": request_id, "receipt": receipt,
@@ -346,7 +383,7 @@ def request_status(api, number, phase, wait_seconds=90, sleep=time.sleep):
             receipt.get("event_id"), receipt.get("acknowledged_through"), receipt.get("state"))
         if receipt and receipt.get("event_id") != request_id and identity != previous_receipt:
             current = read_issue(api, number)
-            newest = status.status_request(history(api, number), label_names(current))
+            newest = status.status_request(checked_history(api, current), label_names(current))
             if current["state"] != "open" or not newest or newest["id"] != request_id:
                 raise RuntimeError("A newer operation superseded this request")
         previous_receipt = identity
@@ -362,9 +399,135 @@ class CIReads:
     def __init__(self, api):
         self.api = api
         self.etag = None
+        self.observed = {}
 
     def get(self, path, conditional=False):
-        return self.api.rest(f"{API}/{path}")
+        result = self.api.rest(f"{API}/{path}")
+        self.observed[path] = result
+        return result
+
+
+def merged_pr_identity(pr):
+    return (pr["number"], pr.get("merged"), pr["base"]["ref"], pr["base"]["repo"]["full_name"],
+            pr["head"]["sha"], pr["head"]["ref"], pr["head"]["repo"]["full_name"],
+            pr["merge_commit_sha"], pr["created_at"], pr["merged_at"])
+
+
+def historical_pr_identity(api, checks, pr, number, run):
+    """Corroborate a merged PR whose native run association has disappeared."""
+    identity = merged_pr_identity(pr)
+    if (pr["number"] != number or run.get("pull_requests") != [] or run["repository"]["full_name"] != REPO
+            or run["head_repository"]["full_name"] != pr["head"]["repo"]["full_name"]
+            or run["head_branch"] != pr["head"]["ref"]
+            or not timestamp(pr["created_at"]) <= timestamp(run["created_at"]) <= timestamp(pr["merged_at"])):
+        raise ValueError("Historical CI repository, branch, time or missing association is unconfirmed")
+    # Base-change events are supported by issue EVENTS, not the timeline API.
+    events = history(api, number)
+    seen = set()
+    merged = []
+    for event in events:
+        if (not ci.positive_id(event.get("id")) or event["id"] in seen
+                or not isinstance(event.get("event"), str) or not event["event"]
+                or event.get("url") != f"https://api.github.com/{API}/issues/events/{event['id']}"
+                or timestamp(event["created_at"]) < timestamp(pr["created_at"])):
+            raise ValueError("Incomplete or conflicting historical PR events")
+        seen.add(event["id"])
+        if event["event"] in ("base_ref_changed", "automatic_base_change_succeeded"):
+            raise ValueError("Historical CI for a retargeted PR needs explicit assessment")
+        if event["event"] == "merged":
+            merged.append(event)
+    if (len(merged) != 1 or merged[0].get("commit_id") != pr["merge_commit_sha"]
+            or timestamp(merged[0]["created_at"]) != timestamp(pr["merged_at"])):
+        raise ValueError("Historical PR merge event is missing or conflicting")
+    rows = ci.records(checks.get(f"actions/runs/{run['id']}/jobs?filter=latest"),
+                      "jobs", "historical PR jobs")
+    jobs = [job for job in rows if job["name"] == "Select native checks"]
+    if len(jobs) != 1:
+        raise ValueError("Historical checkout job is missing or ambiguous")
+    job = jobs[0]
+    if (not ci.positive_id(job.get("id")) or job.get("run_id") != run["id"]
+            or job.get("run_attempt") != run["run_attempt"] or job.get("head_sha") != run["head_sha"]
+            or job.get("status") != "completed" or job.get("conclusion") != "success"):
+        raise ValueError("Historical checkout job does not match the successful run attempt")
+    steps = [step for step in job["steps"] if step["name"] == "Check out the tested source"]
+    if (len(steps) != 1 or steps[0].get("status") != "completed"
+            or steps[0].get("conclusion") != "success" or not ci.positive_id(steps[0].get("number"))):
+        raise ValueError("Historical checkout step is missing or unsuccessful")
+    log = api.job_log(job["id"])
+    lines = "\n".join(re.sub(r"^\d{4}-\d\d-\d\dT\S+\s", "", line) for line in log.splitlines())
+    fetched = re.findall(r"(?m)^\[command\][^\n]*\bgit\b[^\n]*\bfetch\b[^\n]* "
+                         r"\+([0-9a-f]{40}):refs/remotes/pull/(\d+)/merge$", lines)
+    checked = re.findall(r"(?m)^\[command\][^\n]*\bgit checkout --progress --force "
+                         r"refs/remotes/pull/(\d+)/merge$", lines)
+    tested = re.findall(r"(?m)^\[command\][^\n]*\bgit log -1 --format=%H\n([0-9a-f]{40})$", lines)
+    if (len(fetched) != 1 or checked != [str(number)] or len(tested) != 1
+            or fetched[0] != (tested[0], str(number))):
+        raise ValueError("Historical checkout log has missing or conflicting PR identity")
+    commit = api.rest(f"{API}/git/commits/{tested[0]}")
+    parents = commit.get("parents")
+    if (commit.get("sha") != tested[0] or not isinstance(parents, list) or len(parents) != 2
+            or not ci.SHA.fullmatch(parents[0].get("sha", "")) or parents[1].get("sha") != run["head_sha"]):
+        raise ValueError("Historical tested merge does not contain the reviewed PR head")
+    required = ci.required(checks, run)
+    if timestamp(required["completed_at"]) > timestamp(pr["merged_at"]):
+        raise ValueError("Historical Required result did not finish before merge")
+    if merged_pr_identity(api.rest(f"{API}/pulls/{number}")) != identity:
+        raise ValueError("Merged PR identity changed during historical verification")
+    return {"route": "historical checkout and issue events", "checkout_job": job["id"],
+            "checkout_step": steps[0]["number"], "tested_merge": tested[0],
+            "tested_base": parents[0]["sha"], "issue_events_read": len(events),
+            "limits": "Retargeted PRs and unavailable, expired or unfamiliar logs stay unconfirmed."}
+
+
+def completed_pr_run(api, checks, pr, number, sha, expected_run):
+    """Reuse the live CI verifier, with conservative post-merge corroboration."""
+    native = ci.pr_run(checks, number, sha, 0)
+    path = f"actions/runs?event=pull_request&head_sha={sha}&per_page=100"
+    runs = ci.records(checks.observed[path], "workflow_runs", "completed PR workflow list")
+    selected = [run for run in runs if run["id"] == expected_run]
+    if len(selected) != 1:
+        raise ValueError("Supplied PR CI run is missing or ambiguous")
+    run = selected[0]
+    if (run["path"] != ci.CI or run["event"] != "pull_request" or run["head_sha"] != sha
+            or not ci.positive_id(run.get("run_attempt"))):
+        raise ValueError("Supplied PR CI workflow, event, head or attempt differs")
+    relevant = []
+    for row in runs:
+        if row["head_sha"] != sha or row["event"] != "pull_request":
+            continue
+        if not isinstance(row.get("pull_requests"), list):
+            raise ValueError("PR workflow association is incomplete")
+        associated = any(p["number"] == number and p["head"]["sha"] == sha
+                         and p["base"]["ref"] == "main" for p in row["pull_requests"])
+        missing = False
+        if row["pull_requests"] == []:
+            branches = (row.get("head_branch"), pr["head"].get("ref"))
+            repositories = (row.get("head_repository"), row.get("repository"), pr["head"].get("repo"))
+            if (any(not isinstance(branch, str) or not branch or re.search(r"\s", branch)
+                    for branch in branches)
+                    or any(not isinstance(repo, dict) or not isinstance(repo.get("full_name"), str)
+                           or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo["full_name"])
+                           for repo in repositories)):
+                raise ValueError("Unassociated PR workflow identity is incomplete; relevance is unknown")
+            missing = (branches[0] == branches[1]
+                       and repositories[0]["full_name"] == repositories[2]["full_name"]
+                       and repositories[1]["full_name"] == REPO)
+        if associated or missing:
+            relevant.append(row)
+            if not ci.successful(row):
+                raise ValueError("A relevant PR workflow is incomplete")
+    matching = [row for row in relevant if row["path"] == ci.CI]
+    if len(matching) != 1 or matching[0]["id"] != expected_run:
+        raise ValueError("PR CI is ambiguous or belongs to another PR, base or repository")
+    if native is not None:
+        if native["id"] != expected_run:
+            raise ValueError("Supplied PR CI is not the qualifying native run")
+        proof = {"route": "native PR association"}
+    else:
+        proof = historical_pr_identity(api, checks, pr, number, run)
+    if native is not None:
+        ci.required(checks, run)
+    return run, proof
 
 
 def public_link(value):
@@ -446,13 +609,10 @@ def verify_delivery(api, packet):
         run_id = supplied["pr_ci_run"]
         if not ci.positive_id(run_id):
             raise ValueError("Invalid PR CI run")
-        run = ci.pr_run(checks, number, supplied["head"], 0)
-        if run is None or run["id"] != run_id:
-            raise ValueError("Supplied PR Required evidence is not the qualifying run for this PR, head and main base")
-        ci.required(checks, run)
+        run, identity = completed_pr_run(api, checks, pr, number, supplied["head"], run_id)
         merges.append(supplied["merge"])
         evidence.append({"pr": number, "head": supplied["head"], "merge": supplied["merge"],
-                         "pr_ci": ci.run_url(run), "review": review_url})
+                         "pr_ci": ci.run_url(run), "review": review_url, "ci_identity": identity})
     target = packet.get("main_sha", "")
     if not ci.SHA.fullmatch(target):
         raise ValueError("Supply the qualifying main SHA from the existing CI waiter")
@@ -478,7 +638,7 @@ def dispositions(api, number):
     return found
 
 
-def closure_projection(api, number, reason, wait_seconds=0, sleep=time.sleep):
+def closure_projection(api, number, reason, wait_seconds=0, sleep=time.sleep, *, packet=None):
     """Confirm the separate closure projection, including preserved archives."""
     end = time.monotonic() + wait_seconds
     receipt = None
@@ -497,6 +657,9 @@ def closure_projection(api, number, reason, wait_seconds=0, sleep=time.sleep):
             source = None
         if source:
             observed = source["issue"]
+            if packet and (reopened_event(source["history"]) != packet["reopened_event_id"]
+                           or digest(observed.get("body") or "") != packet["body_sha256"]):
+                raise RuntimeError("Issue scope or reopening changed while confirming closure")
             if observed["state"] != "closed" or observed.get("state_reason") != reason:
                 raise RuntimeError("Issue state changed while confirming Project closure")
         covered = False
@@ -523,7 +686,7 @@ def closure_projection(api, number, reason, wait_seconds=0, sleep=time.sleep):
 def finish(api, number, packet, apply=False, wait_seconds=0):
     validate_packet(packet, number)
     issue = read_issue(api, number)
-    epoch = reopened_event(history(api, number))
+    epoch = reopened_event(checked_history(api, issue))
     expected = (packet["body_sha256"], packet["reopened_event_id"])
     if (digest(issue.get("body") or ""), epoch) != expected:
         raise ValueError("Issue scope or reopening changed; reassess and refresh the disposition")
@@ -543,7 +706,7 @@ def finish(api, number, packet, apply=False, wait_seconds=0):
     if issue["state"] == "closed":
         if len(same) == 1 and issue.get("state_reason") == packet["outcome"]:
             return {"result": "already_closed", "disposition": same[0][0]["html_url"],
-                    "projection": closure_projection(api, number, packet["outcome"], wait_seconds)}
+                    "projection": closure_projection(api, number, packet["outcome"], wait_seconds, packet=packet)}
         raise RuntimeError("Issue was closed outside this finish operation; inspect its disposition")
     delivery = verify_delivery(api, packet)
     close = {"state": "closed", "state_reason": packet["outcome"]}
@@ -567,7 +730,7 @@ def finish(api, number, packet, apply=False, wait_seconds=0):
                 "next": "Assess the criteria and rerun this same input with --apply."}
     current = read_issue(api, number)
     if (current["state"] != "open" or digest(current.get("body") or "") != expected[0]
-            or reopened_event(history(api, number)) != epoch):
+            or reopened_event(checked_history(api, current)) != epoch):
         raise RuntimeError("Issue changed before disposition; no closure attempted")
     if same:
         comment = same[0][0]
@@ -579,16 +742,18 @@ def finish(api, number, packet, apply=False, wait_seconds=0):
     if (len(relevant) != 1 or relevant[0][1].get("packet_sha256") != packet_hash
             or relevant[0][0]["id"] != comment["id"]
             or digest(live.get("body") or "") != expected[0]
-            or live["state"] != "open" or reopened_event(history(api, number)) != epoch):
+            or live["state"] != "open" or reopened_event(checked_history(api, live)) != epoch):
         raise RuntimeError("Disposition is conflicting or scope changed; issue was not closed")
     api.rest(issue_path(number), "PATCH", close)
+    # Reject a visible reopening immediately. Let closure_projection wait for
+    # the new close event to become visible before confirming its receipt.
     closed = read_issue(api, number)
     if (closed["state"] != "closed" or closed.get("state_reason") != packet["outcome"]
             or digest(closed.get("body") or "") != expected[0]
             or reopened_event(history(api, number)) != epoch):
         raise RuntimeError("Closure is unconfirmed; inspect without blindly repeating")
     return {"result": "closed", "disposition": comment["html_url"], "reason": packet["outcome"],
-            "projection": closure_projection(api, number, packet["outcome"], wait_seconds)}
+            "projection": closure_projection(api, number, packet["outcome"], wait_seconds, packet=packet)}
 
 
 def search_candidates(api, qualifier, limit, cutoff):
@@ -703,7 +868,7 @@ def audit(api, limit=200, budget_seconds=180):
                                                "session": session,
                                                "action": "Check activity and coordinate; no takeover."})
             if any(x.startswith("status:") for x in label_names(issue)):
-                events = history(api, number)
+                events = checked_history(api, issue)
                 request = status.status_request(events, label_names(issue))
                 if request and not any(r.get("state") == "applied"
                                        and r.get("event_id") == request["id"] for r in receipts):
@@ -735,8 +900,12 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     read = commands.add_parser("context", help="bounded task context; missing access stays unknown")
     read.add_argument("issue", type=int)
-    read.add_argument("--comment", action="append", type=int, default=[])
-    read.add_argument("--pr", action="append", type=int, default=[])
+    read.add_argument("--comment", action="append", type=int, default=[], metavar="ID",
+                      help="replace body pointers with selected comment IDs, keeping recent comments")
+    read.add_argument("--pr", action="append", type=int, default=[], metavar="NUMBER",
+                      help="replace automatic PR discovery with selected PR numbers")
+    read.add_argument("--defer-closed-ci", action="store_true",
+                      help="triage only: omit CI reads for closed PRs and mark each deferral")
     claim = commands.add_parser("checkpoint", help="create/update one explicit cooperative claim")
     claim.add_argument("issue", type=int)
     claim.add_argument("--session", required=True)
@@ -774,7 +943,8 @@ def main():
     api = status.GitHub(gh=None, deadline=deadline) if args.public else status.GitHub(deadline=deadline)
     try:
         if args.command == "context":
-            result = context(api, args.issue, args.comment, args.pr)
+            result = context(api, args.issue, args.comment, args.pr,
+                             defer_closed_ci=args.defer_closed_ci)
         elif args.command == "checkpoint":
             result = checkpoint(api, args.issue, args.session, args.body_file.read_text(),
                                 args.state, args.next_check, args.comment_id, args.expected_comment_sha)

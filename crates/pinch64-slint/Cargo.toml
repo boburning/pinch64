@@ -54,12 +54,12 @@ ureq = { version = "3.6.0", default-features = false, features = ["platform-veri
 async-io = { version = "2.7.0", optional = true }
 futures-lite = { version = "2.7.0", optional = true }
 url = { version = "2.5.9", optional = true }
-x11rb = { version = "0.13.2", optional = true, features = ["screensaver"] }
+x11rb = { version = "0.13.2", optional = true, features = ["dpms", "screensaver"] }
 zbus = { version = "5.19.0", default-features = false, features = ["async-io"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", optional = true, features = [
-    "Foundation", "UI_ViewManagement", "Win32_Graphics_Gdi",
+    "Foundation", "UI_ViewManagement", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem",
     "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Power",
     "Win32_System_SystemServices", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }

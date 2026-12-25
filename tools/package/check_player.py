@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -457,6 +458,59 @@ def portable(binary, directory, session, timeout=120):
             expected = expected[:4] + earned
 
 
+def failures(binary, directory):
+    """Start the player so that it can't run, and see whether it asks the desktop to say why.
+
+    A socket stands in for the session bus. It only counts connections. A
+    terminal shows the reason itself, and help is no failure.
+    """
+    env = player_env()
+    blind = {key: value for key, value in env.items() if key != "DISPLAY"}
+    cases = (("a wrong option", ["--nope"], env, False, 2, 1),
+             ("a wrong option in a terminal", ["--nope"], env, True, 2, 0),
+             ("no display", [], blind, False, 1, 1),
+             ("help", ["--help"], env, False, 0, 0))
+    address = directory / "bus"
+    log_path = directory / "failures.log"
+    with socket.socket(socket.AF_UNIX) as bus, log_path.open("xb") as log:
+        bus.bind(str(address))
+        bus.listen()
+        bus.settimeout(0.05)
+        for case, options, variables, terminal, status, asked in cases:
+            controller, end = os.openpty()
+            try:
+                player = subprocess.Popen(
+                    [binary, "--profile", directory / "failures", *options], cwd=directory,
+                    env={**variables, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={address}"},
+                    stdout=log, stderr=end if terminal else log, stdin=subprocess.DEVNULL,
+                )
+                try:
+                    count, limit = 0, time.monotonic() + 30
+                    waiting = True
+                    while waiting:
+                        # After the end, count what is still in the queue.
+                        waiting = player.poll() is None
+                        if time.monotonic() > limit:
+                            raise Failure(f"The player did not exit ({case})")
+                        try:
+                            bus.accept()[0].close()
+                            count += 1
+                            waiting = True
+                        except TimeoutError:
+                            pass
+                finally:
+                    if player.poll() is None:
+                        player.kill()
+                        player.wait()
+            finally:
+                os.close(controller)
+                os.close(end)
+            if (player.returncode, count) != (status, asked):
+                output = log_path.read_text(errors="replace")[-2000:]
+                raise Failure(f"Expected status {status} and {asked} messages with {case}, "
+                              f"not {player.returncode} and {count}. Output: {output}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path, nargs="?")
@@ -488,6 +542,8 @@ def main():
                           "and a missing one with 3")
                     portable(binary, work, session)
                     print("A portable copy resumed its game from Home after its folder moved")
+                failures(binary, work)
+                print("The desktop was asked to say why the player can't start")
     except (Failure, ImportError, OSError, ValueError, subprocess.SubprocessError,
             tarfile.TarError, zipfile.BadZipFile) as error:
         print(f"check_player: {error}", file=sys.stderr)

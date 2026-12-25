@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, CardRisk, FrameUpdate, MenuCommand, Observation, Pending, Phase, Picture, Player,
-    Problem, RoomProblem, StateResult,
+    Problem, RewindStop, RoomProblem, StateResult,
 };
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -20,7 +20,7 @@ use slint::{
 
 use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
-use crate::{AppWindow, Intent, PictureScope, PictureSize, Question, Screen, video};
+use crate::{AppWindow, Intent, PictureScope, PictureSize, Question, Rewinding, Screen, video};
 
 mod artwork;
 mod away;
@@ -31,13 +31,16 @@ mod diagnostics;
 mod drop_site;
 mod exit_after;
 mod feedback;
+mod folders;
 mod gamepad;
 mod keyboard;
 mod launch;
 mod library;
 pub(crate) mod menu;
+mod open_with;
 mod pointer;
 mod progress;
+mod question;
 mod quick;
 mod recent;
 mod recovery;
@@ -93,6 +96,8 @@ pub struct Desktop {
     focused: bool,
     game_focused: bool,
     awaiting_window: bool,
+    /// The gamepads open once Home has been drawn.
+    gamepads_due: bool,
     picking: bool,
     closing: bool,
     ending: bool,
@@ -134,9 +139,11 @@ pub struct Desktop {
     exit_after: exit_after::ExitAfter,
     start_fullscreen: launch::StartFullscreen,
     library: library::Library,
+    folders: folders::Folders,
     recents: recent::Recents,
     rooms: room::Rooms,
     updates: updates::Updates,
+    open_with: open_with::OpenWith,
     /// A listed game is being opened. If it fails, focus goes to Open game.
     listed_open: bool,
 }
@@ -214,6 +221,17 @@ impl Desktop {
     }
 
     pub fn connect(ui: &AppWindow, launch: Startup) -> std::io::Result<Rc<RefCell<Self>>> {
+        // Opening a game can initialize SDL and pump events. Keep its
+        // process-wide state on one test thread at a time. A room test
+        // can open both peers on that thread, so lock only once.
+        #[cfg(test)]
+        {
+            static SDL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            thread_local! {
+                static DEVICES: std::sync::MutexGuard<'static, ()> = SDL.lock().unwrap();
+            }
+            DEVICES.with(|_| ());
+        }
         if launch.portable {
             pinch64_player::adopt_portable(&launch.profile);
         }
@@ -223,6 +241,7 @@ impl Desktop {
         let window_readable = window.readable();
         let library = library::Library::load(&launch.profile, wakeup(ui.as_weak()));
         let recents = recent::Recents::load(&launch.profile, wakeup(ui.as_weak()));
+        let open_with = open_with::OpenWith::new(&launch.profile, launch.portable);
         let profile = recovery::display(&launch.profile);
         // The player must not learn it from the first save that is lost.
         let unwritable =
@@ -246,6 +265,7 @@ impl Desktop {
             focused: false,
             game_focused: false,
             awaiting_window: launch.game.is_some(),
+            gamepads_due: true,
             picking: false,
             closing: false,
             ending: false,
@@ -274,9 +294,11 @@ impl Desktop {
             exit_after: exit_after::ExitAfter::new(launch.exit_after_game),
             start_fullscreen: launch::StartFullscreen::Off,
             library,
+            folders: folders::Folders::new(wakeup(ui.as_weak())),
             recents,
             rooms: room::Rooms::default(),
             updates: updates::Updates::default(),
+            open_with,
             listed_open: false,
         }));
 
@@ -338,9 +360,26 @@ impl Desktop {
             }
         });
         let (state, window) = weak();
+        ui.on_change_open_with(move || {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                let mut desktop = state.borrow_mut();
+                if desktop.idle() {
+                    desktop.open_with.change(wakeup(ui.as_weak()));
+                    desktop.observe(&ui, false);
+                }
+            }
+        });
+        let (state, window) = weak();
         ui.on_library_action(move |action, row, key| {
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
                 Self::library_action(&state, &ui, action, row, &key);
+            }
+        });
+        let (state, window) = weak();
+        menu::connect_typing(ui);
+        ui.on_folder_action(move |action, row, key| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                Self::folder_action(&state, &ui, action, row, &key);
             }
         });
         let (state, window) = weak();
@@ -618,8 +657,16 @@ impl Desktop {
         self.view.phase == Phase::Paused && self.view.card_risk == CardRisk::None
     }
 
+    /// Whether what the player does in this window can still act.
+    fn attended(&self) -> bool {
+        self.focused
+            && !self.native_picker()
+            && !self.closing
+            && self.view.problem != Problem::Worker
+    }
+
     fn context(&self) -> Context {
-        if !self.focused || self.picking || self.closing || self.view.problem == Problem::Worker {
+        if !self.attended() {
             return Context::Blocked;
         }
         match (self.view.phase, self.view.pending) {
@@ -639,15 +686,18 @@ impl Desktop {
     fn publish_keys(&mut self) {
         let context = self.context();
         self.keys.context(context);
+        // Keys do nothing while a game opens, but a gamepad can cancel it.
+        let opening = self.attended() && self.view.pending == Pending::Opening;
         self.player.set_keys(
             self.keys.mask(),
             context == Context::Game,
-            context != Context::Blocked,
+            context != Context::Blocked || opening,
         );
         let game = context == Context::Game;
         self.player
             .set_fast_forward(game && self.keys.fast_forward());
         self.player.set_slow_motion(game && self.keys.slow_motion());
+        self.player.set_rewind(game && self.keys.rewind());
         self.player.set_gameshark(game && self.keys.gameshark());
     }
 
@@ -658,6 +708,9 @@ impl Desktop {
 
     fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
         self.pointer_event(ui, event);
+        if self.gamepads_due && matches!(event, WindowEvent::RedrawRequested) {
+            self.ensure_timer(ui);
+        }
         match event {
             WindowEvent::RedrawRequested if self.awaiting_window => {
                 self.awaiting_window = false;
@@ -864,7 +917,11 @@ impl Desktop {
                 self.keyboard
                     .open(&self.player, &self.view, intent == Intent::Controls)
             }
-            Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio | Intent::Background
+            Intent::FastLimit
+            | Intent::SlowSpeed
+            | Intent::FastAudio
+            | Intent::Rewind
+            | Intent::Background
                 if self.speed_readable && self.row_saving.is_none() =>
             {
                 let speed = self.player.speed();
@@ -872,6 +929,7 @@ impl Desktop {
                     Intent::FastLimit => speed.next_fast_limit(),
                     Intent::SlowSpeed => speed.next_slow_speed(),
                     Intent::FastAudio => speed.toggle_fast_audio(),
+                    Intent::Rewind => speed.toggle_rewind(),
                     _ => speed.toggle_background(),
                 };
                 let accepted = self.player.change_speed(&self.profile, next);
@@ -1033,6 +1091,9 @@ impl Desktop {
     }
 
     fn observe(&mut self, ui: &AppWindow, devices: bool) {
+        if devices && std::mem::take(&mut self.gamepads_due) {
+            self.player.open_gamepads();
+        }
         let mut next = self.player.observe(devices);
         if next.problem == Problem::Worker {
             if self.view.problem != Problem::Worker {
@@ -1223,9 +1284,15 @@ impl Desktop {
         ));
         self.rest_pointer(ui);
         self.updates.observe();
+        self.open_with.observe();
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {
-            250
+            // A gamepad moves through Home only while the window has the focus.
+            if self.focused && self.player.has_gamepad() {
+                16
+            } else {
+                250
+            }
         } else {
             8
         });
@@ -1253,10 +1320,13 @@ impl Desktop {
         self.project(ui);
         self.menu.sample(
             devices,
-            self.focused && !self.picking && !self.closing,
+            self.focused && !self.native_picker() && !self.closing,
             self.modifiers,
             &mut self.view.menu_commands,
         );
+        if !self.view.menu_commands.is_empty() {
+            self.awake.gamepad_used();
+        }
         // A gamepad leaves a launch failure as a window close would.
         if leave && self.view.menu_commands.contains(&MenuCommand::Activate) {
             self.view.menu_commands.clear();
@@ -1266,7 +1336,9 @@ impl Desktop {
             ui.invoke_focus_game();
         }
         self.game_focused = ui.get_game_focused();
-        if self.keys.context(self.context()) {
+        // A game can open from a context that was already blocked, such as a
+        // file window, and then the gamepad has to hear of it.
+        if self.keys.context(self.context()) || self.view.pending == Pending::Opening {
             self.publish_keys();
         }
         if self.closing {
@@ -1291,6 +1363,16 @@ impl Desktop {
     }
 
     fn project(&mut self, ui: &AppWindow) {
+        // The list covers a question about lost progress, the game that the
+        // other player of a room went on with, and a player that stopped.
+        let covers = self.losing()
+            || self.view.phase == Phase::Playing
+            || self.view.problem == Problem::Worker;
+        if self.folders.showing() && (self.closing || covers) {
+            self.folders.abandon();
+            self.picking = false;
+            self.menu.invalidate();
+        }
         // A canceled picker or menu can return us to the same Home screen.
         // It cannot make an earlier drag current again.
         if self.drop_offer.is_some() && !self.idle() {
@@ -1375,6 +1457,17 @@ impl Desktop {
             fast_limit: i32::from(speed.fast_limit),
             slow_speed: i32::from(speed.slow_speed),
             fast_audio: speed.fast_audio,
+            rewind: speed.rewind,
+            rewinding: view
+                .rewind
+                .map_or(Rewinding::No, |rewind| match rewind.stopped {
+                    None => Rewinding::Back,
+                    Some(RewindStop::Off) => Rewinding::Off,
+                    Some(RewindStop::Oldest) => Rewinding::Oldest,
+                    Some(RewindStop::Progress) => Rewinding::Progress,
+                    Some(RewindStop::Failed) => Rewinding::Failed,
+                }),
+            rewound: view.rewind.map_or(0, |rewind| rewind.seconds as i32),
             background: speed.background,
             volume: view.volume.level().into(),
             muted: view.volume.muted(),
@@ -1428,10 +1521,14 @@ impl Desktop {
             ui.set_advance_key(crate::input::speed_label(advance).into());
         }
         self.updates.project(ui);
+        self.open_with.project(ui);
         if self.rooms.project(ui) {
             self.menu.invalidate();
         }
         if self.library.project(ui, self.window_active(ui)) {
+            self.menu.invalidate();
+        }
+        if self.folders.project(ui) {
             self.menu.invalidate();
         }
         if self.keyboard.project(ui) {
