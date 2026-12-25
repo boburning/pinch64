@@ -173,10 +173,42 @@ plays a guest from its own folder. After that folder is renamed and moved,
 the recent game on Home must play and keep what is in its save, and no
 ordinary profile may exist.
 
-The Windows candidate workflow extracts to a path containing a space,
+The Windows player workflow extracts to a path containing a space,
 starts Home from another folder, checks loaded CRT paths and closes the
 window normally. Record actual guest GPU, input, native picker, audio
 device and profile upgrade coverage separately on supported machines.
+
+### Windows PR checks
+
+Reproduce the development build from the pinned Windows environment above
+with `cargo fetch --locked`, then
+`python -I -B tools/package/player.py --revision HEAD --tests --out NEW_DIRECTORY`.
+Run the archive check and the installed Home check from
+[the workflow](../../.github/workflows/windows-player.yml). This builds the
+release player without PGO, checks the trainer feature graph, and runs the
+same named UI, lifecycle and real-file save cases as qualification. A
+passing Home launch alone says nothing about those cases. Keep outputs
+local. This run creates no rebuild receipt and cannot qualify a release.
+
+The [selector](../ci/windows_player.py) keeps all manifest and lockfile
+changes, including Win32 bindings, on full qualification. The same applies
+to packaging, source verification, trainer inputs, native build scripts,
+the shipped artwork and notices. Keep the selector aligned with the
+trainer and the test fixtures when adding a feature or new shared input.
+
+A PR changing Windows verification pairs qualification with a run of the
+[same development command](../ci/windows_development.cmd) after the
+[session tests](../../.github/workflows/windows-session.yml). This pilot
+checks the development archive. The installed Home and CRT check runs on
+the fully qualified build of the same SHA. Only a routine development run
+checks the installed development binary. Report pilot times separately
+because the session has already downloaded crates.
+
+For qualification add `--pgo --source --verify` to the same command.
+The production binary is staged before inspection is enabled for tests,
+and qualification tests inherit the trained profile. Only qualification
+checks PGO behavior and offline reproducibility. Neither PR mode publishes
+an archive.
 
 ### Candidate and release scope
 

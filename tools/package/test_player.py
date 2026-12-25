@@ -329,7 +329,8 @@ class Rebuild(TemporaryFiles):
         cases = list(player.TESTS)
         self.assertIn(ui, cases)
         self.assertIn("app::room::tests::closing_a_room_waits_for_a_save_or_confirmation", cases)
-        self.assertTrue(any(case.startswith("progress::tests::") for case in cases))
+        self.assertIn("progress::tests::conflicts::desktop_first_publication_excludes_card_import_and_autosave", cases)
+        self.assertIn("progress::tests::conflicts::desktop_publication_keeps_a_reverted_profile_save_pending", cases)
 
         def result(cases):
             return subprocess.CompletedProcess(
@@ -338,6 +339,7 @@ class Rebuild(TemporaryFiles):
 
         with patch.object(player.subprocess, "run", return_value=result(cases)) as run:
             player.test_candidate(self.root, env)
+            self.assertIn("--release", run.call_args.args[0])
             self.assertIn("pinch64-slint", run.call_args.args[0])
             self.assertIn("pinch64-player", run.call_args.args[0])
             self.assertEqual(run.call_args.kwargs["env"]["SLINT_EMIT_DEBUG_INFO"], "1")
@@ -349,6 +351,30 @@ class Rebuild(TemporaryFiles):
             with patch.object(player.subprocess, "run", return_value=result(wrong)):
                 with self.assertRaisesRegex(player.Failure, "passing result"):
                     player.test_candidate(self.root, env)
+
+        # #1826: the generated UI failed even though the service tests passed.
+        back = result(cases)
+        back.stdout = back.stdout.replace(f"test {ui} ... ok", f"test {ui} ... FAILED\nmissing button Back")
+        for code, error in ((101, subprocess.CalledProcessError), (0, player.Failure)):
+            back.returncode = code
+            with patch.object(player.subprocess, "run", return_value=back), self.assertRaises(error):
+                player.test_candidate(self.root, env)
+
+    @WINDOWS
+    def test_windows_development_checks_the_trainer_graph_and_tests_one_release_build(self):
+        repo = self.root / "repo"
+        self.write(repo / libretro.SUBMODULE / ".git")
+        env = {"CARGO_TARGET_DIR": "development"}
+        work = self.root / "work"
+        with patch.object(player, "run", side_effect=[COMMIT, RENDERER, str(EPOCH)]), \
+                patch.object(player, "export"), patch.object(player, "build", return_value=(None, env)) as build, \
+                patch.object(player, "check_trainer_graph") as graph, \
+                patch.object(player, "test_candidate") as tests, patch.object(libretro, "write_source") as source:
+            player.candidate(repo, "HEAD", work, False, False, tests=True)
+        build.assert_called_once_with(work / "src", work, COMMIT, RENDERER, EPOCH, offline=False, pgo=False)
+        graph.assert_called_once_with(work / "src", env)
+        tests.assert_called_once_with(work / "src", env)
+        source.assert_not_called()
 
     def test_source_rebuild_uses_unpacked_sources_and_the_pinned_renderer(self):
         repo = self.root / "repo"

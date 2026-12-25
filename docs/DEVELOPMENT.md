@@ -1078,9 +1078,21 @@ The separate [Linux player workflow](../.github/workflows/player.yml)
 lints the desktop binary, tests the generated Slint controls and headless
 contrast snapshots, then boots a public guest on X11 with the software UI
 and a Vulkan guest renderer. It runs on relevant PRs and pushes to main.
-The [Windows player workflow](../.github/workflows/windows-player.yml)
-builds and tests a native candidate for packaging changes. Both workflows
-gate [preview releases](#preview-releases). Neither supplies `Required`.
+The [Windows player workflow](../.github/workflows/windows-player.yml) and
+Windows session both compare the entire tested PR merge to its first parent
+with that parent's [selection rules](../tools/ci/windows_player.py). Each
+checks the selected steps before reporting success. Unrelated PRs finish
+after selection. For ordinary UI and player work, development builds the
+release player, tests the generated controls, room lifecycle and save
+conflicts, checks the archive and opens and closes the extracted player.
+Qualification adds profile-guided optimization (PGO), tests that profile
+and requires an identical rebuild from offline source. Packaging, trainer,
+compiler and shared build inputs, all Cargo manifests and lock changes,
+shipped artwork and uncertain changes qualify in full. So do candidate
+tags, player dispatches and release calls.
+See the [Windows checks](../tools/package/README.md#windows-pr-checks)
+for scope and reproduction. Both player workflows gate
+[preview releases](#preview-releases). Neither supplies `Required`.
 For changes to `check_player.py` or `check_libretro.py`, dispatch the
 Linux candidate workflow to exercise the extracted package. Verify the
 tested SHA and investigate and record failures in the PR. Keep physical
@@ -1096,11 +1108,17 @@ time while keeping source locations and function names in Rust backtraces.
 Use the local default for inspecting variables in a debugger. CI optimizes the
 native SDL and paraLLEl-RDP test builds as well, with SDL's C assertions off.
 
-The optional [Windows session workflow](../.github/workflows/windows-session.yml)
-runs when a PR changes that workflow or on manual dispatch. Use
+The [Windows session workflow](../.github/workflows/windows-session.yml)
+covers core, native engine and host changes, headless cartridge tests,
+offscreen SDL and libretro storage. Mixed changes can select both jobs.
+Changes to Windows verification itself also exercise the development
+command alongside full qualification. For a standalone session use
 `gh workflow run windows-session.yml --ref main` for a fresh Windows x64
 MSVC check. Verify the run's SHA, toolchain, selected tests and outcome.
-It exercises generated code in the core, headless cartridge sessions and
+The PR owner checks both Windows results before merge. Stop on a failed,
+missing or unexpectedly skipped check. To restore full coverage, force
+`qualification` and `session` in the two workflow selection steps.
+The session exercises generated code in the core, headless cartridge sessions and
 offscreen SDL control with virtual pads. It also checks overlapping SDL
 saves and runs the standalone service tests without Slint. That
 covers profile conflicts, recovery of numbered and game-specific cards, and
