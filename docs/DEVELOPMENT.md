@@ -1050,17 +1050,8 @@ against the event, then runs the base commit's selector. If it cannot confirm th
 inputs, or for a different base, it requests all native checks. CI changes need
 independent review against the accepted base contract.
 
-The **Shadow native checks** step records a comparison only. On a PR,
-`site` and `tool` propose keeping all repository checks while omitting native
-jobs for isolated edits to the site's presentation or the offline
-`code_origin.py` report. The [selector](../tools/ci/select_checks.py)
-names the allowed files and companions. The site and benchmark suites still
-exercise these consumers. Mixed changes, the shared catalog, tools called
-by Rust tests, training inputs and unknown paths stay full. `existing` marks
-an approved reduction, `full` retains broad coverage and `unknown` supplies
-no comparison. Only the existing `native` output controls the jobs. Compare
-the proposal with actual job outcomes on the same attempt. It grants no
-exemption from review, testing or the [site checks](../tools/site/README.md#local-verification).
+Site presentation and tooling changes run full CI. Keep the
+[site checks](../tools/site/README.md#local-verification) for affected edits.
 
 On a `main` push only the Markdown case qualifies. The checked-out commit
 must match the push and have the previous tip as its only parent. The
@@ -1833,8 +1824,9 @@ with interpolated P90 from ten observations and P95 from twenty.
   on cancellation alone. Use `inspect` to check the job and step. A failed
   step does not establish the cause of cancellation.
 - The report separates successful first attempts by observed job scope and
-  Windows player step. Check `inspect` for failures, reruns, incomplete results,
-  missing or unknown comparisons and proposals.
+  Windows player step. Check `inspect` for reduced runs, failures, reruns
+  and incomplete results. A reduced run shows which jobs skipped. Verify
+  the actual selection against the tested diff before relying on that scope.
   For integrated pushes, the report reads expected CI jobs and unconditional
   commands from the workflow at that main revision. PRs use the trusted
   checkout, so inspect differences across workflow changes. Job metadata
@@ -1849,30 +1841,6 @@ with interpolated P90 from ten observations and P95 from twenty.
   result, rerun or window boundary can leave coverage pending. Check the
   actual source and attempt with the [waiter](#wait-for-ci) for delivery.
   No timing report grants merge or release authority.
-
-### Native selection comparison
-
-Keep the comparison nonblocking for at least fourteen days after deployment.
-At the first review on **2027-01-08 UTC**, or later if deployment moves,
-the implementation owner or acknowledged successor uses the existing PR
-and the on-demand report above. No new schedule or per-PR record is needed.
-
-- Separate `site` and `tool`. For each proposal, inspect the complete tested
-  merge, all consumers, the attempt's job outcomes and actual test names.
-  A native failure omitted by a proposal needs investigation even if the
-  smaller set passed. Missing observations, cancellations, reruns and unknown
-  scope cannot support adoption.
-- Exercise at least one clean and one adverse case per proposed class. For
-  example, leave an unknown token in an otherwise complete template or let a
-  later code load explain an earlier fetch. Require the relevant suite to
-  detect it. Check that mixed, shared, fixture, feature and selector edits
-  still demand the full suite. Inspect the graph again if a consumer changes.
-- Keep full checks for sparse or conflicting evidence. Stop on a missed
-  consumer, unexpected skip, lost failure or unexplained identity change.
-  Remove the implicated proposal or the comparison step and leave the base
-  guard in place. Any actual omission needs a separate owner decision,
-  independent review and a guarded change. Compare latency and total work
-  on like scopes before setting a target.
 
 ### Project-state pilot and expansion gates
 
