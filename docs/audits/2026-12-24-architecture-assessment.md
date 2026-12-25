@@ -5,6 +5,23 @@
 contracts. The author of the proposal wrote it, so it is a self-review.
 [Section 8](#8-checks-and-remaining-uncertainty) says what was reviewed separately.
 
+**Outcome, December 25, 2026.** The work it recommended is done, and the text
+below is unchanged:
+
+- Change 1 is [#1959](https://github.com/boburning/pinch64/pull/1959). Change 2
+  is [#1981](https://github.com/boburning/pinch64/pull/1981): libretro's own
+  routine was repaired, as section 7 allows, because `write_state` would have
+  needed changes that the player's saves share.
+- Rooms were fixed in [#1964](https://github.com/boburning/pinch64/pull/1964)
+  and [#1976](https://github.com/boburning/pinch64/pull/1976). Change 3, one
+  shared rule for ending a session, isn't worth it after that. Both now try the
+  write, ask, and then leave. They share about two lines, and the rest differs
+  for the reasons in section 5.
+- A late result, which has no test in section 6, can't reach another session
+  while the player has one worker that handles its requests in order. A second
+  worker would need that test.
+- Changes 4 and 5 wait for the next save medium and the next input device.
+
 It answers one question: which differences between Pinch64 and an architecture
 derived from its behavior alone are worth adopting?
 
