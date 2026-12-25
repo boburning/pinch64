@@ -88,10 +88,16 @@ class Segment(unittest.TestCase):
             rng = random.Random(seed)
             text = "".join(tool["script_text"](tool["segment"](rng, 600 * n, 600)[1])
                            for n in range(40))
-            picks = rng.choices(range(7), [math.sqrt(1 + 50 * n) / (1 + n % 3) * (1 + n / 7)
-                                           for n in range(7)], k=40)
+            pool = [{"new": 50 * n, "visits": n % 3} for n in range(7)]
+            picks = rng.choices(range(7), tool["weights"](pool), k=40)
             return hashlib.sha256((text + repr(picks)).encode()).hexdigest()
         self.assertEqual([drawn(seed)[:16] for seed in (0, 1, 2)], PINNED)
+
+    def test_a_snapshot_weighs_more_when_it_found_more_was_tried_less_or_came_later(self):
+        # By hand: sqrt(1 + new) / (1 + visits) * (1 + place / count).
+        pool = [{"new": 0, "visits": 0}, {"new": 99, "visits": 0}, {"new": 99, "visits": 4},
+                {"new": 0, "visits": 0}]
+        self.assertEqual(tool["weights"](pool), [1.0, 10 * 1.25, 10 / 5 * 1.5, 1.75])
 
     def test_a_script_is_one_line_for_each_change(self):
         self.assertEqual(tool["script_text"]([(0, 0x9000, 0, 0), (3, 0, -80, 57)]),

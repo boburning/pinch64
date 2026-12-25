@@ -182,6 +182,13 @@ def play(runner, folder, lines, start, end, state):
     return folder / "retire.json"
 
 
+def weights(pool):
+    """How likely each snapshot of `pool` is drawn: one that found much and
+    was tried little is tried more, and a later one more than an earlier."""
+    return [math.sqrt(1 + node["new"]) / (1 + node["visits"]) * (1 + n / len(pool))
+            for n, node in enumerate(pool)]
+
+
 def explore(runner, work, image_digest, options, start_lines):
     """Explore and return the manifest. `options` holds `seed`, `rounds`,
     `tries`, `fields`, `start_fields`, `keep` and `last`."""
@@ -197,11 +204,7 @@ def explore(runner, work, image_digest, options, start_lines):
     fields_run += options["start_fields"]
     for _ in range(options["rounds"]):
         pool = nodes[-options["last"]:] if options["last"] else nodes
-        # A snapshot that found much and was tried little is tried more,
-        # and a later one more than an earlier one.
-        weights = [math.sqrt(1 + node["new"]) / (1 + node["visits"]) * (1 + n / len(pool))
-                   for n, node in enumerate(pool)]
-        for parent in rng.choices(pool, weights, k=options["tries"]):
+        for parent in rng.choices(pool, weights(pool), k=options["tries"]):
             parent["visits"] += 1
             trials += 1
             start = parent["end"]
@@ -369,7 +372,10 @@ def main():
                 specs.append((count(parts[0], 0, fields, "FIRST"), count(parts[1], 1, fields, "EVERY"),
                               count(parts[2], 1, fields, "COUNT"), buttons))
             text = script_text(presses(specs, count(args.hold, 1, fields, "--hold"), fields))
-            derived["write_new"](args.out, text.encode("ascii"))
+            try:
+                derived["write_new"](args.out, text.encode("ascii"))
+            except Refusal:
+                raise Refusal("could not create the script: it must be a new file") from None
         except Refusal as error:
             parser.exit(2, f"{error}\n")
         print(json.dumps({"format": FORMAT, "version": VERSION, "lines": text.count("\n"),
