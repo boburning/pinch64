@@ -632,8 +632,13 @@ impl Desktop {
         self.view.phase == Phase::Paused && self.view.card_risk == CardRisk::None
     }
 
+    /// Whether what the player does in this window can still act.
+    fn attended(&self) -> bool {
+        self.focused && !self.picking && !self.closing && self.view.problem != Problem::Worker
+    }
+
     fn context(&self) -> Context {
-        if !self.focused || self.picking || self.closing || self.view.problem == Problem::Worker {
+        if !self.attended() {
             return Context::Blocked;
         }
         match (self.view.phase, self.view.pending) {
@@ -653,10 +658,12 @@ impl Desktop {
     fn publish_keys(&mut self) {
         let context = self.context();
         self.keys.context(context);
+        // Keys do nothing while a game opens, but a gamepad can cancel it.
+        let opening = self.attended() && self.view.pending == Pending::Opening;
         self.player.set_keys(
             self.keys.mask(),
             context == Context::Game,
-            context != Context::Blocked,
+            context != Context::Blocked || opening,
         );
         let game = context == Context::Game;
         self.player
@@ -1300,7 +1307,9 @@ impl Desktop {
             ui.invoke_focus_game();
         }
         self.game_focused = ui.get_game_focused();
-        if self.keys.context(self.context()) {
+        // A game can open from a context that was already blocked, such as a
+        // file window, and then the gamepad has to hear of it.
+        if self.keys.context(self.context()) || self.view.pending == Pending::Opening {
             self.publish_keys();
         }
         if self.closing {
