@@ -182,7 +182,7 @@ impl Machine {
             }
         }
         if let Err(exit) = self.resume_cpu_tick(&request) {
-            return self.finish_cpu_request(exit, 0, 0);
+            return self.finish_cpu_request(exit, retired, 0);
         }
         let exit = loop {
             debug_assert!(

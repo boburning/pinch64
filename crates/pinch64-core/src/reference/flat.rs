@@ -257,6 +257,9 @@ pub struct FlatStats {
     pub engaged_at: Option<u64>,
     /// Guest time at which the reference machine last took the guest back.
     pub released_at: Option<u64>,
+    /// Times that either machine took over, and of these the ones with the
+    /// RSP running and with an SP DMA under way.
+    pub changes: [u64; 3],
 }
 
 impl Default for FlatStats {
@@ -277,6 +280,7 @@ impl Default for FlatStats {
             rsp_poll_laps: 0,
             engaged_at: None,
             released_at: None,
+            changes: [0; 3],
         }
     }
 }
@@ -509,7 +513,8 @@ fn fill(cop0: &Cop0, guarded: &[(u64, u64)], address: u32) -> u32 {
 
 impl Machine {
     /// Attach a research CPU engine. It takes over at the first instruction
-    /// the guest runs from KSEG0 RDRAM above the exception vectors.
+    /// the guest runs from KSEG0 RDRAM above the exception vectors, or from
+    /// RDRAM that the TLB maps.
     ///
     /// # Panics
     ///
@@ -585,6 +590,7 @@ impl Machine {
             }
         }
         self.icache = None;
+        self.count_flat_change();
         self.finish_sp_dma();
         let now = self.cpu.time.ticks();
         self.flat_mode = FlatMode {
@@ -600,6 +606,16 @@ impl Machine {
             flat.stats.engaged_at = Some(now);
         }
         true
+    }
+
+    fn count_flat_change(&mut self) {
+        let (Some(flat), Some(rsp)) = (self.flat.as_mut(), self.rsp.as_ref()) else {
+            return;
+        };
+        let [changes, running, moving] = &mut flat.stats.changes;
+        *changes += 1;
+        *running += u64::from(rsp.cpu_clock_active());
+        *moving += u64::from(rsp.dma_active());
     }
 
     /// Give the guest back to the reference machine if the host asks for it
@@ -620,8 +636,12 @@ impl Machine {
             return false;
         }
         debug_assert!(self.icache.is_none() && self.dcache.is_none());
+        self.count_flat_change();
         if let Some(rsp) = self.rsp.as_mut() {
             rsp.empty_pipeline();
+        }
+        if let Some(ri) = self.ri.as_mut() {
+            ri.forget_read_rows();
         }
         self.flat_mode = FlatMode {
             contract: self.flat_mode.contract,
@@ -637,12 +657,24 @@ impl Machine {
         true
     }
 
+    /// Whether the PC is in a page that the TLB maps to RDRAM. Some games run
+    /// everything there, their exception handler included.
+    fn runs_mapped_ram(&self) -> bool {
+        self.cop0.as_ref().is_some_and(|cop0| {
+            matches!(
+                cop0.tlb.translate(self.cpu.pc, Access::Load),
+                Translation::Mapped(mapped) if (mapped.physical.0 as usize) < self.ram.len()
+            )
+        })
+    }
+
     /// Take over if the PC and machine state allow it here. The reference
     /// loop calls this between instructions until it succeeds.
     pub(super) fn try_engage_flat(&mut self) -> bool {
         let pc = self.cpu.pc.0;
         if !self.awaits_flat()
             || !(0xffff_ffff_8000_0400..0xffff_ffff_8000_0000 + self.ram.len() as u64).contains(&pc)
+                && !self.runs_mapped_ram()
             || self.cpu.delay_slot.is_some()
         {
             return false;

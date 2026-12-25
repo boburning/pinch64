@@ -81,7 +81,9 @@ fn machine_of(cartridge: CartridgeImage, options: Options) -> Machine {
     machine
 }
 
-fn run(machine: &mut Machine, mut instructions: u64) {
+/// Returns how many instructions the reports count.
+fn run(machine: &mut Machine, mut instructions: u64) -> u64 {
+    let mut retired = 0;
     while instructions > 0 {
         let report = machine.run(RunRequest {
             stop_at: None,
@@ -90,15 +92,19 @@ fn run(machine: &mut Machine, mut instructions: u64) {
         });
         // A burst can end one instruction late, after a delay slot.
         instructions = instructions.saturating_sub(report.retired);
+        retired += report.retired;
         assert!(
             matches!(
                 report.exit,
-                ExecutionExit::BudgetExhausted | ExecutionExit::SoftwareExceptionDelivered { .. }
+                ExecutionExit::BudgetExhausted
+                    | ExecutionExit::SoftwareExceptionDelivered { .. }
+                    | ExecutionExit::InterruptDelivered
             ),
             "{report:?} at {:x?}",
             machine.observe_cpu().pc
         );
     }
+    retired
 }
 
 /// Run until the guest has made `passes` calls.
@@ -404,13 +410,25 @@ const PASSES: u32 = 24;
 const TURNS: u32 = 0x2_0000;
 const BUFFER: u32 = 0x8002_0000;
 const BUFFER_WORDS: u32 = 0x1000;
+/// Counts between its timer interrupts.
+const TIMER: u32 = 0x1000;
+
+/// Adds a branch, of which `opcode` is the upper half, back to the word at
+/// `target`, and an empty slot.
+fn back(words: &mut Vec<u32>, opcode: u32, target: usize) {
+    let offset = target as i64 - words.len() as i64 - 1;
+    words.extend([opcode << 16 | offset as u32 & 0xffff, 0]);
+}
 
 /// Starts an RSP program that mixes a number for [`TURNS`] turns and leaves
 /// it in DMEM. Meanwhile it goes over 16 KiB of cached memory [`PASSES`]
 /// times, twice the data cache, so that changed lines are always around. It
 /// reads each word that the last pass left, changes it and adds it to S0,
-/// and makes a system call after each pass. Then it waits for the RSP, reads
-/// its number into S5, and sets S6.
+/// and makes a system call after each pass. Before each pass it moves the
+/// pass number and S0 to DMEM and back by SP DMA, and adds what came back to
+/// S7. A timer interrupt comes every [`TIMER`] counts and is counted in K1.
+/// In the end the guest waits for the RSP, reads its number into S5 and how
+/// long it all took into FP, and sets S6.
 fn switching_guest() -> Vec<u32> {
     let rsp = [
         0x3c0b_0000 | TURNS >> 16, // lui t3, turns
@@ -423,12 +441,21 @@ fn switching_guest() -> Vec<u32> {
         0x0000_000d,               // break
     ];
     let handler = [
+        0x401a_6800, // mfc0 k0, Cause
+        0x335a_007c, // andi k0, k0, 0x7c
+        0x1340_0007, // beq k0, zero, timer
+        0,
         0x401a_7000, // mfc0 k0, EPC
         0x275a_0004, // addiu k0, k0, 4
         0x409a_7000, // mtc0 k0, EPC
         0,
         0,
-        0x4200_0018, // eret
+        0x4200_0018,         // eret
+        0x401a_5800,         // timer: mfc0 k0, Compare
+        0x275a_0000 | TIMER, // addiu k0, k0, TIMER
+        0x409a_5800,         // mtc0 k0, Compare
+        0x277b_0001,         // addiu k1, k1, 1
+        0x4200_0018,         // eret
         0,
     ];
     let mut words = vec![0x4080_6000]; // mtc0 zero, Status
@@ -445,36 +472,75 @@ fn switching_guest() -> Vec<u32> {
     words.extend([
         0x3c0a_a408, // lui t2, 0xa408
         0xad40_0000, // sw zero, 0(t2): SP_PC
-        0x3c0a_a404, // lui t2, 0xa404
+        0x3c18_a404, // lui t8, 0xa404
+        0x3c19_a003, // lui t9, 0xa003
         0x2409_0001, // addiu t1, zero, 1
-        0xad49_0010, // sw t1, 0x10(t2): SP_STATUS, clear halt
+        0xaf09_0010, // sw t1, 0x10(t8): SP_STATUS, clear halt
         0x2410_0000, // addiu s0, zero, 0
         0x2411_0000, // addiu s1, zero, 0
         0x2412_0000 | PASSES,
         0x2416_0000,                      // addiu s6, zero, 0
+        0x2417_0000,                      // addiu s7, zero, 0
+        0x241b_0000,                      // addiu k1, zero, 0
         0x3c09_0000 | BUFFER >> 16,       // lui t1, buffer
         0x352a_0000 | (4 * BUFFER_WORDS), // ori t2, t1, its size
         0xad20_0000,                      // clear: sw zero, 0(t1)
         0x2529_0004,                      // addiu t1, t1, 4
         0x152a_fffd,                      // bne t1, t2, clear
         0,
-        0x2631_0001,                // pass: addiu s1, s1, 1
-        0x3c09_0000 | BUFFER >> 16, // lui t1, buffer
-        0x8d2b_0000,                // word: lw t3, 0(t1)
-        0x0171_5821,                // addu t3, t3, s1
-        0x0169_5826,                // xor t3, t3, t1
-        0xad2b_0000,                // sw t3, 0(t1)
-        0x2529_0004,                // addiu t1, t1, 4
-        0x152a_fffa,                // bne t1, t2, word
-        0x020b_8021,                // addu s0, s0, t3
-        0x0000_000c,                // syscall
-        0x1632_fff5,                // bne s1, s2, pass
-        0,
-        0x3c0a_a404, // lui t2, 0xa404
-        0x8d49_0010, // wait: lw t1, 0x10(t2): SP_STATUS
+        0x401e_4800,         // mfc0 fp, Count
+        0x27c9_0000 | TIMER, // addiu t1, fp, TIMER
+        0x4089_5800,         // mtc0 t1, Compare
+        0x3409_8001,         // ori t1, zero, 0x8001
+        0x4089_6000,         // mtc0 t1, Status: the timer's interrupt on
+    ]);
+    let pass = words.len();
+    words.extend([
+        0x2631_0001, // addiu s1, s1, 1
+        0xaf31_0000, // sw s1, 0(t9)
+        0xaf30_03fc, // sw s0, 0x3fc(t9)
+    ]);
+    // Uncached RDRAM at 0x30000 to DMEM, then from there to 0x31000. Several
+    // times, so that some transfer is often under way.
+    for (dram, length) in [(0u32, 8u32), (0x1000, 0xc)].repeat(32) {
+        words.extend([
+            0x3409_0800,          // ori t1, zero, 0x800
+            0xaf09_0000,          // sw t1, 0(t8): SP_MEM_ADDR
+            0x3c09_0003,          // lui t1, 3
+            0x3529_0000 | dram,   // ori t1, t1, dram
+            0xaf09_0004,          // sw t1, 4(t8): SP_DRAM_ADDR
+            0x3409_03ff,          // ori t1, zero, 0x3ff
+            0xaf09_0000 | length, // sw t1, length(t8)
+        ]);
+        let busy = words.len();
+        words.push(0x8f09_0018); // lw t1, 0x18(t8): SP_DMA_BUSY
+        back(&mut words, 0x1520, busy); // bne t1, zero, busy
+    }
+    words.extend([
+        0x8f29_1000,                      // lw t1, 0x1000(t9)
+        0x8f2a_13fc,                      // lw t2, 0x13fc(t9)
+        0x02e9_b821,                      // addu s7, s7, t1
+        0x02ea_b821,                      // addu s7, s7, t2
+        0x3c09_0000 | BUFFER >> 16,       // lui t1, buffer
+        0x352a_0000 | (4 * BUFFER_WORDS), // ori t2, t1, its size
+        0x8d2b_0000,                      // word: lw t3, 0(t1)
+        0x0171_5821,                      // addu t3, t3, s1
+        0x0169_5826,                      // xor t3, t3, t1
+        0xad2b_0000,                      // sw t3, 0(t1)
+        0x2529_0004,                      // addiu t1, t1, 4
+        0x152a_fffa,                      // bne t1, t2, word
+        0x020b_8021,                      // addu s0, s0, t3
+        0x0000_000c,                      // syscall
+    ]);
+    back(&mut words, 0x1632, pass); // bne s1, s2, pass
+    words.extend([
+        0x8f09_0010, // wait: lw t1, 0x10(t8): SP_STATUS
         0x3129_0001, // andi t1, t1, 1: halted
         0x1120_fffd, // beq t1, zero, wait
         0,
+        0x4080_6000, // mtc0 zero, Status
+        0x4009_4800, // mfc0 t1, Count
+        0x013e_f023, // subu fp, t1, fp
         0x3c0a_a400, // lui t2, 0xa400
         0x8d55_0040, // lw s5, 0x40(t2)
         0x2416_0001, // addiu s6, zero, 1
@@ -484,11 +550,12 @@ fn switching_guest() -> Vec<u32> {
     words
 }
 
-/// What [`switching_guest`] leaves in S0 and S5, worked out here.
-fn switching_answer() -> (u32, u32) {
+/// What [`switching_guest`] leaves in S0, S7 and S5, worked out here.
+fn switching_answer() -> [u32; 3] {
     let mut buffer = vec![0u32; BUFFER_WORDS as usize];
-    let mut sum = 0u32;
+    let (mut sum, mut moved) = (0u32, 0u32);
     for pass in 1..=PASSES {
+        moved = moved.wrapping_add(pass).wrapping_add(sum);
         for (index, word) in buffer.iter_mut().enumerate() {
             *word = word.wrapping_add(pass) ^ (BUFFER + 4 * index as u32);
             sum = sum.wrapping_add(*word);
@@ -499,7 +566,7 @@ fn switching_answer() -> (u32, u32) {
         mixed ^= turn;
         mixed = mixed.wrapping_add(mixed << 3);
     }
-    (sum, mixed)
+    [sum, moved, mixed]
 }
 
 #[test]
@@ -514,12 +581,12 @@ fn a_running_guest_can_change_machines_at_any_time() {
                 ..Options::default()
             },
         );
-        let (mut held, mut switches, mut in_task, mut total) = (false, [0u32; 2], 0, 0);
+        let (mut held, mut switches, mut total) = (false, [0u32; 2], 0);
         let mut seen = (None, None);
         while register(&machine, 22) != 1 {
             held = !held;
             machine.hold_flat(held);
-            let chunk = 3001 + 37 * (total % 101);
+            let chunk = 301 + 29 * (total % 101);
             run(&mut machine, chunk);
             total += chunk;
             assert!(total < BOOT, "the guest ends");
@@ -528,8 +595,7 @@ fn a_running_guest_can_change_machines_at_any_time() {
             if now != seen {
                 seen = now;
                 switches[usize::from(held)] += 1;
-                in_task += u32::from(register(&machine, 18) == u64::from(PASSES));
-                if held && in_task % 8 == 1 {
+                if held && switches[1] % 16 == 1 {
                     // It is now an ordinary machine: one that never had an
                     // engine takes its snapshot and goes on the same way.
                     let mut plain =
@@ -542,11 +608,67 @@ fn a_running_guest_can_change_machines_at_any_time() {
                 }
             }
         }
-        assert!(in_task > 100, "{in_task} switches after the start");
+        let [changes, in_task, in_transfer] = machine.flat_engine().unwrap().1.changes;
+        assert_eq!(changes, u64::from(switches[0] + switches[1]));
+        assert!(in_task > 100, "{in_task} changes in an RSP task");
+        assert!(in_transfer > 3, "{in_transfer} changes in a transfer");
         assert!(switches[0].abs_diff(switches[1]) <= 1, "{switches:?}");
-        let answer = (register(&machine, 16) as u32, register(&machine, 21) as u32);
-        assert_eq!(answer, switching_answer());
+        let found = [16, 23, 21].map(|index| register(&machine, index) as u32);
+        assert_eq!(found, switching_answer());
+        let (ticks, took) = (register(&machine, 27), register(&machine, 30));
+        assert!(
+            (took / u64::from(TIMER)).abs_diff(ticks) <= 1,
+            "{ticks} timer interrupts in {took} counts"
+        );
         let native = engine(&mut machine).counters().rsp_native;
         assert_eq!(native != 0, compiled, "{native} compiled RSP words");
     }
+}
+
+/// Some games run everything from pages that the TLB maps. The guest jumps
+/// into such a page and counts in S0 there, three instructions a turn.
+#[test]
+fn a_guest_in_mapped_memory_can_change_machines() {
+    let mut words = vec![
+        0x4080_6000, // mtc0 zero, Status
+        0x4080_0000, // mtc0 zero, Index
+        0x4080_2800, // mtc0 zero, PageMask
+        0x3c08_1000, // lui t0, 0x1000
+        0x4088_5000, // mtc0 t0, EntryHi
+        0x2410_0000, // addiu s0, zero, 0
+    ];
+    let page = (LOAD & 0x1fff_ffff) >> 12;
+    for (register, page) in [(2, page), (3, page + 1)] {
+        let entry = page << 6 | 0x1f;
+        words.push(0x3c09_0000 | entry >> 16); // lui t1, high
+        words.push(0x3529_0000 | entry & 0xffff); // ori t1, t1, low
+        words.push(0x4089_0000 | register << 11); // mtc0 t1, EntryLo
+    }
+    words.extend([0, 0, 0x4200_0002, 0, 0]); // tlbwi
+    let count = 4 * (words.len() as u32 + 3);
+    words.extend([
+        0x3508_0000 | count, // ori t0, t0, count
+        0x0100_0008,         // jr t0
+        0,
+        0x2610_0001, // count: addiu s0, s0, 1
+        0x1000_fffe, // b count
+        0,
+    ]);
+    let mut machine = machine_of(image(&words), Options::default());
+    machine.hold_flat(true);
+    while register(&machine, 16) == 0 || machine.observe_cpu().pc.0 >= 0x8000_0000 {
+        run(&mut machine, 10_000);
+    }
+    let (before, mut retired) = (sum(&machine), 0);
+    for turn in 0..200u32 {
+        let held = turn % 2 == 1;
+        machine.hold_flat(held);
+        let earlier = machine.flat_engine().unwrap().1;
+        retired += run(&mut machine, 5000 + u64::from(turn));
+        let now = machine.flat_engine().unwrap().1;
+        assert_ne!(earlier.engaged_at == now.engaged_at, !held);
+        assert_ne!(earlier.released_at == now.released_at, held);
+    }
+    // Every instruction is counted, whichever machine ran it.
+    assert!((3 * (sum(&machine) - before)).abs_diff(retired) <= 3);
 }

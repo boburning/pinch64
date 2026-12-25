@@ -58,7 +58,7 @@ test](https://github.com/boburning/pinch64/issues/4#issuecomment-7939511874).
 `reference/flat.rs` in the core implements it.
 
 The runtime takes over at the first instruction the guest runs from KSEG0
-RDRAM at or above `0x80000400`. The boot ROM runs on the unchanged core.
+RDRAM at or above `0x80000400`, or from RDRAM that the TLB maps. The boot ROM runs on the unchanged core.
 From then on:
 
 | Topic | Contract |
@@ -149,10 +149,13 @@ and restores to before a code change. It also runs three RSP waits for the
 RDP with their laps passed and with every lap run, interpreted and compiled,
 and compares the machines. The RDP's commands include a Sync Full. A fourth
 wait has its read in a branch's slot, and must pass no lap.
-It moves a guest with changed cache lines and a running RSP task between
+It moves a guest with changed cache lines, a running RSP task, SP DMA and a timer
+interrupt between
 the machines at uneven times and checks what both compute against values worked
 out separately, and that a machine which never had the runtime goes on from the
-handed-back state the same way.
+handed-back state the same way. A second guest runs from mapped memory.
+Neither draws, and neither uses the cartridge, controllers or sound while it
+changes machines.
 `tests/polls.rs` compares waits with laps passed against the same words run
 one at a time, for several word costs and slice lengths. Its programs
 include laps that only look idle: ones that count, store, use a vector or
