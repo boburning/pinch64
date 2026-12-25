@@ -984,13 +984,24 @@ mod tests {
         }
 
         fn press(&self, label: &str) {
-            self.find(label)
-                .unwrap_or_else(|| panic!("no {label}"))
-                .invoke_accessible_default_action();
+            self.press_now(label);
             settle();
         }
 
+        /// Without any time for the player service's answer.
+        fn press_now(&self, label: &str) {
+            self.find(label)
+                .unwrap_or_else(|| panic!("no {label}"))
+                .invoke_accessible_default_action();
+        }
+
         fn tap(&self, key: impl Into<SharedString>) {
+            self.tap_now(key);
+            settle();
+        }
+
+        /// Without any time for the player service's answer.
+        fn tap_now(&self, key: impl Into<SharedString>) {
             let text = key.into();
             for event in [
                 WindowEvent::KeyPressed { text: text.clone() },
@@ -998,7 +1009,6 @@ mod tests {
             ] {
                 self.ui.window().dispatch_event(event);
             }
-            settle();
         }
 
         /// Stand in for the player service.
@@ -2522,9 +2532,9 @@ mod tests {
             // Nothing is known yet, so it tries, and then asks.
             if menu {
                 // At once, before the pause that comes with the menu writes.
-                host.tap(Key::Escape);
+                host.tap_now(Key::Escape);
                 assert!(host.ui.get_room().menu && !host.ui.get_room().unkept);
-                host.press("End game");
+                host.press_now("End game");
                 assert!(!asks());
             } else {
                 close();
