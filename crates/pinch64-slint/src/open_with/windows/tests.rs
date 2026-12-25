@@ -249,10 +249,15 @@ fn windows_lists_it_and_keeps_the_default() {
     struct Clean(Vec<String>, std::path::PathBuf);
     impl Drop for Clean {
         fn drop(&mut self) {
+            // Explorer notes there what it opened a type with.
+            let notes = r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts";
             for key in &self.0 {
-                let key = HSTRING::from(format!(r"{CLASSES}\{key}"));
-                // SAFETY: The name outlives the call. Only this test uses it.
-                let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &key) };
+                for parent in [CLASSES, notes] {
+                    let key = HSTRING::from(format!(r"{parent}\{key}"));
+                    // SAFETY: The name outlives the call. Only this test uses
+                    // it.
+                    let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &key) };
+                }
             }
             changed();
             let _ = std::fs::remove_dir_all(&self.1);
