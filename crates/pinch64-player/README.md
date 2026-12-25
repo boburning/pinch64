@@ -195,7 +195,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `toggles.bin` | Buttons that toggle on each port. |
-| `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys and the gamepad Back shortcuts. |
+| `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys, the gamepad Back shortcuts and whether a game goes on in the background. |
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
 | `display.bin` | How the window draws the picture: fit, whole multiple or stretch, how much to crop at the edges, and smooth or sharp scaling. |
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
@@ -567,12 +567,13 @@ between controls only when the other control can use the key it receives.
 Version 1 files, without sound or keys, and version 2 and 3 files, without
 hotkeys or shortcuts, still load with the defaults they lack. So do version 4
 files, without the GameShark button, version 5 files, without the next state
-slot, and version 6 files, without the volume keys. If a default of those is
+slot, version 6 files, without the volume keys, and version 7 files, without
+`background`, which lets a game go on while another window has the focus. If a default of those is
 taken, that control gets the first free function key or gamepad source
 instead, so no older control moves. A version 2 speed key saved as F1, F2 or
 F10, which became default hotkeys, loads as that control's default, or the
 other default if that one is taken, until the next speed save writes it. A
-version 7 file is unreadable to older builds, which then use their defaults
+version 8 file is unreadable to older builds, which then use their defaults
 and leave it in place. With a limit, each fast-forward step waits its guest
 period divided by the limit on a schedule that restarts on entry; those waits,
 like slow motion's, stay out of `requested_wait_ns` and `elapsed_wait_ns`.

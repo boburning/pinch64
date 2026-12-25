@@ -86,7 +86,7 @@ struct View {
     primary_missing: bool,
 }
 
-fn primary_missing(view: &Observation) -> bool {
+pub(super) fn primary_missing(view: &Observation) -> bool {
     view.pause_on_disconnect && view.missing_gamepads & 1 != 0
 }
 

@@ -1623,6 +1623,7 @@ fn repeated_speed_changes_stay_on_their_row() {
         Intent::FastLimit,
         Intent::SlowSpeed,
         Intent::FastAudio,
+        Intent::Background,
         Intent::PictureScope,
         Intent::PictureSize,
         Intent::PictureCrop,
@@ -1687,6 +1688,18 @@ fn repeated_speed_changes_stay_on_their_row() {
             assert_eq!(row.accessible_enabled(), Some(usable), "{label}");
         }
     }
+    for (background, label) in [
+        (false, "In another window · Pause"),
+        (true, "In another window · Keep playing"),
+    ] {
+        ui.set_screen(Screen {
+            background,
+            ..paused.clone()
+        });
+        draw(&ui);
+        let row = ElementHandle::find_by_accessible_label(&ui, label).next();
+        assert_eq!(row.unwrap().accessible_enabled(), Some(true), "{label}");
+    }
     // Without a readable shared file a game can still get its own settings.
     ui.set_screen(Screen {
         display_editable: false,
@@ -1716,7 +1729,7 @@ fn repeated_speed_changes_stay_on_their_row() {
         ready: true,
         ..Default::default()
     });
-    let reason = "Couldn’t save the speed setting.";
+    let reason = "Couldn’t save the setting.";
     ui.set_screen(Screen {
         status: reason.into(),
         ..paused

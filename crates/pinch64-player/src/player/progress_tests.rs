@@ -808,6 +808,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
             fast_limit: 0,
             slow_speed: 75,
             fast_audio: true,
+            background: true,
             fast_key: 0xF3,
             slow_key: crate::speed::key::BACKQUOTE,
             hotkeys: [0xF1, 0xF2, 0xF9, 0xFA, 0xFB, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8],

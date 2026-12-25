@@ -117,14 +117,15 @@ export global PlayerMessages {
         @tr("Pinch64 can’t write to its portable profile, so nothing would be saved. Move the application to a folder that you can write to. The profile is {}", folder)
     }
     out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
-    out property <string> speed-unsynced: @tr("Speed updated. Storage could not confirm the save. Check your settings next time.");
-    out property <string> speed-not-saved: @tr("Couldn’t save the speed setting. Check the profile folder. The previous setting is unchanged.");
+    out property <string> speed-unsynced: @tr("Setting updated. Storage could not confirm the save. Check your settings next time.");
+    out property <string> speed-not-saved: @tr("Couldn’t save the setting. Check the profile folder. The previous setting is unchanged.");
     out property <string> display-unsynced: @tr("Picture updated. Storage could not confirm the save. Check your settings next time.");
     out property <string> display-not-saved: @tr("Couldn’t save the picture setting. Check the profile folder. The previous setting is unchanged.");
     pure public function state-saved(slot: int) -> string { return @tr("State saved in slot {}", slot); }
     out property <string> state-unkept: @tr("State saved until you end the game. Check the profile folder.");
     out property <string> state-lost: @tr("Couldn’t keep a state of that game. Check the profile folder.");
     pure public function state-loaded(slot: int) -> string { return @tr("State loaded from slot {}", slot); }
+    out property <string> away: @tr("Paused while you are in another window");
     out property <string> left-off: @tr("Pause to continue where you left off");
     out property <string> continued: @tr("Back where you left off");
     pure public function no-state(slot: int) -> string { return @tr("No state in slot {}", slot); }

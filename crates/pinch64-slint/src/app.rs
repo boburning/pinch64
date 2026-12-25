@@ -23,6 +23,7 @@ use crate::startup::Startup;
 use crate::{AppWindow, Intent, PictureScope, PictureSize, Question, Screen, video};
 
 mod artwork;
+mod away;
 pub(crate) mod brand;
 mod cards;
 mod copies;
@@ -119,6 +120,7 @@ pub struct Desktop {
     screenshot: Option<shot::Pending>,
     volume: volume::Change,
     awake: crate::awake::Awake,
+    away: away::Away,
     pointer: pointer::Pointer,
     /// To say in a game that starts before Home was seen: its progress
     /// can't be saved.
@@ -262,6 +264,7 @@ impl Desktop {
             screenshot: None,
             volume: volume::Change::default(),
             awake: crate::awake::Awake::default(),
+            away: away::Away::default(),
             pointer: pointer::Pointer::default(),
             unwritable: unwritable.clone().filter(|_| launch.game.is_some()),
             state_unkept: 0,
@@ -663,6 +666,7 @@ impl Desktop {
             WindowEvent::Focused(active) => {
                 self.menu.invalidate();
                 self.focused = *active;
+                self.away.focus(*active, Instant::now());
                 if !active {
                     ui.invoke_cancel_activation();
                     self.keys.clear();
@@ -860,14 +864,15 @@ impl Desktop {
                 self.keyboard
                     .open(&self.player, &self.view, intent == Intent::Controls)
             }
-            Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio
+            Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio | Intent::Background
                 if self.speed_readable && self.row_saving.is_none() =>
             {
                 let speed = self.player.speed();
                 let next = match intent {
                     Intent::FastLimit => speed.next_fast_limit(),
                     Intent::SlowSpeed => speed.next_slow_speed(),
-                    _ => speed.toggle_fast_audio(),
+                    Intent::FastAudio => speed.toggle_fast_audio(),
+                    _ => speed.toggle_background(),
                 };
                 let accepted = self.player.change_speed(&self.profile, next);
                 self.save_row(intent, accepted)
@@ -1204,6 +1209,7 @@ impl Desktop {
             ui.window().set_fullscreen(true);
         }
         self.advance_quick(ui);
+        self.follow_focus();
         self.warn_unkept(ui);
         self.warn_unwritable();
         self.finish_screenshot(ui);
@@ -1297,7 +1303,7 @@ impl Desktop {
             }
             self.notice = None;
         }
-        let notice = self.notice();
+        let notice = self.away_notice(ui).unwrap_or_else(|| self.notice());
         let view = &self.view;
         let text = ui.global::<crate::PlayerMessages>();
         let changed = view.save_blocked && feedback::progress_changed(view);
@@ -1338,8 +1344,10 @@ impl Desktop {
             playing: view.phase == Phase::Playing,
             paused: view.phase == Phase::Paused,
             interrupted: view.phase == Phase::Interrupted,
-            waiting: view.pending != Pending::None || self.quick.is_some(),
-            quick: self.quick.is_some_and(QuickRun::hides_menu),
+            waiting: view.pending != Pending::None
+                || self.quick.is_some()
+                || self.away.hides_menu(),
+            quick: self.quick.is_some_and(QuickRun::hides_menu) || self.away.hides_menu(),
             opening: view.pending == Pending::Opening,
             choosing: view.pending == Pending::Choosing,
             modal: self.picking || self.closing,
@@ -1365,6 +1373,7 @@ impl Desktop {
             fast_limit: i32::from(speed.fast_limit),
             slow_speed: i32::from(speed.slow_speed),
             fast_audio: speed.fast_audio,
+            background: speed.background,
             volume: view.volume.level().into(),
             muted: view.volume.muted(),
             notice,
