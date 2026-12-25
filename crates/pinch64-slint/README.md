@@ -357,9 +357,9 @@ on a gamepad, or close the window, to return to ES-DE.
 ## Controls
 
 Choose **Controls…** on Home or in the pause menu to check your current
-keys and shortcuts. Scroll with Up and Down. Press Escape to return. In
-the pause menu you can also use the first gamepad's D-pad, the bottom
-face button to choose and Back to return.
+keys and shortcuts. Scroll with Up and Down. Press Escape to return. You
+can also use the first gamepad's D-pad, the bottom face button to choose
+and Back to return.
 
 These are the defaults.
 
@@ -437,9 +437,9 @@ desktop that offers the `org.freedesktop.ScreenSaver` service, or an X11
 session. Some small Wayland desktops have neither. Windows can still start a
 screen saver, if you use one.
 
-If the screen went dark in the pause menu, the first gamepad's directional pad
-or Back turns it back on, if the desktop supports that. Back also resumes the
-game. A locked screen stays locked.
+If the screen went dark on Home or in the pause menu, the first gamepad's
+directional pad or Back turns it back on, if the desktop supports that. In the
+pause menu Back also resumes the game. A locked screen stays locked.
 
 The mouse pointer disappears after two seconds without movement over the
 picture. Move the mouse or pause to see it again.
@@ -541,10 +541,16 @@ read as walking instead of running. It leaves gamepads alone. If you updated
 and your keys already use that key, they stay, and **Half tilt** takes a free
 letter. The Keyboard panel shows which.
 
-Use Back on controller 1 to pause. In the pause menu, use the D-pad to
-move focus and the bottom face button to choose an action. If you scroll
-a focused button out of view, pressing Enter, Space or the bottom face
-button brings it back into view. Release and press again to use it.
+Use Back on controller 1 to pause. On Home and in the pause menu, use the
+D-pad to move focus, the bottom face button to choose an action and Back to
+leave a page. So you can start a recent game or one from your games folder
+without a keyboard. Hold a direction to keep moving. In the folder's list, up
+and down choose a game, and left and right leave the list. On pages with more
+to read, such as **Game setup…**, up and down scroll, and left and right move
+focus. The system's own file windows, such as the one of **Open game**, need a
+keyboard or mouse. If you scroll a focused button out of view, pressing Enter,
+Space or the bottom face button brings it back into view. Release and press
+again to use it.
 
 On Home, **Gamepads…** lets you set **Pause on disconnect**. To identify,
 move or adjust a gamepad, open **Gamepads…** while paused. Tilt the left

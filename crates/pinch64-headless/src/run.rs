@@ -139,6 +139,8 @@ pub struct RunOptions<'a> {
     pub cpu_exceptions: bool,
     pub ai_activity: bool,
     pub memory: &'a [MemoryRange],
+    /// Where to write the bytes of the one `memory` range after the run.
+    pub memory_out: Option<&'a Path>,
     pub until_memory: Option<&'a MemoryObjective>,
     pub vi_memory: Option<u32>,
     pub scanout: Option<&'a PathBuf>,
@@ -542,6 +544,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.code_record.map(|p| ("--code-record", p)),
         options.code_replay_out.map(|p| ("--code-replay-out", p)),
         options.retire_record.map(|p| ("--retire-record", p)),
+        options.memory_out.map(|p| ("--memory-out", p)),
         options.movie_out.map(|p| ("--movie-out", p)),
         #[cfg(feature = "native-rsp")]
         options.rsp_spans_out.map(|p| ("--rsp-spans-out", p)),
@@ -566,6 +569,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         ("--code-record", options.code_record),
         ("--code-replay-out", options.code_replay_out),
         ("--retire-record", options.retire_record),
+        ("--memory-out", options.memory_out),
         ("--movie-out", options.movie_out),
         #[cfg(feature = "native-rsp")]
         ("--rsp-spans-out", options.rsp_spans_out),
@@ -1552,6 +1556,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     });
     // `None` marks a range that is not observable guest memory, such as one
     // outside RDRAM. The report still lists it, and the command fails.
+    let mut memory_written = false;
     let memory: Vec<(MemoryRange, Option<String>)> = options
         .memory
         .iter()
@@ -1559,6 +1564,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             let bytes = session
                 .machine()
                 .observe_bytes(PhysicalAddress(range.physical), range.length as usize);
+            // The file holds the bytes that the digest beside it covers.
+            if let (Some(path), Some(bytes)) = (options.memory_out, bytes) {
+                match write_new_private(path, bytes) {
+                    Ok(()) => memory_written = true,
+                    Err(error) => {
+                        problems.push(format!("--memory-out {}: {error}", path.display()));
+                    }
+                }
+            }
             (range, bytes.map(sha256_hex))
         })
         .collect();
@@ -2158,6 +2172,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     sha256.as_deref().unwrap_or("unobservable")
                 );
             }
+            if options.memory_out.is_some() {
+                let not = if memory_written { "" } else { "not " };
+                println!("Memory file {not}written");
+            }
             if let Some((record, written)) = &code_record {
                 println!(
                     "Code record {} lines {} loads {} reads {} dropped{}",
@@ -2384,6 +2402,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             if let Some(route) = &route {
                 json["route"] = route.json();
+            }
+            if options.memory_out.is_some() {
+                json["memory_written"] = memory_written.into();
             }
             if let Some((record, written)) = &code_record {
                 json["code_record"] = serde_json::json!({

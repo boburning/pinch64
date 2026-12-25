@@ -1087,6 +1087,14 @@ selections reuse the same executable, that run covers both. A rebuild or
 different path runs the standalone suite too. The ignored full-disk room
 test always runs separately on a small tmpfs.
 
+The workspace step sets `PINCH64_PARALLEL_ROOM_TESTS=1` for four long
+loopback tests. They run one at a time in a child of the same test binary
+so another room can use SDL in the parent. The child must report exactly
+one pass for its own test. The chosen-port case excludes those children
+while releasing and rebinding its socket. For diagnosis run
+`cargo test --locked -p pinch64-player --lib player::room_tests` with the
+variable set, then unset it for the ordinary in-process path.
+
 For workspace lint and tests, `Required` checks `pinch64-slint` separately
 to avoid unifying its development features with other crates and compiling
 Cranelift again. The package currently has no default targets. Those commands
@@ -1366,6 +1374,38 @@ python3 -I tools/ci/wait_for_ci.py --pr "$number" "$head"
 python3 -I tools/ci/wait_for_ci.py --main "$merge"
 ```
 
+**Evidence in one watch.** Start from a trusted checkout of the accepted
+target. For a PR, the waiter expects CI and the workflows selected by that
+checkout's [PR triggers](../.github/workflows). It reads the PR files,
+including old names, across all pages. It also waits for **every** additional
+pull-request workflow attached to this PR, head and main base. The Linux
+player, Windows player, Windows session and Windows libretro results count
+when applicable, even if `Required` has already passed. Missing, ambiguous,
+canceled or unsuccessful evidence cannot complete the watch. If a path
+filter missed a change, investigate and obtain the applicable verification.
+A separate manual run never becomes an automatic PR result.
+
+The four platform workflows each have a single job. The waiter requires that
+job and its named, unconditional commands to pass, including the Linux
+player's PR development commands. Each workflow owns verification inside
+conditional routes. A renamed step or a change in job layout needs explicit
+reconciliation against the accepted check before delivery.
+
+The [trigger reader](../tools/ci/pr_workflows.py) handles our literal positive
+paths, single-segment wildcards and final `/**`. Keep it and its tests in
+sync with trigger syntax. An unsupported filter, incomplete comparison or
+more than 3,000 PR files needs explicit inspection. GitHub can filter on
+only the first 300 files. The watch cannot make a missing workflow run.
+Check any changed workflow and its consumers independently under the
+accepted policy. The tested merge tree still determines CI's native selection.
+
+While work is running, stderr links pending attempts when the set changes.
+An observed failed step or job stops the watch **unsuccessfully**, with
+the head, attempt, job and available step details, so diagnosis can begin.
+The other jobs keep running. Reconcile the attempt and candidate before
+resuming the printed command. A fresh invocation reads live evidence again.
+Only completed, successful results can return success.
+
 The success output links the workflow attempt and its `Required` job and
 gives the job completion time. The SHA identifies the PR head or the tested
 `main` push. PR jobs check out a merge commit. For a group or a covering push,
@@ -1398,14 +1438,20 @@ pushes. Inspect Actions for a full history.
 
 With authenticated `gh` or `gh.exe` on PATH the command uses the existing
 GitHub.com access. It tries [Event Streams](https://docs.github.com/en/integrations/how-tos/using-github-event-streams)
-for pending PRs where supported. It reads current state on attach, reconnect,
-notifications and prolonged silence. When unavailable, and for `main`, the tool
-makes conditional Actions reads about once a minute. It rechecks a quiet PR
-separately every five minutes even if CI is unchanged. Without the CLI, or with
-`--public`, it uses public REST reads with the shared unauthenticated rate
-limit. Allow 30 minutes for PRs and 45 minutes for `main` by default
-(`--timeout` in seconds). The latter allows for two 20-minute jobs across
-a supersession and queue time. The tool closes its listener and removes
+for pending PRs where supported. It reconciles on attach, reconnect and
+notifications. It also makes conditional reads roughly every 40 seconds,
+including on quiet streams and on `main`. Each running attempt's job list
+can change while the workflow list stays the same. It rechecks a quiet PR
+about every five minutes. Network delays, API limits and delayed publication
+can extend notification time. Prefer authenticated reads. Without the CLI,
+or with `--public`, the shared public REST allowance can run out during
+a long watch. Reconcile and resume when access is available.
+
+The default PR budget is the longest selected job timeout plus ten minutes,
+currently 30 minutes for CI alone and 100 minutes with either player
+workflow. Use `--timeout` in seconds to override it, including when a PR
+introduces a longer workflow. Main allows 45 minutes across supersession
+and queue time. The tool closes its listener and removes
 only subscriptions it created. After a hard stop, check for a surviving
 process before restarting. GitHub expires subscriptions after 24 hours.
 Avoid deleting another runner's subscription.

@@ -86,6 +86,39 @@ fn game_with(variant: u32, then: &[u32]) -> Vec<u8> {
     guest::rom(code)
 }
 
+// Each room keeps DESKTOP_IO_TEST while its players share SDL. Let a few
+// long loopback cases use a second process with its own SDL state. Limit
+// that lane to one child. Hold the same lock while testing a chosen port
+// so the child cannot claim it between the test's close and rebind.
+static ROOM_PROCESS: Mutex<()> = Mutex::new(());
+
+fn ran_in_child() -> bool {
+    const PARALLEL: &str = "PINCH64_PARALLEL_ROOM_TESTS";
+    if std::env::var(PARALLEL).as_deref() != Ok("1") {
+        return false;
+    }
+    let thread = thread::current();
+    let name = thread.name().unwrap();
+    let child = {
+        let _slot = ROOM_PROCESS.lock().unwrap();
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .env_remove(PARALLEL)
+            .args(["--exact", name, "--format", "pretty", "--color", "never"])
+            .output()
+            .unwrap()
+    };
+    // A filter matching nothing, or only an ignored case, also exits zero.
+    let passed = format!("test {name} ... ok");
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && stdout.lines().filter(|line| *line == passed).count() == 1,
+        "{name} in child ({})\n{stdout}\n{}",
+        child.status,
+        String::from_utf8_lossy(&child.stderr)
+    );
+    true
+}
+
 struct Table {
     _devices: std::sync::MutexGuard<'static, ()>,
     folder: tempfile::TempDir,
@@ -675,6 +708,7 @@ fn a_guest_with_another_game_is_told_and_the_host_waits_on() {
 
 #[test]
 fn a_host_on_the_internet_has_the_port_that_was_chosen() {
+    let _slot = ROOM_PROCESS.lock().unwrap();
     let table = Table::new();
     let game = table.game(0);
     let held = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -1455,6 +1489,9 @@ fn a_resume_while_an_end_fails_does_not_undo_its_pause() {
 /// written as the room closes. The game is still there if that fails.
 #[test]
 fn a_game_stays_if_its_last_write_fails_as_the_room_closes() {
+    if ran_in_child() {
+        return;
+    }
     let table = Table::new();
     let profile = table.folder.path().join("profile");
     let game = table.folder.path().join("pak.z64");
@@ -1695,6 +1732,9 @@ fn the_host_copies_the_progress_into_new_folders() {
 
 #[test]
 fn progress_is_written_while_the_link_is_cut_once_it_can_be() {
+    if ran_in_child() {
+        return;
+    }
     let table = Table::new();
     let profile = table.folder.path().join("profile");
     let game = table.folder.path().join("game.z64");
@@ -1989,6 +2029,9 @@ fn a_game_that_halts_halts_for_both_and_can_be_ended() {
 /// Each player learns why the game does not keep its speed.
 #[test]
 fn a_slow_game_says_what_slows_it_down() {
+    if ran_in_child() {
+        return;
+    }
     let table = Table::new();
     let game = table.game(0);
     let (mut host, invite) = host(&game, ONE_EACH, 1);
@@ -2110,6 +2153,9 @@ fn behind_a_switch(invite: &Invite) -> (Invite, Arc<Cut>) {
 /// alone.
 #[test]
 fn a_game_waits_for_a_cut_link_until_a_player_goes_on_alone() {
+    if ran_in_child() {
+        return;
+    }
     let table = Table::new();
     let game = table.game(0);
     let (mut host, invite) = host(&game, ONE_EACH, 2);
