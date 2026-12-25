@@ -6156,7 +6156,7 @@ mod tests {
         io.pump(None, false, None, false);
         let (second_connection, second) = attach("Second home leave");
         io.pump(None, false, None, false);
-        // Home without a failure to leave ignores the button.
+        // No menu, no command.
         assert_eq!(press(io, &first, None), vec![]);
         let home = Some(ControllerMenu::Home);
         io.pump(home, false, None, false);

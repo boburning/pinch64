@@ -437,9 +437,9 @@ desktop that offers the `org.freedesktop.ScreenSaver` service, or an X11
 session. Some small Wayland desktops have neither. Windows can still start a
 screen saver, if you use one.
 
-If the screen went dark in the pause menu, the first gamepad's directional pad
-or Back turns it back on, if the desktop supports that. Back also resumes the
-game. A locked screen stays locked.
+If the screen went dark on Home or in the pause menu, the first gamepad's
+directional pad or Back turns it back on, if the desktop supports that. In the
+pause menu Back also resumes the game. A locked screen stays locked.
 
 The mouse pointer disappears after two seconds without movement over the
 picture. Move the mouse or pause to see it again.
@@ -545,7 +545,8 @@ Use Back on controller 1 to pause. On Home and in the pause menu, use the
 D-pad to move focus, the bottom face button to choose an action and Back to
 leave a page. So you can start a recent game or one from your
 games folder without a keyboard. In the folder's list, up and
-down choose a game, and left and right leave the list. The system's own file
+down choose a game, and left and right leave the list. On pages with more to
+read, such as **Game setup…**, up and down scroll, and left and right move focus. The system's own file
 windows, such as the one of **Open game**, need a keyboard or mouse. If you scroll
 a focused button out of view, pressing Enter, Space or the bottom face
 button brings it back into view. Release and press again to use it.
