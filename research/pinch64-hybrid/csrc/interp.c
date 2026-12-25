@@ -19,12 +19,25 @@ AI void visit(Ctx *c, u64 pc) {
   if (c->learn && ++*heat == c->learn) learn(c, (u32)pc);
 }
 
+// The place in RAM of code at PC, or none if past its end. A game may run its
+// code through the TLB.
+AI u32 place_of(Ctx *c, u64 pc) {
+  if (sx((u32)pc) != pc || (pc & 3)) return ~0u;
+  const u32 pa = (u32)pc - 0x80000000u;
+  if (!UNLIKELY(pa >= c->ram_bytes)) return pa;
+  u32 e = c->map[(u32)pc >> 12];
+  if (e & UNFILLED) e = c->map[(u32)pc >> 12] = c->fill(c->fill_with, (u32)pc);
+  // Deferred RDP output is a matter for the fetch.
+  if ((e & NO_READ) && !(e & GUARD_READ)) return ~0u;
+  return (e & ~0xfffu) | ((u32)pc & 0xfff);
+}
+
 // Whether PC can enter prepared code, counting visits to teach the learner.
 AI int arrive(Ctx *c, u64 pc) {
-  const u32 pa = (u32)pc - 0x80000000u;
-  if (pa >= c->ram_bytes || sx((u32)pc) != pc || (pc & 3)) return 0;
+  const u32 pa = place_of(c, pc);
+  if (pa >= c->ram_bytes) return 0;
   if (c->entries[pa >> 2]) return 1;
-  visit(c, pc);
+  if ((u32)pc == (0x80000000u | pa)) visit(c, pc);
   return 0;
 }
 
@@ -188,6 +201,33 @@ int hybrid_interpret(Ctx *c) {
   return why;
 }
 
+// A wider view, entered as prepared code at the first word of a routine that
+// takes a width-to-height ratio in a3, or the left and right edges in a1 and
+// a2. Scale them by 4/3 and leave the routine itself to the interpreter. The
+// guest's memory and time stay as they are. When the first word needs the
+// reference step, control may come here again before it is done, with the same
+// stack, return address and results: those are not scaled twice.
+static int widen(Ctx *c, u32 first, u32 last) {
+  static _Thread_local u64 done[3];
+  static _Thread_local u32 result;
+  if (done[0] == c->pc && done[1] == c->r[29] && done[2] == c->r[31] &&
+      result == (u32)c->r[last]) return INTERPRET;
+  for (u32 n = first; n <= last; n++) {
+    const u32 bits = (u32)c->r[n];
+    float value;
+    memcpy(&value, &bits, 4);
+    value *= 4.0f / 3.0f;
+    memcpy(&result, &value, 4);
+    c->r[n] = sx(result);
+  }
+  done[0] = c->pc;
+  done[1] = c->r[29];
+  done[2] = c->r[31];
+  return INTERPRET;
+}
+int hybrid_widen_ratio(Ctx *c) { return widen(c, 7, 7); }
+int hybrid_widen_edges(Ctx *c) { return widen(c, 5, 6); }
+
 // `find` returns a region whose words match RDRAM now, or null.
 static int run_burst(Ctx *c, Region (*find)(void *, u32)) {
   if (c->slot) {
@@ -203,11 +243,14 @@ static int run_burst(Ctx *c, Region (*find)(void *, u32)) {
   arrive(c, c->pc);
   for (;;) {
     if (c->left <= 0) return QUANTUM;
-    const u32 pa = (u32)c->pc - 0x80000000u;
+    const u32 pa = place_of(c, c->pc);
     Region region = 0;
-    if (pa < c->ram_bytes && sx((u32)c->pc) == c->pc && !(c->pc & 3) && c->entries[pa >> 2]) {
-      region = find(c->engine, (u32)c->pc);
-      if (!region) visit(c, c->pc);
+    if (pa < c->ram_bytes && c->entries[pa >> 2]) {
+      region = find(c->engine, 0x80000000u | pa);
+      const int direct = (u32)c->pc == (0x80000000u | pa);
+      if (!region && direct) visit(c, c->pc);
+      // Generated code knows its addresses, so it runs only where it was made.
+      if (!direct && region != hybrid_widen_ratio && region != hybrid_widen_edges) region = 0;
     }
     if (region) {
       const u64 before = completed(c);

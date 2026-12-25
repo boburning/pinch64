@@ -1112,6 +1112,14 @@ impl Dpc {
             && self.captured_doublewords + doublewords <= CAPTURE_DOUBLEWORDS
         {
             self.captured_doublewords += doublewords;
+            #[cfg(feature = "flat-runtime")]
+            let command = if matches!(opcode, 0x24 | 0x25)
+                && crate::flat::HIDE_RECTANGLES.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                Box::new([0x2700_0000, 0]) // SYNC_PIPE
+            } else {
+                command
+            };
             self.capture.commands.push(command);
         } else {
             self.capture.incomplete = true;

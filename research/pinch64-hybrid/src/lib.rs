@@ -82,6 +82,8 @@ struct Ctx {
 }
 
 unsafe extern "C" {
+    fn hybrid_widen_ratio(context: *mut Ctx) -> i32;
+    fn hybrid_widen_edges(context: *mut Ctx) -> i32;
     fn hybrid_burst(
         context: *mut Ctx,
         find: unsafe extern "C" fn(*mut c_void, u32) -> Option<RegionFn>,
@@ -711,6 +713,10 @@ impl FlatEngine for Hybrid {
             self.service();
         }
         self.countdown -= 1;
+        for found in wide::found() {
+            let code = self.code.as_mut().expect("created above");
+            code.install(found);
+        }
         let code: *mut Code = self.code.as_deref_mut().expect("created above");
         let mut fill_with: &mut dyn FnMut(u32) -> u32 = &mut *burst.fill;
         // SAFETY: `code` is the live box above.

@@ -100,6 +100,10 @@ pub static GRAPHICS_TASKS: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 pub static FULL_SYNCS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static AUDIO_TASKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static RDP_WORDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Research: give the renderer no texture rectangles, to see what a game draws
+/// with them.
+pub static HIDE_RECTANGLES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 const PAGES: usize = 1 << 20;
 /// Page map flags beside the physical page base.

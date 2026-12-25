@@ -1289,20 +1289,6 @@ impl CartridgeSession {
         applied
     }
 
-    /// Store words in RDRAM between fields, for research on wider views.
-    #[cfg(feature = "flat-runtime")]
-    pub fn store_words(&mut self, words: &[(u32, u32)]) {
-        for (address, word) in words {
-            self.machine
-                .store_for_host(
-                    pinch64_core::PhysicalAddress(*address),
-                    &word.to_be_bytes(),
-                    true,
-                )
-                .expect("installed RDRAM");
-        }
-    }
-
     /// Set the player's active cheats, which [`Self::apply_cheats`] applies
     /// and snapshots record. Codes already written stay: turning cheats off
     /// does not undo them. Empty cheats count as none. Check codes against

@@ -1248,8 +1248,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             {
                 std::fs::write(&path, ram).map_err(|error| format!("{path}: {error}"))?;
             }
-            let words = pinch64_hybrid::wide::widen(index.into(), read);
-            session.store_words(&words);
+            pinch64_hybrid::wide::look(index.into(), read);
         }
         // The kiosk resets the console between requests, as the game asked
         // during the previous one. Its replacement starts a new timeline.
