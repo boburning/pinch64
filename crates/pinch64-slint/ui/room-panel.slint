@@ -470,6 +470,7 @@ export component RoomPanel inherits Frame {
                 private property <string> help: root.room.cheats == "" ? @tr("For a game that you host. They then act for everyone.")
                     : @tr("They act for everyone in a game that you host.");
                 description: root.noting(2, self.help);
+                changed help => { if (root.noted == 2 && !root.noted-held) { root.held = self.help; } }
                 enabled: root.enabled;
                 init => {
                     if (root.room.cheats-focus) { self.focus(); }
@@ -482,6 +483,7 @@ export component RoomPanel inherits Frame {
                 }
                 clicked => {
                     root.joined = false;
+                    root.ask-again();
                     root.action(RoomAction.cheats, root.typed);
                 }
             }
@@ -576,6 +578,7 @@ export component RoomPanel inherits Frame {
                 enabled: root.enabled;
                 clicked => {
                     root.joined = false;
+                    root.ask-again();
                     root.action(RoomAction.find, "");
                 }
             }
@@ -796,26 +799,29 @@ export component RoomMenu inherits Frame {
         triggered => { root.settled = true; }
     }
 
-    // Why the game stands still, except where another button's description
-    // has it. As for the panel's note, it is announced after the focus, which
-    // a screen reader does not say if it looked for it when a key was pressed
-    // and found it here already.
-    private property <string> news: root.question || root.stopped ? ""
+    // Why the game stands still, or what the question is about. As for the
+    // panel's note, it is announced after the focus, which a screen reader
+    // does not say if it looked for it when a key was pressed and found it
+    // here already.
+    private property <string> news: root.question || root.stopped ? reason.text
         : root.reconnect == "" ? root.why : RoomMessages.both(root.why, root.reconnect);
     private property <string> why: root.unkept ? RoomMessages.both(reason.text, RoomMessages.unkept) : reason.text;
     private property <string> told;
     private property <string> known;
-    // Resume has the focus, and what it said when it got it.
-    private property <bool> resuming;
+    // Which of the buttons that say it has the focus, and what it said when
+    // it got it: 1 Back of a question, 2 Resume, 3 End game once the game
+    // stopped. One can lose the focus after the next one got it.
+    private property <int> first;
     private property <string> held;
-    pure function reminder() -> string {
-        return root.resuming ? root.held : root.known == root.news ? root.news : "";
+    pure function reminder(button: int) -> string {
+        return root.first == button ? root.held : root.known == root.news ? root.news : "";
     }
-    function describe(has-focus: bool) {
-        root.resuming = false;
-        if (has-focus) {
-            root.held = root.reminder();
-            root.resuming = true;
+    function describe(button: int, has-focus: bool) {
+        if (has-focus && root.first != button) {
+            root.held = root.reminder(button);
+            root.first = button;
+        } else if (!has-focus && root.first == button) {
+            root.first = 0;
         }
     }
     changed news => {
@@ -831,9 +837,9 @@ export component RoomMenu inherits Frame {
         }
     }
     if root.told != "" : Announcement { text: root.told; }
-    // During a pause, the player is told by itself that the other one left.
+    // The player is told by itself that the other one left.
     private property <bool> departed: root.room.departed;
-    changed departed => { if (self.departed && root.room.paused) { root.known = root.news; } }
+    changed departed => { if (self.departed && !root.stopped) { root.known = root.news; } }
     // The progress can't be written since before the menu opened. If that
     // begins later, it is announced.
     private property <bool> unkept;
@@ -916,10 +922,17 @@ export component RoomMenu inherits Frame {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("Back");
-                description: reason.text;
+                description: root.reminder(1);
                 primary: true;
                 enabled: root.enabled;
-                init => { self.focus(); }
+                init => {
+                    self.focus();
+                    root.describe(1, self.has-focus);
+                }
+                changed has-focus => {
+                    if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); }
+                    root.describe(1, self.has-focus);
+                }
                 // The question can change while this has the focus or not.
                 private property <bool> losing: root.losing;
                 changed losing => { if (self.losing) { self.focus(); } }
@@ -945,17 +958,17 @@ export component RoomMenu inherits Frame {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: root.away && !root.room.paused ? @tr("Keep waiting") : @tr("Resume");
-                description: root.reminder();
+                description: root.reminder(2);
                 changed has-focus => {
                     if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); }
-                    root.describe(self.has-focus);
+                    root.describe(2, self.has-focus);
                 }
                 primary: true;
                 enabled: root.enabled;
                 // The row to return to is not there without a link.
                 init => {
                     if (!root.return-to-gamepads || root.away) { self.focus(); }
-                    root.describe(self.has-focus);
+                    root.describe(2, self.has-focus);
                 }
                 // Some of the other rows, one of which can have the focus,
                 // go away or come with the link. Not once the menu closes with
@@ -1021,15 +1034,29 @@ export component RoomMenu inherits Frame {
             if !root.question : Action {
                 // The control with the focus goes away.
                 private property <bool> alone: root.stopped;
-                changed alone => { if (self.alone) { self.focus(); } }
+                changed alone => {
+                    if (self.alone) {
+                        self.focus();
+                        root.describe(3, self.has-focus);
+                    }
+                }
+                changed has-focus => {
+                    if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); }
+                    if (root.stopped) { root.describe(3, self.has-focus); }
+                }
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("End game");
-                description: root.stopped ? reason.text
+                description: root.stopped ? root.reminder(3)
                     : root.room.departed ? ""
                     : @tr("The other player can keep playing without you.");
                 enabled: root.enabled && (!root.away || root.settled);
-                init => { if (root.stopped) { self.focus(); } }
+                init => {
+                    if (root.stopped) {
+                        self.focus();
+                        root.describe(3, self.has-focus);
+                    }
+                }
                 clicked => { root.action(RoomAction.end, ""); }
             }
         }
