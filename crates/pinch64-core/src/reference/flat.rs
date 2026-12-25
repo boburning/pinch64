@@ -411,7 +411,7 @@ fn delivered(exit: ExecutionExit) -> bool {
 
 /// FCSR after a reference step, without the Inexact that the operation set.
 /// `before` is its value before the step.
-fn without_inexact(word: u32, before: u32, after: u32) -> u32 {
+pub(super) fn without_inexact(word: u32, before: u32, after: u32) -> u32 {
     const CAUSE: u32 = 1 << 12;
     const ENABLE: u32 = 1 << 7;
     const FLAG: u32 = 1 << 2;
@@ -614,7 +614,6 @@ impl Machine {
     /// A snapshot keeps the contract that it was taken under.
     pub(crate) fn flat_restored(&mut self, mode: FlatMode) {
         self.flat_mode = mode;
-        self.restart_bus_log();
         if self
             .flat
             .as_ref()
@@ -665,7 +664,6 @@ impl Machine {
             data: vec![0; DATA_LINES],
             position: self.flat_mode.position,
         };
-        self.restart_bus_log();
         if let Some(flat) = self.flat.as_mut() {
             flat.stats.engaged_at = Some(now);
         }
@@ -700,6 +698,7 @@ impl Machine {
             return false;
         }
         debug_assert!(self.icache.is_none() && self.dcache.is_none());
+        self.end_logged_state();
         self.count_flat_change();
         if let Some(rsp) = self.rsp.as_mut() {
             rsp.empty_pipeline();
@@ -1052,9 +1051,8 @@ impl Machine {
     /// The core's own step of the instruction at the PC, with an exception
     /// that it takes.
     fn step_flat(&mut self) -> Result<Step, ExecutionExit> {
-        let word = self.count_flat_step(self.cpu.pc.0);
+        self.count_flat_step(self.cpu.pc.0);
         self.begin_logged_step();
-        let before = self.cop1.fcsr();
         let stepped = self.step::<false, false>(None).map_err(|exit| {
             if let ExecutionExit::AddressError { address, access } = exit
                 && let Some(cop0) = self.cop0.as_mut()
@@ -1066,8 +1064,6 @@ impl Machine {
             }
             exit
         });
-        let fcsr = self.cop1.registers_and_fcsr().1;
-        *fcsr = without_inexact(word, before, *fcsr);
         self.end_logged_step(!matches!(stepped, Err(ExecutionExit::RdpOutputPending)));
         let position = &mut self.flat_mode.position;
         match stepped {
@@ -1104,7 +1100,8 @@ impl Machine {
             return self.enter_flat_watch();
         }
         if !deferred && !displaced && cop0.interrupt_ready(requested) {
-            self.log_event(&bus::Entry::Interrupt);
+            let lines = cop0.cause(requested) & bus::LINES;
+            self.log_event(&bus::Entry::Interrupt { lines });
             self.enter_flat_interrupt();
             return Some(ExecutionExit::InterruptDelivered);
         }
@@ -1354,14 +1351,12 @@ impl Machine {
         Some(u32::from_be_bytes(*bytes))
     }
 
-    /// Count a reference step, and return its word if that is in RDRAM.
-    fn count_flat_step(&mut self, pc: u64) -> u32 {
+    fn count_flat_step(&mut self, pc: u64) {
         let word = self.flat_word(pc).unwrap_or(0);
         if let Some(flat) = self.flat.as_mut() {
             flat.stats.steps += 1;
             flat.stats.step_opcodes[(word >> 26) as usize] += 1;
         }
-        word
     }
 }
 

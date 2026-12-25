@@ -1218,6 +1218,15 @@ impl Dpc {
         )
     }
 
+    /// Whether the next request ends the tick of a CPU store that submitted.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn tick_owed(&self) -> bool {
+        matches!(
+            self.stage,
+            OutputStage::Pending { tail_owed: true } | OutputStage::Applied
+        )
+    }
+
     /// Ends a completed submission; true if the rest of its tick is still owed.
     pub(crate) fn finish_applied_output(&mut self) -> bool {
         let applied = self.stage == OutputStage::Applied;

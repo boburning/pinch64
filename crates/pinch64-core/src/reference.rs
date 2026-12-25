@@ -729,7 +729,15 @@ impl Machine {
                 ),
             }
         } else {
-            self.execute(instruction)
+            #[cfg(feature = "flat-runtime")]
+            let before = self.cop1.fcsr();
+            let flow = self.execute(instruction);
+            #[cfg(feature = "flat-runtime")]
+            if self.flat_engaged() && self.cop0.as_ref().is_some_and(Cop0::cop1_usable) {
+                let fcsr = self.cop1.registers_and_fcsr().1;
+                *fcsr = flat::without_inexact(instruction, before, *fcsr);
+            }
+            flow
         };
         // Stop before the fetch's cache fill or RDRAM row change shows.
         let flow = match (flow, displaced) {
@@ -2283,9 +2291,9 @@ impl Machine {
         #[cfg(feature = "flat-runtime")]
         if matches!(
             (transfer.write, transfer.register),
-            (false, 1) | (_, 9 | 13) | (true, 12)
+            (false, 1) | (_, 9 | 13) | (true, 11 | 12)
         ) {
-            self.outside_cop0()?;
+            self.outside_cop0(transfer.write.then(|| self.cpu.gpr[gpr]))?;
         }
         let affects_interrupts =
             transfer.write && matches!(transfer.register, 12 | 13) && self.cpu_stall.is_some();
@@ -2396,7 +2404,7 @@ impl Machine {
         self.flat_mapping_changed();
         #[cfg(feature = "flat-runtime")]
         if matches!(operation, TlbOperation::WriteRandom) {
-            self.outside_cop0()?;
+            self.outside_cop0(None)?;
         }
         self.cop0
             .as_mut()
@@ -3741,7 +3749,7 @@ impl Machine {
         let access = Access::Store;
         let mapped = self.data_address(address, 4, access)?;
         #[cfg(feature = "flat-runtime")]
-        if self.leaves_cpu(mapped.physical, 4) {
+        if self.store_leaves_cpu(address, mapped.physical, 4) {
             return self.outside_store(mapped.physical, &value.to_be_bytes(), |machine| {
                 machine.write_mapped_word(address, mapped, value)
             });
@@ -4304,9 +4312,11 @@ impl Machine {
     ) -> Result<(), ExecutionExit> {
         let mapped = self.data_address(address, WIDTH, Access::Store)?;
         #[cfg(feature = "flat-runtime")]
-        if self.leaves_cpu(mapped.physical, WIDTH) {
+        if self.store_leaves_cpu(address, mapped.physical, WIDTH) {
+            // A narrow store drives the whole low word.
             let bytes = value.to_be_bytes();
-            return self.outside_store(mapped.physical, &bytes[8 - WIDTH..], |machine| {
+            let driven = if WIDTH == 8 { 0 } else { 4 };
+            return self.outside_store(mapped.physical, &bytes[driven..], |machine| {
                 machine.write_mapped_data::<WIDTH>(address, mapped, value)
             });
         }

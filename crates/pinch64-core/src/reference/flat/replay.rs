@@ -17,6 +17,8 @@ const MOST: u64 = 1 << 20;
 /// A log being replayed.
 pub struct Replay {
     machine: Machine,
+    /// Nothing ran since the last checkpoint.
+    checked: bool,
 }
 
 impl Replay {
@@ -54,7 +56,10 @@ impl Replay {
             ..FlatMode::default()
         };
         machine.bus = bus::Bus::Replay(Box::new(feed));
-        Ok(Self { machine })
+        Ok(Self {
+            machine,
+            checked: true,
+        })
     }
 
     pub fn position(&self) -> Position {
@@ -95,12 +100,17 @@ impl Replay {
             };
             let (to, input) = (*to, entry.is_input());
             if let Entry::Start { .. } = entry {
+                if !self.checked {
+                    return Err(Mismatch::Damaged("a new state with no checkpoint".into()));
+                }
                 self.apply()?;
             } else if at < to && at.retired <= to.retired && at.faults <= to.faults {
+                self.checked = false;
                 self.run_toward(to)?;
             } else if at != to {
                 return Err(Mismatch::Passed("an entry of the log"));
             } else if input {
+                self.checked = false;
                 self.step()?;
                 if self.position() == to
                     && matches!(&self.machine.feed().head, Some((next, _)) if *next == to)
@@ -108,13 +118,18 @@ impl Replay {
                     return Err(Mismatch::Passed("an input that no instruction took"));
                 }
             } else if let Entry::End { checkpoints, .. } = *entry {
-                return if checkpoints == machine.feed().checkpoints {
+                return if !self.checked {
+                    Err(Mismatch::Damaged("an end with no checkpoint".into()))
+                } else if checkpoints == machine.feed().checkpoints {
                     Ok(None)
                 } else {
                     Err(Mismatch::Damaged(format!("{checkpoints} checkpoints said")))
                 };
-            } else if self.apply()? {
-                return Ok(Some(at));
+            } else {
+                self.checked = self.apply()?;
+                if self.checked {
+                    return Ok(Some(at));
+                }
             }
         }
     }
@@ -146,15 +161,20 @@ impl Replay {
                     .expect("made at the start")
                     .record_other(range);
             }
-            Entry::Interrupt => {
-                if machine.cop0.as_ref().is_some_and(Cop0::exception_level) {
-                    return Err(Mismatch::Passed("where an interrupt could be taken"));
+            Entry::Interrupt { lines } => {
+                let displaced = machine.displaced_slot();
+                let deferred = machine.cpu_stall.is_some_and(|stall| stall.interrupt_delay);
+                let cop0 = machine.cop0.as_mut().expect("made at the start");
+                cop0.cause = cop0.cause & !bus::LINES | lines & bus::LINES;
+                if displaced || deferred || !cop0.interrupt_ready(false) {
+                    return Err(Mismatch::Refused("an interrupt"));
                 }
                 machine.enter_flat_interrupt();
             }
             Entry::Watch => {
-                if machine.enter_flat_watch().is_none() {
-                    return Err(Mismatch::Passed("where a watch exception waited"));
+                let masked = machine.cop0.as_ref().is_some_and(Cop0::exception_level);
+                if masked || machine.displaced_slot() || machine.enter_flat_watch().is_none() {
+                    return Err(Mismatch::Refused("a watch exception"));
                 }
             }
             Entry::Checkpoint(point) => {

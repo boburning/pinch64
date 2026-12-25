@@ -13,19 +13,22 @@
 //! the runtime takes over. After that come:
 //! * each load and fetch by the CPU that RDRAM does not answer, with its
 //!   bytes;
-//! * each store that leaves the CPU for something other than RDRAM. It
-//!   enters nothing, but a replay that stores something else has gone wrong
-//!   there;
+//! * each store that leaves the CPU for something other than RDRAM, with all
+//!   the bits that it drives. It enters nothing, but a replay that stores
+//!   something else has gone wrong there. In the MI's repeat mode a store to
+//!   RDRAM is one of these, and what it did follows as a device's write;
 //! * guest time, the interrupt lines and Random before each COP0 instruction
-//!   that can see one of them;
-//! * each interrupt taken, and each watch exception that waited for the end
+//!   that can see one of them, and what it writes to the timer, Status or
+//!   Cause;
+//! * each interrupt taken, with the lines, and each watch exception that waited for the end
 //!   of a slice;
 //! * the bytes that anything but the CPU wrote to RDRAM, before the next
 //!   instruction runs;
 //! * checkpoints, where the host asks for them.
 //!
 //! A restored snapshot, and a guest that comes back from the reference
-//! machine, begin the log again with a new state.
+//! machine, begin the log again with a new state. A checkpoint stands before
+//! each new state and before the end, so nothing that ran goes unchecked.
 //!
 //! **Checkpoints.** One holds the CPU's registers, COP0 and the TLB, a hash
 //! of each RDRAM page that changed since the last one, and a digest of the log's
@@ -86,12 +89,18 @@ pub(super) struct CpuState {
 
 impl CpuState {
     fn of(machine: &Machine) -> Self {
+        let mut cop0 = machine.cop0.expect("the full console profile");
+        if machine.dp.as_ref().is_some_and(crate::dp::Dpc::tick_owed) {
+            // The last instruction has retired, but Random follows only when
+            // the host has drawn.
+            cop0.tlb.advance();
+        }
         Self {
             cpu: machine.cpu,
             hi_lo: machine.hi_lo,
             cop1: machine.cop1,
             cop2_latch: machine.cop2_latch,
-            cop0: machine.cop0.expect("the full console profile"),
+            cop0,
             stall: machine.cpu_stall.expect("the full console profile"),
         }
     }
@@ -150,12 +159,16 @@ pub(super) enum Entry {
         time: u64,
         lines: u32,
         random: u8,
+        /// The register that it writes the timer, Status or Cause from.
+        value: Option<u64>,
     },
     Write {
         physical: u32,
         bytes: Vec<u8>,
     },
-    Interrupt,
+    Interrupt {
+        lines: u32,
+    },
     Watch,
     Checkpoint(Box<Checkpoint>),
     /// Nothing follows. Without it the log was cut short.
@@ -181,7 +194,7 @@ impl Entry {
             Self::Store { .. } => "a store",
             Self::Cop0 { .. } => "a COP0 input",
             Self::Write { .. } => "a device write",
-            Self::Interrupt => "an interrupt",
+            Self::Interrupt { .. } => "an interrupt",
             Self::Watch => "a watch exception",
             Self::Checkpoint(_) => "a checkpoint",
             Self::End { .. } => "the end",
@@ -320,6 +333,8 @@ pub enum Mismatch {
     Input { wanted: String, logged: String },
     /// The replay went past an entry.
     Passed(&'static str),
+    /// The CPU's state does not allow what the log has here.
+    Refused(&'static str),
     /// The CPU waits for an interrupt that the log has later or not at all.
     Waits,
     /// The machine cannot go on.
@@ -342,6 +357,7 @@ impl std::fmt::Display for Mismatch {
                 write!(f, "the replay wants {wanted}, but the log has {logged}")
             }
             Self::Passed(entry) => write!(f, "the replay went past {entry}"),
+            Self::Refused(what) => write!(f, "the replay cannot take {what} here"),
             Self::Waits => f.write_str("the replay waits for an interrupt that did not come here"),
             Self::Stopped(exit) => write!(f, "the replay cannot go on: {exit:?}"),
             Self::State { values, pages } => {
@@ -498,7 +514,9 @@ impl Feed {
                 "{} at {physical:#x} from {pc:#x} of {bytes:02x?}",
                 entry.name()
             ),
-            Entry::Cop0 { pc, .. } => format!("{} from {pc:#x}", entry.name()),
+            Entry::Cop0 { pc, value, .. } => {
+                format!("{} from {pc:#x} that writes {value:x?}", entry.name())
+            }
             _ => entry.name().to_owned(),
         };
         format!("{what} at {at}")
@@ -515,6 +533,7 @@ impl Machine {
 
     /// Stop writing the log.
     pub fn detach_bus_log(&mut self) -> Option<BusLog> {
+        self.end_logged_state();
         self.watch_device_writes(false);
         match std::mem::take(&mut self.bus) {
             Bus::Record(log) => Some(*log),
@@ -528,7 +547,7 @@ impl Machine {
     /// Put a checkpoint in the log. Between requests only. Does nothing
     /// without a log or before the runtime takes over.
     pub fn checkpoint_bus_log(&mut self) {
-        if !self.flat_engaged() {
+        if !self.flat_engaged() || !matches!(self.bus, Bus::Record(_)) {
             return;
         }
         self.start_bus_log();
@@ -559,8 +578,14 @@ impl Machine {
         }
     }
 
-    /// The log no longer has the state that the guest goes on from.
-    pub(super) fn restart_bus_log(&mut self) {
+    /// The state is about to be replaced, or to go to the reference machine:
+    /// check what ran up to here. The log then begins again.
+    pub(crate) fn end_logged_state(&mut self) {
+        if !matches!(&self.bus, Bus::Record(log) if log.started) {
+            return;
+        }
+        self.checkpoint_bus_log();
+        self.watch_device_writes(false);
         if let Bus::Record(log) = &mut self.bus {
             log.started = false;
         }
@@ -649,6 +674,32 @@ impl Machine {
             && self.rdram_range(physical, width).is_none()
     }
 
+    /// The same for a store, which the MI's repeat mode also takes out of the
+    /// CPU's hands. A replay has no MI and finds that in the log.
+    #[inline]
+    pub(crate) fn store_leaves_cpu(
+        &self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        width: usize,
+    ) -> bool {
+        self.leaves_cpu(physical, width)
+            || match &self.bus {
+                Bus::Off => false,
+                Bus::Record(_) => {
+                    self.flat_engaged()
+                        && self.mi_repeat_active()
+                        && !self.mi_upper_active()
+                        && !self.flat_cached(address)
+                }
+                Bus::Replay(feed) => matches!(
+                    &feed.head,
+                    Some((at, Entry::Store { pc, .. }))
+                        if *at == feed.at && *pc == self.cpu.pc.0 as u32
+                ),
+            }
+    }
+
     fn refuse_input(&self, access: Access) -> ExecutionExit {
         ExecutionExit::UnsupportedAddress {
             address: self.cpu.pc,
@@ -726,8 +777,8 @@ impl Machine {
     }
 
     /// Before a COP0 instruction that sees guest time, the interrupt lines or
-    /// Random: log them, or take them from the log.
-    pub(crate) fn outside_cop0(&mut self) -> Result<(), ExecutionExit> {
+    /// Random: log them, or take them from the log. `value` is what it writes.
+    pub(crate) fn outside_cop0(&mut self, value: Option<u64>) -> Result<(), ExecutionExit> {
         if matches!(self.bus, Bus::Off) || !self.flat_engaged() {
             return Ok(());
         }
@@ -741,16 +792,18 @@ impl Machine {
                 time: self.cpu.time.ticks(),
                 lines: cop0.cause(requested) & LINES,
                 random: cop0.tlb.random(),
+                value,
             }),
             Bus::Replay(feed) => {
-                let wanted = format!("a COP0 input from {pc:#x}");
+                let wanted = format!("a COP0 input from {pc:#x} that writes {value:x?}");
                 let found = feed.input(wanted, |entry| match entry {
                     Entry::Cop0 {
                         pc: from,
                         time,
                         lines,
                         random,
-                    } if *from == pc => Some((*time, *lines, *random)),
+                        value: held,
+                    } if (*from, *held) == (pc, value) => Some((*time, *lines, *random)),
                     _ => None,
                 });
                 let Some((time, lines, random)) = found else {

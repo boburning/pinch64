@@ -191,7 +191,7 @@ fn stops_anywhere(guest: &[u32], in_slots: bool) {
     assert!(summary.at.retired > before.retired + 9000);
     let log = written.0.lock().unwrap();
     let (matched, _) = check(&log).unwrap_or_else(|why| panic!("{why}"));
-    assert_eq!(matched, 3000);
+    assert_eq!(matched, 3001);
 }
 
 #[test]
@@ -318,10 +318,11 @@ fn a_restored_guest_begins_the_log_again() {
         machine.checkpoint_bus_log();
     }
     let summary = machine.detach_bus_log().unwrap().finish().unwrap();
-    assert_eq!((summary.starts, summary.checkpoints), (2, 100));
+    // One more before the restore, and one at the end.
+    assert_eq!((summary.starts, summary.checkpoints), (2, 102));
     let log = written.0.lock().unwrap();
     let (matched, _) = check(&log).unwrap_or_else(|why| panic!("{why}"));
-    assert_eq!(matched, 100);
+    assert_eq!(matched, 102);
 }
 
 /// An entry's first byte after its position, in the order of the core's

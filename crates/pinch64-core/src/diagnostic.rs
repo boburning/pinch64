@@ -1024,6 +1024,8 @@ impl Machine {
     }
 
     pub fn restore(&mut self, snapshot: &Snapshot) {
+        #[cfg(feature = "flat-runtime")]
+        self.end_logged_state();
         self.restore_except_rdram(snapshot);
         self.ram.clone_from(&snapshot.state.ram);
         self.replace_hidden_rdram(snapshot.state.hidden_rdram.clone());
@@ -1033,6 +1035,8 @@ impl Machine {
 
     /// Restore a one-use checkpoint, taking over both RDRAM buffers.
     pub fn restore_owned(&mut self, snapshot: Snapshot) {
+        #[cfg(feature = "flat-runtime")]
+        self.end_logged_state();
         self.restore_except_rdram(&snapshot);
         self.ram = snapshot.state.ram;
         self.replace_hidden_rdram(snapshot.state.hidden_rdram);
