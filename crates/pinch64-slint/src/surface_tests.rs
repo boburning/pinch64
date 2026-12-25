@@ -4487,12 +4487,6 @@ fn open_with_row_on_home() {
         ),
         (
             OpenWithState::This,
-            OpenWithStep::OfferedAnew,
-            stop,
-            "Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). Another application still opens them by default. At the next double-click, Windows may ask you which one to use.",
-        ),
-        (
-            OpenWithState::This,
             OpenWithStep::Unchosen,
             stop,
             "Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). To open them with a double-click, choose Pinch64 there as the app to always use.",

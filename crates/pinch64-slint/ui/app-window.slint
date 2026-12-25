@@ -208,9 +208,8 @@ component AnsweredRow inherits VerticalLayout {
 /// Which copy of Pinch64 the file manager has for N64 files.
 export enum OpenWithState { unavailable, nowhere, this, other }
 /// How the last change went. With `offered`, another application stays the
-/// default, and with `offered-anew`, the system may ask about that once more.
-/// With `unchosen`, there is none yet.
-export enum OpenWithStep { idle, working, opens, offered, offered-anew, unchosen, removed, no-tools, default-not-kept, refused, changed, failed }
+/// default. With `unchosen`, there is none yet.
+export enum OpenWithStep { idle, working, opens, offered, unchosen, removed, no-tools, default-not-kept, refused, changed, failed }
 export struct OpenWithView {
     state: OpenWithState,
     step: OpenWithStep,
@@ -312,8 +311,6 @@ export component AppWindow inherits Window {
             ? @tr("Your file manager now opens N64 files (.z64, .n64 and .v64) with Pinch64.")
         : root.open-with.step == OpenWithStep.offered
             ? @tr("Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). Another application still opens them by default.")
-        : root.open-with.step == OpenWithStep.offered-anew
-            ? @tr("Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). Another application still opens them by default. At the next double-click, Windows may ask you which one to use.")
         : root.open-with.step == OpenWithStep.unchosen
             ? @tr("Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). To open them with a double-click, choose Pinch64 there as the app to always use.")
         : root.open-with.step == OpenWithStep.removed ? @tr("Your file manager no longer lists Pinch64 for N64 files.")

@@ -1,22 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A class of files in this account's part of the registry, and its name in
-//! each type's `OpenWithProgids`, which Explorer shows under "Open with".
+//! This program under `Applications` in the account's part of the registry,
+//! with the types it supports. Windows then has it under "Open with".
 //!
-//! Windows would give a type to the newest name there. An entry of the class
-//! tells it not to, so another application stays the default. This never
-//! writes a default, and takes itself back if another application loses it.
+//! A name in a type's `OpenWithProgids` would do that too. But then Windows
+//! asks at every double-click which application to use, even where another one
+//! was the default, or takes the type from it. This way the other one goes on
+//! opening its files, and the default is up to whoever uses the account.
 
 use std::path::Path;
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0,
-    WIN32_ERROR,
+    CloseHandle, ERROR_FILE_NOT_FOUND, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_NONE, REG_OPTION_NON_VOLATILE, REG_SZ,
-    RRF_RT_ANY, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteKeyW,
-    RegDeleteTreeW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use windows::Win32::UI::Shell::{
@@ -28,28 +27,20 @@ use windows_core::{HSTRING, PWSTR};
 use super::{Done, Failure, Listed};
 
 const CLASSES: &str = r"Software\Classes";
-const CLASS: &str = "Pinch64.Game.1";
-/// Windows passes over a class with this value when it looks for a default,
-/// and still shows it under "Open with".
-const MODEST: &str = "AllowSilentDefaultTakeOver";
-/// Where Windows keeps what somebody chose for a type.
-const CHOICES: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts";
 /// Longer than any change takes, in milliseconds.
 const PATIENCE: u32 = 30_000;
 const KINDS: [&str; 3] = [".z64", ".n64", ".v64"];
 
 pub struct Registration {
-    /// Below the account's own key.
-    classes: String,
-    class: String,
+    /// Its key, below the account's own one.
+    key: String,
+    /// What Windows calls it as the default of a type.
+    name: String,
     kinds: [String; 3],
     command: String,
 }
 
-/// What opens each type, by the name of its class.
-type Defaults = [Option<String>; 3];
-
-/// Asks Windows what opens a type.
+/// Asks Windows what opens a type, by the name of its class.
 type Ask<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
 impl Registration {
@@ -57,20 +48,21 @@ impl Registration {
     /// with the same progress. None where a command can't name them.
     pub fn new(profile: &Path, portable: bool) -> Option<Self> {
         let program = crate::startup::application()?;
-        Self::at(CLASSES, CLASS, KINDS, &program, profile, portable)
+        Self::at(CLASSES, KINDS, &program, profile, portable)
     }
 
     fn at(
         classes: &str,
-        class: &str,
         kinds: [&str; 3],
         program: &Path,
         profile: &Path,
         portable: bool,
     ) -> Option<Self> {
+        // Windows knows a program by the name of its file.
+        let name = format!(r"Applications\{}", program.file_name()?.to_str()?);
         Some(Self {
-            classes: classes.to_owned(),
-            class: class.to_owned(),
+            key: format!(r"{classes}\{name}"),
+            name,
             kinds: kinds.map(str::to_owned),
             command: command(program, profile, portable)?,
         })
@@ -84,7 +76,7 @@ impl Registration {
     pub fn listed(&self) -> Listed {
         match self.present() {
             Ok(None) => Listed::Nowhere,
-            Ok(Some(command)) if command == self.command && self.names() == [true; 3] => {
+            Ok(Some(command)) if command == self.command && self.supports() == [true; 3] => {
                 Listed::This
             }
             Ok(Some(_)) | Err(_) => Listed::Other,
@@ -100,7 +92,7 @@ impl Registration {
     /// Every window of this account changes the same keys, so they take
     /// turns, and none acts on what another one has changed since.
     fn change_seen(&self, seen: Listed, ask: &Ask) -> (Result<Done, Failure>, Listed) {
-        let turn = Turn::take(&self.class, PATIENCE);
+        let turn = Turn::take(&self.name, PATIENCE);
         let done = if turn.is_none() {
             Err(Failure::Storage)
         } else if self.listed() != seen {
@@ -117,134 +109,69 @@ impl Registration {
 
     fn add(&self, ask: &Ask) -> Result<Done, Failure> {
         let before = self.present().map_err(|_| Failure::Storage)?;
-        let names = self.names();
-        let defaults = self.defaults(ask);
-        let done = self
-            .write(&self.command, [true; 3])
-            .map_err(|_| Failure::Storage)
-            .and_then(|()| self.judge(&defaults, &self.defaults(ask), self.chosen()));
-        // As it was before, unless somebody else has changed it since.
-        if done.is_err()
-            && let Ok(now) = self.present()
-            && (now == before || now.as_ref() == Some(&self.command))
-        {
+        let supports = self.supports();
+        if self.write(&self.command, [true; 3]).is_err() {
             let _ = self.remove();
-            if let Some(command) = &before {
-                let _ = self.write(command, names);
+            if let Some(command) = before {
+                let _ = self.write(&command, supports);
             }
+            return Err(Failure::Storage);
         }
-        done
+        Ok(self.answer(ask))
     }
 
-    fn defaults(&self, ask: &Ask) -> Defaults {
-        self.kinds.each_ref().map(|kind| ask(kind))
-    }
-
-    /// The types for which somebody chose this class. Windows keeps that while
-    /// the class is gone, and goes by it again when it is back.
-    fn chosen(&self) -> [bool; 3] {
-        self.kinds.each_ref().map(|kind| {
-            let choice = read(&format!(r"{CHOICES}\{kind}\UserChoice"), "ProgId");
-            matches!(choice, Ok(Some(it)) if it.eq_ignore_ascii_case(&self.class))
-        })
-    }
-
-    fn judge(&self, before: &Defaults, now: &Defaults, chosen: [bool; 3]) -> Result<Done, Failure> {
-        // Windows' own name for a program that somebody picked by its file.
-        let picked = Path::new(program(&self.command)).file_name();
-        let picked = picked.map(|it| format!(r"Applications\{}", it.display()));
-        let ours = |it: &Option<String>| {
-            it.as_deref().is_some_and(|it| {
-                let is = |name: &str| it.eq_ignore_ascii_case(name);
-                is(&self.class) || picked.as_deref().is_some_and(is)
-            })
-        };
-        let lost = |((before, now), chosen): ((&Option<String>, &Option<String>), bool)| {
-            before.is_some() && !ours(before) && before != now && !chosen
-        };
-        if before.iter().zip(now).zip(chosen).any(lost) {
-            Err(Failure::Default)
-        } else if now.iter().all(ours) {
-            Ok(Done::Opens)
-        } else if now.iter().any(|it| it.is_some() && !ours(it)) {
-            Ok(Done::Offered)
+    fn answer(&self, ask: &Ask) -> Done {
+        let defaults = self.kinds.each_ref().map(|kind| ask(kind));
+        let ours = |it: &str| it.eq_ignore_ascii_case(&self.name);
+        if defaults.iter().flatten().any(|it| !ours(it)) {
+            Done::Offered
+        } else if defaults.iter().all(Option::is_some) {
+            Done::Opens
         } else {
-            Ok(Done::Unchosen)
+            Done::Unchosen
         }
     }
 
-    /// The class, and its name in these types.
-    fn write(&self, command: &str, names: [bool; 3]) -> windows_core::Result<()> {
-        let class = format!(r"{}\{}", self.classes, self.class);
-        let text = |key: &str, text: &str| Key::create(key)?.set_text(text);
-        text(&class, "Nintendo 64 game")?;
-        Key::create(&class)?.set_name(MODEST)?;
-        text(
-            &format!(r"{class}\DefaultIcon"),
-            &format!("\"{}\",0", program(command)),
-        )?;
-        text(&format!(r"{class}\shell\open\command"), command)?;
-        // Only now, so that Explorer never finds a name without a command.
-        let mut named = self.kinds.iter().zip(names).filter(|it| it.1);
-        let done =
-            named.try_for_each(|(kind, _)| Key::create(&self.offers(kind))?.set_name(&self.class));
+    /// The program, and which of the types it supports.
+    fn write(&self, command: &str, supports: [bool; 3]) -> windows_core::Result<()> {
+        let key = &self.key;
+        Key::create(key)?.set_text("FriendlyAppName", "Pinch64")?;
+        Key::create(&format!(r"{key}\DefaultIcon"))?
+            .set_text("", &format!("\"{}\",0", program(command)))?;
+        Key::create(&format!(r"{key}\shell\open\command"))?.set_text("", command)?;
+        // Only now, so that Windows never finds a type without a command.
+        let types = Key::create(&self.types())?;
+        for (kind, _) in self.kinds.iter().zip(supports).filter(|it| it.1) {
+            types.set_text(kind, "")?;
+        }
         changed();
-        done
+        Ok(())
     }
 
-    /// As much as can be. The first failure is the answer.
     fn remove(&self) -> windows_core::Result<()> {
-        let mut done = Ok(());
-        for kind in &self.kinds {
-            let offers = self.offers(kind);
-            // SAFETY: Both names outlive the call.
-            let gone = gone(unsafe {
-                RegDeleteKeyValueW(
-                    HKEY_CURRENT_USER,
-                    &HSTRING::from(&offers),
-                    &HSTRING::from(&self.class),
-                )
-            });
-            done = done.and(gone);
-            // Leave no key behind that nobody uses.
-            if delete_empty(&offers) {
-                delete_empty(&format!(r"{}\{kind}", self.classes));
-            }
-        }
-        let class = HSTRING::from(format!(r"{}\{}", self.classes, self.class));
         // SAFETY: The name outlives the call.
-        done = done.and(gone(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &class) }));
+        let removed = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&self.key)) };
         changed();
-        done
+        match removed {
+            ERROR_FILE_NOT_FOUND => Ok(()),
+            other => other.ok(),
+        }
     }
 
-    fn offers(&self, kind: &str) -> String {
-        format!(r"{}\{kind}\OpenWithProgids", self.classes)
+    fn types(&self) -> String {
+        format!(r"{}\SupportedTypes", self.key)
     }
 
-    /// Which types name the class.
-    fn names(&self) -> [bool; 3] {
-        self.kinds.each_ref().map(|kind| {
-            // SAFETY: The names outlive the call, which writes nothing.
-            let found = unsafe {
-                RegGetValueW(
-                    HKEY_CURRENT_USER,
-                    &HSTRING::from(self.offers(kind)),
-                    &HSTRING::from(&self.class),
-                    RRF_RT_ANY,
-                    None,
-                    None,
-                    None,
-                )
-            };
-            found == ERROR_SUCCESS
-        })
+    fn supports(&self) -> [bool; 3] {
+        let types = self.types();
+        self.kinds
+            .each_ref()
+            .map(|kind| matches!(read(&types, kind), Ok(Some(_))))
     }
 
     /// The command that is there now.
     fn present(&self) -> windows_core::Result<Option<String>> {
-        let class = format!(r"{}\{}", self.classes, self.class);
-        read(&format!(r"{class}\shell\open\command"), "")
+        read(&format!(r"{}\shell\open\command", self.key), "")
     }
 }
 
@@ -302,13 +229,6 @@ fn changed() {
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, None, None) };
 }
 
-fn gone(removed: WIN32_ERROR) -> windows_core::Result<()> {
-    match removed {
-        ERROR_FILE_NOT_FOUND => Ok(()),
-        other => other.ok(),
-    }
-}
-
 /// The text of a key's value, or of its unnamed one.
 fn read(key: &str, name: &str) -> windows_core::Result<Option<String>> {
     let (key, name) = (HSTRING::from(key), HSTRING::from(name));
@@ -347,38 +267,6 @@ fn read(key: &str, name: &str) -> windows_core::Result<Option<String>> {
     Ok(Some(String::from_utf16_lossy(&text[..end])))
 }
 
-/// Whether this key was empty and is gone now.
-fn delete_empty(name: &str) -> bool {
-    let (mut keys, mut values) = (0, 0);
-    let Ok(key) = Key::open(name) else {
-        return false;
-    };
-    // SAFETY: The key is open, and both counts outlive the call.
-    let found = unsafe {
-        RegQueryInfoKeyW(
-            key.0,
-            None,
-            None,
-            None,
-            Some(&mut keys),
-            None,
-            None,
-            Some(&mut values),
-            None,
-            None,
-            None,
-            None,
-        )
-    };
-    drop(key);
-    // SAFETY: The name outlives the call, which refuses a key with others
-    // below it.
-    found == ERROR_SUCCESS
-        && keys == 0
-        && values == 0
-        && unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(name)) } == ERROR_SUCCESS
-}
-
 struct Key(HKEY);
 
 impl Key {
@@ -402,37 +290,16 @@ impl Key {
         Ok(Self(key))
     }
 
-    fn open(name: &str) -> windows_core::Result<Self> {
-        let mut key = HKEY::default();
-        // SAFETY: As above.
-        unsafe {
-            RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                &HSTRING::from(name),
-                None,
-                KEY_READ,
-                &mut key,
-            )
-        }
-        .ok()?;
-        Ok(Self(key))
-    }
-
-    /// The key's unnamed value.
-    fn set_text(&self, text: &str) -> windows_core::Result<()> {
+    /// A value of the key, or its unnamed one.
+    fn set_text(&self, name: &str, text: &str) -> windows_core::Result<()> {
         let bytes: Vec<u8> = text
             .encode_utf16()
             .chain([0])
             .flat_map(u16::to_le_bytes)
             .collect();
-        // SAFETY: The key is open, and the text ends with a zero.
-        unsafe { RegSetValueExW(self.0, None, None, REG_SZ, Some(&bytes)) }.ok()
-    }
-
-    /// A value that is only a name.
-    fn set_name(&self, name: &str) -> windows_core::Result<()> {
-        // SAFETY: The key is open, and the name outlives the call.
-        unsafe { RegSetValueExW(self.0, &HSTRING::from(name), None, REG_NONE, None) }.ok()
+        // SAFETY: The key is open, the name outlives the call, and the text
+        // ends with a zero.
+        unsafe { RegSetValueExW(self.0, &HSTRING::from(name), None, REG_SZ, Some(&bytes)) }.ok()
     }
 }
 
@@ -449,7 +316,9 @@ struct Turn(HANDLE);
 
 impl Turn {
     fn take(name: &str, patience: u32) -> Option<Self> {
-        let name = HSTRING::from(format!(r"Local\{name}.OpenWith"));
+        // No other backslash can be in there, and case counts.
+        let name = name.replace('\\', ".").to_lowercase();
+        let name = HSTRING::from(format!(r"Local\Pinch64.{name}"));
         // SAFETY: The name outlives the call.
         let mutex = unsafe { CreateMutexW(None, false, &name) }.ok()?;
         // SAFETY: The mutex was made just now.
