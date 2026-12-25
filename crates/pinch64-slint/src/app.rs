@@ -216,6 +216,17 @@ impl Desktop {
     }
 
     pub fn connect(ui: &AppWindow, launch: Startup) -> std::io::Result<Rc<RefCell<Self>>> {
+        // Opening a game can initialize SDL and pump events. Keep its
+        // process-wide state on one test thread at a time. A room test
+        // can open both peers on that thread, so lock only once.
+        #[cfg(test)]
+        {
+            static SDL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            thread_local! {
+                static DEVICES: std::sync::MutexGuard<'static, ()> = SDL.lock().unwrap();
+            }
+            DEVICES.with(|_| ());
+        }
         if launch.portable {
             pinch64_player::adopt_portable(&launch.profile);
         }

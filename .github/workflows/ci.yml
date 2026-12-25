@@ -240,7 +240,7 @@ jobs:
         run: |
           workspace=(--workspace --exclude pinch64-rdp --exclude pinch64-slint)
           service=(-p pinch64-player --lib)
-          cargo test --locked "${workspace[@]}"
+          PINCH64_PARALLEL_ROOM_TESTS=1 cargo test --locked "${workspace[@]}"
           player_test() {
             cargo test --locked "$@" --no-run --message-format=json-render-diagnostics |
               jq -ser '
