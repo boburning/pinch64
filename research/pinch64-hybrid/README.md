@@ -135,7 +135,7 @@ the runtime may have been at fault, or a loading screen just ended. A game is tr
 again soon after the first few such pauses. If they come close together, or soon after
 it moved, the next try waits longer each time, up to a limit, until the game has
 drawn for long enough on the runtime. So a game that the runtime stops only after
-a long time is tried again soon each time. `src/auto.rs` has the numbers. It does
+1,800 fields or more is tried again soon each time. `src/auto.rs` has the numbers. It does
 not notice a game that goes on drawing something wrong.
 Moves are reported on standard error.
 

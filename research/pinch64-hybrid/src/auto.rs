@@ -165,7 +165,7 @@ mod tests {
     fn a_long_stay_ends_the_growing_waits() {
         // Four pauses close together, then one every 3,000 fields.
         let mut starts = vec![1000, 2000, 3000, 4000];
-        starts.extend((3..20).map(|n| n * 3000));
+        starts.extend((0..17).map(|n| 7000 + n * 3000));
         let moves = moves(60_000, pauses(&starts));
         let stays = moves[1..].chunks(2).map(|pair| pair[1] - pair[0]);
         assert!(stays.max() <= Some(600));
@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn a_game_that_stops_only_on_the_runtime_is_tried_less_and_less() {
         let stops = |_, ordinary| ordinary;
-        let waits = [300, 60, 600, 1200, 2400, 4800];
+        let waits = [300, 60, 600, 1200, 2400, 4800, 9600, 9600];
         let mut back = 0;
         let expected = waits.map(|wait| {
             let there = back + wait;
