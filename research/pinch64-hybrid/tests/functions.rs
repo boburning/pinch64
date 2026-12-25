@@ -242,3 +242,126 @@ fn a_function_whose_words_changed_is_interpreted() {
     assert_eq!(register(&machine, 16), 5000);
     assert_eq!(number(&report(&mut machine), "compiled"), 0);
 }
+
+/// The guest with `f` as F. F sees S1 go from 1 to 1,000.
+fn calling(f: &[u32]) -> (Vec<u32>, u32) {
+    let (mut words, function) = calling_guest();
+    words.splice(12.., f.iter().copied());
+    (words, function)
+}
+
+fn until_done(machine: &mut Machine) {
+    while register(machine, 22) != 1 || register(machine, 17) != 1000 {
+        run(machine, 777);
+    }
+    run(machine, 777);
+}
+
+/// F stores `addiu s0, s0, S1` over a word that it runs next, so S0 ends as
+/// the sum of 1 to 1,000. The compiled word adds nothing. It is next in line
+/// after the store, or the target of the branch whose slot stores.
+#[test]
+fn a_function_that_rewrites_its_next_instructions_runs_the_new_ones() {
+    let store = 0xad09_0000; // sw t1, 0(t0)
+    let next: &[u32] = &[store, 0x2610_0000];
+    // b over nothing: the store is its slot.
+    let slot: &[u32] = &[0x1000_0001, store, 0x2610_0000];
+    for (name, tail) in [("next", next), ("slot", slot)] {
+        let function = LOAD + 4 * 12;
+        let patched = function + 4 * (4 + tail.len() as u32 - 1);
+        let mut f = vec![
+            0x3c08_0000 | patched >> 16,    // lui t0
+            0x3508_0000 | patched & 0xffff, // ori t0, t0
+            0x3c09_2610,                    // lui t1, addiu s0, s0, 0
+            0x0131_4825,                    // or t1, t1, s1
+        ];
+        f.extend(tail);
+        f.extend([0x03e0_0008, 0]); // jr ra
+        let (words, function) = calling(&f);
+        let functions = compile(name, &[(function, &f)]);
+        let mut machine = start(&words, Some(&functions));
+        until_done(&mut machine);
+        assert_eq!(register(&machine, 16), 500_500, "{name}");
+        assert!(number(&report(&mut machine), "compiled") > 0, "{name}");
+    }
+}
+
+/// A build in a directory that holds another plan's libraries runs and counts
+/// none of them.
+#[test]
+fn a_reused_build_directory_has_only_the_last_plan() {
+    let (words, function) = calling_guest();
+    let functions = compile("reused", &[(function, &words[12..])]);
+    // Somewhere that the guest never goes.
+    let other = LOAD + 0x1000;
+    let line = format!("{other:08x} 03e00008,00000000\n");
+    build_native(&line, &functions.0, 2).unwrap();
+    let mut machine = start(&words, Some(&functions));
+    until_done(&mut machine);
+    assert_eq!(register(&machine, 16), 3000);
+    let share = report(&mut machine);
+    assert_eq!(number(&share, "compiled"), 0);
+    assert_eq!(number(&share, "stepped_inside"), 0);
+    assert!(!share.contains(&format!("[{function},")), "{share}");
+}
+
+/// The engine keeps what it counted, so after a restore the parts are more
+/// than what the guest has retired.
+#[test]
+fn a_share_after_a_restore_is_an_error() {
+    let (words, function) = calling_guest();
+    let functions = compile("restored", &[(function, &words[12..])]);
+    let mut machine = start(&words, Some(&functions));
+    let earlier = machine.snapshot();
+    until_done(&mut machine);
+    report(&mut machine);
+    machine.restore(&earlier);
+    let at = machine.flat_position();
+    let (engine, stats) = machine.flat_engine().unwrap();
+    let engine: &Hybrid = engine.as_any().downcast_ref().unwrap();
+    assert!(share::report(engine, &stats, at).is_err());
+}
+
+/// F was compiled with another immediate than RDRAM holds, so its load takes a
+/// reference step outside every function.
+#[test]
+fn a_step_in_a_function_that_does_not_match_is_outside() {
+    let (words, function) = calling_guest();
+    let mut other = words[12..].to_vec();
+    other[0] = 0x2610_0004; // addiu s0, s0, 4
+    let functions = compile("unmatched", &[(function, &other)]);
+    let mut machine = start(&words, Some(&functions));
+    until_done(&mut machine);
+    assert_eq!(register(&machine, 16), 3000);
+    let share = report(&mut machine);
+    assert_eq!(number(&share, "compiled"), 0);
+    assert_eq!(number(&share, "stepped_inside"), 0);
+    assert!(number(&share, "stepped_outside") >= 1000, "{share}");
+}
+
+/// After the reference step for its load, F goes on in the middle of a block.
+/// So each call runs the add after the load, the jump and its slot one at a
+/// time, and the add before the load in a block. A device load before the first
+/// call starts a new slice, and a hundred calls end long before it does.
+#[test]
+fn a_share_counts_what_ran_one_at_a_time() {
+    let (mut words, function) = calling(&[
+        0x2610_0003, // addiu s0, s0, 3
+        0x8f0b_0010, // lw t3, 0x10(t8)
+        0x2610_0001, // addiu s0, s0, 1
+        0x03e0_0008, // jr ra
+        0,
+    ]);
+    words[4] = 0x2412_0064; // addiu s2, zero, 100
+    words.insert(5, 0x8f0b_0010); // lw t3, 0x10(t8)
+    let function = function + 4;
+    words[6] = 0x0c00_0000 | (function >> 2) & 0x03ff_ffff;
+    let functions = compile("one-at-a-time", &[(function, &words[13..])]);
+    let mut machine = start(&words, Some(&functions));
+    // One request, so that none ends within a call.
+    run(&mut machine, 100_000);
+    assert_eq!(register(&machine, 16), 400);
+    let share = report(&mut machine);
+    assert_eq!(number(&share, "compiled"), 4 * 100);
+    assert_eq!(number(&share, "one_at_a_time"), 3 * 100);
+}
