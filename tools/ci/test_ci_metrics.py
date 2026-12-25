@@ -185,6 +185,19 @@ class Metrics(unittest.TestCase):
         self.assertIsNone(row["completed_at"])
         self.assertEqual(row["limit"], "rerun")
 
+    def test_windows_development_session_has_its_own_timing(self):
+        run = dict(PULL, path=".github/workflows/windows-session.yml")
+        launch = dict(name="Open and close the Windows development player and reject a bad shortcut",
+                      conclusion="success")
+        paired = dict(name="Exercise the Windows development player alongside qualification",
+                      conclusion="success")
+        rows = [metrics.observe(run, [dict(NATIVE, steps=NATIVE["steps"] + extra)], CONTRACT)
+                for extra in ([], [paired], [launch], [launch, launch], [dict(launch, conclusion="skipped")])]
+        data = next(metrics.workflows(rows))[1]
+        self.assertEqual({k: v["n"] for k, v in data["success_seconds"].items()},
+                         {"session": 1, "session with development comparison": 1, "development session": 1})
+        self.assertEqual(data["limits"]["incomplete or ambiguous Windows launch"], 2)
+
     def test_windows_candidate_is_not_a_development_or_no_work_sample(self):
         run = dict(RUN, path=".github/workflows/windows-player.yml", event="pull_request")
         candidate = job(1, "Stage", REQUIRED["completed_at"],

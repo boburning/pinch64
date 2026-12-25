@@ -89,6 +89,24 @@ jobs:
             with self.assertRaises(RuntimeError):
                 pr.commands(".github/workflows/../../platform.yml", folder)
 
+    def test_windows_session_is_additive_and_keeps_candidate_qualification(self):
+        session = ".github/workflows/windows-session.yml"
+        player = ".github/workflows/windows-player.yml"
+        for name in (session, "crates/pinch64-slint/src/app/drop_site/ole.rs",
+                     "crates/pinch64-slint/src/startup.rs", "crates/pinch64-host/src/storage.rs",
+                     "crates/pinch64-player/src/progress.rs", "crates/pinch64-slint/ui/keyboard-panel.slint"):
+            with self.subTest(name=name):
+                selected = pr.selected([name])
+                self.assertEqual(selected[session], 30)
+                self.assertNotIn(player, selected)
+        self.assertNotIn(session, pr.selected(["site/style.css", "crates/pinch64-slint/ui/gamepad-panel.slint"]))
+        # The library control and manifest from #1826 exercise both routes.
+        mixed = pr.selected(["crates/pinch64-slint/ui/library-panel.slint", "crates/pinch64-slint/Cargo.toml"])
+        self.assertTrue({session, player} <= mixed.keys())
+        self.assertIn("Test the generated Slint UI and real control callbacks", pr.commands(session))
+        self.assertIn("Open and close the Windows development player and reject a bad shortcut",
+                      pr.commands(session))
+
     def test_live_player_triggers_include_package_checks(self):
         selected = pr.selected(["tools/package/check_player.py"])
         self.assertIn(".github/workflows/ci.yml", selected)
