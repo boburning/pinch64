@@ -182,8 +182,9 @@ any spreadsheet exports stay out of Git.
 
 ## Local verification
 
-Use Python 3.11 or newer. There are no Python package or frontend dependencies.
-Run these commands from the repository root.
+Use Python 3.11 or newer. The generator needs no installed packages. With
+Node.js on PATH, the suite also runs the browser's edition matcher. Otherwise
+it reports that test as skipped. Run these commands from the repository root.
 
 ```sh
 python3 -I -B -m unittest discover -s tools/site
@@ -213,13 +214,18 @@ local links and unique IDs. For interface changes, exercise these cases.
   Check focus and the announced count.
 - Keep version and region searches intact. For example, a v1.0 result must
   not appear for v1.1, and the J in a title cannot match an NTSC-J filter.
+  Check spaced dashes and slashes as well as parenthesized region codes.
 - Open `#game-…` and `#observation-…` links directly and twice, then try Back
   and reload. Filtering a target away must leave no stale destination.
   Preserve a former `#game-record-…` link when grouping a survey into a
   written entry. A changed date must never move the link to another image.
 - Check light and dark, keyboard, zoom and reading without JavaScript.
   Fit two short written verdicts at 390 × 664 and 1440 × 900 before scrolling.
-  Read the complete reasons on scroll. Try expanded evidence and a long
+  Read the complete reasons on scroll. Check for movement when filters load
+  and for text clipped by a scrollbar.
+  With a screen reader, check the Platform help, result count, Clear after
+  a platform change and the count on the next search. Follow a named link
+  to an expanded observation. Try a long
   query at 320 px and across the wide layout breakpoint.
 - In Downloads, use an approved fixture with both standalone players, the
   Linux archive and both cores. Check the two primary choices, visible
