@@ -122,10 +122,13 @@ in your browser, and downloads or installs nothing itself.
   `vcruntime140.dll` or `msvcp140.dll` is missing. Never download individual
   DLLs. Previews are unsigned. If your system blocks one, leave the
   protection in place.
-- On Linux, start the player in a terminal on the graphical desktop. If a
-  library is missing, install it from the list above. If the picker is unavailable, check the
-  session's desktop portal and its file chooser or pass a game on the
-  command line.
+- Pinch64 says why it can't start, in a window on Windows and in a desktop
+  notification on Linux. If a Linux desktop shows nothing, start the player in
+  a terminal there. It is the only place that shows a missing Fontconfig or a
+  glibc that is too old, because Pinch64 doesn't run at all then.
+- If a library is missing, install it from the list above. If the picker is
+  unavailable, check the session's desktop portal and its file chooser or pass
+  a game on the command line.
 
 For display trouble, close the player and try a software-rendered interface
 in a new terminal. The game renderer still needs Vulkan. On Linux run
