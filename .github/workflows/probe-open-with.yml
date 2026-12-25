@@ -23,7 +23,7 @@ jobs:
             [DllImport("shell32.dll")] public static extern void SHChangeNotify(int e, uint f, IntPtr a, IntPtr b);
             [DllImport("shell32.dll", CharSet=CharSet.Unicode)] static extern int SHAssocEnumHandlers(string e, int f, out IEnumH h);
             public static string Q(int s, string e) { var b = new StringBuilder(1024); uint n = 1024; int r = AssocQueryStringW(0x420, s, e, null, b, ref n); return r == 0 ? b.ToString() : "0x" + r.ToString("x"); }
-            public static string L(string e) { IEnumH h; int r = SHAssocEnumHandlers(e, 1, out h); if (r != 0) return "0x" + r.ToString("x"); var l = new List<string>(); IH i; uint n; while (h.Next(1, out i, out n) == 0 && n == 1) { string s; i.GetName(out s); l.Add(System.IO.Path.GetFileName(s)); } return string.Join(",", l); }
+            public static string L(string e, int f) { IEnumH h; int r = SHAssocEnumHandlers(e, f, out h); if (r != 0) return "0x" + r.ToString("x"); var l = new List<string>(); IH i; uint n; while (h.Next(1, out i, out n) == 0 && n == 1) { string s; i.GetName(out s); l.Add(System.IO.Path.GetFileName(s) ?? "?"); } return string.Join(",", l); }
           }
           '@
           $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP\p"
@@ -37,25 +37,26 @@ jobs:
           function Run($ext) {
             $f = "$dir\game$ext"; Set-Content $f x; Remove-Item "$f.out" -ErrorAction Ignore
             try { Start-Process $f -ErrorAction Stop } catch { return "error $($_.Exception.Message.Split([char]10)[0])" }
-            foreach ($i in 1..10) { Start-Sleep -Milliseconds 200; if (Test-Path "$f.out") { return (Get-Content "$f.out").Trim() } }
-            'nothing'
+            foreach ($i in 1..6) { Start-Sleep -Milliseconds 200; if (Test-Path "$f.out") { return (Get-Content "$f.out").Trim() } }
+            $asks = Get-Process OpenWith -ErrorAction Ignore; $asks | Stop-Process -Force; if ($asks) { 'asks' } else { 'nothing' }
           }
-          function Show($what, $ext) { "{0,-34} progid={1} exe={2} list={3} run={4}" -f $what, [P]::Q(20, $ext), (Split-Path -Leaf ([P]::Q(2, $ext))), [P]::L($ext), (Run $ext) }
+          function Show($what, $ext) { "{0,-34} progid={1} exe={2} list={3} all={5} run={4}" -f $what, [P]::Q(20, $ext), (Split-Path -Leaf ([P]::Q(2, $ext))), [P]::L($ext, 1), "$(Run $ext) then $(Run $ext)", (([P]::L($ext, 0).Split(',') | Where-Object { $_ -in 'own.exe','other.exe' }) -join ',') }
           $n = 0
           $others = [ordered]@{
             'none' = { param($e, $o) }
             'cu default' = { param($e, $o) MakeClass $cu $o other; Default $cu $e $o }
-            'cu default+offer' = { param($e, $o) MakeClass $cu $o other; Default $cu $e $o; Offer $cu $e $o }
-            'lm default' = { param($e, $o) MakeClass $lm $o other; Default $lm $e $o }
             'lm default+offer' = { param($e, $o) MakeClass $lm $o other; Default $lm $e $o; Offer $lm $e $o }
             'cu offer' = { param($e, $o) MakeClass $cu $o other; Offer $cu $e $o }
           }
           $ways = [ordered]@{
             'silent offer' = { param($e, $o, $w, $a) MakeClass $cu $w own; New-ItemProperty -LiteralPath "$cu\$w" -Name AllowSilentDefaultTakeOver -PropertyType None -Value ([byte[]]@()) -Force | Out-Null; Offer $cu $e $w }
+            'offer' = { param($e, $o, $w, $a) MakeClass $cu $w own; Offer $cu $e $w }
+            'supported types' = { param($e, $o, $w, $a) Text "$cu\Applications\own.exe\shell\open\command" "`"$dir\own.exe`" /c echo own>`"%1.out`""; $k = "$cu\Applications\own.exe\SupportedTypes"; if (!(Test-Path $k)) { New-Item $k -Force | Out-Null }; New-ItemProperty -LiteralPath $k -Name $e -Value '' -Force | Out-Null }
+            'open with list' = { param($e, $o, $w, $a) Text "$cu\Applications\own.exe\shell\open\command" "`"$dir\own.exe`" /c echo own>`"%1.out`""; New-Item "$cu\$e\OpenWithList\own.exe" -Force | Out-Null }
           }
           foreach ($other in $others.Keys) {
             foreach ($way in $ways.Keys) {
-              foreach ($name in 'Aown', 'Zown') {
+              foreach ($name in 'Zown') {
                 $n++; $e = ".probe$n"; $o = "Mother.$n"; $w = "$name.$n"
                 & $others[$other] $e $o; Tell
                 Show "$n $other" $e
