@@ -66,15 +66,18 @@ ANCHORS, ENOUGH, SHORT = 3, 8, 3
 # A run ends after this many retired words in a row that the image does not
 # hold, or at a gap of this many bytes with nothing retired.
 MISSES, RUN_GAP = 8, 0x10000
-# Retired code further apart than this is another section.
-SECTION_GAP = 0x10000
+# The build stops after this many rounds of sweeping, settled or not.
+ROUNDS = 200
 # The longest function, and how far past retired code a sweep looks.
 LONGEST, REACH = 0x40000, 0x40000
 # A relocated word joins a section when placed code lies this near.
 NEAR = 0x20
+# How many words an address half may lie after the `lui` of its base.
+PAIR = 8
 # Where the program begins in a cartridge image, after the boot code.
 BOOT_END = 0x1000
-# The most zero words that pad one function from the next past a section.
+# The most bytes of zero words that pad one function from the next past a
+# section. More in a row are not code either.
 PADDING = 0x40
 LEAD, BETWEEN, TRAIL = range(3)
 FIRM = (False, True, "call")
@@ -152,8 +155,8 @@ def read_records(values, digest, derived):
     counts, targets, skipped, cartridge = Counter(), set(), 0, None
     for value in values:
         if (not isinstance(value, dict) or value.get("format") != "pinch64-retire-record"
-                or type(value.get("version")) is not int or value["version"] != 1):
-            raise Refusal("not a version 1 retire record")
+                or type(value.get("version")) is not int or value["version"] not in (1, 2)):
+            raise Refusal("not a version 1 or 2 retire record")
         if not routes["matches"](routes["SHA256"], value.get("cartridge_sha256")):
             raise Refusal("no cartridge SHA-256")
         cartridge = cartridge or value["cartridge_sha256"]
@@ -161,10 +164,16 @@ def read_records(values, digest, derived):
             raise Refusal("the records are of different cartridges")
         if cartridge != digest and not derived:
             raise Refusal("a record is of another cartridge than the image")
+        own = {}
         for pc, word, count in share["pairs"](value.get("instructions"), 3, "instructions"):
-            counts[pc, word] += unsigned(count, share["U64"], "a count")
+            if unsigned(count, share["U64"], "a count") == 0:
+                raise Refusal("an instruction is listed with no retirement")
+            own[pc, word] = count
+        if sum(own.values()) != unsigned(value.get("retired"), share["U64"], "the retired count"):
+            raise Refusal("the counts do not add up to the retired count")
+        counts.update(own)
         for pc, word in share["pairs"](value.get("call_targets"), 2, "call targets"):
-            if (pc, word) not in counts:
+            if (pc, word) not in own:
                 raise Refusal("a call target is not among the retired instructions")
             targets.add((pc, word))
         skipped += unsigned(value.get("idle_skipped"), share["U64"], "the idle count")
@@ -205,8 +214,20 @@ class Image:
             return True
         for kind, (mask, opcodes) in MASKED.items():
             if stored >> 26 in opcodes and (stored ^ word) & ~mask & U32 == 0:
-                return kind
+                # An address half follows a `lui` of its base register. A
+                # frame offset or a constant that differs is other code.
+                return kind if kind != "R_MIPS_LO16" or self.paired(pc + delta, stored) else None
         return None
+
+    def paired(self, offset, stored):
+        """Whether a `lui` of the base register of `stored` lies in the
+        eight image words before `offset`."""
+        base = stored >> 21 & 31
+        for before in range(offset - 4, offset - 4 * PAIR - 4, -4):
+            other = self.at(before)
+            if other is not None and other >> 26 == 0x0F and other >> 16 & 31 == base:
+                return True
+        return False
 
 
 def place(image, counts):
@@ -245,16 +266,29 @@ def place(image, counts):
         if not anchors:
             return 0, exact, []
         short = exact >= SHORT and clean
-        # A common word past the last anchor may be any section's.
-        hits = hits[anchors[0]:anchors[-1] + 1]
+        different = len({hits[n][1] for n in anchors})
+        # A common word past the last anchor may be any section's, unless
+        # it is the only word that ran there and lies in an unbroken row
+        # of words with the anchor, as the first words of a function do.
+        first, last = anchors[0], anchors[-1]
+
+        def joins(n, other):
+            pc, _, how = hits[n]
+            return (how is True and len(versions[pc]) == 1
+                    and abs(pc - hits[other][0]) == 4)
+
+        while first > 0 and joins(first - 1, first):
+            first -= 1
+        while last + 1 < len(hits) and joins(last + 1, last):
+            last += 1
+        hits = hits[first:last + 1]
         between = sum(hits[0][0] < pc < hits[-1][0] for pc in missed)
         dense = 10 * between <= len({pc for pc, _, _ in hits}) + between
-        different = len({hits[n - anchors[0]][1] for n in anchors})
         if dense and different >= ANCHORS and exact >= ENOUGH:
             return 2, exact, hits
         return int(short), exact, hits
 
-    weak = 0
+    weak, strong = 0, set()
     for needed in (2, 1):
         for seed, pc in enumerate(pcs):
             for word in versions[pc]:
@@ -265,6 +299,8 @@ def place(image, counts):
                            key=lambda found: found[:2], default=None)
                 if best and best[0] >= needed:
                     weak += best[0] == 1
+                    if best[0] == 2:
+                        strong.add(best[3])
                     placed.update(((at, hit), best[3]) for at, hit, _ in best[2])
 
     # Inside a placed span, a common word that the image holds there is
@@ -295,14 +331,14 @@ def place(image, counts):
                     and image.holds(pc, word, delta)):
                 placed[pc, word] = delta
                 break
-    return placed, weak
+    return placed, weak, strong
 
 
 class Section:
     """Retired code that one offset of the image holds."""
 
-    def __init__(self, image, delta, pairs):
-        self.image, self.delta = image, delta
+    def __init__(self, image, delta, pairs, strong):
+        self.image, self.delta, self.strong = image, delta, strong
         self.low, self.high = pairs[0][0], pairs[-1][0] + 4
         # The word that ran, where it is not the image's.
         self.ran, self.relocs = {}, {}
@@ -317,6 +353,10 @@ class Section:
         # start -> (bound, roots) it was extended with, and the result
         self.done, self.functions, self.roots = {}, {}, {}
         self.named = None
+        self.ran_at = set(self.retired)
+        # Starts that a jump table took from the sweep, and gaps that a
+        # sweep found nothing in: neither is tried again.
+        self.taken, self.swept = set(), set()
 
     def code(self, pc):
         word = self.ran.get(pc)
@@ -333,11 +373,15 @@ class Section:
         through_register = ended = ragged = False
         stack = [start, *roots]
         while stack:
-            pc = stack.pop()
+            pc, zeros = stack.pop(), 0
             while start <= pc < bound and pc not in seen:
                 word = self.code(pc)
                 kind, target = (INVALID, None) if word is None else classify(pc, word)
-                if kind == INVALID:
+                if kind == INVALID and pc in self.ran_at:
+                    # It retired, so this machine runs it.
+                    kind = PLAIN
+                zeros = zeros + 4 if word == 0 else 0
+                if kind == INVALID or zeros > PADDING:
                     # Not code: the path before it stands.
                     ragged = True
                     break
@@ -402,7 +446,7 @@ class Section:
         for word, index in self.named[after:]:
             if word >= bound:
                 break
-            if (self.code(word) or 0) >> 15 != FRAME:
+            if (self.code(word) or 0) >> 15 != FRAME and valid(self, word):
                 indexes.append(index)
         indexes.sort()
         targets, row = set(), []
@@ -416,22 +460,20 @@ class Section:
 
     def bound(self, start, ordered):
         after = bisect_right(ordered, start)
-        limit = start + LONGEST
+        limit = min(start + LONGEST, 1 << 32)
+        if not self.strong:
+            # Too little ran here to say what lies far past it.
+            limit = min(limit, self.high + PADDING)
         return min(ordered[after], limit) if after < len(ordered) else limit
 
 
-def sections_of(image, placed):
+def sections_of(image, placed, strong):
+    """One section for each image offset that retired code was placed at."""
     by_delta = {}
     for pair, delta in placed.items():
         by_delta.setdefault(delta, []).append(pair)
-    sections = []
-    for delta, pairs in by_delta.items():
-        pairs.sort()
-        first = 0
-        for n in range(1, len(pairs) + 1):
-            if n == len(pairs) or pairs[n][0] - pairs[n - 1][0] > SECTION_GAP:
-                sections.append(Section(image, delta, pairs[first:n]))
-                first = n
+    sections = [Section(image, delta, sorted(pairs), delta in strong)
+                for delta, pairs in by_delta.items()]
     sections.sort(key=lambda section: (section.low, section.delta))
     return sections
 
@@ -446,7 +488,7 @@ def route(sections, source, target, sure):
         return None
     if len(holding) == 1:
         return holding[0]
-    near = source.low - REACH <= target < source.high + REACH
+    near = source.strong and source.low - REACH <= target < source.high + REACH
     return source if not holding and near else None
 
 
@@ -488,6 +530,7 @@ def grow(sections):
                         del section.starts[at]
                         section.functions.pop(at, None)
                         section.done.pop(at, None)
+                    section.taken.update(swept)
                     if swept or named - section.roots.get(start, set()):
                         section.roots.setdefault(start, set()).update(named)
                         section.done.pop(start, None)
@@ -558,11 +601,14 @@ def adopt(self):
             # Flow goes on from the first word of each row of retired
             # words, and a later word may be a delay slot.
             roots = self.roots.setdefault(start, set())
+            before = len(roots)
             roots.add(pc)
             while n < len(self.retired) and self.retired[n] < bound:
                 if self.retired[n] != self.retired[n - 1] + 4:
                     roots.add(self.retired[n])
                 n += 1
+            changed = changed or len(roots) != before
+            continue
         else:
             # Extend it now, so that it holds the retired words after it.
             self.starts[pc] = (False, True, "retired")
@@ -584,24 +630,32 @@ def sweep(sections):
     for section in sections:
         found = section.ends()
         ordered = sorted(found)
-        if not ordered:
+        if not ordered or not section.strong:
             continue
         ends = [found[start] for start in ordered]
         # Before the first function: as far back as words are code, from
         # the first word after a return. The boot code ends where the
         # program begins in every cartridge, so no gap crosses that.
         delta = section.delta
-        floor = BOOT_END - delta if ordered[0] + delta >= BOOT_END else 0
+        floor = max(BOOT_END - delta if ordered[0] + delta >= BOOT_END else 0, 0)
         back = ordered[0]
-        while back > max(ordered[0] - REACH, floor) and valid(section, back - 4):
-            back -= 4
-        last = ends[-1] + REACH
+        if (LEAD, back) not in section.swept:
+            while back > max(ordered[0] - REACH, floor) and valid(section, back - 4):
+                back -= 4
+        last = min(ends[-1] + REACH, 1 << 32)
         if ends[-1] + delta <= BOOT_END:
             last = min(last, BOOT_END - delta)
         gaps = [(back, ordered[0], LEAD)]
         gaps += [(ends[n], ordered[n + 1], BETWEEN) for n in range(len(ordered) - 1)]
         gaps.append((ends[-1], last, TRAIL))
         for at, end, where in gaps:
+            # A gap that gave nothing gives nothing again. One before the
+            # first function is known by where that function starts.
+            gap = (where, end) if where == LEAD else (where, at, end)
+            if gap in section.swept:
+                continue
+            grew = added
+            added = False
             after_return, padding, chain = where == LEAD, 0, []
             while at < end:
                 word = section.code(at)
@@ -624,7 +678,8 @@ def sweep(sections):
                     at += 4
                     continue
                 padding = 0
-                found = None if at in section.starts else section.descend(at, end)
+                tried = at in section.starts or at in section.taken
+                found = None if tried else section.descend(at, end)
                 if not whole(found) or not found[3]:
                     if where == TRAIL:
                         break
@@ -640,6 +695,9 @@ def sweep(sections):
             for start in chain:
                 section.starts[start] = (False, False, "after_function")
                 added = True
+            if not added:
+                section.swept.add(gap)
+            added = added or grew
     return added
 
 
@@ -733,10 +791,10 @@ def build(values, data, derived=False):
     digest = hashlib.sha256(data).hexdigest()
     counts, targets, skipped, cartridge = read_records(values, digest, derived)
     image = Image(data, {word for _, word in counts})
-    placed, weak = place(image, counts)
+    placed, weak, strong = place(image, counts)
     if not placed:
         raise Refusal("the image holds none of the retired code where it ran")
-    sections = sections_of(image, placed)
+    sections = sections_of(image, placed, strong)
     by_delta = {}
     for section in sections:
         by_delta.setdefault(section.delta, []).append(section)
@@ -751,17 +809,23 @@ def build(values, data, derived=False):
             owner.starts[pc] = (True, True, "call")
     addresses = sorted({pc for pc, _ in targets})
     grow(sections)
-    while sweep(sections) or split(sections, addresses):
+    rounds = 0
+    while rounds < ROUNDS and (sweep(sections) or split(sections, addresses)):
         grow(sections)
+        rounds += 1
     text, listed = render(sections)
 
     # The share of these same records inside the map, by the reader's rules.
     retired = sum(counts.values())
     merged = {"instructions": [(pc, word, count) for (pc, word), count in sorted(counts.items())],
               "target_addresses": {pc for pc, _ in targets}}
-    outside, functions, _ = share["score"](merged, share["map_of"](text.encode()), data)
+    outside, functions, reasons = share["score"](merged, share["map_of"](text.encode()), data)
     inside = outside.pop("inside")
     outside.pop("masked")
+    # What the reader credits though no rule here placed it: a common word
+    # that the image also holds where a function of the map lies.
+    unplaced = sum(count for (pc, word, count), reason in zip(merged["instructions"], reasons)
+                   if reason[2] == "inside" and (pc, word) not in placed)
     absent = [count for pair, count in counts.items()
               if pair[1] not in image.offsets and pair not in placed]
     summary = {
@@ -776,6 +840,8 @@ def build(values, data, derived=False):
         # placed apart: compressed or generated code.
         "absent_from_image": {"pairs": len(absent), "retired": sum(absent)},
         "weak_placements": weak,
+        # Whether sweeping stopped because nothing more was found.
+        "settled": rounds < ROUNDS,
         "call_targets": {"recorded": len(targets), "unplaced": unplaced_targets},
         "sections": {"mapped": len({id(section) for section, *_ in listed}),
                      "relocated": len({id(section) for section, *_ in listed if section.relocs})},
@@ -787,7 +853,7 @@ def build(values, data, derived=False):
                       "smallest_bytes": functions["smallest_bytes"],
                       "median_bytes": functions["median_bytes"]},
         # Of the records the map was built from: no measure of another run.
-        "own_records": {"inside": inside, "outside": outside,
+        "own_records": {"inside": inside, "inside_unplaced": unplaced, "outside": outside,
                         **share["shares"]("share", inside, retired)},
     }
     return text, summary
@@ -804,6 +870,8 @@ def main():
     parser.add_argument("records", type=Path, nargs="+", metavar="RECORD.json")
     args = parser.parse_args()
     try:
+        if args.out.exists() or args.out.is_symlink():
+            raise Refusal("could not create the map file")
         try:
             data = routes["read_bytes"](args.image)
         except Refusal as error:

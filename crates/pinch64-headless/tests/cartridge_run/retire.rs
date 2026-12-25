@@ -1067,9 +1067,9 @@ fn the_builder_maps_the_control_from_its_record() {
 
     // The frame's code from where the record begins, which no call enters;
     // the three functions that it calls; and each overlay where it ran.
-    // The sweep adds what the image holds beside each overlay, which is
-    // the other overlay: they lie together in the image, and nothing
-    // tells the sweep that neither follows the other in memory.
+    // Sections are in the order of where they ran and then of the image.
+    // An overlay here is three or four words, too few to say what lies
+    // beside it, so nothing is swept there.
     let observed = |section, start: u32, words: u32| {
         (
             section,
@@ -1079,29 +1079,20 @@ fn the_builder_maps_the_control_from_its_record() {
             "call".to_owned(),
         )
     };
-    let inferred = |section, start: u32, words: u32, basis: &str| {
-        (
-            section,
-            start,
-            4 * words,
-            "inferred".to_owned(),
-            basis.to_owned(),
-        )
-    };
     assert_eq!(
         built_functions(&text),
         [
-            inferred(0, at(FRAME), F1 - FRAME, "retired"),
+            (
+                0,
+                at(FRAME),
+                4 * (F1 - FRAME),
+                "inferred".to_owned(),
+                "retired".to_owned()
+            ),
             observed(0, at(F1), F2 - F1),
             observed(0, at(F2), DMA - F2),
             observed(0, at(DMA), END - DMA),
-            // Sections are in the order of where they ran and then of
-            // the image. Overlay A, and overlay B's four words after it.
             observed(1, OVERLAY, 3),
-            inferred(1, OVERLAY + 16, 4, "after_function"),
-            // Overlay B at its own address, after overlay A's three words
-            // and its word of padding, which lie before it in the image.
-            inferred(2, OVERLAY - 16, 3, "after_function"),
             observed(2, OVERLAY, 4),
         ],
         "{text}"
@@ -1127,12 +1118,14 @@ fn the_builder_maps_the_control_from_its_record() {
     assert_eq!(
         summary["functions"],
         serde_json::json!({
-            "mapped": 8, "call": 5, "call_in_code": 0, "call_elsewhere": 0, "retired": 1,
-            "after_function": 2,
-            "bytes": 4 * (END - FRAME + 2 * (3 + 4)),
+            "mapped": 6, "call": 5, "call_in_code": 0, "call_elsewhere": 0, "retired": 1,
+            "after_function": 0,
+            "bytes": 4 * (END - FRAME + 3 + 4),
             "smallest_bytes": 12, "median_bytes": 16,
         })
     );
+    assert_eq!(summary["weak_placements"], 2);
+    assert_eq!(summary["settled"], true);
 
     // The reader credits every retirement, four of them through the
     // relocation, and excludes no function.
@@ -1141,7 +1134,7 @@ fn the_builder_maps_the_control_from_its_record() {
     assert_eq!(status, 0, "{share}");
     assert_eq!(share["inside"], record.retired);
     assert_eq!(share["inside_masked"], 4);
-    assert_eq!(share["functions"]["mapped"], 8);
+    assert_eq!(share["functions"]["mapped"], 6);
     assert_eq!(share["functions"]["reached"], 6);
     assert_eq!(share["functions"]["excluded"], 0);
     assert_eq!(summary["own_records"]["inside"], record.retired);
@@ -1198,9 +1191,12 @@ fn elf_functions(elf: &[u8]) -> std::collections::BTreeMap<u32, u32> {
 }
 
 /// The pinned libdragon crash cartridge is compiled C, and its ELF names
-/// every function. The cartridge holds that code compressed, so the map
-/// is of the ELF as a derived image. The ELF's symbol table, which the
-/// builder never reads, is the key that its starts are checked against.
+/// its C functions. The cartridge holds that code compressed, so the map
+/// is of the ELF as a derived image. The builder reads the ELF as image
+/// words and interprets none of it, so its symbol table is a key to check
+/// the starts against. Starts outside the key's range of addresses are
+/// not compared: the vectors and the assembly entry code lie there, and
+/// the ELF marks no function among them.
 #[test]
 fn the_builder_finds_the_functions_of_compiled_code() {
     let fixture = |name: &str| {
@@ -1252,7 +1248,7 @@ fn the_builder_finds_the_functions_of_compiled_code() {
     // 257 reported starts was absent, and 256 of the key's 268 were found.
     assert!(absent.len() * 20 <= reported.len(), "{absent:?}");
     assert!(found * 10 >= key.len() * 9, "{found} of {}", key.len());
-    // No start that a retired call gave is absent from the key.
+    // In that range no start that a retired call gave is absent from the key.
     assert!(
         absent.iter().all(|function| function.3 == "inferred"),
         "{absent:?}"
@@ -1261,9 +1257,10 @@ fn the_builder_finds_the_functions_of_compiled_code() {
     assert!(observed >= 100, "{observed}");
 
     // The record's share inside the map, on the derived image. The boot
-    // code's decompressor ran from memory that the ELF does not hold.
+    // code's decompressor ran from memory that the ELF does not hold: it
+    // is about a tenth of this short run, so the threshold is 80.
     let files = [file.as_path(), built.as_path(), elf.as_path()];
-    let (status, share) = map_share(&["--derived-image", "--threshold", "90"], files).unwrap();
+    let (status, share) = map_share(&["--derived-image", "--threshold", "80"], files).unwrap();
     assert_eq!(status, 0, "{share}");
     assert_eq!(share["image"], "derived, unverified");
     assert_eq!(share["functions"]["excluded"], 0, "{share}");

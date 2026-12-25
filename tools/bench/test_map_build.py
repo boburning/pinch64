@@ -187,6 +187,8 @@ class Build(unittest.TestCase):
                          (15, 5, 1))
         self.assertEqual(summary["image"], "cartridge")
         self.assertEqual(summary["own_records"]["share"], "1/1")
+        self.assertEqual((summary["own_records"]["inside_unplaced"], summary["settled"]),
+                         (0, True))
         # The reader agrees, and a run that takes the other path of f and
         # enters g and h is inside the same map.
         self.assertEqual(measure(taken, text.encode(), image)["share"], "1/1")
@@ -256,36 +258,36 @@ class Build(unittest.TestCase):
 
     def overlays(self):
         """Two overlays that run at one address, apart in the image."""
-        first = [addiu(V0, A0, 0x100 + n) for n in range(8)] + [JR_RA, NOP]
-        second = [addiu(V0, A0, 0x200 + n) for n in range(4)] + [
+        first = [addiu(V0, A0, 0x100 + n) for n in range(12)] + [JR_RA, NOP]
+        second = [addiu(V0, A0, 0x200 + n) for n in range(8)] + [
             JR_RA, NOP, addiu(V0, A0, 0x300), addiu(V0, V0, 0x301), JR_RA, NOP]
         return first, second, image_of((0x2000, first), (0x3000, second))
 
     def test_two_overlays_at_one_address_are_two_sections(self):
         first, second, image = self.overlays()
         run = 0x8010_0000
-        taken = record(image, ran(first, range(10), run) + ran(second, range(6), run),
+        taken = record(image, ran(first, range(14), run) + ran(second, range(10), run),
                        [(run, first[0]), (run, second[0])])
         found, summary, text = self.built(image, taken)
-        # The second overlay's function at word 6 did not run. It begins
+        # The second overlay's function at word 10 did not run. It begins
         # where the one before it ends.
         self.assertEqual(found, [
-            (0x2000, run, [(0, 10, "observed", "call")]),
-            (0x3000, run, [(0, 6, "observed", "call"), (6, 10, "inferred", "after_function")])])
+            (0x2000, run, [(0, 14, "observed", "call")]),
+            (0x3000, run, [(0, 10, "observed", "call"), (10, 14, "inferred", "after_function")])])
         self.assertEqual(summary["sections"], {"mapped": 2, "relocated": 0})
         self.assertEqual(measure(taken, text.encode(), image)["share"], "1/1")
 
     def test_a_call_into_another_overlay_s_address_splits_a_function(self):
         first, second, image = self.overlays()
         run = 0x8010_0000
-        # A retired call went to word 6 of the second overlay. The reader
+        # A retired call went to word 10 of the second overlay. The reader
         # excludes by address, so the first overlay's function is cut there.
-        taken = record(image, ran(first, range(10), run) + ran(second, range(10), run),
-                       [(run, first[0]), (run, second[0]), (at(6, run), second[6])])
+        taken = record(image, ran(first, range(14), run) + ran(second, range(14), run),
+                       [(run, first[0]), (run, second[0]), (at(10, run), second[10])])
         found, summary, text = self.built(image, taken)
         self.assertEqual(found, [
-            (0x2000, run, [(0, 6, "observed", "call"), (6, 10, "inferred", "call_elsewhere")]),
-            (0x3000, run, [(0, 6, "observed", "call"), (6, 10, "observed", "call")])])
+            (0x2000, run, [(0, 10, "observed", "call"), (10, 14, "inferred", "call_elsewhere")]),
+            (0x3000, run, [(0, 10, "observed", "call"), (10, 14, "observed", "call")])])
         result = measure(taken, text.encode(), image)
         self.assertEqual((result["share"], result["functions"]["excluded"]), ("1/1", 0))
         self.assertEqual(summary["functions"]["call_elsewhere"], 1)
@@ -394,6 +396,98 @@ class Build(unittest.TestCase):
         self.assertEqual([section[:2] for section in found], [(ROM, BASE)])
         self.assertEqual(summary["pairs"]["anchored"], 15)
 
+    def test_the_first_words_of_a_function_stay_with_it(self):
+        # Every function opens with these two words, so they anchor
+        # nothing. They are the only words that ran at their addresses and
+        # lie in a row with the anchors, so they are placed with them and
+        # the call target keeps its function.
+        opening = [addiu(SP, SP, -24), sw(RA, 20, SP)]
+        body = [addiu(V0, A0, 0x500 + n) for n in range(8)] + [JR_RA, addiu(SP, SP, 24)]
+        image = image_of((ROM, opening + body), (0x2000, opening * 12))
+        taken = record(image, ran(opening + body, range(12)), [(BASE, opening[0])])
+        found, summary, _ = self.built(image, taken)
+        self.assertEqual(found, [(ROM, BASE, [(0, 12, "observed", "call")])])
+        self.assertEqual(summary["call_targets"], {"recorded": 1, "unplaced": 0})
+        self.assertEqual(summary["pairs"]["anchored"], 12)
+
+    def test_a_frame_offset_that_differs_is_no_relocation(self):
+        # The image holds this function with a frame of 24 bytes. What ran
+        # has one of 40: other code. Its loads and its `addiu` differ only
+        # in their low halves, as a relocated address half would, but no
+        # `lui` of their base register comes before them.
+        def version(frame):
+            return [addiu(SP, SP, -frame), sw(RA, frame - 4, SP)] + [
+                addiu(V0, A0, 0x600 + n) for n in range(8)] + [
+                lw(RA, frame - 4, SP), JR_RA, addiu(SP, SP, frame)]
+        image = image_of((ROM, version(24)))
+        taken = record(image, ran(version(40), range(13)), [(BASE, version(40)[0])])
+        found, summary, text = self.built(image, taken)
+        self.assertNotIn("relocs", text)
+        self.assertEqual(summary["pairs"]["relocated"], 0)
+        # The eight words between are the image's, and the function's
+        # start is not: no call target is placed.
+        self.assertEqual(summary["call_targets"], {"recorded": 1, "unplaced": 1})
+        self.assertEqual(summary["own_records"]["inside"], 9)
+        self.assertEqual(summary["own_records"]["outside"]["other_bytes"]
+                         + summary["own_records"]["outside"]["uncovered"], 4)
+
+    def test_code_far_apart_at_one_offset_is_one_section(self):
+        # Sixty functions of eight words. Only the first and the last ran.
+        def function(n):
+            return [addiu(V0, A0, 0x1000 + 8 * n + k) for k in range(6)] + [JR_RA, NOP]
+        words = [word for n in range(60) for word in function(n)]
+        image = image_of((ROM, words))
+        taken = record(image, ran(words, [*range(8), *range(472, 480)]),
+                       [(BASE, words[0]), (at(472), words[472])])
+        found, summary, text = self.built(image, taken)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][2], [
+            (8 * n, 8 * n + 8, *(("observed", "call") if n in (0, 59)
+                                 else ("inferred", "after_function"))) for n in range(60)])
+        names = [line.split('"')[1] for line in text.splitlines() if "func_" in line]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_a_short_placement_is_not_swept_or_stretched(self):
+        # Four words that ran once at a vector, copied from the middle of
+        # the program. The words after them in the image are other code.
+        words = PROGRAM
+        vector = 0x8000_0180
+        taken = record(image_of((ROM, words)),
+                       ran(words, PROGRAM_RAN) + ran(words, [17, 18, 19], vector - 4 * 17),
+                       [(at(10), words[10])])
+        found, summary, _ = self.built(image_of((ROM, words)), taken)
+        self.assertEqual(found[0], (ROM + 4 * 17, vector, [(0, 3, "inferred", "retired")]))
+        self.assertEqual(summary["weak_placements"], 1)
+        self.assertEqual(len(found[1][2]), 4)
+        self.assertEqual(summary["own_records"]["inside_unplaced"], 0)
+
+    def test_a_row_of_addresses_that_are_not_code_is_no_jump_table(self):
+        # f ends in `jr t0`. Three addresses in a row name a string after
+        # it. They name no code, so f ends at its jump, the function after
+        # it is found, and the build ends.
+        code = [addiu(V0, ZERO, 1), jr(T0), NOP, addiu(V0, ZERO, 2), JR_RA, NOP] + [NOP] * 24 + [
+            0x4142_4344, 0x4546_4748, 0x494A_4B4C]
+        code = PROGRAM[:10] + code
+        image = image_of((ROM, code), (ROM + 0x400, [at(40), at(41), at(42)]))
+        taken = record(image, ran(code, range(13)), [(at(10), code[10])])
+        found, summary, _ = self.built(image, taken)
+        self.assertEqual(found[0][2], [
+            (0, 10, "inferred", "retired"), (10, 13, "observed", "call"),
+            (13, 16, "inferred", "after_function")])
+        self.assertTrue(summary["settled"])
+
+    def test_a_retired_word_is_code_whatever_its_encoding(self):
+        # `mfc2` retires on this machine when the game enables COP2. It
+        # follows a function that jumps through a register and joins it.
+        code = PROGRAM[:10] + [addiu(V0, ZERO, 1), jr(T0), NOP, 0x4800_0000,
+                               addiu(V0, V0, 2), JR_RA, NOP]
+        image = image_of((ROM, code))
+        taken = record(image, ran(code, range(17)), [(at(10), code[10])])
+        found, summary, _ = self.built(image, taken)
+        self.assertEqual(found[0][2], [(0, 10, "inferred", "retired"),
+                                       (10, 17, "observed", "call")])
+        self.assertEqual(summary["own_records"]["share"], "1/1")
+
     def test_a_derived_image_must_be_asked_for(self):
         image = image_of((ROM, PROGRAM))
         taken = record(image, ran(PROGRAM, PROGRAM_RAN), [(at(10), PROGRAM[10])])
@@ -410,11 +504,17 @@ class Build(unittest.TestCase):
         good = record(image, ran(PROGRAM, PROGRAM_RAN), [(at(10), PROGRAM[10])])
         other = dict(good, cartridge_sha256="0" * 64)
         cases = (
-            ([dict(good, version=2)], "not a version 1 retire record"),
+            ([dict(good, version=3)], "not a version 1 or 2 retire record"),
+            ([dict(good, retired=good["retired"] + 1)], "do not add up"),
+            ([dict(good, instructions=[[BASE, PROGRAM[0], 0]], retired=0, call_targets=[])],
+             "listed with no retirement"),
+            # A call target must be among its own record's instructions.
+            ([good, dict(good, instructions=good["instructions"][:3], retired=3,
+                         call_targets=[[at(10), PROGRAM[10]]])], "not among the retired"),
             ([dict(good, cartridge_sha256="x")], "no cartridge SHA-256"),
             ([good, other], "different cartridges"),
             ([dict(good, call_targets=[[BASE + 0x400, 0]])], "not among the retired"),
-            ([dict(good, instructions=[], call_targets=[])], "count no retired instruction"),
+            ([dict(good, instructions=[], retired=0, call_targets=[])], "count no retired instruction"),
             ([dict(good, idle_skipped=-1)], "idle count"),
         )
         for records, message in cases:
@@ -422,6 +522,10 @@ class Build(unittest.TestCase):
                 build(records, image)
         with self.assertRaisesRegex(Refusal, "z64 byte order"):
             build([good], bytes.fromhex("37804012") + image[4:])
+        # A version 2 record adds where the machine stood idle. The map
+        # is the same.
+        idle = dict(good, version=2, idle=[[at(4), good["idle_skipped"]]])
+        self.assertEqual(build([idle], image)[0], build([good], image)[0])
 
 
 class CommandLine(unittest.TestCase):
