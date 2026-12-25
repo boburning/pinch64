@@ -39,10 +39,9 @@ pub fn start() {
         let _ = pinch64_core::flat::RESHAPE.set(|capture| {
             // SAFETY: the engine defines this counter and only adds to it
             // atomically.
-            if unsafe { hybrid_widened.load(Ordering::Relaxed) } != 0 {
-                let mut layer = LAYER.lock().expect("one machine");
-                layer.get_or_insert_default().reshape(capture);
-            }
+            let widened = unsafe { hybrid_widened.load(Ordering::Relaxed) } != 0;
+            let mut layer = LAYER.lock().expect("one machine");
+            layer.get_or_insert_default().reshape(capture, widened);
         });
     }
 }
@@ -152,6 +151,14 @@ impl State {
     }
 }
 
+/// Whether a filled rectangle covers most of the picture.
+fn clears(command: &[u32], state: &State) -> bool {
+    let area = rectangle(command, state.cycle());
+    state.cycle() == FILL_CYCLE
+        && 10 * area.width() >= 9 * 4 * state.width()
+        && 2 * (area.bottom - area.top) >= 4 * state.width() / 2
+}
+
 /// What a rectangle covers.
 fn rectangle(command: &[u32], cycle: u32) -> Area {
     let edge = |word: u32, shift: u32| (word >> shift & 0xfff) as i32;
@@ -248,7 +255,8 @@ struct Piece {
     unsure: bool,
     /// The part of the picture that it may draw on.
     window: (i32, i32),
-    spans: bool,
+    /// Whether it must not be squeezed.
+    stays: bool,
 }
 
 /// What must carry over from one list to the next, since a list can end
@@ -258,27 +266,29 @@ struct Layer {
     state: State,
     /// Color image of the current scene, and its triangles so far.
     scene: u32,
+    width: i32,
     triangles: usize,
     /// The scene before.
     before: usize,
     ended: bool,
     /// Sides of what the scene may draw on.
     window: (i32, i32),
+    window_before: (i32, i32),
     /// Textured areas across the previous picture and this one.
     held: Vec<Area>,
     holding: Vec<Area>,
 }
 
 impl Layer {
-    fn reshape(&mut self, capture: &mut RdpCapture) {
-        let pieces = self.flat_layer(&capture.commands);
-        let mut chosen = HashSet::new();
-        for piece in &pieces {
-            let held = |area: &Area| piece.area.mostly_in(*area);
-            if !piece.spans && !self.held.iter().chain(&self.holding).any(held) {
-                chosen.insert(piece.at);
-            }
-        }
+    /// Squeeze the flat layer of a list if the view is `widened`. Follow the
+    /// state either way.
+    fn reshape(&mut self, capture: &mut RdpCapture, widened: bool) {
+        let chosen: HashSet<usize> = self
+            .flat_layer(&capture.commands)
+            .iter()
+            .filter(|piece| widened && !piece.stays)
+            .map(|piece| piece.at)
+            .collect();
         let mut boundaries = capture.submission_boundaries.iter_mut().peekable();
         let mut out = Vec::with_capacity(capture.commands.len());
         for (at, command) in std::mem::take(&mut capture.commands)
@@ -305,7 +315,9 @@ impl Layer {
     /// The sides of the picture inside a color image. Some games draw on a
     /// part of a wider image, which the scene's scissor shows.
     fn picture(&self, width: i32) -> (i32, i32) {
-        let (left, right) = self.window;
+        // The picture before this one shows what a list cut early does not.
+        let left = self.window.0.min(self.window_before.0);
+        let right = self.window.1.max(self.window_before.1);
         if 10 * (right - left) < 9 * 4 * width && right - left >= 4 * 200 {
             (left, right)
         } else {
@@ -325,6 +337,18 @@ impl Layer {
             let op = opcode(command);
             let on_scene = state.target().abs_diff(self.scene) < 0x1000;
             let is_triangle = TRIANGLES.contains(&op);
+            // After a finished picture, drawing elsewhere or clearing the same
+            // image starts the next one, with or without a scene.
+            if self.ended
+                && state.target() != state.depth
+                && 10 * state.width() >= 9 * self.width
+                && (!on_scene && (is_triangle || matches!(op, RECTANGLE | FLIPPED | FILL))
+                    || op == FILL && clears(command, &state))
+            {
+                self.close(&mut open, &mut pieces, true);
+                self.next_picture(&state);
+            }
+            let on_scene = state.target().abs_diff(self.scene) < 0x1000;
             if op == SYNC_FULL {
                 self.ended = true;
             } else if is_triangle
@@ -333,12 +357,7 @@ impl Layer {
             {
                 if !on_scene || self.ended {
                     self.close(&mut open, &mut pieces, true);
-                    self.before = self.triangles;
-                    self.triangles = 0;
-                    self.scene = state.target();
-                    self.ended = false;
-                    self.window = state.window();
-                    self.held = std::mem::take(&mut self.holding);
+                    self.next_picture(&state);
                 }
                 self.triangles += 1;
                 let (left, right) = state.window();
@@ -354,14 +373,16 @@ impl Layer {
                 } else {
                     rectangle(command, state.cycle())
                 };
-                if area.width() > 0 && area.bottom > area.top {
+                let (left, right) = state.window();
+                let seen = area.right > left && area.left < right;
+                if seen && area.width() > 0 && area.bottom > area.top {
                     let piece = Piece {
                         at,
                         area,
                         textured: op != FILL && !unsure,
                         unsure,
                         window: state.window(),
-                        spans: false,
+                        stays: false,
                     };
                     open.push((self.triangles, piece));
                 }
@@ -372,6 +393,17 @@ impl Layer {
         pieces
     }
 
+    fn next_picture(&mut self, state: &State) {
+        self.before = self.triangles;
+        self.triangles = 0;
+        self.scene = state.target();
+        self.width = state.width();
+        self.ended = false;
+        self.window_before = self.window;
+        self.window = state.window();
+        self.held = std::mem::take(&mut self.holding);
+    }
+
     /// Move to `pieces` those of the current scene that come after it. Its
     /// last few triangles may be models in the flat layer.
     fn close(&mut self, open: &mut Vec<(usize, Piece)>, pieces: &mut Vec<Piece>, whole: bool) {
@@ -380,17 +412,32 @@ impl Layer {
         let mut flat: Vec<Piece> = open
             .drain(..)
             .filter(|&(seen, _)| {
-                seen >= SCENE && 10 * (scene - seen) <= scene && (whole || 2 * seen >= before)
+                seen >= SCENE && 10 * (scene - seen) <= scene && (whole || 10 * seen >= 9 * before)
             })
             .map(|(_, piece)| piece)
             .collect();
-        // A plain triangle belongs to the flat layer if it touches it.
-        let sure: Vec<Area> = flat
-            .iter()
-            .filter_map(|piece| (!piece.unsure).then_some(piece.area))
-            .collect();
-        flat.retain(|piece| !piece.unsure || sure.iter().any(|area| area.touches(piece.area)));
+        // A plain triangle belongs to the flat layer if it touches it, or
+        // another that does.
+        let mut sure: Vec<Area> = Vec::new();
+        let mut unsure: Vec<Area> = Vec::new();
+        for piece in &flat {
+            if piece.unsure { &mut unsure } else { &mut sure }.push(piece.area);
+        }
+        let mut next = 0;
+        while let Some(&area) = sure.get(next) {
+            let (touching, rest) = unsure.into_iter().partition(|other| area.touches(*other));
+            sure.extend::<Vec<Area>>(touching);
+            unsure = rest;
+            next += 1;
+        }
+        flat.retain(|piece| !piece.unsure || !unsure.contains(&piece.area));
         self.holding.extend(mark_spanning(&mut flat));
+        // Until the whole picture is here, go by the one before.
+        let before = if whole { &[][..] } else { &self.held };
+        for piece in &mut flat {
+            let mut painted = self.holding.iter().chain(before);
+            piece.stays |= painted.any(|area| piece.area.mostly_in(*area));
+        }
         pieces.append(&mut flat);
     }
 }
@@ -437,7 +484,7 @@ fn mark_spanning(pieces: &mut [Piece]) -> Vec<Area> {
         // A narrow window belongs to one element of the layer.
         if 20 * covered >= 19 * (right - left) && right - left >= 4 * 100 {
             for &index in &rest[..row] {
-                pieces[index].spans = true;
+                pieces[index].stays = true;
             }
             if textured {
                 // Rows that meet make one area. They come from top to bottom.
@@ -472,7 +519,15 @@ fn draw_squeezed(command: &[u32], state: &State, picture: (i32, i32), out: &mut 
         pair(edge(high), edge(low))
     };
     let (left, right) = state.window();
-    let narrow = 20 * (right - left) < 19 * (picture.1 - picture.0);
+    // Parts outside the picture must stay hidden.
+    let area = if TRIANGLES.contains(&opcode(command)) {
+        triangle(command)
+    } else {
+        rectangle(command, state.cycle())
+    };
+    let narrow = 20 * (right - left) < 19 * (picture.1 - picture.0)
+        || area.left < left
+        || area.right > right;
     if narrow {
         out.push(edges(scissor));
     }
@@ -512,7 +567,10 @@ fn squeezed(command: &[u32], state: &State, picture: (i32, i32)) -> Option<Box<[
             new[x] = moved as u32;
             new[x + 1] = (3 * i64::from(command[x + 1].cast_signed()) / 4) as u32;
         }
-        let steeper = |slope: u32| (i64::from(slope.cast_signed()) * 4 / 3) as u32;
+        let steeper = |slope: u32| {
+            let slope = i64::from(slope.cast_signed()) * 4 / 3;
+            slope.clamp(i32::MIN.into(), i32::MAX.into()) as u32
+        };
         let mut at = 8;
         for has in [op & 4, op & 2] {
             if has == 0 {
@@ -541,7 +599,7 @@ fn squeezed(command: &[u32], state: &State, picture: (i32, i32)) -> Option<Box<[
     if right <= left {
         return None;
     }
-    let end = if op == FILL && cycle == FILL_CYCLE {
+    let end = if op == FILL && cycle >= COPY_CYCLE {
         right - 4
     } else {
         right
@@ -559,7 +617,7 @@ fn squeezed(command: &[u32], state: &State, picture: (i32, i32)) -> Option<Box<[
         let step = if cycle == COPY_CYCLE { step / 4 } else { step };
         let grown = (step * area.width() + (right - left) / 2) / (right - left);
         // Steps have ten fraction bits and positions five.
-        (grown, (grown - step) / 64)
+        (grown.clamp(-0x8000, 0x7fff), (grown - step) / 64)
     };
     let word = |high: i32, low: i32| (high as u32) << 16 | low as u32 & 0xffff;
     if op == RECTANGLE {
@@ -567,8 +625,9 @@ fn squeezed(command: &[u32], state: &State, picture: (i32, i32)) -> Option<Box<[
         new[2] = word(s + shift, t);
         new[3] = word(step, down_t);
         if cycle == COPY_CYCLE {
-            // The last line is inside when copying.
-            new[0] = new[0] & !0xfff | area.bottom as u32;
+            // The last line is inside when copying, and lines are whole.
+            new[0] = new[0] & !0xfff | area.bottom.min(0xfff) as u32;
+            new[1] = new[1] & !0xfff | area.top as u32;
         }
     } else {
         if cycle == COPY_CYCLE {
@@ -625,7 +684,7 @@ mod tests {
             commands,
             ..RdpCapture::default()
         };
-        layer.reshape(&mut capture);
+        layer.reshape(&mut capture, true);
         capture.commands
     }
 
@@ -714,7 +773,7 @@ mod tests {
             commands: list,
             incomplete: false,
         };
-        Layer::default().reshape(&mut capture);
+        Layer::default().reshape(&mut capture, true);
         let list = capture.commands;
         let at = list.iter().position(|command| opcode(command) == RECTANGLE);
         let at = at.expect("the rectangle");
@@ -736,6 +795,79 @@ mod tests {
             ]
         );
         assert_eq!(capture.submission_boundaries, [2, list.len() - 1]);
+    }
+
+    #[test]
+    fn a_screen_without_a_scene_stays() {
+        let mut layer = Layer::default();
+        for address in [0x20_0000, 0x24_0000] {
+            let mut list = scene();
+            list[1] = image(address);
+            list.extend([ONE_CYCLE.into(), texture(16, 8, 48, 24), FULL.into()]);
+            assert_eq!(rectangles(&reshape(&mut layer, list)), [(52, 76)]);
+        }
+        for address in [0x20_0000, 0x24_0000, 0x20_0000, 0x20_0000] {
+            let clear = [
+                pair(0xef30_0000, 0),
+                pair(0xf600_0000 | 319 << 14 | 239 << 2, 0),
+            ];
+            let mut list = vec![image(address)];
+            list.extend(clear);
+            list.extend([ONE_CYCLE.into(), texture(16, 8, 48, 24), FULL.into()]);
+            assert_eq!(rectangles(&reshape(&mut layer, list)), [(0, 319), (16, 48)]);
+        }
+    }
+
+    #[test]
+    fn what_was_hidden_beside_the_picture_stays_hidden() {
+        let mut list = scene();
+        list.extend([
+            ONE_CYCLE.into(),
+            texture(325, 8, 365, 24),
+            texture(300, 8, 340, 24),
+            FULL.into(),
+        ]);
+        let list = reshape(&mut Layer::default(), list);
+        assert_eq!(rectangles(&list), [(325, 365), (265, 295)]);
+        let scissors: Vec<_> = list
+            .iter()
+            .filter(|command| opcode(command) == SCISSOR)
+            .map(|command| (command[0] >> 14 & 0x3ff, command[1] >> 14 & 0x3ff))
+            .collect();
+        assert_eq!(scissors, [(0, 320), (40, 280), (0, 320)]);
+    }
+
+    #[test]
+    fn plain_triangles_join_through_each_other() {
+        // The left one touches the text only through the right one.
+        let plain = |left: u32, right: u32| -> Box<[u32]> {
+            let (lines, x) = (24 << 2, |x: u32| x << 16);
+            Box::new([
+                0x0880_0000 | lines,
+                lines << 16 | 8 << 2,
+                x(right),
+                0,
+                x(left),
+                0,
+                x(right),
+                0,
+            ])
+        };
+        let mut list = scene();
+        list.extend([
+            ONE_CYCLE.into(),
+            plain(16, 36),
+            plain(36, 56),
+            plain(200, 220),
+            texture(50, 8, 90, 24),
+            FULL.into(),
+        ]);
+        let list = reshape(&mut Layer::default(), list);
+        let lefts: Vec<_> = list[list.len() - 5..list.len() - 2]
+            .iter()
+            .map(|command| command[4] >> 16)
+            .collect();
+        assert_eq!(lefts, [52, 67, 200]);
     }
 
     #[test]
