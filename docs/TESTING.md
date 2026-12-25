@@ -4504,15 +4504,15 @@ covers, not for each game.
 | Address translation, exceptions and interrupts | core: `reference_tlb`, `cop0_tlb_exceptions`, `cop0_address_error`, `cop0_interrupts`, `cop0_timer` | NEC VR4300 manual, nemu64-test cases |
 | Cache visibility and replaced code | core: `reference_dcache`, `reference_icache`, `generated_memory` | NEC VR4300 manual, a separate cache model, nemu64-test cases |
 | Generated CPU and RSP code | core library tests under `reference::native` and `rsp::blocks` | Agreement with stepped execution. The other rows check stepped execution itself |
-| CPU, memory and RCP timing | core: `dpc_counters`, and the library tests under `boot::tests`, `dp::`, `rsp_pipeline::` and `sp_dma::` | Accu64 console captures, N64brew, nemu64-test cases, with the approximations listed in [#1421](https://github.com/boburning/pinch64/issues/1421). Emulator: ares for RSP scalar stalls and some DP command and FREEZE rules |
+| CPU, memory and RCP timing | core: `dpc_counters`, and the library tests under `boot::tests`, `dp::`, `rsp_pipeline::`, `rsp::issue_timing_tests` and `sp_dma::` | Accu64 and N64Research console captures, N64brew, nemu64-test cases. Emulator: CEN64 for the base uncached access and fallback data-cache fill, ares for the fallback write-back, RSP scalar stalls and operand tables, and some DP status and FREEZE rules |
 | DMA order, partial transfers and device interrupts | core: `pi_dma`, `pi_sram`, `sp_dma`, `sp_interrupts`, `cartridge_ai` | N64brew, recorded PI DMA captures, nemu64-test cases. Emulator: ares for open bus, paired SP interrupt commands and 32 KiB SRAM aliasing |
 | RSP programs and their DMA | core: `rsp_reference`, `rsp_dpc`, and the library tests under `rsp::` and `rsp_vector::` | SGI RSP guide, N64brew, nemu64-test cases. Emulator: ares for a frozen XBUS fetch |
 | RDP color, texture, depth and coverage | every target of `pinch64-rdp` except `device_selection` | N64 programming manual, N64brew, hand-computed pixels. Emulator: angrylion-rdp-plus for texture filtering, mirror and clamp order, indexed and intensity texels, 2-cycle texel selection, LOD tiles and fractions, unblended full coverage, stored coverage and the stored Z layout |
 | Framebuffer feedback and readback | core: `rdp_deferral`, `hidden_rdram_writes`. host: `cartridge` with `rdp`. headless: `cartridge_run` with `rdp` (`scene`, `coverage_restore`) | Scene geometry and the programming manual, the CVR1 console matrix. Emulator: ares for hidden bits, angrylion-rdp-plus for scene coverage. Scanout placement in the two scenes is only a consistency check |
 | VI timing and scanout | core: `cartridge_vi`. rdp: `vi_scanout`, `vi_filters` | N64brew, libdragon presets, Accu64 for field start. Emulator: ares for register widths, the line counter and interlaced interrupts, angrylion-rdp-plus for filter arithmetic, which paraLLEl-RDP was written against |
-| Boot, CIC, region and Expansion Pak | core: `cartridge_ipl3`, `ri_controls`, and the CIC, PIF and save-board tests in `boot::tests` | Published CIC checksums, N64brew, unmodified libdragon boot code. Emulator: ares for board chips, country codes and some RI reads |
+| Boot, CIC, region and Expansion Pak | core: `cartridge_ipl3`, `ri_controls`, and the CIC, PIF and save-board tests in `boot::tests` | Published CIC checksums, N64brew, unmodified libdragon boot code. Emulator: ares for board chips, country codes and some RI reads, mupen64plus for the X105 challenge and IPL2 handoff values |
 | Saves and accessories | core: `cartridge_eeprom`, `cartridge_flashram`, `cartridge_controller_pak`, `cartridge_controller_ports`. host: `sync_failure`, `full_disk` | N64brew, libdragon and libultra drivers, saved bytes after a cold start. Emulator: ares for some Joybus and unaligned FlashRAM transfers |
-| Save states | core: `snapshot_bytes`. host: library tests under `cartridge::restore_tests` | The same program continuing without a restore |
+| Save states | core: `snapshot_bytes`. host: library tests under `cartridge::restore_tests` | The same program continuing without a restore, and authored pixel, save and PCM values |
 | Homebrew and modified games | headless: `cartridge_run` (`homebrew_`) | Pinned libdragon programs, a patch made by Floating IPS |
 
 **Run it.** One [CI](../.github/workflows/ci.yml) run with every native job
@@ -4544,8 +4544,9 @@ check that the log names a passing test for each library path and name prefix
 in the table.
 
 Then run the [nemu64-test ROM](#nemu64-test-baseline) from the same source.
-Build headless with `--features rdp,native-cpu,native-rsp` and walk it with
-`--engine reference` and `--engine native`. The packaged player uses the
+Build it with
+`cargo build --locked --release -p pinch64-headless --features rdp,native-cpu,native-rsp`
+and walk the ROM with `--engine reference` and `--engine native`. The packaged player uses the
 reference CPU with compiled RSP blocks. The walk doesn't record those blocks,
 so also run its ROM once and require them:
 
@@ -4574,10 +4575,10 @@ Anything missing leaves its row open.
 **What it does not settle.** These points have no console recording here:
 
 - The rules marked as coming from an emulator, above all texture
-  filtering and the VI line counter, interlaced interrupts, filter rounding
-  and gamma table.
+  filtering, the base CPU memory costs, and the VI line counter, interlaced
+  interrupts, filter rounding and gamma table.
   [#1421](https://github.com/boburning/pinch64/issues/1421) lists the console
-  captures that would settle VI filtering and the remaining timing.
+  captures that would settle VI filtering and some of the timing.
 - [The 32-bit VI dither filter](https://github.com/boburning/pinch64/issues/1315)
   and [color and depth in the same memory](https://github.com/boburning/pinch64/issues/1414).
 - PI DMA between unaligned RDRAM and a save chip.
