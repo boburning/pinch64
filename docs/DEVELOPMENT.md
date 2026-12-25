@@ -1128,21 +1128,30 @@ time while keeping source locations and function names in Rust backtraces.
 Use the local default for inspecting variables in a debugger. CI optimizes the
 native SDL and paraLLEl-RDP test builds as well, with SDL's C assertions off.
 
-The optional [Windows session workflow](../.github/workflows/windows-session.yml)
-runs when a PR changes that workflow or on manual dispatch. Use
-`gh workflow run windows-session.yml --ref main` for a fresh Windows x64
-MSVC check. Verify the run's SHA, toolchain, selected tests and outcome.
-It exercises generated code in the core, headless cartridge sessions and
-offscreen SDL control with virtual pads. It also checks overlapping SDL
-saves and runs the standalone service tests without Slint. That
-covers profile conflicts, recovery of numbered and game-specific cards, and
-SDL virtual-pad stick center, disconnect pause and seat reconnect. The separate
-`cargo test --locked -p pinch64-slint --features player --bin pinch64` step
-compiles the generated UI and requires a passing semantic control test.
-That test uses fixed text metrics without rendering. A separate test uses
-Slint's headless software renderer to inspect pixels on the primary action,
-ZIP list and report preview. Rendered native CPU sessions, physical devices
-and release packaging need separate evidence.
+The [Windows session workflow](../.github/workflows/windows-session.yml)
+lists the PR paths for a native Windows x64 MSVC development check. They
+cover the launcher and Windows adapters, compact controls and selected
+save writers and recovery cases. The workflow itself also triggers the job.
+Require a successful session on each matching PR. Mixed changes still need
+every matching package workflow. For a separate diagnostic on main use
+`gh workflow run windows-session.yml --ref main`.
+
+The session tests the generated Slint UI first. The semantic control test
+uses fixed text metrics without rendering. Separate cases check compact
+controls, Windows file drops and closing a room with pending saves. The
+software renderer checks pixels on the primary action, ZIP list and report
+preview. The development executable must open and close Home on an isolated
+profile and report a misspelled shortcut in a window with exit status 2.
+This uses a development build in the checkout. The packaged player still
+needs its own profile-guided build, offline rebuild and installed checks.
+
+The same session exercises generated core code, headless cartridge replay,
+libretro writes and offscreen SDL control with virtual pads, including stick
+center, disconnect pause and seat reconnect. It checks Windows file sharing
+and overlapping writes. The standalone service tests
+without Slint cover profile conflicts and numbered card recovery.
+Verify the run's SHA, toolchain, named passes and outcome. Rendered
+native CPU sessions, physical controls and audio need separate evidence.
 
 On PRs that change `renovate.json` or `ci.yml` (or where the PR diff cannot be
 determined), the pinned Renovate validator runs with npm install scripts disabled.
