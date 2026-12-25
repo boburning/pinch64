@@ -47,7 +47,8 @@ tool's:
 - Every start counts. Each function of the map is one reported start,
   whatever it came from. The gated share is of them all. The share for
   each `basis` that the map states, and the share without
-  `call_elsewhere` starts, are reported and not gated.
+  `call_elsewhere` starts, are reported and not gated. Only maps of the
+  builder's version 1 carry such starts.
 - Recall. A key function is found when some reported start matches it.
 - Names. A library function with a name is compared with the name of
   each start that matches it. A name that `map_build.py` generates is

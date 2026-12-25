@@ -227,11 +227,7 @@ def agreement(stored, word, kind):
 
 
 def score(record, sections, image):
-    """Place every retired instruction and return the counts.
-
-    A record with `target_pairs` excludes by the target's instruction. One
-    with `target_addresses` alone, which only `map_build.py` passes, gets
-    the older rule by address."""
+    """Place every retired instruction and return the counts."""
     spans = sorted((first, end, s, f) for s, section in enumerate(sections)
                    for f, (first, end) in enumerate(section["functions"]))
     mapped = len(spans)
@@ -257,10 +253,6 @@ def score(record, sections, image):
         return there is not None and any(
             agreement(there, word, kind) == MASKED for kind in RELOCATIONS)
 
-    # A caller that gives addresses without words gets the older rule, by
-    # address alone. It excludes every function that the pairs exclude.
-    pairs_given = record.get("target_pairs")
-
     active, following = [], 0
     placed, interior, reached = [], set(), set()
     for pc, word, count in record["instructions"]:
@@ -275,10 +267,7 @@ def score(record, sections, image):
         # relocation that the map states says its bytes vary there, and
         # one that it leaves out cannot hide the target: the field of
         # every relocation type is tried.
-        if pairs_given is None:
-            if pc in record["target_addresses"]:
-                interior.update(span for span in active if span[0] != pc)
-        elif (pc, word) in pairs_given:
+        if (pc, word) in record["target_pairs"]:
             # Without bytes there the function has no code to enter,
             # whatever relocation the map states.
             interior.update(span for span, how in found if span[0] != pc

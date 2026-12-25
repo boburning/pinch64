@@ -1479,8 +1479,9 @@ rules are this tool's too:
   gives the same figures for each basis, `reported` and `counted`
   included, and `unstated` for functions without one. A share is `null`
   where no start is counted. `without_call_elsewhere` gives it without the
-  `call_elsewhere` starts, which are the reader's rule and not the
-  program's. Both are reported and not gated. Both are `null` when no
+  `call_elsewhere` starts. Only maps of the builder's version 1 carry
+  them: they served the reader's older rule and are in the middle of
+  functions. Both are reported and not gated. Both are `null` when no
   function states a basis.
 - **Recall.** A key function is found when some reported start matches
   it. One with words is not found by a start that holds other words at
