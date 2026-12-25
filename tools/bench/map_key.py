@@ -60,8 +60,13 @@ tool's:
   puts the module's base at the start less the function's offset. The
   module is placed there when the image holds every function of the
   module at its offset from that base, in the bytes of the start's
-  section, and the module gives at least four words without a field. A
-  start is present when it fits a function of a module placed so.
+  section, the module lies within the addresses, and its functions give
+  at least four different words, not counting a word with a field or a
+  word of zero. A start is present when it fits a function of a module
+  placed so, and no other start is present at its image offset: in the
+  order of the map the first such start counts, and a start that a
+  function with an address matches comes before them all. A name of one
+  of the functions that a start fits is not a wrong name of another.
 
 A key is as good as the decompilation it came from. This tool makes no
 key and does not verify one. Keys, maps and images of a private game are
@@ -98,9 +103,11 @@ MODULE_MEMBERS = frozenset(("offset", "words", "fields", "name", "library"))
 # The relocations a module may list on a word of code. `R_MIPS_32`
 # rewrites a whole word and leaves nothing of an instruction to compare.
 FIELDS = ("R_MIPS_26", "R_MIPS_HI16", "R_MIPS_LO16")
-# The fewest words without a field that the functions of a module give
-# together before the module can be placed. Fewer are a stub that other
-# code holds by chance, and nothing but its words says where a module is.
+# The fewest different words that the functions of a module give
+# together, not counting a word with a field or a word of zero, before
+# the module can be placed. Fewer are a stub or padding that other code
+# holds by chance, and nothing but its words says where a module is. A
+# word that is given again says nothing more.
 PLAIN = 4
 
 
@@ -323,25 +330,33 @@ def check(map_bytes, image, key, threshold="5", listed=0):
     for index, (vram, *_) in enumerate(functions):
         by_address.setdefault(vram, []).append(index)
     tree = index_of(modules)
-    # A module with too few words without a field is placed nowhere.
-    placeable = [sum(not mask for _, _, masks, *_ in module for mask in masks) >= PLAIN
+    # A module with too few words that say where it is is placed nowhere.
+    placeable = [len({word for _, words, masks, *_ in module
+                      for word, mask in zip(words, masks) if word and not mask}) >= PLAIN
                  for module in modules]
+    # The bytes from the base of a module to the end of its last word.
+    extent = [max(offset + 4 * len(words) for offset, words, *_ in module)
+              for module in modules]
     # Whether the image holds a module at a base, by (module, base, delta).
     placements = {}
 
     def placed(m, base, delta):
         place = (m, base, delta)
         if place not in placements:
-            placements[place] = placeable[m] and all(
+            # A module runs at addresses, from its base to its end.
+            placements[place] = placeable[m] and 0 <= base <= U32 + 1 - extent[m] and all(
                 held(image, base + offset + delta, words, masks)
                 for offset, words, masks, *_ in modules[m])
         return placements[place]
 
     found, named = set(), {}
-    in_modules, unsupported, ambiguous = 0, 0, 0
-    absent, address_only, masked = [], 0, 0
-    kinds = dict.fromkeys((*KINDS, UNSTATED), (0, 0))
-    for start, section, name, kind in starts:
+    # The image offsets of the starts that are present: one start of the
+    # map is present through a module at each, and none where a function
+    # with an address matches a start. An address costs a map nothing in
+    # a module, so more sections over the same bytes would add starts
+    # that are present without one more function found.
+    taken, all_hits = set(), []
+    for start, section, name, _ in starts:
         hits = []
         for index in by_address.get(start, ()):
             words = functions[index][1]
@@ -350,18 +365,36 @@ def check(map_bytes, image, key, threshold="5", listed=0):
                 hits.append((bool(words), how))
                 found.add(index)
                 named.setdefault(index, []).append(name)
+        if hits and section["delta"] is not None:
+            taken.add(start + section["delta"])
+        all_hits.append(hits)
+
+    in_modules, unsupported, ambiguous, repeated, used = 0, 0, 0, 0, set()
+    absent, address_only, masked = [], 0, 0
+    kinds = dict.fromkeys((*KINDS, UNSTATED), (0, 0))
+    # In the order of the map: the first start at an image offset counts.
+    for (start, section, name, kind), hits in zip(starts, all_hits):
         # A start that no function with an address matches may be a module's.
         fits = []
         if not hits and modules and section["delta"] is not None:
             delta = section["delta"]
             fits = fits_of(image, start + delta, tree)
             there = [(m, f) for m, f in fits if placed(m, start - modules[m][f][0], delta)]
-            if there:
+            if there and start + delta in taken:
+                repeated += 1
+                fits = []
+            elif there:
+                taken.add(start + delta)
                 in_modules += 1
                 ambiguous += len(there) > 1
-                for place in there:
-                    found.add(place)
-                    named.setdefault(place, []).append(name)
+                # A name of one of the functions is not a wrong name of another.
+                theirs = {modules[m][f][3] for m, f in there}
+                for m, f in there:
+                    found.add((m, f))
+                    used.add((m, start - modules[m][f][0], delta))
+                    said = named.setdefault((m, f), [])
+                    if name == modules[m][f][3] or name not in theirs:
+                        said.append(name)
             else:
                 unsupported += bool(fits)
                 fits = []
@@ -404,7 +437,6 @@ def check(map_bytes, image, key, threshold="5", listed=0):
     stated = any(kind is not None for *_, kind in starts)
     elsewhere = kinds["call_elsewhere"]
     fixed = sum(type(index) is int for index in found)
-    supported = sorted(place for place, holds in placements.items() if holds)
     result = {
         "format": FORMAT, "version": VERSION,
         "verdict": "pass" if passes else "fail",
@@ -429,12 +461,15 @@ def check(map_bytes, image, key, threshold="5", listed=0):
             # Modules with too few words without a field to be placed.
             "unplaceable": placeable.count(False),
             # Bases, in the bytes of a section, where the image holds a
-            # whole module that some start fits, and the modules they place.
-            "placements": len(supported),
-            "placed": len({m for m, _, _ in supported}),
-            # Present through a module, and absent though a function fits.
+            # whole module and a start is present, and the modules they place.
+            "placements": len(used),
+            "placed": len({m for m, _, _ in used}),
+            # Present through a module, and absent though a function fits:
+            # where no module is placed, and at an image offset where
+            # another start is present.
             "starts": in_modules,
             "fit_unsupported": unsupported,
+            "repeated": repeated,
             # Present through more than one function of placed modules.
             "ambiguous": ambiguous,
             **recall_of(len(found) - fixed, sum(len(module) for module in modules)),

@@ -351,7 +351,7 @@ class Modules(unittest.TestCase):
         self.assertEqual(absent(result), [3, 0, "0/1", "0.0000", "pass"])
         self.assertEqual(result["modules"], {
             "modules": 1, "unplaceable": 0, "placements": 1, "placed": 1, "starts": 3,
-            "fit_unsupported": 0, "ambiguous": 0, "functions": 3, "found": 3,
+            "fit_unsupported": 0, "repeated": 0, "ambiguous": 0, "functions": 3, "found": 3,
             "recall": "1/1", "recall_percent": "100.0000"})
         # The key has no function with an address, and these starts are
         # present by no relocation of the map.
@@ -449,6 +449,27 @@ class Modules(unittest.TestCase):
         result = check(text, image, keyed([part(0, P_BUILT + Q_HELD[:3], P_FIELDS + [""] * 3)]))
         self.assertEqual((absent(result)[:2], placed(result)),
                          ([1, 0], [1, 0, 1, 1, 1, 0, 0]))
+        # The four are different words, and none is zero.
+        words = [*Q_HELD[:3], Q_HELD[0], 0, Q_HELD[3]]
+        image = image_with((0x800, words))
+        text = section(0x800, 0x8040_0000, 0x18, (("private_q", 0x8040_0000, 0x18),)).encode()
+        for count, counts in ((4, [1, 1, 0, 0, 0, 1, 0]), (5, [1, 1, 0, 0, 0, 1, 0]),
+                              (6, [1, 0, 1, 1, 1, 0, 0])):
+            with self.subTest(count=count):
+                self.assertEqual(placed(check(text, image, keyed([part(0, words[:count])]))),
+                                 counts)
+        # Two stubs that return, and padding: at every start of such bytes
+        # the image holds them, and they are placed at none.
+        stubs = [0x03E0_0008, 0] * 4
+        text = section(0x800, 0x8040_0000, 0x20, [
+            (f"private_{index}", 0x8040_0000 + 8 * index, 8) for index in range(4)]).encode()
+        for module in ([part(0, stubs[:2]), part(8, stubs[:2])], [part(0, stubs[:8])],
+                       [part(0, [0, 0, 0, 0])], [part(0, [0] * 8), part(0x20, [0] * 8)]):
+            with self.subTest(module=module):
+                for held in (stubs, [0] * 8):
+                    result = check(text, image_with((0x800, held + [0] * 16)), keyed(module))
+                    self.assertEqual((absent(result)[:2], placed(result)[:5]),
+                                     ([4, 4], [1, 1, 0, 0, 0]))
         # The four may come from more than one function.
         self.assertEqual(placed(check(module_map(), M_IMAGE, keyed(
             [part(0, P_BUILT[:1]), part(0x10, Q_HELD[:2]), part(0x20, R_HELD[:1])]))),
@@ -545,10 +566,6 @@ class Modules(unittest.TestCase):
         self.assertEqual(absent(result), [6, 0, "0/1", "0.0000", "pass"])
         self.assertEqual(placed(result), [1, 0, 2, 1, 6, 0, 0])
         self.assertEqual(module_recall(result), [3, 3, "1/1", "100.0000"])
-        # The same bytes at two addresses are two places as well.
-        result = check(module_map() + module_map(vram=0x8030_0000), M_IMAGE, M_KEY)
-        self.assertEqual((absent(result)[:2], placed(result)),
-                         ([6, 0], [1, 0, 2, 1, 6, 0, 0]))
         # Two copies in one section, one right after the other.
         image = image_with((ROM_M, M_HELD + second))
         text = section(ROM_M, MODULE, 0x60, [
@@ -556,6 +573,77 @@ class Modules(unittest.TestCase):
         result = check(text, image, M_KEY)
         self.assertEqual((absent(result)[:2], placed(result)),
                          ([6, 0], [1, 0, 2, 1, 6, 0, 0]))
+
+    def test_one_start_is_present_through_a_module_at_each_image_offset(self):
+        # The same bytes at two addresses: the starts of the first section
+        # of the map are present, and those of the second are absent.
+        text = module_map() + module_map(vram=0x8030_0000)
+        result = check(text, M_IMAGE, M_KEY, listed=9)
+        self.assertEqual(absent(result), [6, 3, "1/2", "50.0000", "fail"])
+        self.assertEqual((placed(result), result["modules"]["repeated"]),
+                         ([1, 0, 1, 1, 3, 0, 0], 3))
+        self.assertEqual(result["lowest_absent"], ["0x80300000", "0x80300010", "0x80300020"])
+        self.assertEqual(module_recall(result), [3, 3, "1/1", "100.0000"])
+        result = check(module_map(vram=0x8030_0000) + module_map(), M_IMAGE, M_KEY, listed=9)
+        self.assertEqual(result["lowest_absent"], ["0x80100000", "0x80100010", "0x80100020"])
+        # A repeated start gives its name to no function.
+        named = keyed([PART_P, part(0x10, Q_HELD[:2], name="secret_q", library=True), PART_R])
+        text = module_map(names=("private_p", "secret_q", "private_r")) + module_map(
+            vram=0x8030_0000, names=("private_p", "secret_other", "private_r"))
+        result = check(text, M_IMAGE, named)
+        self.assertEqual((result["library_names"]["right"], result["library_names"]["wrong"]),
+                         (1, 0))
+        # 40 starts that the key lacks and the module: 40 of 43 are absent.
+        other = [0x2409_0000 + index for index in range(40)]
+        image = image_with((ROM_M, M_HELD), (0x800, other))
+        lacking = section(0x800, 0x8050_0000, 0xA0, [
+            (f"private_{index}", 0x8050_0000 + 4 * index, 4) for index in range(40)]).encode()
+        result = check(lacking + module_map(), image, M_KEY)
+        self.assertEqual(absent(result), [43, 40, "40/43", "93.0232", "fail"])
+        # 300 more sections over the bytes of the module add 900 starts,
+        # and each of them is absent: 940 of 943.
+        more = b"".join(module_map(vram=0x8100_0000 + 0x100 * index) for index in range(300))
+        result = check(lacking + module_map() + more, image, M_KEY)
+        self.assertEqual(absent(result), [943, 940, "940/943", "99.6818", "fail"])
+        self.assertEqual((placed(result), result["modules"]["repeated"]),
+                         ([1, 0, 1, 1, 3, 0, 0], 900))
+        # A start that a function with an address matches takes its image
+        # offset wherever the map lists it. p has an address in this key.
+        both = keyed([PART_P, PART_Q, PART_R], functions=(entry(MODULE, P_HELD[:1]),))
+        for text in (module_map() + module_map(vram=0x8030_0000),
+                     module_map(vram=0x8030_0000) + module_map()):
+            result = check(text, M_IMAGE, both)
+            self.assertEqual(absent(result), [6, 3, "1/2", "50.0000", "fail"])
+            self.assertEqual((placed(result), result["modules"]["repeated"]),
+                             ([1, 0, 1, 1, 2, 0, 0], 3))
+            self.assertEqual(recall(result), [1, 1, "1/1", "100.0000"])
+
+    def test_a_module_runs_at_addresses(self):
+        image = image_with((0x800, M_HELD))
+        # q at address 0 would put the base of the module below zero,
+        # though the image holds p before it.
+        text = section(0x810, 0, 0x20, (("private_q", 0, 0x10),
+                                        ("private_r", 0x10, 0x10))).encode()
+        result = check(text, image, M_KEY)
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([2, 2], [1, 0, 0, 0, 0, 2, 0]))
+        # The base at address 0.
+        text = section(0x800, 0, 0x20, (("private_p", 0, 0x10),)).encode()
+        self.assertEqual(placed(check(text, image, M_KEY)), [1, 0, 1, 1, 1, 0, 0])
+        # The second and last word of r ends at the last address.
+        top = 0x1_0000_0000 - 0x28
+        text = section(0x800, top, 0x20, (("private_p", top, 0x10),)).encode()
+        self.assertEqual(placed(check(text, image, M_KEY)), [1, 0, 1, 1, 1, 0, 0])
+        # One word later it would pass it.
+        text = section(0x800, top + 4, 0x20, (("private_p", top + 4, 0x10),)).encode()
+        self.assertEqual(placed(check(text, image, M_KEY)), [1, 0, 0, 0, 0, 1, 0])
+        # An image offset below zero is not an offset from the image's
+        # end: q and r begin this image and p ends it. The key gives three
+        # words of p.
+        image = packed(Q_HELD + R_HELD + P_HELD)
+        text = section(0, 0x8010_0010, 0x20, (("private_q", 0x8010_0010, 0x10),)).encode()
+        result = check(text, image, keyed([part(0, P_BUILT[:3], P_FIELDS[:3]), PART_Q, PART_R]))
+        self.assertEqual(placed(result), [1, 0, 0, 0, 0, 1, 0])
 
     def test_functions_with_an_address_and_modules_in_one_key(self):
         both = keyed([PART_P, PART_Q, PART_R], functions=(KEY_F, KEY_G, KEY_H))
@@ -594,6 +682,12 @@ class Modules(unittest.TestCase):
         self.assertEqual(recall(result), [1, 1, "1/1", "100.0000"])
         self.assertEqual(placed(result), [1, 0, 1, 1, 2, 0, 0])
         self.assertEqual(module_recall(result), [3, 2, "2/3", "66.6666"])
+        # A function at the address with other words: the start is a module's.
+        both = keyed([PART_P, PART_Q, PART_R], functions=(entry(MODULE, [0x2402_00FF]),))
+        result = check(module_map(), M_IMAGE, both)
+        self.assertEqual(absent(result), [3, 0, "0/1", "0.0000", "pass"])
+        self.assertEqual(recall(result), [1, 0, "0/1", "0.0000"])
+        self.assertEqual(placed(result), [1, 0, 1, 1, 3, 0, 0])
         # By address alone, and where the module is not placed.
         both = keyed([PART_P, PART_Q, part(0x20, R_BUILT)], functions=(entry(MODULE),))
         result = check(module_map(), M_IMAGE, both)
@@ -655,6 +749,22 @@ class Modules(unittest.TestCase):
         # A library function of a module that is not placed is not reported.
         other = [part(0, Q_HELD[:1], name="secret_o", library=True), part(4, [0x2409_0000])]
         self.assertEqual(names("secret_q", other), [2, 2, 1, 0, 0, 1])
+        # Two modules with the same functions under two names. The name of
+        # one of them is not a wrong name of the other, which stays unknown.
+        def twins(q_name, verdict):
+            modules = [[PART_P, part(0x10, Q_HELD[:2], name=name, library=True), PART_R]
+                       for name in ("secret_q", "secret_b")]
+            result = check(module_map(names=("private_p", q_name, "private_r")), M_IMAGE,
+                           keyed(*modules))
+            self.assertEqual((result["verdict"], result["modules"]["ambiguous"]), (verdict, 3))
+            found = result["library_names"]
+            return [found[name] for name in ("library", "named", "right", "wrong", "unknown",
+                                             "not_reported")]
+        self.assertEqual(twins("secret_q", "pass"), [2, 2, 1, 0, 1, 0])
+        self.assertEqual(twins("secret_b", "pass"), [2, 2, 1, 0, 1, 0])
+        self.assertEqual(twins("func_80100010_00000410", "pass"), [2, 2, 0, 0, 2, 0])
+        # The name of neither is a wrong name of both.
+        self.assertEqual(twins("secret_other", "fail"), [2, 2, 0, 2, 0, 0])
         # Only named functions marked `library` are compared.
         functions = [part(0, P_BUILT, P_FIELDS, name="secret_p"),
                      part(0x10, Q_HELD[:2], name="secret_q", library=False),

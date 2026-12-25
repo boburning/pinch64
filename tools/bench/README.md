@@ -1511,17 +1511,39 @@ rules are this tool's too:
     function's `offset`.
   - The module is *placed* at that base when the image holds every
     function of the module at its offset from the base, read at the
-    image offset of the start's section, and the functions of the module
-    have together at least four words that are compared whole. The map
-    need not list the other functions.
+    image offset of the start's section. The map need not list the
+    other functions.
+  - A module is placed nowhere unless its functions have together at
+    least four different words that are compared whole and are not
+    zero. A word that is given again, a `nop` and padding say nothing
+    more about the place. Nor is it placed at a base below address 0, or
+    where its last word would pass the last address.
   - The start is present when it fits a function of a module that is
-    placed so. A start that fits only where no module is placed is
-    absent, and `fit_unsupported` counts it.
+    placed so, and no other start is present at its image offset. A
+    start that fits only where no module is placed is absent, and
+    `fit_unsupported` counts it.
+  - **One start at each image offset.** The address of a module is free,
+    so a map could list the bytes of one placed module in many sections
+    at many addresses. Only one start is present through a module at
+    each image offset, `rom + (address - section vram)`: the first in
+    the order of the map, by section and then by function. No start is
+    present through a module at an image offset where an entry of
+    `functions` matches a start, wherever the map lists that start. The
+    other starts are absent, and `repeated` counts them. A module that
+    the game loads at two addresses from the same bytes counts once.
 
-  A module function is found when such a start fits it. Its name is
-  compared as the name of an entry of `functions` is, and counts in
-  `library_names`. A start that an entry of `functions` matches is not
-  compared with the modules.
+  A module function is found when a start is present through it. A
+  start that an entry of `functions` matches is not compared with the
+  modules. A start at the address of an entry whose words the image does
+  not hold there is.
+
+  A module function's name is compared as the name of an entry of
+  `functions` is, and counts in `library_names`. A start that is present
+  through more than one function may have the name of any of them: its
+  name is taken for a function when it is that function's name, or when
+  it is the name of none of them. So a start that one of two equal
+  functions names right makes that one `right` and not the other
+  `wrong`. An absent start gives its name to no function.
 
 The output is one JSON object, `pinch64-map-key-check` version 2:
 `verdict`, `threshold_percent`, `reported`, `absent`, `absent_share`,
@@ -1541,11 +1563,12 @@ figure in it is gated:
 | Member | Count |
 | --- | --- |
 | `modules` | Modules in the key |
-| `unplaceable` | Modules with fewer than four words that are compared whole. They are placed nowhere |
-| `placements` | Places where a module is placed and some start fits: a module, a base and a section's image offset |
+| `unplaceable` | Modules with fewer than four different words that are compared whole and are not zero. They are placed nowhere |
+| `placements` | Places where a module is placed and a start is present through it: a module, a base and a section's image offset |
 | `placed` | Modules with at least one such place |
 | `starts` | Starts present through a module |
 | `fit_unsupported` | Starts that fit a module function only where no module is placed. They are absent |
+| `repeated` | Starts that fit a function of a placed module at an image offset where another start is present. They are absent |
 | `ambiguous` | Starts present through more than one function of placed modules |
 | `functions`, `found`, `recall`, `recall_percent` | Module functions in the key, those found, and their share |
 
@@ -1574,8 +1597,18 @@ Known limits:
   functions cannot be told apart: each start in them is `ambiguous`, and
   each of the two functions counts as found and takes the start's name.
   A copy of a whole module's functions in other code is placed too. The
-  floor of four words is this tool's choice. It keeps a module that is
-  one short stub from being placed at every such stub.
+  floor of four different words is this tool's choice. It keeps a module
+  of short stubs or padding from being placed at every such stub.
+- **Placements of one module may overlap.** A module whose functions
+  repeat is placed at each base where the image holds all of them, also
+  where two such bases share bytes. Each start still counts once.
+- **The order of the map decides which repeated start is absent.** The
+  counts do not depend on it. The figures per kind and `lowest_absent`
+  do.
+- **A function without words is present in every section** that the map
+  lists at its address, with any `rom`. The rule of one start at each
+  image offset covers modules only. `by_address_only` counts these
+  starts.
 - **A start in a module that the key lacks is absent**, as is a start
   in a module whose image differs from the key's build in one function.
 - **A module is read from one section's bytes.** Its functions are read
