@@ -1339,11 +1339,14 @@ Known limits:
   halves after a `lui` is placed on the first, with relocations.
 - **A call target of another overlay starts no function.** Two overlays
   that ran at one address are two sections. A retired call into one
-  starts a function there only. Version 1 of the summary also started
-  one, `call_elsewhere`, in the other, for a reader that excluded by
-  address. Where both sections hold the same code at the target by the
-  reader's test, the reader excludes the function of the other, and the
-  summary's `excluded` counts it.
+  starts a function there only. The builder whose summary was version 1
+  also started one, `call_elsewhere`, in the other, for a reader that
+  excluded by address. Where the other section holds the same
+  instruction at the target, or one that differs only in a field that a
+  relocation could cover, the reader excludes its function there. The
+  builder puts no start in the middle of that function to prevent it,
+  so its retirements are lost to the share: the summary's `excluded`
+  counts them. Version 1's `own_records` excluded by address.
 - **A function that only returns, after a second return, is lost** when
   it follows a function that has no second return in a section whose
   compiler leaves them: the sweep then takes the function for the

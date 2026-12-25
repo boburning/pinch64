@@ -308,7 +308,8 @@ class Build(unittest.TestCase):
         # Where the two words differ only in a field that a relocation
         # could cover, the reader takes the call to have landed on the
         # first overlay's code too, and excludes its function. The
-        # summary says the same.
+        # builder puts no start there to prevent it: the function is
+        # lost to the share, and the summary says the same.
         first, second, image = self.overlays()
         taken = record(image, ran(first, range(14), run) + ran(second, range(14), run),
                        [(run, first[0]), (run, second[0]), (at(10, run), second[10])])
@@ -317,27 +318,6 @@ class Build(unittest.TestCase):
         result = measure(taken, text.encode(), image)
         own = summary["own_records"]
         self.assertEqual((result["share"], result["functions"]["excluded"]), ("7/13", 1))
-        self.assertEqual((own["share"], own["outside"]), (result["share"], result["outside"]))
-
-    def test_a_call_target_that_two_overlays_share_starts_a_function_in_both(self):
-        # Two overlays hold the same code at word 10, and a retired call
-        # went there. By the reader's test the call landed on code of
-        # both. Each starts a function there, so neither is excluded,
-        # and the summary agrees with the reader.
-        same = addiu(V0, A0, 0x300)
-        first = [addiu(V0, A0, 0x100 + n) for n in range(10)] + [same, NOP, JR_RA, NOP]
-        _, second, _ = self.overlays()
-        self.assertEqual(second[10], same)
-        image = image_of((0x2000, first), (0x3000, second))
-        run = 0x8010_0000
-        taken = record(image, ran(first, range(10), run) + ran(second, range(14), run),
-                       [(run, first[0]), (run, second[0]), (at(10, run), second[10])])
-        found, summary, text = self.built(image, taken)
-        self.assertEqual(found[0], (0x2000, run, [
-            (0, 10, "observed", "call"), (10, 14, "observed", "call")]))
-        result = measure(taken, text.encode(), image)
-        own = summary["own_records"]
-        self.assertEqual(result["functions"]["excluded"], 0)
         self.assertEqual((own["share"], own["outside"]), (result["share"], result["outside"]))
 
     def doubled(self, dead, called=20, reached=False):
@@ -755,7 +735,7 @@ class CommandLine(unittest.TestCase):
                                  folder / "private.json")
             self.assertEqual((done.returncode, done.stderr), (0, ""))
             summary = json.loads(done.stdout)
-            self.assertEqual(summary["format"], "pinch64-map-build")
+            self.assertEqual((summary["format"], summary["version"]), ("pinch64-map-build", 2))
             self.assertEqual(summary["functions"]["mapped"], 4)
             self.assertNotIn("private", done.stdout)
             self.assertNotIn("func_", done.stdout)

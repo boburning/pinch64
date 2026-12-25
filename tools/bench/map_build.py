@@ -24,8 +24,10 @@ counts.
 
 The reader excludes a function when a retired call went to an
 instruction inside it that is the function's code. A call into another
-overlay at the same address is no such call, and starts no function
-here.
+overlay at the same address starts no function here. Where this overlay
+holds the same instruction there, or one that differs only in a field a
+relocation could cover, the reader excludes its function, and the
+summary counts that as `excluded`.
 
 Each function says where its start came from: `observed` (a retired call
 went there) or `inferred` (all others). This tool marks none `validated`:
