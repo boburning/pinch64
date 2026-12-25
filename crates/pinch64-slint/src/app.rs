@@ -35,6 +35,7 @@ mod keyboard;
 mod launch;
 mod library;
 pub(crate) mod menu;
+mod pointer;
 mod progress;
 mod quick;
 mod recent;
@@ -117,6 +118,8 @@ pub struct Desktop {
     /// A screenshot being written.
     screenshot: Option<shot::Pending>,
     volume: volume::Change,
+    awake: crate::awake::Awake,
+    pointer: pointer::Pointer,
     /// To say in a game that starts before Home was seen: its progress
     /// can't be saved.
     unwritable: Option<SharedString>,
@@ -176,6 +179,17 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
         Problem::ReadGameBoy => text.get_read_game_boy(),
         Problem::GameBoyInUse => text.get_game_boy_in_use(),
         Problem::Room(problem) => room::message(ui, problem),
+    }
+}
+
+/// Whether the game goes on by itself. `held` is for frame advance, and a
+/// room that is `away` waits for its link, maybe with nobody here. A quick
+/// load pauses only for a moment.
+fn keeps_screen_on(phase: Phase, held: bool, away: bool, loading: bool) -> bool {
+    match phase {
+        Phase::Playing => !held && !away,
+        Phase::Paused => loading,
+        _ => false,
     }
 }
 
@@ -247,6 +261,8 @@ impl Desktop {
             picture: None,
             screenshot: None,
             volume: volume::Change::default(),
+            awake: crate::awake::Awake::default(),
+            pointer: pointer::Pointer::default(),
             unwritable: unwritable.clone().filter(|_| launch.game.is_some()),
             state_unkept: 0,
             hotkeys: None,
@@ -638,6 +654,7 @@ impl Desktop {
     }
 
     fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
+        self.pointer_event(ui, event);
         match event {
             WindowEvent::RedrawRequested if self.awaiting_window => {
                 self.awaiting_window = false;
@@ -1191,6 +1208,13 @@ impl Desktop {
         self.warn_unwritable();
         self.finish_screenshot(ui);
         self.settle_volume(ui, Instant::now());
+        self.awake.set(keeps_screen_on(
+            self.view.phase,
+            self.view.hold.is_some(),
+            self.view.room.as_ref().is_some_and(|room| room.away),
+            self.quick.is_some_and(QuickRun::hides_menu),
+        ));
+        self.rest_pointer(ui);
         self.updates.observe();
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {
@@ -1581,4 +1605,18 @@ fn game_progress_accepts_its_state_rows() {
     }
     app.borrow_mut().view.phase = Phase::Home;
     Desktop::finish(app).unwrap();
+}
+
+#[test]
+fn the_screen_stays_on_only_while_the_game_goes_on_by_itself() {
+    use Phase::*;
+    assert!(keeps_screen_on(Playing, false, false, false));
+    // Frame advance, and a room whose link is cut, can wait for hours.
+    assert!(!keeps_screen_on(Playing, true, false, false));
+    assert!(!keeps_screen_on(Playing, false, true, false));
+    assert!(!keeps_screen_on(Paused, false, false, false));
+    // A quick load that goes back to play.
+    assert!(keeps_screen_on(Paused, false, false, true));
+    assert!(!keeps_screen_on(Home, false, false, false));
+    assert!(!keeps_screen_on(Interrupted, false, false, true));
 }

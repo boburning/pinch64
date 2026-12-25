@@ -421,6 +421,16 @@ system gives the player. If you updated and one of these keys already had
 another use, that stays, and the volume key took a free one. The Keyboard panel
 shows which.
 
+While a game plays, the player asks the system to keep the screen on, because
+computers don't count a gamepad as activity. When you pause, hold the game for
+frame advance or go to Home, your usual settings apply again. They also apply
+while a two-player game waits for a lost connection. On Linux this needs a
+desktop that offers the `org.freedesktop.ScreenSaver` service, or an X11 session. Some small Wayland desktops have neither. Windows can still start a
+screen saver, if you use one.
+
+The mouse pointer disappears after two seconds without movement over the
+picture. Move the mouse or pause to see it again.
+
 Press F9 during play to hold the game for frame advance. The picture
 stays and no menu opens. Each later F9 runs the game to its next video
 field with the controls you hold at that moment, then holds again.
