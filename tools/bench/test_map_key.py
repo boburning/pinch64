@@ -306,7 +306,10 @@ class Names(unittest.TestCase):
                 # Other names that begin so are names.
                 ("func_80001010", [1, 1, 0, 1, 0, 0], "fail"),
                 ("func_80001010_00000110_b", [1, 1, 0, 1, 0, 0], "fail"),
-                ("func_8000101g_00000110", [1, 1, 0, 1, 0, 0], "fail")):
+                ("func_8000101g_00000110", [1, 1, 0, 1, 0, 0], "fail"),
+                # The builder writes capital digits.
+                ("func_8000101A_0000011F", [1, 1, 0, 0, 1, 0], "pass"),
+                ("func_8000101a_00000110", [1, 1, 0, 1, 0, 0], "fail")):
             with self.subTest(name=name):
                 text = main_map((("private_f", F, 0x10), (name, G, 0x10), ("private_h", H, 0x10)))
                 self.assertEqual(self.names(text, KEY_F, g, KEY_H, verdict=verdict), counts)

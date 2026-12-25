@@ -1347,12 +1347,17 @@ A key is one JSON object:
   at most eight, and there may be none.
 - `name` is optional text. `library` is optional and `false` when left
   out. Mark the functions of the system library `true`.
-- Entries ascend by `vram`, and at one `vram` by their words as numbers,
-  fewer words first. Two entries with one `vram` and the same words are
+- A `name` that is given is not empty, and `vram` plus four times the
+  number of words does not pass `0xFFFFFFFF`.
+- Entries ascend by `vram`, and at one `vram` by their words, compared
+  word by word as numbers. An entry whose words begin another's comes
+  first. Two entries with one `vram` and the same words are
   refused. So are other members, in an entry or beside `functions`, and a
   key without a function.
 
-These rules are interpretations of the gate:
+These rules are interpretations of the gate. Its owner has not yet
+accepted them. They were
+[proposed on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8056317911):
 
 - **Place.** A start is compared by its place and not by its address
   alone. A reported start at an address is present in the key when the
@@ -1407,6 +1412,14 @@ Known limits:
   key of another revision of the game matches by chance.
 - **The tool makes no key** and verifies none. Whoever holds a
   decompilation writes the key from its symbols and its built image.
+- **A short map looks good.** A map that lists few starts, or large
+  functions, has few starts to be absent. The gate's wording allows
+  that. Only `recall`, which is not gated, shows it.
+- **A section without `rom` has no words.** A start there is present
+  only through a key function without words.
+- **Key words are compared past the function's end**, and past its
+  section's, in the image. Only relocations of the start's own section
+  apply to them.
 - **Few words say little.** A key function without words cannot tell
   overlays apart, and a library function without words is compared with
   the name of every start at its address. Short or common first words
