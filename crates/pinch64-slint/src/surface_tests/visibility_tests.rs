@@ -634,7 +634,7 @@ fn a_controller_can_read_current_bindings_and_return_to_controls() {
             .map(|c| c.to_string())
             .chain(
                 [
-                    "F4", "F12", "F2", "F1", "F9", "F6", "F7", "F10", "F3", "F5", "F8", "F11",
+                    "F4", "F12", "F2", "F1", "F9", "F6", "F7", "F10", "F3", "F5", "F8", "F11", "`",
                 ]
                 .map(String::from),
             )
@@ -698,7 +698,7 @@ fn a_controller_can_read_current_bindings_and_return_to_controls() {
     }
     assert!(seen_start && seen_end, "{hint}");
     route(vec![ScrollDown; 128]);
-    let last = ElementHandle::find_by_accessible_label(&ui, "Louder · F11")
+    let last = ElementHandle::find_by_accessible_label(&ui, "Rewind · `")
         .next()
         .unwrap();
     assert!(last.absolute_position().y > 0.);
@@ -1593,6 +1593,41 @@ fn the_search_cursor_stays_in_view() {
 }
 
 #[test]
+fn the_picture_says_how_far_back_rewind_is() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.show().unwrap();
+    // While it is held, the picture says how far back play is.
+    use crate::Rewinding::*;
+    for (rewinding, label) in [
+        (Back, "Rewind 12 s."),
+        (Off, "Rewind is off. Turn it on in the pause menu."),
+        (Oldest, "Rewind 12 s. This is as far back as it goes."),
+        (
+            Progress,
+            "Rewind 12 s. Can’t go back past the last save or Pak change.",
+        ),
+        (Failed, "Rewind 12 s. Couldn’t go back further."),
+    ] {
+        ui.set_screen(Screen {
+            playing: true,
+            rewinding,
+            rewound: 12,
+            slow_motion: true,
+            ..Default::default()
+        });
+        draw(&ui);
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .is_some(),
+            "{label}"
+        );
+    }
+}
+
+#[test]
 fn repeated_speed_changes_stay_on_their_row() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
@@ -1623,6 +1658,7 @@ fn repeated_speed_changes_stay_on_their_row() {
         Intent::FastLimit,
         Intent::SlowSpeed,
         Intent::FastAudio,
+        Intent::Rewind,
         Intent::Background,
         Intent::PictureScope,
         Intent::PictureSize,
@@ -1687,6 +1723,19 @@ fn repeated_speed_changes_stay_on_their_row() {
             let usable = !label.contains("Couldn’t");
             assert_eq!(row.accessible_enabled(), Some(usable), "{label}");
         }
+    }
+    for (rewind, label) in [(false, "Rewind · Off"), (true, "Rewind · Last 30 seconds")] {
+        ui.set_screen(Screen {
+            rewind,
+            ..paused.clone()
+        });
+        draw(&ui);
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .is_some(),
+            "{label}"
+        );
     }
     for (background, label) in [
         (false, "In another window · Pause"),
