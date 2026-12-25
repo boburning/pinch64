@@ -128,8 +128,8 @@ where available and uses a square focus outline.
 2. If a ZIP or 7z archive contains several games, use Up or Down to
    highlight one. Press Enter to open it or Escape to leave the list.
    An archive containing a single game opens directly.
-3. To cancel a normal launch, press Escape or choose **Cancel** on the
-   **Opening game…** screen. Check that Home returns. Play can start
+3. To cancel a normal launch, press Escape or Back on the first gamepad, or
+   choose **Cancel** on the **Opening game…** screen. Check that Home returns. Play can start
    before the screen changes, so Escape may pause the game instead.
    Choose **End game** from the pause menu to stop. This won't undo
    changes to the cartridge save or a shared Controller Pak.
@@ -363,7 +363,9 @@ on a gamepad, or close the window, to return to ES-DE.
 Choose **Controls…** on Home or in the pause menu to check your current
 keys and shortcuts. Scroll with Up and Down. Press Escape to return. You
 can also use the first gamepad's D-pad, the bottom face button to choose
-and Back to return.
+and Back to return. It also moves through the pages for playing with another
+player, but typing takes a keyboard, and the window that chooses a file
+takes a keyboard or mouse.
 
 These are the defaults.
 

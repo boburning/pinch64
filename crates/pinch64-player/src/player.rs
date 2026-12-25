@@ -276,6 +276,8 @@ enum ControllerMenu {
     Recovery,
     /// Home while a launch failure waits to be read.
     Home,
+    /// A game that opens.
+    Opening,
 }
 
 /// A direction that the primary gamepad holds in a menu, and when it moves
@@ -314,6 +316,12 @@ impl MenuRepeat {
 }
 
 fn menu_command(menu: ControllerMenu, button: Button) -> MenuCommand {
+    // An opening is a menu of its own only so that no press or held direction
+    // carries over into the menu after it.
+    let menu = match menu {
+        ControllerMenu::Opening => ControllerMenu::Pause,
+        menu => menu,
+    };
     match (menu, button) {
         (_, Button::Back) => MenuCommand::TogglePause,
         // A paused confirmation can have scrollable help above the
@@ -2304,6 +2312,9 @@ impl Player {
             (Phase::Home, Pending::None) if self.home_activate => Some(ControllerMenu::Home),
             // Home moves like the pause menu.
             (Phase::Home, Pending::None) => Some(ControllerMenu::Pause),
+            // So does a room's page while the room connects. The window takes
+            // only Back for another game that opens.
+            (Phase::Home, Pending::Opening) => Some(ControllerMenu::Opening),
             _ => None,
         };
         // Edges belong to the same focused menu as the previous service poll.
@@ -2316,7 +2327,10 @@ impl Player {
             || matches!(phase, Phase::Paused | Phase::Interrupted)
             // The button that starts a game stays out of it until released.
             || (phase, pending) == (Phase::Home, Pending::None)
-            || matches!(pending, Pending::Choosing | Pending::ConfirmingRecovery);
+            || matches!(
+                pending,
+                Pending::Opening | Pending::Choosing | Pending::ConfirmingRecovery
+            );
         if matches!(phase, Phase::Playing | Phase::Home) && pending == Pending::None {
             self.reserve_menu_buttons = away;
         }
@@ -6926,12 +6940,46 @@ mod tests {
         let menu = home(&mut player, Pending::None).0.unwrap();
         assert_eq!(menu_command(menu, Button::South), MenuCommand::Activate);
         assert_eq!(menu_command(menu, Button::DPadDown), MenuCommand::None);
-        // Only an idle, focused Home.
+        // An opening game can be cancelled either way.
         assert_eq!(home(&mut player, Pending::Opening).0, None);
-        player.set_home_activate(false);
-        for _ in 0..2 {
-            assert_eq!(home(&mut player, Pending::Opening), (None, false));
+        let opening = (Some(ControllerMenu::Opening), true);
+        assert_eq!(home(&mut player, Pending::Opening), opening);
+        for button in [
+            Button::Back,
+            Button::South,
+            Button::DPadUp,
+            Button::DPadDown,
+            Button::DPadLeft,
+            Button::DPadRight,
+        ] {
+            assert_eq!(
+                menu_command(ControllerMenu::Opening, button),
+                menu_command(ControllerMenu::Pause, button)
+            );
         }
+        player.set_home_activate(false);
+        assert_eq!(home(&mut player, Pending::Opening), opening);
+        assert_eq!(home(&mut player, Pending::Recovering).0, None);
+        // A press just as it ends reaches neither Home, a launch failure
+        // nor a game that starts paused.
+        for (phase, activate) in [
+            (Phase::Home, false),
+            (Phase::Home, true),
+            (Phase::Paused, false),
+        ] {
+            for _ in 0..2 {
+                home(&mut player, Pending::Opening);
+            }
+            assert_eq!(player.sample_menu(phase, Pending::None).0, None);
+            // The window tells of a launch failure after that first look.
+            player.set_home_activate(activate);
+            assert_eq!(
+                player.sample_menu(phase, Pending::None).0.is_none(),
+                activate
+            );
+            assert!(player.sample_menu(phase, Pending::None).0.is_some());
+        }
+        player.set_home_activate(false);
         player.set_keys(0, false, false);
         for _ in 0..2 {
             assert_eq!(home(&mut player, Pending::None).0, None);
