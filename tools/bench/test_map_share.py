@@ -97,6 +97,7 @@ class Share(unittest.TestCase):
             "threshold_percent": "95", "retired": 70, "inside": 60, "inside_masked": 0,
             "share": "6/7", "share_percent": "85.7142",
             "share_exact": "6/7", "share_exact_percent": "85.7142",
+            "masked_changes_verdict": False,
             "share_with_idle": "20/37", "share_with_idle_percent": "54.0540",
             "idle_changes_verdict": False,
             "outside": {"uncovered": 7, "other_bytes": 3, "relocation_unverified": 0,
@@ -299,6 +300,9 @@ class Share(unittest.TestCase):
         self.assertEqual(placed(result), [16, 8, 0, 0, 0, 0])
         self.assertEqual((result["share"], result["share_exact"], result["share_exact_percent"],
                           result["verdict"]), ("1/1", "1/2", "50.0000", "pass"))
+        # The pass rests on the relocated words, and the flag says so.
+        self.assertEqual(result["masked_changes_verdict"], True)
+        self.assertEqual(measure(made, pair, image, "50")["masked_changes_verdict"], False)
 
     def test_a_full_word_relocation_verifies_nothing(self):
         # `R_MIPS_32` on every word of a function, over an image that
