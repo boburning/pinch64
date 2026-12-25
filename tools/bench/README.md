@@ -1166,6 +1166,155 @@ unlinked. The test derives the counts from the listing and scores eight
 maps. One has the right relocation. Others omit it, use a full-word
 relocation, or claim the wrong overlay under full-word relocations.
 
+### Build a code map from retire records
+
+`map_build.py` builds the map that `map_share.py` scores. It reads the
+cartridge image and one or more [retire records](#measure-the-share-of-a-run-inside-a-code-map)
+of it, writes a new symbol file and prints counts. It reads no
+decompilation, symbol table or key.
+
+```sh
+python3 -I tools/bench/map_build.py --out "$work/MAP.toml" IMAGE.z64 \
+  "$work/first.retire.json" "$work/second.retire.json"
+```
+
+It serves gate A1 of the
+[native builds proposal](../../docs/audits/2026-12-22-native-builds-proposal.md)
+and [#1890](https://github.com/boburning/pinch64/issues/1890). It works
+from retire records alone, before the bus log of that issue exists.
+
+- **Place.** A retired instruction is a pair of PC and word. The tool
+  looks for the image offset where a run of retired pairs lies. Code that
+  a game copied from the cartridge to RAM is found this way, and two
+  overlays that ran at one address become two sections. All code placed
+  at one offset is one section.
+  - A word that the image holds at most 8 times is an anchor. A run goes
+    on over gaps of up to 0x10000 bytes with nothing retired, and ends
+    after 8 retired words in a row that the image lacks.
+  - A placement needs three different anchors among at least eight words
+    that the image holds, and the image must hold nine in ten of the
+    retired words between the first and the last anchor.
+  - A shorter run needs one anchor and at least three words, with no
+    retired word beside it that the image lacks. `weak_placements` counts
+    these. A section with only such runs is not swept, takes no start
+    from a call outside its retired words, and no function in it goes
+    more than 64 bytes past them.
+  - Words before the first anchor and after the last are any section's,
+    so they are left out. A row of them next to an anchor stays, where no
+    other word ran at their addresses: a function's first words are such.
+  - Afterwards a word that ran alone at its address joins a section whose
+    placed words span it when the image holds it there. A relocated word
+    joins the section of a placed word within 0x20 bytes.
+  - A word that differs from the image only in the field of an
+    `R_MIPS_26`, `R_MIPS_HI16` or `R_MIPS_LO16` relocation, on an
+    instruction that carries that field, is placed with that relocation.
+    An `R_MIPS_LO16` also needs a `lui` of its base register among the
+    eight image words before it, so a stack offset or a constant that
+    differs is no relocation. `target_vram` is the address that the
+    retired words form: for an address half, with the nearest other half
+    on the same register within eight instructions, or else the half
+    alone, which means nothing to N64Recomp.
+- **Start.** Each start has a `basis`:
+  - `call`: a recorded call target that was placed. Provenance `observed`.
+  - `call_in_code`: the target of a `jal` or linking branch in mapped
+    code, when the code there has no reserved word. The target belongs to
+    the section whose retired words span it, or else to the caller's
+    section when it lies within 0x40000 bytes of them.
+  - `call_elsewhere`: the address of a recorded call target, in a section
+    that ran other code at that address. The reader excludes a function
+    by a call target's address, whatever ran there.
+  - `retired`: the first word of retired code that no function holds. It
+    goes when a function with another basis comes to hold it.
+  - `after_function`: found by the sweep below.
+- **Extend.** A function is the code that control flow reaches from its
+  start, up to the next start or 0x40000 bytes, as one range. `j` and a
+  branch that always goes stay inside when the target is inside. A call
+  followed by `addiu sp, sp, -N` ends the function, since such a call does
+  not return. A path ends at a reserved word that did not retire, and
+  after 64 bytes of zero words that did not retire. A word that retired
+  is code whatever its encoding.
+  - For a function that jumps through a register, three or more words in
+    a row, near the section in the image, that are addresses of
+    instructions after its start and before the next start that is no
+    sweep's are its jump table. An address whose word is
+    `addiu sp, sp, -N` or a reserved word is in no table. A start that a
+    sweep gave at or before the last such target is dropped and not
+    swept again.
+  - Retired code after such a function, before the next start, joins it.
+- **Sweep.** Unmapped code between two functions of a section is cut into
+  functions: each starts at the first word that is not zero and must reach
+  an end without a reserved word. After a failure the sweep goes on at the
+  word after the next `jr ra` and its slot. After the last function it
+  stops at the first failure, or after 64 bytes of zero words. Before the
+  first, it looks back over at most 0x40000 bytes of valid words and
+  keeps only an unbroken row of functions up to it. After the last it
+  looks at most 0x40000 bytes ahead. No sweep crosses image offset
+  0x1000, where a cartridge's program begins.
+
+`provenance` is `observed` for `call` and `inferred` for the rest. The
+tool marks no function `validated`: it has no check for that. Both keys
+are extra members of a function's table. N64Recomp's
+`Context::from_symbol_file` at the commit named above reads `name`,
+`vram` and `size` and ignores other members. A section's `vram` is where
+the code ran, not where a relocatable overlay was linked.
+
+The output is one JSON object, `pinch64-map-build` version 1, of counts:
+the records and their retirements, pairs `retired`, `anchored` (placed by
+the rules above) and `relocated`, sections, and functions by basis with
+their bytes and smallest and median size. `own_records` is the share of
+the same records inside the map by the reader's rules. It says how much
+of what was seen is mapped. It is no measure of another run.
+`inside_masked` is the part that retired through a relocation, which
+this tool listed itself, and `share_exact` is the share without it, as
+the reader prints them. `inside_unplaced` is the part that no rule above placed: a common
+word that the image also holds where a function of the map lies. A large
+value means the map is credited for code it does not describe. `settled`
+is `false` when the build stopped after 200 rounds of sweeping with more
+to find.
+
+Known limits:
+
+- **Compressed code is not mapped.** `absent_from_image` counts the
+  retired pairs, and their retirements, whose word the image holds
+  nowhere and that were not placed. When nothing can be placed the tool
+  writes no map. `--derived-image` maps an image that is not the
+  cartridge the records name, such as a decompressed one. The output then
+  says `"image": "derived, unverified"`. Nothing checks how it was derived.
+- **Relocations are only those that retired.** In a section that a loader
+  relocated, a `jal` that did not run may hold an unlinked target. The
+  tool starts a function from one only when the target lies among that
+  section's own retired words. An instruction that first runs on another
+  route has no relocation in the map, and the reader then counts it as
+  `other_bytes`.
+- **A relocation is a claim of the map.** The reader trusts it. A second
+  build of the same code that differs only in jump targets and in address
+  halves after a `lui` is placed on the first, with relocations.
+- **`call_elsewhere` starts are the reader's rule, not the program's.**
+  Where many overlays share addresses they can be a large part of the
+  starts, and a key that lists real functions lacks them.
+- **A sweep cannot tell where a section's code ends** when other code
+  follows it in the image. Its functions past that end are code of the
+  image at addresses where it did not run. They are starts that no key
+  has. They take credit when the same words retire there, which common
+  words such as `nop` can: `inside_unplaced` counts that.
+- **A function with holes is one range.** A start in a hole, such as a
+  case that only a two-entry jump table names, becomes an
+  `after_function` start.
+- **Evidence of the rules.** They were tuned on the pinned libdragon
+  fixtures, whose compiler is newer than those of commercial games. No
+  commercial game had been mapped when this was written.
+
+The public controls are in
+[`cartridge_run/retire.rs`](../../crates/pinch64-headless/tests/cartridge_run/retire.rs).
+One maps the authored overlay guest from its record and expects the
+functions that its listing gives. The other maps the pinned
+[libdragon crash](../../crates/pinch64-headless/tests/fixtures/libdragon-crash/README.md)
+cartridge with its ELF as a derived image, and checks the starts against
+the ELF's symbol table. The tool reads the ELF as image words and
+interprets none of it. In the key's range of addresses at most 5% of the
+reported starts may be absent from the key, as in gate A1, and at least
+90% of its functions must be found. Starts outside that range, at the
+vectors and the assembly entry code, are not compared.
 ### Derive an image from guest memory
 
 A code map gives each function an offset in an image. A game that holds
