@@ -1287,6 +1287,24 @@ mod tests {
             let state = state.upgrade().unwrap();
             Desktop::room_action(&state, &ui.unwrap(), action, &text);
         });
+        // A gamepad gets the list, and Back returns to the row that asked.
+        rig.ui.set_by_gamepad(true);
+        rig.press("Join the game at 192.168.1.9:4100…");
+        for _ in 0..2 {
+            settle();
+            assert!(rig.ui.get_folders().showing);
+            let title = rig.ui.global::<RoomMessages>().get_join_title();
+            assert_eq!(rig.ui.get_folders().title, title);
+            rig.tap(Key::Escape);
+            settle();
+            assert!(!rig.ui.get_folders().showing);
+            assert_eq!(rig.ui.get_room().step, RoomStep::Finding);
+            rig.tap(Key::Return);
+        }
+        settle();
+        rig.tap(Key::Escape);
+        settle();
+        rig.ui.set_by_gamepad(false);
         rig.press("Join the game at 192.168.1.9:4100…");
         let failed = rig.ui.global::<RoomMessages>().get_no_picker();
         assert_eq!(rig.ui.get_room().note, failed);
@@ -1684,14 +1702,7 @@ mod tests {
         let closed = || !rig.ui.get_folders().showing && !rig.app.borrow().picking;
         see(Phase::Playing);
         see(Phase::Paused);
-        // Back returns to the button that asked.
         ask();
-        pad(MenuCommand::TogglePause);
-        assert!(closed());
-        rig.ui.set_by_gamepad(true);
-        pad(MenuCommand::Activate);
-        assert!(rig.ui.get_folders().showing);
-
         // The other player goes on, and the game gets the keys.
         see(Phase::Playing);
         assert!(closed() && !rig.ui.get_room().menu);

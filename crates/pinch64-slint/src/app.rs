@@ -1346,9 +1346,11 @@ impl Desktop {
     }
 
     fn project(&mut self, ui: &AppWindow) {
-        // The list covers a question about lost progress, and the game that
-        // the other player of a room went on with.
-        let covers = self.losing() || self.view.phase == Phase::Playing;
+        // The list covers a question about lost progress, the game that the
+        // other player of a room went on with, and a player that stopped.
+        let covers = self.losing()
+            || self.view.phase == Phase::Playing
+            || self.view.problem == Problem::Worker;
         if self.folders.showing() && (self.closing || covers) {
             self.folders.abandon();
             self.picking = false;
