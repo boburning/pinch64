@@ -409,7 +409,10 @@ merge. This does not change the live pre-merge gate. Retargeted PRs, expired or
 unavailable logs, unfamiliar checkout output, contradictory records and incomplete
 history remain unconfirmed and need explicit assessment through the existing
 connector route. Logs may require authenticated Actions read access even for a
-public repository. No additional credential or permanent evidence store is needed.
+public repository. The helper checks local `gh api --help` for escape-sequence
+support and opts in only for captured job logs. It keeps the log out of terminal
+output and checks the original checkout records without stripping formatting.
+No additional credential or permanent evidence store is needed.
 
 Keep claims, checkpoints and acceptance evidence in scoped issue/PR comments.
 Reuse the matching checkpoint when appropriate and preserve links to earlier
