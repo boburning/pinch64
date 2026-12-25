@@ -6,12 +6,17 @@
 #[cfg(target_os = "linux")]
 mod linux;
 
+#[cfg(windows)]
+mod windows;
+
 #[cfg(target_os = "linux")]
 pub use linux::Registration;
+#[cfg(windows)]
+pub use windows::Registration;
 
 /// Which copy of Pinch64 the file manager has.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub enum Listed {
     #[default]
     Nowhere,
@@ -22,17 +27,21 @@ pub enum Listed {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+// No system gives all of these.
+#[allow(dead_code)]
 pub enum Done {
     /// A double-click opens the player.
     Opens,
     /// Another application stays the default.
     Offered,
+    /// Nothing opens them yet. Windows leaves that to whoever uses it.
+    Unchosen,
     Removed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+// No system gives all of these.
+#[allow(dead_code)]
 pub enum Failure {
     /// The desktop's own tools are not installed.
     Tools,
@@ -48,10 +57,10 @@ pub enum Failure {
 }
 
 /// Nothing to offer on this system yet.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub enum Registration {}
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl Registration {
     pub fn new(_: &std::path::Path, _: bool) -> Option<Self> {
         None

@@ -94,6 +94,12 @@ pub fn application() -> Option<PathBuf> {
     file.is_file().then_some(file)
 }
 
+/// The file that starts this application again.
+#[cfg(windows)]
+pub fn application() -> Option<PathBuf> {
+    std::env::current_exe().ok()
+}
+
 /// The folder that the player keeps the application in: where the AppImage
 /// is, the top of an extracted Linux archive, or else the program's folder.
 fn package(program: &Path, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {

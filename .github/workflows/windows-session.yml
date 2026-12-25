@@ -8,7 +8,8 @@ on:
   pull_request:
     paths:
       - ".github/workflows/windows-session.yml"
-      # Launcher, WinRT contrast, display power, OLE and Windows drives.
+      # Launcher, WinRT contrast, display power, OLE, Windows drives and
+      # "Open with" in the registry.
       - "crates/pinch64-slint/src/main.rs"
       - "crates/pinch64-slint/src/startup.rs"
       - "crates/pinch64-slint/src/failure.rs"
@@ -16,6 +17,9 @@ on:
       - "crates/pinch64-slint/src/contrast/system.rs"
       - "crates/pinch64-slint/src/awake.rs"
       - "crates/pinch64-slint/src/awake/windows.rs"
+      - "crates/pinch64-slint/src/open_with.rs"
+      - "crates/pinch64-slint/src/open_with/windows.rs"
+      - "crates/pinch64-slint/src/open_with/windows/tests.rs"
       - "crates/pinch64-slint/src/app/drop_site.rs"
       - "crates/pinch64-slint/src/app/drop_site/ole.rs"
       - "crates/pinch64-slint/src/app/setup/folder.rs"
@@ -73,6 +77,7 @@ jobs:
             'surface_tests::visibility_tests::compact_games_folder_reveals_each_action'
             'app::drop_site::ole::tests::move_only_never_opens_and_copy_is_the_only_success_reply'
             'app::drop_site::ole::tests::replacing_the_target_keeps_legacy_file_drops_off_across_style_changes'
+            'open_with::windows::tests::windows_lists_it_and_keeps_the_default'
             'app::room::tests::closing_a_room_waits_for_a_save_or_confirmation'
           )) {
             if ((@($results) -ceq "test $case ... ok").Count -ne 1) { throw "Expected one pass for $case" }

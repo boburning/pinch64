@@ -4486,6 +4486,12 @@ fn open_with_row_on_home() {
             "Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). Another application still opens them by default.",
         ),
         (
+            OpenWithState::This,
+            OpenWithStep::Unchosen,
+            stop,
+            "Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). To open them with a double-click, choose Pinch64 there as the app to always use.",
+        ),
+        (
             OpenWithState::Nowhere,
             OpenWithStep::Removed,
             open,
@@ -4539,6 +4545,20 @@ fn open_with_row_on_home() {
             assert_eq!(shown(text), 2, "{text}");
         }
     }
+    // Where there is no folder to look at.
+    ui.set_open_with(OpenWithView {
+        state: OpenWithState::Other,
+        step: OpenWithStep::Failed,
+        ..Default::default()
+    });
+    settle();
+    let later = "Couldn’t change which applications open N64 files. Try again later.";
+    assert_eq!(shown(later), 2);
+    ui.set_open_with(OpenWithView {
+        state: OpenWithState::Other,
+        step: OpenWithStep::Failed,
+        folder: "/apps".into(),
+    });
     // It stays on Home after a game, but isn't said again.
     ui.set_screen(home(false));
     settle();
