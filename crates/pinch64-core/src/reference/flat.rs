@@ -78,6 +78,10 @@ pub struct Contract {
     pub data_fill_instructions: u32,
     /// Cost of an RSP word in half CPU ticks. At least 1.
     pub rsp_half_ticks: u32,
+    /// How much of the RDP's time after issue a triangle, or a rectangle
+    /// outside fill cycle, takes, in percent. At most 100, which is what the
+    /// reference machine charges.
+    pub drawing_percent: u32,
 }
 
 impl Contract {
@@ -87,6 +91,7 @@ impl Contract {
             && self.fill_instructions <= 1 << 16
             && self.data_fill_instructions <= 1 << 16
             && self.rsp_half_ticks != 0
+            && self.drawing_percent <= 100
     }
 }
 
@@ -98,6 +103,7 @@ impl Default for Contract {
             fill_instructions: 44,
             data_fill_instructions: 44,
             rsp_half_ticks: 3,
+            drawing_percent: 100,
         }
     }
 }
@@ -389,6 +395,11 @@ impl FlatMode {
             hash.update(self.contract.fill_instructions.to_be_bytes());
             hash.update(self.contract.data_fill_instructions.to_be_bytes());
             hash.update(self.contract.rsp_half_ticks.to_be_bytes());
+            // Absent at the reference cost, so earlier digests still hold.
+            if self.contract.drawing_percent != 100 {
+                hash.update(b"DRAW\0");
+                hash.update(self.contract.drawing_percent.to_be_bytes());
+            }
             // Where a slice that is over ended does not matter, and a drawing
             // pause can move it.
             let rest = self.slice_end.saturating_sub(now.ticks());
@@ -664,10 +675,29 @@ impl Machine {
         self.flat_mode.engaged
     }
 
+    /// The timing contract that the runtime has, or will take over with. It
+    /// is a snapshot's own after a restore.
+    pub fn flat_contract(&self) -> Contract {
+        self.flat_mode.contract
+    }
+
+    /// Give the RDP the contract's drawing time while the runtime runs the
+    /// guest, and the reference one otherwise. Due when either changes.
+    fn set_drawing_time(&mut self) {
+        let percent = self
+            .flat_mode
+            .engaged
+            .then_some(self.flat_mode.contract.drawing_percent);
+        if let Some(dp) = &mut self.dp {
+            dp.set_drawing_percent(percent);
+        }
+    }
+
     /// Restore replaced the machine state.
     /// A snapshot keeps the contract that it was taken under.
     pub(crate) fn flat_restored(&mut self, mode: FlatMode) {
         self.flat_mode = mode;
+        self.set_drawing_time();
         if let Some(flat) = self.flat.as_mut() {
             flat.inexact_missing = self.flat_mode.may_miss_inexact();
         }
@@ -721,6 +751,7 @@ impl Machine {
             data: vec![0; DATA_LINES],
             position: self.flat_mode.position,
         };
+        self.set_drawing_time();
         if let Some(flat) = self.flat.as_mut() {
             flat.stats.engaged_at = Some(now);
         }
@@ -768,6 +799,7 @@ impl Machine {
             position: self.flat_mode.position,
             ..FlatMode::default()
         };
+        self.set_drawing_time();
         self.reschedule_devices();
         self.idle_hint = false;
         let now = self.cpu.time.ticks();

@@ -170,7 +170,8 @@ impl Options {
     /// `PINCH64_HYBRID_CPU=QUARTER_TICKS` (4 or more),
     /// `PINCH64_HYBRID_FILL=INSTRUCTIONS`,
     /// `PINCH64_HYBRID_DATA_FILL=INSTRUCTIONS`, `PINCH64_HYBRID_RSP=HALF_TICKS`
-    /// and `PINCH64_HYBRID_EVERY_LAP=1`.
+    /// (1 or more), `PINCH64_HYBRID_DRAWING=PERCENT` (0 to 100) and
+    /// `PINCH64_HYBRID_EVERY_LAP=1`.
     /// `None` when the runtime is not requested.
     pub fn from_environment() -> Option<Self> {
         let mode = std::env::var("PINCH64_HYBRID").ok()?;
@@ -199,6 +200,9 @@ impl Options {
         }
         if let Some(cost) = number("PINCH64_HYBRID_RSP") {
             contract.rsp_half_ticks = cost;
+        }
+        if let Some(percent) = number("PINCH64_HYBRID_DRAWING") {
+            contract.drawing_percent = percent;
         }
         Some(Self {
             prepare,

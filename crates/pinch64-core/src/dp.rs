@@ -567,6 +567,11 @@ pub(crate) struct Dpc {
     publish_requested: bool,
     /// FREEZE's hold on work scheduled before it set.
     hold: freeze::Hold,
+    /// `Contract::drawing_percent` while the research runtime runs the guest,
+    /// whose own state holds it.
+    #[cfg(feature = "flat-runtime")]
+    #[serde(skip)]
+    drawing_percent: Option<u32>,
 }
 
 /// A device DMA transfer that may still access RDRAM: its physical start
@@ -638,6 +643,12 @@ impl From<Submitter> for Source {
 }
 
 impl Dpc {
+    /// Work submitted from here on takes this part of [`raster`]'s time.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn set_drawing_percent(&mut self, percent: Option<u32>) {
+        self.drawing_percent = percent;
+    }
+
     pub(crate) fn restoration_record(&self) -> Option<RdpStateRecord<'_>> {
         if self.output_pending() || self.output_deferred() {
             return None;

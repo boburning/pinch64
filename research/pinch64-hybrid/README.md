@@ -66,6 +66,7 @@ runs on the unchanged core. From then on:
 | CPU time | For every title: one CPU tick per instruction that this crate runs (`PINCH64_HYBRID_CPU`, in quarter ticks, at least 4), the time of 44 instructions for each instruction cache line filled (`PINCH64_HYBRID_FILL`) and for each data cache line (`PINCH64_HYBRID_DATA_FILL`), and the clocks beyond the first that the core charges for these: an integer multiply or divide, a floating-point operation, with its short cases for zero and powers of two, a load whose register the next word names, a store before another load or store, and CACHE operations by whether a store changed the line. None of this is fitted to a game. Accu64 measures 44 ticks for an instruction fill. For a data fill the core charges about 34 to 48, by the memory row and whether a changed line is written back, and 43 on average over the first fields of 57 games. The line records are 16 KiB in lines of 32 bytes and 8 KiB in lines of 16 bytes, direct mapped, indexed by virtual address and tagged by physical address. They hold no contents, only whether a store changed a data line. CACHE takes the lines that it invalidates out of them, and puts in the one that it creates. Simpler than the core: uncached code and data count as cached, and a changed line that a fill replaces costs nothing more. Index Writeback Invalidate of a changed line takes 17 clocks, what each of a row of them does, where one alone takes 10. Fill I takes one tick and fills nothing. No wait is counted between floating-point instructions that depend on each other, for a floating-point register just loaded, in a delay slot or at the end of a page. A load or store waits for the next word even if that word's line is not held yet. The write buffer never fills. Parts of a tick are carried to the next instruction. An instruction that takes the reference step pays the core's own cost, without cache fills or a wait for the next word. That covers devices, COP0, LL, SC and refused floating-point cases. A CPU that only waits for an interrupt goes on to the next edge, which can be past the slice's end, and uses up its request at an instruction a tick. |
 | Interleaving | The CPU runs a slice of up to 3,072 ticks (`PINCH64_HYBRID_SLICE`), ending early at a timer, video line, interrupt, transfer completion or audio buffer end. Then the RSP runs to the same time, then the devices due by then act. An instruction that needs the reference step first brings the RSP and the devices to the CPU's time, and ends the slice. One that only the CPU can see does neither, unless it lets a waiting interrupt in: a read of Count, a word move of Index, EntryLo0, EntryLo1, PageMask, EntryHi, Status or EPC, TLBR, TLBWI, TLBP, ERET, a refused COP1 operation, and a load or store of MI_INTR_MASK. |
 | RSP | 1.5 ticks for each word (`PINCH64_HYBRID_RSP`, in half ticks), with no pipeline or stalls. SP DMA copies at once and is never busy. |
+| Drawing time | What the core charges. `PINCH64_HYBRID_DRAWING=PERCENT`, 0 to 100, keeps only that part of the RDP's time after issue for triangles and for rectangles outside fill cycle, to the nearest tick for each. Fills, uploads, syncs and each command's own time stay. The core charges the whole while it runs the guest, before the takeover and when it has the guest back. |
 | Memory | Coherent. Neither cache holds data, so CACHE only checks its address and changes the line records. |
 | FPU | Bit-exact results and exceptions, except for Inexact. While its exception is off, no operation sets its cause or flag, whether this crate or a reference step runs it. FCSR then does not depend on which of them did. |
 | Drawing | Deferred RDP output never changes guest time. An access that needs it pauses the burst, the host draws, and the same slice goes on. |
@@ -212,6 +213,15 @@ cargo build --release -p pinch64-headless --features rdp,native-rsp,hybrid
 python3 -I research/pinch64-hybrid/tools/native_trial.py --binary target/release/pinch64 \
   --map MAP.toml --image IMAGE --work DIR ROM -- --render --route FILE --fields N
 ```
+
+`--drawing-percent N` and `--rsp-half-ticks N` set `PINCH64_HYBRID_DRAWING` and
+`PINCH64_HYBRID_RSP` for all of its runs. It takes no setting from the
+environment, and gives no verdict if a run reports another contract.
+
+The JSON report of `cartridge run` has `flat_contract`, with every value of the
+contract that the machine had at the end, unless that is the one described
+above. A state file brings the contract that it was saved under, and the
+variables do not change that.
 
 A function's words are compared with RDRAM in parts of up to 1,024. One word
 that differs leaves its whole part to the interpreter, so a map whose

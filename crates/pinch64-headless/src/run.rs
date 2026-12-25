@@ -2550,6 +2550,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if !options.vi_gamma_dither {
                 json["vi_gamma_dither"] = false.into();
             }
+            // Likewise, only when the runtime has a contract other than its own.
+            #[cfg(feature = "hybrid")]
+            {
+                let contract = session.machine().flat_contract();
+                if contract != Default::default() {
+                    json["flat_contract"] = serde_json::json!(contract);
+                }
+            }
             if let Some(report) = checkpoint_report {
                 json["roundtrip"] = report;
             }

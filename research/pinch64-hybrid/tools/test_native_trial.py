@@ -91,6 +91,9 @@ STUB = """#!{python}
 import json, os, sys, time
 from pathlib import Path
 said, mode = os.environ.get("STUB", ""), os.environ.get("PINCH64_HYBRID")
+drawing, rsp = (os.environ.get("PINCH64_HYBRID_" + name) for name in ("DRAWING", "RSP"))
+with open(sys.argv[0] + ".runs", "a") as runs:
+    print(mode, drawing, rsp, file=runs)
 if "native-build" in sys.argv:
     Path(sys.argv[-1]).mkdir(exist_ok=True)
     print("Built")
@@ -118,12 +121,22 @@ else:
         time.sleep(60)
     if control and said == "no control":
         os.kill(os.getpid(), 9)
-    print(json.dumps(dict(state_digest="b" if control and said == "other control" else "a")))
+    report = dict(state_digest="b" if control and said == "other control" else "a")
+    if (drawing, rsp) != ("100", "3") and said != "old build":
+        report["flat_contract"] = dict(drawing_percent=int(drawing), rsp_half_ticks=int(rsp))
+    if share and said == "one run":
+        report.pop("flat_contract")
+    print(json.dumps(report))
 """
 
 
 class Command(unittest.TestCase):
-    def run_tool(self, said):
+    def run_tool(self, said, *options):
+        done, self.runs = self.start_tool(said, *options)
+        self.assertTrue(done.stdout, done.stderr)
+        return done.returncode, json.loads(done.stdout)
+
+    def start_tool(self, said, *options):
         with tempfile.TemporaryDirectory() as directory:
             here = Path(directory)
             stub = here / "stub"
@@ -136,15 +149,45 @@ class Command(unittest.TestCase):
             done = subprocess.run(
                 [sys.executable, "-I", str(Path(__file__).with_name("native_trial.py")),
                  "--binary", str(stub), "--map", str(here / "map"), "--image",
-                 str(here / "image"), "--work", str(here / "work"), str(here / "image")],
-                capture_output=True, text=True, check=False, env=os.environ | {"STUB": said})
-            self.assertTrue(done.stdout, done.stderr)
-            return done.returncode, json.loads(done.stdout)
+                 str(here / "image"), "--work", str(here / "work"), *options,
+                 str(here / "image")],
+                capture_output=True, text=True, check=False,
+                env=os.environ | {"STUB": said, "PINCH64_HYBRID_DRAWING": "7",
+                                  "PINCH64_HYBRID_RSP": "9"})
+            runs = here / "stub.runs"
+            return done, runs.read_text().splitlines() if runs.exists() else []
 
     def test_a_good_trial_passes_with_a_ratio(self):
         status, report = self.run_tool("")
         self.assertEqual((status, report["passed"]), (0, True))
         self.assertEqual(report["interpreted_over_compiled"], 1.0)
+        # Not what the environment has.
+        self.assertIsNone(report["flat_contract"])
+        self.assertEqual(self.runs, ["None None None", "rsp 100 3", "native 100 3",
+                                     "native 100 3", "rsp 100 3"])
+
+    def test_every_run_gets_the_contract(self):
+        status, report = self.run_tool("", "--drawing-percent", "50", "--rsp-half-ticks", "1")
+        self.assertEqual((status, report["passed"]), (0, True))
+        self.assertEqual(report["flat_contract"], {"drawing_percent": 50, "rsp_half_ticks": 1})
+        self.assertEqual(report["interpreted_over_compiled"], 1.0)
+        # Building takes none. Then the two runs, the replay and the control.
+        self.assertEqual(self.runs, ["None None None", "rsp 50 1", "native 50 1",
+                                     "native 50 1", "rsp 50 1"])
+
+    def test_a_run_without_the_contract_gives_no_verdict(self):
+        for said in ("old build", "one run"):
+            with self.subTest(said):
+                done, _ = self.start_tool(said, "--drawing-percent", "50")
+                self.assertEqual((done.returncode, done.stdout), (2, ""))
+                self.assertIn("reported drawing_percent 100, not 50", done.stderr)
+
+    def test_a_contract_out_of_range_is_refused(self):
+        for option, value in (("--drawing-percent", "101"), ("--drawing-percent", "-1"),
+                              ("--rsp-half-ticks", "0")):
+            with self.subTest(option=option, value=value):
+                done, runs = self.start_tool("", f"{option}={value}")
+                self.assertEqual((done.returncode, runs), (2, []))
 
     def test_a_bad_control_changes_no_verdict(self):
         for said in ("silent control", "no control", "other control", "[]", "null",

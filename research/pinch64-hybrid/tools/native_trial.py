@@ -3,13 +3,18 @@
 """Try one game's compiled functions against the interpreter, for gate A2.
 
     native_trial.py --binary PINCH64 --map MAP.toml --image IMAGE --work DIR
-        ROM -- RUN-OPTIONS
+        [--drawing-percent N] [--rsp-half-ticks N] ROM -- RUN-OPTIONS
 
 IMAGE is what the map's offsets refer to: the cartridge image or a derived
 one. ROM is what runs. RUN-OPTIONS go to `cartridge run`, such as
 `--render --route FILE --fields N`. DIR must be new or empty, except that
 `functions` in it may be there from an earlier trial. PINCH64 needs the
 features `rdp,native-rsp,hybrid`.
+
+Every run gets the same timing contract. --drawing-percent (0 to 100) is
+PINCH64_HYBRID_DRAWING and --rsp-half-ticks (1 or more) PINCH64_HYBRID_RSP.
+No setting comes from the environment. The output's `flat_contract` is what
+the runs reported: null for the runtime's own contract.
 
 1. Compile the map's functions.
 2. Run ROM interpreted and write a bus log, with its identity apart from it.
@@ -43,6 +48,9 @@ import time
 HERE = Path(__file__).resolve().parent
 # Gate A2's, in percent.
 THRESHOLD = 95
+# The settings a trial can have: variable and the runtime's own value.
+CONTRACT = {"drawing_percent": ("PINCH64_HYBRID_DRAWING", 100),
+            "rsp_half_ticks": ("PINCH64_HYBRID_RSP", 3)}
 
 
 class Stop(Exception):
@@ -54,6 +62,15 @@ def environment(**settings):
     kept = {name: value for name, value in os.environ.items()
             if not name.startswith(("PINCH64_HYBRID", "PINCH64_BUS_LOG", "PINCH64_FIELD"))}
     return kept | {name: str(value) for name, value in settings.items()}
+
+
+def check_contract(report, wanted):
+    """Refuse a run whose report has not the contract that was asked for. A
+    report leaves out the runtime's own."""
+    said = report.get("flat_contract") or {}
+    for name, (_, usual) in CONTRACT.items():
+        if said.get(name, usual) != wanted[name]:
+            raise Stop(f"a run reported {name} {said.get(name, usual)}, not {wanted[name]}")
 
 
 def thread_seconds(errors, binary):
@@ -122,9 +139,16 @@ def main():
     parser.add_argument("--image", required=True, type=Path)
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--keep-log", action="store_true")
+    parser.add_argument("--drawing-percent", type=int, choices=range(101), metavar="N",
+                        default=CONTRACT["drawing_percent"][1])
+    parser.add_argument("--rsp-half-ticks", type=int, metavar="N",
+                        default=CONTRACT["rsp_half_ticks"][1])
     parser.add_argument("rom", type=Path)
     parser.add_argument("options", nargs="*")
     arguments = parser.parse_args()
+    if arguments.rsp_half_ticks < 1:
+        parser.error("--rsp-half-ticks is at least 1")
+    contract = {name: getattr(arguments, name) for name in CONTRACT}
     work, binary = arguments.work, arguments.binary
     work.mkdir(parents=True, exist_ok=True)
     try:
@@ -162,13 +186,16 @@ def main():
 
         log, identity = work / "bus.log", work / "identity"
         rsp = {"PINCH64_HYBRID_COMPILER": "cranelift"}
+        rsp |= {variable: contract[name] for name, (variable, _) in CONTRACT.items()}
         began = time.monotonic()
         interpreted = play("interpreted", PINCH64_HYBRID="rsp", PINCH64_BUS_LOG=log,
                            PINCH64_BUS_LOG_IDENTITY=identity, **rsp)
         took = time.monotonic() - began
+        check_contract(interpreted[1], contract)
         native = {"PINCH64_HYBRID": "native",
                   "PINCH64_HYBRID_FUNCTIONS": work / "functions", **rsp}
         compiled = play("compiled", PINCH64_HYBRID_SHARE=work / "share.json", **native)
+        check_contract(compiled[1], contract)
         replay = subprocess.run(
             [binary, "cartridge", "bus-replay", "--identity", str(identity), str(log)],
             text=True, capture_output=True, env=environment(**native), check=False)
@@ -200,6 +227,7 @@ def main():
         "format": "pinch64-native-trial", "version": 1, "passed": passed,
         "conditions": conditions, "threshold_percent": THRESHOLD,
         "compiled_percent": round(100 * share["compiled"] / max(share["retired"], 1), 4),
+        "flat_contract": facts["compiled"].get("flat_contract"),
         "share": share, "functions_run": len(functions), "plan": plan, "built": built,
         "recording": facts["identity"],
         "replay_ran": dict(zip(("compiled", "interpreted"), facts["replay_ran"])),
