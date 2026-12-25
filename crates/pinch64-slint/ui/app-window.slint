@@ -22,6 +22,8 @@ import { ControlsPanel, KeyboardAction, KeyboardPanel, KeyboardStatus, KeyboardV
 export { KeyboardAction, KeyboardStatus, KeyboardView }
 import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel, GamepadStatus, GamepadView } from "gamepad-panel.slint";
 export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
+import { Typing, TypingPanel } from "typing.slint";
+export { Typing }
 import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
 export { ReportAction, ReportStep, ReportView }
 import { RoomAction, RoomBegin, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomSlow, RoomStep } from "room-panel.slint";
@@ -251,7 +253,11 @@ export component AppWindow inherits Window {
     in property <[StandardListViewItem]> folder-rows;
     callback folder-action(FolderAction, int, string);
     // The key that is being pressed stands for a gamepad's button.
-    in property <bool> by-gamepad;
+    in-out property <bool> by-gamepad <=> Typing.by-gamepad;
+    // The page with the text field can go away while the keyboard is open.
+    out property <bool> typing: Typing.open && !root.screen.modal && !root.folders.showing
+        && (root.library.showing || root.configuring || root.setting-room);
+    changed typing => { if (!root.typing) { Typing.open = false; } }
     // Newest first. Opening one is like choosing its file again.
     in property <[RecentGame]> recent-games;
     // After Forget, the row to focus, or -2 for Open game, which also takes
@@ -1089,6 +1095,14 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
+                    }
+                }
+                if root.typing : Rectangle {
+                    background: Theme.background;
+                    TouchArea { scroll-event(event) => { return accept; } }
+                    TypingPanel {
+                        width: min(stage.width - 16px, max(560px, 32rem));
+                        height: min(stage.height - 16px, max(360px, 22rem));
                     }
                 }
                 // Over the page that asked, which can't be used meanwhile.

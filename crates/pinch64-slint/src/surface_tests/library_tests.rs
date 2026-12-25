@@ -1069,3 +1069,77 @@ fn a_gamepad_saves_a_report_in_the_folder_it_chooses() {
     assert_eq!(folder.read_dir().unwrap().count(), 2);
     app::Desktop::finish(app).unwrap();
 }
+
+#[test]
+fn a_gamepad_types_a_search() {
+    use pinch64_player::MenuCommand::{
+        Activate, Next, Previous, ScrollDown, ScrollUp, TogglePause,
+    };
+    use pinch64_player::{Pending, Phase};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let games = directory.path().join("games");
+    std::fs::create_dir(&profile).unwrap();
+    std::fs::create_dir(&games).unwrap();
+    for (number, name) in ["Alpha 2.z64", "Beta.z64"].iter().enumerate() {
+        let mut rom = ROM.to_vec();
+        rom[0x1010] ^= number as u8;
+        std::fs::write(games.join(name), rom).unwrap();
+    }
+    pinch64_player::save_folder(&profile, &games, None).unwrap();
+    let (ui, app) = connect(&profile);
+    button(&ui, "Games folder…").invoke_accessible_default_action();
+    checked(&ui, LibraryStatus::Ready);
+    assert_eq!(rows(&ui).len(), 2);
+    let press = |commands: &[_]| {
+        for command in commands {
+            app::menu::navigate(&ui, Phase::Home, Pending::None, vec![*command]);
+            settle();
+        }
+    };
+    let typing = || ui.get_typing();
+    let text = || ui.global::<crate::Typing>().get_text();
+
+    // Cancel leaves the field as it was, with the focus.
+    press(&[Previous, Activate]);
+    assert!(typing());
+    press(&[ScrollDown, Activate]);
+    assert_eq!(text(), "a");
+    press(&[TogglePause]);
+    assert!(!typing() && rows(&ui).len() == 2);
+
+    // It starts on Q again. A row goes around, and so do the columns. The
+    // row below the letters has four wide keys.
+    press(&[Activate, ScrollDown, Activate, Previous, Activate]);
+    assert_eq!(text(), "a-");
+    press(&[Next, ScrollDown, ScrollDown, Next, Activate]);
+    assert_eq!(text(), "a");
+    press(&[Previous, Activate, ScrollDown, Activate]);
+    assert_eq!(text(), "a 2");
+    // A real keyboard types into it too.
+    key(&ui, Key::Backspace);
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: "2".into() });
+    key(&ui, Key::Shift);
+    assert_eq!(text(), "a 2");
+    // Done searches and goes to the games.
+    press(&[ScrollUp, Previous, Activate]);
+    assert!(!typing());
+    assert_eq!(rows(&ui), ["Alpha 2.z64"]);
+
+    // Return on a real keyboard still goes from the field to the list.
+    key(&ui, Key::Backtab);
+    key(&ui, Key::Return);
+    assert!(!typing());
+
+    // It goes away with its page.
+    press(&[Previous, Activate]);
+    assert!(typing());
+    assert_eq!(text(), "a 2");
+    ui.invoke_library_action(LibraryAction::Back, 0, ui.get_library().key);
+    settle();
+    assert!(!typing());
+    app::Desktop::finish(app).unwrap();
+}

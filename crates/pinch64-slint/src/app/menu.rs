@@ -4,7 +4,7 @@ use pinch64_player::speed::Hotkey;
 use pinch64_player::{MenuCommand, Pending, Phase};
 use slint::platform::{Key, WindowEvent};
 use slint::winit_030::winit::keyboard::ModifiersState;
-use slint::{ComponentHandle, Model};
+use slint::{ComponentHandle, Model, SharedString};
 
 use crate::{AppWindow, ProgressView, SetupPage};
 
@@ -52,6 +52,26 @@ pub(crate) fn move_focus(ui: &AppWindow, forward: bool) {
     press(ui, key);
 }
 
+/// The text after one more key: a character, or Backspace. Slint names the
+/// other keys by control characters or ones for private use.
+fn typed(text: &str, key: &str) -> SharedString {
+    let mut text = text.to_owned();
+    if key == SharedString::from(Key::Backspace).as_str() {
+        text.pop();
+    } else if !key
+        .chars()
+        .any(|key| key.is_control() || ('\u{e000}'..='\u{f8ff}').contains(&key))
+    {
+        text.push_str(key);
+    }
+    text.into()
+}
+
+pub(super) fn connect_typing(ui: &AppWindow) {
+    ui.global::<crate::Typing>()
+        .on_typed(|text, key| typed(&text, &key));
+}
+
 fn press(ui: &AppWindow, key: Key) {
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
@@ -81,6 +101,7 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                 // The list of games takes the arrows, and its page the rest.
                 || ui.get_library().showing
                 || ui.get_folders().showing
+                || ui.get_typing()
                 || ui.get_report().step != crate::ReportStep::Closed
                 || progress.question != crate::Question::None
                 || matches!(
@@ -93,6 +114,17 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                 )
         };
         let key = match (pending, phase, command) {
+            // The keyboard on the screen has rows and columns.
+            (Pending::None, Phase::Paused | Phase::Interrupted, MenuCommand::Previous)
+                if ui.get_typing() =>
+            {
+                Key::LeftArrow
+            }
+            (Pending::None, Phase::Paused | Phase::Interrupted, MenuCommand::Next)
+                if ui.get_typing() =>
+            {
+                Key::RightArrow
+            }
             (
                 Pending::None,
                 Phase::Playing | Phase::Paused | Phase::Interrupted,

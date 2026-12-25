@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { Theme } from "theme.slint";
+import { Typing } from "typing.slint";
 
 // Fluent's editor stays light until the desktop reports a color scheme, and
 // does not tell when an input method is composing.
@@ -32,6 +33,18 @@ export component SearchField inherits Rectangle {
     public function clear() {
         input.text = "";
         root.edited("");
+    }
+
+    // A gamepad can't type here, so it gets a keyboard on the screen.
+    private property <int> answered: Typing.closed;
+    changed answered => {
+        if (Typing.field != root.label) { return; }
+        input.focus();
+        if (Typing.kept) {
+            input.text = Typing.text;
+            root.edited(input.text);
+            root.leave();
+        }
     }
 
     forward-focus: input;
@@ -84,6 +97,10 @@ export component SearchField inherits Rectangle {
             }
             edited => { root.edited(self.text); }
             key-pressed(event) => {
+                if (event.text == Key.Return && Typing.by-gamepad) {
+                    Typing.start(root.label, input.text);
+                    return accept;
+                }
                 if (!root.composing && (event.text == Key.DownArrow || event.text == Key.Return)) {
                     if (!event.repeat) {
                         if (event.text == Key.Return) { root.submit(); } else { root.leave(); }

@@ -361,6 +361,7 @@ impl Desktop {
             }
         });
         let (state, window) = weak();
+        menu::connect_typing(ui);
         ui.on_folder_action(move |action, row, key| {
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
                 Self::folder_action(&state, &ui, action, row, &key);
