@@ -1288,6 +1288,14 @@ guest, so it changes no other part of the report.
 (repeatable) adds the SHA-256 of a guest physical range after the last
 request. It reads RDRAM as the VI, RDP and DMA see it, so dirty CPU data-cache
 lines are not included. The command also prints the machine state digest.
+`--memory-out FILE` writes the bytes that the digest covers to a new file.
+It needs exactly one `--memory`. JSON `memory_written` and the text line
+`Memory file written` say whether it was written; a range that is not
+observable guest memory writes no file and fails the run. Like the digest,
+the file is written however the run ended, so check the exit status too. The file is
+guest memory, so one from a private game is private.
+[`derived_image.py`](../tools/bench/README.md#derive-an-image-from-guest-memory)
+joins such dumps to a cartridge image.
 
 `--code-record FILE` writes the run's observed code as JSON lines, ordered by
 guest ticks: each `load` names a cartridge-to-RDRAM PI DMA (`cartridge`,
@@ -2127,7 +2135,7 @@ them applied, and `written` when export was requested) with `--sd-card`,
 drive with them applied, and `written` when export was requested) with
 `--disk`, `--disk-change` or `--disk-out`, `disk_changes` after a `--disk-change`,
 `disk_drive` (`ipl_sha256`) with a 64DD attached,
-and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, `code_replay_out` after a written `--code-replay-out`, `code_verify` with `--code-verify`, and `retire_record` with `--retire-record`.
+and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, `code_replay_out` after a written `--code-replay-out`, `code_verify` with `--code-verify`, `retire_record` with `--retire-record`, and `memory_written` with `--memory-out`.
 `--state` adds `state` (`before_request`, `bytes`, `sha256`), `--state-out`
 adds `states[]` (`before_request`, `status`, and `bytes` and `sha256` once
 written), `--shots` adds `shots[]` (`request`, `file`, `signature`) and
