@@ -281,8 +281,9 @@ pub struct FlatStats {
     /// does not mean that FCSR is what hardware has, since Inexact of the
     /// engine's own operations never was in it. A kernel that saves FCSR for a
     /// thread switch counts too, and so may a read after an operation of the
-    /// engine cleared the cause, or the first after a restore. Reads by the
-    /// reference machine, once it takes over, do not count.
+    /// engine cleared the cause, and every read between a restore and the next
+    /// write of FCSR. Reads by the reference machine, once it takes over, do
+    /// not count.
     pub inexact_reads: u64,
     pub idle_ticks: u64,
     pub slices: u64,
@@ -626,7 +627,10 @@ impl Machine {
     /// Panics if a field of `contract` is out of the range it documents.
     pub fn set_flat_engine(&mut self, engine: Box<dyn FlatEngine>, contract: Contract) {
         assert!(contract.valid(), "{contract:?}");
-        self.flat = Some(Box::new(Flat::new(engine, self.ram.len())));
+        let mut flat = Flat::new(engine, self.ram.len());
+        // In a state that it did not run up to, one may have been kept out.
+        flat.inexact_missing = self.flat_mode.engaged;
+        self.flat = Some(Box::new(flat));
         if !self.flat_mode.engaged {
             self.flat_mode.contract = contract;
         }

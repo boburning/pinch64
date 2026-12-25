@@ -3,12 +3,13 @@
 //! What a guest's CPU received from outside is logged, and replayed on a
 //! machine without devices.
 
-use pinch64_core::flat::{BusLog, Mismatch};
-use pinch64_core::{ExecutionExit, RunRequest, Snapshot, VirtualAddress};
-use pinch64_hybrid::bus;
+use pinch64_core::flat::{BusLog, Contract, Mismatch};
+use pinch64_core::{ExecutionExit, Machine, RunRequest, Snapshot, VirtualAddress};
+use pinch64_hybrid::{Hybrid, Options, bus};
 use sha2::{Digest, Sha256};
 
 mod image;
+use image::image;
 #[path = "image/switching.rs"]
 mod switching;
 use switching::{switching_answer, switching_guest};
@@ -215,6 +216,55 @@ fn a_reference_step_leaves_inexact_alone() {
     assert_eq!(machine(0), [0, 0x3eaa_aaab]);
     assert_eq!(machine(1), [1, 0x3eaa_aaaa]);
     assert_eq!(machine(2), [2, 0x3eaa_aaab]);
+}
+
+/// A snapshot does not say that an Inexact was kept out of FCSR before it. So
+/// a read after a restore counts, whether the runtime was there before the
+/// restore or came after it.
+#[test]
+fn a_read_after_a_restore_may_miss_an_inexact() {
+    let words = [
+        0x3c08_2000, // lui t0, 0x2000
+        0x4088_6000, // mtc0 t0, Status: COP1 on
+        0x3408_0001, // ori t0, zero, 1
+        0x44c8_f800, // ctc1 t0, FCSR: toward zero
+        0x3c08_3f80, // lui t0, 0x3f80
+        0x4488_0000, // mtc1 t0, f0: 1.0
+        0x3c08_4040, // lui t0, 0x4040
+        0x4488_1000, // mtc1 t0, f2: 3.0
+        0,
+        0x4602_0103, // div.s f4, f0, f2
+        0x2411_0000, // addiu s1, zero, 0
+        0x2412_0bb8, // addiu s2, zero, 3000
+        0x2631_0001, // pass: addiu s1, s1, 1
+        0x1632_fffe, // bne s1, s2, pass
+        0,
+        0x4448_f800, // cfc1 t0, FCSR
+        0x2416_0001, // addiu s6, zero, 1
+        0x1000_ffff, // b .
+        0,
+    ];
+    let reads = |machine: &mut Machine| machine.flat_engine().unwrap().1.inexact_reads;
+    let mut machine = start(&words);
+    while register(&machine, 18) != 3000 || register(&machine, 17) < 5 {
+        run(&mut machine, 50);
+    }
+    assert_eq!(reads(&mut machine), 0);
+    let bytes = machine.snapshot_bytes();
+    let mut before = start(&words);
+    before.restore(&Snapshot::from_bytes(&bytes, &before).unwrap());
+    let mut after = Machine::start_cartridge_ipl3(image(&words)).unwrap();
+    after.restore(&Snapshot::from_bytes(&bytes, &after).unwrap());
+    after.set_flat_engine(
+        Box::new(Hybrid::new(Options::default())),
+        Contract::default(),
+    );
+    for mut machine in [machine, before, after] {
+        while register(&machine, 22) != 1 {
+            run(&mut machine, 500);
+        }
+        assert_eq!(reads(&mut machine), 1);
+    }
 }
 
 #[test]
