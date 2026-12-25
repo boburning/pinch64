@@ -1222,7 +1222,9 @@ from retire records alone, before the bus log of that issue exists.
     section when it lies within 0x40000 bytes of them.
   - `call_elsewhere`: the address of a recorded call target, in a section
     that ran other code at that address. The reader excludes a function
-    by a call target's address, whatever ran there.
+    by a call target's address, whatever ran there. Only a function that
+    retired code on a record is split so. One that never ran loses
+    nothing known when the reader excludes it.
   - `retired`: the first word of retired code that no function holds. It
     goes when a function with another basis comes to hold it.
   - `after_function`: found by the sweep below.
@@ -1250,6 +1252,18 @@ from retire records alone, before the bus log of that issue exists.
   keeps only an unbroken row of functions up to it. After the last it
   looks at most 0x40000 bytes ahead. No sweep crosses image offset
   0x1000, where a cartridge's program begins.
+  - A block with a jump or branch into the middle of a mapped function
+    starts no function, since a function is entered at its first word.
+    When that function is the one that ends where the block begins, the
+    block joins it: a compiler may put a block of a function after its
+    return. Otherwise the block is in no function.
+  - Some compilers leave a second `jr ra` and `nop` after a function's
+    own, which nothing reaches. A section shows it when, of its
+    functions that a call gave, that do more than return and that end
+    in `jr ra` and `nop`, at least 1 in 20 and at least 20 are followed
+    by a `jr ra` and `nop` that no call goes to. There, a `jr ra` and
+    `nop` right after a `jr ra` and `nop` starts no function. The one
+    after it may.
 
 `provenance` is `observed` for `call` and `inferred` for the rest. The
 tool marks no function `validated`: it has no check for that. Both keys
@@ -1290,8 +1304,14 @@ Known limits:
   build of the same code that differs only in jump targets and in address
   halves after a `lui` is placed on the first, with relocations.
 - **`call_elsewhere` starts are the reader's rule, not the program's.**
-  Where many overlays share addresses they can be a large part of the
-  starts, and a key that lists real functions lacks them.
+  Where many overlays that ran share addresses they can be a large part
+  of the starts, and a key that lists real functions lacks them. A map
+  without them loses those functions to the reader's exclusion. Only a
+  reader that excludes by section as well as address ends that.
+- **A function that only returns, after a second return, is lost** when
+  it follows a function that has no second return in a section whose
+  compiler leaves them: the sweep then takes the function for the
+  second return and the second return for the function.
 - **A sweep cannot tell where a section's code ends** when other code
   follows it in the image. Its functions past that end are code of the
   image at addresses where it did not run. They are starts that no key
@@ -1301,8 +1321,10 @@ Known limits:
   case that only a two-entry jump table names, becomes an
   `after_function` start.
 - **Evidence of the rules.** They were tuned on the pinned libdragon
-  fixtures, whose compiler is newer than those of commercial games. No
-  commercial game had been mapped when this was written.
+  fixtures, whose compiler is newer than those of commercial games. The
+  rules for a second return, for a block that jumps into a function and
+  for functions that never ran came later, from the shapes of the starts
+  in maps of commercial games. No key was read for them.
 
 The public controls are in
 [`cartridge_run/retire.rs`](../../crates/pinch64-headless/tests/cartridge_run/retire.rs).

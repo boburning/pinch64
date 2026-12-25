@@ -301,6 +301,88 @@ class Build(unittest.TestCase):
         self.assertEqual((result["share"], result["functions"]["excluded"]), ("1/1", 0))
         self.assertEqual(summary["functions"]["call_elsewhere"], 1)
 
+    def test_a_function_that_did_not_run_is_not_split(self):
+        # The first overlay's second function never ran. A retired call
+        # went to word 10 of the second overlay, inside it. Excluding it
+        # costs nothing that a record shows, so no start is put there.
+        first = ([addiu(V0, A0, 0x100 + n) for n in range(6)] + [JR_RA, NOP]
+                 + [addiu(V0, A0, 0x180 + n) for n in range(6)] + [JR_RA, NOP])
+        _, second, _ = self.overlays()
+        image = image_of((0x2000, first), (0x3000, second))
+        run = 0x8010_0000
+        taken = record(image, ran(first, range(8), run) + ran(second, range(14), run),
+                       [(run, first[0]), (run, second[0]), (at(10, run), second[10])])
+        found, summary, _ = self.built(image, taken)
+        self.assertEqual(found, [
+            (0x2000, run, [(0, 8, "observed", "call"), (8, 16, "inferred", "after_function")]),
+            (0x3000, run, [(0, 10, "observed", "call"), (10, 14, "observed", "call")])])
+        self.assertEqual(summary["functions"]["call_elsewhere"], 0)
+
+    def doubled(self, dead):
+        """Twenty called functions, `dead` of them with a second return
+        that nothing reaches, then two functions that did not run: the
+        first with a second return."""
+        code, starts = [], []
+        for n in range(20):
+            starts.append(len(code))
+            code += [addiu(V0, A0, 0x400 + n), JR_RA, NOP] + [JR_RA, NOP] * (n < dead)
+        after = len(code)
+        code += [addiu(V0, A0, 0x500), JR_RA, NOP, JR_RA, NOP, addiu(V0, A0, 0x501), JR_RA, NOP]
+        image = image_of((ROM, code))
+        taken = record(image, ran(code, [start + n for start in starts for n in range(3)]),
+                       [(at(start), code[start]) for start in starts])
+        found, _, _ = self.built(image, taken)
+        (_, _, mapped), = found
+        self.assertEqual([(first, last) for first, last, _, basis in mapped if basis == "call"],
+                         [(start, start + 3) for start in starts])
+        return after, [(first, last) for first, last, _, basis in mapped
+                       if basis == "after_function"]
+
+    def test_a_second_return_begins_no_function_where_the_compiler_leaves_them(self):
+        # Two of the twenty called functions have a second return: this
+        # compiler leaves them. None is a function, after code that ran
+        # or after code that did not.
+        after, swept = self.doubled(2)
+        self.assertEqual(swept, [(after, after + 3), (after + 5, after + 8)])
+        # None of the called functions has one: the bare return is a
+        # function that only returns.
+        after, swept = self.doubled(0)
+        self.assertEqual(swept, [(after, after + 3), (after + 3, after + 5),
+                                 (after + 5, after + 8)])
+
+    def test_a_block_that_jumps_into_a_function_begins_none(self):
+        code = [
+            addiu(SP, SP, -24),    #  0 f
+            sw(RA, 20, SP),        #  1
+            addiu(V0, ZERO, 1),    #  2
+            addiu(V0, V0, 2),      #  3
+            addiu(V0, V0, 3),      #  4
+            addiu(V0, V0, 4),      #  5
+            lw(RA, 20, SP),        #  6
+            JR_RA,                 #  7
+            addiu(SP, SP, 24),     #  8
+            addiu(V0, V0, 7),      #  9 a block of f, after its return
+            jal(at(3)) ^ 1 << 26,  # 10 j to word 3
+            NOP,                   # 11
+            addiu(V0, ZERO, 9),    # 12 g
+            JR_RA,                 # 13
+            NOP,                   # 14
+            addiu(V0, V0, 8),      # 15 a block of f, after g
+            jal(at(3)) ^ 1 << 26,  # 16 j to word 3
+            NOP,                   # 17
+            addiu(V0, ZERO, 5),    # 18 h
+            JR_RA,                 # 19
+            NOP,                   # 20
+        ]
+        image = image_of((ROM, code))
+        taken = record(image, ran(code, range(9)), [(BASE, code[0])])
+        found, _, _ = self.built(image, taken)
+        # The block after f joins it. The block after g is of no function
+        # that ends there: it is left out. Neither begins a function.
+        self.assertEqual(found, [(ROM, BASE, [
+            (0, 12, "observed", "call"), (12, 15, "inferred", "after_function"),
+            (18, 21, "inferred", "after_function")])])
+
     def switch(self, rows):
         """A function that jumps through a table of `rows` case addresses."""
         code = [

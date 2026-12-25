@@ -42,7 +42,7 @@ Exit status: 0 when a map was written, 2 for usage or an input that cannot
 be read.
 """
 from array import array
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 import hashlib
 import json
@@ -83,6 +83,10 @@ LEAD, BETWEEN, TRAIL = range(3)
 FIRM = (False, True, "call")
 # The fewest words in a row that make a jump table.
 TABLE = 3
+# A second return after one function in this many shows a compiler that
+# leaves them.
+DOUBLED = 20
+CALLED = ("call", "call_in_code", "call_elsewhere")
 # `addiu sp, sp, -N` without its low 15 bits: the word that opens a frame.
 FRAME = 0x27BD_8000 >> 15
 
@@ -427,6 +431,39 @@ class Section:
             return None
         return max(seen) + 4, calls, through_register, ended, ragged
 
+    def bare(self, pc):
+        """Whether a return with an empty delay slot is at `pc`."""
+        return self.code(pc) == JR_RA and self.code(pc + 4) == 0
+
+    def doubled(self, ends):
+        """Whether this code's compiler leaves a second return after a
+        function's own. Of the functions that a call gave, that do more
+        than return and that end in a bare return, one in `DOUBLED` or
+        more is followed by a bare return that no call goes to."""
+        own = twice = 0
+        for start, end in ends.items():
+            if self.starts[start][2] in CALLED and end - start > 8 and self.bare(end - 8):
+                own += 1
+                twice += self.bare(end) and (end not in self.starts
+                                               or self.starts[end][2] not in CALLED)
+        return own >= DOUBLED and twice * DOUBLED >= own
+
+    def enters(self, start, end, before, spans):
+        """The functions that a jump or branch in `[start, end)` goes into
+        the middle of: `before`, the function that begins there and holds
+        the code up to `start`, or one of the sorted `spans`. A jump to a
+        function's first word is a call of it, and enters none."""
+        entered = set()
+        for pc in range(start, end, 4):
+            kind, target = classify(pc, self.code(pc) or 0)
+            if kind not in (BRANCH, ALWAYS, JUMP) or start <= target < end:
+                continue
+            if before is not None and before < target < start:
+                entered.add(before)
+            elif inside(spans, target):
+                entered.add(spans[bisect_right(spans, (target,)) - 1][0])
+        return entered
+
     def tables(self, start, bound):
         """The targets after `start` and before `bound` that jump tables
         name: three or more words in a row, in the image near this section,
@@ -645,10 +682,12 @@ def sweep(sections):
         last = min(ends[-1] + REACH, 1 << 32)
         if ends[-1] + delta <= BOOT_END:
             last = min(last, BOOT_END - delta)
-        gaps = [(back, ordered[0], LEAD)]
-        gaps += [(ends[n], ordered[n + 1], BETWEEN) for n in range(len(ordered) - 1)]
-        gaps.append((ends[-1], last, TRAIL))
-        for at, end, where in gaps:
+        doubled, spans = section.doubled(found), sorted(found.items())
+        gaps = [(back, ordered[0], LEAD, None)]
+        gaps += [(ends[n], ordered[n + 1], BETWEEN, ordered[n])
+                 for n in range(len(ordered) - 1)]
+        gaps.append((ends[-1], last, TRAIL, ordered[-1]))
+        for at, end, where, before in gaps:
             # A gap that gave nothing gives nothing again. One before the
             # first function is known by where that function starts.
             gap = (where, end) if where == LEAD else (where, at, end)
@@ -656,7 +695,7 @@ def sweep(sections):
                 continue
             grew = added
             added = False
-            after_return, padding, chain = where == LEAD, 0, []
+            after_return, padding, chain, dead = where == LEAD, 0, [], None
             while at < end:
                 word = section.code(at)
                 if word is None:
@@ -666,6 +705,14 @@ def sweep(sections):
                     # Go to the word after the next return and its slot.
                     after_return = word != JR_RA
                     at += 4 if after_return else 8
+                    continue
+                if doubled and at - 8 != dead and section.bare(at) and section.bare(at - 8):
+                    # A bare return right after a bare return, in code
+                    # whose compiler leaves a second return that nothing
+                    # reaches: it begins no function. The bare return
+                    # after it may be a function that only returns.
+                    before, padding, dead = None, 0, at
+                    at += 8
                     continue
                 if word == 0:
                     # Past the last function, more padding than an
@@ -685,10 +732,29 @@ def sweep(sections):
                         break
                     # Before the first function only an unbroken row of
                     # functions up to it stands: other code may lie there.
-                    after_return, chain = True, []
+                    after_return, chain, before = True, [], None
+                    continue
+                entered = section.enters(at, found[0], before, spans)
+                if entered:
+                    # It jumps into the middle of a function, which no
+                    # function does: it is a block of that function, or
+                    # no code. It begins no function. A block of the
+                    # function before it, which a compiler put after
+                    # that function's return, joins it.
+                    if where == LEAD:
+                        after_return, chain = True, []
+                        continue
+                    if entered == {before}:
+                        if at not in section.roots.get(before, ()):
+                            section.roots.setdefault(before, set()).add(at)
+                            section.done.pop(before, None)
+                            added = True
+                    else:
+                        before = None
+                    at = found[0]
                     continue
                 chain.append(at)
-                at = found[0]
+                before, at = at, found[0]
                 if where != LEAD:
                     section.starts[chain.pop()] = (False, False, "after_function")
                     added = True
@@ -702,15 +768,20 @@ def sweep(sections):
 
 
 def split(sections, addresses):
-    """Start a function at each call target that lies inside one.
+    """Start a function at each call target that lies inside one that ran.
 
     The reader excludes a function by the address of a call target,
     whatever ran there, so code that another section ran at the same
-    address splits this one's functions too.
+    address splits this one's functions too. Such a start is in the
+    middle of a function. A function that no record ran loses nothing
+    known when the reader excludes it, so it is not split.
     """
     added = False
     for section in sections:
         for start, end in section.ends().items():
+            ran = bisect_left(section.retired, start)
+            if ran == len(section.retired) or section.retired[ran] >= end:
+                continue
             first = bisect_right(addresses, start)
             for address in addresses[first:bisect_right(addresses, end - 4)]:
                 section.starts[address] = (False, False, "call_elsewhere")
