@@ -42,7 +42,7 @@ Exit status: 0 when a map was written, 2 for usage or an input that cannot
 be read.
 """
 from array import array
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right, insort
 from collections import Counter
 import hashlib
 import json
@@ -83,6 +83,10 @@ LEAD, BETWEEN, TRAIL = range(3)
 FIRM = (False, True, "call")
 # The fewest words in a row that make a jump table.
 TABLE = 3
+# A second return after one function in this many shows a compiler that
+# leaves them.
+DOUBLED = 20
+CALLED = ("call", "call_in_code", "call_elsewhere")
 # `addiu sp, sp, -N` without its low 15 bits: the word that opens a frame.
 FRAME = 0x27BD_8000 >> 15
 
@@ -357,6 +361,8 @@ class Section:
         # Starts that a jump table took from the sweep, and gaps that a
         # sweep found nothing in: neither is tried again.
         self.taken, self.swept = set(), set()
+        # Whether the compiler leaves a second return, once it is seen.
+        self.twice = False
 
     def code(self, pc):
         word = self.ran.get(pc)
@@ -426,6 +432,40 @@ class Section:
         if not seen:
             return None
         return max(seen) + 4, calls, through_register, ended, ragged
+
+    def bare(self, pc):
+        """Whether a return with an empty delay slot is at `pc`."""
+        return self.code(pc) == JR_RA and self.code(pc + 4) == 0
+
+    def doubled(self, ends):
+        """Whether this code's compiler leaves a second return after a
+        function's own. Of the functions that a call gave, that do more
+        than return and that end in a bare return, one in `DOUBLED` or
+        more is followed by a bare return that no call goes to and that
+        did not run."""
+        own = twice = 0
+        for start, end in ends.items():
+            if self.starts[start][2] in CALLED and end - start > 8 and self.bare(end - 8):
+                own += 1
+                twice += self.bare(end) and end not in self.ran_at and (
+                    end not in self.starts or self.starts[end][2] not in CALLED)
+        return own >= DOUBLED and twice * DOUBLED >= own
+
+    def enters(self, start, end, before, spans):
+        """The functions that a jump or branch in `[start, end)` goes into
+        the middle of: `before`, the function that begins there and holds
+        the code up to `start`, or one of the sorted `spans`. A jump to a
+        function's first word is a call of it, and enters none."""
+        entered = set()
+        for pc in range(start, end, 4):
+            kind, target = classify(pc, self.code(pc) or 0)
+            if kind not in (BRANCH, ALWAYS, JUMP) or start <= target < end:
+                continue
+            if before is not None and before < target < start:
+                entered.add(before)
+            elif inside(spans, target):
+                entered.add(spans[bisect_right(spans, (target,)) - 1][0])
+        return entered
 
     def tables(self, start, bound):
         """The targets after `start` and before `bound` that jump tables
@@ -626,7 +666,7 @@ Section.ends, Section.adopt = ends, adopt
 
 def sweep(sections):
     """Cut unmapped code beside mapped functions into functions."""
-    added = False
+    added = reset = False
     for section in sections:
         found = section.ends()
         ordered = sorted(found)
@@ -645,10 +685,27 @@ def sweep(sections):
         last = min(ends[-1] + REACH, 1 << 32)
         if ends[-1] + delta <= BOOT_END:
             last = min(last, BOOT_END - delta)
-        gaps = [(back, ordered[0], LEAD)]
-        gaps += [(ends[n], ordered[n + 1], BETWEEN) for n in range(len(ordered) - 1)]
-        gaps.append((ends[-1], last, TRAIL))
-        for at, end, where in gaps:
+        if not section.twice and section.doubled(found):
+            # The second returns show only now. What the sweep gave
+            # before did not know of them, nor did the starts that its
+            # functions gave: they go, and it is swept again.
+            section.twice = True
+            for start in [start for start, basis in section.starts.items()
+                          if basis[2] in ("after_function", "call_elsewhere")
+                          or basis[1:] == (False, "call_in_code")]:
+                del section.starts[start]
+                section.functions.pop(start, None)
+                section.done.pop(start, None)
+                section.roots.pop(start, None)
+            section.swept.clear()
+            reset = True
+            continue
+        doubled, spans = section.twice, sorted(found.items())
+        gaps = [(back, ordered[0], LEAD, None)]
+        gaps += [(ends[n], ordered[n + 1], BETWEEN, ordered[n])
+                 for n in range(len(ordered) - 1)]
+        gaps.append((ends[-1], last, TRAIL, ordered[-1]))
+        for at, end, where, before in gaps:
             # A gap that gave nothing gives nothing again. One before the
             # first function is known by where that function starts.
             gap = (where, end) if where == LEAD else (where, at, end)
@@ -656,7 +713,7 @@ def sweep(sections):
                 continue
             grew = added
             added = False
-            after_return, padding, chain = where == LEAD, 0, []
+            after_return, padding, chain, dead = where == LEAD, 0, [], None
             while at < end:
                 word = section.code(at)
                 if word is None:
@@ -666,6 +723,14 @@ def sweep(sections):
                     # Go to the word after the next return and its slot.
                     after_return = word != JR_RA
                     at += 4 if after_return else 8
+                    continue
+                if doubled and at - 8 != dead and section.bare(at) and section.bare(at - 8):
+                    # A bare return right after a bare return, in code
+                    # whose compiler leaves a second return that nothing
+                    # reaches: it begins no function. The bare return
+                    # after it may be a function that only returns.
+                    before, padding, dead = None, 0, at
+                    at += 8
                     continue
                 if word == 0:
                     # Past the last function, more padding than an
@@ -685,10 +750,30 @@ def sweep(sections):
                         break
                     # Before the first function only an unbroken row of
                     # functions up to it stands: other code may lie there.
-                    after_return, chain = True, []
+                    after_return, chain, before = True, [], None
+                    continue
+                entered = section.enters(at, found[0], before, spans)
+                if entered:
+                    # It jumps into the middle of a function, which no
+                    # function does: it is a block of that function, or
+                    # no code. It begins no function. A block of the
+                    # function before it, which a compiler put after
+                    # that function's return, joins it.
+                    if where == LEAD:
+                        chain, at = [], found[0]
+                        continue
+                    if entered == {before}:
+                        if at not in section.roots.get(before, ()):
+                            section.roots.setdefault(before, set()).add(at)
+                            added = True
+                    else:
+                        before = None
+                    at = found[0]
                     continue
                 chain.append(at)
-                at = found[0]
+                # A later block of this sweep may jump into this one.
+                insort(spans, (at, found[0]))
+                before, at = at, found[0]
                 if where != LEAD:
                     section.starts[chain.pop()] = (False, False, "after_function")
                     added = True
@@ -698,19 +783,26 @@ def sweep(sections):
             if not added:
                 section.swept.add(gap)
             added = added or grew
-    return added
+    return added or reset
 
 
 def split(sections, addresses):
-    """Start a function at each call target that lies inside one.
+    """Start a function at each call target that lies inside one that ran.
 
     The reader excludes a function by the address of a call target,
     whatever ran there, so code that another section ran at the same
-    address splits this one's functions too.
+    address splits this one's functions too. Such a start is in the
+    middle of a function, so only a function that holds a retired word
+    which a rule placed in this section is split. Excluding another
+    costs only the credit for common words that ran elsewhere at its
+    addresses, which no rule placed: they are then `excluded`.
     """
     added = False
     for section in sections:
         for start, end in section.ends().items():
+            ran = bisect_left(section.retired, start)
+            if ran == len(section.retired) or section.retired[ran] >= end:
+                continue
             first = bisect_right(addresses, start)
             for address in addresses[first:bisect_right(addresses, end - 4)]:
                 section.starts[address] = (False, False, "call_elsewhere")
@@ -785,8 +877,9 @@ def render(sections):
     return "".join(text), listed
 
 
-def build(values, data, derived=False):
-    """The map of `data` from the retire records `values`, and its counts."""
+def build(values, data, derived=False, swept=True):
+    """The map of `data` from the retire records `values`, and its counts.
+    Without `swept` no start comes from the sweep."""
     data = share["big_endian"](data)
     digest = hashlib.sha256(data).hexdigest()
     counts, targets, skipped, cartridge = read_records(values, digest, derived)
@@ -810,7 +903,7 @@ def build(values, data, derived=False):
     addresses = sorted({pc for pc, _ in targets})
     grow(sections)
     rounds = 0
-    while rounds < ROUNDS and (sweep(sections) or split(sections, addresses)):
+    while rounds < ROUNDS and ((swept and sweep(sections)) or split(sections, addresses)):
         grow(sections)
         rounds += 1
     text, listed = render(sections)
@@ -841,6 +934,7 @@ def build(values, data, derived=False):
         "weak_placements": weak,
         # Whether sweeping stopped because nothing more was found.
         "settled": rounds < ROUNDS,
+        "swept": swept,
         "call_targets": {"recorded": len(targets), "unplaced": unplaced_targets},
         "sections": {"mapped": len({id(section) for section, *_ in listed}),
                      "relocated": len({id(section) for section, *_ in listed if section.relocs})},
@@ -869,6 +963,9 @@ def main():
     parser.add_argument("--derived-image", action="store_true",
                         help="map an image that is not the cartridge the records name; "
                              "nothing verifies how it was derived")
+    parser.add_argument("--no-sweep", action="store_true",
+                        help="list no start that only the sweep gives: every start then "
+                             "comes from a call or from retired code")
     parser.add_argument("image", type=Path, metavar="IMAGE")
     parser.add_argument("records", type=Path, nargs="+", metavar="RECORD.json")
     args = parser.parse_args()
@@ -885,7 +982,7 @@ def main():
                 values.append(routes["load"](path))
             except Refusal as error:
                 raise Refusal(f"record: {error}") from None
-        text, summary = build(values, data, args.derived_image)
+        text, summary = build(values, data, args.derived_image, not args.no_sweep)
         try:
             with open(args.out, "x", encoding="utf-8") as file:
                 file.write(text)
