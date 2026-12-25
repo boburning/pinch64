@@ -17,7 +17,7 @@ jobs:
           [ComImport, Guid("973810ae-9599-4b88-9e4d-6ee98c9552da"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
           public interface IEnumH { [PreserveSig] int Next(uint c, [MarshalAs(UnmanagedType.Interface)] out IH h, out uint n); }
           [ComImport, Guid("F04061AC-1659-4a3f-A954-775AA57FC083"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-          public interface IH { [PreserveSig] int GetName([MarshalAs(UnmanagedType.LPWStr)] out string s); [PreserveSig] int GetUIName([MarshalAs(UnmanagedType.LPWStr)] out string s); }
+          public interface IH { [PreserveSig] int GetName([MarshalAs(UnmanagedType.LPWStr)] out string s); [PreserveSig] int GetUIName([MarshalAs(UnmanagedType.LPWStr)] out string s); [PreserveSig] int GetIcon([MarshalAs(UnmanagedType.LPWStr)] out string s, out int i); [PreserveSig] int IsRecommended(); [PreserveSig] int MakeDefault([MarshalAs(UnmanagedType.LPWStr)] string s); [PreserveSig] int Invoke([MarshalAs(UnmanagedType.Interface)] object d); }
           [ComImport, Guid("000214E6-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
           public interface IFolder { void a(); void b(); void c(); void d(); void e(); void f(); void g(); [PreserveSig] int GetUIObjectOf(IntPtr w, uint n, ref IntPtr p, ref Guid i, IntPtr r, [MarshalAs(UnmanagedType.Interface)] out object o); }
           [ComImport, Guid("000214f4-0000-0000-c000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -35,6 +35,14 @@ jobs:
             public static string Q(int s, string e) { var b = new StringBuilder(1024); uint n = 1024; int r = AssocQueryStringW(0x420, s, e, null, b, ref n); return r == 0 ? b.ToString() : "0x" + r.ToString("x"); }
             public static string L(string e, int f) { IEnumH h; int r = SHAssocEnumHandlers(e, f, out h); if (r != 0) return "0x" + r.ToString("x"); var l = new List<string>(); IH i; uint n; while (h.Next(1, out i, out n) == 0 && n == 1) { string s, u; i.GetName(out s); i.GetUIName(out u); s = System.IO.Path.GetFileName(s) ?? "?"; if (s == "own.exe" || s == "other.exe") l.Add(s + "/" + u); } return string.Join(",", l); }
             static string Text(IntPtr m, int i) { var b = new StringBuilder(300); GetMenuStringW(m, (uint)i, b, 300, 0x400); return b.ToString(); }
+            public static string Pick(string e, string file, bool always) {
+              IEnumH h; SHAssocEnumHandlers(e, 0, out h); IH i; uint n;
+              while (h.Next(1, out i, out n) == 0 && n == 1) { string s; i.GetName(out s); if (System.IO.Path.GetFileName(s) != "own.exe") continue;
+                if (always) return "0x" + i.MakeDefault("x").ToString("x");
+                IntPtr p, c; uint o; object f, x; Guid sf = new Guid("000214E6-0000-0000-C000-000000000046"), d = new Guid("0000010e-0000-0000-C000-000000000046");
+                SHParseDisplayName(file, IntPtr.Zero, out p, 0, out o); SHBindToParent(p, ref sf, out f, out c); ((IFolder)f).GetUIObjectOf(IntPtr.Zero, 1, ref c, ref d, IntPtr.Zero, out x);
+                return "0x" + i.Invoke(x).ToString("x"); }
+              return "not there"; }
             public static string M(string file) {
               IntPtr p, c; uint o; object f, x; Guid sf = new Guid("000214E6-0000-0000-C000-000000000046"), cm = new Guid("000214e4-0000-0000-c000-000000000046");
               int r = SHParseDisplayName(file, IntPtr.Zero, out p, 0, out o); if (r != 0) return "parse 0x" + r.ToString("x");
@@ -66,8 +74,6 @@ jobs:
           $others = [ordered]@{
             'none' = { param($e, $o) }
             'cu default' = { param($e, $o) MakeClass $cu $o other; Default $cu $e $o }
-            'lm default+offer' = { param($e, $o) MakeClass $lm $o other; Default $lm $e $o; Offer $lm $e $o }
-            'lm offer' = { param($e, $o) MakeClass $lm $o other; Offer $lm $e $o }
           }
           $ways = [ordered]@{
             'silent offer' = { param($e, $w) MakeClass $cu $w own; New-ItemProperty -LiteralPath "$cu\$w" -Name AllowSilentDefaultTakeOver -PropertyType None -Value ([byte[]]@()) -Force | Out-Null; Offer $cu $e $w }
@@ -81,5 +87,11 @@ jobs:
             Show "$n $other" $e
             & $ways[$way] $e $w; Tell
             Show "$n   + $way" $e
+            $f = "$dir\game$e"; Remove-Item "$f.out" -ErrorAction Ignore
+            $r = [P]::Pick($e, $f, $false); Start-Sleep 2; $got = if (Test-Path "$f.out") { (Get-Content "$f.out").Trim() } else { 'not with our command' }
+            "$n   picked progid= $r -> $got"
+            $r = [P]::Pick($e, $f, $true); Tell; Start-Sleep 1; "$n   always progid= $r -> $(Run $e), $([P]::Q(20, $e)), $([P]::Q(1, $e))"
+            $u = "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$e"; reg query "HKCU\$u" /s 2>$null | Where-Object { $_.Trim() } | ForEach-Object { "$n   stored progid= $($_.Trim())" }
+            Get-ChildItem "$cu\Applications" -ErrorAction Ignore | ForEach-Object { $c = Get-ItemProperty -LiteralPath "$($_.PSPath)\shell\open\command" -ErrorAction Ignore; "$n   program progid= $($_.PSChildName): $($c.'(default)')" }
             'own.exe', 'Probe.OpenWith.exe' | ForEach-Object { Remove-Item "$cu\Applications\$_" -Recurse -ErrorAction Ignore }
           } }
