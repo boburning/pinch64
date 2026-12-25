@@ -21,7 +21,9 @@
 //!
 //! **Idle.** An idle window still passes at once: a self-branch, a status
 //! or Count poll, and the NOPs that pad one. Those retirements are not
-//! counted. [`RetireRecord::idle_skipped`] holds their number. The laps
+//! counted. [`RetireRecord::idle_skipped`] holds their number, and
+//! [`RetireRecord::idle`] holds it by the PC at which each window opened,
+//! an address in the idle code. The laps
 //! that the machine steps before it admits a window, and after a window
 //! ends, do retire and are counted. An integer IR request and a machine
 //! that tracks stores step every lap, so there every lap counts.
@@ -59,9 +61,13 @@ pub struct RetireRecord {
     pub call_targets: Vec<(u32, u32)>,
     /// All retirements counted: the sum over `instructions`.
     pub retired: u64,
-    /// Idle retirements that the machine passed at once. They are in no
-    /// other field.
+    /// Idle retirements that the machine passed at once. They are not in
+    /// `instructions`.
     pub idle_skipped: u64,
+    /// The same retirements by the PC at which the machine stood when it
+    /// passed them, in ascending order: an address in the idle code, not
+    /// the PC of each instruction passed. The counts sum to `idle_skipped`.
+    pub idle: Vec<(u32, u64)>,
 }
 
 /// Two `u32` writes mixed by one multiply each. The default hasher costs
@@ -94,7 +100,7 @@ pub(crate) struct RetireObserver {
     /// Targets of retired calls that have yet to retire. Nearly always
     /// empty or one address.
     open: Vec<u32>,
-    idle_skipped: u64,
+    idle: HashMap<u32, u64, BuildHasherDefault<Mix>>,
     /// RA before the step in progress. `bgezal ra` tests it before linking.
     pub(crate) link_before: u64,
 }
@@ -116,9 +122,11 @@ impl RetireObserver {
         }
     }
 
-    /// Idle retirements passed without a step.
-    pub(crate) fn skipped(&mut self, count: u64) {
-        self.idle_skipped += count;
+    /// Idle retirements passed without a step, with the machine at `pc`.
+    pub(crate) fn skipped(&mut self, pc: u32, count: u64) {
+        if count != 0 {
+            *self.idle.entry(pc).or_default() += count;
+        }
     }
 
     fn finish(self) -> RetireRecord {
@@ -130,11 +138,14 @@ impl RetireObserver {
         instructions.sort_unstable();
         let mut call_targets: Vec<_> = self.targets.into_iter().collect();
         call_targets.sort_unstable();
+        let mut idle: Vec<_> = self.idle.into_iter().collect();
+        idle.sort_unstable();
         RetireRecord {
             retired: instructions.iter().map(|&(_, _, count)| count).sum(),
             instructions,
             call_targets,
-            idle_skipped: self.idle_skipped,
+            idle_skipped: idle.iter().map(|&(_, count)| count).sum(),
+            idle,
         }
     }
 }
@@ -190,12 +201,12 @@ impl Machine {
         Some(retire.finish())
     }
 
-    /// Idle retirements that a request passed at once.
-    pub(crate) fn observe_idle_skip(&mut self, count: u64) {
+    /// Idle retirements that a request passed at once from `pc`.
+    pub(crate) fn observe_idle_skip(&mut self, pc: u64, count: u64) {
         if let Some(observer) = self.code_observer.as_mut()
             && let Some(retire) = observer.retire.as_mut()
         {
-            retire.skipped(count);
+            retire.skipped(pc as u32, count);
         }
     }
 }
@@ -446,6 +457,8 @@ mod tests {
         assert_eq!(record.instructions.len(), 10);
         assert_eq!(record.retired, 1 + 7 * 300 + idle);
         assert!(record.idle_skipped > 30_000, "{}", record.idle_skipped);
+        // Every window opened at the loop's branch.
+        assert_eq!(record.idle, [(at(6), record.idle_skipped)]);
         let requested: u64 = reports.iter().map(|report| report.retired).sum();
         assert_eq!(record.retired + record.idle_skipped, requested);
         assert_eq!(record.call_targets, [(at(8), JR_RA)]);
@@ -537,11 +550,15 @@ mod tests {
         observer.retired(0x204, JR_RA, None);
         // A later pass through the same address without a call.
         observer.retired(0x200, 0x2402_0002, None);
-        observer.skipped(12);
+        observer.skipped(0x400, 5);
+        observer.skipped(0x180, 4);
+        observer.skipped(0x400, 3);
+        observer.skipped(0x500, 0);
         let record = observer.finish();
         assert_eq!(record.call_targets, [(0x200, 0x2402_0001), (0x300, JR_RA)]);
         assert_eq!(record.retired, 10);
         assert_eq!(record.idle_skipped, 12);
+        assert_eq!(record.idle, [(0x180, 4), (0x400, 8)]);
         assert_eq!(
             record.instructions[5..7],
             [(0x200, 0x2402_0001, 1), (0x200, 0x2402_0002, 1)]

@@ -102,7 +102,8 @@ class Share(unittest.TestCase):
             "idle_changes_verdict": False,
             "outside": {"uncovered": 7, "other_bytes": 3, "relocation_unverified": 0,
                         "excluded": 0},
-            "idle_skipped": 41, "from_request": 3, "requests": 5,
+            "idle_skipped": 41, "idle_inside": 0, "idle_placed": False,
+            "from_request": 3, "requests": 5,
             "functions": {"mapped": 3, "reached": 2, "excluded": 0, "smallest_bytes": 16,
                           "median_bytes": 16},
             "call_targets": 2, "image": "cartridge",
@@ -144,6 +145,35 @@ class Share(unittest.TestCase):
         self.assertEqual((result["verdict"], result["idle_changes_verdict"]), ("fail", False))
         result = measure(record(run, idle=1), one_map(), IMAGE, "90")
         self.assertEqual((result["verdict"], result["idle_changes_verdict"]), ("pass", False))
+
+    def test_a_version_2_record_places_its_idle_instructions(self):
+        def placed(run, places, *more):
+            made = record(run, idle=sum(count for _, count in places))
+            made.update(version=2, idle=[list(row) for row in sorted(places)])
+            result = measure(made, one_map(), IMAGE, *more)
+            return (result["verdict"], result["share"], result["idle_inside"],
+                    result["share_with_idle"], result["idle_changes_verdict"],
+                    result["idle_placed"])
+
+        run = [(F, WORDS[0], 19), (FAR, OTHER, 1)]
+        # Idle laps passed inside the map count inside: 19 + 80 of 100.
+        self.assertEqual(placed(run, [(F, 80)]), ("pass", "19/20", 80, "99/100", False, True))
+        # Passed outside the map they count outside: 19 of 100.
+        self.assertEqual(placed(run, [(FAR, 80)]), ("pass", "19/20", 0, "19/100", True, True))
+        # At an address where nothing retired stepped, they count outside.
+        self.assertEqual(placed(run, [(F + 4, 80)]), ("pass", "19/20", 0, "19/100", True, True))
+        # Each place by itself: 19 + 30 of 20 + 30 + 50.
+        self.assertEqual(placed(run, [(F, 30), (FAR, 50)]),
+                         ("pass", "19/20", 30, "49/100", True, True))
+        # An address that also retired a word the image does not hold is not inside.
+        mixed = [(F, WORDS[0], 19), (F, OTHER, 1)]
+        self.assertEqual(placed(mixed, [(F, 80)]), ("pass", "19/20", 0, "19/100", True, True))
+        # Idle laps inside the map can lift a failing share over the line,
+        # and the verdict still goes by the share alone.
+        low = [(F, WORDS[0], 9), (FAR, OTHER, 1)]
+        self.assertEqual(placed(low, [(F, 990)]), ("fail", "9/10", 990, "999/1000", True, True))
+        # No idle laps: nothing to place.
+        self.assertEqual(placed(run, []), ("pass", "19/20", 0, "19/20", False, True))
 
     def test_function_sizes_show_a_degenerate_map(self):
         # One function for each word passes, and the sizes say so.
@@ -470,10 +500,20 @@ class Refused(unittest.TestCase):
 
         rows = record(MIXED, CALLED)["instructions"]
         cases = (
-            ([], "not a version 1 retire record"),
-            (changed(format="pinch64-code-record"), "not a version 1 retire record"),
-            (changed(version=2), "not a version 1 retire record"),
-            (changed(version=True), "not a version 1 retire record"),
+            ([], "not a version 1 or 2 retire record"),
+            (changed(format="pinch64-code-record"), "not a version 1 or 2 retire record"),
+            (changed(version=3), "not a version 1 or 2 retire record"),
+            (changed(version=0), "not a version 1 or 2 retire record"),
+            # Version 2 says where the idle laps were passed.
+            (changed(version=2), "idle places are not a list of pairs"),
+            (changed(version=2, idle=[[G]]), "idle places are not a list of pairs"),
+            (changed(version=2, idle=[[G, 0]]), "an idle place is listed with no retirement"),
+            (changed(version=2, idle=[[-4, 1]]), "an idle address is not an unsigned integer in range"),
+            (changed(version=2, idle=[[G, 1], [G, 1]], idle_skipped=2),
+             "idle places are not in ascending order without repeats"),
+            (changed(version=2, idle=[[G, 1]], idle_skipped=2),
+             "the idle places do not add up to the idle count"),
+            (changed(version=True), "not a version 1 or 2 retire record"),
             (changed(cartridge_sha256="A" * 64), "no cartridge SHA-256"),
             (changed(from_request=-1),
              "the first counted request is not an unsigned integer in range"),
@@ -619,7 +659,7 @@ class CommandLine(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             duplicate = json.dumps(record(MIXED, CALLED))[:-1] + ', "retired": 70}'
             cases = (
-                ((), {"run": {"format": "private_other"}}, "not a version 1 retire record\n"),
+                ((), {"run": {"format": "private_other"}}, "not a version 1 or 2 retire record\n"),
                 ((), {"text": b'section = "private_text"'},
                  "the map has no array of section tables\n"),
                 ((), {"image": bytes.fromhex("40123780")},
