@@ -359,7 +359,7 @@ impl Library {
         self.arrange();
     }
 
-    fn choose(&mut self, profile: &Path, folder: PathBuf) {
+    pub(super) fn choose(&mut self, profile: &Path, folder: PathBuf) {
         let folder = pinch64_player::settle(profile, &folder);
         match pinch64_player::save_folder(profile, &folder, self.folder.as_deref()) {
             // Replaced, though storage did not confirm it. A lost choice only
@@ -718,7 +718,7 @@ impl Desktop {
     ) {
         let mut desktop = state.borrow_mut();
         let desktop = &mut *desktop;
-        if desktop.closing || desktop.picking {
+        if desktop.closing || desktop.picking || desktop.folders.showing() {
             return;
         }
         if action == LibraryAction::Show {
@@ -775,6 +775,10 @@ impl Desktop {
                     desktop.listed_open = true;
                     desktop.open(ui, game.path, None, GameOpen::Listed);
                 }
+            }
+            // A gamepad can't work the system's window.
+            LibraryAction::ChooseFolder if ui.get_by_gamepad() => {
+                desktop.folders.show(desktop.library.folder.clone());
             }
             LibraryAction::ChooseFolder => {
                 Self::choose_folder(state, desktop, ui);

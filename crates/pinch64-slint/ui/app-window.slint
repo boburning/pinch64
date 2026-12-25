@@ -10,6 +10,8 @@ import { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope,
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
+import { FolderAction, FolderPanel, FolderStatus, FolderView } from "folder-panel.slint";
+export { FolderAction, FolderStatus, FolderView }
 import { PakPanel } from "pak-panel.slint";
 import { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
 export { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
@@ -107,6 +109,8 @@ export global PlayerMessages {
     out property <string> project-title: @tr("Export saves for Project64");
     out property <string> retroarch-title: @tr("Export saves for RetroArch");
     out property <string> library-title: @tr("Choose your games folder");
+    out property <string> home-folder: @tr("Home folder");
+    out property <string> whole-computer: @tr("This computer");
     out property <string> picture-title: @tr("Choose a picture for this game");
     out property <string> picture-files: @tr("PNG and JPEG pictures");
     pure public function missing-game(name: string) -> string { return @tr("{} (not found)", name); }
@@ -240,6 +244,12 @@ export component AppWindow inherits Window {
     callback library-action(LibraryAction, int, string);
     callback library-selected(int, string);
     callback library-search(string);
+    // Choosing the games folder without the system's window.
+    in property <FolderView> folders;
+    in property <[StandardListViewItem]> folder-rows;
+    callback folder-action(FolderAction, int, string);
+    // The key that is being pressed stands for a gamepad's button.
+    in property <bool> by-gamepad;
     // Newest first. Opening one is like choosing its file again.
     in property <[RecentGame]> recent-games;
     // After Forget, the row to focus, or -2 for Open game, which also takes
@@ -346,7 +356,11 @@ export component AppWindow inherits Window {
             if (root.gamepads.showing) { return reject; }
             if (root.library.showing) {
                 if (event.text == Key.Escape) {
-                    root.library-action(LibraryAction.back, 0, root.library.key);
+                    if (root.folders.showing) {
+                        root.folder-action(FolderAction.back, 0, root.folders.key);
+                    } else {
+                        root.library-action(LibraryAction.back, 0, root.library.key);
+                    }
                     return accept;
                 }
                 // The list takes these first.
@@ -731,7 +745,15 @@ export component AppWindow inherits Window {
                     in-room: root.room.playing;
                     command(cmd) => { root.gamepad-command(cmd); }
                 }
-                if root.library.showing : LibraryPanel {
+                if root.folders.showing : FolderPanel {
+                    width: min(stage.width - 32px, max(720px, 30rem));
+                    height: min(stage.height - 24px, 620px);
+                    folders: root.folders;
+                    rows: root.folder-rows;
+                    enabled: !root.busy;
+                    action(kind, row, key) => { root.folder-action(kind, row, key); }
+                }
+                if root.library.showing && !root.folders.showing : LibraryPanel {
                     // Large text needs a wider panel for the picture beside the list.
                     width: min(stage.width - 32px, max(900px, 30rem + 240px));
                     height: min(stage.height - 24px, 620px);

@@ -1323,6 +1323,51 @@ fn compact_games_folder_reveals_each_action() {
 }
 
 #[test]
+fn compact_folder_choice_reveals_each_action() {
+    testing_backend();
+    for size in [22., 35., 56.] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_text_size(size);
+        ui.set_screen(Screen {
+            home: true,
+            ..Default::default()
+        });
+        ui.set_folder_rows(ModelRc::new(VecModel::from(vec![
+            StandardListViewItem::from("Alpha"),
+            StandardListViewItem::from("Beta"),
+        ])));
+        ui.set_library(crate::LibraryView {
+            showing: true,
+            ..Default::default()
+        });
+        ui.set_folders(crate::FolderView {
+            showing: true,
+            folder: "/run/media/deck/A long name/Games".into(),
+            games: 12,
+            status: crate::FolderStatus::Ready,
+            key: "1".into(),
+            selected: 0,
+        });
+        ui.show().unwrap();
+        draw(&ui);
+        draw(&ui);
+        keystroke(&ui, Key::DownArrow);
+        draw(&ui);
+        let row = ElementHandle::find_by_accessible_label(&ui, "2 of 2. Beta")
+            .next()
+            .unwrap();
+        assert_eq!(row.accessible_item_selected(), Some(true), "{size}");
+        for name in ["Cancel", "Up one folder", "Use this folder"] {
+            keystroke(&ui, Key::Tab);
+            draw(&ui);
+            within_scroll(&ui, "FolderPanel", name);
+        }
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn new_games_do_not_scroll_the_list_away_from_the_reader() {
     testing_backend();
     let ui = AppWindow::new().unwrap();

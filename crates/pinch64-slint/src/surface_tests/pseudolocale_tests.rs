@@ -163,6 +163,24 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
             assert_eq!(last.x < first.x, rtl);
         }
     }
+    // Choosing the folder with a gamepad takes the place of the list.
+    ui.set_folder_rows(ModelRc::new(VecModel::from(vec![
+        StandardListViewItem::from("Test 123"),
+    ])));
+    ui.set_folders(crate::FolderView {
+        showing: true,
+        folder: "Test 123".into(),
+        key: "1".into(),
+        ..Default::default()
+    });
+    draw(ui);
+    if let (Some(cancel), Some(last)) = (find("FolderPanel::cancel"), find("FolderPanel::use")) {
+        let (first, last) = (cancel.absolute_position(), last.absolute_position());
+        if first.y == last.y {
+            assert_eq!(last.x < first.x, rtl);
+        }
+    }
+    ui.set_folders(crate::FolderView::default());
     ui.set_library(crate::LibraryView::default());
 
     // ZIP entries are data. They must survive the translation unchanged.
