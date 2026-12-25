@@ -672,6 +672,16 @@ class TaskContext(unittest.TestCase):
                     work.request_status(api, 1, "review", wait_seconds=0)
             self.assertEqual(api.writes, 0)
 
+    def test_related_issues_are_links_without_their_bodies(self):
+        api = self.reader()
+        root, long = work.issue_path(1), dict(issue(2), body="Long roadmap", state_reason=None)
+        api.extra.update({root + "/parent": long, root + "/sub_issues?per_page=100": [long]})
+        result = work.context(api, 1)
+        expected = {k: long[k] for k in ("number", "html_url", "title", "state", "state_reason")}
+        self.assertEqual(result["parent"], expected)
+        self.assertEqual(result["sub_issues"], [expected])
+        self.assertIn("body", result["issue"])
+
     def test_overflow_stops_on_issue_read_and_selection_keeps_recent_comments(self):
         api = self.reader(21)
         api.item["body"] = "\n".join(c["html_url"] for c in api.comments)

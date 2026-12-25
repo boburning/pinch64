@@ -375,6 +375,8 @@ GitHub CLI access. For example, `python3 -I tools/ci/project_work.py context 198
 starts with the owning issue. Check acceptance, current claims, relationships
 and relevant PRs. Expand on uncertainty, conflict or changed scope. Read the
 affected contract, without routinely loading the whole roadmap or every comment.
+The parent and other related issues appear as links with title and state. Open
+the parent when its scope or acceptance matters.
 
 - If history is unavailable or contradicts live status labels or closure,
   context keeps the issue and claims but omits the reopening ID and snapshot.

@@ -292,18 +292,37 @@ def read_runs(api, event, window):
     return ci.records(dict(total_count=count, workflow_runs=items), "workflow_runs", "Actions runs")
 
 
+def read_merges(api, window):
+    """Read PRs merged into main in the window, newest update first."""
+    start, end = window.split("..")
+    seen, merges = set(), []
+    for page in range(1, 101):
+        batch = api.get("pulls?state=closed&base=main&sort=updated&direction=desc"
+                        f"&per_page=100&page={page}")
+        for pr in batch:
+            # An update while paging moves a PR forward and repeats another.
+            if pr["number"] in seen:
+                raise ValueError("PR list changed while reading; retry")
+            seen.add(pr["number"])
+            if start <= (pr["merged_at"] or "") <= end:
+                head = pr["head"]
+                merges.append(dict(
+                    number=pr["number"], createdAt=pr["created_at"], mergedAt=pr["merged_at"],
+                    headRefName=head["ref"], headRefOid=head["sha"],
+                    headRepository=head["repo"] and dict(id=head["repo"]["node_id"]),
+                    mergeCommit=dict(oid=pr["merge_commit_sha"])))
+        # A merge also updates the PR, so older updates cannot be in the window.
+        if len(batch) < 100 or batch[-1]["updated_at"] < start:
+            return merges
+    raise ValueError("Too many PRs; choose a later window")
+
+
 def collect(api, window, main_only=False):
     tip = ci.main_tip(api)
     history = subprocess.check_output(
         ["git", "--no-replace-objects", "rev-list", "--first-parent", tip],
         cwd=ROOT, text=True, timeout=30).splitlines()
-    merges = json.loads(subprocess.check_output([
-        "gh", "pr", "list", "--repo", "github.com/" + ci.REPO, "--base", "main", "--state", "merged",
-        "--search", "merged:" + window, "--limit", "1000", "--json",
-        "number,createdAt,mergedAt,headRefName,headRefOid,headRepository,mergeCommit",
-    ], timeout=90))
-    if len(merges) >= 1000 or len({p["number"] for p in merges}) != len(merges):
-        raise ValueError("Too many or duplicate PRs; narrow the time window")
+    merges = read_merges(api, window)
     checkout, integrated = ci_jobs(), set(history)
     rows = []
     events = ["push&branch=main"] if main_only else ["pull_request", "push&branch=main"]
