@@ -222,6 +222,9 @@ fn a_failure_leaves_everything_as_it_was() {
     let this = registration(data.path(), "/apps/pinch64");
     for (error, failure) in [(NotFound, Failure::Tools), (Other, Failure::Storage)] {
         let done = this.change_with(true, &|name, _| {
+            if name == "gio" {
+                return Ok(String::new());
+            }
             assert_eq!(name, "update-desktop-database");
             Err(error.into())
         });
@@ -233,7 +236,7 @@ fn a_failure_leaves_everything_as_it_was() {
         programs: &[],
         ..Desk::new("")
     };
-    assert_eq!(desk.change(&this, true), Err(Failure::Storage));
+    assert_eq!(desk.change(&this, true), Err(Failure::Refused));
     assert_eq!(files(data.path()), [] as [PathBuf; 0]);
 }
 
@@ -343,6 +346,28 @@ fn the_real_tools_agree() {
     let third = copy("v3/pinch64");
     assert_eq!(third.change_with(true, &run), Ok(Done::Opens));
     assert_eq!(default().as_deref(), Some(ENTRY));
+    // Taking it back ends that choice.
+    third.change_with(false, &run).unwrap();
+    assert_eq!(default().as_deref(), Some("alpha.desktop"));
+    assert_eq!(third.change_with(true, &run), Ok(Done::Offered));
+    assert_eq!(default().as_deref(), Some("alpha.desktop"));
+    third.change_with(false, &run).unwrap();
+
+    // An entry that somebody left in the same folder counts only once the
+    // folder is indexed, and doesn't become the default by that.
+    fs::remove_dir_all(at("config")).unwrap();
+    let text = fs::read_to_string(at("system/applications/alpha.desktop")).unwrap();
+    write(&at("data/applications"), "mine.desktop", &text).unwrap();
+    assert_eq!(default().as_deref(), Some("alpha.desktop"));
+    assert_eq!(third.change_with(true, &run), Ok(Done::Offered));
+    assert_eq!(default().as_deref(), Some("alpha.desktop"));
+    third.change_with(false, &run).unwrap();
+
+    // Somebody took it out of "Open with".
+    let removed = format!("[Removed Associations]\n{TYPE}={ENTRY};\n");
+    write(&at("config"), "mimeapps.list", &removed).unwrap();
+    assert_eq!(third.change_with(true, &run), Err(Failure::Refused));
+    assert_eq!(third.listed(), Listed::Nowhere);
 }
 
 #[test]

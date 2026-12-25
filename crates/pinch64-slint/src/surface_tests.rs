@@ -4501,7 +4501,13 @@ fn open_with_row_on_home() {
             OpenWithState::Nowhere,
             OpenWithStep::DefaultNotKept,
             open,
-            "Nothing was changed, because the application that opens N64 files now wouldn’t have stayed the default.",
+            "Pinch64 wasn’t added, because the application that opens N64 files now wouldn’t have stayed the default.",
+        ),
+        (
+            OpenWithState::Nowhere,
+            OpenWithStep::Refused,
+            open,
+            "Your desktop doesn’t accept Pinch64 for N64 files. If you removed it from “Open with” before, add it there again.",
         ),
         (
             OpenWithState::Other,

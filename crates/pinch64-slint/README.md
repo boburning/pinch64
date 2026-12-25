@@ -293,8 +293,8 @@ The game opens with the profile that this window uses, also a portable one, so
 it finds the same saves. If you move or replace the application, do it again
 from its new place. Until then your file manager skips the old entry. If
 another copy of Pinch64 is listed, **Open N64 files with this Pinch64** takes its
-place. If you had made Pinch64 the default in your file manager yourself, the new
-copy is the default too.
+place. If you had made that copy the default in your file manager yourself, the
+new one is the default too.
 
 While Pinch64 is open, a double-click opens a second window. If the same game is
 already open and saves to its cartridge, the second window says so and doesn't

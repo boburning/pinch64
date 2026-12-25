@@ -163,28 +163,43 @@ export struct UpdateView {
     page: string,
 }
 
-/// What came of a row on Home, below it.
-component Answer inherits Text {
+/// A row on Home with what came of it below.
+component AnsweredRow inherits VerticalLayout {
+    in property <string> caption;
+    in property <bool> enabled;
+    in property <string> answer;
     in property <bool> failed;
-    /// It has just come. The row can be the last one in sight.
+    /// The answer has just come. The row can be the last one in sight.
     in-out property <bool> fresh;
     in property <ActionViewport> viewport;
     callback reveal(length, length);
-    horizontal-alignment: Theme.reading;
-    color: root.failed ? Theme.error : Theme.secondary;
-    wrap: word-wrap;
-    accessible-role: text;
-    accessible-label: self.text;
-    // Once it has its place.
-    Timer {
-        interval: 1ms;
-        running: root.fresh;
-        triggered => {
-            root.fresh = false;
-            // Only from its row, not from elsewhere on a long page.
-            let row = root.absolute-position.y - root.viewport.top - 20px;
-            if (row > 0px && row < root.viewport.height) {
-                root.reveal(root.absolute-position.y, root.height);
+    callback clicked();
+    row := WrappedButton {
+        viewport: root.viewport;
+        reveal(position, size) => { root.reveal(position, size); }
+        caption: root.caption;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    if root.answer != "" : Text {
+        horizontal-alignment: Theme.reading;
+        text: root.answer;
+        color: root.failed ? Theme.error : Theme.secondary;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-label: self.text;
+        // Once it has its place.
+        Timer {
+            interval: 1ms;
+            running: root.fresh;
+            triggered => {
+                root.fresh = false;
+                // Not from elsewhere on a long page. The start of the row
+                // stays where it was, also when its caption wraps anew.
+                let top = row.absolute-position.y - root.viewport.top;
+                if (top > -1px && top < root.viewport.height) {
+                    root.reveal(parent.absolute-position.y, parent.height);
+                }
             }
         }
     }
@@ -194,7 +209,7 @@ component Answer inherits Text {
 export enum OpenWithState { unavailable, nowhere, this, other }
 /// How the last change went. With `offered`, another application stays the
 /// default.
-export enum OpenWithStep { idle, working, opens, offered, removed, no-tools, default-not-kept, failed }
+export enum OpenWithStep { idle, working, opens, offered, removed, no-tools, default-not-kept, refused, failed }
 export struct OpenWithView {
     state: OpenWithState,
     step: OpenWithStep,
@@ -290,14 +305,16 @@ export component AppWindow inherits Window {
         root.open-with-fresh = root.open-with-news != "";
     }
     private property <bool> open-with-failed: root.open-with.step == OpenWithStep.no-tools
-        || root.open-with.step == OpenWithStep.default-not-kept || root.open-with.step == OpenWithStep.failed;
+        || root.open-with.step == OpenWithStep.default-not-kept || root.open-with.step == OpenWithStep.refused
+        || root.open-with.step == OpenWithStep.failed;
     private property <string> open-with-text: root.open-with.step == OpenWithStep.opens
             ? @tr("Your file manager now opens N64 files (.z64, .n64 and .v64) with Pinch64.")
         : root.open-with.step == OpenWithStep.offered
             ? @tr("Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). Another application still opens them by default.")
         : root.open-with.step == OpenWithStep.removed ? @tr("Your file manager no longer lists Pinch64 for N64 files.")
         : root.open-with.step == OpenWithStep.no-tools ? @tr("Nothing was changed, because system tools are missing. Install desktop-file-utils and GLib’s gio command, then try again.")
-        : root.open-with.step == OpenWithStep.default-not-kept ? @tr("Nothing was changed, because the application that opens N64 files now wouldn’t have stayed the default.")
+        : root.open-with.step == OpenWithStep.default-not-kept ? @tr("Pinch64 wasn’t added, because the application that opens N64 files now wouldn’t have stayed the default.")
+        : root.open-with.step == OpenWithStep.refused ? @tr("Your desktop doesn’t accept Pinch64 for N64 files. If you removed it from “Open with” before, add it there again.")
         : root.open-with.step == OpenWithStep.failed ? @tr("Couldn’t change which applications open N64 files. Check the folder {}", root.open-with.folder)
         : "";
     in property <image> game-image;
@@ -1121,7 +1138,8 @@ export component AppWindow inherits Window {
                                     init => { if (root.report.return-focus) { self.focus(); } }
                                     clicked => { root.report-action(ReportAction.show, ""); }
                                 }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed && root.open-with.state != OpenWithState.unavailable : WrappedButton {
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed && root.open-with.state != OpenWithState.unavailable : AnsweredRow {
+                                    spacing: parent.spacing;
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
                                     caption: root.open-with.step == OpenWithStep.working ? @tr("Changing how N64 files open…")
@@ -1129,23 +1147,23 @@ export component AppWindow inherits Window {
                                         : root.open-with.state == OpenWithState.other ? @tr("Open N64 files with this Pinch64")
                                         : @tr("Open N64 files with Pinch64");
                                     enabled: !root.busy;
+                                    answer: root.open-with-text;
+                                    failed: root.open-with-failed;
+                                    fresh <=> root.open-with-fresh;
                                     // The app ignores a press while it works.
                                     clicked => { root.change-open-with(); }
                                 }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed && root.open-with-text != "" : Answer {
-                                    text: root.open-with-text;
-                                    failed: root.open-with-failed;
-                                    viewport: home.bounds;
-                                    fresh <=> root.open-with-fresh;
-                                    reveal(position, size) => { home.reveal(position, size); }
-                                }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : AnsweredRow {
+                                    spacing: parent.spacing;
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
                                     caption: root.updates.step == UpdateStep.asking ? @tr("Checking for updates…")
                                         : root.updates.page != "" ? @tr("Open the page of {}…", root.updates.newest)
                                         : @tr("Check for updates");
                                     enabled: !root.busy;
+                                    answer: root.update-text;
+                                    failed: root.page-unopened || root.updates.step == UpdateStep.failed;
+                                    fresh <=> root.update-fresh;
                                     clicked => {
                                         // The app ignores a press while it asks.
                                         if (root.updates.page == "") {
@@ -1154,13 +1172,6 @@ export component AppWindow inherits Window {
                                             root.page-unopened = !root.open-page(root.updates.page);
                                         }
                                     }
-                                }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed && root.update-text != "" : Answer {
-                                    text: root.update-text;
-                                    failed: root.page-unopened || root.updates.step == UpdateStep.failed;
-                                    viewport: home.bounds;
-                                    fresh <=> root.update-fresh;
-                                    reveal(position, size) => { home.reveal(position, size); }
                                 }
                                 if root.screen.failed : WrappedButton {
                                     viewport: home.bounds;

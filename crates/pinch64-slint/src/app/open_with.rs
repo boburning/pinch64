@@ -72,6 +72,7 @@ impl OpenWith {
             Ok(Done::Removed) => OpenWithStep::Removed,
             Err(Failure::Tools) => OpenWithStep::NoTools,
             Err(Failure::Default) => OpenWithStep::DefaultNotKept,
+            Err(Failure::Refused) => OpenWithStep::Refused,
             Err(Failure::Storage) => OpenWithStep::Failed,
         };
     }
@@ -124,6 +125,11 @@ mod tests {
             (
                 (Err(Failure::Default), Listed::Nowhere),
                 OpenWithStep::DefaultNotKept,
+                OpenWithState::Nowhere,
+            ),
+            (
+                (Err(Failure::Refused), Listed::Nowhere),
+                OpenWithStep::Refused,
                 OpenWithState::Nowhere,
             ),
             (

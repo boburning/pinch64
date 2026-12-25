@@ -2154,6 +2154,38 @@ fn an_answer_below_the_last_visible_row_comes_into_sight_once() {
     });
     settle();
     assert!(visible(opens));
+    // Also where the longer caption takes another line.
+    for (width, height, text) in [
+        (420., 400., 22.),
+        (640., 480., 28.),
+        (800., 600., 28.),
+        (1060., 690., 14.),
+        (1060., 690., 40.),
+    ] {
+        ui.set_text_size(text);
+        ui.window().set_size(LogicalSize::new(width, height));
+        ui.set_open_with(OpenWithView {
+            state: OpenWithState::Nowhere,
+            ..Default::default()
+        });
+        settle();
+        wheel(&ui, &list, false, -100_000.);
+        let row = button(&ui, "Open N64 files with Pinch64");
+        let below = list.absolute_position().y + list.size().height
+            - row.absolute_position().y
+            - row.size().height;
+        wheel(&ui, &list, false, below);
+        ui.set_open_with(OpenWithView {
+            state: OpenWithState::This,
+            step: OpenWithStep::Opens,
+            ..Default::default()
+        });
+        settle();
+        assert!(visible(opens), "{width}×{height} at {text}");
+    }
+    ui.set_text_size(35.);
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    settle();
     wheel(&ui, &list, false, -100_000.);
     ui.set_updates(UpdateView {
         step: UpdateStep::Failed,

@@ -100,12 +100,14 @@ impl Registration {
             io::ErrorKind::NotFound => Failure::Tools,
             _ => Failure::Storage,
         };
-        // Both tools prove themselves before anything changes.
+        // Ask first: the index can also bring in an entry that somebody else
+        // left here, and with it another default.
+        let default = handlers(tool).map_err(missing)?.default;
         fs::create_dir_all(&self.applications).map_err(|_| Failure::Storage)?;
         self.index(tool).map_err(missing)?;
-        let default = handlers(tool).map_err(missing)?.default;
-        // Whoever chose an earlier copy of this player keeps that choice.
-        let keep = default.filter(|it| it != ENTRY && !self.chosen());
+        // Whoever chose the copy that this one replaces keeps that choice.
+        let chosen = before.is_some() && self.chosen();
+        let keep = default.filter(|it| it != ENTRY && !chosen);
         let done = self.place(keep.as_deref(), tool);
         if done.is_err() {
             // As it was before.
@@ -138,7 +140,7 @@ impl Registration {
             }
         }
         if !now.listed {
-            return Err(Failure::Storage);
+            return Err(Failure::Refused);
         }
         Ok(if now.default.as_deref() == Some(ENTRY) {
             Done::Opens

@@ -36,8 +36,12 @@ pub enum Done {
 pub enum Failure {
     /// The desktop's own tools are not installed.
     Tools,
-    /// The present default could not be made to stay, so nothing changed.
+    /// The present default could not be made to stay, so the player was not
+    /// added.
     Default,
+    /// The desktop leaves the entry out, for example because somebody
+    /// removed the player from this type before.
+    Refused,
     Storage,
 }
 
