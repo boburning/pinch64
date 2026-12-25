@@ -778,3 +778,140 @@ fn a_picture_belongs_to_the_selected_game() {
     app::Desktop::finish(app).unwrap();
     ui.hide().unwrap();
 }
+
+#[test]
+fn a_gamepad_finds_the_games_folder_without_the_systems_window() {
+    use crate::FolderStatus;
+    use pinch64_player::{MenuCommand, Pending, Phase};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let (old, new) = (directory.path().join("old"), directory.path().join("roms"));
+    for folder in [&profile, &old, &new.join("more")] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(new.join("Beta.z64"), ROM).unwrap();
+    pinch64_player::save_folder(&profile, &old, None).unwrap();
+    let (ui, app) = connect(&profile);
+    button(&ui, "Games folder…").invoke_accessible_default_action();
+    checked(&ui, LibraryStatus::Ready);
+    let press = |command| {
+        app::menu::navigate(&ui, Phase::Home, Pending::None, vec![command]);
+        settle();
+    };
+    let ready = |folder: &Path| {
+        until(&ui, "the folder is read", || {
+            ui.get_folders().status == FolderStatus::Ready
+        });
+        assert_eq!(ui.get_folders().folder, folder.to_str().unwrap());
+    };
+    // From the list past Add picture, which is off, and Done.
+    press(MenuCommand::Next);
+    press(MenuCommand::Next);
+    press(MenuCommand::Activate);
+    assert!(ui.get_folders().showing);
+    ready(&old);
+    assert!(shows(&ui, "No game files or folders here."));
+
+    // An empty folder has no row to open. Go up, where its row is selected.
+    press(MenuCommand::Activate);
+    assert_eq!(ui.get_folders().folder, old.to_str().unwrap());
+    for _ in 0..3 {
+        press(MenuCommand::Next);
+    }
+    press(MenuCommand::Activate);
+    ready(directory.path());
+    assert!(shows(&ui, "1 of 3. old"));
+    assert_eq!(ui.get_folders().selected, 0);
+    // Back to the list, down to the last row and into it.
+    for _ in 0..3 {
+        press(MenuCommand::Previous);
+    }
+    press(MenuCommand::ScrollDown);
+    press(MenuCommand::ScrollDown);
+    press(MenuCommand::Activate);
+    ready(&new);
+    assert!(shows(&ui, "1 game file here"));
+    // Its first row is selected, so another press goes on into it.
+    press(MenuCommand::Activate);
+    ready(&new.join("more"));
+    ui.invoke_folder_action(crate::FolderAction::Up, 0, ui.get_folders().key);
+    ready(&new);
+
+    // An action for rows that were replaced does nothing.
+    ui.invoke_folder_action(crate::FolderAction::Up, 0, "1".into());
+    assert_eq!(ui.get_folders().folder, new.to_str().unwrap());
+    // Back leaves the folder in use as it was.
+    press(MenuCommand::TogglePause);
+    assert!(!ui.get_folders().showing);
+    assert_eq!(ui.get_library().folder, old.to_str().unwrap());
+
+    press(MenuCommand::Next);
+    press(MenuCommand::Next);
+    press(MenuCommand::Activate);
+    ready(&old);
+    ui.invoke_folder_action(crate::FolderAction::Up, 0, ui.get_folders().key);
+    ready(directory.path());
+    ui.invoke_folder_action(crate::FolderAction::Enter, 2, ui.get_folders().key);
+    ready(&new);
+    for _ in 0..4 {
+        press(MenuCommand::Next);
+    }
+    press(MenuCommand::Activate);
+    assert!(!ui.get_folders().showing);
+    checked(&ui, LibraryStatus::Ready);
+    assert_eq!(ui.get_library().folder, new.to_str().unwrap());
+    assert_eq!(rows(&ui), ["Beta.z64"]);
+
+    // The search field starts empty again, and so does what it found.
+    ui.invoke_library_search("nothing like it".into());
+    assert!(rows(&ui).is_empty());
+    ui.set_by_gamepad(true);
+    ui.invoke_library_action(LibraryAction::ChooseFolder, 0, "".into());
+    ui.set_by_gamepad(false);
+    ready(&new);
+    press(MenuCommand::TogglePause);
+    assert_eq!(rows(&ui), ["Beta.z64"]);
+
+    // A folder that is gone says so, and Up still leads out of it.
+    std::fs::remove_dir_all(&new).unwrap();
+    ui.set_by_gamepad(true);
+    ui.invoke_library_action(LibraryAction::ChooseFolder, 0, "".into());
+    ui.set_by_gamepad(false);
+    until(&ui, "the folder fails", || {
+        ui.get_folders().status == FolderStatus::Unreadable
+    });
+    let use_it = || button(&ui, "Use this folder").accessible_enabled();
+    assert_eq!(use_it(), Some(false));
+    ui.invoke_folder_action(crate::FolderAction::Up, 0, ui.get_folders().key);
+    ready(directory.path());
+    assert_eq!(use_it(), Some(true));
+
+    // The places to start from are one press away. Their list has focus,
+    // because the button that led there is off.
+    settle();
+    press(MenuCommand::Next);
+    press(MenuCommand::Next);
+    press(MenuCommand::Activate);
+    until(&ui, "the places are listed", || {
+        ui.get_folders().status == FolderStatus::Ready
+    });
+    assert_eq!(ui.get_folders().folder, "");
+    press(MenuCommand::Activate);
+    until(&ui, "the first place opens", || {
+        ui.get_folders().status == FolderStatus::Ready
+    });
+    assert_ne!(ui.get_folders().folder, "");
+
+    // They are also above the last folder.
+    while !ui.get_folders().folder.is_empty() {
+        ui.invoke_folder_action(crate::FolderAction::Up, 0, ui.get_folders().key);
+        until(&ui, "the folder is read", || {
+            ui.get_folders().status == FolderStatus::Ready
+        });
+    }
+    assert_eq!(use_it(), Some(false));
+    assert!(ui.get_folder_rows().row_count() > 0);
+    app::Desktop::finish(app).unwrap();
+}

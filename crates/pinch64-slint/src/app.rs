@@ -31,6 +31,7 @@ mod diagnostics;
 mod drop_site;
 mod exit_after;
 mod feedback;
+mod folders;
 mod gamepad;
 mod keyboard;
 mod launch;
@@ -136,6 +137,7 @@ pub struct Desktop {
     exit_after: exit_after::ExitAfter,
     start_fullscreen: launch::StartFullscreen,
     library: library::Library,
+    folders: folders::Folders,
     recents: recent::Recents,
     rooms: room::Rooms,
     updates: updates::Updates,
@@ -288,6 +290,7 @@ impl Desktop {
             exit_after: exit_after::ExitAfter::new(launch.exit_after_game),
             start_fullscreen: launch::StartFullscreen::Off,
             library,
+            folders: folders::Folders::new(wakeup(ui.as_weak())),
             recents,
             rooms: room::Rooms::default(),
             updates: updates::Updates::default(),
@@ -355,6 +358,12 @@ impl Desktop {
         ui.on_library_action(move |action, row, key| {
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
                 Self::library_action(&state, &ui, action, row, &key);
+            }
+        });
+        let (state, window) = weak();
+        ui.on_folder_action(move |action, row, key| {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                state.borrow_mut().folder_action(&ui, action, row, &key);
             }
         });
         let (state, window) = weak();
@@ -1486,6 +1495,12 @@ impl Desktop {
             self.menu.invalidate();
         }
         if self.library.project(ui, self.window_active(ui)) {
+            self.menu.invalidate();
+        }
+        if !self.library.showing() && self.folders.showing() {
+            self.folders.close();
+        }
+        if self.folders.project(ui) {
             self.menu.invalidate();
         }
         if self.keyboard.project(ui) {

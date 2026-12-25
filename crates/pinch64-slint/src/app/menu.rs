@@ -161,7 +161,9 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
             }
             _ => continue,
         };
+        ui.set_by_gamepad(true);
         press(ui, key);
+        ui.set_by_gamepad(false);
         if matches!(command, MenuCommand::Activate | MenuCommand::TogglePause) {
             break;
         }
