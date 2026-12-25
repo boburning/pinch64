@@ -554,7 +554,7 @@
       "platforms": [
         {
           "name": "Windows",
-          "note": "Preview 14 kept eleven rupees and all four open chests. Audio ran short before the first save prompt on a hard drive. An earlier test ended after saving at eleven rupees. Two earlier forest routes ran slowly, one at 43% speed.",
+          "note": "Preview 14 kept eleven rupees and all four open chests. On the hard drive, audio ran short before confirming the first save. An earlier test ended after saving at eleven rupees. Two earlier forest routes ran slowly, one at 43% speed.",
           "sources": [
             "oot-room",
             "oot-forest",
@@ -2182,7 +2182,7 @@
           "level": "Gameplay demonstrated",
           "outcome": "passed",
           "result": "On each drive, Link returned with eleven rupees and three chests open, then with eleven rupees and all four open. Each cold start used the exact SRAM from the previous exit. The player retained both prior saves.",
-          "limits": "Four short audio pulls on the way to the first save prompt on the hard drive. None during the four confirmations. No drive ranking, listening, physical controller or sustained speed check.",
+          "limits": "Four short audio pulls during the approach to the first save on the hard drive, including time at the prompt. None during the four confirmations. No drive ranking, listening, physical controller or sustained speed check.",
           "compared_with": "oot-us-chests-windows-player",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/11#issuecomment-8049550460",
