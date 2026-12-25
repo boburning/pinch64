@@ -76,7 +76,13 @@ typedef struct Ctx {
   // Instructions that each region ran, and the one that `find` found.
   u64 *ran;
   u32 found;
+  // The observed interpreter only. `call` is `CALL` with the target while
+  // the word to retire next is a call that it took.
+  void (*observe)(void *, u32 pc, u32 word, u64 call);
+  void *observe_with;
+  u64 call;
 } Ctx;
+#define CALL (1ull << 32)
 
 AI u64 sx(u32 v) { return (u64)(s64)(s32)v; }
 AI u32 be32(const u8 *p) {

@@ -343,6 +343,7 @@ impl Bench {
             fast_fp,
             full_fpr: self.status & FR != 0,
             single: self.single,
+            observe: None,
         };
         let exit = self.engine.burst(&mut burst);
         let waited =

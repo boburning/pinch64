@@ -134,6 +134,14 @@ the runtime may have been at fault, so the next try waits longer. `src/auto.rs`
 has the numbers. It does not notice a game that goes on drawing something wrong.
 Moves are reported on standard error.
 
+## Retire record
+
+`cartridge run --retire-record FILE` counts what this runtime retires, with
+the call targets (`retire_record.rs` in the core says what counts).
+`csrc/observed.c` compiles the interpreter a second time to report each
+instruction, so the plain interpreter does no work for it. While counting, no
+prepared CPU code runs. Guest state is the same with and without the record.
+
 ## Bus log and replay
 
 `PINCH64_BUS_LOG=FILE` writes what the CPU gets from outside it to a new file or
@@ -154,6 +162,38 @@ names the position, the PC and what differs. Only the build that wrote a log
 reads it. A checkpoint leaves out hidden RDRAM, which the CPU cannot read,
 guest time, and the interrupt lines in Cause, which are inputs. A difference
 that the guest undoes before the next checkpoint is not seen.
+
+## Functions compiled ahead of time
+
+A code map in N64Recomp's symbol-file format, as `tools/bench/map_build.py`
+writes it, and the image that it refers to give a plan. The plan is compiled
+before the run, and the interpreter runs everything else.
+
+```sh
+python3 -I research/pinch64-hybrid/tools/native_plan.py MAP.toml IMAGE PLAN
+pinch64 cartridge native-build PLAN DIR
+PINCH64_HYBRID=native PINCH64_HYBRID_FUNCTIONS=DIR pinch64 cartridge run --render ROM --fields N
+```
+
+Each function becomes one C function that can be entered at every word. All
+guest state is in the machine whenever it leaves. It leaves for a call, a
+return, a reference step, an exception and the end of a slice, and the guest's
+PC says where to go on. So an interrupt or a thread switch in the middle of a
+function needs nothing special. A word has two forms. One is in a block that
+runs if the slice has time for the longest that the block can take. The other
+checks the time after each instruction. Both charge what the interpreter
+charges, so guest state is the same at every point.
+
+A function runs only while RDRAM holds its words. A relocation in the map
+leaves open the bits that a loader changes, and the code reads those from
+RDRAM. Functions outside KSEG0 are not compiled. A run stops if the directory
+is empty or another build made it. `PINCH64_HYBRID=native` also prepares RSP
+code, as `rsp` does. It works for `bus-replay` too, which checks compiled code
+against a log that the interpreter made.
+
+`PINCH64_HYBRID_SHARE=FILE` writes how many instructions ran in each function
+and outside. `src/share.rs` says what the numbers mean. Plans, libraries, logs
+and shares of a private game are private.
 
 ## Tests
 
@@ -197,6 +237,12 @@ test. It also stops after every few instructions, in delay slots as well.
 Logs with one input changed, removed, repeated or moved, and with correct
 digests, must fail where the change matters. Damaged and cut logs must fail
 too.
+`tests/retire.rs` checks the retire record against counts written by hand:
+loops, calls of every kind, a slot left to the reference step, an annulled
+slot, a system call, the idle loop and prepared code that must not run.
+`tests/functions.rs` runs a guest with interrupts, system calls and DMA
+compiled and interpreted, and compares the whole machine after every request.
+`tools/test_native_plan.py` checks the plan.
 `tests/polls.rs` compares waits with laps passed against the same words run
 one at a time, for several word costs and slice lengths. Its programs
 include laps that only look idle: ones that count, store, use a vector or

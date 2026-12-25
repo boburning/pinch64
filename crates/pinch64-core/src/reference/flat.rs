@@ -182,6 +182,10 @@ pub struct FlatBurst<'a> {
     /// Otherwise a branch and its slot run together, one past `left` if need
     /// be.
     pub single: bool,
+    /// While set, call it once for each instruction that the engine retires,
+    /// in order, with the low 32 bits of its PC, the word that ran and, for
+    /// a call, the target (see the `retire_record` module notes).
+    pub observe: Option<&'a mut dyn FnMut(u32, u32, Option<u32>)>,
 }
 
 /// Why a burst ended.
@@ -1186,6 +1190,11 @@ impl Machine {
         let guarded = &flat.guarded;
         let dp = self.dp.as_ref();
         let mapped = &mut flat.mapped;
+        let mut observe = self
+            .code_observer
+            .as_mut()
+            .and_then(|observer| observer.retire.as_deref_mut())
+            .map(|retire| move |pc, word, call| retire.retired(pc, word, call));
         let mut burst = FlatBurst {
             gpr: &mut self.cpu.gpr,
             fpr,
@@ -1236,6 +1245,9 @@ impl Machine {
             full_fpr: cop0.full_fpr_width(),
             fcsr,
             single,
+            observe: observe
+                .as_mut()
+                .map(|observe| observe as &mut dyn FnMut(u32, u32, Option<u32>)),
         };
         let exit = engine.burst(&mut burst);
         let (fills, data_fills, stalls) = (burst.fills, burst.data_fills, burst.stalls);
@@ -1326,6 +1338,9 @@ impl Machine {
                     .max(self.flat_mode.slice_end)
                     .max(now + 1);
                 self.flat.as_mut().expect("restored").stats.idle_ticks += end - now;
+                // The retirements passed, at an instruction a tick. The
+                // request is charged the same number.
+                self.observe_idle_skip(self.cpu.pc.0, (end - now).min(budget));
                 self.pass_flat_time(end);
                 // Waiting uses up the request as it does in the reference
                 // loop, at an instruction a tick, or a request for a field

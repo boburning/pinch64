@@ -19,6 +19,13 @@
 //! the resident run would add work to its all-hit loop, which a runtime
 //! flag slowed by about 7% (see `resident`).
 //!
+//! **The coarse runtime** (feature `flat-runtime`) takes over while
+//! recording as it does otherwise. Its engine retires most instructions
+//! without the step, and reports each one in order to the same count (see
+//! `FlatBurst::observe`). Its reference steps count at the step, as above.
+//! An instruction that the engine refuses is counted only by the step that
+//! runs it, so a branch and a refused slot are each counted once.
+//!
 //! **Idle.** An idle window still passes at once: a self-branch, a status
 //! or Count poll, and the NOPs that pad one. Those retirements are not
 //! counted. [`RetireRecord::idle_skipped`] holds their number, and
@@ -27,7 +34,10 @@
 //! it. The laps
 //! that the machine steps before it admits a window, and after a window
 //! ends, do retire and are counted. An integer IR request and a machine
-//! that tracks stores step every lap, so there every lap counts.
+//! that tracks stores step every lap, so there every lap counts. The coarse
+//! runtime retires nothing while it waits at a branch to itself. The time it
+//! passes is skipped at one instruction a tick, up to what the request has
+//! left, by the PC of that branch.
 //!
 //! **Call targets.** A call is `jal`, `jalr` with a link register other
 //! than `zero`, or `bltzal`, `bgezal`, `bltzall` or `bgezall` when taken.

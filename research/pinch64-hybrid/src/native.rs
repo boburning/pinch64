@@ -43,6 +43,9 @@ const FLAGS: [&str; 8] = [
 ];
 /// Words of code per compiler run.
 const BATCH_WORDS: usize = 8000;
+/// A longer function becomes several, which costs only a way through the
+/// dispatcher between them. The compiler's time grows faster than the length.
+const LONGEST: usize = 1024;
 const EXTENSION: &str = "functions";
 
 const HALF: u32 = 0xffff;
@@ -80,6 +83,47 @@ impl Function {
             .collect::<Option<Vec<_>>>()?;
         let start = u32::from_str_radix(start, 16).ok()?;
         start.is_multiple_of(4).then_some(Self { start, words })
+    }
+
+    fn to_line(&self) -> String {
+        let words: Vec<_> = self
+            .words
+            .iter()
+            .map(|word| {
+                let letter = match word.free {
+                    HALF => "h",
+                    TARGET => "j",
+                    UNKNOWN => "x",
+                    _ => "",
+                };
+                format!("{:08x}{letter}", word.bits)
+            })
+            .collect();
+        format!("{:08x} {}", self.start, words.join(","))
+    }
+
+    /// Parts of at most [`LONGEST`] words, none of which parts a transfer from
+    /// its slot.
+    fn split(self) -> Vec<Self> {
+        let mut parts = Vec::new();
+        let mut from = 0;
+        while from < self.words.len() {
+            let mut to = (from + LONGEST).min(self.words.len());
+            if to < self.words.len()
+                && !matches!(
+                    kind(self.words[to - 1].bits),
+                    Kind::Plain | Kind::Refused(_)
+                )
+            {
+                to -= 1;
+            }
+            parts.push(Self {
+                start: self.pc(from),
+                words: self.words[from..to].to_vec(),
+            });
+            from = to;
+        }
+        parts
     }
 
     /// What must be in RDRAM for it to run, with an entry at every word.
@@ -471,9 +515,14 @@ pub fn build(plan: &str, into: &Path, jobs: usize) -> Result<Built, String> {
         }
         built.functions += 1;
         built.words += function.words.len();
-        functions.push((line, function));
+        functions.extend(
+            function
+                .split()
+                .into_iter()
+                .map(|part| (part.to_line(), part)),
+        );
     }
-    let mut batches: Vec<(usize, Vec<(&str, Function)>)> = Vec::new();
+    let mut batches: Vec<(usize, Vec<(String, Function)>)> = Vec::new();
     for (line, function) in functions {
         match batches.last_mut() {
             Some((words, batch)) if *words + function.words.len() <= BATCH_WORDS => {
@@ -522,7 +571,7 @@ fn version() -> String {
     format!("{:016x}\n", digest(text.as_bytes()))
 }
 
-fn compile(into: &Path, version: &str, batch: &[(&str, Function)]) -> bool {
+fn compile(into: &Path, version: &str, batch: &[(String, Function)]) -> bool {
     let mut manifest = version.to_owned();
     let mut source = String::from("#include \"native.h\"\n");
     for (index, (line, function)) in batch.iter().enumerate() {
@@ -537,22 +586,24 @@ fn compile(into: &Path, version: &str, batch: &[(&str, Function)]) -> bool {
 
 /// The functions in the libraries that this build of the crate compiled into
 /// the directory `from`.
+///
+/// # Panics
+///
+/// Panics if there are none or another build made some of them, so that a run
+/// does not pass for compiled when it is not.
 pub(crate) fn load(from: &Path) -> Vec<Installed> {
     let version = version();
     let mut functions = Vec::new();
     for stem in cache::stems(from, EXTENSION) {
-        let Some((manifest, library)) = cache::open(&stem, EXTENSION) else {
-            continue;
-        };
-        let Some(lines) = manifest.strip_prefix(&version) else {
-            continue;
-        };
+        let (manifest, library) = cache::open(&stem, EXTENSION)
+            .unwrap_or_else(|| panic!("{} is damaged", stem.display()));
+        let lines = manifest
+            .strip_prefix(&version)
+            .unwrap_or_else(|| panic!("another build compiled {}", stem.display()));
         for (index, line) in lines.lines().enumerate() {
             let name = CString::new(format!("F{index}")).expect("no NUL");
-            let (Some(run), Some(function)) = (library.symbol(&name), Function::from_line(line))
-            else {
-                continue;
-            };
+            let run = library.symbol(&name).expect("one for each line");
+            let function = Function::from_line(line).expect("as written");
             functions.push(Installed {
                 region: function.region(),
                 // SAFETY: `write_c` gives each `F` symbol this signature.
@@ -560,5 +611,10 @@ pub(crate) fn load(from: &Path) -> Vec<Installed> {
             });
         }
     }
+    assert!(
+        !functions.is_empty(),
+        "{} has no compiled functions",
+        from.display()
+    );
     functions
 }

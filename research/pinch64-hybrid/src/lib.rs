@@ -88,12 +88,20 @@ struct Ctx {
     stepped: u64,
     ran: *mut u64,
     found: u32,
+    observe: unsafe extern "C" fn(*mut c_void, u32, u32, u64),
+    observe_with: *mut c_void,
+    call: u64,
 }
 
 unsafe extern "C" {
     fn hybrid_widen_ratio(context: *mut Ctx) -> i32;
     fn hybrid_widen_edges(context: *mut Ctx) -> i32;
     fn hybrid_single(context: *mut Ctx) -> i32;
+    fn hybrid_single_observed(context: *mut Ctx) -> i32;
+    fn hybrid_burst_observed(
+        context: *mut Ctx,
+        find: unsafe extern "C" fn(*mut c_void, u32) -> Option<RegionFn>,
+    ) -> i32;
     fn hybrid_burst(
         context: *mut Ctx,
         find: unsafe extern "C" fn(*mut c_void, u32) -> Option<RegionFn>,
@@ -691,6 +699,13 @@ unsafe extern "C" fn hot(code: *mut c_void, pc: u32) {
     unsafe { &mut *code.cast::<Code>() }.hot.push(pc);
 }
 
+unsafe extern "C" fn observe(with: *mut c_void, pc: u32, word: u32, call: u64) {
+    // SAFETY: the observed interpreter runs only with a pointer to the
+    // burst's own callback reference.
+    let observe = unsafe { &mut *with.cast::<&mut dyn FnMut(u32, u32, Option<u32>)>() };
+    observe(pc, word, (call != 0).then_some(call as u32));
+}
+
 unsafe extern "C" fn fill(with: *mut c_void, address: u32) -> u32 {
     // SAFETY: `burst` passes a pointer to the burst's own closure reference.
     let fill = unsafe { &mut *with.cast::<&mut dyn FnMut(u32) -> u32>() };
@@ -825,6 +840,8 @@ impl FlatEngine for Hybrid {
                 (*code).lines.as_ptr(),
             )
         };
+        let mut report = burst.observe.as_deref_mut();
+        let observed = report.is_some();
         let mut context = Ctx {
             r: burst.gpr.as_mut_ptr(),
             f: burst.fpr.as_mut_ptr(),
@@ -861,7 +878,8 @@ impl FlatEngine for Hybrid {
             entries,
             heat,
             ram_bytes: ram_bytes as u32,
-            learn: if self.preparer.is_some() && !self.options.rsp_only {
+            // Prepared code does not run while observed.
+            learn: if self.preparer.is_some() && !self.options.rsp_only && !observed {
                 LEARN_AFTER
             } else {
                 0
@@ -877,6 +895,11 @@ impl FlatEngine for Hybrid {
             // SAFETY: as above.
             ran: unsafe { (*code).ran.as_mut_ptr() },
             found: 0,
+            observe,
+            observe_with: report
+                .as_mut()
+                .map_or(std::ptr::null_mut(), |report| (&raw mut *report).cast()),
+            call: 0,
         };
         // The flag that generated code tests lives in the context.
         // SAFETY: `code` is live and `context` outlives the call below.
@@ -887,10 +910,11 @@ impl FlatEngine for Hybrid {
         // SAFETY: every pointer above covers the ranges `sem.h` indexes: RDRAM
         // addresses come from map entries, which name only installed pages.
         let exit = unsafe {
-            if burst.single {
-                hybrid_single(&raw mut context)
-            } else {
-                hybrid_burst(&raw mut context, find)
+            match (observed, burst.single) {
+                (false, false) => hybrid_burst(&raw mut context, find),
+                (false, true) => hybrid_single(&raw mut context),
+                (true, false) => hybrid_burst_observed(&raw mut context, find),
+                (true, true) => hybrid_single_observed(&raw mut context),
             }
         };
         burst.pc = context.pc;
