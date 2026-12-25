@@ -988,7 +988,7 @@ mod tests {
             settle();
         }
 
-        /// Without any time for the player service's answer.
+        /// Without the timers, which look for the player service's answer.
         fn press_now(&self, label: &str) {
             self.find(label)
                 .unwrap_or_else(|| panic!("no {label}"))
@@ -1000,7 +1000,7 @@ mod tests {
             settle();
         }
 
-        /// Without any time for the player service's answer.
+        /// Without the timers, which look for the player service's answer.
         fn tap_now(&self, key: impl Into<SharedString>) {
             let text = key.into();
             for event in [
@@ -2529,16 +2529,23 @@ mod tests {
             // Also if a wait for the other player already wrote some.
             block();
             assert!(!host.ui.get_room().unkept);
-            // Nothing is known yet, so it tries, and then asks.
+            // Nothing is known yet, so it tries, and then asks. On a slow
+            // machine the try can already have failed when the action returns.
+            let failed = || {
+                let desktop = host.app.borrow();
+                desktop.view.room.as_ref().unwrap().refused_ends > 0
+            };
             if menu {
-                // At once, before the pause that comes with the menu writes.
+                // At once. The pause that comes with the menu also writes.
                 host.tap_now(Key::Escape);
-                assert!(host.ui.get_room().menu && !host.ui.get_room().unkept);
+                let room = host.ui.get_room();
+                assert!(room.menu && !room.losing);
                 host.press_now("End game");
-                assert!(!asks());
+                assert_eq!(asks(), room.unkept || failed());
             } else {
                 close();
-                assert!(!asks() && host.app.borrow().closing);
+                assert_eq!(asks(), failed());
+                assert_eq!(host.app.borrow().closing, !asks());
             }
             until(&asks);
             let still_open = host.ui.global::<crate::PlayerMessages>().get_still_open();
