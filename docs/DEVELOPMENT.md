@@ -1820,7 +1820,7 @@ with interpolated P90 from ten observations and P95 from twenty.
   Neither measures billing. Inspect untimed jobs and unfinished runs.
 - Compare first failed steps with last jobs. The report separates successful
   first attempts by observed job scope and Windows player step. Check `inspect`
-  for failures, reruns, incomplete results, unknown comparisons and proposals.
+  for failures, reruns, incomplete results, missing or unknown comparisons and proposals.
   For integrated pushes, the report reads expected CI jobs and unconditional
   commands from the workflow at that main revision. PRs use the trusted
   checkout, so inspect differences across workflow changes. Job metadata

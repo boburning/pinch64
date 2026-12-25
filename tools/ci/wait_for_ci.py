@@ -260,16 +260,33 @@ def failure(job):
 class Progress:
     """Early failure can stop the watch. Only the final verifier can return success."""
 
-    def __init__(self, api, number, expected):
+    def __init__(self, api, number, expected, seen=None):
         self.api = api
         self.number = number
         self.expected = set(expected)
         self.runs = []
         self.last = ""
+        self.seen = {} if seen is None else seen
+
+    def remember(self, run):
+        """Keep run identity and attempt across tip changes and racing reads."""
+        run_url(run)
+        key = (run["head_sha"], run["path"])
+        prior = self.seen.get(key)
+        if any(k != key and r["id"] == run["id"] for k, r in self.seen.items()):
+            raise RuntimeError(f"Conflicting workflow identity {run_url(run)}")
+        if prior:
+            terminal = prior["status"] == "completed" and prior["run_attempt"] == run["run_attempt"]
+            if (prior["id"] != run["id"] or prior["run_attempt"] > run["run_attempt"]
+                    or (terminal and (run["status"] != "completed" or prior["conclusion"] != run["conclusion"]))):
+                raise RuntimeError(f"Changed or stale workflow for {key} {run_url(run)}")
+        self.seen[key] = run
 
     def observe(self, runs=None):
         """False invalidates the entire snapshot, including terminal conclusions."""
         if runs is not None:
+            for run in runs:
+                self.remember(run)
             self.runs = runs
         for run in self.runs:
             if run["status"] in ("queued", "waiting", "pending") or run["conclusion"] in (
@@ -283,8 +300,11 @@ class Progress:
                     continue
                 # A supersession or rerun can race the attempt-specific read.
                 current = self.api.get(f"actions/runs/{run['id']}")
-                keys = ("id", "run_attempt", "path", "event", "head_sha")
-                if (any(current[k] != run[k] for k in keys)
+                keys = ("id", "path", "event", "head_sha")
+                if any(current[k] != run[k] for k in keys):
+                    raise RuntimeError("Workflow identity changed during failure inspection")
+                self.remember(current)
+                if (current["run_attempt"] != run["run_attempt"]
                         or current["conclusion"] in ("cancelled", "success")):
                     self.api.etags.clear()
                     self.runs = []
@@ -392,25 +412,19 @@ def push_runs(api, sha, *, conditional):
 
 def group_settled(api, commits, target, progress, final):
     """Surface other named pushes' failures. Only the covering push can pass."""
-    previous = {r["head_sha"]: r for r in progress.runs}
     current = []
     for sha in dict.fromkeys(commits):
         if sha == target:
             continue
-        runs = push_runs(api, sha, conditional=sha in previous and not final)
+        previous = progress.seen.get((sha, CI))
+        runs = push_runs(api, sha, conditional=bool(previous) and not final)
         if runs is None:
-            current.append(previous[sha])
-        elif not runs and sha in previous:
+            current.append(previous)
+        elif not runs and previous:
             raise RuntimeError(f"Missing previously observed main CI for {sha}")
-        elif runs:
-            run = runs[0]
-            run_url(run)  # Validate the attempt even on a cancellation.
-            if sha in previous and (run["id"] != previous[sha]["id"]
-                                    or run["run_attempt"] < previous[sha]["run_attempt"]):
-                raise RuntimeError(f"Changed or stale main CI for {sha}")
-            current.append(run)
+        else:
+            current.extend(runs)
     if not progress.observe(current):
-        progress.runs = current  # Keep identities, re-read after the race.
         return False
     progress.pending(())
     for run in current:
@@ -429,6 +443,8 @@ def main_run(api, merges, sha, first, progress=None):
         return sha, None
     if not runs:
         if progress:
+            if (sha, CI) in progress.seen:
+                raise RuntimeError(f"Missing previously observed main CI for {sha}")
             progress.runs = []
             progress.pending({f"main CI for {sha}"})
         # A new push can cancel CI before its own run appears in the list.
@@ -443,9 +459,9 @@ def main_run(api, merges, sha, first, progress=None):
     run = runs[0]
     if progress and not progress.observe([run]):
         return sha, None
+    if progress:
+        progress.pending(())
     if run["status"] != "completed":
-        if progress:
-            progress.pending(set())
         return sha, None
     tip = main_tip(api)
     if run["conclusion"] == "cancelled" and tip != sha:
@@ -495,7 +511,7 @@ def wait(api, number, commits, timeout):
     if timeout is None:
         timeout = (max(expected.values()) + 10) * 60 if number else 2700
     progress = Progress(api, number, expected)
-    others = Progress(api, None, (CI,)) if len(commits) > 1 else None
+    others = Progress(api, None, (CI,), progress.seen) if len(commits) > 1 else None
     end = api.deadline = start + timeout
     refresh = start + PR_REFRESH
     target = commits[0] if len(commits) == 1 else main_tip(api)

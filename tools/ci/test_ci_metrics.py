@@ -87,6 +87,12 @@ class Metrics(unittest.TestCase):
         self.assertEqual(report["shadow"], {"unknown": 1})
         self.assertEqual([r["id"] for r in report["inspect"]], [PULL["id"]])
 
+    def test_absent_marker_can_be_investigated_on_older_workflows(self):
+        row = metrics.observe(PULL, JOBS, CONTRACT)
+        report = metrics.summary([row], [], [TIP])
+        self.assertEqual(report["shadow"], {"absent": 1})
+        self.assertEqual([r["id"] for r in report["inspect"]], [PULL["id"]])
+
     def test_skipped_marker_is_not_a_tool_proposal(self):
         marker = dict(name="Shadow native checks: tool", conclusion="skipped")
         scope = dict(SELECT, steps=SELECT["steps"] + [marker])
