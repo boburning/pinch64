@@ -1016,8 +1016,8 @@ Keep a stable `Required` result for every PR. Never path-filter the entire requi
 workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
 commands, inputs and check selection. It runs for PRs, `main` pushes, weekly
 advisory rechecks, and manual dispatch, as parallel jobs on standard hosted
-runners: check selection, repository checks, lint (with the libretro checks,
-to balance the jobs), tests, rendered checks and Arm64 native checks.
+runners: check selection, repository checks, lint (with the core and libretro
+checks to balance the jobs), tests, rendered checks and Arm64 native checks.
 The x86-64 native jobs run the shared [native
 setup](../.github/actions/native-setup/action.yml). The Arm64 job runs the
 core's generated CPU and RSP code comparisons, their long ignored sweeps at
@@ -1075,8 +1075,12 @@ diff select the full path. A new build or fixture consumer of an allowlisted
 file must remove that input from the allowlist. Scheduled and manual runs
 always run in full. Independent review, release and feature gates still apply.
 
-Dedicated runs cover opt-in native CPU
-execution and Vulkan across the renderer and the host, desktop, headless, and
+The lint job also runs the opt-in native CPU and IPL3 tests, the
+interpreter-only core and headless native RSP cases. Keep those Cargo
+invocations separate and require passing tests from each target. Check
+for a passing case specific to each native feature. The network room
+stays in Tests with the other headless and player work.
+Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. The libretro CPU check exercises native progress,
 reset and restore without a renderer. CI lints the standalone player service and
 tests it without Slint. Keep `pinch64-player` in the workspace command so
