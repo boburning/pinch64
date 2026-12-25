@@ -178,10 +178,9 @@ Feature: Meet the qualities that every surface must keep
       Then focus is always visible and I can open, pause, save, load and end a game
 
     @accessibility @implemented
-    Scenario: Use a running game with the first gamepad only
-      When I use the pause menu, its panels or the list of games in an archive with the first gamepad
-      Then I can choose, go back, save, load and end the game
-      But opening a game from Home needs a keyboard or a mouse
+    Scenario: Use the player with the first gamepad only
+      When I use Home, the pause menu, their panels or the list of games in an archive with the first gamepad
+      Then I can open a game, choose a file or folder, go back, save, load and end the game
 
     @accessibility @implemented
     Scenario: Controls have names and results are spoken

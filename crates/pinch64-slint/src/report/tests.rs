@@ -566,3 +566,18 @@ fn export_refuses_live_and_dangling_symlinks() {
     assert_eq!(fs::read_link(path).unwrap(), target);
     assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
 }
+
+#[test]
+fn a_report_without_a_name_takes_a_free_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let at = |name: &str| folder.path().join(name);
+    std::fs::write(at("Pinch64-report.json"), "mine").unwrap();
+    std::fs::create_dir(at("Pinch64-report-2.json")).unwrap();
+    let name = save_in(folder.path(), "{}").unwrap();
+    assert_eq!(name, "Pinch64-report-3.json");
+    assert_eq!(std::fs::read_to_string(at(&name)).unwrap(), "{}");
+    let mine = std::fs::read_to_string(at("Pinch64-report.json")).unwrap();
+    assert_eq!(mine, "mine");
+    let gone = save_in(&at("absent"), "{}");
+    assert_eq!(gone, Err(SaveError::WriteError));
+}
