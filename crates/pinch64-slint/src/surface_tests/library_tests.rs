@@ -817,15 +817,17 @@ fn a_gamepad_finds_the_games_folder_without_the_systems_window() {
     // An empty folder has no row to open. Go up, where its row is selected.
     press(MenuCommand::Activate);
     assert_eq!(ui.get_folders().folder, old.to_str().unwrap());
-    press(MenuCommand::Next);
-    press(MenuCommand::Next);
+    for _ in 0..3 {
+        press(MenuCommand::Next);
+    }
     press(MenuCommand::Activate);
     ready(directory.path());
     assert!(shows(&ui, "1 of 3. old"));
     assert_eq!(ui.get_folders().selected, 0);
     // Back to the list, down to the last row and into it.
-    press(MenuCommand::Previous);
-    press(MenuCommand::Previous);
+    for _ in 0..3 {
+        press(MenuCommand::Previous);
+    }
     press(MenuCommand::ScrollDown);
     press(MenuCommand::ScrollDown);
     press(MenuCommand::Activate);
@@ -853,13 +855,23 @@ fn a_gamepad_finds_the_games_folder_without_the_systems_window() {
     ready(directory.path());
     ui.invoke_folder_action(crate::FolderAction::Enter, 2, ui.get_folders().key);
     ready(&new);
-    for _ in 0..3 {
+    for _ in 0..4 {
         press(MenuCommand::Next);
     }
     press(MenuCommand::Activate);
     assert!(!ui.get_folders().showing);
     checked(&ui, LibraryStatus::Ready);
     assert_eq!(ui.get_library().folder, new.to_str().unwrap());
+    assert_eq!(rows(&ui), ["Beta.z64"]);
+
+    // The search field starts empty again, and so does what it found.
+    ui.invoke_library_search("nothing like it".into());
+    assert!(rows(&ui).is_empty());
+    ui.set_by_gamepad(true);
+    ui.invoke_library_action(LibraryAction::ChooseFolder, 0, "".into());
+    ui.set_by_gamepad(false);
+    ready(&new);
+    press(MenuCommand::TogglePause);
     assert_eq!(rows(&ui), ["Beta.z64"]);
 
     // A folder that is gone says so, and Up still leads out of it.
@@ -876,7 +888,23 @@ fn a_gamepad_finds_the_games_folder_without_the_systems_window() {
     ready(directory.path());
     assert_eq!(use_it(), Some(true));
 
-    // Above the last folder are the places to start from.
+    // The places to start from are one press away. Their list has focus,
+    // because the button that led there is off.
+    settle();
+    press(MenuCommand::Next);
+    press(MenuCommand::Next);
+    press(MenuCommand::Activate);
+    until(&ui, "the places are listed", || {
+        ui.get_folders().status == FolderStatus::Ready
+    });
+    assert_eq!(ui.get_folders().folder, "");
+    press(MenuCommand::Activate);
+    until(&ui, "the first place opens", || {
+        ui.get_folders().status == FolderStatus::Ready
+    });
+    assert_ne!(ui.get_folders().folder, "");
+
+    // They are also above the last folder.
     while !ui.get_folders().folder.is_empty() {
         ui.invoke_folder_action(crate::FolderAction::Up, 0, ui.get_folders().key);
         until(&ui, "the folder is read", || {

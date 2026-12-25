@@ -56,7 +56,7 @@ zbus = { version = "5.19.0", default-features = false, features = ["async-io"], 
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", optional = true, features = [
-    "Foundation", "UI_ViewManagement", "Win32_Graphics_Gdi",
+    "Foundation", "UI_ViewManagement", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem",
     "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Power",
     "Win32_System_SystemServices", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }

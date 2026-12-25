@@ -778,6 +778,8 @@ impl Desktop {
             }
             // A gamepad can't work the system's window.
             LibraryAction::ChooseFolder if ui.get_by_gamepad() => {
+                // The search field goes away, so what it left out comes back.
+                desktop.library.search("");
                 desktop.folders.show(desktop.library.folder.clone());
             }
             LibraryAction::ChooseFolder => {

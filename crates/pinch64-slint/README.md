@@ -180,12 +180,15 @@ and press Enter to open it, as if you had picked its file. An archive with
 several games is one entry and asks which one to play.
 
 **Choose folder…** opens the system's folder window. When you press it with
-the first gamepad, which can't work that window, Pinch64 shows its own list
-of folders instead. It starts in the folder in use, or else lists your home
+the first gamepad, which can't work that window, Pinch64 shows its own list of
+folders instead. It starts in the folder in use, or else lists your home
 folder and the drives that are connected. The bottom face button opens the
-highlighted folder. **Up one folder** goes back, above the last one to the
-drives. **Use this folder** chooses the folder whose name is shown, and Back
-or **Cancel** changes nothing. Hidden folders are left out.
+highlighted folder, and **Up one folder** goes back. **Other places** leads to
+your home folder and the drives from anywhere. **Use this folder** chooses the
+folder whose name is shown, and Back or **Cancel** changes nothing. Hidden
+folders are left out, and so are links to a drive that does not answer. The
+games list looks in the folders below too, but does not follow links to other
+folders.
 
 Type in **Search games** to filter the list by file and folder name. Every
 word must match, in any order and case. File endings count only with their

@@ -1358,7 +1358,7 @@ fn compact_folder_choice_reveals_each_action() {
             .next()
             .unwrap();
         assert_eq!(row.accessible_item_selected(), Some(true), "{size}");
-        for name in ["Cancel", "Up one folder", "Use this folder"] {
+        for name in ["Cancel", "Other places", "Up one folder", "Use this folder"] {
             keystroke(&ui, Key::Tab);
             draw(&ui);
             within_scroll(&ui, "FolderPanel", name);

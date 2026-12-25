@@ -7,6 +7,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use pinch64_player::library::is_candidate;
 use slint::{ComponentHandle, ModelRc, SharedString, StandardListViewItem, VecModel};
@@ -16,6 +17,8 @@ use crate::{AppWindow, FolderAction, FolderStatus, FolderView, PlayerMessages};
 
 /// Reads that may be under way at once. One that was left can hang.
 const READERS: usize = 4;
+/// How long the links in a folder may take together.
+const LINKS: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Name {
@@ -94,24 +97,31 @@ impl Folders {
         self.readers.retain(|slot| slot.strong_count() > 0);
         let slot = Slot::default();
         let (at, answer, wake) = (self.at.clone(), slot.clone(), self.wake.clone());
-        let started = self.readers.len() < READERS
-            && std::thread::Builder::new()
-                .name("folder list".into())
-                .spawn(move || {
-                    let listing = match at {
-                        Some(folder) => read(&folder),
-                        None => Ok(Listing {
-                            rows: places(),
-                            games: 0,
-                        }),
-                    };
-                    *answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(listing);
-                    drop(answer);
-                    wake();
-                })
-                .is_ok();
+        // The places don't touch the drives, so they are always there to go to.
+        let counted = self.at.is_some();
+        if counted && self.readers.len() >= READERS {
+            self.view.status = FolderStatus::Busy;
+            return;
+        }
+        let started = std::thread::Builder::new()
+            .name("folder list".into())
+            .spawn(move || {
+                let listing = match at {
+                    Some(folder) => read(&folder, &answer),
+                    None => Ok(Listing {
+                        rows: places(),
+                        games: 0,
+                    }),
+                };
+                *answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(listing);
+                drop(answer);
+                wake();
+            })
+            .is_ok();
         if started {
-            self.readers.push(Arc::downgrade(&slot));
+            if counted {
+                self.readers.push(Arc::downgrade(&slot));
+            }
             self.slot = Some(slot);
         } else {
             self.view.status = FolderStatus::Unreadable;
@@ -193,23 +203,29 @@ impl Folders {
     }
 }
 
-fn read(folder: &Path) -> io::Result<Listing> {
+/// Nothing here touches what is in the folder, except where a link leads.
+fn read(folder: &Path, slot: &Slot) -> io::Result<Listing> {
     let mut listing = Listing::default();
+    let mut links = Vec::new();
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
         let path = entry.path();
-        // Follow a link. One that leads nowhere is neither.
-        let Ok(kind) = std::fs::metadata(&path) else {
+        let Ok(kind) = entry.file_type() else {
             continue;
         };
-        if kind.is_file() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || hidden(&entry) {
+            continue;
+        }
+        if kind.is_symlink() {
+            links.push((name, path));
+        } else if kind.is_dir() {
+            listing.rows.push((Name::Own(name), path));
+        } else {
             listing.games += usize::from(is_candidate(&path));
-        } else if kind.is_dir() && !name.starts_with('.') && !hidden(&kind) {
-            listing.rows.push((Name::Own(name.into_owned()), path));
         }
     }
+    follow(links, slot, &mut listing);
     listing.rows.sort_by_cached_key(|(name, path)| {
         let Name::Own(name) = name else {
             unreachable!("a folder has a name of its own")
@@ -219,19 +235,59 @@ fn read(folder: &Path) -> io::Result<Listing> {
     Ok(listing)
 }
 
+/// Add what the links lead to. One to a dead drive must not hide the rest of
+/// the folder, so this leaves out those that take too long.
+fn follow(links: Vec<(String, PathBuf)>, slot: &Slot, listing: &mut Listing) {
+    if links.is_empty() {
+        return;
+    }
+    let deadline = Instant::now() + LINKS;
+    let (found, targets) = std::sync::mpsc::channel();
+    // It counts as a reader while it hangs.
+    let reader = slot.clone();
+    let started = std::thread::Builder::new()
+        .name("folder links".into())
+        .spawn(move || {
+            for (name, path) in links {
+                if let Ok(target) = std::fs::metadata(&path)
+                    && found.send((name, path, target.is_dir())).is_err()
+                {
+                    break;
+                }
+            }
+            drop(reader);
+        });
+    if started.is_err() {
+        return;
+    }
+    while let Ok((name, path, folder)) =
+        targets.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        if folder {
+            listing.rows.push((Name::Own(name), path));
+        } else {
+            listing.games += usize::from(is_candidate(&path));
+        }
+    }
+}
+
+/// Of a link too, not of what it leads to.
 #[cfg(windows)]
-fn hidden(folder: &std::fs::Metadata) -> bool {
+fn hidden(entry: &std::fs::DirEntry) -> bool {
     use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-    folder.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+    entry
+        .metadata()
+        .is_ok_and(|entry| entry.file_attributes() & FILE_ATTRIBUTE_HIDDEN.0 != 0)
 }
 
 #[cfg(not(windows))]
-fn hidden(_: &std::fs::Metadata) -> bool {
+fn hidden(_: &std::fs::DirEntry) -> bool {
     false
 }
 
-/// Where to start: the player's own folder, then the drives.
+/// Where to start: the player's own folder, then the drives. Listing them
+/// touches none, so a dead one can't hold it up.
 fn places() -> Vec<Row> {
     let home = std::env::home_dir().filter(|home| home.is_absolute());
     let drives = drives()
@@ -247,9 +303,12 @@ fn places() -> Vec<Row> {
 
 #[cfg(windows)]
 fn drives() -> Vec<PathBuf> {
+    // SAFETY: The call takes nothing and returns one bit for each letter.
+    let present = unsafe { windows::Win32::Storage::FileSystem::GetLogicalDrives() };
     (b'A'..=b'Z')
-        .map(|letter| PathBuf::from(format!("{}:\\", char::from(letter))))
-        .filter(|drive| drive.exists())
+        .enumerate()
+        .filter(|(bit, _)| present >> bit & 1 != 0)
+        .map(|(_, letter)| PathBuf::from(format!("{}:\\", char::from(letter))))
         .collect()
 }
 
@@ -262,15 +321,15 @@ fn drives() -> Vec<PathBuf> {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 fn drives() -> Vec<PathBuf> {
-    read(Path::new("/Volumes"))
+    read(Path::new("/Volumes"), &Slot::default())
         .map(|volumes| volumes.rows.into_iter().map(|(_, path)| path).collect())
         .unwrap_or_default()
 }
 
-/// The mounts in the places for drives and memory cards. Reading the list
-/// does not touch the drives, so a dead one can't hold it up.
-#[cfg(any(target_os = "linux", test))]
+/// The mounts in the places for drives and memory cards.
+#[cfg(target_os = "linux")]
 fn removable(mounts: &[u8]) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
     let mut drives: Vec<_> = mounts
         .split(|&byte| byte == b'\n')
         .filter_map(|line| line.split(|&byte| byte == b' ').nth(1))
@@ -279,7 +338,7 @@ fn removable(mounts: &[u8]) -> Vec<PathBuf> {
                 .iter()
                 .any(|place| path.starts_with(place))
         })
-        .map(|path| PathBuf::from(String::from_utf8_lossy(&unescape(path)).into_owned()))
+        .map(|path| PathBuf::from(std::ffi::OsString::from_vec(unescape(path))))
         .collect();
     drives.sort();
     drives.dedup();
@@ -287,7 +346,7 @@ fn removable(mounts: &[u8]) -> Vec<PathBuf> {
 }
 
 /// The kernel writes a space, tab, newline or backslash as three octal digits.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn unescape(mut path: &[u8]) -> Vec<u8> {
     let mut plain = Vec::with_capacity(path.len());
     while let Some((&byte, rest)) = path.split_first() {
@@ -318,6 +377,7 @@ impl Desktop {
         match action {
             FolderAction::Back => self.folders.close(),
             FolderAction::Up => self.folders.up(),
+            FolderAction::Places => self.folders.go(None, None),
             FolderAction::Enter => {
                 if let Ok(row) = usize::try_from(row) {
                     self.folders.enter(row);
@@ -348,11 +408,11 @@ mod tests {
         for name in ["one.z64", "two.ZIP", "notes.txt"] {
             std::fs::write(at(name), b"").unwrap();
         }
-        let listing = read(directory.path()).unwrap();
+        let listing = read(directory.path(), &Slot::default()).unwrap();
         let rows = ["Alpha", "beta", "folder.z64"].map(|name| (Name::Own(name.into()), at(name)));
         assert_eq!(listing.rows, rows);
         assert_eq!(listing.games, 2);
-        assert!(read(&at("missing")).is_err());
+        assert!(read(&at("missing"), &Slot::default()).is_err());
     }
 
     #[cfg(unix)]
@@ -365,9 +425,39 @@ mod tests {
         symlink(at("real"), at("link")).unwrap();
         symlink(at("gone"), at("broken")).unwrap();
         let rows = ["link", "real"].map(|name| (Name::Own(name.into()), at(name)));
-        assert_eq!(read(directory.path()).unwrap().rows, rows);
+        assert_eq!(read(directory.path(), &Slot::default()).unwrap().rows, rows);
     }
 
+    #[test]
+    fn dead_drives_leave_a_way_to_the_starting_places() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut folders = Folders::new(|| {});
+        let mut held: Vec<_> = (0..READERS).map(|_| Slot::default()).collect();
+        folders.readers = held.iter().map(Arc::downgrade).collect();
+        let settled = |folders: &mut Folders| {
+            for _ in 0..2000 {
+                folders.observe();
+                if folders.view.status != FolderStatus::Reading {
+                    return folders.view.status;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("the folder was never read");
+        };
+        folders.show(Some(directory.path().to_owned()));
+        assert_eq!(folders.view.status, FolderStatus::Busy);
+        assert_eq!(folders.chosen(), None);
+        folders.go(None, None);
+        assert_eq!(settled(&mut folders), FolderStatus::Ready);
+        assert!(!folders.rows.is_empty());
+        // One of them answers.
+        held.pop();
+        folders.go(Some(directory.path().to_owned()), None);
+        assert_eq!(settled(&mut folders), FolderStatus::Ready);
+        assert_eq!(folders.chosen().as_deref(), Some(directory.path()));
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn drives_come_from_the_mounts_below_their_usual_places() {
         let mounts = b"proc /proc proc rw 0 0\n\

@@ -4,8 +4,8 @@ import { GameList } from "archive-picker.slint";
 import { ActionList, ReleaseScope, WrappedButton } from "button.slint";
 import { Theme } from "theme.slint";
 
-export enum FolderAction { back, up, enter, use }
-export enum FolderStatus { reading, ready, unreadable }
+export enum FolderAction { back, up, places, enter, use }
+export enum FolderStatus { reading, ready, unreadable, busy }
 export struct FolderView {
     showing: bool,
     // Empty for the places to start from.
@@ -33,9 +33,10 @@ export component FolderPanel inherits Rectangle {
     private property <string> status:
         root.folders.status == FolderStatus.reading ? @tr("Looking in this folder…")
         : root.folders.status == FolderStatus.unreadable ? @tr("Can’t open this folder.")
+        : root.folders.status == FolderStatus.busy ? @tr("Other folders still don’t answer. Try this one again later.")
         : !root.inside ? @tr("Choose where to look.")
         : root.folders.games > 0 ? @tr("{n} game file here" | "{n} game files here" % root.folders.games)
-        : root.rows.length > 0 ? @tr("No game files here, only folders. Pinch64 also looks in those.")
+        : root.rows.length > 0 ? @tr("No game files here, only folders.")
         : @tr("No game files or folders here.");
 
     changed key => { list.restart(root.folders.selected); }
@@ -64,10 +65,13 @@ export component FolderPanel inherits Rectangle {
         }
         revision: "\{root.key}/\{list.current-item}/\{list.can-open ? 1 : 0}";
         activate => {
-            if (list.can-open && root.enabled) {
+            // Never open a row that was scrolled out of view.
+            let top = list.absolute-position.y - scroll.bounds.top;
+            if (top < -1px || top + min(list.height, scroll.visible-height - 4px) > scroll.visible-height + 1px) {
+                scroll.reveal(list.absolute-position.y, list.height);
+            } else if (list.can-open && root.enabled) {
                 root.action(FolderAction.enter, list.current-item, root.key);
             } else {
-                scroll.reveal(list.absolute-position.y, list.height);
                 list.show-row();
             }
         }
@@ -100,7 +104,8 @@ export component FolderPanel inherits Rectangle {
                 Text {
                     horizontal-alignment: Theme.reading;
                     text: root.status;
-                    color: root.folders.status == FolderStatus.unreadable ? Theme.error : Theme.text;
+                    color: root.folders.status == FolderStatus.unreadable || root.folders.status == FolderStatus.busy
+                        ? Theme.error : Theme.text;
                     wrap: word-wrap;
                     accessible-role: text;
                     accessible-label: self.text;
@@ -135,8 +140,8 @@ export component FolderPanel inherits Rectangle {
                 // One row, or one column where the row does not fit.
                 Rectangle {
                     private property <length> gap: 8px;
-                    private property <length> spare: (self.width - 2 * self.gap - cancel.unwrapped-width
-                        - up.unwrapped-width - use.unwrapped-width) / 3;
+                    private property <length> spare: (self.width - 3 * self.gap - cancel.unwrapped-width
+                        - places.unwrapped-width - up.unwrapped-width - use.unwrapped-width) / 4;
                     private property <bool> stacked: self.spare < 0px;
                     height: self.stacked ? use.y + use.height : cancel.height;
 
@@ -154,12 +159,24 @@ export component FolderPanel inherits Rectangle {
                         enabled: root.enabled;
                         clicked => { root.action(FolderAction.back, 0, root.key); }
                     }
-                    up := WrappedButton {
+                    places := WrappedButton {
                         viewport: scroll.bounds;
                         reveal(position, size) => { scroll.reveal(position, size); }
                         width: parent.stacked ? parent.width : self.unwrapped-width + parent.spare;
                         x: parent.row-x(cancel.width + parent.gap, self.width);
                         y: parent.stacked ? cancel.y + cancel.height + parent.gap : 0px;
+                        caption: @tr("Other places");
+                        description: @tr("Your home folder and the connected drives");
+                        enabled: root.enabled && root.inside;
+                        clicked => { root.action(FolderAction.places, 0, root.key); }
+                        changed enabled => { if (!root.inside && self.has-focus) { list.focus(); } }
+                    }
+                    up := WrappedButton {
+                        viewport: scroll.bounds;
+                        reveal(position, size) => { scroll.reveal(position, size); }
+                        width: parent.stacked ? parent.width : self.unwrapped-width + parent.spare;
+                        x: parent.row-x(cancel.width + parent.gap + places.width + parent.gap, self.width);
+                        y: parent.stacked ? places.y + places.height + parent.gap : 0px;
                         caption: @tr("Up one folder");
                         enabled: root.enabled && root.inside;
                         clicked => { root.action(FolderAction.up, 0, root.key); }
@@ -170,7 +187,7 @@ export component FolderPanel inherits Rectangle {
                         viewport: scroll.bounds;
                         reveal(position, size) => { scroll.reveal(position, size); }
                         width: parent.stacked ? parent.width : self.unwrapped-width + parent.spare;
-                        x: parent.row-x(cancel.width + parent.gap + up.width + parent.gap, self.width);
+                        x: parent.row-x(cancel.width + parent.gap + places.width + parent.gap + up.width + parent.gap, self.width);
                         y: parent.stacked ? up.y + up.height + parent.gap : 0px;
                         caption: @tr("Use this folder");
                         description: root.folders.folder;
