@@ -1249,6 +1249,47 @@ fn gamepad_shortcuts(ui: &AppWindow) {
             .next()
             .is_some()
     );
+    // A game's own buttons make the warning about the shared ones moot.
+    for own in [false, true] {
+        ui.set_gamepads(GamepadView {
+            pad_warning: true,
+            own_buttons: own,
+            own_buttons_unreadable: !own,
+            commands: commands(GamepadAction::ButtonScope, &[0]),
+            ..controls.clone()
+        });
+        let shown = |text| {
+            ElementHandle::find_by_accessible_label(ui, text)
+                .next()
+                .is_some()
+        };
+        button(
+            ui,
+            if own {
+                "Buttons · This game"
+            } else {
+                "Buttons · Every game"
+            },
+        );
+        let warning = "Using default buttons. Check gamepads.bin in the profile folder.";
+        assert_eq!(shown(warning), !own);
+        let unreadable = "Couldn’t read this game’s own buttons. Using the ones for every game. Check gamepads-….bin in the profile folder.";
+        assert_eq!(shown(unreadable), !own);
+        // A room has no controls page, so its overview says it.
+        for playing in [true, false] {
+            let room = ui.get_room();
+            ui.set_room(crate::RoomPanelView {
+                playing,
+                ..room.clone()
+            });
+            ui.set_gamepads(GamepadView {
+                page: GamepadPage::Assignments,
+                ..ui.get_gamepads()
+            });
+            assert_eq!(shown(unreadable), playing && !own);
+            ui.set_room(room);
+        }
+    }
     // An unreadable speed.bin is reported on controller 1's page.
     ui.set_gamepads(GamepadView {
         speed_warning: true,

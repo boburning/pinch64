@@ -31,7 +31,10 @@ use pinch64_sdl::speed::{SHORTCUTS, Settings as SpeedSettings, Shortcut};
 use pinch64_sdl::stick_settings::Settings as StickSettings;
 use pinch64_sdl::toggles::Settings as Toggles;
 use pinch64_sdl::volume::Volume;
-use pinch64_sdl::{gamepad, input, pad_bindings::Bindings as PadBindings};
+use pinch64_sdl::{
+    gamepad, input,
+    pad_bindings::{Bindings as PadBindings, GameBindings},
+};
 use sdl3::event::Event;
 use sdl3::gamepad::{Axis, Button, Gamepad};
 use sdl3::joystick::JoystickId;
@@ -473,6 +476,9 @@ pub struct Observation {
     /// Whether the open game has display settings of its own. None without a
     /// game, or if its file can't be read, so it uses the shared ones.
     pub own_display: Option<bool>,
+    /// Whether the open game uses gamepad buttons of its own. None without a
+    /// game, or if its file can't be read, so it uses the shared ones.
+    pub own_buttons: Option<bool>,
     /// How loud the sound is, as set by [`Player::set_volume`].
     pub volume: Volume,
     pub audio_unavailable: bool,
@@ -1042,6 +1048,7 @@ struct Output {
     game_ports: Option<GamePorts>,
     game_ports_uncertain: bool,
     pub(crate) game_display: GameDisplay,
+    game_buttons: GameButtons,
     game_card_available: bool,
     card_risk: CardRisk,
     cards: [u8; gamepad::PORTS],
@@ -1656,6 +1663,12 @@ impl Player {
         (output.game_display, output.save_digest)
     }
 
+    /// The open game's own gamepad buttons, and its digest.
+    pub(crate) fn game_buttons(&self) -> (GameButtons, [u8; 32]) {
+        let output = self.exchange.observation();
+        (output.game_buttons, output.save_digest)
+    }
+
     pub(crate) fn can_edit_bindings(&self) -> bool {
         let output = self.exchange.observation();
         output.phase == Phase::Paused && output.pending == Pending::None
@@ -1770,10 +1783,19 @@ impl Player {
     ///
     /// While the host waits, [`Observation::room`] has the invitation and
     /// the open stays pending. [`Self::cancel_open`] gives up either side.
-    pub fn open_room(&mut self, game: PathBuf, add_on: Option<AddOn>, plan: RoomPlan) -> bool {
+    ///
+    /// This player's gamepad buttons for the game come from `profile`.
+    pub fn open_room(
+        &mut self,
+        profile: &Path,
+        game: PathBuf,
+        add_on: Option<AddOn>,
+        plan: RoomPlan,
+    ) -> bool {
         self.request(Action::Open(OpenGame {
             room: Some(Box::new(room::Request {
                 plan,
+                profile: profile.to_owned(),
                 rendered: true,
             })),
             add_on,
@@ -2514,6 +2536,7 @@ impl Player {
                         Change::Game { next, .. } => output.game_ports = Some(next),
                         Change::Keys { next, .. } => self.key_bindings = next,
                         Change::Buttons { next, .. } => self.pad_bindings = next,
+                        Change::GameButtons { next, .. } => output.game_buttons.saved = Some(next),
                         Change::Range { next, .. } => {
                             self.exchange.input.lock().unwrap().sticks = next
                         }
@@ -2596,6 +2619,10 @@ impl Player {
                         .game_display
                         .readable
                         .then_some(output.game_display.own.is_some()),
+                    own_buttons: output
+                        .game_buttons
+                        .readable
+                        .then_some(output.game_buttons.saved.is_some_and(|game| game.in_use)),
                     audio_unavailable: false,
                     audio_health: output.audio_health,
                     pacing_health: output.pacing_health,
@@ -2738,7 +2765,7 @@ impl Player {
             if !active {
                 release_controls(&mut ports);
             } else if let Some(io) = &self.sdl {
-                io.map_gamepad(&mut ports, &self.pad_bindings);
+                io.map_gamepad(&mut ports, &self.buttons());
             }
             {
                 let mut input = self.exchange.input.lock().unwrap();
@@ -3534,6 +3561,7 @@ struct Opened {
     active: Active,
     game_ports: Option<GamePorts>,
     game_display: GameDisplay,
+    game_buttons: GameButtons,
     cheats: Option<Arc<GameCheats>>,
 }
 
@@ -3542,6 +3570,7 @@ impl Opened {
         output.game_ports = self.game_ports;
         output.game_ports_uncertain = false;
         output.game_display = self.game_display;
+        output.game_buttons = self.game_buttons;
         output.cheats = self.cheats;
         output.states = self.active.state_files.found.clone();
         output.state_slot = self.active.state_files.newest;
@@ -3568,6 +3597,29 @@ impl GameDisplay {
             },
             Err(error) => {
                 report_error!("read the game's display settings: {error}");
+                Self::default()
+            }
+        }
+    }
+}
+
+/// The gamepad buttons the open game has for itself.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct GameButtons {
+    /// False without a game, or if its file can't be read.
+    pub(crate) readable: bool,
+    pub(crate) saved: Option<GameBindings>,
+}
+
+impl GameButtons {
+    fn load(profile: &Path, digest: [u8; 32]) -> Self {
+        match GameBindings::load(profile, digest) {
+            Ok(saved) => Self {
+                readable: true,
+                saved,
+            },
+            Err(error) => {
+                report_error!("read the game's gamepad buttons: {error}");
                 Self::default()
             }
         }
@@ -3701,6 +3753,7 @@ impl Active {
         }
         let game_ports = GamePorts::load(&request.profile, image.sha256()).ok();
         let game_display = GameDisplay::load(&request.profile, image.sha256());
+        let game_buttons = GameButtons::load(&request.profile, image.sha256());
         let LaunchPorts {
             presence,
             paks,
@@ -3773,6 +3826,7 @@ impl Active {
             },
             game_ports,
             game_display,
+            game_buttons,
             cheats,
         })
     }
@@ -5879,6 +5933,17 @@ mod tests {
         read(&mut player);
         buttons.set_virtual_button(0, true).unwrap();
         assert_eq!(read(&mut player), [Some(0x8000), None, None, Some(0)]);
+        // The game gets its own buttons while it uses them.
+        for (in_use, pressed) in [(true, 0x4000), (false, 0x8000)] {
+            player.exchange.output.lock().unwrap().game_buttons = GameButtons {
+                readable: true,
+                saved: Some(GameBindings {
+                    in_use,
+                    map: PadBindings::default().bind(0, 1, 0).unwrap(),
+                }),
+            };
+            assert_eq!(read(&mut player), [Some(pressed), None, None, Some(0)]);
+        }
         drop(buttons);
         drop(pad);
         player.exchange.output.lock().unwrap().phase = Phase::Home;

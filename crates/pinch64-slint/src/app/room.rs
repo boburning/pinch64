@@ -730,7 +730,7 @@ impl Desktop {
         };
         let add_on = self.rooms.add_on(step == RoomStep::Hosting, patch);
         let name = launch::game_name(ui, &launch::file_name(&game), add_on.as_ref());
-        if self.player.open_room(game, add_on, plan) {
+        if self.player.open_room(&self.profile, game, add_on, plan) {
             // A game played this way is not one to come back to alone.
             self.recents.opening(None);
             self.recovery = None;

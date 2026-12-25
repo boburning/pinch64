@@ -161,6 +161,7 @@ fn enter_with(player: &mut Player, game: &Path, add_on: Option<AddOn>, plan: Roo
     player.request(Action::Open(OpenGame {
         room: Some(Box::new(Request {
             plan,
+            profile: game.parent().unwrap().to_owned(),
             rendered: false,
         })),
         add_on,
@@ -387,6 +388,35 @@ fn both_players_see_the_delay_that_was_fitted_to_the_link() {
     assert_eq!(theirs, ours);
     end(&mut guest);
     end(&mut host);
+}
+
+#[test]
+fn each_player_uses_its_own_buttons_for_the_game() {
+    let table = Table::new();
+    let game = table.game(0);
+    let folder = table.folder.path().join("guest");
+    std::fs::create_dir(&folder).unwrap();
+    let copy = folder.join("0.z64");
+    std::fs::copy(&game, &copy).unwrap();
+    let bytes = std::fs::read(&game).unwrap();
+    let digest = CartridgeImage::from_bytes(bytes).unwrap().sha256();
+    let own = GameBindings {
+        in_use: true,
+        map: PadBindings::default().bind(0, 0, 15).unwrap(),
+    };
+    own.save(&folder, digest, None).unwrap();
+
+    let (mut host, invite) = host(&game, ONE_EACH, 2);
+    let mut guest = open(&copy, RoomPlan::Join(invite));
+    until_ran(&host, 5);
+    until_ran(&guest, 5);
+    for (player, own, source) in [(&mut host, false, 0), (&mut guest, true, 15)] {
+        assert_eq!(player.observe(false).own_buttons, Some(own));
+        assert_eq!(player.pad_source(0, 0), Some(source));
+    }
+    end(&mut host);
+    end(&mut guest);
+    assert_eq!(guest.pad_source(0, 0), Some(0));
 }
 
 #[test]

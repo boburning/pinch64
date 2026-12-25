@@ -906,6 +906,7 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
             active: flash_guest(profile, 0xff),
             game_ports: None,
             game_display: GameDisplay::load(profile, digest),
+            game_buttons: GameButtons::load(profile, digest),
             cheats: None,
         };
         let mut output = player.exchange.output.lock().unwrap();
@@ -961,6 +962,89 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
     let accepted = player.change_display(profile, own);
     settle(&mut player, accepted);
     assert_eq!(crate::DisplaySettings::load(profile).unwrap(), own);
+    assert_eq!(fs::read(&path).unwrap(), b"damaged");
+    player.finish().unwrap();
+}
+
+#[test]
+fn a_game_keeps_its_own_buttons_apart_from_the_shared_ones() {
+    let scratch = Scratch::new("game-buttons");
+    let profile = &scratch.0;
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
+    let digest = [7; 32];
+    let play = |player: &mut Player| {
+        let opened = Opened {
+            active: flash_guest(profile, 0xff),
+            game_ports: None,
+            game_display: GameDisplay::default(),
+            game_buttons: GameButtons::load(profile, digest),
+            cheats: None,
+        };
+        let mut output = player.exchange.output.lock().unwrap();
+        opened.publish(&mut output);
+        output.phase = Phase::Paused;
+        output.save_digest = digest;
+    };
+    let settle = |player: &mut Player, accepted: bool| {
+        assert!(accepted);
+        wake.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
+    };
+    // Whether the game has its own, and the sources of A on two ports.
+    let shown = |player: &mut Player| {
+        let own = player.observe(false).own_buttons;
+        (own, [0, 3].map(|port| player.pad_source(port, 0).unwrap()))
+    };
+    assert_eq!(shown(&mut player), (None, [0, 0]));
+    assert!(!player.toggle_own_buttons(profile), "no game");
+    play(&mut player);
+    let accepted = player.change_pad(profile, 0, Some((0, 14)));
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(false), [14, 0]));
+    let shared = PadBindings::load(profile).unwrap();
+
+    // The game starts from what is in use, and then changes alone.
+    let accepted = player.toggle_own_buttons(profile);
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(true), [14, 0]));
+    let accepted = player.change_pad(profile, 3, Some((0, 15)));
+    settle(&mut player, accepted);
+    let accepted = player.change_pad(profile, 0, None);
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(true), [0, 15]));
+    assert_eq!(PadBindings::load(profile).unwrap(), shared);
+
+    // The next start of the game has them, and no other game does.
+    *player.exchange.output.lock().unwrap() = Output::default();
+    assert_eq!(shown(&mut player), (None, [14, 0]));
+    assert!(GameButtons::load(profile, [8; 32]).saved.is_none());
+    play(&mut player);
+    assert_eq!(shown(&mut player), (Some(true), [0, 15]));
+
+    // They wait while the game uses the shared ones, which then change.
+    let accepted = player.toggle_own_buttons(profile);
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(false), [14, 0]));
+    let accepted = player.change_pad(profile, 0, Some((0, 16)));
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(false), [16, 0]));
+    let accepted = player.toggle_own_buttons(profile);
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(true), [0, 15]));
+
+    // An unreadable file is kept, and the game uses the shared buttons.
+    let path = profile.join(format!("gamepads-{}.bin", "07".repeat(32)));
+    fs::write(&path, b"damaged").unwrap();
+    play(&mut player);
+    assert_eq!(shown(&mut player), (None, [16, 0]));
+    assert!(!player.toggle_own_buttons(profile));
+    let accepted = player.change_pad(profile, 3, Some((0, 14)));
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (None, [16, 14]));
     assert_eq!(fs::read(&path).unwrap(), b"damaged");
     player.finish().unwrap();
 }
@@ -2004,6 +2088,7 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
         active: boot(&scratch.0, "count.z64", counting_game()),
         game_ports: None,
         game_display: GameDisplay::default(),
+        game_buttons: GameButtons::default(),
         cheats: None,
     };
     // A file where the folder belongs.
@@ -2036,6 +2121,7 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
         active: boot(&scratch.0, "count.z64", counting_game()),
         game_ports: None,
         game_display: GameDisplay::default(),
+        game_buttons: GameButtons::default(),
         cheats: None,
     };
     opened.publish(&mut player.exchange.output.lock().unwrap());
@@ -2351,6 +2437,7 @@ fn play(profile: &Path, game: fn(&Path) -> Active) -> Player {
             active: game(&profile),
             game_ports: None,
             game_display: GameDisplay::default(),
+            game_buttons: GameButtons::default(),
             cheats: None,
         };
         let active = {
