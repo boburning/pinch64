@@ -2044,3 +2044,48 @@ fn a_crop_leaves_out_exactly_the_edges() {
         }
     }
 }
+
+#[test]
+fn the_keyboard_on_the_screen_fits_a_small_window() {
+    testing_backend();
+    for size in [14., 28., 56.] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_text_size(size);
+        ui.set_screen(Screen {
+            home: true,
+            ..Default::default()
+        });
+        ui.set_library(crate::LibraryView {
+            showing: true,
+            ..Default::default()
+        });
+        ui.show().unwrap();
+        draw(&ui);
+        ui.global::<crate::Typing>()
+            .invoke_start("Search games".into(), "mario".into());
+        draw(&ui);
+        assert!(ui.get_typing());
+        let place = |name: &str| {
+            let cap = ElementHandle::find_by_accessible_label(&ui, name)
+                .filter(|it| {
+                    it.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button)
+                })
+                // The page behind has a Done too.
+                .last()
+                .unwrap_or_else(|| panic!("{name} at {size}"));
+            let (at, extent) = (cap.absolute_position(), cap.size());
+            assert!(extent.width >= 24. && extent.height >= 24., "{name}");
+            assert!(at.x >= 0. && at.x + extent.width <= 420., "{name}");
+            assert!(at.y >= 0. && at.y + extent.height <= 400., "{name}");
+            (at, extent)
+        };
+        let (q, extent) = place("q");
+        assert!(q.x + extent.width <= place("w").0.x);
+        assert!(q.y + extent.height <= place("a").0.y);
+        for name in ["1", "0", "p", "/", "Space", "Delete", "Cancel", "Done"] {
+            place(name);
+        }
+        ui.hide().unwrap();
+    }
+}

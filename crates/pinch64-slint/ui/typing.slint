@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { ReleaseScope } from "button.slint";
+import { Theme } from "theme.slint";
+
+// Joins the text field that a gamepad presses to the one keyboard on screen.
+export global Typing {
+    // The first gamepad sends the key that is being handled.
+    in-out property <bool> by-gamepad;
+    in-out property <bool> open;
+    in-out property <string> text;
+    // The label of the field, which is the only one with it on its page.
+    out property <string> field;
+    // Counts the times it closed, and whether the last one keeps the text.
+    out property <int> closed;
+    out property <bool> kept;
+    // The text after one more key, as a keyboard names it.
+    pure callback typed(string, string) -> string;
+
+    public function start(field: string, text: string) {
+        root.field = field;
+        root.text = text;
+        root.open = true;
+    }
+    public function close(keep: bool) {
+        root.kept = keep;
+        root.open = false;
+        root.closed += 1;
+    }
+}
+
+component Cap inherits ReleaseScope {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> current;
+    // How many characters have to fit.
+    in property <float> characters: 1;
+    callback pressed();
+
+    enter-only: true;
+    focus-on-tab-navigation: false;
+    activate => { root.pressed(); }
+    init => { if (self.current) { self.focus(); } }
+    changed current => { if (self.current) { self.focus(); } }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.cancel(); root.pressed(); }
+    private property <bool> down: touch.pressed || root.armed;
+    Rectangle {
+        border-width: root.has-focus && !root.primary ? 3px : 1px;
+        border-color: root.primary ? self.background : !root.has-focus ? Theme.control-line : root.down ? Theme.selection-text : Theme.control-focus;
+        border-radius: 6px;
+        background: root.down ? Theme.selection : root.primary ? Theme.action : touch.has-hover ? Theme.hover : Theme.raised;
+        Text {
+            text: root.text;
+            color: root.down ? Theme.selection-text : root.primary ? Theme.action-text : Theme.control-text;
+            // Large text must not leave its key.
+            font-size: min(1.2rem, min(root.height * 0.5, root.width * 0.75 / max(1, root.characters * 0.6)));
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        // Inside the fill, as the other primary buttons have it.
+        if root.has-focus && root.primary : Rectangle {
+            x: 2px;
+            y: 2px;
+            width: parent.width - 4px;
+            height: parent.height - 4px;
+            border-radius: 4px;
+            border-width: 2px;
+            border-color: root.down ? Theme.selection-text : Theme.action-text;
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.cancel(); root.pressed(); }
+    }
+}
+
+// Letters and digits to go through with the D-pad. A real keyboard and a
+// touch screen work it too.
+export component TypingPanel inherits FocusScope {
+    private property <[string]> caps: [
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "0",
+        "q", "w", "e", "r", "t", "y", "u", "i", "o", "p",
+        "a", "s", "d", "f", "g", "h", "j", "k", "l", "-",
+        "z", "x", "c", "v", "b", "n", "m", ".", ":", "/",
+    ];
+    // The four below the letters follow them.
+    private property <[string]> actions: [@tr("Space"), @tr("Delete"), @tr("Cancel"), @tr("Done")];
+    private property <int> at: 10;
+    private property <length> gap: 4px;
+    private property <length> line: root.height * 0.1;
+    private property <length> cell-width: (root.width - 24px + root.gap) / 10 - root.gap;
+    private property <length> cell-height: (root.height - 24px - 2 * root.line - 2 * root.gap) / 5 - root.gap;
+
+    function type(key: string) { Typing.text = Typing.typed(Typing.text, key); }
+    function act(action: int) {
+        if (action == 0) { root.type(" "); }
+        else if (action == 1) { root.type(Key.Backspace); }
+        else { Typing.close(action == 3); }
+    }
+    function across(step: int) {
+        let bottom = root.at >= 40;
+        let columns = bottom ? 4 : 10;
+        let first = bottom ? 40 : root.at - Math.mod(root.at, 10);
+        root.at = first + Math.mod(root.at - first + step + columns, columns);
+    }
+    function along(step: int) {
+        if (root.at >= 40) {
+            root.at = (step > 0 ? 0 : 30) + Math.floor((root.at - 40) * 2.5) + 1;
+        } else {
+            let next = root.at + step * 10;
+            root.at = next < 0 || next >= 40 ? 40 + Math.floor(Math.mod(root.at, 10) / 2.5) : next;
+        }
+    }
+
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    key-pressed(event) => {
+        if (event.text == Key.Escape) {
+            if (!event.repeat) { Typing.close(false); }
+        } else if (event.text == Key.LeftArrow || event.text == Key.Backtab) { root.across(-1); }
+        else if (event.text == Key.RightArrow || event.text == Key.Tab) { root.across(1); }
+        else if (event.text == Key.UpArrow) { root.along(-1); }
+        else if (event.text == Key.DownArrow) { root.along(1); }
+        else if (!event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) { root.type(event.text); }
+        // Nothing behind it takes a key.
+        return accept;
+    }
+
+    Rectangle {
+        background: Theme.surface;
+        border-color: Theme.divider;
+        border-width: 1px;
+        border-radius: 12px;
+    }
+    Text {
+        x: 12px;
+        y: 12px;
+        width: parent.width - 24px;
+        height: root.line;
+        text: Typing.field;
+        color: Theme.text;
+        font-size: min(1.1rem, self.height * 0.6);
+        font-weight: 700;
+        horizontal-alignment: Theme.reading;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: text;
+        accessible-label: self.text;
+    }
+    Rectangle {
+        x: 12px;
+        y: 12px + root.line;
+        width: parent.width - 24px;
+        height: root.line;
+        clip: true;
+        border-color: Theme.control-line;
+        border-width: 1px;
+        border-radius: 6px;
+        background: Theme.raised;
+        shown := Text {
+            // The end is what the next key changes.
+            x: min(8px, parent.width - 8px - self.width);
+            width: self.preferred-width;
+            height: parent.height;
+            text: Typing.text + "|";
+            color: Theme.control-text;
+            font-size: min(1.1rem, self.height * 0.6);
+            vertical-alignment: center;
+            accessible-role: text;
+            accessible-label: Typing.text;
+            accessible-live-region: AccessibleLiveness.polite;
+        }
+    }
+    for cap[index] in root.caps : Cap {
+        x: 12px + Math.mod(index, 10) * (root.cell-width + root.gap);
+        y: 12px + 2 * root.line + 2 * root.gap + Math.floor(index / 10) * (root.cell-height + root.gap);
+        width: root.cell-width;
+        height: root.cell-height;
+        text: cap;
+        current: root.at == index;
+        pressed => {
+            root.at = index;
+            root.type(cap);
+        }
+    }
+    for action[index] in root.actions : Cap {
+        x: 12px + index * (self.width + root.gap);
+        y: 12px + 2 * root.line + 2 * root.gap + 4 * (root.cell-height + root.gap);
+        width: (root.width - 24px + root.gap) / 4 - root.gap;
+        height: root.cell-height;
+        text: action;
+        primary: index == 3;
+        characters: max(6, action.character-count);
+        current: root.at == 40 + index;
+        pressed => {
+            root.at = 40 + index;
+            root.act(index);
+        }
+    }
+}
