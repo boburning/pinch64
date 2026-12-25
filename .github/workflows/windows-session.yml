@@ -160,16 +160,16 @@ jobs:
         if: steps.scope.outputs.mode == 'pilot'
         shell: cmd
         run: |
+          rem All session tests have finished. Release this hosted job's
+          rem disposable build directory before the separate release profile.
+          set "CARGO_BUILD_BUILD_DIR=%GITHUB_WORKSPACE%\target"
+          cargo clean --frozen --target-dir "%GITHUB_WORKSPACE%\target" || exit /b 1
           cargo fetch --locked || exit /b 1
           call tools\ci\windows_development.cmd || exit /b 1
-      - name: Check the development archive
+      - name: Check the installed development player
         id: archive
         if: steps.scope.outputs.mode == 'pilot'
-        run: |
-          $packages = @(Get-ChildItem "$env:RUNNER_TEMP\player\pinch64-player-*.zip" -File)
-          if ($packages.Count -ne 1) { throw "Expected one player archive" }
-          python -I -B tools/package/check_player.py $packages[0].FullName
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: .\tools\ci\windows_installed.ps1
       - name: Require selected Windows session checks
         shell: bash
         env:

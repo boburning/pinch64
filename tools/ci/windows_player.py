@@ -11,6 +11,7 @@ PILOT = {
     ".github/workflows/windows-session.yml",
     "tools/ci/windows_player.py",
     "tools/ci/windows_development.cmd",
+    "tools/ci/windows_installed.ps1",
     "tools/package/player.py",
 }
 FULL = ("qualification", "session")

@@ -198,11 +198,12 @@ trainer and the test fixtures when adding a feature or new shared input.
 
 A PR changing Windows verification pairs qualification with a run of the
 [same development command](../ci/windows_development.cmd) after the
-[session tests](../../.github/workflows/windows-session.yml). This pilot
-checks the development archive. The installed Home and CRT check runs on
-the fully qualified build of the same SHA. Only a routine development run
-checks the installed development binary. Report pilot times separately
-because the session has already downloaded crates.
+[session tests](../../.github/workflows/windows-session.yml). Both builds
+run the [installed check](../ci/windows_installed.ps1) on their own
+archive. Report pilot times separately because the session has already
+downloaded crates. For a preview of an older commit, only that PowerShell
+check comes from the calling workflow revision. The candidate and Python
+archive verifier still come from the selected release source.
 
 For qualification add `--pgo --source --verify` to the same command.
 The production binary is staged before inspection is enabled for tests,

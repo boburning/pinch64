@@ -76,10 +76,12 @@ class WindowsChecks(unittest.TestCase):
 
     def test_pilot_is_paired_and_uses_the_production_development_command(self):
         for path in (".github/workflows/windows-player.yml", ".github/workflows/windows-session.yml",
-                     "tools/ci/windows_player.py", "tools/package/player.py", "tools/ci/windows_development.cmd"):
+                     "tools/ci/windows_player.py", "tools/package/player.py", "tools/ci/windows_development.cmd",
+                     "tools/ci/windows_installed.ps1"):
             self.assertEqual(windows.select(changed("Cargo.lock", path, UI)), ("qualification", "pilot"))
         for job in ("session", "player"):
             self.assertIn(r"call tools\ci\windows_development.cmd", workflow(job))
+            self.assertIn(r".\tools\ci\windows_installed.ps1", workflow(job))
         helper = (ROOT / "tools/ci/windows_development.cmd").read_text(encoding="utf-8")
         self.assertIn("player.py --revision HEAD --tests --out", helper)
         self.assertIn("--tests --source --verify --pgo", workflow("player"))
