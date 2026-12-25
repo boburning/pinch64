@@ -156,7 +156,7 @@ impl CurrentView {
 
     /// A known view of `shown` before intakes of `(tick, first,
     /// doublewords)` in order.
-    #[cfg(any(test, feature = "flat-runtime"))]
+    #[cfg(feature = "flat-runtime")]
     pub(crate) fn of(shown: u32, intakes: &[(u64, u32, u32)]) -> Self {
         let intakes = intakes.iter().map(|&(tick, first, doublewords)| Intake {
             tick,
