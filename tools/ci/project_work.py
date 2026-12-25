@@ -125,6 +125,13 @@ def comment_view(comment):
     }
 
 
+def checked_comment_id(comment, number):
+    if (not isinstance(comment, dict) or not ci.positive_id(comment.get("id"))
+            or comment.get("issue_url") != f"https://api.github.com/{issue_path(number)}"):
+        raise ValueError("Incomplete comment or comment belongs to another issue")
+    return comment["id"]
+
+
 def recent_comments(api, issue, limit=10):
     """Read the final page(s), explicitly retaining the omitted-history count."""
     count = issue["comments"]
@@ -141,8 +148,8 @@ def recent_comments(api, issue, limit=10):
         if not isinstance(result, list) or len(result) != expected:
             raise ValueError("Comments changed or a page is incomplete; refresh task context")
         rows.extend(result)
-    if (len(rows) < min(count, limit) or any(not ci.positive_id(c.get("id")) for c in rows)
-            or len({c["id"] for c in rows}) != len(rows)):
+    identifiers = {checked_comment_id(c, issue["number"]) for c in rows}
+    if len(rows) < min(count, limit) or len(identifiers) != len(rows):
         raise ValueError("Comments changed during pagination; refresh task context")
     return rows[-limit:], max(0, count - limit)
 
@@ -182,8 +189,18 @@ def optional_read(output, name, function):
         output.setdefault("unknown", []).append({"field": name, "reason": str(error)})
 
 
-def context(api, number, comments=(), prs=()):
+def context(api, number, comments=(), prs=(), *, defer_closed_ci=False):
     issue = read_issue(api, number)
+    # This limit needs only the issue body. No history has been checked on refusal.
+    pointed = set(comments) if comments else set(map(int, re.findall(
+        rf"https://github\.com/{re.escape(REPO)}/issues/{number}#issuecomment-(\d+)",
+        issue.get("body") or "")))
+    if len(pointed) > 20:
+        raise ValueError(f"{len(pointed)} distinct comment pointers (limit 20) for {WEB}/issues/{number}. "
+                         "Review the source and repeat --comment ID for selected evidence. "
+                         "History and ownership unchecked.")
+    if not all(ci.positive_id(i) for i in pointed):
+        raise ValueError("Expected positive comment IDs")
     events = history(api, number)
     output = {
         "issue": {k: issue.get(k) for k in
@@ -202,20 +219,20 @@ def context(api, number, comments=(), prs=()):
     optional_read(output, "project", lambda: observed_phase(project_snapshot(api), issue, events))
     recent, omitted = recent_comments(api, issue)
     by_id = {c["id"]: c for c in recent}
-    pointed = set(map(int, re.findall(
-        rf"https://github\.com/{re.escape(REPO)}/issues/{number}#issuecomment-(\d+)",
-        issue.get("body") or "")))
-    pointed = set(comments) if comments else pointed
-    if len(pointed) > 20:
-        raise ValueError("More than 20 comment pointers; select the needed comments explicitly")
     for identifier in sorted(pointed):
         if identifier not in by_id:
             comment = api.rest(f"{API}/issues/comments/{identifier}")
-            if comment.get("issue_url") != f"https://api.github.com/{issue_path(number)}":
-                raise ValueError("Comment pointer belongs to another issue")
+            if checked_comment_id(comment, number) != identifier:
+                raise ValueError("Comment pointer does not match the requested comment")
             by_id[identifier] = comment
+    remaining = issue["comments"] - len(by_id)
+    if remaining < 0:
+        raise ValueError("Comments changed during expansion. Refresh task context.")
     output["comments"] = [comment_view(c) for c in by_id.values()]
-    output["older_comments_omitted"] = omitted
+    if comments:
+        output["comment_discovery"] = "Recent comments and explicit selections only."
+    output["older_comments_before_expansion"] = omitted
+    output["older_comments_omitted"] = remaining
     if omitted:
         output["unknown"].append({"field": "historical_ownership",
                                   "reason": "Read current pointers; older unlinked claims may exist."})
@@ -234,14 +251,20 @@ def context(api, number, comments=(), prs=()):
     output["pull_requests"] = []
     for pr_number in sorted(candidates):
         pr = api.rest(f"{API}/pulls/{pr_number}")
+        if (not isinstance(pr, dict) or not ci.positive_id(pr.get("number"))
+                or pr["number"] != pr_number or pr.get("state") not in ("open", "closed")):
+            raise ValueError("Incomplete or mismatched task PR observation")
         result = {k: pr.get(k) for k in ("number", "html_url", "state", "draft", "merged")}
         result["head"] = pr["head"]["sha"]
         result["merge"] = pr.get("merge_commit_sha") if pr.get("merged") else None
-        runs = api.rest(f"{API}/actions/runs?event=pull_request"
-                        f"&head_sha={pr['head']['sha']}&per_page=100")
-        result["ci"] = [{k: r.get(k) for k in ("html_url", "path", "status", "conclusion")}
-                        for r in ci.records(runs, "workflow_runs", "task PR CI")
-                        if r["head_sha"] == pr["head"]["sha"]]
+        if defer_closed_ci and pr["state"] == "closed":
+            result["ci_deferred"] = True
+        else:
+            runs = api.rest(f"{API}/actions/runs?event=pull_request"
+                            f"&head_sha={pr['head']['sha']}&per_page=100")
+            result["ci"] = [{k: r.get(k) for k in ("html_url", "path", "status", "conclusion")}
+                            for r in ci.records(runs, "workflow_runs", "task PR CI")
+                            if r["head_sha"] == pr["head"]["sha"]]
         output["pull_requests"].append(result)
     output["pr_discovery"] = ("Explicitly selected PRs only." if prs else
                               "Open PR references plus selected comment/body links; not all history.")
@@ -858,8 +881,12 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     read = commands.add_parser("context", help="bounded task context; missing access stays unknown")
     read.add_argument("issue", type=int)
-    read.add_argument("--comment", action="append", type=int, default=[])
-    read.add_argument("--pr", action="append", type=int, default=[])
+    read.add_argument("--comment", action="append", type=int, default=[], metavar="ID",
+                      help="replace body pointers with selected comment IDs, keeping recent comments")
+    read.add_argument("--pr", action="append", type=int, default=[], metavar="NUMBER",
+                      help="replace automatic PR discovery with selected PR numbers")
+    read.add_argument("--defer-closed-ci", action="store_true",
+                      help="triage only: omit CI reads for closed PRs and mark each deferral")
     claim = commands.add_parser("checkpoint", help="create/update one explicit cooperative claim")
     claim.add_argument("issue", type=int)
     claim.add_argument("--session", required=True)
@@ -897,7 +924,8 @@ def main():
     api = status.GitHub(gh=None, deadline=deadline) if args.public else status.GitHub(deadline=deadline)
     try:
         if args.command == "context":
-            result = context(api, args.issue, args.comment, args.pr)
+            result = context(api, args.issue, args.comment, args.pr,
+                             defer_closed_ci=args.defer_closed_ci)
         elif args.command == "checkpoint":
             result = checkpoint(api, args.issue, args.session, args.body_file.read_text(),
                                 args.state, args.next_check, args.comment_id, args.expected_comment_sha)
