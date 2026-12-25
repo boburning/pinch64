@@ -1643,8 +1643,8 @@ impl Si {
         }
         // A controller counts the stick's pulses since Reset in one byte per
         // axis, up and down, and sends the count. So it goes around at the
-        // end of the byte. This follows from the documentation. It has not
-        // been measured.
+        // end of the byte. This is inferred from Nintendo's patents, not
+        // measured.
         let mut replies = [[0; 4]; joybus::PORTS];
         for (port, reply) in replies.iter_mut().enumerate() {
             let (input, origin) = match port {

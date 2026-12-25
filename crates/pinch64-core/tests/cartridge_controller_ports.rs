@@ -342,8 +342,9 @@ fn reset_latches_each_ports_origin_separately() {
 
 #[test]
 fn a_displacement_beyond_the_byte_goes_around() {
-    // The controller sends the low byte of the count since Reset. Each value
-    // is worked out by hand from the two positions.
+    // By inference from Nintendo's patents, the controller sends the low byte
+    // of the count since Reset. Each value is worked out by hand from the two
+    // positions.
     let mut machine = machine(3);
     let hold = |machine: &mut Machine, positions: [(i8, i8); 4]| {
         for (port, (x, y)) in positions.into_iter().enumerate() {
@@ -371,7 +372,7 @@ fn a_displacement_beyond_the_byte_goes_around() {
             [0x60, 0xa0], // -160, which is 96 - 256, and 160
         ]
     );
-    // No pulse is lost on the way back.
+    // Back at the origin, it is neutral again.
     hold(&mut machine, origins);
     assert_eq!(
         axes(transfer(&mut machine, every_port(&POLL, 4))),

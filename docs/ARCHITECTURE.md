@@ -5175,8 +5175,7 @@ gamepad's `connect` and `disconnect`. `extra_controller_pak` and
 `extra_rumble_motor` observe the slots. Each filled slot appends `JPAK`, a zero
 byte, its API index and the accessory's port-1 encoding (the insertion
 latch and 32 KiB, or the `JRMB` fields) to the fingerprint, after any
-`JCFR`, `JPRD`, `SR4B`, `SUPH`, `JPBT` and `JCHL`. The axis check covers every
-polled port before any channel runs, and a poll of any connected port sets
+`JCFR`, `JPRD`, `SR4B`, `SUPH`, `JPBT` and `JCHL`. A poll of any connected port sets
 the controller sample time. A newly connected controller starts with a
 zero origin, as port 1 does at power-on; hardware latches the stick
 position when a controller powers up. Each connected port after port 1 appends `JPRT`,
