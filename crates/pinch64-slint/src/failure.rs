@@ -50,7 +50,10 @@ pub fn stopped(error: &str, display: bool) {
     eprintln!("Pinch64 — {error}");
     if advice == LIBRARIES {
         eprintln!("{advice}");
-    } else if display {
+        // A notification can be cut off after a few lines.
+        return show(title, &format!("{advice}\n\n{error}"));
+    }
+    if display {
         eprintln!("For display problems, restart with SLINT_BACKEND=winit-software.");
     }
     show(title, format!("{error}\n\n{advice}").trim_end());
