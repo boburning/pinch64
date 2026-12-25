@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::bindings::SettingsFile;
+use crate::bindings::{SettingsFile, game_name};
 use pinch64_host::WriteStateError;
 use std::{
     io::{self, Read},
@@ -98,7 +98,7 @@ impl Settings {
     /// The settings of the game with this SHA-256, or None if it uses the
     /// shared ones.
     pub fn load_game(profile: &Path, digest: [u8; 32]) -> io::Result<Option<Self>> {
-        let name = game_name(digest);
+        let name = game_name("display", digest);
         let file = game_file(&name);
         let mut payload = [0; 36];
         if !file.load(profile, &mut payload)? {
@@ -125,7 +125,7 @@ impl Settings {
         let mut payload = digest.to_vec();
         payload.push(u8::from(next.is_some()));
         payload.extend(next.unwrap_or_default().encode());
-        game_file(&game_name(digest)).save(profile, &payload, || {
+        game_file(&game_name("display", digest)).save(profile, &payload, || {
             Ok(Self::load_game(profile, digest)? == previous)
         })
     }
@@ -149,11 +149,6 @@ impl Settings {
         self.sharp = !self.sharp;
         self
     }
-}
-
-fn game_name(digest: [u8; 32]) -> String {
-    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("display-{hex}.bin")
 }
 
 fn game_file(name: &str) -> SettingsFile<'_> {

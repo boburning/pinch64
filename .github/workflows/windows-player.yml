@@ -14,9 +14,20 @@ on:
         type: string
   push:
     tags: ["player-candidate-*"]
-  # Read the whole tested merge locally. Event path filters can truncate
-  # a large PR before its first player or packaging input.
   pull_request:
+    paths:
+      - ".github/workflows/windows-player.yml"
+      - "tools/package/player.py"
+      - "tools/package/player_notices.py"
+      - "tools/package/check_player.py"
+      - "tools/package/check_libretro.py"
+      - "tools/package/libretro.py"
+      - "tools/package/package_inputs.py"
+      - "tools/package/licenses/**"
+      - "tools/package/PLAYER.md"
+      - "crates/pinch64-slint/build.rs"
+      - "crates/pinch64-slint/Cargo.toml"
+      - "crates/pinch64-room/Cargo.toml"
 
 permissions:
   contents: read
@@ -30,60 +41,20 @@ jobs:
     name: Build and open the installed Windows x64 player
     runs-on: windows-2025
     timeout-minutes: 90
-    env:
-      CHECK_ROOT: ${{ inputs.commit != '' && inputs.commit != github.sha && '.windows-check' || '.' }}
     steps:
       - name: Check out the tested source and renderer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
           submodules: true
           ref: ${{ inputs.commit }}
-      - name: Select Windows player verification
-        id: scope
-        shell: bash
-        env:
-          COMMIT: ${{ inputs.commit }}
-          ARTIFACT: ${{ inputs.artifact }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [[ "$(git rev-parse HEAD)" != "${COMMIT:-$GITHUB_SHA}" ]]; then
-            echo "::error::Unexpected Windows source revision"
-            exit 1
-          fi
-          mode=qualification
-          # Tags, dispatches and release calls never consult a PR selector.
-          # The introducing PR has no accepted selector and qualifies in full.
-          if [[ "$GITHUB_EVENT_NAME" == pull_request && -z "$COMMIT$ARTIFACT" &&
-                "$GITHUB_BASE_REF" == main &&
-                "$(git rev-list --parents -1 HEAD)" == "$GITHUB_SHA $BASE $PR_HEAD" ]] &&
-            git cat-file blob "$BASE:tools/ci/windows_player.py" > "$RUNNER_TEMP/windows_player.py"; then
-            mode="$(python -I -B "$RUNNER_TEMP/windows_player.py" player)"
-          fi
-          case "$mode" in
-            qualification|development|none) echo "mode=$mode" | tee -a "$GITHUB_OUTPUT" ;;
-            *) echo "::error::Missing Windows selection"; exit 1 ;;
-          esac
-      - name: No Windows player changes
-        if: steps.scope.outputs.mode == 'none'
-        run: Write-Host 'The complete tested merge has no Windows player inputs.'
       - name: Install the pinned Rust toolchain
-        id: rust
-        if: steps.scope.outputs.mode != 'none'
         run: rustup toolchain install --no-self-update
       - name: Install the profile tools
-        id: profile
-        if: steps.scope.outputs.mode == 'qualification'
         run: rustup component add llvm-tools-preview
       - name: Fetch locked crates for the source archive
-        id: fetch
-        if: steps.scope.outputs.mode != 'none'
         run: cargo fetch --locked
       - name: Test the controls and rebuild the profile-guided Windows player from offline source
-        id: qualify
-        if: steps.scope.outputs.mode == 'qualification'
         shell: cmd
         env:
           COMMIT: ${{ inputs.commit }}
@@ -96,54 +67,68 @@ jobs:
           set "CARGO_BUILD_JOBS=3"
           if not defined COMMIT set "COMMIT=HEAD"
           python -I -B tools/package/player.py --revision "%COMMIT%" --tests --source --verify --pgo --out "%RUNNER_TEMP%\player" || exit /b 1
-      - name: Build and test the Windows development player
-        id: development
-        if: steps.scope.outputs.mode == 'development'
-        shell: cmd
-        run: call tools\ci\windows_development.cmd || exit /b 1
-      # A preview can package a commit older than this workflow's check.
-      # Only the check comes from the caller. Keep the package, archive
-      # verifier, receipts and release source on the selected commit.
-      - name: Get the installed check for an earlier release source
-        if: env.CHECK_ROOT != '.'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.sha }}
-          path: .windows-check
-          sparse-checkout: |
-            tools/ci/windows_installed.ps1
-            tools/ci/windows_shortcut.ps1
-          sparse-checkout-cone-mode: false
       - name: Verify the archive and open and close Home outside the build tree
-        id: installed
-        if: steps.scope.outputs.mode != 'none'
-        run: |
-          if ((git -C $env:CHECK_ROOT rev-parse HEAD) -cne $env:GITHUB_SHA) {
-            throw 'Unexpected installed-check revision'
-          }
-          & ".\$env:CHECK_ROOT\tools\ci\windows_installed.ps1"
-      - name: Verify that a wrong shortcut is explained in a window
-        id: shortcut
-        if: steps.scope.outputs.mode != 'none'
-        run: |
-          & ".\$env:CHECK_ROOT\tools\ci\windows_shortcut.ps1"
-      - name: Require selected Windows checks
-        shell: bash
         env:
-          MODE: ${{ steps.scope.outputs.mode }}
-          COMMON: ${{ steps.rust.outcome }}:${{ steps.fetch.outcome }}:${{ steps.installed.outcome }}:${{ steps.shortcut.outcome }}
-          DEEP: ${{ steps.profile.outcome }}:${{ steps.qualify.outcome }}
-          DEVELOPMENT: ${{ steps.development.outcome }}
+          SLINT_BACKEND: winit-software
+          SLINT_DEBUG_PERFORMANCE: refresh_lazy,console
+          SDL_AUDIO_DRIVER: dummy
         run: |
-          case "$GITHUB_EVENT_NAME:$MODE:$COMMON:$DEEP:$DEVELOPMENT" in
-            pull_request:none:skipped:skipped:skipped:skipped:skipped:skipped:skipped) ;;
-            pull_request:development:success:success:success:success:skipped:skipped:success) ;;
-            *:qualification:success:success:success:success:success:success:skipped) ;;
-            *) echo "::error::Missing Windows verification"; exit 1 ;;
-          esac
+          Set-StrictMode -Version Latest
+          $packages = @(Get-ChildItem "$env:RUNNER_TEMP\player\pinch64-player-*.zip" -File)
+          if ($packages.Count -ne 1) { throw "Expected one player archive" }
+          python -I -B tools/package/check_player.py $packages[0].FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location $env:RUNNER_TEMP
+          $stage = "$env:RUNNER_TEMP\Pinch64 stage"
+          Expand-Archive -LiteralPath $packages[0].FullName -DestinationPath $stage
+          $work = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\other folder"
+          $stderr = Join-Path $work.FullName 'slint.log'
+          $player = Start-Process "$stage\pinch64.exe" -ArgumentList '--profile isolated' -WorkingDirectory $work.FullName -RedirectStandardError $stderr -PassThru
+          try {
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            while ($player.MainWindowTitle -cne 'Pinch64') {
+              if ($player.HasExited) { throw "Early exit $($player.ExitCode)" }
+              if ($timer.Elapsed.TotalSeconds -gt 30) { throw 'No player Home window' }
+              Start-Sleep -Milliseconds 200
+              $player.Refresh()
+            }
+            foreach ($name in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll') {
+              $path = ($player.Modules | Where-Object ModuleName -eq $name).FileName
+              if ($path -ine (Join-Path $stage $name)) { throw "Expected installed $name, got '$path'" }
+              Write-Host $path
+            }
+            if (!$player.CloseMainWindow() -or !$player.WaitForExit(15000)) { throw 'Home did not close' }
+            if ($player.ExitCode -ne 0) { throw "Exit $($player.ExitCode)" }
+            $reports = @(Get-Content $stderr | Where-Object { $_.StartsWith('Slint: Build config: ') })
+            if (!$reports.Count -or ($reports -cnotmatch '; Backend: software$')) {
+              throw 'Did not observe the Slint software renderer'
+            }
+            Write-Host 'Observed the Slint software renderer'
+          } finally {
+            if (!$player.HasExited) { $player.Kill(); $player.WaitForExit() }
+            $player.Dispose()
+          }
+      - name: Verify that a wrong shortcut is explained in a window
+        run: |
+          Set-StrictMode -Version Latest
+          $player = Start-Process "$env:RUNNER_TEMP\Pinch64 stage\pinch64.exe" -ArgumentList '--fulscreen' -PassThru
+          try {
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            while ($player.MainWindowTitle -cnotlike 'Pinch64 can*t start') {
+              if ($player.HasExited) { throw "Exit $($player.ExitCode) without a window" }
+              if ($timer.Elapsed.TotalSeconds -gt 30) { throw "No message, but '$($player.MainWindowTitle)'" }
+              Start-Sleep -Milliseconds 200
+              $player.Refresh()
+            }
+            Write-Host $player.MainWindowTitle
+            if (!$player.CloseMainWindow() -or !$player.WaitForExit(15000)) { throw 'The message did not close' }
+            if ($player.ExitCode -ne 2) { throw "Exit $($player.ExitCode)" }
+          } finally {
+            if (!$player.HasExited) { $player.Kill(); $player.WaitForExit() }
+            $player.Dispose()
+          }
       - name: Keep the Windows player for the release
-        if: github.event_name != 'pull_request' && inputs.artifact != ''
+        if: inputs.artifact != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact }}

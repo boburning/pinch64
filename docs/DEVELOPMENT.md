@@ -409,7 +409,10 @@ merge. This does not change the live pre-merge gate. Retargeted PRs, expired or
 unavailable logs, unfamiliar checkout output, contradictory records and incomplete
 history remain unconfirmed and need explicit assessment through the existing
 connector route. Logs may require authenticated Actions read access even for a
-public repository. No additional credential or permanent evidence store is needed.
+public repository. The helper checks local `gh api --help` for escape-sequence
+support and opts in only for captured job logs. It keeps the log out of terminal
+output and checks the original checkout records without stripping formatting.
+No additional credential or permanent evidence store is needed.
 
 Keep claims, checkpoints and acceptance evidence in scoped issue/PR comments.
 Reuse the matching checkpoint when appropriate and preserve links to earlier
@@ -1016,8 +1019,8 @@ Keep a stable `Required` result for every PR. Never path-filter the entire requi
 workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
 commands, inputs and check selection. It runs for PRs, `main` pushes, weekly
 advisory rechecks, and manual dispatch, as parallel jobs on standard hosted
-runners: check selection, repository checks, lint (with the libretro checks,
-to balance the jobs), tests, rendered checks and Arm64 native checks.
+runners: check selection, repository checks, lint (with the core and libretro
+checks to balance the jobs), tests, rendered checks and Arm64 native checks.
 The x86-64 native jobs run the shared [native
 setup](../.github/actions/native-setup/action.yml). The Arm64 job runs the
 core's generated CPU and RSP code comparisons, their long ignored sweeps at
@@ -1075,8 +1078,12 @@ diff select the full path. A new build or fixture consumer of an allowlisted
 file must remove that input from the allowlist. Scheduled and manual runs
 always run in full. Independent review, release and feature gates still apply.
 
-Dedicated runs cover opt-in native CPU
-execution and Vulkan across the renderer and the host, desktop, headless, and
+The lint job also runs the opt-in native CPU and IPL3 tests, the
+interpreter-only core and headless native RSP cases. Keep those Cargo
+invocations separate and require passing tests from each target. Check
+for a passing case specific to each native feature. The network room
+stays in Tests with the other headless and player work.
+Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. The libretro CPU check exercises native progress,
 reset and restore without a renderer. CI lints the standalone player service and
 tests it without Slint. Keep `pinch64-player` in the workspace command so
@@ -1103,22 +1110,9 @@ The separate [Linux player workflow](../.github/workflows/player.yml)
 lints the desktop binary, tests the generated Slint controls and headless
 contrast snapshots, then boots a public guest on X11 with the software UI
 and a Vulkan guest renderer. It runs on relevant PRs and pushes to main.
-The [Windows player workflow](../.github/workflows/windows-player.yml) and
-Windows session both compare the entire tested PR merge to its first parent
-with that parent's [selection rules](../tools/ci/windows_player.py). Each
-checks the selected steps before reporting success. Unrelated PRs finish
-after selection. For ordinary UI and player work, development builds the
-release player, tests the generated controls, room lifecycle and save
-conflicts, checks the archive, opens and closes the extracted player
-and verifies the error window for a wrong shortcut.
-Qualification adds profile-guided optimization (PGO), tests that profile
-and requires an identical rebuild from offline source. Packaging, trainer,
-compiler and shared build inputs, workspace Cargo manifests and lockfile,
-shipped artwork and uncertain changes qualify in full. So do candidate
-tags, player dispatches and release calls.
-See the [Windows checks](../tools/package/README.md#windows-pr-checks)
-for scope and reproduction. Both player workflows gate
-[preview releases](#preview-releases). Neither supplies `Required`.
+The [Windows player workflow](../.github/workflows/windows-player.yml)
+builds and tests a native candidate for packaging changes. Both workflows
+gate [preview releases](#preview-releases). Neither supplies `Required`.
 For changes to `check_player.py` or `check_libretro.py`, dispatch the
 Linux candidate workflow to exercise the extracted package. Verify the
 tested SHA and investigate and record failures in the PR. Keep physical
@@ -1134,20 +1128,11 @@ time while keeping source locations and function names in Rust backtraces.
 Use the local default for inspecting variables in a debugger. CI optimizes the
 native SDL and paraLLEl-RDP test builds as well, with SDL's C assertions off.
 
-The [Windows session workflow](../.github/workflows/windows-session.yml)
-covers core, native engine and host changes, offscreen SDL, libretro
-storage and headless cartridge tests, including the Python tools those
-tests run. Mixed changes can select both jobs.
-Changes to either Windows workflow, its selector, the player build
-script or its installed checks also exercise the development command
-alongside qualification. Use both profiles if the PR base or diff is
-unavailable. For a standalone session use
+The optional [Windows session workflow](../.github/workflows/windows-session.yml)
+runs when a PR changes that workflow or on manual dispatch. Use
 `gh workflow run windows-session.yml --ref main` for a fresh Windows x64
 MSVC check. Verify the run's SHA, toolchain, selected tests and outcome.
-The PR owner checks both Windows results before merge. Stop on a failed,
-missing or unexpectedly skipped check. To restore full coverage, force
-`qualification` and `session` in the two workflow selection steps.
-The session exercises generated code in the core, headless cartridge sessions and
+It exercises generated code in the core, headless cartridge sessions and
 offscreen SDL control with virtual pads. It also checks overlapping SDL
 saves and runs the standalone service tests without Slint. That
 covers profile conflicts, recovery of numbered and game-specific cards, and
@@ -1840,9 +1825,16 @@ with interpolated P90 from ten observations and P95 from twenty.
   job creation to start. Runner time sums valid start-to-finish intervals across
   attempts. Canceled-run time is the subset in runs currently marked canceled.
   Neither measures billing. Inspect untimed jobs and unfinished runs.
-- Compare first failed steps with last jobs. The report separates successful
-  first attempts by observed job scope and Windows player step. Check `inspect`
-  for failures, reruns, incomplete results, missing or unknown comparisons and proposals.
+- Compare the first timed failed step with the last job on first attempts.
+  `first_failed_step_seconds` covers failed workflows. A run can fail lint
+  before being superseded. Its time goes in `cancelled_first_failed_step_seconds`
+  if the run ends canceled. A canceled step alone supplies no failure time.
+  The canceled series excludes CI's aggregate `Required` job, which fails
+  on cancellation alone. Use `inspect` to check the job and step. A failed
+  step does not establish the cause of cancellation.
+- The report separates successful first attempts by observed job scope and
+  Windows player step. Check `inspect` for failures, reruns, incomplete results,
+  missing or unknown comparisons and proposals.
   For integrated pushes, the report reads expected CI jobs and unconditional
   commands from the workflow at that main revision. PRs use the trusted
   checkout, so inspect differences across workflow changes. Job metadata

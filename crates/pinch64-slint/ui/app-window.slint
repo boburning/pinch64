@@ -10,6 +10,8 @@ import { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope,
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
+import { FolderAction, FolderPanel, FolderStatus, FolderView } from "folder-panel.slint";
+export { FolderAction, FolderStatus, FolderView }
 import { PakPanel } from "pak-panel.slint";
 import { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
 export { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
@@ -20,6 +22,8 @@ import { ControlsPanel, KeyboardAction, KeyboardPanel, KeyboardStatus, KeyboardV
 export { KeyboardAction, KeyboardStatus, KeyboardView }
 import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel, GamepadStatus, GamepadView } from "gamepad-panel.slint";
 export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
+import { Typing, TypingPanel } from "typing.slint";
+export { Typing }
 import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
 export { ReportAction, ReportStep, ReportView }
 import { RoomAction, RoomBegin, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomSlow, RoomStep } from "room-panel.slint";
@@ -32,6 +36,7 @@ export global PlayerMessages {
     out property <string> paused-title: @tr("Open a game paused");
     out property <string> buffered-title: @tr("Open homebrew with buffered EEPROM");
     out property <string> report-title: @tr("Save diagnostics");
+    out property <string> report-folder-title: @tr("Choose a folder for the report");
     out property <string> report-filter: @tr("JSON files");
     out property <string> game-filter: @tr("Cartridge images, ZIP and 7z files");
     out property <string> all-files: @tr("All files");
@@ -107,6 +112,9 @@ export global PlayerMessages {
     out property <string> project-title: @tr("Export saves for Project64");
     out property <string> retroarch-title: @tr("Export saves for RetroArch");
     out property <string> library-title: @tr("Choose your games folder");
+    out property <string> home-folder: @tr("Home folder");
+    out property <string> whole-computer: @tr("This computer");
+    pure public function folder-row(name: string) -> string { return @tr("{} (folder)", name); }
     out property <string> picture-title: @tr("Choose a picture for this game");
     out property <string> picture-files: @tr("PNG and JPEG pictures");
     pure public function missing-game(name: string) -> string { return @tr("{} (not found)", name); }
@@ -240,6 +248,16 @@ export component AppWindow inherits Window {
     callback library-action(LibraryAction, int, string);
     callback library-selected(int, string);
     callback library-search(string);
+    // Choosing a file or folder without the system's window.
+    in property <FolderView> folders;
+    in property <[StandardListViewItem]> folder-rows;
+    callback folder-action(FolderAction, int, string);
+    // The key that is being pressed stands for a gamepad's button.
+    in-out property <bool> by-gamepad <=> Typing.by-gamepad;
+    out property <bool> typing: Typing.open && root.text-page && !root.screen.modal && !root.folders.showing;
+    // The page with the text field can go away while the keyboard is open.
+    private property <bool> text-page: root.library.showing || root.configuring || root.setting-room;
+    changed text-page => { if (!root.text-page) { Typing.open = false; } }
     // Newest first. Opening one is like choosing its file again.
     in property <[RecentGame]> recent-games;
     // After Forget, the row to focus, or -2 for Open game, which also takes
@@ -324,6 +342,18 @@ export component AppWindow inherits Window {
                 && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
                 root.move-focus(event.text == Key.DownArrow);
                 return accept;
+            }
+            if (root.folders.showing) {
+                if (event.text == Key.Escape && !event.repeat) {
+                    root.folder-action(FolderAction.back, 0, root.folders.key);
+                    return accept;
+                }
+                if ((event.text == Key.DownArrow || event.text == Key.UpArrow)
+                    && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
+                    root.move-focus(event.text == Key.DownArrow);
+                    return accept;
+                }
+                return reject;
             }
             // Holding a key goes on turning the volume up or down.
             if (root.screen.modal || (event.repeat && event.text != root.hotkeys[8] && event.text != root.hotkeys[9])) {
@@ -1067,6 +1097,27 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                if root.typing : Rectangle {
+                    background: Theme.background;
+                    TouchArea { scroll-event(event) => { return accept; } }
+                    TypingPanel {
+                        width: min(stage.width - 16px, max(560px, 32rem));
+                        height: min(stage.height - 16px, max(360px, 22rem));
+                    }
+                }
+                // Over the page that asked, which can't be used meanwhile.
+                if root.folders.showing : Rectangle {
+                    background: Theme.background;
+                    TouchArea { scroll-event(event) => { return accept; } }
+                    FolderPanel {
+                        width: min(stage.width - 32px, max(720px, 30rem));
+                        height: min(stage.height - 24px, 620px);
+                        folders: root.folders;
+                        rows: root.folder-rows;
+                        enabled: true;
+                        action(kind, row, key) => { root.folder-action(kind, row, key); }
+                    }
+                }
             }
         }
     }
@@ -1078,9 +1129,10 @@ export component AppWindow inherits Window {
     // result alternates between two and a repeated result is spoken again.
     // The second sits one item deeper: the new announcer can reuse the old
     // one's freed component id, and only a different item index then gives
-    // it a new accessibility node instead of a silent update.
-    if root.screen.told != "" && root.screen.told-odd : Announcement { text: root.screen.told; }
+    // it a new accessibility node instead of a silent update. The old one can
+    // still be there when the text changes, and must not speak it too.
+    if root.screen.told != "" && root.screen.told-odd : Announcement { text: root.screen.told-odd ? root.screen.told : ""; }
     if root.screen.told != "" && !root.screen.told-odd : Rectangle {
-        Announcement { text: root.screen.told; }
+        Announcement { text: root.screen.told-odd ? "" : root.screen.told; }
     }
 }

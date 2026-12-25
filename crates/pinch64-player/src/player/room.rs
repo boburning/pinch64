@@ -4,7 +4,8 @@
 //! thread in place of an ordinary session. Both machines start alike and get
 //! the same controllers for every request, so nothing here may depend on the
 //! profile, the time of day or what this player does outside the game. Only a
-//! copy of the host's progress can come in, for both.
+//! copy of the host's progress can come in, for both. How a player's gamepad
+//! maps to its controllers is read from its profile, outside the machines.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -241,6 +242,8 @@ pub struct RoomView {
 
 pub(super) struct Request {
     pub(super) plan: RoomPlan,
+    /// Only for the gamepad buttons this player uses in the game.
+    pub(super) profile: PathBuf,
     /// Always, except in tests on computers without Vulkan.
     pub(super) rendered: bool,
 }
@@ -680,9 +683,10 @@ pub(super) fn play(
         RoomPlan::Host { progress, .. } => (add_on, progress.as_ref()),
         RoomPlan::Join(_) | RoomPlan::Knock(_) => (None, None),
     };
+    let buttons = GameButtons::load(&request.profile, game.0.sha256());
     let mut machine = Machine::boot(game, own, progress, request.rendered)?;
     let (room, view) = meet(exchange, wake, &mut machine, request.plan)?;
-    play_in(exchange, requests, wake, &mut machine, room, view)?;
+    play_in(exchange, requests, wake, &mut machine, room, view, buttons)?;
     if machine.unkept() {
         return Err(Problem::Room(RoomProblem::NotKept));
     }
@@ -696,6 +700,7 @@ fn play_in(
     machine: &mut Machine,
     mut room: Room,
     mut view: RoomView,
+    game_buttons: GameButtons,
 ) -> Result<(), Problem> {
     let ours = view.ports;
     view.keeps = machine.together.iter().any(Option::is_some);
@@ -725,6 +730,7 @@ fn play_in(
                 }
             }),
             input_digest: wanted_input_digest(),
+            game_buttons,
             room: Some(view),
             ..Output::default()
         };

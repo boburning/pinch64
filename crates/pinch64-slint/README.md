@@ -128,8 +128,8 @@ where available and uses a square focus outline.
 2. If a ZIP or 7z archive contains several games, use Up or Down to
    highlight one. Press Enter to open it or Escape to leave the list.
    An archive containing a single game opens directly.
-3. To cancel a normal launch, press Escape or choose **Cancel** on the
-   **Opening game…** screen. Check that Home returns. Play can start
+3. To cancel a normal launch, press Escape or Back on the first gamepad, or
+   choose **Cancel** on the **Opening game…** screen. Check that Home returns. Play can start
    before the screen changes, so Escape may pause the game instead.
    Choose **End game** from the pause menu to stop. This won't undo
    changes to the cartridge save or a shared Controller Pak.
@@ -178,6 +178,19 @@ and in the folders below it. It reads `.z64`, `.n64`, `.v64`, `.zip` and
 entry, whatever their byte order or archive. Highlight a game with Up or Down
 and press Enter to open it, as if you had picked its file. An archive with
 several games is one entry and asks which one to play.
+
+**Choose folder…** opens the system's folder window. When you press it with the
+first gamepad, which can't work that window, Pinch64 shows its own list
+instead, as it does for every other file or folder a gamepad asks for. It
+starts in the folder in use, or else lists your home folder and the drives that
+are connected. The bottom face button opens the highlighted folder, and **Up
+one folder** goes back. **Other places** leads to your home folder and the
+drives from anywhere. **Use this folder** chooses the folder whose name is
+shown. When you need a file, the ones you can choose come after the folders,
+and the bottom face button chooses one. Back or **Cancel** changes nothing.
+Hidden folders are left out. A link shows as a folder, even if it leads
+nowhere. The games list looks in the folders below too, but does not follow
+links to other folders.
 
 Type in **Search games** to filter the list by file and folder name. Every
 word must match, in any order and case. File endings count only with their
@@ -363,7 +376,9 @@ on a gamepad, or close the window, to return to ES-DE.
 Choose **Controls…** on Home or in the pause menu to check your current
 keys and shortcuts. Scroll with Up and Down. Press Escape to return. You
 can also use the first gamepad's D-pad, the bottom face button to choose
-and Back to return.
+and Back to return. It also moves through the pages for playing with another
+player, but typing takes a keyboard, and the window that chooses a file
+takes a keyboard or mouse.
 
 These are the defaults.
 
@@ -559,16 +574,24 @@ read as walking instead of running. It leaves gamepads alone. If you updated
 and your keys already use that key, they stay, and **Half tilt** takes a free
 letter. The Keyboard panel shows which.
 
-Use Back on controller 1 to pause. On Home and in the pause menu, use the
-D-pad to move focus, the bottom face button to choose an action and Back to
-leave a page. So you can start a recent game or one from your games folder
-without a keyboard. Hold a direction to keep moving. In the folder's list, up
-and down choose a game, and left and right leave the list. On pages with more
-to read, such as **Game setup…**, up and down scroll, and left and right move
-focus. The system's own file windows, such as the one of **Open game**, need a
-keyboard or mouse. If you scroll a focused button out of view, pressing Enter,
-Space or the bottom face button brings it back into view. Release and press
-again to use it.
+Use Back on controller 1 to pause. On Home and in the pause menu, use the D-pad
+to move focus, the bottom face button to choose an action and Back to leave a
+page. So you can start a recent game or one from your games folder without a
+keyboard. Hold a direction to keep moving. In the folder's list, up and down
+choose a game, and left and right leave the list. On pages with more to read,
+such as **Game setup…**, up and down scroll, and left and right move focus.
+When a gamepad asks for a file or folder, as with **Open game**, Pinch64 shows
+its own list instead of the system's window. If you scroll a focused button out
+of view, pressing Enter, Space or the bottom face button brings it back into
+view. Release and press again to use it.
+
+To type with a gamepad, such as in **Search games**, move to the text field and
+press the bottom face button. Pinch64 shows letters and digits. Move with the
+D-pad, press the bottom face button for each one and choose **Done**. Back or
+**Cancel** leaves the text as it was. The keyboard has no accents or capitals,
+and searches need no capitals. An invitation to a room is too long to type this
+way: paste it, or use **Find a game nearby…**. It also has no brackets, which
+an IPv6 address needs when you give it a port.
 
 On Home, **Gamepads…** lets you set **Pause on disconnect**. To identify,
 move or adjust a gamepad, open **Gamepads…** while paused. Tilt the left
@@ -578,6 +601,17 @@ and keeps each Pak in its original port.
 If gamepad 1 disconnects, hold Back and press the bottom face button on
 the returning gamepad when prompted. You can also open **Gamepads…**
 and choose **Reconnect**.
+
+Games use the N64 buttons very differently. To give one game its own, open a
+controller's controls while it is paused and set **Buttons** to **This game**.
+They start as the ones you use now, and what you change from then on stays with
+this game, on all four controllers and also when you play it with another
+player. **Every game** returns to the shared buttons and keeps the game's own
+for later. A changed or patched copy counts as another game. The stick, toggle
+buttons, Back shortcuts and keyboard keys are the same in every game. If the
+page says it couldn't read this game's own buttons, delete the game's
+`gamepads-….bin` in the profile, which is named by its SHA-256, and open the
+game again.
 
 Button bindings, dead zone and the full tilt setting stay with the port.
 If the stick drifts, let it rest before capturing its center. Increase
@@ -1092,7 +1126,9 @@ report to read its contents with the arrow keys.
 
 Choose **Save report…** (**Save…** when space is tight) and give the file
 a new name ending in `.json`. Pinch64 saves the bytes you reviewed. It
-refuses to replace an existing file. Review the file before sharing it.
+refuses to replace an existing file. With a gamepad you choose only the folder,
+and Pinch64 names the file `Pinch64-report.json`, or adds a number if that name
+is taken. Review the file before sharing it.
 
 Include the game revision, what you did, what you expected and what happened.
 Keep games, personal saves and local paths private. For the meanings of

@@ -562,8 +562,6 @@ TESTS = (
     "app::room::tests::closing_a_room_waits_for_a_save_or_confirmation",
     "player::progress_tests::keyboard_changes_belong_to_an_idle_paused_session",
     "player::tests::save_recommendation_does_not_mount_a_shared_profile_card",
-    "progress::tests::conflicts::desktop_first_publication_excludes_card_import_and_autosave",
-    "progress::tests::conflicts::desktop_publication_keeps_a_reverted_profile_save_pending",
     "progress::tests::card_recovery::numbered_restore_keeps_its_slot_and_cold_loads_the_selected_raw_card",
     "progress::tests::card_import_refuses_cartridge_progress_with_the_same_capacity",
 )
@@ -599,9 +597,6 @@ def candidate(repo, revision, work, with_source, verify, tests=False, pgo=False)
     export(repo, commit, renderer, source)
     first, env = build(source, work, commit, renderer, epoch, offline=False, pgo=pgo)
     if tests:
-        if WINDOWS and not pgo:
-            # Preserve the feature comparison even without the two training builds.
-            check_trainer_graph(source, env)
         test_candidate(source, env)
     if with_source:
         source_out, digest, _ = libretro.write_source(

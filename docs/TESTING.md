@@ -426,7 +426,7 @@ review when the native build is unchanged.
 | When | Evidence and response |
 | --- | --- |
 | Every PR and combined main CI run | The scope log explains selection. Repository checks cover tooling, generated inputs, hooks, workflows, package helpers, site generation, formatting and dependency policy. The Renovate check follows its own input rule. The delivery owner checks the specific attempt and `Required`. |
-| Full native CI | The lint job checks supported feature combinations and exercises libretro with the native CPU and renderer. Tests exercise the workspace, feature isolation, network rooms, standalone saves and real disk exhaustion. Inspect the actual passing test names, including `a_room_stays_open_if_a_full_disk_is_found_as_it_ends`. Setup and cache hits prove no behavior. |
+| Full native CI | The lint job checks supported feature combinations, the core with and without native CPU, headless native RSP and libretro with the native CPU and renderer. Tests exercise the workspace, network rooms, standalone saves and real disk exhaustion. Inspect the actual passing test names, including `a_room_stays_open_if_a_full_disk_is_found_as_it_ends`. Setup and cache hits prove no behavior. |
 | Generated-code checks | Keep the Arm64 CPU and RSP long sweeps blocking, including both exact matches and reach counts. Compare generated execution with stepping and independent instruction, exception, timing, invalidation and restoration expectations. Two paths sharing a faulty helper can agree. |
 | Full rendered CI | Use the rendered job's public fixtures, import and mirror observations, dispatch lifetime, refusal, synchronization, host, desktop and headless sessions and real write failures. Check the actual RDRAM mode. Software Vulkan does not qualify a vendor driver. |
 | Selected platform work | The delivery owner checks Linux Slint controls and X11 guest pixels and SRAM, Windows player semantic controls, save conflicts and installed lifecycle, Windows session execution and storage, and Windows libretro offline rebuild, DLL load and guest boot where applicable. A missing Back action must fail `desktop_controls_on_the_semantic_backend`. Opening Home cannot prove gameplay or audible output. |
@@ -4870,7 +4870,10 @@ not tried there. On December 24, two private commercial games, one that saves
 on its cartridge and one on a Controller Pak, each kept a setting that was
 saved in a room for the next room, on both screens. Two such players whose
 link went through a relay that stopped passing anything went on when it did so
-again, and once one had gone on alone, the other was told.
+again, and once one had gone on alone, the other was told. On December 25, two
+release players on two X11 desktops, each with Orca, hosted, failed to host and
+to join, let in, paused, lost and regained the link, copied progress and ended.
+Each result was spoken once. NVDA, Narrator and VoiceOver were not tried.
 
 Both player packages require the semantic UI test for closing a room with
 unsaved progress. It supplies the room's observations and checks a double

@@ -11,6 +11,12 @@ pub(crate) struct SettingsFile<'a> {
     pub header: [u8; 7],
 }
 
+/// The name of a file that holds one game's own settings.
+pub(crate) fn game_name(prefix: &str, digest: [u8; 32]) -> String {
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{prefix}-{hex}.bin")
+}
+
 impl SettingsFile<'_> {
     /// Read a complete record into the default payload. False means no file.
     pub fn load(&self, profile: &Path, payload: &mut [u8]) -> io::Result<bool> {

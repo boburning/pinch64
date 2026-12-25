@@ -4,7 +4,7 @@ use pinch64_player::speed::Hotkey;
 use pinch64_player::{MenuCommand, Pending, Phase};
 use slint::platform::{Key, WindowEvent};
 use slint::winit_030::winit::keyboard::ModifiersState;
-use slint::{ComponentHandle, Model};
+use slint::{ComponentHandle, Model, SharedString};
 
 use crate::{AppWindow, ProgressView, SetupPage};
 
@@ -52,6 +52,26 @@ pub(crate) fn move_focus(ui: &AppWindow, forward: bool) {
     press(ui, key);
 }
 
+/// The text after one more key: a character, or Backspace. Slint names the
+/// other keys by control characters or ones for private use.
+fn typed(text: &str, key: &str) -> SharedString {
+    let mut text = text.to_owned();
+    if key == SharedString::from(Key::Backspace).as_str() {
+        text.pop();
+    } else if !key
+        .chars()
+        .any(|key| key.is_control() || ('\u{e000}'..='\u{f8ff}').contains(&key))
+    {
+        text.push_str(key);
+    }
+    text.into()
+}
+
+pub(super) fn connect_typing(ui: &AppWindow) {
+    ui.global::<crate::Typing>()
+        .on_typed(|text, key| typed(&text, &key));
+}
+
 fn press(ui: &AppWindow, key: Key) {
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
@@ -63,6 +83,10 @@ fn press(ui: &AppWindow, key: Key) {
 /// action can synchronously present a different menu. End the batch there.
 pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands: Vec<MenuCommand>) {
     for command in commands {
+        // A room's page stays in use while the room connects.
+        let connecting = (phase, pending) == (Phase::Home, Pending::Opening)
+            && ui.get_room().step != crate::RoomStep::Closed;
+        let pending = if connecting { Pending::None } else { pending };
         // The room menu covers a game that goes on. Home moves the same way.
         let phase = if ui.get_room().menu || (phase, pending) == (Phase::Home, Pending::None) {
             Phase::Paused
@@ -76,6 +100,8 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                 || ui.get_showing_controls()
                 // The list of games takes the arrows, and its page the rest.
                 || ui.get_library().showing
+                || ui.get_folders().showing
+                || ui.get_typing()
                 || ui.get_report().step != crate::ReportStep::Closed
                 || progress.question != crate::Question::None
                 || matches!(
@@ -88,14 +114,27 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                 )
         };
         let key = match (pending, phase, command) {
+            // The keyboard on the screen has rows and columns.
+            (Pending::None, Phase::Paused | Phase::Interrupted, MenuCommand::Previous)
+                if ui.get_typing() =>
+            {
+                Key::LeftArrow
+            }
+            (Pending::None, Phase::Paused | Phase::Interrupted, MenuCommand::Next)
+                if ui.get_typing() =>
+            {
+                Key::RightArrow
+            }
             (
                 Pending::None,
                 Phase::Playing | Phase::Paused | Phase::Interrupted,
                 MenuCommand::TogglePause,
             )
-            | (Pending::Choosing | Pending::ConfirmingRecovery, _, MenuCommand::TogglePause) => {
-                Key::Escape
-            }
+            | (
+                Pending::Opening | Pending::Choosing | Pending::ConfirmingRecovery,
+                _,
+                MenuCommand::TogglePause,
+            ) => Key::Escape,
             (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::ScrollUp) => Key::UpArrow,
             (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::ScrollDown) => Key::DownArrow,
             (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::Previous) => Key::Backtab,
@@ -155,7 +194,9 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
             }
             _ => continue,
         };
+        ui.set_by_gamepad(true);
         press(ui, key);
+        ui.set_by_gamepad(false);
         if matches!(command, MenuCommand::Activate | MenuCommand::TogglePause) {
             break;
         }

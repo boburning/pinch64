@@ -194,6 +194,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `together/<digest>-pak.mpk` and `together/<digest>-cheats-pak.mpk` | The same for the Controller Pak in controller 1, which a room has if the game has no save on its cartridge or is known to need one. For the latter games, a Pak that they left half-written counts as damaged too. |
 | `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
+| `gamepads-<digest>.bin` | The digital input bindings of one game, on every port, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
 | `toggles.bin` | Buttons that toggle on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys, the gamepad Back shortcuts, whether a game goes on in the background, and whether rewind is on and its key. |
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
@@ -245,7 +246,9 @@ saved accessory, and a game's port choices cannot select it.
   the key of the layout with the same stick keys, D for any other, or the
   first free letter if that one is taken. An older build can't read version 2,
   uses its defaults and leaves the file. The stick record stores four
-  dead zone and full travel byte pairs. [Center and travel
+  dead zone and full travel byte pairs. A game's own gamepad buttons use
+  `P64PAG` version 1: the 32 digest bytes, a byte that is 1 while the game
+  uses them, and the 56 source bytes of `P64PAD`. [Center and travel
   measurements](src/player/stick_center.rs) follow a connected device
   until disconnection, SDL remapping or game exit.
 - [Toggle settings](../pinch64-sdl/src/toggles.rs) use `P64TGL` version 1

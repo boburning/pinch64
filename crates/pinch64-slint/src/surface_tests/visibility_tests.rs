@@ -1323,6 +1323,62 @@ fn compact_games_folder_reveals_each_action() {
 }
 
 #[test]
+fn compact_folder_choice_reveals_each_action() {
+    testing_backend();
+    for (size, files) in [
+        (22., false),
+        (35., false),
+        (56., false),
+        (22., true),
+        (56., true),
+    ] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_text_size(size);
+        ui.set_screen(Screen {
+            home: true,
+            ..Default::default()
+        });
+        ui.set_folder_rows(ModelRc::new(VecModel::from(vec![
+            StandardListViewItem::from("Alpha"),
+            StandardListViewItem::from("Beta"),
+        ])));
+        ui.set_library(crate::LibraryView {
+            showing: true,
+            ..Default::default()
+        });
+        ui.set_folders(crate::FolderView {
+            showing: true,
+            folder: "/run/media/deck/A long name/Games".into(),
+            title: "Choose the game this patch is for".into(),
+            files,
+            count: 12,
+            status: crate::FolderStatus::Ready,
+            key: "1".into(),
+            ..Default::default()
+        });
+        ui.show().unwrap();
+        draw(&ui);
+        draw(&ui);
+        keystroke(&ui, Key::DownArrow);
+        draw(&ui);
+        let row = ElementHandle::find_by_accessible_label(&ui, "2 of 2. Beta")
+            .next()
+            .unwrap();
+        assert_eq!(row.accessible_item_selected(), Some(true), "{size}");
+        for name in ["Cancel", "Other places", "Up one folder"]
+            .into_iter()
+            .chain((!files).then_some("Use this folder"))
+        {
+            keystroke(&ui, Key::Tab);
+            draw(&ui);
+            within_scroll(&ui, "FolderPanel", name);
+        }
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn new_games_do_not_scroll_the_list_away_from_the_reader() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
@@ -1986,5 +2042,50 @@ fn a_crop_leaves_out_exactly_the_edges() {
                 assert_eq!(pixels[corner], expected, "{crop}% {fields} {corner}");
             }
         }
+    }
+}
+
+#[test]
+fn the_keyboard_on_the_screen_fits_a_small_window() {
+    testing_backend();
+    for size in [14., 28., 56.] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_text_size(size);
+        ui.set_screen(Screen {
+            home: true,
+            ..Default::default()
+        });
+        ui.set_library(crate::LibraryView {
+            showing: true,
+            ..Default::default()
+        });
+        ui.show().unwrap();
+        draw(&ui);
+        ui.global::<crate::Typing>()
+            .invoke_start("Search games".into(), "mario".into());
+        draw(&ui);
+        assert!(ui.get_typing());
+        let place = |name: &str| {
+            let cap = ElementHandle::find_by_accessible_label(&ui, name)
+                .filter(|it| {
+                    it.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button)
+                })
+                // The page behind has a Done too.
+                .last()
+                .unwrap_or_else(|| panic!("{name} at {size}"));
+            let (at, extent) = (cap.absolute_position(), cap.size());
+            assert!(extent.width >= 24. && extent.height >= 24., "{name}");
+            assert!(at.x >= 0. && at.x + extent.width <= 420., "{name}");
+            assert!(at.y >= 0. && at.y + extent.height <= 400., "{name}");
+            (at, extent)
+        };
+        let (q, extent) = place("q");
+        assert!(q.x + extent.width <= place("w").0.x);
+        assert!(q.y + extent.height <= place("a").0.y);
+        for name in ["1", "0", "p", "/", "Space", "Delete", "Cancel", "Done"] {
+            place(name);
+        }
+        ui.hide().unwrap();
     }
 }

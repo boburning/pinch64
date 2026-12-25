@@ -282,7 +282,8 @@ fn identify(path: &Path, cancel: &AtomicBool) -> Result<Kind, content::Error> {
     }
 }
 
-fn is_candidate(path: &Path) -> bool {
+/// Whether the name of a file says that it may be a game.
+pub fn is_candidate(path: &Path) -> bool {
     path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
         ["z64", "n64", "v64", "zip", "7z"]
             .iter()

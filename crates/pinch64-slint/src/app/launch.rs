@@ -14,6 +14,7 @@ use slint::{ComponentHandle, SharedString, winit_030::WinitWindowAccessor};
 use pinch64_player::{AddOn, CheatFile, Pending, Phase, Played, Problem};
 
 use super::Desktop;
+use super::folders::{self, Want};
 use crate::{AppWindow, PlayerMessages, RoomMessages, SetupAction};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -147,18 +148,34 @@ pub(super) enum Selection {
     GameBoy(PathBuf),
 }
 
-fn dialog(
-    ui: &AppWindow,
-    title: SharedString,
-    filter: SharedString,
-    formats: &[&str],
-) -> rfd::AsyncFileDialog {
-    let all = ui.global::<PlayerMessages>().get_all_files();
-    rfd::AsyncFileDialog::new()
-        .set_parent(&ui.window().window_handle())
-        .set_title(title.as_str())
-        .add_filter(filter.as_str(), formats)
-        .add_filter(all.as_str(), &["*"])
+/// Who asks for files, and how.
+struct Files<'a> {
+    ui: &'a AppWindow,
+    desktop: &'a std::rc::Weak<RefCell<Desktop>>,
+    /// With the list for gamepads instead of the system's window.
+    gamepad: bool,
+}
+
+impl Files<'_> {
+    async fn pick(
+        &self,
+        title: SharedString,
+        filter: SharedString,
+        formats: &[&'static str],
+    ) -> Option<PathBuf> {
+        if self.gamepad {
+            return folders::ask(self.desktop, self.ui, title, Want::File(formats.to_vec())).await;
+        }
+        let all = self.ui.global::<PlayerMessages>().get_all_files();
+        let file = rfd::AsyncFileDialog::new()
+            .set_parent(&self.ui.window().window_handle())
+            .set_title(title.as_str())
+            .add_filter(filter.as_str(), formats)
+            .add_filter(all.as_str(), &["*"])
+            .pick_file()
+            .await?;
+        Some(file.path().to_owned())
+    }
 }
 
 const GAMES: [&str; 5] = ["z64", "n64", "v64", "zip", "7z"];
@@ -171,43 +188,32 @@ fn is_patch(path: &Path) -> bool {
 
 /// Ask for a game, or for a patch and then the game it is for.
 async fn choose_patchable(
-    ui: &AppWindow,
-    desktop: &std::rc::Weak<RefCell<Desktop>>,
+    files: &Files<'_>,
     title: SharedString,
 ) -> Option<(PathBuf, Option<PathBuf>)> {
-    let text = ui.global::<PlayerMessages>();
+    let text = files.ui.global::<PlayerMessages>();
     let either = [&GAMES[..], &PATCHES[..]].concat();
-    let chosen = dialog(ui, title, text.get_patchable_filter(), &either)
-        .pick_file()
+    let chosen = files
+        .pick(title, text.get_patchable_filter(), &either)
         .await?;
-    let chosen = chosen.path().to_owned();
     if !is_patch(&chosen) {
         return Some((chosen, None));
     }
-    if desktop.upgrade()?.borrow().closing {
+    if files.desktop.upgrade()?.borrow().closing {
         return None;
     }
-    let game = dialog(
-        ui,
-        text.get_patch_game_title(),
-        text.get_game_filter(),
-        &GAMES,
-    )
-    .pick_file()
-    .await?;
-    Some((game.path().to_owned(), Some(chosen)))
+    let game = files
+        .pick(text.get_patch_game_title(), text.get_game_filter(), &GAMES)
+        .await?;
+    Some((game, Some(chosen)))
 }
 
-async fn choose(
-    ui: &AppWindow,
-    desktop: &std::rc::Weak<RefCell<Desktop>>,
-    mode: Launch,
-) -> Option<Selection> {
+async fn choose(files: &Files<'_>, mode: Launch) -> Option<Selection> {
+    let &Files { ui, desktop, .. } = files;
     let text = ui.global::<PlayerMessages>();
-    let dialog = |title, filter, formats: &[&str]| dialog(ui, title, filter, formats);
     let with_cheats = async |file, on| {
         let title = text.get_cheats_game_title();
-        let (game, patch) = choose_patchable(ui, desktop, title).await?;
+        let (game, patch) = choose_patchable(files, title).await?;
         let add_on = AddOn::Cheats { file, on, patch };
         Some(Selection::With { game, add_on })
     };
@@ -222,58 +228,58 @@ async fn choose(
                 Launch::HostRoom => text.get_host_title(),
                 _ => text.get_join_title(),
             };
-            let (game, patch) = choose_patchable(ui, desktop, title).await?;
+            let (game, patch) = choose_patchable(files, title).await?;
             return Some(Selection::Room { game, patch });
         }
         Launch::Cards => {
-            let file = dialog(
-                text.get_cards_title(),
-                text.get_cards_filter(),
-                &["mpk", "raw", "srm"],
-            )
-            .pick_file()
-            .await?;
-            return Some(Selection::Cards(file.path().to_owned()));
+            let file = files
+                .pick(
+                    text.get_cards_title(),
+                    text.get_cards_filter(),
+                    &["mpk", "raw", "srm"],
+                )
+                .await?;
+            return Some(Selection::Cards(file));
         }
         Launch::GameBoy(port) => {
-            let rom = dialog(
-                text.invoke_game_boy_title(port as i32 + 1),
-                text.get_game_boy_filter(),
-                &["gb", "gbc", "cgb", "sgb", "zip"],
-            )
-            .pick_file()
-            .await?;
-            return Some(Selection::GameBoy(rom.path().to_owned()));
+            let rom = files
+                .pick(
+                    text.invoke_game_boy_title(port as i32 + 1),
+                    text.get_game_boy_filter(),
+                    &["gb", "gbc", "cgb", "sgb", "zip"],
+                )
+                .await?;
+            return Some(Selection::GameBoy(rom));
         }
         Launch::Restore => {
-            let card = dialog(
-                text.get_restore_title(),
-                text.get_card_filter(),
-                &["mpk", "raw"],
-            )
-            .pick_file()
-            .await?;
-            return Some(Selection::Restore(card.path().to_owned()));
+            let card = files
+                .pick(
+                    text.get_restore_title(),
+                    text.get_card_filter(),
+                    &["mpk", "raw"],
+                )
+                .await?;
+            return Some(Selection::Restore(card));
         }
         Launch::Patched => {
-            let patch = dialog(text.get_patch_title(), text.get_patch_filter(), &PATCHES)
-                .pick_file()
+            let patch = files
+                .pick(text.get_patch_title(), text.get_patch_filter(), &PATCHES)
                 .await?;
             if desktop.upgrade()?.borrow().closing {
                 return None;
             }
-            add_on = Some(AddOn::Patch(patch.path().to_owned()));
+            add_on = Some(AddOn::Patch(patch));
             text.get_patch_game_title()
         }
         Launch::Cheats | Launch::RoomCheats => {
-            let cheats = dialog(
-                text.get_cheats_title(),
-                text.get_cheats_filter(),
-                &["txt", "TXT", "cht", "CHT"],
-            )
-            .pick_file()
-            .await?;
-            let file = cheats.path().to_owned();
+            let cheats = files
+                .pick(
+                    text.get_cheats_title(),
+                    text.get_cheats_filter(),
+                    &["txt", "TXT", "cht", "CHT"],
+                )
+                .await?;
+            let file = cheats;
             // On Auto the game decides, so its start checks the codes again.
             // A room is always on Auto.
             let expansion_pak = {
@@ -299,29 +305,25 @@ async fn choose(
             return with_cheats(file, Some(on)).await;
         }
         Launch::Import => {
-            let save = dialog(
-                text.get_import_title(),
-                text.get_save_filter(),
-                &["sav", "raw", "eep", "sra", "fla", "srm"],
-            )
-            .pick_file()
-            .await?;
+            let save = files
+                .pick(
+                    text.get_import_title(),
+                    text.get_save_filter(),
+                    &["sav", "raw", "eep", "sra", "fla", "srm"],
+                )
+                .await?;
             if desktop.upgrade()?.borrow().closing {
                 return None;
             }
-            let (game, patch) = choose_patchable(ui, desktop, text.get_match_title()).await?;
+            let (game, patch) = choose_patchable(files, text.get_match_title()).await?;
             return Some(Selection::Import {
                 game,
                 patch,
-                source: save.path().to_owned(),
+                source: save,
             });
         }
     };
-    let game = dialog(title, text.get_game_filter(), &GAMES)
-        .pick_file()
-        .await?
-        .path()
-        .to_owned();
+    let game = files.pick(title, text.get_game_filter(), &GAMES).await?;
     Some(match add_on {
         Some(add_on) => Selection::With { game, add_on },
         None => Selection::Game(game),
@@ -452,22 +454,29 @@ impl Desktop {
         desktop.menu.invalidate();
         desktop.publish_keys();
         desktop.observe(ui, false);
-        if !ui.window().has_winit_window() {
+        let gamepad = ui.get_by_gamepad();
+        if !gamepad && !ui.window().has_winit_window() {
             desktop.finish_pick(ui, mode, Err(()));
             return;
         }
+        drop(desktop);
         // rfd copies the raw handles. Retain the actual owner until the dialog
         // resolves. Closing the window during a pick invalidates the selection.
         let parent = ui.clone_strong();
         let weak = Rc::downgrade(state);
-        let task = slint::spawn_local(async move {
-            let file = choose(&parent, &weak, mode).await;
+        let task = Self::spawn_asker(state, gamepad, async move {
+            let files = Files {
+                ui: &parent,
+                desktop: &weak,
+                gamepad,
+            };
+            let file = choose(&files, mode).await;
             if let Some(state) = weak.upgrade() {
                 state.borrow_mut().finish_pick(&parent, mode, Ok(file));
             }
         });
         if task.is_err() {
-            desktop.finish_pick(ui, mode, Err(()));
+            state.borrow_mut().finish_pick(ui, mode, Err(()));
         }
     }
 

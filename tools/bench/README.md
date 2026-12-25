@@ -1445,6 +1445,105 @@ names guest addresses. Report only authorized counts.
 The public control is `test_map_key.py`, on authored images with
 hand-counted expectations. One case checks a map that the builder made.
 
+### Explore a cartridge from snapshots
+
+`explore.py` makes the retire records that `map_build.py` reads, without a
+route. It serves [#1894](https://github.com/boburning/pinch64/issues/1894):
+try inputs from snapshots, keep the inputs that reach unseen code and
+repeat from there.
+
+```sh
+python3 -I tools/bench/explore.py script --out "$work/start.script" --fields 3000 \
+  2400:1:1:1000 2480:33:10:8000
+python3 -I tools/bench/explore.py run --binary target/release/pinch64 --work "$work/x" \
+  --seed 1 --rounds 60 --fields 600 --keep 50 \
+  --start-fields 3000 --start-script "$work/start.script" IMAGE.z64
+python3 -I tools/bench/map_build.py --out "$work/MAP.toml" IMAGE.z64 "$work"/x/nodes/*/retire.json
+python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "$work/x" \
+  --out "$work/DERIVED.z64" IMAGE.z64
+```
+
+- **`run`** plays a start segment of `--start-fields` fields from boot,
+  with `--start-script` as its input or with the controller at rest. Then,
+  `--rounds` times, it tries `--tries` segments of `--fields` fields. Each
+  starts at the snapshot that a kept segment left before its last field,
+  and records what retires from there. A segment is kept when its record
+  holds at least `--keep` pairs of PC and word that no kept record held.
+  `--last N` starts only from the N latest snapshots.
+- **The generator knows no game.** A segment has one of four styles,
+  drawn from the seed: `mash` (twice as likely as `walk` or `idle`) is
+  short presses of START, A, both or B with pauses; `play` (three times
+  as likely) holds a random set of buttons and one of nine stick
+  positions for 4 to 90 fields; `walk` is `play` without START, the pad
+  and L; `idle` holds nothing. A snapshot is drawn more often when it
+  found more, was tried less and came later.
+- **`script`** writes a start script for what a game's menus need: each
+  `FIRST:EVERY:COUNT:BUTTONS` is `COUNT` presses of the hexadecimal
+  `BUTTONS`, `EVERY` fields apart from field `FIRST`, held for `--hold`
+  fields (default 3). Which presses a game needs is the caller's
+  knowledge of that game and goes in the recipe, not in this tool.
+- **`image`** runs one field past each kept snapshot with
+  `--memory-out`, picks the dump that holds the most retired pairs at
+  their RDRAM addresses, then the one that adds most, until a dump adds
+  fewer than `--min-gain` pairs (default 40) or `--max-dumps` (default
+  10) are picked, and joins them to the cartridge in the order of their
+  segments, as [`derived_image.py`](#derive-an-image-from-guest-memory)
+  does. `--expansion-pak` dumps 8 MiB.
+- **Everything follows from the image, the build, the options and the
+  seed.** The work directory must be new. `run` prints its manifest and
+  writes it to `manifest.json`: the options, and for each kept segment
+  its parent, style, fields, new pairs and the SHA-256 of its whole input
+  script and of its retire record. `image` prints the layout of
+  `derived_image.py` with each part's segment and field count. A second
+  party who runs the same commands compares those digests. Python's
+  `random` module supplies the draws. Python promises the same values
+  across versions only for `random()`, not for `choice` and `choices`,
+  which this tool also uses. The manifest therefore records the Python
+  version in `python`, and a recipe states it. The pinned draws of
+  `test_explore.py` show whether another version draws the same.
+- A kept segment's files are `nodes/NNNN/input.script` (the whole input
+  from boot), `retire.json`, `state` and, after `image`,
+  `memory-400000.bin` (`memory-800000.bin` with `--expansion-pak`). A
+  record from a snapshot equals the one a run from boot writes with the
+  same script, `--fields` and `--retire-from`, and so does the memory.
+  `image` refuses a work directory whose launch options, scripts or
+  retire records are not the manifest's, and makes every dump again
+  from its snapshot, whatever an earlier call left. It cannot check a
+  snapshot: the scorer's own run from boot is the check of a dump.
+- **A change to the draws changes every recipe.** `test_explore.py` pins
+  the generator's output for three seeds. An edit that fails it needs a
+  new `version`.
+
+Limits:
+
+- **It finds what random input finds.** Code behind a puzzle, a long
+  walk or a menu that the start script does not pass stays unseen. The
+  manifest says how many pairs each segment added, which shows when a
+  run has stopped finding code.
+- **Runs are in sequence.** `--tries` adds segments to a round, not
+  processes. Run one process for each game.
+- **Shown on one kind of host.** Equal digests on a second host with
+  another renderer are not shown; a dump of a rendered run includes what
+  the renderer wrote back.
+- **The manifest names no build.** A recipe has to state the commit and
+  features of `pinch64`. Environment variables that change how `pinch64`
+  runs reach it unchanged.
+- **One failed run ends the exploration** with no manifest, and it does
+  not resume. Past 9,999 kept segments the directory names no longer sort
+  in order.
+- Retired code outside KSEG0 and KSEG1 of RDRAM is not counted by `image`.
+- Output and work files of a private game are private.
+
+The public controls are in
+[`cartridge_run/retire.rs`](../../crates/pinch64-headless/tests/cartridge_run/retire.rs).
+`the_explorer_replays_from_its_seed_and_from_boot` uses the authored
+overlay guest: two runs with one seed agree to the byte, and the derived
+image's part has the digest that `cartridge run --memory` reports from
+boot. `kept_segments_from_snapshots_replay_from_boot` uses the pinned
+libdragon crash cartridge, whose inspector reads the controller: every
+kept segment, two snapshots deep, is played again from boot by a plain
+run, and its retire record and memory are the explorer's byte for byte.
+
 ### Derive an image from guest memory
 
 A code map gives each function an offset in an image. A game that holds

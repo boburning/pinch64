@@ -176,47 +176,11 @@ must each end the player with its documented status and one connection to
 the desktop's session bus, where it says why. Help, and a wrong option in
 a terminal, must make none.
 
-The Windows player workflow extracts to a path containing a space,
+The Windows candidate workflow extracts to a path containing a space,
 starts Home from another folder, checks loaded CRT paths and closes the
 window normally. It then starts the player with a wrong option, which must
-show a message window and exit with 2 once that is closed. Record actual
-guest GPU, input, native picker, audio device and profile upgrades
-separately on supported machines.
-
-### Windows PR checks
-
-Reproduce the development build from the pinned Windows environment above
-with `cargo fetch --locked`, then
-`python -I -B tools/package/player.py --revision HEAD --tests --out NEW_DIRECTORY`.
-Run the archive, installed Home and shortcut checks from
-[the workflow](../../.github/workflows/windows-player.yml). This builds the
-release player without PGO, checks the trainer feature graph, and runs the
-same named UI, lifecycle and real-file save cases as qualification. A
-passing Home launch alone says nothing about those cases. Keep outputs
-local. This run creates no rebuild receipt and cannot qualify a release.
-
-The [selector](../ci/windows_player.py) keeps workspace manifest and lockfile
-changes, including Win32 bindings, on full qualification. The same applies
-to packaging, source verification, trainer inputs, native build scripts,
-the shipped artwork and notices. Keep the selector aligned with the
-trainer and the test fixtures when adding a feature or new shared input.
-
-On paired PRs, run qualification in parallel with the
-[same development command](../ci/windows_development.cmd) after the
-[session tests](../../.github/workflows/windows-session.yml). Both builds
-run the [installed check](../ci/windows_installed.ps1) and the
-[shortcut check](../ci/windows_shortcut.ps1) on their own archive.
-Report pilot times separately because the session has already downloaded
-crates. For a preview of an older commit, only those two PowerShell checks
-come from the calling workflow revision. Keep the candidate and Python
-archive verifier on the selected release source. A source that cannot
-pass either installed check cannot qualify.
-
-For qualification add `--pgo --source --verify` to the same command.
-The production binary is staged before inspection is enabled for tests,
-and qualification tests inherit the trained profile. Only qualification
-checks PGO behavior and offline reproducibility. Neither PR mode publishes
-an archive.
+show a message window and exit with 2 once that is closed. Record actual guest GPU, input, native picker, audio
+device and profile upgrade coverage separately on supported machines.
 
 ### Candidate and release scope
 

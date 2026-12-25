@@ -31,7 +31,10 @@ use pinch64_sdl::speed::{SHORTCUTS, Settings as SpeedSettings, Shortcut};
 use pinch64_sdl::stick_settings::Settings as StickSettings;
 use pinch64_sdl::toggles::Settings as Toggles;
 use pinch64_sdl::volume::Volume;
-use pinch64_sdl::{gamepad, input, pad_bindings::Bindings as PadBindings};
+use pinch64_sdl::{
+    gamepad, input,
+    pad_bindings::{Bindings as PadBindings, GameBindings},
+};
 use sdl3::event::Event;
 use sdl3::gamepad::{Axis, Button, Gamepad};
 use sdl3::joystick::JoystickId;
@@ -276,6 +279,8 @@ enum ControllerMenu {
     Recovery,
     /// Home while a launch failure waits to be read.
     Home,
+    /// A game that opens.
+    Opening,
 }
 
 /// A direction that the primary gamepad holds in a menu, and when it moves
@@ -314,6 +319,12 @@ impl MenuRepeat {
 }
 
 fn menu_command(menu: ControllerMenu, button: Button) -> MenuCommand {
+    // An opening is a menu of its own only so that no press or held direction
+    // carries over into the menu after it.
+    let menu = match menu {
+        ControllerMenu::Opening => ControllerMenu::Pause,
+        menu => menu,
+    };
     match (menu, button) {
         (_, Button::Back) => MenuCommand::TogglePause,
         // A paused confirmation can have scrollable help above the
@@ -465,6 +476,9 @@ pub struct Observation {
     /// Whether the open game has display settings of its own. None without a
     /// game, or if its file can't be read, so it uses the shared ones.
     pub own_display: Option<bool>,
+    /// Whether the open game uses gamepad buttons of its own. None without a
+    /// game, or if its file can't be read, so it uses the shared ones.
+    pub own_buttons: Option<bool>,
     /// How loud the sound is, as set by [`Player::set_volume`].
     pub volume: Volume,
     pub audio_unavailable: bool,
@@ -1034,6 +1048,7 @@ struct Output {
     game_ports: Option<GamePorts>,
     game_ports_uncertain: bool,
     pub(crate) game_display: GameDisplay,
+    game_buttons: GameButtons,
     game_card_available: bool,
     card_risk: CardRisk,
     cards: [u8; gamepad::PORTS],
@@ -1648,6 +1663,12 @@ impl Player {
         (output.game_display, output.save_digest)
     }
 
+    /// The open game's own gamepad buttons, and its digest.
+    pub(crate) fn game_buttons(&self) -> (GameButtons, [u8; 32]) {
+        let output = self.exchange.observation();
+        (output.game_buttons, output.save_digest)
+    }
+
     pub(crate) fn can_edit_bindings(&self) -> bool {
         let output = self.exchange.observation();
         output.phase == Phase::Paused && output.pending == Pending::None
@@ -1762,10 +1783,19 @@ impl Player {
     ///
     /// While the host waits, [`Observation::room`] has the invitation and
     /// the open stays pending. [`Self::cancel_open`] gives up either side.
-    pub fn open_room(&mut self, game: PathBuf, add_on: Option<AddOn>, plan: RoomPlan) -> bool {
+    ///
+    /// This player's gamepad buttons for the game come from `profile`.
+    pub fn open_room(
+        &mut self,
+        profile: &Path,
+        game: PathBuf,
+        add_on: Option<AddOn>,
+        plan: RoomPlan,
+    ) -> bool {
         self.request(Action::Open(OpenGame {
             room: Some(Box::new(room::Request {
                 plan,
+                profile: profile.to_owned(),
                 rendered: true,
             })),
             add_on,
@@ -2304,6 +2334,9 @@ impl Player {
             (Phase::Home, Pending::None) if self.home_activate => Some(ControllerMenu::Home),
             // Home moves like the pause menu.
             (Phase::Home, Pending::None) => Some(ControllerMenu::Pause),
+            // So does a room's page while the room connects. The window takes
+            // only Back for another game that opens.
+            (Phase::Home, Pending::Opening) => Some(ControllerMenu::Opening),
             _ => None,
         };
         // Edges belong to the same focused menu as the previous service poll.
@@ -2316,7 +2349,10 @@ impl Player {
             || matches!(phase, Phase::Paused | Phase::Interrupted)
             // The button that starts a game stays out of it until released.
             || (phase, pending) == (Phase::Home, Pending::None)
-            || matches!(pending, Pending::Choosing | Pending::ConfirmingRecovery);
+            || matches!(
+                pending,
+                Pending::Opening | Pending::Choosing | Pending::ConfirmingRecovery
+            );
         if matches!(phase, Phase::Playing | Phase::Home) && pending == Pending::None {
             self.reserve_menu_buttons = away;
         }
@@ -2500,6 +2536,7 @@ impl Player {
                         Change::Game { next, .. } => output.game_ports = Some(next),
                         Change::Keys { next, .. } => self.key_bindings = next,
                         Change::Buttons { next, .. } => self.pad_bindings = next,
+                        Change::GameButtons { next, .. } => output.game_buttons.saved = Some(next),
                         Change::Range { next, .. } => {
                             self.exchange.input.lock().unwrap().sticks = next
                         }
@@ -2582,6 +2619,10 @@ impl Player {
                         .game_display
                         .readable
                         .then_some(output.game_display.own.is_some()),
+                    own_buttons: output
+                        .game_buttons
+                        .readable
+                        .then_some(output.game_buttons.saved.is_some_and(|game| game.in_use)),
                     audio_unavailable: false,
                     audio_health: output.audio_health,
                     pacing_health: output.pacing_health,
@@ -2724,7 +2765,7 @@ impl Player {
             if !active {
                 release_controls(&mut ports);
             } else if let Some(io) = &self.sdl {
-                io.map_gamepad(&mut ports, &self.pad_bindings);
+                io.map_gamepad(&mut ports, &self.buttons());
             }
             {
                 let mut input = self.exchange.input.lock().unwrap();
@@ -3520,6 +3561,7 @@ struct Opened {
     active: Active,
     game_ports: Option<GamePorts>,
     game_display: GameDisplay,
+    game_buttons: GameButtons,
     cheats: Option<Arc<GameCheats>>,
 }
 
@@ -3528,6 +3570,7 @@ impl Opened {
         output.game_ports = self.game_ports;
         output.game_ports_uncertain = false;
         output.game_display = self.game_display;
+        output.game_buttons = self.game_buttons;
         output.cheats = self.cheats;
         output.states = self.active.state_files.found.clone();
         output.state_slot = self.active.state_files.newest;
@@ -3554,6 +3597,29 @@ impl GameDisplay {
             },
             Err(error) => {
                 report_error!("read the game's display settings: {error}");
+                Self::default()
+            }
+        }
+    }
+}
+
+/// The gamepad buttons the open game has for itself.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct GameButtons {
+    /// False without a game, or if its file can't be read.
+    pub(crate) readable: bool,
+    pub(crate) saved: Option<GameBindings>,
+}
+
+impl GameButtons {
+    fn load(profile: &Path, digest: [u8; 32]) -> Self {
+        match GameBindings::load(profile, digest) {
+            Ok(saved) => Self {
+                readable: true,
+                saved,
+            },
+            Err(error) => {
+                report_error!("read the game's gamepad buttons: {error}");
                 Self::default()
             }
         }
@@ -3687,6 +3753,7 @@ impl Active {
         }
         let game_ports = GamePorts::load(&request.profile, image.sha256()).ok();
         let game_display = GameDisplay::load(&request.profile, image.sha256());
+        let game_buttons = GameButtons::load(&request.profile, image.sha256());
         let LaunchPorts {
             presence,
             paks,
@@ -3759,6 +3826,7 @@ impl Active {
             },
             game_ports,
             game_display,
+            game_buttons,
             cheats,
         })
     }
@@ -5865,6 +5933,17 @@ mod tests {
         read(&mut player);
         buttons.set_virtual_button(0, true).unwrap();
         assert_eq!(read(&mut player), [Some(0x8000), None, None, Some(0)]);
+        // The game gets its own buttons while it uses them.
+        for (in_use, pressed) in [(true, 0x4000), (false, 0x8000)] {
+            player.exchange.output.lock().unwrap().game_buttons = GameButtons {
+                readable: true,
+                saved: Some(GameBindings {
+                    in_use,
+                    map: PadBindings::default().bind(0, 1, 0).unwrap(),
+                }),
+            };
+            assert_eq!(read(&mut player), [Some(pressed), None, None, Some(0)]);
+        }
         drop(buttons);
         drop(pad);
         player.exchange.output.lock().unwrap().phase = Phase::Home;
@@ -6926,12 +7005,46 @@ mod tests {
         let menu = home(&mut player, Pending::None).0.unwrap();
         assert_eq!(menu_command(menu, Button::South), MenuCommand::Activate);
         assert_eq!(menu_command(menu, Button::DPadDown), MenuCommand::None);
-        // Only an idle, focused Home.
+        // An opening game can be cancelled either way.
         assert_eq!(home(&mut player, Pending::Opening).0, None);
-        player.set_home_activate(false);
-        for _ in 0..2 {
-            assert_eq!(home(&mut player, Pending::Opening), (None, false));
+        let opening = (Some(ControllerMenu::Opening), true);
+        assert_eq!(home(&mut player, Pending::Opening), opening);
+        for button in [
+            Button::Back,
+            Button::South,
+            Button::DPadUp,
+            Button::DPadDown,
+            Button::DPadLeft,
+            Button::DPadRight,
+        ] {
+            assert_eq!(
+                menu_command(ControllerMenu::Opening, button),
+                menu_command(ControllerMenu::Pause, button)
+            );
         }
+        player.set_home_activate(false);
+        assert_eq!(home(&mut player, Pending::Opening), opening);
+        assert_eq!(home(&mut player, Pending::Recovering).0, None);
+        // A press just as it ends reaches neither Home, a launch failure
+        // nor a game that starts paused.
+        for (phase, activate) in [
+            (Phase::Home, false),
+            (Phase::Home, true),
+            (Phase::Paused, false),
+        ] {
+            for _ in 0..2 {
+                home(&mut player, Pending::Opening);
+            }
+            assert_eq!(player.sample_menu(phase, Pending::None).0, None);
+            // The window tells of a launch failure after that first look.
+            player.set_home_activate(activate);
+            assert_eq!(
+                player.sample_menu(phase, Pending::None).0.is_none(),
+                activate
+            );
+            assert!(player.sample_menu(phase, Pending::None).0.is_some());
+        }
+        player.set_home_activate(false);
         player.set_keys(0, false, false);
         for _ in 0..2 {
             assert_eq!(home(&mut player, Pending::None).0, None);

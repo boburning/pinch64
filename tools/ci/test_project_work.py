@@ -428,14 +428,16 @@ class HistoricalFinish(unittest.TestCase):
     def test_merged_deleted_branch_uses_retained_checkout_and_issue_events(self):
         api = API()
         value = historical_implementation(api)
+        api.extra[work.API + "/actions/jobs/31/logs"] += "\n\x1b[32mFinished checkout\x1b[0m"
         result = work.finish(api, 1, value)
         self.assertEqual(result["result"], "preview")
         self.assertIn("historical checkout and issue events", result["comment"])
         self.assertIn('"tested_merge": "' + "d" * 40, result["comment"])
+        self.assertNotIn("Finished checkout", result["comment"])
         self.assertEqual(api.writes, 0)
 
     def test_historical_identity_failures_never_write(self):
-        cases = ("wrong_ref", "duplicate_fetch", "wrong_logged_sha", "wrong_parent", "missing_log",
+        cases = ("wrong_ref", "formatted_ref", "duplicate_fetch", "wrong_logged_sha", "wrong_parent", "missing_log",
                  "retarget", "automatic_retarget", "incomplete_events", "duplicate_event", "foreign_event",
                  "missing_merge", "foreign_repo", "foreign_head_repo", "wrong_branch", "wrong_attempt",
                  "wrong_job_head", "ambiguous_job", "bad_step", "required_after_merge", "run_before_pr",
@@ -451,6 +453,8 @@ class HistoricalFinish(unittest.TestCase):
             commit_path = work.API + "/git/commits/" + "d" * 40
             if case == "wrong_ref":
                 api.extra[log_path] = api.extra[log_path].replace("pull/3/merge", "pull/999/merge")
+            elif case == "formatted_ref":
+                api.extra[log_path] = api.extra[log_path].replace("pull/3/merge", "pull/\x1b[32m3\x1b[0m/merge")
             elif case == "duplicate_fetch":
                 api.extra[log_path] += "\n" + api.extra[log_path].splitlines()[0]
             elif case == "wrong_logged_sha":

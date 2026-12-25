@@ -34,6 +34,7 @@ struct Observed {
     reconnect: Option<usize>,
     presence: [Presence; PORTS],
     pause: bool,
+    own_buttons: Option<bool>,
 }
 
 impl Observed {
@@ -49,6 +50,7 @@ impl Observed {
                 reconnect: view.reconnect_port,
                 presence: view.presence,
                 pause: view.pause_on_disconnect,
+                own_buttons: view.own_buttons,
             })
     }
 }
@@ -263,17 +265,25 @@ impl Editor {
                         match saved {
                             Status::RangeSaved => self.view.stick_warning = false,
                             Status::TogglesSaved => self.view.toggle_warning = false,
-                            Status::ShortcutSaved => {}
+                            Status::ShortcutSaved | Status::OwnButtons | Status::SharedButtons => {}
+                            // This says nothing about the shared buttons.
+                            _ if view.own_buttons == Some(true) => {}
                             _ => self.view.pad_warning = false,
                         }
                     }
                     // Hotplug can retire a control during the save. Stay
                     // at Assignments in that case, but still report errors.
                     let changed = self.view.page == Page::Assignments;
-                    // Stick ranges and toggles change in place.
+                    // These change in place.
                     if !changed
                         && result == EditResult::Saved
-                        && !matches!(saved, Status::RangeSaved | Status::TogglesSaved)
+                        && !matches!(
+                            saved,
+                            Status::RangeSaved
+                                | Status::TogglesSaved
+                                | Status::OwnButtons
+                                | Status::SharedButtons
+                        )
                     {
                         self.back(player);
                     }
@@ -355,6 +365,8 @@ impl Editor {
         self.serial += 1;
         ui.key = self.serial.to_string().into();
         ui.pause_on_disconnect = now.pause;
+        ui.own_buttons = now.own_buttons == Some(true);
+        ui.own_buttons_unreadable = now.phase == Phase::Paused && now.own_buttons.is_none();
         ui.reconnect = now.reconnect.map_or(-1, |i| i as i32);
         ui.selected = self.selected.map_or(-1, |i| i as i32);
         ui.port = self.port as i32;
@@ -424,6 +436,9 @@ impl Editor {
                         add(Action::DeadZone, port);
                         add(Action::FullTravel, port);
                         add(Action::ResetStick, port);
+                    }
+                    if now.own_buttons.is_some() {
+                        add(Action::ButtonScope, port);
                     }
                     for action in 0..sources.len() {
                         add(Action::Choose, action);
@@ -670,6 +685,14 @@ impl Editor {
                     Status::Restored
                 };
                 self.submitted(player.change_pad(profile, port, binding), saved);
+            }
+            Action::ButtonScope => {
+                let saved = if now.own_buttons == Some(true) {
+                    Status::SharedButtons
+                } else {
+                    Status::OwnButtons
+                };
+                self.submitted(player.toggle_own_buttons(profile), saved);
             }
             Action::DeadZone | Action::FullTravel | Action::ResetStick => {
                 let accepted = player

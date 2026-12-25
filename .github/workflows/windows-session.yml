@@ -1,11 +1,12 @@
 name: Windows session
 
-# Exercise the code generators, offscreen adapters and native save failure
-# cases on their inputs. UI-only edits use the installed Windows player.
+# Run on demand and exercise changes to this workflow before they land.
 # No physical display, controller or Vulkan device is required.
 on:
   workflow_dispatch:
   pull_request:
+    paths:
+      - ".github/workflows/windows-session.yml"
 
 permissions:
   contents: read
@@ -18,8 +19,7 @@ jobs:
   session:
     name: Windows x64 MSVC session
     runs-on: windows-2025
-    # Allow the extra release-profile build only on paired verification PRs.
-    timeout-minutes: 60
+    timeout-minutes: 30
     env:
       CARGO_PROFILE_TEST_OPT_LEVEL: "1"
     steps:
@@ -28,95 +28,30 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
-          fetch-depth: 2
-      - name: Select Windows session verification
-        id: scope
-        shell: bash
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
-            echo "::error::Unexpected Windows source revision"
-            exit 1
-          fi
-          mode=session
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            # Pair both modes on introduction or if we cannot verify the base.
-            mode=pilot
-            if [[ "$GITHUB_BASE_REF" == main &&
-                  "$(git rev-list --parents -1 HEAD)" == "$GITHUB_SHA $BASE $PR_HEAD" ]] &&
-              git cat-file blob "$BASE:tools/ci/windows_player.py" > "$RUNNER_TEMP/windows_player.py"; then
-              mode="$(python -I -B "$RUNNER_TEMP/windows_player.py" session)"
-            fi
-          fi
-          case "$mode" in
-            session|pilot|none) echo "mode=$mode" | tee -a "$GITHUB_OUTPUT" ;;
-            *) echo "::error::Missing Windows selection"; exit 1 ;;
-          esac
-      - name: No Windows session changes
-        if: steps.scope.outputs.mode == 'none'
-        run: Write-Host 'The complete tested merge has no Windows session inputs.'
       - name: Install the pinned Rust toolchain
-        id: rust
-        if: steps.scope.outputs.mode != 'none'
         run: rustup toolchain install --no-self-update
       - name: Record the Rust host and compiler
-        id: compiler
-        if: steps.scope.outputs.mode != 'none'
         run: rustc -vV
       - name: Record CMake for the bundled SDL build
-        id: cmake
-        if: steps.scope.outputs.mode != 'none'
         run: cmake --version
       - name: Exercise generated CPU and RSP execution and host storage
-        id: native
-        if: steps.scope.outputs.mode != 'none'
-        run: |
-          $features = 'pinch64-core/native-cpu,pinch64-host/native-cpu,pinch64-core/native-rsp,pinch64-host/native-rsp'
-          cargo test --locked -p pinch64-core -p pinch64-host --features $features --lib -- --format pretty --color never |
-            Tee-Object -Variable results
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($case in 'reference::native::tests::a_declined_loop_rechecks_the_mapping_and_changed_words',
-                            'rsp::blocks::tests::a_restored_imem_runs_its_own_block',
-                            'storage::tests::a_reader_without_delete_sharing_holds_the_previous_save',
-                            'storage::tests::publication_reservation_preserves_existing_names_and_excludes_imports') {
-            if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }
-          }
+        run: >-
+          cargo test --locked -p pinch64-core -p pinch64-host
+          --features pinch64-core/native-cpu,pinch64-host/native-cpu,pinch64-core/native-rsp,pinch64-host/native-rsp
+          --lib
       - name: Save disk and card writes for a libretro frontend
-        id: frontend
-        if: steps.scope.outputs.mode != 'none'
-        run: |
-          cargo test --locked -p pinch64-libretro --lib frontend:: -- --format pretty --color never |
-            Tee-Object -Variable results
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $case = 'frontend::save_file::tests::a_failed_save_keeps_the_old_file_and_is_reported_once'
-          if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }
+        run: >-
+          cargo test --locked -p pinch64-libretro
+          --lib frontend::
       - name: Replay cartridge inputs and export saves
-        id: replay
-        if: steps.scope.outputs.mode != 'none'
-        run: |
-          cargo test --locked -p pinch64-headless --features native-cpu --test cartridge_run -- --format pretty --color never |
-            Tee-Object -Variable results
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $case = 'a_mixed_pak_replay_uses_the_recorded_ports_and_bytes'
-          if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }
+        run: cargo test --locked -p pinch64-headless --features native-cpu --test cartridge_run
       - name: Exercise SDL control, cartridge replay and save recovery
-        id: sdl
-        if: steps.scope.outputs.mode != 'none'
         env:
           SDL_RENDER_DRIVER: software
-        run: |
-          cargo test --locked -p pinch64-desktop --features native-cpu --test cartridge --test control -- --format pretty --color never |
-            Tee-Object -Variable results
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($case in 'a_recording_replays_from_its_save_on_any_dump_order',
-                            'a_disconnected_pad_empties_its_port_and_a_new_one_takes_the_lowest_free_port') {
-            if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }
-          }
+        run: >-
+          cargo test --locked -p pinch64-desktop --features native-cpu
+          --test cartridge --test control
       - name: Exercise overlapping SDL save writers
-        id: overlap
-        if: steps.scope.outputs.mode != 'none'
         run: |
           $case = 'cartridge::tests::overlapping_save_writers_preserve_the_first_publication'
           cargo test --locked -p pinch64-desktop --features native-cpu --bin pinch64-desktop -- --exact $case --format pretty --color never |
@@ -124,17 +59,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }
       - name: Check standalone controllers, saves and recovery without Slint
-        id: service
-        if: steps.scope.outputs.mode != 'none'
-        run: |
-          cargo test --locked -p pinch64-player --lib -- --format pretty --color never |
-            Tee-Object -Variable results
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $case = 'progress::tests::conflicts::desktop_publication_keeps_a_reverted_profile_save_pending'
-          if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }
+        run: cargo test --locked -p pinch64-player --lib
       - name: Test the generated Slint UI and real control callbacks
-        id: controls
-        if: steps.scope.outputs.mode != 'none'
         env:
           CARGO_PROFILE_TEST_OPT_LEVEL: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
@@ -146,8 +72,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }
       - name: Exercise a save linked across directories
-        id: linked
-        if: steps.scope.outputs.mode != 'none'
         env:
           SDL_RENDER_DRIVER: software
         run: |
@@ -156,39 +80,3 @@ jobs:
             Tee-Object -Variable results
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }
-      - name: Exercise the Windows development player alongside qualification
-        id: pilot
-        if: steps.scope.outputs.mode == 'pilot'
-        shell: cmd
-        run: |
-          rem All session tests have finished. Release this hosted job's
-          rem disposable build directory before the separate release profile.
-          set "CARGO_BUILD_BUILD_DIR=%GITHUB_WORKSPACE%\target"
-          cargo clean --frozen --target-dir "%GITHUB_WORKSPACE%\target" || exit /b 1
-          cargo fetch --locked || exit /b 1
-          call tools\ci\windows_development.cmd || exit /b 1
-      - name: Check the installed development player
-        id: archive
-        if: steps.scope.outputs.mode == 'pilot'
-        run: .\tools\ci\windows_installed.ps1
-      - name: Verify that a wrong shortcut is explained in a window
-        id: shortcut
-        if: steps.scope.outputs.mode == 'pilot'
-        run: .\tools\ci\windows_shortcut.ps1
-      - name: Require selected Windows session checks
-        shell: bash
-        env:
-          MODE: ${{ steps.scope.outputs.mode }}
-          SESSION: >-
-            ${{ steps.rust.outcome == 'success' && steps.compiler.outcome == 'success' &&
-                steps.cmake.outcome == 'success' && steps.native.outcome == 'success' &&
-                steps.frontend.outcome == 'success' && steps.replay.outcome == 'success' &&
-                steps.sdl.outcome == 'success' && steps.overlap.outcome == 'success' &&
-                steps.service.outcome == 'success' && steps.controls.outcome == 'success' &&
-                steps.linked.outcome == 'success' && 'passed' || 'incomplete' }}
-          PILOT: ${{ steps.pilot.outcome }}:${{ steps.archive.outcome }}:${{ steps.shortcut.outcome }}
-        run: |
-          case "$GITHUB_EVENT_NAME:$MODE:$SESSION:$PILOT" in
-            pull_request:none:incomplete:skipped:skipped:skipped|*:session:passed:skipped:skipped:skipped|pull_request:pilot:passed:success:success:success) ;;
-            *) echo "::error::Missing Windows session verification"; exit 1 ;;
-          esac
