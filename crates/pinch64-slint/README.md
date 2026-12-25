@@ -581,10 +581,9 @@ keyboard. Hold a direction to keep moving. In the folder's list, up and down
 choose a game, and left and right leave the list. On pages with more to read,
 such as **Game setup…**, up and down scroll, and left and right move focus.
 When a gamepad asks for a file or folder, as with **Open game**, Pinch64 shows
-its own list instead of the system's window. Only saving a problem report still
-needs a keyboard or mouse. If you scroll a focused button out of view, pressing
-Enter, Space or the bottom face button brings it back into view. Release and
-press again to use it.
+its own list instead of the system's window. If you scroll a focused button out
+of view, pressing Enter, Space or the bottom face button brings it back into
+view. Release and press again to use it.
 
 On Home, **Gamepads…** lets you set **Pause on disconnect**. To identify,
 move or adjust a gamepad, open **Gamepads…** while paused. Tilt the left
@@ -1108,7 +1107,9 @@ report to read its contents with the arrow keys.
 
 Choose **Save report…** (**Save…** when space is tight) and give the file
 a new name ending in `.json`. Pinch64 saves the bytes you reviewed. It
-refuses to replace an existing file. Review the file before sharing it.
+refuses to replace an existing file. With a gamepad you choose only the folder,
+and Pinch64 names the file `Pinch64-report.json`, or adds a number if that name
+is taken. Review the file before sharing it.
 
 Include the game revision, what you did, what you expected and what happened.
 Keep games, personal saves and local paths private. For the meanings of

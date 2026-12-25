@@ -216,7 +216,7 @@ fn contrast_controls_keep_text_and_focus_visible() {
         ui.set_report(ReportView {
             step: ReportStep::Preview,
             content: r#"{"game": "synthetic", "renderer": "software"}"#.into(),
-            return_focus: false,
+            ..Default::default()
         });
         // Initial focus is on Close report. The editor is translucent here.
         readable(&ui, "Report contents");
