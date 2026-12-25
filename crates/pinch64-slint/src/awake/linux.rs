@@ -4,10 +4,14 @@ use std::cell::{Cell, RefCell};
 use std::future::poll_fn;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
+use std::time::Duration;
 
-use x11rb::protocol::screensaver::ConnectionExt;
+use x11rb::connection::RequestConnection;
+use x11rb::protocol::dpms::{self, ConnectionExt as _, DPMSMode};
+use x11rb::protocol::screensaver::ConnectionExt as _;
+use x11rb::protocol::xproto::{ConnectionExt as _, ScreenSaver};
 use x11rb::rust_connection::RustConnection;
-use zbus::{Connection, Proxy};
+use zbus::{Connection, Proxy, connection::Builder};
 
 /// Ask the desktop through its session bus. Without a desktop, a plain X
 /// server blanks the screen by itself, so ask that too. Both forget the
@@ -66,16 +70,39 @@ impl End {
     }
 }
 
-/// Hold the desktop's idle inhibition until `end`. Even if that comes before
-/// the answer, take back what was granted.
-async fn hold(bus: &Connection, end: &End) -> zbus::Result<()> {
-    let desktop = Proxy::new(
+async fn desktop(bus: &Connection) -> zbus::Result<Proxy<'_>> {
+    Proxy::new(
         bus,
         "org.freedesktop.ScreenSaver",
         "/org/freedesktop/ScreenSaver",
         "org.freedesktop.ScreenSaver",
     )
-    .await?;
+    .await
+}
+
+/// A stuck service must not collect requests.
+const ANSWER: Duration = Duration::from_secs(5);
+
+/// Not every desktop knows this call, and then nothing changes.
+pub fn wake() {
+    let _ = slint::spawn_local(async move {
+        let _ = async {
+            let bus = Builder::session()?.method_timeout(ANSWER).build().await?;
+            report_use(&bus).await
+        }
+        .await;
+    });
+    let _ = light();
+}
+
+async fn report_use(bus: &Connection) -> zbus::Result<()> {
+    desktop(bus).await?.call("SimulateUserActivity", &()).await
+}
+
+/// Hold the desktop's idle inhibition until `end`. Even if that comes before
+/// the answer, take back what was granted.
+async fn hold(bus: &Connection, end: &End) -> zbus::Result<()> {
+    let desktop = desktop(bus).await?;
     let cookie: u32 = desktop
         .call("Inhibit", &("Pinch64", "Playing a game"))
         .await?;
@@ -84,14 +111,37 @@ async fn hold(bus: &Connection, end: &End) -> zbus::Result<()> {
 }
 
 /// Under Wayland the X server only shows other programs' windows.
-fn suspend() -> Option<RustConnection> {
+fn server() -> Option<RustConnection> {
     if ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
         .iter()
         .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
     {
         return None;
     }
-    let (server, _) = x11rb::connect(None).ok()?;
+    Some(x11rb::connect(None).ok()?.0)
+}
+
+/// End the X server's own screen saver and turn the screen back on.
+fn light() -> Option<()> {
+    let server = server()?;
+    server.force_screen_saver(ScreenSaver::RESET).ok()?;
+    if server
+        .extension_information(dpms::X11_EXTENSION_NAME)
+        .ok()?
+        .is_some()
+    {
+        let screen = server.dpms_info().ok()?.reply().ok()?;
+        if screen.state && screen.power_level != DPMSMode::ON {
+            server.dpms_force_level(DPMSMode::ON).ok()?;
+        }
+    }
+    // Wait until the server has seen it all.
+    server.get_input_focus().ok()?.reply().ok()?;
+    Some(())
+}
+
+fn suspend() -> Option<RustConnection> {
+    let server = server()?;
     server
         .screensaver_query_version(1, 1)
         .ok()?
@@ -109,7 +159,7 @@ mod tests {
 
     use async_io::block_on;
     use futures_lite::future::{or, yield_now, zip};
-    use zbus::{Guid, connection::Builder, interface};
+    use zbus::{Guid, interface};
 
     use super::*;
 
@@ -119,6 +169,7 @@ mod tests {
     enum Call {
         Inhibit(String, String),
         UnInhibit(u32),
+        Used,
     }
 
     struct Desktop(Arc<Mutex<Vec<Call>>>);
@@ -134,6 +185,10 @@ mod tests {
         fn uninhibit(&self, cookie: u32) {
             self.0.lock().unwrap().push(Call::UnInhibit(cookie));
         }
+
+        fn simulate_user_activity(&self) {
+            self.0.lock().unwrap().push(Call::Used);
+        }
     }
 
     fn asked() -> Call {
@@ -141,7 +196,7 @@ mod tests {
     }
 
     /// A bus with this one service, and the calls that it got.
-    async fn desktop() -> (Connection, Connection, Arc<Mutex<Vec<Call>>>) {
+    async fn stand_in() -> (Connection, Connection, Arc<Mutex<Vec<Call>>>) {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let (service, player) = UnixStream::pair().unwrap();
         let (service, player) = zip(
@@ -161,14 +216,14 @@ mod tests {
     #[test]
     fn the_desktop_is_asked_once_and_released_with_its_cookie() {
         block_on(async {
-            let (_service, player, calls) = desktop().await;
+            let (_service, player, calls) = stand_in().await;
             let end = End::default();
             let game = async {
                 while calls.lock().unwrap().is_empty() {
                     yield_now().await;
                 }
                 // The request lasts as long as the game.
-                async_io::Timer::after(std::time::Duration::from_millis(50)).await;
+                async_io::Timer::after(Duration::from_millis(50)).await;
                 assert_eq!(*calls.lock().unwrap(), [asked()]);
                 end.set();
             };
@@ -181,15 +236,24 @@ mod tests {
     #[test]
     fn a_game_paused_before_the_answer_leaves_no_request_behind() {
         block_on(async {
-            let (_service, player, calls) = desktop().await;
+            let (_service, player, calls) = stand_in().await;
             let end = End::default();
             end.set();
             or(async { hold(&player, &end).await.unwrap() }, async {
-                async_io::Timer::after(std::time::Duration::from_secs(20)).await;
+                async_io::Timer::after(Duration::from_secs(20)).await;
                 panic!("The request was never taken back.");
             })
             .await;
             assert_eq!(*calls.lock().unwrap(), [asked(), Call::UnInhibit(COOKIE)]);
+        });
+    }
+
+    #[test]
+    fn a_gamepad_in_a_menu_counts_as_use() {
+        block_on(async {
+            let (_service, player, calls) = stand_in().await;
+            report_use(&player).await.unwrap();
+            assert_eq!(*calls.lock().unwrap(), [Call::Used]);
         });
     }
 }

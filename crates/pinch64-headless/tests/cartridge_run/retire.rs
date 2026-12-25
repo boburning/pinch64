@@ -341,14 +341,19 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
     // The file and the report's summary of it.
     for (member, expected) in [
         ("format", serde_json::json!("pinch64-retire-record")),
-        ("version", serde_json::json!(1)),
+        ("version", serde_json::json!(2)),
         ("cartridge_sha256", serde_json::json!(sha256_hex(&image))),
         ("from_request", serde_json::json!(2)),
         ("requests", serde_json::json!(10)),
     ] {
         assert_eq!(record.json[member], expected, "{member}");
     }
-    assert_eq!(record.json.as_object().unwrap().len(), 9, "{}", record.json);
+    assert_eq!(
+        record.json.as_object().unwrap().len(),
+        10,
+        "{}",
+        record.json
+    );
     let idle_skipped = number(&record.json["idle_skipped"]);
     assert_eq!(
         report["retire_record"],
@@ -424,6 +429,33 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
     assert!(
         idle_skipped > count(IDLE_AT) + count(IDLE_AT + 1),
         "{idle_skipped}"
+    );
+    // `idle` places them: in ascending order, at addresses of the waits
+    // and the idle loop, and mostly at the idle loop's branch.
+    let idle: Vec<(u64, u64)> = record.json["idle"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| (number(&entry[0]), number(&entry[1])))
+        .collect();
+    assert!(
+        idle.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        "{idle:?}"
+    );
+    assert_eq!(idle.iter().map(|entry| entry.1).sum::<u64>(), idle_skipped);
+    for &(pc, passed) in &idle {
+        assert!(passed > 0);
+        assert!(
+            [57, 58, 59, 60, 104, 105, 106, 107, IDLE_AT, IDLE_AT + 1]
+                .iter()
+                .any(|&index| u64::from(at(index)) == pc),
+            "{pc:#x}"
+        );
+    }
+    let at_branch = idle.iter().find(|entry| entry.0 == u64::from(at(IDLE_AT)));
+    assert!(
+        at_branch.is_some_and(|entry| entry.1 * 2 > idle_skipped),
+        "{idle:?}"
     );
 
     // Every call went to F1, F2, the DMA routine or an overlay. The
@@ -555,7 +587,9 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
         };
         let inside = retired - uncovered - other - unverified - lost;
         let passes = inside * 100 >= 95 * retired;
-        let with_idle = inside * 100 >= 95 * (retired + idle_skipped);
+        // Every idle lap was passed in the boot code's waits or its idle
+        // loop, which each map holds whole.
+        let with_idle = (inside + idle_skipped) * 100 >= 95 * (retired + idle_skipped);
         let mut sizes: Vec<_> = listed.iter().map(|f| 4 * (f.3 - f.2)).collect();
         sizes.sort_unstable();
         assert_eq!(status, i32::from(!passes), "{name}: {share}");
@@ -563,7 +597,7 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
             share,
             serde_json::json!({
                 "format": "pinch64-map-share",
-                "version": 1,
+                "version": 2,
                 "verdict": if passes { "pass" } else { "fail" },
                 "threshold_percent": "95",
                 "retired": retired,
@@ -574,8 +608,8 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
                 "share_exact": fraction(inside - masked, retired),
                 "share_exact_percent": percent(inside - masked, retired),
                 "masked_changes_verdict": passes != ((inside - masked) * 100 >= retired * 95),
-                "share_with_idle": fraction(inside, retired + idle_skipped),
-                "share_with_idle_percent": percent(inside, retired + idle_skipped),
+                "share_with_idle": fraction(inside + idle_skipped, retired + idle_skipped),
+                "share_with_idle_percent": percent(inside + idle_skipped, retired + idle_skipped),
                 "idle_changes_verdict": passes != with_idle,
                 "outside": {
                     "uncovered": uncovered,
@@ -584,6 +618,8 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
                     "excluded": lost,
                 },
                 "idle_skipped": idle_skipped,
+                "idle_inside": idle_skipped,
+                "idle_placed": true,
                 "from_request": 2,
                 "requests": 10,
                 "functions": {
@@ -603,8 +639,8 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
         let (status, share) = map_share(&["--threshold", "100"], files).unwrap();
         assert_eq!(status, i32::from(inside != retired), "{name}: {share}");
     }
-    // The idle laps that were passed outnumber the retirements here, so
-    // the lower bound with them is below the threshold for every map.
+    // The idle laps that were passed outnumber the retirements here.
+    // Placed inside every map, they lift each share with them.
     assert!(idle_skipped > retired);
 
     // Another image than the one the run loaded is not scored.

@@ -1257,6 +1257,9 @@ impl Desktop {
             self.modifiers,
             &mut self.view.menu_commands,
         );
+        if !self.view.menu_commands.is_empty() {
+            self.awake.gamepad_used();
+        }
         // A gamepad leaves a launch failure as a window close would.
         if leave && self.view.menu_commands.contains(&MenuCommand::Activate) {
             self.view.menu_commands.clear();

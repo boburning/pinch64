@@ -20,6 +20,12 @@ impl Request {
     }
 }
 
+/// Without `ES_CONTINUOUS`, this restarts the idle timers once.
+pub fn wake() {
+    // SAFETY: As in `Request::new`.
+    unsafe { SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) };
+}
+
 impl Drop for Request {
     fn drop(&mut self) {
         // SAFETY: As above. Without other flags, this ends the request.

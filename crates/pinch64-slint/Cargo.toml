@@ -51,7 +51,7 @@ ureq = { version = "3.6.0", default-features = false, features = ["platform-veri
 async-io = { version = "2.7.0", optional = true }
 futures-lite = { version = "2.7.0", optional = true }
 url = { version = "2.5.9", optional = true }
-x11rb = { version = "0.13.2", optional = true, features = ["screensaver"] }
+x11rb = { version = "0.13.2", optional = true, features = ["dpms", "screensaver"] }
 zbus = { version = "5.19.0", default-features = false, features = ["async-io"], optional = true }
 
 [target.'cfg(windows)'.dependencies]

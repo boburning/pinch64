@@ -399,6 +399,18 @@ issues or Project fields.
 Inspect the returned result and source links instead of independently posting
 the same checkpoint or completion record again.
 
+GitHub can remove a merged PR's Actions association after its branch is deleted.
+For that case, `finish` corroborates historical CI using the retained checkout
+job's PR merge ref and tested commit, that commit's reviewed-head parent, and
+the complete issue-events history. The merged PR must still target `main` with
+no recorded explicit or automatic base change. Relevant workflows and the exact
+`Required` attempt must have succeeded; historical `Required` must precede the
+merge. This does not change the live pre-merge gate. Retargeted PRs, expired or
+unavailable logs, unfamiliar checkout output, contradictory records and incomplete
+history remain unconfirmed and need explicit assessment through the existing
+connector route. Logs may require authenticated Actions read access even for a
+public repository. No additional credential or permanent evidence store is needed.
+
 Keep claims, checkpoints and acceptance evidence in scoped issue/PR comments.
 Reuse the matching checkpoint when appropriate and preserve links to earlier
 evidence. Before replacing a comment or editing a shared body, reread it and
@@ -1050,13 +1062,18 @@ Dedicated runs cover opt-in native CPU
 execution and Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. The libretro CPU check exercises native progress,
 reset and restore without a renderer. CI lints the standalone player service and
-runs `cargo test --locked -p pinch64-player --lib` independently of Slint.
+tests it without Slint. Keep `pinch64-player` in the workspace command so
+its features still reach the other crates. After the unfiltered workspace
+tests pass, CI asks Cargo for the player library test executable in both
+that graph and `cargo test --locked -p pinch64-player --lib`. When both
+selections reuse the same executable, that run covers both. A rebuild or
+different path runs the standalone suite too. The ignored full-disk room
+test always runs separately on a small tmpfs.
+
 For workspace lint and tests, `Required` checks `pinch64-slint` separately
 to avoid unifying its development features with other crates and compiling
 Cranelift again. The package currently has no default targets. Those commands
 will pick up any added later. The UI binary requires the `player` feature.
-Keep `pinch64-player` in the workspace to exercise its combined features
-as well as the separate service tests.
 The separate [Linux player workflow](../.github/workflows/player.yml)
 lints the desktop binary, tests the generated Slint controls and headless
 contrast snapshots, then boots a public guest on X11 with the software UI

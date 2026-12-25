@@ -21,7 +21,8 @@ December 25, 2026:
   lets the field it rewrites differ, and only on the instruction kinds
   that carry such a field. `R_MIPS_32` verifies no bit and gives no credit.
 - Idle. Instructions that the machine passed while idle are in neither
-  part of the share. A second share adds them to the total.
+  part of the share. A second share adds them to the total, and to the
+  part inside where a version 2 record places them inside the map.
 - Call target. A function counts for nothing when the address of a
   recorded call target lies after its first instruction and inside its
   range.
@@ -50,7 +51,7 @@ routes = runpy.run_path(str(Path(__file__).with_name("route_compare.py")))
 Refusal, unsigned = routes["Refusal"], routes["unsigned"]
 U32, U64 = routes["U32"], routes["U64"]
 FORMAT = "pinch64-map-share"
-VERSION = 1
+VERSION = 2
 # The types `from_symbol_file` accepts. For each, the field it rewrites and
 # the MIPS III opcodes that carry that field: `j` and `jal` have a 26-bit
 # target, `lui` loads the high half of an address, and its low half is the
@@ -93,8 +94,8 @@ def pairs(rows, width, what):
 def record_of(value):
     """Check a retire record and return its parts."""
     if (not isinstance(value, dict) or value.get("format") != "pinch64-retire-record"
-            or type(value.get("version")) is not int or value["version"] != 1):
-        raise Refusal("not a version 1 retire record")
+            or type(value.get("version")) is not int or value["version"] not in (1, 2)):
+        raise Refusal("not a version 1 or 2 retire record")
     if not routes["matches"](routes["SHA256"], value.get("cartridge_sha256")):
         raise Refusal("no cartridge SHA-256")
     first = unsigned(value.get("from_request"), U32, "the first counted request")
@@ -115,8 +116,24 @@ def record_of(value):
     known = {(pc, word) for pc, word, _ in instructions}
     if any((pc, word) not in known for pc, word in targets):
         raise Refusal("a call target is not among the retired instructions")
+    # Version 1 does not say where the machine stood when it passed idle laps.
+    places = None
+    if value["version"] == 2:
+        places = value.get("idle")
+        if not isinstance(places, list) or any(
+                not isinstance(row, list) or len(row) != 2 for row in places):
+            raise Refusal("idle places are not a list of pairs")
+        for row in places:
+            if unsigned(row[0], U32, "an idle address") % 4:
+                raise Refusal("an idle address is not word aligned")
+            if unsigned(row[1], U64, "an idle count") == 0:
+                raise Refusal("an idle place is listed with no retirement")
+        if any(first[0] >= second[0] for first, second in zip(places, places[1:])):
+            raise Refusal("idle places are not in ascending order without repeats")
+        if sum(row[1] for row in places) != idle:
+            raise Refusal("the idle places do not add up to the idle count")
     return {"cartridge": value["cartridge_sha256"], "from_request": first, "requests": requests,
-            "retired": retired, "idle_skipped": idle, "instructions": instructions,
+            "retired": retired, "idle_skipped": idle, "idle": places, "instructions": instructions,
             "targets": len(targets), "target_addresses": {pc for pc, _ in targets}}
 
 
@@ -290,6 +307,14 @@ def measure(record, map_bytes, image, threshold="95", listed=0, derived=False):
     retired, inside, masked = record["retired"], counts.pop("inside"), counts.pop("masked")
     assert inside + sum(counts.values()) == retired
     idle = record["idle_skipped"]
+    # An idle lap that was passed counts inside only where every instruction
+    # that retired stepped at its one recorded address is inside. That is an
+    # estimate and neither bound. Version 1 places none.
+    verdicts = {}
+    for pc, _, reason in reasons:
+        verdicts.setdefault(pc, set()).add(reason)
+    idle_inside = sum(count for pc, count in record["idle"] or ()
+                      if verdicts.get(pc) == {"inside"})
     passes = Fraction(inside * 100, retired) >= limit
     loaded = hashlib.sha256(image).hexdigest() == record["cartridge"]
     result = {
@@ -302,11 +327,13 @@ def measure(record, map_bytes, image, threshold="95", listed=0, derived=False):
         # Without the instructions that matched through a relocation.
         **shares("share_exact", inside - masked, retired),
         "masked_changes_verdict": passes != (Fraction((inside - masked) * 100, retired) >= limit),
-        # A lower bound: every idle instruction passed counts as outside.
-        **shares("share_with_idle", inside, retired + idle),
-        "idle_changes_verdict": passes != (Fraction(inside * 100, retired + idle) >= limit),
+        # With the idle instructions passed, placed by where the machine stood.
+        **shares("share_with_idle", inside + idle_inside, retired + idle),
+        "idle_changes_verdict": passes != (
+            Fraction((inside + idle_inside) * 100, retired + idle) >= limit),
         "outside": counts,
-        "idle_skipped": idle,
+        "idle_skipped": idle, "idle_inside": idle_inside,
+        "idle_placed": record["idle"] is not None,
         "from_request": record["from_request"], "requests": record["requests"],
         "functions": functions, "call_targets": record["targets"],
         "image": "cartridge" if loaded else "derived, unverified" if derived else "other",
