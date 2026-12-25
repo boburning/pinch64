@@ -235,7 +235,8 @@ whose definitions are long. We did not decompose it by test.
   Dependency failures already belong to
   [triage](../DEPENDENCIES.md#triage-and-ownership), so retire the check if that covers them.
 - **Benefit.** A fresh cloud session starts near 93K tokens and does not grow from day
-  to day (estimated to cost well under half of a current run). Weekly runs save more.
+  to day. The estimated cost is roughly half of a recent run and a third of one before
+  the last compaction. Weekly runs save more.
 - **Quality.** A less frequent check can delay a finding by days. Failed main runs
   still have a delivery owner. **Cost.** One schedule change.
 - **Runners.** A Claude cloud schedule only.
