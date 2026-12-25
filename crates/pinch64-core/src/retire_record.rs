@@ -496,6 +496,33 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_keeps_the_record_and_its_open_calls() {
+        let payload = hot_loop();
+        let mut machine = boot(&payload);
+        machine.enable_retire_record();
+        // Stop in the delay slot of the first call, with its target open.
+        let step = |machine: &mut Machine, budget| {
+            machine.run(RunRequest {
+                stop_at: None,
+                instruction_budget: budget,
+                event_at: None,
+            })
+        };
+        assert_eq!(step(&mut machine, 2).retired, 2);
+        assert_eq!(machine.observe_cpu().pc, pc(2));
+        let snapshot = machine.snapshot();
+        machine.restore(&snapshot);
+        // The slot, F and its slot, and two more. The two before the
+        // restore are still counted, and F is the target of their call.
+        assert_eq!(step(&mut machine, 5).retired, 5);
+        let record = machine.take_retire_record().unwrap();
+        let listed = |index: u32| (at(index), payload[index as usize], 1);
+        assert_eq!(record.instructions, [0, 1, 2, 3, 4, 8, 9].map(listed));
+        assert_eq!((record.retired, record.idle_skipped), (7, 0));
+        assert_eq!(record.call_targets, [(at(8), JR_RA)]);
+    }
+
+    #[test]
     fn a_target_stays_open_across_an_interrupt_handler_and_closes_once() {
         let mut observer = RetireObserver::default();
         observer.retired(0x100, 0x0c00_0080, Some(0x200)); // jal $200
@@ -540,6 +567,8 @@ mod tests {
             (0x0c00_0800, true),  // jal
             (0x0800_0800, false), // j
             (0x0100_f809, true),  // jalr ra, t0
+            (0x0100_4809, true),  // jalr t1, t0 links another register
+            (0x0100_0809, true),  // jalr at, t0
             (0x0100_0009, false), // jalr zero, t0 links nothing
             (0x0100_0008, false), // jr t0
             (0x0510_03ff, true),  // bltzal t0
@@ -552,6 +581,27 @@ mod tests {
         ] {
             let expected = taken.then_some(0x8000_2000);
             assert_eq!(call(word, &cpu, 0), expected, "{word:08x}");
+        }
+        // The test is on all 64 bits. A value that is negative only as a
+        // 32-bit word is not negative, and the reverse.
+        for (value, negative) in [
+            (0x0000_0000_8000_0000_u64, false),
+            (0x0000_0000_ffff_ffff, false),
+            (0x7fff_ffff_ffff_ffff, false),
+            (0xffff_ffff_0000_0000, true),
+            (0x8000_0000_0000_0000, true),
+            (0, false),
+        ] {
+            cpu.gpr[9] = value;
+            for (word, when_negative) in [
+                (0x0530_03ff, true),  // bltzal t1
+                (0x0531_03ff, false), // bgezal t1
+                (0x0532_03ff, true),  // bltzall t1
+                (0x0533_03ff, false), // bgezall t1
+            ] {
+                let expected = (negative == when_negative).then_some(0x8000_2000);
+                assert_eq!(call(word, &cpu, 0), expected, "{word:08x} {value:016x}");
+            }
         }
         // An untaken likely branch leaves no slot.
         cpu.delay_slot = None;

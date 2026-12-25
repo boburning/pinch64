@@ -1460,7 +1460,10 @@ All numbers are decimal. An instruction that faults does not retire. A call
 is a `jal`, a `jalr` whose link register is not `zero`, or a taken `bltzal`,
 `bgezal`, `bltzall` or `bgezall`. Its target is recorded when the next
 instruction retires at the target address, so an interrupt between the two
-does not lose it and a call that is never completed names nothing. A linking
+does not lose it. A call whose target does not retire leaves that address
+open: it becomes a call target if an instruction retires there later by any
+path. That can only add targets, which only excludes more functions. A call
+that retired before `--retire-from` is not recorded. A linking
 branch to the word after its delay slot names that word. The
 [core notes](../crates/pinch64-core/src/retire_record.rs) give the rules.
 While the record is on, all code runs on the stepped CPU path, where every

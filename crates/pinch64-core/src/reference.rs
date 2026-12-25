@@ -510,6 +510,15 @@ impl Machine {
         if !DRAW_PENDING && self.code_observer.is_some() {
             self.observe_step();
         }
+        // A pending-draw step has no retire hook. The draw window stays
+        // closed while a retire record is on (`can_extend_pending_draw`).
+        debug_assert!(
+            !DRAW_PENDING
+                || self
+                    .code_observer
+                    .as_ref()
+                    .is_none_or(|observer| observer.retire.is_none())
+        );
         self.stall_accrued = 0;
         let time = self
             .cpu

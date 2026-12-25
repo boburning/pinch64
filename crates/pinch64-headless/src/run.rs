@@ -1689,7 +1689,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let retire_record = options.retire_record.map(|path| {
         // Requests from --retire-from on that this run performed.
         let counted = (first_request + fields.len() as u32).saturating_sub(options.retire_from);
-        let record = session.take_retire_record().unwrap_or_default();
+        let record = session.take_retire_record();
         let written = if counted == 0 {
             problems.push(format!(
                 "--retire-record: the run ended before request {}, so {} was not written",
@@ -1697,19 +1697,26 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 path.display()
             ));
             false
-        } else {
+        } else if let Some(record) = &record {
             let header = RetireHeader {
                 cartridge_sha256: &image_sha256,
                 from_request: options.retire_from,
                 requests: counted,
             };
-            write_new(path, |file| write_retire_record(file, &header, &record))
+            write_new(path, |file| write_retire_record(file, &header, record))
                 .map_err(|error| {
                     problems.push(format!("--retire-record {}: {error}", path.display()));
                 })
                 .is_ok()
+        } else {
+            // An empty file would read as a run that retired nothing.
+            problems.push(format!(
+                "--retire-record: the machine kept no record, so {} was not written",
+                path.display()
+            ));
+            false
         };
-        (record, counted, written)
+        (record.unwrap_or_default(), counted, written)
     });
     let mut replay_out = None;
     if let (Some(path), Some((record, _))) = (options.code_replay_out, &code_record) {

@@ -16,19 +16,24 @@ Three rules are interpretations of gate A1 that its owner has yet to accept:
 
 - Content. An instruction (PC, word) lies inside a function only if the
   function's range holds the PC and the image holds that word at
-  `rom + (PC - section vram)`. Bits that a relocation of that section
-  rewrites at the PC are not compared.
+  `rom + (PC - section vram)`. A relocation of that section at the PC
+  lets the field it rewrites differ, and only on the instruction kinds
+  that carry such a field. `R_MIPS_32` verifies no bit and gives no credit.
 - Idle. Instructions that the machine passed while idle are in neither
-  part of the share. The record's count of them is printed apart.
-- Call target. A function counts for nothing when a recorded call target
-  lies after its first instruction, inside its range, with its section's
-  bytes there by the content rule.
+  part of the share. A second share adds them to the total.
+- Call target. A function counts for nothing when the address of a
+  recorded call target lies after its first instruction and inside its
+  range.
 
-Reports of a private game, its map and its image are private. The output
-holds counts only, unless `--ranges` asks for guest addresses.
+The map and its relocations come from whoever made the map. This tool
+does not verify them, and it scores only the image the run loaded unless
+`--derived-image` says otherwise. Reports of a private game, its map and
+its image are private. The output holds counts only, unless `--ranges`
+asks for guest addresses.
 
 Exit status: 0 pass, 1 the share is below the threshold, 2 usage or an
-input that cannot be scored.
+input that cannot be scored, 3 unscored because the image is not the
+cartridge the record names.
 """
 from fractions import Fraction
 import hashlib
@@ -36,6 +41,7 @@ import json
 from pathlib import Path
 import re
 import runpy
+import statistics
 import sys
 import tomllib
 
@@ -44,10 +50,21 @@ Refusal, unsigned = routes["Refusal"], routes["unsigned"]
 U32, U64 = routes["U32"], routes["U64"]
 FORMAT = "pinch64-map-share"
 VERSION = 1
-# The types `from_symbol_file` accepts, and the instruction bits each one
-# rewrites: the 16-bit immediate, the 26-bit jump target or the whole word.
-RELOCATIONS = {"R_MIPS_HI16": 0xFFFF, "R_MIPS_LO16": 0xFFFF,
-               "R_MIPS_26": 0x03FF_FFFF, "R_MIPS_32": 0xFFFF_FFFF}
+# The types `from_symbol_file` accepts. For each, the field it rewrites and
+# the MIPS III opcodes that carry that field: `j` and `jal` have a 26-bit
+# target, `lui` loads the high half of an address, and its low half is the
+# immediate of `addiu` or `ori` or the displacement of a load or store.
+# `R_MIPS_32` rewrites a whole data word, so no bit of an instruction
+# under it can be checked against the image.
+LOADS_AND_STORES = frozenset((
+    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,  # lb lh lwl lw lbu lhu lwr lwu
+    0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E,        # sb sh swl sw sdl sdr swr
+    0x1A, 0x1B, 0x37, 0x3F,                          # ldl ldr ld sd
+    0x31, 0x35, 0x39, 0x3D))                         # lwc1 ldc1 swc1 sdc1
+RELOCATIONS = {"R_MIPS_HI16": (0xFFFF, frozenset((0x0F,))),
+               "R_MIPS_LO16": (0xFFFF, LOADS_AND_STORES | {0x09, 0x0D}),
+               "R_MIPS_26": (0x03FF_FFFF, frozenset((0x02, 0x03))),
+               "R_MIPS_32": (0, frozenset())}
 # The first word of a cartridge image in the two orders that are not z64.
 SWAPPED = (bytes.fromhex("37804012"), bytes.fromhex("40123780"))
 THRESHOLD = re.compile(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?")
@@ -82,9 +99,7 @@ def record_of(value):
     first = unsigned(value.get("from_request"), U32, "the first counted request")
     requests = unsigned(value.get("requests"), U32, "the request count")
     retired = unsigned(value.get("retired"), U64, "the retired count")
-    idle = value.get("idle_skipped")
-    if idle is not None:
-        unsigned(idle, U64, "the idle count")
+    idle = unsigned(value.get("idle_skipped"), U64, "the idle count")
     instructions = pairs(value.get("instructions"), 3, "instructions")
     total = 0
     for row in instructions:
@@ -101,7 +116,7 @@ def record_of(value):
         raise Refusal("a call target is not among the retired instructions")
     return {"cartridge": value["cartridge_sha256"], "from_request": first, "requests": requests,
             "retired": retired, "idle_skipped": idle, "instructions": instructions,
-            "targets": {(pc, word) for pc, word in targets}}
+            "targets": len(targets), "target_addresses": {pc for pc, _ in targets}}
 
 
 def field(table, name, kind, what):
@@ -125,7 +140,7 @@ def tables(table, name, what, required):
 
 
 def map_of(data):
-    """The sections of a symbol file: offset, relocation masks and functions."""
+    """The sections of a symbol file: offset, relocation types and functions."""
     try:
         parsed = tomllib.loads(data.decode("utf-8"))
     except (ValueError, RecursionError):
@@ -136,14 +151,16 @@ def map_of(data):
         start, size = (field(table, name, int, "a section") for name in ("vram", "size"))
         # N64Recomp requires `rom`. A section without one has no bytes.
         rom = field(table, "rom", int, "a section") if "rom" in table else None
-        masks = {}
+        relocs = {}
         for reloc in tables(table, "relocs", "a section", False):
             kind = field(reloc, "type", str, "a relocation")
             if kind not in RELOCATIONS:
                 raise Refusal("a relocation has a type the format does not read")
             field(reloc, "target_vram", int, "a relocation")
             at = field(reloc, "vram", int, "a relocation")
-            masks[at] = masks.get(at, 0) | RELOCATIONS[kind]
+            if at in relocs:
+                raise Refusal("two relocations name one address")
+            relocs[at] = kind
         functions = []
         for function in tables(table, "functions", "a section", True):
             field(function, "name", str, "a function")
@@ -153,7 +170,12 @@ def map_of(data):
             if first < start or first + length > start + size:
                 raise Refusal("a function lies outside its section")
             functions.append((first, first + length))
-        sections.append({"delta": None if rom is None else rom - start, "masks": masks,
+        # An overlap would let a small function take credit for words of
+        # an excluded one. A function of size 0 holds nothing.
+        held = sorted(span for span in functions if span[0] != span[1])
+        if any(later[0] < earlier[1] for earlier, later in zip(held, held[1:])):
+            raise Refusal("two functions of a section overlap")
+        sections.append({"delta": None if rom is None else rom - start, "relocs": relocs,
                          "functions": functions})
     return sections
 
@@ -164,6 +186,9 @@ def big_endian(image):
     return image
 
 
+EXACT, MASKED, UNVERIFIED = "exact", "masked", "unverified"
+
+
 def score(record, sections, image):
     """Place every retired instruction and return the counts."""
     spans = sorted((first, end, s, f) for s, section in enumerate(sections)
@@ -171,38 +196,69 @@ def score(record, sections, image):
     mapped = len(spans)
 
     def holds(section, pc, word):
-        delta = sections[section]["delta"]
+        """How the section's bytes at `pc` agree with `word`, or `None`."""
+        delta, kind = sections[section]["delta"], sections[section]["relocs"].get(pc)
+        if kind == "R_MIPS_32":
+            return UNVERIFIED
         if delta is None or not 0 <= pc + delta <= len(image) - 4:
-            return False
+            return None
         stored = int.from_bytes(image[pc + delta:pc + delta + 4], "big")
-        return (stored ^ word) & ~sections[section]["masks"].get(pc, 0) & U32 == 0
+        if stored == word:
+            return EXACT
+        if kind is None:
+            return None
+        mask, opcodes = RELOCATIONS[kind]
+        # Equal opcodes follow from equal bits outside the field.
+        if (stored ^ word) & ~mask & U32 == 0 and stored >> 26 in opcodes:
+            return MASKED
+        return UNVERIFIED
 
     active, following = [], 0
-    placed, excluded, reached = [], set(), set()
+    placed, interior, reached = [], set(), set()
     for pc, word, count in record["instructions"]:
         while following < mapped and spans[following][0] <= pc:
             active.append(spans[following])
             following += 1
-        # Functions may overlap, and several sections may share a range.
+        # Several sections may share a range.
         active = [span for span in active if span[1] > pc]
-        matching = [span for span in active if holds(span[2], pc, word)]
-        reached.update(matching)
-        if (pc, word) in record["targets"]:
-            excluded.update(span for span in matching if span[0] != pc)
-        placed.append((pc, count, matching, bool(active)))
+        found = [(span, holds(span[2], pc, word)) for span in active]
+        reached.update(span for span, how in found if how in (EXACT, MASKED))
+        # By address alone: a map cannot hide a target by leaving out a
+        # relocation or a section.
+        if pc in record["target_addresses"]:
+            interior.update(span for span in active if span[0] != pc)
+        placed.append((pc, count, found))
+    excluded = interior & reached
 
-    counts = {"inside": 0, "uncovered": 0, "other_bytes": 0, "excluded": 0}
+    counts = dict.fromkeys(("inside", "masked", "uncovered", "other_bytes",
+                            "relocation_unverified", "excluded"), 0)
     reasons = []
-    for pc, count, matching, covered in placed:
-        if any(span not in excluded for span in matching):
+    for pc, count, found in placed:
+        credited = {how for span, how in found if span not in excluded}
+        if EXACT in credited or MASKED in credited:
             reason = "inside"
-        elif matching:
+            counts["masked"] += count * (EXACT not in credited)
+        elif any(how in (EXACT, MASKED) for _, how in found):
             reason = "excluded"
+        elif found:
+            unverified = any(how == UNVERIFIED for _, how in found)
+            reason = "relocation_unverified" if unverified else "other_bytes"
         else:
-            reason = "other_bytes" if covered else "uncovered"
+            reason = "uncovered"
         counts[reason] += count
         reasons.append((pc, count, reason))
-    return counts, {"mapped": mapped, "reached": len(reached), "excluded": len(excluded)}, reasons
+    sizes = sorted(end - first for first, end, _, _ in spans)
+    functions = {"mapped": mapped, "reached": len(reached), "excluded": len(excluded),
+                 "smallest_bytes": sizes[0] if sizes else None,
+                 "median_bytes": statistics.median_low(sizes) if sizes else None}
+    return counts, functions, reasons
+
+
+def shares(name, inside, total):
+    """An exact fraction and the percentage rounded down."""
+    scaled = inside * 100 * 10**PLACES // total
+    return {name: str(Fraction(inside, total)) if inside % total else f"{inside // total}/1",
+            f"{name}_percent": f"{scaled // 10**PLACES}.{scaled % 10**PLACES:0{PLACES}d}"}
 
 
 def ranges(reasons, limit):
@@ -222,7 +278,7 @@ def ranges(reasons, limit):
              "reason": reason} for start, last, count, reason in largest]
 
 
-def measure(record, map_bytes, image, threshold="95", listed=0):
+def measure(record, map_bytes, image, threshold="95", listed=0, derived=False):
     if not isinstance(threshold, str) or not THRESHOLD.fullmatch(threshold):
         raise Refusal("the threshold is not a percentage")
     limit = Fraction(threshold)
@@ -230,21 +286,28 @@ def measure(record, map_bytes, image, threshold="95", listed=0):
         raise Refusal("the threshold is above 100")
     record = record_of(record)
     counts, functions, reasons = score(record, map_of(map_bytes), big_endian(image))
-    retired, inside = record["retired"], counts.pop("inside")
+    retired, inside, masked = record["retired"], counts.pop("inside"), counts.pop("masked")
     assert inside + sum(counts.values()) == retired
-    scaled = inside * 100 * 10**PLACES // retired
+    idle = record["idle_skipped"]
+    passes = Fraction(inside * 100, retired) >= limit
+    loaded = hashlib.sha256(image).hexdigest() == record["cartridge"]
     result = {
         "format": FORMAT, "version": VERSION,
-        "verdict": "pass" if Fraction(inside * 100, retired) >= limit else "fail",
+        # Only the image the run loaded binds the map to what retired.
+        "verdict": ("pass" if passes else "fail") if loaded or derived else "unscored",
         "threshold_percent": threshold,
-        "retired": retired, "inside": inside,
-        "share": str(Fraction(inside, retired)) if inside % retired else f"{inside // retired}/1",
-        "share_percent": f"{scaled // 10**PLACES}.{scaled % 10**PLACES:0{PLACES}d}",
+        "retired": retired, "inside": inside, "inside_masked": masked,
+        **shares("share", inside, retired),
+        # Without the instructions that matched through a relocation.
+        **shares("share_exact", inside - masked, retired),
+        # A lower bound: every idle instruction passed counts as outside.
+        **shares("share_with_idle", inside, retired + idle),
+        "idle_changes_verdict": passes != (Fraction(inside * 100, retired + idle) >= limit),
         "outside": counts,
-        "idle_skipped": record["idle_skipped"],
+        "idle_skipped": idle,
         "from_request": record["from_request"], "requests": record["requests"],
-        "functions": functions, "call_targets": len(record["targets"]),
-        "image": "cartridge" if hashlib.sha256(image).hexdigest() == record["cartridge"] else "other",
+        "functions": functions, "call_targets": record["targets"],
+        "image": "cartridge" if loaded else "derived, unverified" if derived else "other",
     }
     if listed:
         result["largest_outside"] = ranges(reasons, listed)
@@ -258,6 +321,9 @@ def main():
     parser.add_argument("--ranges", default="0", metavar="N",
                         help="also list the N largest address ranges outside the map; "
                              "the list names guest addresses and is private")
+    parser.add_argument("--derived-image", action="store_true",
+                        help="give a verdict for an image that is not the cartridge the "
+                             "record names; nothing verifies how it was derived")
     parser.add_argument("record", type=Path, metavar="RECORD.json")
     parser.add_argument("map", type=Path, metavar="MAP.toml")
     parser.add_argument("image", type=Path, metavar="IMAGE")
@@ -273,13 +339,13 @@ def main():
                 loaded.append(reader(path))
             except Refusal as error:
                 raise Refusal(f"{role}: {error}") from None
-        result = measure(*loaded, args.threshold, int(args.ranges))
+        result = measure(*loaded, args.threshold, int(args.ranges), args.derived_image)
     except Refusal as error:
         parser.exit(2, f"{error}\n")
     except (MemoryError, RecursionError):
         parser.exit(2, "input too large or too deep\n")
     print(json.dumps(result, indent=2))
-    return 0 if result["verdict"] == "pass" else 1
+    return {"pass": 0, "fail": 1, "unscored": 3}[result["verdict"]]
 
 
 if __name__ == "__main__":

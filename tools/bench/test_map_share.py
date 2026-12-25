@@ -72,6 +72,7 @@ CALLED = [(F, WORDS[0]), (G, WORDS[4])]
 
 
 def outside(result):
+    assert result["outside"]["relocation_unverified"] == 0
     return [result["outside"][key] for key in ("uncovered", "other_bytes", "excluded")]
 
 
@@ -79,29 +80,88 @@ def functions(result):
     return [result["functions"][key] for key in ("mapped", "reached", "excluded")]
 
 
+def placed(result):
+    """Inside, of them through a relocation, and the four places outside."""
+    return [result["inside"], result["inside_masked"],
+            *(result["outside"][key] for key in
+              ("uncovered", "other_bytes", "relocation_unverified", "excluded"))]
+
+
 class Share(unittest.TestCase):
     def test_share_and_each_place_the_rest_goes(self):
         result = measure(record(MIXED, CALLED, idle=41), one_map(), IMAGE)
-        # 40 + 20 inside of 70: six sevenths, 85.714285...%, shown rounded down.
+        # 40 + 20 inside of 70: six sevenths, 85.714285...%, shown rounded
+        # down. With the 41 idle instructions, 60 of 111 is 20/37, 54.054054...%.
         self.assertEqual(result, {
             "format": "pinch64-map-share", "version": 1, "verdict": "fail",
-            "threshold_percent": "95", "retired": 70, "inside": 60, "share": "6/7",
-            "share_percent": "85.7142",
-            "outside": {"uncovered": 7, "other_bytes": 3, "excluded": 0},
+            "threshold_percent": "95", "retired": 70, "inside": 60, "inside_masked": 0,
+            "share": "6/7", "share_percent": "85.7142",
+            "share_exact": "6/7", "share_exact_percent": "85.7142",
+            "share_with_idle": "20/37", "share_with_idle_percent": "54.0540",
+            "idle_changes_verdict": False,
+            "outside": {"uncovered": 7, "other_bytes": 3, "relocation_unverified": 0,
+                        "excluded": 0},
             "idle_skipped": 41, "from_request": 3, "requests": 5,
-            "functions": {"mapped": 3, "reached": 2, "excluded": 0},
+            "functions": {"mapped": 3, "reached": 2, "excluded": 0, "smallest_bytes": 16,
+                          "median_bytes": 16},
             "call_targets": 2, "image": "cartridge",
         })
         # A table for each function and relocation reads as the inline arrays do.
         self.assertEqual(measure(record(MIXED, CALLED, idle=41), one_map(inline=False), IMAGE),
                          result)
-        # An unknown idle count is carried as unknown.
-        unknown = record(MIXED, CALLED)
-        unknown["idle_skipped"] = None
-        self.assertIsNone(measure(unknown, one_map(), IMAGE)["idle_skipped"])
-        # Another image than the record's cartridge is scored and named.
+
+    def test_another_image_than_the_cartridge_is_unscored(self):
+        # The counts are the same. Only the verdict and the image differ.
+        scored = measure(record(MIXED, CALLED), one_map(), IMAGE, "50")
+        self.assertEqual((scored["verdict"], scored["image"]), ("pass", "cartridge"))
         other = IMAGE + bytes(4)
-        self.assertEqual(measure(record(MIXED, CALLED), one_map(), other)["image"], "other")
+        result = measure(record(MIXED, CALLED), one_map(), other, "50")
+        self.assertEqual({key: result[key] for key in ("verdict", "image")},
+                         {"verdict": "unscored", "image": "other"})
+        self.assertEqual({**result, "verdict": "pass", "image": "cartridge"}, scored)
+        # Said to be derived, it gets a verdict and stays marked.
+        for threshold, verdict in (("50", "pass"), ("95", "fail")):
+            result = measure(record(MIXED, CALLED), one_map(), other, threshold, derived=True)
+            self.assertEqual((result["verdict"], result["image"]),
+                             (verdict, "derived, unverified"))
+        # The option changes nothing for the cartridge itself.
+        self.assertEqual(measure(record(MIXED, CALLED), one_map(), IMAGE, "50", derived=True),
+                         scored)
+
+    def test_idle_instructions_give_a_lower_bound(self):
+        # 19 of 20 passes at 95. One idle instruction makes it 19 of 21.
+        run = [(F, WORDS[0], 19), (FAR, OTHER, 1)]
+        result = measure(record(run), one_map(), IMAGE)
+        self.assertEqual((result["verdict"], result["share_with_idle"],
+                          result["idle_changes_verdict"]), ("pass", "19/20", False))
+        result = measure(record(run, idle=1), one_map(), IMAGE)
+        self.assertEqual((result["verdict"], result["share"], result["share_with_idle"],
+                          result["share_with_idle_percent"], result["idle_changes_verdict"]),
+                         ("pass", "19/20", "19/21", "90.4761", True))
+        # Where both fail, or both pass, nothing is flagged.
+        result = measure(record(run, idle=1), one_map(), IMAGE, "96")
+        self.assertEqual((result["verdict"], result["idle_changes_verdict"]), ("fail", False))
+        result = measure(record(run, idle=1), one_map(), IMAGE, "90")
+        self.assertEqual((result["verdict"], result["idle_changes_verdict"]), ("pass", False))
+
+    def test_function_sizes_show_a_degenerate_map(self):
+        # One function for each word passes, and the sizes say so.
+        words = tuple((f"private_{i}", F + 4 * i, 4) for i in range(8))
+        result = measure(record(body(F, 10) + body(G, 5), CALLED), one_map(words), IMAGE)
+        self.assertEqual((result["verdict"], result["share"], result["functions"]),
+                         ("pass", "1/1", {"mapped": 8, "reached": 8, "excluded": 0,
+                                          "smallest_bytes": 4, "median_bytes": 4}))
+        # Sizes 0, 16 and 32: the lower median of an even count is taken.
+        mixed = one_map((("private_f", F, 0x10), ("private_gh", G, 0x20),
+                         ("private_none", F, 0)))
+        sizes = measure(record(body(F, 1)), mixed, IMAGE)["functions"]
+        self.assertEqual((sizes["smallest_bytes"], sizes["median_bytes"]), (0, 16))
+        four = one_map((("private_f", F, 0x10), ("private_gh", G, 0x20),
+                        ("private_none", F, 0), ("private_empty", G, 0)))
+        sizes = measure(record(body(F, 1)), four, IMAGE)["functions"]
+        self.assertEqual((sizes["smallest_bytes"], sizes["median_bytes"]), (0, 0))
+        sizes = measure(record(body(F, 1)), b"section = []\n", IMAGE)["functions"]
+        self.assertEqual((sizes["smallest_bytes"], sizes["median_bytes"]), (None, None))
 
     def test_threshold_is_compared_exactly(self):
         run = record(MIXED, CALLED)
@@ -138,65 +198,152 @@ class Share(unittest.TestCase):
         # A target at a function's first instruction excludes nothing.
         result = measure(record(MIXED, CALLED), one_map(), IMAGE)
         self.assertEqual(functions(result), [3, 2, 0])
-        # A target whose word the section does not hold there excludes
-        # nothing: it is other code at that address.
+        # The address decides, whatever word retired there: a target
+        # whose word the image does not hold at g's second address still
+        # excludes g. A map cannot keep a function by leaving data out.
         elsewhere = MIXED + [(G + 4, OTHER, 2)]
         result = measure(record(elsewhere, CALLED + [(G + 4, OTHER)]), one_map(), IMAGE)
         self.assertEqual((result["inside"], outside(result), functions(result)),
-                         (60, [7, 5, 0], [3, 2, 0]))
-        # The same target with the section's own word does.
+                         (40, [7, 5, 20], [3, 2, 1]))
         result = measure(record(MIXED, CALLED + [(G + 4, WORDS[5])]), one_map(), IMAGE)
         self.assertEqual((result["inside"], outside(result), functions(result)),
                          (40, [7, 3, 20], [3, 2, 1]))
+        # A function that no retired instruction is credited to is not
+        # counted as excluded: h holds a target and nothing else.
+        result = measure(record(MIXED + [(H + 4, OTHER, 1)], CALLED + [(H + 4, OTHER)]),
+                         one_map(), IMAGE)
+        self.assertEqual((result["inside"], outside(result), functions(result)),
+                         (60, [7, 4, 0], [3, 2, 0]))
 
-    def test_overlapping_functions_count_once_and_exclude_apart(self):
-        # private_fg overlaps f and g. Every instruction counts once.
-        both = one_map(THREE + (("private_fg", F, 0x20),))
-        result = measure(record(MIXED, [(F, WORDS[0])]), both, IMAGE)
-        self.assertEqual((result["inside"], outside(result), functions(result)),
-                         (60, [7, 3, 0], [4, 3, 0]))
-        # With g called, private_fg is excluded. f and g still hold theirs.
-        result = measure(record(MIXED, CALLED), both, IMAGE)
-        self.assertEqual((result["inside"], outside(result), functions(result)),
-                         (60, [7, 3, 0], [4, 3, 1]))
-        # Alone, the excluded function leaves f's words out too. Without
-        # h, its three other words have no function.
-        alone = one_map((("private_fg", F, 0x20), ("private_g", G, 0x10)))
-        result = measure(record(MIXED, CALLED), alone, IMAGE)
-        self.assertEqual((result["inside"], outside(result), functions(result)),
-                         (20, [10, 0, 40], [2, 2, 1]))
+    def test_a_target_whose_relocation_the_map_omits_still_excludes(self):
+        # A merged function of f and g. g starts with a relocated `lui`,
+        # so the word that retired there differs from the image. With the
+        # relocation left out of the map, that one word is other bytes
+        # and the other fifteen are credited: the function is excluded.
+        lui = 0x3C04_0000
+        image = IMAGE[:ROM + 0x10] + lui.to_bytes(4, "big") + IMAGE[ROM + 0x14:]
+        run = body(F, 1) + [(G, lui | 0x8012, 1)] + body(G, 1)[1:]
+        for relocs, expected in (((), [0, 0, 0, 1, 0, 7]),
+                                 ((("R_MIPS_HI16", G, 0x8012_0000),), [0, 0, 0, 0, 0, 8])):
+            merged = one_map((("private_fg", F, 0x20),), relocs)
+            made = record(run, [(F, WORDS[0]), (G, lui | 0x8012)])
+            made["cartridge_sha256"] = hashlib.sha256(image).hexdigest()
+            result = measure(made, merged, image)
+            self.assertEqual((placed(result), functions(result)), (expected, [1, 1, 1]))
+            self.assertEqual(result["verdict"], "fail")
 
-    def test_each_relocation_type_masks_its_own_bits(self):
-        # g's second word differs from the image in the bits named.
-        for kind, mask in (("R_MIPS_HI16", 0xFFFF), ("R_MIPS_LO16", 0xFFFF),
-                           ("R_MIPS_26", 0x03FF_FFFF), ("R_MIPS_32", 0xFFFF_FFFF)):
-            relocated = one_map(relocs=((kind, G + 4, 0x8004_0000),))
+    def test_overlapping_functions_of_a_section_are_refused(self):
+        # A merged function with one-word functions over it would keep
+        # the credit that its exclusion takes away.
+        cases = (
+            THREE + (("private_fg", F, 0x20),),
+            (("private_fg", F, 0x20),) + tuple((f"private_{i}", F + 4 * i, 4) for i in range(8)),
+            (("private_f", F, 0x14), ("private_g", G, 0x10)),
+            (("private_f", F, 0x10), ("private_again", F, 0x10)),
+        )
+        for listed in cases:
+            with self.assertRaises(Refusal) as caught:
+                measure(record(MIXED, CALLED), one_map(listed), IMAGE)
+            self.assertEqual(str(caught.exception), "two functions of a section overlap")
+        # Functions that touch do not overlap, and one of size 0 holds nothing.
+        touching = one_map(THREE + (("private_none", F + 4, 0),))
+        self.assertEqual(functions(measure(record(MIXED, CALLED), touching, IMAGE)), [4, 2, 0])
+
+    def test_each_relocation_type_masks_its_field_on_its_instruction_kinds(self):
+        jal, lui, addiu, lw, ori = 0x0C00_0000, 0x3C04_0000, 0x2484_0000, 0x8C85_0000, 0x3484_0000
+
+        def scored(kind, stored, retired):
+            image = IMAGE[:ROM + 0x14] + stored.to_bytes(4, "big") + IMAGE[ROM + 0x18:]
+            made = record(body(G, 5)[:1] + [(G + 4, retired, 5)])
+            made["cartridge_sha256"] = hashlib.sha256(image).hexdigest()
+            relocs = () if kind is None else ((kind, G + 4, 0x8004_0000),)
+            return placed(measure(made, one_map(relocs=relocs), image))
+
+        masked, unverified, other = ([10, 5, 0, 0, 0, 0], [5, 0, 0, 0, 5, 0],
+                                     [5, 0, 0, 5, 0, 0])
+        # Each bit apart: only a bit of the type's own field may differ.
+        for kind, stored, field in (("R_MIPS_26", jal, 0x03FF_FFFF), ("R_MIPS_HI16", lui, 0xFFFF),
+                                    ("R_MIPS_LO16", addiu, 0xFFFF), ("R_MIPS_LO16", lw, 0xFFFF)):
             for bit in range(32):
-                word = WORDS[5] ^ 1 << bit
-                run = record(body(G, 5)[:1] + [(G + 4, word, 5)])
-                result = measure(run, relocated, IMAGE)
-                expected = 10 if mask >> bit & 1 else 5
-                self.assertEqual(result["inside"], expected, (kind, bit))
-                self.assertEqual(outside(result), [0, 10 - expected, 0], (kind, bit))
-                # Without the relocation, and with one at the next word,
-                # no bit may differ.
-                for other in (one_map(), one_map(relocs=((kind, G + 8, 0x8004_0000),))):
-                    self.assertEqual(measure(deepcopy(run), other, IMAGE)["inside"], 5)
-        # All of the masked bits at once, and two types at one address.
-        run = record([(G + 4, WORDS[5] ^ 0xFFFF, 2), (G + 8, WORDS[6] ^ 0x03FF_FFFF, 3)])
-        relocated = one_map(relocs=(("R_MIPS_LO16", G + 4, 0), ("R_MIPS_26", G + 8, 0)))
-        self.assertEqual(measure(deepcopy(run), relocated, IMAGE)["inside"], 5)
-        stacked = one_map(relocs=(("R_MIPS_LO16", G + 8, 0), ("R_MIPS_26", G + 8, 0)))
-        self.assertEqual(measure(run, stacked, IMAGE)["inside"], 3)
+                expected = masked if field >> bit & 1 else unverified
+                self.assertEqual(scored(kind, stored, stored ^ 1 << bit), expected, (kind, bit))
+                # Without the relocation no bit may differ.
+                self.assertEqual(scored(None, stored, stored ^ 1 << bit), other, (kind, bit))
+            # The whole field at once.
+            self.assertEqual(scored(kind, stored, stored | field), masked, kind)
+        # The same word needs no mask, and is not counted as masked.
+        self.assertEqual(scored("R_MIPS_26", jal | 0x400, jal | 0x400), [10, 0, 0, 0, 0, 0])
+        # The instruction kinds of each type, by opcode, both ways.
+        low = (0x09, 0x0D, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A,
+               0x2B, 0x2C, 0x2D, 0x2E, 0x1A, 0x1B, 0x37, 0x3F, 0x31, 0x35, 0x39, 0x3D)
+        kinds = {"R_MIPS_26": (0x02, 0x03), "R_MIPS_HI16": (0x0F,), "R_MIPS_LO16": low}
+        for kind, accepted in kinds.items():
+            for opcode in range(64):
+                stored = opcode << 26 | 0x0085_0000
+                expected = masked if opcode in accepted else unverified
+                self.assertEqual(scored(kind, stored, stored | 0x1234), expected, (kind, opcode))
+        # `addi`, `slti`, `andi`, `xori`, `daddiu`, `cache`, `ll` and `sc`
+        # take no address half, and SPECIAL has no immediate.
+        for opcode in (0x00, 0x08, 0x0A, 0x0C, 0x0E, 0x19, 0x2F, 0x30, 0x38):
+            self.assertNotIn(opcode, low)
+        self.assertEqual(scored("R_MIPS_LO16", ori, ori | 0x1234), masked)
+        # A `lui` and `addiu` pair that names another address than the image's.
+        pair = one_map(relocs=(("R_MIPS_HI16", G, 0x8012_3456), ("R_MIPS_LO16", G + 4, 0x8012_3456)))
+        image = IMAGE[:ROM + 0x10] + (lui.to_bytes(4, "big") + addiu.to_bytes(4, "big")
+                                      ) + IMAGE[ROM + 0x18:]
+        made = record([(G, lui | 0x8012, 4), (G + 4, addiu | 0x3456, 4)] + body(G, 4)[2:])
+        made["cartridge_sha256"] = hashlib.sha256(image).hexdigest()
+        result = measure(made, pair, image)
+        # All sixteen are inside, eight of them through a relocation:
+        # the share without those is one half.
+        self.assertEqual(placed(result), [16, 8, 0, 0, 0, 0])
+        self.assertEqual((result["share"], result["share_exact"], result["share_exact_percent"],
+                          result["verdict"]), ("1/1", "1/2", "50.0000", "pass"))
+
+    def test_a_full_word_relocation_verifies_nothing(self):
+        # `R_MIPS_32` on every word of a function, over an image that
+        # holds none of the words that retired there.
+        every = tuple(("R_MIPS_32", G + 4 * i, 0) for i in range(4))
+        wrong = [(G + 4 * i, OTHER + i, 5) for i in range(4)]
+        result = measure(record(body(F, 10) + wrong), one_map(relocs=every), IMAGE)
+        self.assertEqual((placed(result), result["verdict"], functions(result)),
+                         ([40, 0, 0, 0, 20, 0], "fail", [3, 1, 0]))
+        # Nor does it credit the image's own words there.
+        result = measure(record(body(F, 10) + body(G, 5)), one_map(relocs=every), IMAGE)
+        self.assertEqual(placed(result), [40, 0, 0, 0, 20, 0])
+        # `R_MIPS_26` on every word does no better where the six
+        # opcode bits agree: these words are not jumps.
+        jumps = tuple(("R_MIPS_26", G + 4 * i, 0) for i in range(4))
+        near = [(G + 4 * i, WORDS[4 + i] ^ 0x0155_5555, 5) for i in range(4)]
+        result = measure(record(body(F, 10) + near), one_map(relocs=jumps), IMAGE)
+        self.assertEqual(placed(result), [40, 0, 0, 0, 20, 0])
+        # A wrong overlay under a full-word relocation: the map names
+        # only overlay A at f's address and covers it with `R_MIPS_32`.
+        # Overlay B's words retired there. Nothing is credited.
+        overlay_b = [(F + 4 * i, WORDS[8 + i], 3) for i in range(4)]
+        claimed = section("private_a", ROM, F, 0x10, (("private_a_entry", F, 0x10),),
+                          tuple(("R_MIPS_32", F + 4 * i, 0) for i in range(4)))
+        result = measure(record(overlay_b, [(F, WORDS[8])]), claimed.encode(), IMAGE)
+        self.assertEqual((placed(result), result["share"], result["verdict"],
+                          functions(result)), ([0, 0, 0, 0, 12, 0], "0/1", "fail", [1, 0, 0]))
 
     def test_a_relocation_masks_only_in_its_own_section(self):
         # Two sections over one range. Only the first has the relocation,
         # and only the second has a function at the address.
+        jal = 0x0C00_0000
+        image = IMAGE[:ROM + 0x10] + jal.to_bytes(4, "big") + IMAGE[ROM + 0x14:]
+        made = record([(G, jal | 0x1234, 6)])
+        made["cartridge_sha256"] = hashlib.sha256(image).hexdigest()
         text = (section("private_a", ROM, BASE, 0x30, (("private_f", F, 0x10),),
-                        (("R_MIPS_32", G, 0),))
+                        (("R_MIPS_26", G, 0),))
                 + section("private_b", ROM, BASE, 0x30, (("private_g", G, 0x10),)))
-        result = measure(record([(G, OTHER, 6)]), text.encode(), IMAGE)
-        self.assertEqual((result["inside"], outside(result)), (0, [0, 6, 0]))
+        self.assertEqual(placed(measure(deepcopy(made), text.encode(), image)),
+                         [0, 0, 0, 6, 0, 0])
+        # In the section of the function it credits.
+        text = (section("private_a", ROM, BASE, 0x30, (("private_f", F, 0x10),))
+                + section("private_b", ROM, BASE, 0x30, (("private_g", G, 0x10),),
+                          (("R_MIPS_26", G, 0),)))
+        self.assertEqual(placed(measure(made, text.encode(), image)), [6, 6, 0, 0, 0, 0])
 
     def test_overlays_at_one_address_are_told_apart_by_content(self):
         # Overlay B holds h's words at f's address.
@@ -214,15 +361,15 @@ class Share(unittest.TestCase):
         result = measure(record(run, targets), first.encode(), IMAGE)
         self.assertEqual((result["inside"], outside(result), functions(result)),
                          (40, [0, 12, 0], [1, 1, 0]))
-        # A function of the first overlay that spans the second's inner
-        # target is not excluded by it: the bytes there are not its own.
+        # A target inside the second overlay excludes the first one's
+        # function too: the rule goes by address, and so excludes more.
         inner = targets + [(F + 8, WORDS[10])]
         result = measure(record(run, inner), first.encode(), IMAGE)
-        self.assertEqual(functions(result), [1, 1, 0])
-        # Its own word there does exclude it.
-        result = measure(record(run, targets + [(F + 8, WORDS[2])]), first.encode(), IMAGE)
         self.assertEqual((result["inside"], outside(result), functions(result)),
                          (0, [0, 12, 40], [1, 1, 1]))
+        result = measure(record(run, inner), two.encode(), IMAGE)
+        self.assertEqual((result["inside"], outside(result), functions(result)),
+                         (0, [0, 0, 52], [2, 2, 2]))
 
     def test_identical_sections_count_once_and_are_excluded_together(self):
         twice = (section("private_a", ROM, BASE, 0x30, (("private_fg", F, 0x20),))
@@ -247,6 +394,25 @@ class Share(unittest.TestCase):
         self.assertEqual((result["inside"], outside(result)), (50, [0, 10, 0]))
         result = measure(deepcopy(run), one_map(), IMAGE[:ROM + 0x1B])
         self.assertEqual(result["inside"], 50)
+        # A NOP just past the end is not there either, with or without
+        # bytes short of a word before it.
+        for cut in (ROM + 0x18, ROM + 0x1A):
+            past = [(G + 8, 0, 4)]
+            made = record(past)
+            result = measure(made, one_map(), IMAGE[:cut], derived=True)
+            self.assertEqual((result["inside"], outside(result)), (0, [0, 4, 0]), cut)
+        # The last whole word of the image is.
+        result = measure(record([(G + 4, WORDS[5], 4)]), one_map(), IMAGE[:ROM + 0x18],
+                         derived=True)
+        self.assertEqual(result["inside"], 4)
+        # A section without `rom` does not read from offset 0: this image
+        # holds f's words there, where `vram` alone would point.
+        low = IMAGE[ROM:ROM + 0x30]
+        bare = section("private_bss", None, BASE, 0x30, THREE).encode()
+        result = measure(record(body(F, 10)), bare, low, derived=True)
+        self.assertEqual((result["inside"], outside(result)), (0, [0, 40, 0]))
+        with_rom = section("private_text", 0, BASE, 0x30, THREE).encode()
+        self.assertEqual(measure(record(body(F, 10)), with_rom, low, derived=True)["inside"], 40)
         # A `rom` past the end, and one that wraps below the section.
         far = section("private_far", 0xFFFF_FFF0, BASE, 0x30, THREE).encode()
         self.assertEqual(outside(measure(deepcopy(run), far, IMAGE)), [0, 60, 0])
@@ -310,6 +476,10 @@ class Refused(unittest.TestCase):
             (changed(requests=2**32), "the request count is not an unsigned integer in range"),
             (changed(retired=70.0), "the retired count is not an unsigned integer in range"),
             (changed(idle_skipped="none"), "the idle count is not an unsigned integer in range"),
+            # The count is part of the record: without it there is no bound.
+            (changed(idle_skipped=None), "the idle count is not an unsigned integer in range"),
+            ({key: value for key, value in record(MIXED, CALLED).items()
+              if key != "idle_skipped"}, "the idle count is not an unsigned integer in range"),
             (changed(instructions={}), "instructions is not a list"),
             (changed(instructions=rows[:1] + [rows[1][:2]] + rows[2:]),
              "an entry of instructions is malformed"),
@@ -368,6 +538,10 @@ class Refused(unittest.TestCase):
              "a function lies outside its section"),
             (one_map(relocs=(("R_MIPS_GPREL16", G, 0),)),
              "a relocation has a type the format does not read"),
+            (one_map(relocs=(("R_MIPS_HI16", G, 0), ("R_MIPS_LO16", G, 0))),
+             "two relocations name one address"),
+            (one_map(relocs=(("R_MIPS_26", G, 0), ("R_MIPS_26", G, 4))),
+             "two relocations name one address"),
             (one_map(relocs=(("R_MIPS_NONE", G, 0),)),
              "a relocation has a type the format does not read"),
             (one_map(relocs=(("R_MIPS_26", G, 0),)).decode().replace(", target_vram = 0x00000000",
@@ -419,6 +593,18 @@ class CommandLine(unittest.TestCase):
                 self.assertNotIn(address, done.stdout)
             done = self.run_tool(folder, "--threshold", "85.5")
             self.assertEqual((done.returncode, json.loads(done.stdout)["verdict"]), (0, "pass"))
+            # Another image is unscored, with its own exit status.
+            done = self.run_tool(folder, "--threshold", "85.5", image=IMAGE + bytes(4))
+            printed = json.loads(done.stdout)
+            self.assertEqual((done.returncode, done.stderr, printed["verdict"], printed["image"],
+                              printed["inside"]), (3, "", "unscored", "other", 60))
+            self.private(folder, done)
+            for threshold, status, verdict in (("85.5", 0, "pass"), ("95", 1, "fail")):
+                done = self.run_tool(folder, "--derived-image", "--threshold", threshold,
+                                     image=IMAGE + bytes(4))
+                printed = json.loads(done.stdout)
+                self.assertEqual((done.returncode, printed["verdict"], printed["image"]),
+                                 (status, verdict, "derived, unverified"))
             done = self.run_tool(folder, "--ranges", "1", "--threshold", "85.5")
             self.assertEqual(done.returncode, 0)
             self.assertEqual(json.loads(done.stdout)["largest_outside"], [

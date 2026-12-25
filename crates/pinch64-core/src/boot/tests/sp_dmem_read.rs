@@ -66,6 +66,26 @@ fn started(load: u32, queue: bool) -> Machine {
 }
 
 #[test]
+fn a_retire_record_counts_a_held_load_once_when_it_retires() {
+    let mut m = queued(LW);
+    m.enable_retire_record();
+    let start = m.cpu.time.ticks();
+    // The request ends on the load, which waited for the DMA's last beat.
+    assert_eq!(run_probe(&mut m, 1).retired, 1);
+    assert_eq!(m.cpu.time.ticks(), start + 39);
+    assert_eq!(m.cpu.gpr[9], 0xffff_ffff_89ab_cdef);
+    assert_eq!(run_probe(&mut m, 1).retired, 1);
+    let record = m.take_retire_record().unwrap();
+    let load = CACHED_CODE as u32 + 8;
+    assert_eq!(
+        record.instructions,
+        [(load, LW, 1), (load + 4, 0x252a_0001, 1)]
+    );
+    assert_eq!((record.retired, record.idle_skipped), (2, 0));
+    assert_eq!(record.call_targets, []);
+}
+
+#[test]
 fn a_code_capture_counts_a_held_load_when_it_retires() {
     let mut m = queued(LW);
     let code = CACHED_CODE as u32;

@@ -8,7 +8,9 @@
 //! it does one frame of work: three calls of `F1`, one of `F2`, a PI DMA
 //! of sixteen bytes to RDRAM 0x2000 and a call of what it loaded there.
 //! Even frames load overlay A and odd frames load overlay B, over the same
-//! address. After the seventh it idles.
+//! address. After the seventh it idles. One of the calls of `F1` is
+//! unlinked in the image: its target field is zero there, and the setup
+//! stores the linked `jal` to RAM, as a loader applies an `R_MIPS_26`.
 //!
 //! A request holds at most one VI interrupt, so the fourth cannot come
 //! before request 3, and the third cannot come before request 2. A
@@ -25,13 +27,17 @@ const fn at(index: u32) -> u32 {
     0x8000_0000 + SEGMENT + 4 * index
 }
 
-const FRAME: u32 = 52;
-const WORK: u32 = 63;
-const IDLE_AT: u32 = 85;
-const F1: u32 = 87;
-const F2: u32 = 90;
-const DMA: u32 = 94;
-const END: u32 = 108;
+const FRAME: u32 = 56;
+const WORK: u32 = 67;
+const IDLE_AT: u32 = 89;
+const F1: u32 = 91;
+const F2: u32 = 94;
+const DMA: u32 = 98;
+const END: u32 = 112;
+/// The third call of F1. The image holds `jal 0` there, as an unlinked
+/// object does, and the guest stores the linked word before it runs.
+const LINKED: u32 = 71;
+const UNLINKED: u32 = 0x0c00_0000;
 /// Where the overlays run, and where the image holds them.
 const OVERLAY: u32 = 0x8000_2000;
 const A_ROM: u32 = 0x1000 + RDP_LIST - SEGMENT;
@@ -49,66 +55,70 @@ fn code() -> Vec<u32> {
     let mut code = cpu_fill_green(); //  0: a store loop
     code.extend(video()); //  9: the VI, leaving t0 at its base
     code.extend(store(0x0c, 2)); // 46: VI_V_INTR = 2
+    // 49: lui t0, $a000, then store the linked call over the word that
+    // the image holds unlinked. No line of that word is cached yet.
+    code.push(0x3c08_a000);
+    code.extend(store(at(LINKED) & 0xffff, jal(at(F1))));
     code.extend([
-        0x3c0f_8000,         //  49: lui t7, $8000
-        0x35ef_2000,         //  50: ori t7, t7, $2000 (the overlay)
-        0x3410_0000,         //  51: ori s0, zero, 0 (frames seen)
-        0x3c08_a430,         //  52: frame: lui t0, MI
-        0x8d09_0008,         //  53: poll: lw t1, MI_INTR
-        0x3129_0008,         //  54: andi t1, t1, 8 (VI)
-        0x1120_fffd,         //  55: beq t1, zero, poll
-        0,                   //  56
-        0x3c08_a440,         //  57: lui t0, VI
-        0xad00_0010,         //  58: sw zero, VI_V_CURRENT (clears the interrupt)
-        0x2610_0001,         //  59: addiu s0, s0, 1
-        0x2e09_0004,         //  60: sltiu t1, s0, 4
-        0x1520_fff6,         //  61: bne t1, zero, frame
-        0,                   //  62
-        jal(at(F1)),         //  63
-        0,                   //  64
-        jal(at(F1)),         //  65
+        0x3c0f_8000,         //  53: lui t7, $8000
+        0x35ef_2000,         //  54: ori t7, t7, $2000 (the overlay)
+        0x3410_0000,         //  55: ori s0, zero, 0 (frames seen)
+        0x3c08_a430,         //  56: frame: lui t0, MI
+        0x8d09_0008,         //  57: poll: lw t1, MI_INTR
+        0x3129_0008,         //  58: andi t1, t1, 8 (VI)
+        0x1120_fffd,         //  59: beq t1, zero, poll
+        0,                   //  60
+        0x3c08_a440,         //  61: lui t0, VI
+        0xad00_0010,         //  62: sw zero, VI_V_CURRENT (clears the interrupt)
+        0x2610_0001,         //  63: addiu s0, s0, 1
+        0x2e09_0004,         //  64: sltiu t1, s0, 4
+        0x1520_fff6,         //  65: bne t1, zero, frame
         0,                   //  66
         jal(at(F1)),         //  67
         0,                   //  68
-        jal(at(F2)),         //  69
+        jal(at(F1)),         //  69
         0,                   //  70
-        0x3209_0001,         //  71: andi t1, s0, 1
-        0x1520_0003,         //  72: bne t1, zero, odd
-        0x3c04_1000,         //  73: lui a0, $1000 (the cartridge)
-        0x1000_0002,         //  74: beq zero, zero, load
-        0x3484_0000 | A_ROM, //  75: ori a0, a0, A
-        0x3484_0000 | B_ROM, //  76: odd: ori a0, a0, B
-        jal(at(DMA)),        //  77: load
-        0,                   //  78
-        0xbdf0_0000,         //  79: cache Hit_Invalidate_I, 0(t7)
-        0x01e0_f809,         //  80: jalr ra, t7
-        0,                   //  81
-        0x2e09_0007,         //  82: sltiu t1, s0, 7
-        0x1520_ffe0,         //  83: bne t1, zero, frame
-        0,                   //  84
-        0x1000_ffff,         //  85: idle: beq zero, zero, idle
-        0,                   //  86
-        0x2442_0001,         //  87: F1: addiu v0, v0, 1
-        JR_RA,               //  88
-        0,                   //  89
-        0x2463_0001,         //  90: F2: addiu v1, v1, 1
-        0x2463_0001,         //  91: addiu v1, v1, 1
+        jal(at(F1)),         //  71
+        0,                   //  72
+        jal(at(F2)),         //  73
+        0,                   //  74
+        0x3209_0001,         //  75: andi t1, s0, 1
+        0x1520_0003,         //  76: bne t1, zero, odd
+        0x3c04_1000,         //  77: lui a0, $1000 (the cartridge)
+        0x1000_0002,         //  78: beq zero, zero, load
+        0x3484_0000 | A_ROM, //  79: ori a0, a0, A
+        0x3484_0000 | B_ROM, //  80: odd: ori a0, a0, B
+        jal(at(DMA)),        //  81: load
+        0,                   //  82
+        0xbdf0_0000,         //  83: cache Hit_Invalidate_I, 0(t7)
+        0x01e0_f809,         //  84: jalr ra, t7
+        0,                   //  85
+        0x2e09_0007,         //  86: sltiu t1, s0, 7
+        0x1520_ffe0,         //  87: bne t1, zero, frame
+        0,                   //  88
+        0x1000_ffff,         //  89: idle: beq zero, zero, idle
+        0,                   //  90
+        0x2442_0001,         //  91: F1: addiu v0, v0, 1
         JR_RA,               //  92
         0,                   //  93
-        0x3c0c_a460,         //  94: DMA: lui t4, PI
-        0x240d_2000,         //  95: addiu t5, zero, $2000
-        0xad8d_0000,         //  96: sw t5, PI_DRAM_ADDR
-        0xad84_0004,         //  97: sw a0, PI_CART_ADDR
-        0x240d_000f,         //  98: addiu t5, zero, 15
-        0xad8d_000c,         //  99: sw t5, PI_WR_LEN (16 bytes into RDRAM)
-        0x8d8e_0010,         // 100: wait: lw t6, PI_STATUS
-        0x31ce_0003,         // 101: andi t6, t6, 3 (DMA or I/O busy)
-        0x15c0_fffd,         // 102: bne t6, zero, wait
-        0,                   // 103
-        0x240d_0002,         // 104: addiu t5, zero, 2
-        0xad8d_0010,         // 105: sw t5, PI_STATUS (clears the interrupt)
-        JR_RA,               // 106
+        0x2463_0001,         //  94: F2: addiu v1, v1, 1
+        0x2463_0001,         //  95: addiu v1, v1, 1
+        JR_RA,               //  96
+        0,                   //  97
+        0x3c0c_a460,         //  98: DMA: lui t4, PI
+        0x240d_2000,         //  99: addiu t5, zero, $2000
+        0xad8d_0000,         // 100: sw t5, PI_DRAM_ADDR
+        0xad84_0004,         // 101: sw a0, PI_CART_ADDR
+        0x240d_000f,         // 102: addiu t5, zero, 15
+        0xad8d_000c,         // 103: sw t5, PI_WR_LEN (16 bytes into RDRAM)
+        0x8d8e_0010,         // 104: wait: lw t6, PI_STATUS
+        0x31ce_0003,         // 105: andi t6, t6, 3 (DMA or I/O busy)
+        0x15c0_fffd,         // 106: bne t6, zero, wait
         0,                   // 107
+        0x240d_0002,         // 108: addiu t5, zero, 2
+        0xad8d_0010,         // 109: sw t5, PI_STATUS (clears the interrupt)
+        JR_RA,               // 110
+        0,                   // 111
     ]);
     assert_eq!(code.len() as u32, END);
     assert_eq!(code[FRAME as usize], 0x3c08_a430);
@@ -117,7 +127,11 @@ fn code() -> Vec<u32> {
 }
 
 fn control_image() -> Vec<u8> {
-    let rom = image(&code(), &[A, B].concat());
+    let code = code();
+    assert_eq!(code[LINKED as usize], jal(at(F1)));
+    let mut rom = image(&code, &[A, B].concat());
+    let unlinked = (0x1000 + 4 * LINKED) as usize;
+    rom[unlinked..unlinked + 4].copy_from_slice(&UNLINKED.to_be_bytes());
     let word = |offset: u32| {
         let offset = offset as usize;
         u32::from_be_bytes(rom[offset..offset + 4].try_into().unwrap())
@@ -133,16 +147,16 @@ fn fixed() -> Vec<(u32, u32, u64)> {
     let code = code();
     let listed = |index: u32, count: u64| (at(index), code[index as usize], count);
     let mut fixed = Vec::new();
-    // Four frames of work. Words 74 and 75 run on the two even frames
-    // and word 76 on the two odd ones.
+    // Four frames of work. Words 78 and 79 run on the two even frames
+    // and word 80 on the two odd ones.
     fixed.extend(
-        (WORK..IDLE_AT).map(|index| listed(index, if (74..=76).contains(&index) { 2 } else { 4 })),
+        (WORK..IDLE_AT).map(|index| listed(index, if (78..=80).contains(&index) { 2 } else { 4 })),
     );
     // Three calls of F1 in each frame, and one of F2.
     fixed.extend((F1..F2).map(|index| listed(index, 12)));
     fixed.extend((F2..DMA).map(|index| listed(index, 4)));
     // One DMA in each frame, without its wait.
-    let waiting = |index: &u32| (100..=103).contains(index);
+    let waiting = |index: &u32| (104..=107).contains(index);
     fixed.extend(
         (DMA..END)
             .filter(|index| !waiting(index))
@@ -221,9 +235,10 @@ fn record_control(scratch: &Scratch, name: &str, extra: &[&str]) -> (PathBuf, Va
     (file, report, record)
 }
 
-/// A map of `functions`, each `(section, name, first word, end word)`.
-/// Section 0 is the payload, 1 is overlay A and 2 is overlay B.
-fn map(functions: &[(u32, &str, u32, u32)]) -> String {
+/// A map of `functions`, each `(section, name, first word, end word)`,
+/// and `relocs`, each `(section, type, word)`. Section 0 is the payload,
+/// 1 is overlay A and 2 is overlay B.
+fn map(functions: &[(u32, &str, u32, u32)], relocs: &[(u32, &str, u32)]) -> String {
     let sections = [
         ("payload", 0x1000, at(0), 4 * END),
         ("overlay_a", A_ROM, OVERLAY, 16),
@@ -238,15 +253,26 @@ fn map(functions: &[(u32, &str, u32, u32)]) -> String {
         if inside.is_empty() {
             continue;
         }
-        text += &format!(
-            "\n[[section]]\nname = \"{name}\"\nrom = 0x{rom:08X}\nvram = 0x{vram:08X}\nsize = 0x{size:X}\n\nfunctions = [\n"
-        );
-        for (_, name, first, end) in inside {
-            let start = if index == 0 {
-                at(*first)
+        let address = |word: u32| {
+            if index == 0 {
+                at(word)
             } else {
-                OVERLAY + 4 * first
-            };
+                OVERLAY + 4 * word
+            }
+        };
+        text += &format!(
+            "\n[[section]]\nname = \"{name}\"\nrom = 0x{rom:08X}\nvram = 0x{vram:08X}\nsize = 0x{size:X}\n\nrelocs = [\n"
+        );
+        for (_, kind, word) in relocs.iter().filter(|reloc| reloc.0 == index as u32) {
+            text += &format!(
+                "    {{ type = \"{kind}\", vram = 0x{:08X}, target_vram = 0x{:08X} }},\n",
+                address(*word),
+                at(F1)
+            );
+        }
+        text += "]\n\nfunctions = [\n";
+        for (_, name, first, end) in inside {
+            let start = address(*first);
             text += &format!(
                 "    {{ name = \"{name}\", vram = 0x{start:08X}, size = 0x{:X} }},\n",
                 4 * (end - first)
@@ -343,7 +369,7 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
         let index = pc.wrapping_sub(at(0)) / 4;
         (FRAME..WORK).contains(&index)
             || (IDLE_AT..F1).contains(&index)
-            || (100..=103).contains(&index)
+            || (104..=107).contains(&index)
     };
     let found: Vec<_> = record
         .instructions
@@ -368,15 +394,15 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
         assert_eq!(found[0].1, code[index as usize], "word {index}");
         found[0].2
     };
-    let frames = count(57);
+    let frames = count(61);
     assert!((5..=6).contains(&frames), "{frames}");
-    for index in 58..WORK {
+    for index in 62..WORK {
         assert_eq!(count(index), frames, "word {index}");
     }
     assert_eq!(count(FRAME), frames - 1);
     // Each wait runs once at least for every time it was entered, and
     // its words stay together. The idle loop is entered once.
-    for (first, entered) in [(53, frames), (100, 4)] {
+    for (first, entered) in [(57, frames), (104, 4)] {
         let laps = count(first);
         assert!(laps >= entered, "word {first}: {laps}");
         for index in first + 1..first + 4 {
@@ -384,7 +410,7 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
         }
     }
     assert!(count(IDLE_AT) >= 1 && count(IDLE_AT + 1) >= 1);
-    let waits: u64 = [53, 54, 55, 56, 100, 101, 102, 103, IDLE_AT, IDLE_AT + 1]
+    let waits: u64 = [57, 58, 59, 60, 104, 105, 106, 107, IDLE_AT, IDLE_AT + 1]
         .into_iter()
         .map(count)
         .sum();
@@ -412,7 +438,7 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
     targets.sort_unstable();
     assert_eq!(record.call_targets, targets);
 
-    // The reader, on four maps of this image.
+    // The reader, on maps of this image.
     let retired = record.retired;
     let merged = [
         (0, "main", 0, F1),
@@ -421,47 +447,117 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
         (1, "a", 0, 3),
         (2, "b", 0, 4),
     ];
-    // (map, mapped, reached, excluded functions, uncovered, other bytes,
-    // inside excluded functions)
-    let cases: [(&str, String, [u64; 3], [u64; 3]); 4] = [
-        ("complete", map(&COMPLETE), [6, 6, 0], [0, 0, 0]),
+    let without_f2 = [
+        COMPLETE[0],
+        COMPLETE[1],
+        COMPLETE[3],
+        COMPLETE[4],
+        COMPLETE[5],
+    ];
+    // The relocation that the guest applied: a `jal` whose target field
+    // differs between the image and RAM. It retired once in each frame.
+    let linked = [(0, "R_MIPS_26", LINKED)];
+    let linked_retired = 4;
+    // A full-word relocation on each word of overlay A's function.
+    let full_words = [
+        linked[0],
+        (1, "R_MIPS_32", 0),
+        (1, "R_MIPS_32", 1),
+        (1, "R_MIPS_32", 2),
+    ];
+    // (map, its functions, reached and excluded functions, then the
+    // retirements: through a relocation, uncovered, other bytes, under
+    // an unverified relocation, inside excluded functions)
+    type Case<'a> = (
+        &'a str,
+        &'a [(u32, &'a str, u32, u32)],
+        String,
+        [u64; 2],
+        [u64; 5],
+    );
+    let cases: [Case; 8] = [
+        (
+            "complete",
+            &COMPLETE,
+            map(&COMPLETE, &linked),
+            [6, 0],
+            [linked_retired, 0, 0, 0, 0],
+        ),
         // Without F2, its sixteen retirements have no function.
         (
             "no-f2",
-            map(&[
-                COMPLETE[0],
-                COMPLETE[1],
-                COMPLETE[3],
-                COMPLETE[4],
-                COMPLETE[5],
-            ]),
-            [5, 5, 0],
-            [F2_RETIRED, 0, 0],
+            &without_f2,
+            map(&without_f2, &linked),
+            [5, 0],
+            [linked_retired, F2_RETIRED, 0, 0, 0],
         ),
         // Without overlay B, function `a` covers three of B's four
         // addresses with other bytes, twice each, and nothing covers
         // the fourth.
-        ("first-overlay", map(&COMPLETE[..5]), [5, 5, 0], [2, 6, 0]),
+        (
+            "first-overlay",
+            &COMPLETE[..5],
+            map(&COMPLETE[..5], &linked),
+            [5, 0],
+            [linked_retired, 2, 6, 0, 0],
+        ),
         // F2's first instruction is a call target inside the merged
         // function, which then counts for nothing.
         (
             "merged",
-            map(&merged),
-            [5, 5, 1],
-            [0, 0, F1_RETIRED + F2_RETIRED],
+            &merged,
+            map(&merged, &linked),
+            [5, 1],
+            [linked_retired, 0, 0, 0, F1_RETIRED + F2_RETIRED],
+        ),
+        // Without the relocation the linked call is not the image's word.
+        (
+            "no-relocation",
+            &COMPLETE,
+            map(&COMPLETE, &[]),
+            [6, 0],
+            [0, 0, linked_retired, 0, 0],
+        ),
+        // A full-word relocation there verifies nothing, and a
+        // relocation of an address half is not for a `jal`.
+        (
+            "full-word",
+            &COMPLETE,
+            map(&COMPLETE, &[(0, "R_MIPS_32", LINKED)]),
+            [6, 0],
+            [0, 0, 0, linked_retired, 0],
+        ),
+        (
+            "wrong-kind",
+            &COMPLETE,
+            map(&COMPLETE, &[(0, "R_MIPS_LO16", LINKED)]),
+            [6, 0],
+            [0, 0, 0, linked_retired, 0],
+        ),
+        // The wrong overlay under full-word relocations: the map names
+        // overlay A alone and covers its function with `R_MIPS_32`.
+        // Neither overlay's words there are credited: six retirements
+        // each. Nothing covers B's fourth word.
+        (
+            "wrong-overlay",
+            &COMPLETE[..5],
+            map(&COMPLETE[..5], &full_words),
+            [4, 0],
+            [linked_retired, 2, 0, 12, 0],
         ),
     ];
-    for (name, text, functions, outside) in cases {
+    for (name, listed, text, [reached, excluded], placed) in cases {
+        let [masked, uncovered, other, unverified, lost] = placed;
         let map_file = scratch.file(&format!("{name}.toml"), text.as_bytes());
         let files = [file.as_path(), map_file.as_path(), rom.as_path()];
         let Some((status, share)) = map_share(&[], files) else {
             return;
         };
-        let inside = retired - outside.iter().sum::<u64>();
+        let inside = retired - uncovered - other - unverified - lost;
         let passes = inside * 100 >= 95 * retired;
-        // Rounded down to four places.
-        let scaled = inside * 1_000_000 / retired;
-        let percent = format!("{}.{:04}", scaled / 10_000, scaled % 10_000);
+        let with_idle = inside * 100 >= 95 * (retired + idle_skipped);
+        let mut sizes: Vec<_> = listed.iter().map(|f| 4 * (f.3 - f.2)).collect();
+        sizes.sort_unstable();
         assert_eq!(status, i32::from(!passes), "{name}: {share}");
         assert_eq!(
             share,
@@ -472,20 +568,30 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
                 "threshold_percent": "95",
                 "retired": retired,
                 "inside": inside,
+                "inside_masked": masked,
                 "share": fraction(inside, retired),
-                "share_percent": percent,
+                "share_percent": percent(inside, retired),
+                "share_exact": fraction(inside - masked, retired),
+                "share_exact_percent": percent(inside - masked, retired),
+                "share_with_idle": fraction(inside, retired + idle_skipped),
+                "share_with_idle_percent": percent(inside, retired + idle_skipped),
+                "idle_changes_verdict": passes != with_idle,
                 "outside": {
-                    "uncovered": outside[0],
-                    "other_bytes": outside[1],
-                    "excluded": outside[2],
+                    "uncovered": uncovered,
+                    "other_bytes": other,
+                    "relocation_unverified": unverified,
+                    "excluded": lost,
                 },
                 "idle_skipped": idle_skipped,
                 "from_request": 2,
                 "requests": 10,
                 "functions": {
-                    "mapped": functions[0],
-                    "reached": functions[1],
-                    "excluded": functions[2],
+                    "mapped": listed.len(),
+                    "reached": reached,
+                    "excluded": excluded,
+                    "smallest_bytes": sizes[0],
+                    // The lower of the two middle sizes.
+                    "median_bytes": sizes[(sizes.len() - 1) / 2],
                 },
                 "call_targets": 5,
                 "image": "cartridge",
@@ -496,6 +602,31 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
         let (status, share) = map_share(&["--threshold", "100"], files).unwrap();
         assert_eq!(status, i32::from(inside != retired), "{name}: {share}");
     }
+    // The idle laps that were passed outnumber the retirements here, so
+    // the lower bound with them is below the threshold for every map.
+    assert!(idle_skipped > retired);
+
+    // Another image than the one the run loaded is not scored.
+    let mut other = image.clone();
+    other.push(0);
+    let other = scratch.file("other.z64", &other);
+    let map_file = scratch.0.join("complete.toml");
+    let files = [file.as_path(), map_file.as_path(), other.as_path()];
+    let (status, share) = map_share(&[], files).unwrap();
+    assert_eq!(status, 3, "{share}");
+    assert_eq!(share["verdict"], "unscored");
+    assert_eq!(share["image"], "other");
+    assert_eq!(share["inside"], retired);
+    let (status, share) = map_share(&["--derived-image"], files).unwrap();
+    assert_eq!(status, 0, "{share}");
+    assert_eq!(share["verdict"], "pass");
+    assert_eq!(share["image"], "derived, unverified");
+}
+
+/// `inside * 100 / total`, rounded down to four places.
+fn percent(inside: u64, total: u64) -> String {
+    let scaled = inside * 1_000_000 / total;
+    format!("{}.{:04}", scaled / 10_000, scaled % 10_000)
 }
 
 /// The report without what only `--retire-record` adds.
@@ -568,7 +699,9 @@ fn recording_changes_no_field_of_the_report_and_no_digest() {
             .collect::<Vec<_>>(),
         [12]
     );
-    same_report(
+    // A restore keeps what was counted before it. The fourth and fifth
+    // frames come before the roundtrip, and all four are in the record.
+    let restored = same_report(
         &scratch,
         "exceptions",
         &control,
@@ -581,6 +714,19 @@ fn recording_changes_no_field_of_the_report_and_no_digest() {
         ],
         "3",
     );
+    let straight = same_report(&scratch, "straight", &control, &["--fields", "8"], "3");
+    let fixed_part = |record: &Record| -> Vec<_> {
+        let fixed = fixed();
+        let known =
+            |entry: &(u32, u32, u64)| fixed.iter().any(|f| (f.0, f.1) == (entry.0, entry.1));
+        record.instructions.iter().copied().filter(known).collect()
+    };
+    assert_eq!(fixed_part(&restored), fixed());
+    assert_eq!(fixed_part(&straight), fixed());
+    assert_eq!(restored.call_targets, straight.call_targets);
+    // The same instructions passed, counted or skipped, on both runs.
+    let passed = |record: &Record| record.retired + number(&record.json["idle_skipped"]);
+    assert_eq!(passed(&restored), passed(&straight));
     // An existing guest whose fill the store loop runs.
     same_report(
         &scratch,
