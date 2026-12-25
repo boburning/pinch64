@@ -22,9 +22,11 @@ counts.
 4. Sweep. Code between two functions, and near the ends of a section, is
    cut into functions where each begins after the last one ended.
 
-The reader excludes a function when a retired call went to an address
-inside it, whatever ran there. So a call target of one overlay also
-starts a function in another that ran at the same address.
+The reader once excluded a function when a retired call went to an
+address inside it, whatever ran there, and this builder still scores its
+own map that way. So a call target of one overlay also starts a function
+in another that ran at the same address. The reader now needs the
+target's instruction to be the function's code.
 
 Each function says where its start came from: `observed` (a retired call
 went there) or `inferred` (all others). This tool marks none `validated`:
@@ -789,8 +791,9 @@ def sweep(sections):
 def split(sections, addresses):
     """Start a function at each call target that lies inside one that ran.
 
-    The reader excludes a function by the address of a call target,
-    whatever ran there, so code that another section ran at the same
+    This builder scores its map by the reader's older rule, which
+    excludes a function by the address of a call target, whatever ran
+    there, so code that another section ran at the same
     address splits this one's functions too. Such a start is in the
     middle of a function, so only a function that holds a retired word
     which a rule placed in this section is split. Excluding another

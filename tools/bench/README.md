@@ -1090,19 +1090,38 @@ them on December 25, 2026, as [recorded on #1891](https://github.com/boburning/p
   `idle_placed` is `false` and the share is a lower bound. `idle_changes_verdict` is `true` when
   `share_with_idle` and `share` fall on different sides of the
   threshold. The verdict goes by `share` alone.
-- **Call target.** A function counts for nothing when the address of a
-  recorded call target lies after its first instruction and inside its
-  range, and at least one retired instruction is credited to the function.
-  The address alone decides, whatever word retired there. A map cannot keep
-  a function by leaving out a relocation or a section. Where two overlays
-  share an address, a target inside one also excludes the other's function
-  there, so the rule can only exclude more. The function's retired
+- **Call target.** A function counts for nothing when a recorded call
+  target lies after its first instruction and inside its range, the
+  instruction that retired at the target is the function's code, and at
+  least one retired instruction is credited to the function. The owner
+  accepted this reading later on December 25
+  ([#1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8070765562)).
+  Before it, the address alone decided. The instruction is the function's
+  code when the image holds its word there, or when a relocation that the
+  map states there lets the word differ. A stated relocation counts even
+  where it verifies no bit: the map says that the bytes vary. A map cannot
+  keep a function by leaving out a relocation either. The function's
+  bytes also count when they differ from the instruction only in a field
+  that some relocation type could cover on that instruction kind, stated
+  or not. A section without bytes at the target is not hit, whatever relocation
+  the map states there. Where two
+  overlays share an address, a target inside one excludes the other's
+  function only when the two hold the same code there by this test. So a
+  `lui`, an `addiu`, an `ori`, a jump, a load or a store that differs only
+  in its address field still excludes both. The function's retired
   instructions stay in the total. A linking branch to the word after its
   own delay slot is a call, so a function that uses one to read the PC is
   excluded. A call that retired before `--retire-from` is not recorded.
 
 Known limits, for the owner:
 
+- **Bytes that differ at a call's target keep the function.** A map whose
+  section holds another word at the target, outside any relocation field,
+  is not excluded by a call that went there. It loses that one word and
+  keeps the rest of the function. On a cartridge this needs a second copy of the function
+  that differs at the target, and the map's author cannot make one. A
+  derived image can be made so, and its digests have to be checked
+  against a rebuild from its recipe.
 - **A map of one-word functions passes.** No call target lies after the
   first instruction of a function that has only one. This is inherent in
   A1's share as worded. The map's worth for gate A2 is what catches it.
@@ -1118,7 +1137,9 @@ Known limits, for the owner:
   decompressed one, and marks the output `image: derived, unverified`.
   Nothing checks how the image was derived.
 
-The output is one JSON object, `pinch64-map-share` version 2. Version 1
+The output is one JSON object, `pinch64-map-share` version 3. Version 2
+had the same members and excluded a function by a call target's address
+alone, so its `excluded` counts and its shares are not comparable. Version 1
 had no `idle_inside` and no `idle_placed`, and its `share_with_idle` put
 every idle lap outside. It holds
 counts only: `retired`, `inside`, `inside_masked`, `idle_skipped`,
@@ -1143,7 +1164,8 @@ Other choices:
   over an excluded one would keep the credit that the exclusion takes away.
 - Two relocations at one address are refused.
 - Two sections with the same bytes at one address count an instruction
-  once. A call target there excludes the functions of both.
+  once. A call target there excludes the functions of both, because its
+  instruction is the code of both.
 - The image is read big-endian (z64). A byte-swapped or little-endian
   cartridge image is refused.
 - A record that counts no instruction, or has no `idle_skipped`, is refused.
@@ -1234,8 +1256,12 @@ from retire records alone, before the bus log of that issue exists.
     the section whose retired words span it, or else to the caller's
     section when it lies within 0x40000 bytes of them.
   - `call_elsewhere`: the address of a recorded call target, in a section
-    that ran other code at that address. The reader excludes a function
-    by a call target's address, whatever ran there. Only a function that
+    that ran other code at that address. The reader excluded a function
+    by a call target's address, whatever ran there, until its version 3.
+    It now needs the target's instruction to be the function's code, so
+    these starts are needed only where the two sections hold the same
+    code at the target by the reader's test. The builder still adds them
+    all. Only a function that
     holds a retired word which a rule above placed in its section is
     split so. Excluding another costs only common words that ran
     elsewhere at its addresses and that no rule placed: the reader
@@ -1325,8 +1351,11 @@ Known limits:
 - **`call_elsewhere` starts are the reader's rule, not the program's.**
   Where many overlays that ran share addresses they can be a large part
   of the starts, and a key that lists real functions lacks them. A map
-  without them loses those functions to the reader's exclusion. Only a
-  reader that excludes by section as well as address ends that.
+  without them lost those functions to the reader's exclusion by
+  address. The reader's version 3 excludes by the target's instruction
+  and no longer needs most of them. The builder has not changed: it
+  still adds them, and the share in its own summary still excludes by
+  address alone, which is never above the reader's.
 - **A function that only returns, after a second return, is lost** when
   it follows a function that has no second return in a section whose
   compiler leaves them: the sweep then takes the function for the
