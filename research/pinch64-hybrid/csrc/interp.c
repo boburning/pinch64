@@ -205,24 +205,30 @@ int hybrid_interpret(Ctx *c) {
 // takes a width-to-height ratio in a3, or the left and right edges in a1 and
 // a2. Scale them by 4/3 and leave the routine itself to the interpreter. The
 // guest's memory and time stay as they are. When the first word needs the
-// reference step, control may come here again before it is done, with the same
-// stack, return address and results: those are not scaled twice.
+// reference step, or its exception returns to it, control comes here again
+// before it is done. `widened` is that word's address until then, so that one
+// call is not scaled twice.
+static _Thread_local u64 widened;
+
 static int widen(Ctx *c, u32 first, u32 last) {
-  static _Thread_local u64 done[3];
-  static _Thread_local u32 result;
-  if (done[0] == c->pc && done[1] == c->r[29] && done[2] == c->r[31] &&
-      result == (u32)c->r[last]) return INTERPRET;
+  static _Thread_local u64 stack, caller;
+  static _Thread_local u32 result[2];
+  if (widened == c->pc && stack == c->r[29] && caller == c->r[31] &&
+      result[0] == (u32)c->r[first] && result[1] == (u32)c->r[last]) return INTERPRET;
   for (u32 n = first; n <= last; n++) {
     const u32 bits = (u32)c->r[n];
     float value;
     memcpy(&value, &bits, 4);
     value *= 4.0f / 3.0f;
-    memcpy(&result, &value, 4);
-    c->r[n] = sx(result);
+    u32 scaled;
+    memcpy(&scaled, &value, 4);
+    c->r[n] = sx(scaled);
   }
-  done[0] = c->pc;
-  done[1] = c->r[29];
-  done[2] = c->r[31];
+  widened = c->pc;
+  stack = c->r[29];
+  caller = c->r[31];
+  result[0] = (u32)c->r[first];
+  result[1] = (u32)c->r[last];
   return INTERPRET;
 }
 int hybrid_widen_ratio(Ctx *c) { return widen(c, 7, 7); }
@@ -241,6 +247,7 @@ static int run_burst(Ctx *c, Region (*find)(void *, u32)) {
     c->interpreted++;
   }
   arrive(c, c->pc);
+  if (widened && c->pc == widened + 4) widened = 0; // The reference stepped it.
   for (;;) {
     if (c->left <= 0) return QUANTUM;
     const u32 pa = place_of(c, c->pc);
@@ -261,7 +268,9 @@ static int run_burst(Ctx *c, Region (*find)(void *, u32)) {
       if (why == STEP) return STEP;
       if (why == NEXT) continue;
     }
+    const u64 at = c->pc, before = completed(c);
     const int why = hybrid_interpret(c);
+    if (at == widened && completed(c) != before) widened = 0;
     if (why != NEXT) return why;
   }
 }

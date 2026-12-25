@@ -107,7 +107,7 @@ pub fn look(field: u64, read: impl FnOnce() -> Option<Vec<u8>>) {
             let Some(words) = ram.get(at..at + signature.words.len()) else {
                 continue;
             };
-            let entry = 0x8000_0000 | 4 * at as u32;
+            let entry = 0x8000_0000 | (4 * at as u32);
             if !signature.matches(words) || !known.insert((entry, words.to_vec())) {
                 continue;
             }
