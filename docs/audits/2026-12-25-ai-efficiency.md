@@ -121,8 +121,9 @@ whose definitions are long. We did not decompose it by test.
   It is being applied late.
 - **Proposal.** Make a delivery boundary the normal stopping point. After the
   handoff is on the issue, start the next unrelated slice in a new session.
-  Otherwise compact, especially before a wait likely to exceed an hour. Trial an
-  automatic compaction threshold near 200K tokens for lead sessions.
+  Otherwise compact, especially before a wait likely to exceed an hour. We also
+  suggested automatic compaction near 200K tokens. **The maintainer declined that on
+  December 25, so the automatic setting stays as it is.**
 - **Benefit.** Compacting 300K tokens to about 80K should repay itself after roughly
   20 requests on the cheaper frontier tier and 35–40 on the dearer one (estimated from
   list weights, with a 4–8K-token summary, not tested). Halving every context
@@ -130,12 +131,8 @@ whose definitions are long. We did not decompose it by test.
   also add compaction and rereading. Treat that as scale, not as a forecast.
 - **Quality.** Less stale context and better handoffs. The risk is losing an
   unrecorded decision, so the checkpoint comes first.
-- **Cost.** One or two sentences of policy and one client setting. No upkeep.
-- **Runners.** Claude documents
-  [`CLAUDE_CODE_AUTO_COMPACT_WINDOW`](https://code.claude.com/docs/en/env-vars);
-  local and cloud both accept environment variables, but we did not test it.
-  Codex documents [`model_auto_compact_token_limit`](https://developers.openai.com/codex/config-reference)
-  for local use. Its cloud support is unverified.
+- **Cost.** One or two sentences of policy. No upkeep.
+- **Runners.** All four. Starting fresh or compacting by hand needs no setting.
 - **Validate.** On about ten comparable deliveries, compare usage per merged PR,
   repeated file reads, review findings and rework. Revert if rework rises.
 
@@ -176,12 +173,15 @@ whose definitions are long. We did not decompose it by test.
 - **Evidence.** Of 39 observed delegations, 38 named no model, so nearly all used the
   lead's. Eighteen set high effort, all for review. In our test, every tier answered three
   repository questions correctly on the main points
-  ([section 5](#5-experimental-results)). Repricing the dearer frontier tier's
+  ([section 5](#5-experimental-results)). The dearer frontier tier led only 5 of
+  35 sessions, and one long session made 77% of its usage. Repricing that tier's
   tokens at the other's rates lowers all measured usage by 11% (derived ceiling:
   it assumes the same tokens and the same result).
 - **Proposal.** Name a cheaper tier when delegating a bounded lookup, log summary or
   mechanical collection whose answer can be checked. Use the dearer frontier tier
-  as a deliberate choice for hard investigations. Keep frontier models and
+  as a deliberate choice for hard investigations, and return to the other tier when
+  the work turns to delivery (agreed by the maintainer on December 25). It is already
+  the exception. The gap is staying on it after the hard part ends. Keep frontier models and
   high effort for guest behavior, architecture, difficult debugging and review.
 - **Quality.** Do not delegate a lookup small enough to run directly. TurnCost
   found that handing work to a cheaper model raised cost in half its settings.
@@ -233,12 +233,14 @@ whose definitions are long. We did not decompose it by test.
 - **Proposal.** Keep the useful part and drop the history. Run it in a fresh session,
   less often if the maintainer agrees, from selected reads. Report only exceptions.
   Dependency failures already belong to
-  [triage](../DEPENDENCIES.md#triage-and-ownership), so retire the check if that covers them.
-- **Benefit.** A fresh cloud session starts near 93K tokens and does not grow from day
-  to day. The estimated cost is roughly half of a recent run and a third of one before
-  the last compaction. Weekly runs save more.
-- **Quality.** A less frequent check can delay a finding by days. Failed main runs
-  still have a delivery owner. **Cost.** One schedule change.
+  [triage](../DEPENDENCIES.md#triage-and-ownership), so retire the check if that covers them. The maintainer approved a fresh session
+  for each run on December 25.
+- **Benefit.** A fresh session does not grow from day to day. From a 93K-token start, the
+  estimated cost is roughly half of a recent run and a third of one before the last
+  compaction. A first test began at 39K tokens but had no repository access, so it
+  completed only the upstream check. The switch waits for the repository to be attached.
+- **Quality.** A fresh session cannot read the project thread's private files, so it reports
+  a stale dashboard instead of refreshing it and does not merge or close anything. **Cost.** One schedule change.
 - **Runners.** A Claude cloud schedule only.
 - **Validate.** Over a month, no failure or stale claim found late because of the change.
 
@@ -374,15 +376,13 @@ Keep the current ownership model. Change how sessions move through it.
 
 | When | Action | Owner and route | Done when |
 | --- | --- | --- | --- |
-| Now | Choose the default lead tier and trial automatic compaction near 200K tokens | Maintainer, client settings | Setting recorded for each runner that supports it |
+| Now | Move long sessions off the dearer frontier tier once their hard question is settled | Maintainer and session leads | New delivery sessions start on the other tier |
 | Now | Fix the two helper gaps (F6) | One tooling PR, medium review | Tests pass and both commands work in Claude cloud |
-| Now | Run the health check in a fresh session, or fold it into dependency triage | Maintainer | Schedule changed or a reason kept |
+| Now | Attach the repository to the new health check schedule, test it, then stop the old one | Maintainer | One complete run from a fresh session |
 | Next | Add one wake source per PR head, delivery-boundary handoff, cheap-tier lookup and formatting before push | One small `DEVELOPMENT.md` change, high review | A few sentences replace or sharpen existing ones |
 | Next | Trial the restricted reviewer on five paired reviews | #641 | Equal material findings, or removed |
 | Later | Move tool mechanics out of `DEVELOPMENT.md` | Ordinary documentation work, high review | Every safeguard mapped |
 | Later | Repeat the measurement once, after about 100 more merged PRs | Whoever revisits this audit | Section 8 comparison recorded here or in a successor |
-
-Do the settings before the policy text. If the settings solve F1, less text is needed.
 
 ## 8. Measurement and regression strategy
 
@@ -436,12 +436,12 @@ one ordinary issue if it is not delivered directly.
 
 | Question | Answer |
 | --- | --- |
-| More complexity than it removes? | The net is two settings, a few sentences and one trial file. F5 and F7 reduce what exists. Drop anything that needs upkeep. |
+| More complexity than it removes? | The net is a few sentences and one trial file. F5 and F7 reduce what exists. Drop anything that needs upkeep. |
 | Shifting usage between agents? | Possible in F3 and F4. The measure therefore counts lead, delegated and review usage together. |
 | Confusing cached with eliminated tokens? | No. Cached reads are counted at their list weight and are the largest cost. |
 | Less visible output, more hidden work? | Reasoning is included in output. Repeated reads and rework are guardrails for F1. |
 | Sacrificing independent review? | No. Reviewer count, depth and independence stay. The restricted reviewer must match findings first. |
-| Outdated model limits? | The 200K trial is about cost and focus, not capacity. It should be dropped if weights or caching change. |
+| Outdated model limits? | The advice is about cost and focus, not capacity. Revisit it if weights or caching change. |
 | Still valuable as models improve? | Smaller state, fewer wakes and good handoffs should be. Tier advice will age first. |
 | Simpler deterministic answer? | Used in F2 and F6. F5 may reduce to existing triage. |
 | Is measuring dearer than the waste? | A dashboard would be. One later comparison uses existing records. |
@@ -457,6 +457,6 @@ one ordinary issue if it is not delivered directly.
 - Three sessions began before December 18, so usage per PR slightly mixes periods.
 - Agent purpose was inferred from its short task description.
 - Usage per PR includes research and unmerged work. It does not measure value.
-- Section 5's tests are small. Compaction, wake and reviewer proposals have not been
+- Section 5's tests are small. Session length, wake and reviewer proposals have not been
   tested on real deliveries.
 - Low main failures and no reverts show stability, not absence of defects.
