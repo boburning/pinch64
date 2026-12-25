@@ -275,8 +275,11 @@ def score(record, sections, image):
             if pc in record["target_addresses"]:
                 interior.update(span for span in active if span[0] != pc)
         elif (pc, word) in pairs_given:
-            interior.update(span for span, how in found if span[0] != pc and (
-                how is not None or could_hold(span[2], pc, word)))
+            # Without bytes there the function has no code to enter,
+            # whatever relocation the map states.
+            interior.update(span for span, how in found if span[0] != pc
+                            and stored(span[2], pc) is not None
+                            and (how is not None or could_hold(span[2], pc, word)))
         placed.append((pc, count, found))
     excluded = interior & reached
 

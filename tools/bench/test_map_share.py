@@ -321,6 +321,10 @@ class Share(unittest.TestCase):
         # g's first word alone is credited: its last two are not there.
         self.assertEqual(scored(ori, ori | 0x1234, cut=ROM + 0x14),
                          ([5, 0, 0, 15, 0, 0], [3, 1, 0]))
+        # A stated relocation does not change that. The word under it is
+        # counted as unverified, as anywhere, and g is not excluded.
+        self.assertEqual(scored(ori, ori | 0x1234, (("R_MIPS_32", G + 4, 0),), cut=ROM + 0x14),
+                         ([5, 0, 0, 10, 5, 0], [3, 1, 0]))
 
     def test_a_target_excludes_only_the_overlay_whose_code_retired_there(self):
         # Overlay A holds f and g at ROM 0x100. Overlay B holds eight

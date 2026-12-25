@@ -1103,7 +1103,8 @@ them on December 25, 2026, as [recorded on #1891](https://github.com/boburning/p
   keep a function by leaving out a relocation either. The function's
   bytes also count when they differ from the instruction only in a field
   that some relocation type could cover on that instruction kind, stated
-  or not. A section without bytes at the target is not hit. Where two
+  or not. A section without bytes at the target is not hit, whatever relocation
+  the map states there. Where two
   overlays share an address, a target inside one excludes the other's
   function only when the two hold the same code there by this test. So a
   `lui`, a jump or a load that differs only in its address field still
