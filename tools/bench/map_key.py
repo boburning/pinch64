@@ -53,7 +53,8 @@ tool's:
 - Names. A library function with a name is compared with the name of
   each start that matches it. A name that `map_build.py` generates is
   unknown. Any wrong name fails the check.
-- Modules. This rule is not among those the owner accepted. A start that
+- Modules. The owner accepted this rule on December 25, 2026, with a
+  repeat counted once. A start that
   no function with an address matches is compared with the modules. It
   fits a module function when the image holds each of the function's
   words at the start, where a word with a field may differ in the bits
