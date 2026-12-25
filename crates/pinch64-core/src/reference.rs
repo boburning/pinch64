@@ -2280,6 +2280,13 @@ impl Machine {
         if transfer.write && transfer.register == 10 {
             self.flat_mapping_changed();
         }
+        #[cfg(feature = "flat-runtime")]
+        if matches!(
+            (transfer.write, transfer.register),
+            (false, 1) | (_, 9 | 13) | (true, 12)
+        ) {
+            self.outside_cop0()?;
+        }
         let affects_interrupts =
             transfer.write && matches!(transfer.register, 12 | 13) && self.cpu_stall.is_some();
         let rcp_interrupt =
@@ -2387,6 +2394,10 @@ impl Machine {
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
         self.flat_mapping_changed();
+        #[cfg(feature = "flat-runtime")]
+        if matches!(operation, TlbOperation::WriteRandom) {
+            self.outside_cop0()?;
+        }
         self.cop0
             .as_mut()
             .expect("TLB instructions require COP0")
@@ -3424,6 +3435,19 @@ impl Machine {
             if !coherent {
                 self.charge_base_read(physical);
             }
+            #[cfg(feature = "flat-runtime")]
+            let word = if self.leaves_cpu(physical, 4) {
+                let mut bytes = [0; 4];
+                self.outside_load(physical, &mut bytes, |machine, bytes| {
+                    let word = machine.read_uncached_word(address, physical, access)?;
+                    bytes.copy_from_slice(&word.to_be_bytes());
+                    Ok(())
+                })?;
+                u32::from_be_bytes(bytes)
+            } else {
+                self.read_uncached_word(address, physical, access)?
+            };
+            #[cfg(not(feature = "flat-runtime"))]
             let word = self.read_uncached_word(address, physical, access)?;
             let displaced_row = self
                 .rdram_range(physical, 4)
@@ -3498,6 +3522,16 @@ impl Machine {
             let line = self.cached_data_line(address, physical, access)?;
             let bytes = line.read(physical);
             self.observe_load(physical, &bytes);
+            return Ok(u32::from_be_bytes(bytes));
+        }
+        #[cfg(feature = "flat-runtime")]
+        if self.leaves_cpu(physical, 4) {
+            let mut bytes = [0; 4];
+            self.outside_load(physical, &mut bytes, |machine, bytes| {
+                let word = machine.read_uncached_word(address, physical, access)?;
+                bytes.copy_from_slice(&word.to_be_bytes());
+                Ok(())
+            })?;
             return Ok(u32::from_be_bytes(bytes));
         }
         self.read_uncached_word(address, physical, access)
@@ -3706,6 +3740,22 @@ impl Machine {
     fn write_word(&mut self, address: VirtualAddress, value: u32) -> Result<(), ExecutionExit> {
         let access = Access::Store;
         let mapped = self.data_address(address, 4, access)?;
+        #[cfg(feature = "flat-runtime")]
+        if self.leaves_cpu(mapped.physical, 4) {
+            return self.outside_store(mapped.physical, &value.to_be_bytes(), |machine| {
+                machine.write_mapped_word(address, mapped, value)
+            });
+        }
+        self.write_mapped_word(address, mapped, value)
+    }
+
+    #[inline(always)]
+    fn write_mapped_word(
+        &mut self,
+        address: VirtualAddress,
+        mapped: TranslatedAddress,
+        value: u32,
+    ) -> Result<(), ExecutionExit> {
         let TranslatedAddress { physical, cached } = mapped;
         let layout = self.rdram_map();
         if cached || layout.range(physical, 4).is_some() || layout.unanswered(physical, 4) {
@@ -3917,7 +3967,7 @@ impl Machine {
         if transfer.access == Access::Load {
             let loads_word_sign = transfer.width == 4 && lanes.start == 4;
             let cached = mapped.cached;
-            self.read_ram_bytes(address, mapped, &mut bytes[lanes])?;
+            self.read_merged_bytes(address, mapped, &mut bytes[lanes])?;
             if cached {
                 self.charge_load_interlock(register);
             }
@@ -3931,9 +3981,33 @@ impl Machine {
                 },
             );
         } else {
+            #[cfg(feature = "flat-runtime")]
+            if self.leaves_cpu(mapped.physical, lanes.len()) {
+                let bytes = &bytes[lanes];
+                self.outside_store(mapped.physical, bytes, |machine| {
+                    machine.store_unconditional(address, mapped, bytes)
+                })?;
+                return Ok(InstructionFlow::Sequential);
+            }
             self.store_unconditional(address, mapped, &bytes[lanes])?;
         }
         Ok(InstructionFlow::Sequential)
+    }
+
+    #[inline(always)]
+    fn read_merged_bytes(
+        &mut self,
+        address: VirtualAddress,
+        mapped: TranslatedAddress,
+        bytes: &mut [u8],
+    ) -> Result<(), ExecutionExit> {
+        #[cfg(feature = "flat-runtime")]
+        if self.leaves_cpu(mapped.physical, bytes.len()) {
+            return self.outside_load(mapped.physical, bytes, |machine, bytes| {
+                machine.read_ram_bytes(address, mapped, bytes)
+            });
+        }
+        self.read_ram_bytes(address, mapped, bytes)
     }
 
     fn merge_location(
@@ -4127,6 +4201,24 @@ impl Machine {
         address: VirtualAddress,
         mapped: TranslatedAddress,
     ) -> Result<[u8; WIDTH], ExecutionExit> {
+        #[cfg(feature = "flat-runtime")]
+        if self.leaves_cpu(mapped.physical, WIDTH) {
+            let mut bytes = [0; WIDTH];
+            self.outside_load(mapped.physical, &mut bytes, |machine, bytes| {
+                bytes.copy_from_slice(&machine.read_mapped_data::<WIDTH>(address, mapped)?);
+                Ok(())
+            })?;
+            return Ok(bytes);
+        }
+        self.read_mapped_data(address, mapped)
+    }
+
+    #[inline(always)]
+    fn read_mapped_data<const WIDTH: usize>(
+        &mut self,
+        address: VirtualAddress,
+        mapped: TranslatedAddress,
+    ) -> Result<[u8; WIDTH], ExecutionExit> {
         if matches!(WIDTH, 1 | 2) && !mapped.cached {
             // PI starts its two halfwords at the halfword-aligned address.
             // The CPU still extracts a lane using the original address.
@@ -4211,6 +4303,23 @@ impl Machine {
         value: u64,
     ) -> Result<(), ExecutionExit> {
         let mapped = self.data_address(address, WIDTH, Access::Store)?;
+        #[cfg(feature = "flat-runtime")]
+        if self.leaves_cpu(mapped.physical, WIDTH) {
+            let bytes = value.to_be_bytes();
+            return self.outside_store(mapped.physical, &bytes[8 - WIDTH..], |machine| {
+                machine.write_mapped_data::<WIDTH>(address, mapped, value)
+            });
+        }
+        self.write_mapped_data::<WIDTH>(address, mapped, value)
+    }
+
+    #[inline(always)]
+    fn write_mapped_data<const WIDTH: usize>(
+        &mut self,
+        address: VirtualAddress,
+        mapped: TranslatedAddress,
+        value: u64,
+    ) -> Result<(), ExecutionExit> {
         let bus_word = PhysicalAddress(mapped.physical.0 & !1);
         let save = self.cartridge_save.as_ref();
         let cartridge_pio = self.pi.is_some()
@@ -4500,6 +4609,10 @@ impl Machine {
             ri.forget_read_row(range.start);
         }
         crate::hidden_rdram::transfer(self.hidden_rdram.as_mut(), &self.ram, range);
+        #[cfg(feature = "flat-runtime")]
+        if let Some(hidden) = self.hidden_rdram.as_mut() {
+            hidden.was_cpu_store();
+        }
     }
 
     fn execute_linked_transfer(
@@ -4515,12 +4628,16 @@ impl Machine {
                 let mapped = self.linked_address(address, width, access)?;
                 let ll_addr = mapped.physical.0 >> 4;
                 let cached = mapped.cached;
+                #[cfg(feature = "flat-runtime")]
+                let answers = self.pi.is_some() || self.leaves_cpu(mapped.physical, 4);
+                #[cfg(not(feature = "flat-runtime"))]
+                let answers = self.pi.is_some();
                 let value = if width == 4
                     && !mapped.cached
-                    && self.pi.is_some()
+                    && answers
                     && Pi::upper_cartridge_pio_word(mapped.physical)
                 {
-                    u64::from(self.read_uncached_word(address, mapped.physical, access)?)
+                    u64::from(self.read_word(address, mapped)?)
                 } else {
                     self.check_linked_ram(address, &mapped, width, access)?;
                     let mut bytes = [0; 8];

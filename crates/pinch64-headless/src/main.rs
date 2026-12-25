@@ -234,6 +234,11 @@ struct InputArgs {
 
 #[derive(Subcommand)]
 enum CartridgeAction {
+    /// Research only: replay a log made with PINCH64_BUS_LOG on a machine
+    /// without devices, and compare the state at each of its checkpoints.
+    /// PINCH64_HYBRID and its settings choose the engine, as for a run.
+    #[cfg(feature = "hybrid")]
+    BusReplay { log: PathBuf },
     /// Report normalized identity, header fields and player hardware choices without booting.
     ///
     /// Automatic byte-order detection supports the standard PI timing signature.
@@ -828,6 +833,13 @@ fn main() -> ExitCode {
         }
         Some(Command::Cartridge { action }) => {
             let result = match *action {
+                #[cfg(feature = "hybrid")]
+                CartridgeAction::BusReplay { log } => {
+                    pinch64_hybrid::bus::replay(&log).map(|matched| {
+                        println!("{matched:?}");
+                        ExitCode::SUCCESS
+                    })
+                }
                 CartridgeAction::Inspect { image } => {
                     inspect_cartridge(&image).map(|()| ExitCode::SUCCESS)
                 }

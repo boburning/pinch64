@@ -67,7 +67,7 @@ runs on the unchanged core. From then on:
 | Interleaving | The CPU runs a slice of up to 3,072 ticks (`PINCH64_HYBRID_SLICE`), ending early at a timer, video line, interrupt, transfer completion or audio buffer end. Then the RSP runs to the same time, then the devices due by then act. An instruction that needs the reference step first brings the RSP and the devices to the CPU's time, and ends the slice. One that only the CPU can see does neither, unless it lets a waiting interrupt in: a read of Count, a word move of Index, EntryLo0, EntryLo1, PageMask, EntryHi, Status or EPC, TLBR, TLBWI, TLBP, ERET, a refused COP1 operation, and a load or store of MI_INTR_MASK. |
 | RSP | 1.5 ticks for each word (`PINCH64_HYBRID_RSP`, in half ticks), with no pipeline or stalls. SP DMA copies at once and is never busy. |
 | Memory | Coherent. Neither cache holds data, so CACHE only checks its address and changes the line records. |
-| FPU | Bit-exact results and exceptions, except that Inexact is not maintained. |
+| FPU | Bit-exact results and exceptions, except for Inexact. While its exception is off, no operation sets its cause or flag, whether this crate or a reference step runs it. FCSR then does not depend on which of them did. |
 | Drawing | Deferred RDP output never changes guest time. An access that needs it pauses the burst, the host draws, and the same slice goes on. |
 | Interrupts | Sampled between slices and before an instruction that brings the devices to the CPU's time, so at most one slice late. One that a write to Status or MI_INTR_MASK lets in ends the slice there. |
 | Snapshots | All guest state is in the machine, including whether the runtime has taken over. A snapshot carries no prepared code and resumes without it. A build with the feature refuses snapshots from one without it. |
@@ -134,6 +134,27 @@ the runtime may have been at fault, so the next try waits longer. `src/auto.rs`
 has the numbers. It does not notice a game that goes on drawing something wrong.
 Moves are reported on standard error.
 
+## Bus log and replay
+
+`PINCH64_BUS_LOG=FILE` writes what the CPU gets from outside it to a new file or
+a named pipe, from where the runtime takes over, with a checkpoint after every
+field. `reference/flat/bus.rs` in the core says what is in it. The log orders
+everything by retired instructions, not by guest time. It holds the game's
+memory, so keep that of a private game private. It cannot follow a kiosk reset.
+
+```sh
+PINCH64_BUS_LOG=FILE PINCH64_HYBRID=interpret pinch64 cartridge run --render ROM --fields N
+PINCH64_HYBRID=interpret pinch64 cartridge bus-replay FILE
+```
+
+The replay has a CPU and RDRAM and no devices. It must reach every checkpoint
+with the same registers, COP0, TLB and RDRAM. It stops at the first that
+differs, or at an instruction that asks the outside for something else, and
+names the position, the PC and what differs. Only the build that wrote a log
+reads it. A checkpoint leaves out hidden RDRAM, which the CPU cannot read,
+guest time, and the interrupt lines in Cause, which are inputs. A difference
+that the guest undoes before the next checkpoint is not seen.
+
 ## Tests
 
 ```sh
@@ -170,6 +191,12 @@ out separately, and that a machine which never had the runtime goes on from the
 handed-back state the same way. A second guest runs from mapped memory.
 Neither draws, and neither uses the cartridge, controllers or sound while it
 changes machines.
+`tests/replay.rs` logs a guest that uses the RSP, SP DMA, timer interrupts and
+system calls. The replay must compute the answer that is worked out in the
+test. It also stops after every few instructions, in delay slots as well.
+Logs with one input changed, removed, repeated or moved, and with correct
+digests, must fail where the change matters. Damaged and cut logs must fail
+too.
 `tests/polls.rs` compares waits with laps passed against the same words run
 one at a time, for several word costs and slice lengths. Its programs
 include laps that only look idle: ones that count, store, use a vector or

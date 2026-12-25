@@ -70,6 +70,37 @@ EACH(SLOT)
 static const Slot slots[128] = {EACH(NAME)};
 #undef NAME
 
+// Give W, a transfer of KIND at PC, its effects and TARGET. Returns whether
+// its slot runs.
+AI int transfer(Ctx *c, u64 *r, u32 w, int kind, u64 pc, u64 *target) {
+  *target = pc + 8;
+  switch (kind) {
+    case COND:
+    case LIKELY:
+      if (!taken(c, r, w, pc)) return kind == COND;
+      *target = pc + 4 + ((u64)(s64)(int16_t)w << 2);
+      return 1;
+    case JUMP:
+    case JUMP_LINK:
+      *target = ((pc + 4) & ~0x0fffffffull) | ((w & 0x03ffffff) << 2);
+      if (kind == JUMP_LINK) r[31] = pc + 8;
+      return 1;
+    default: {
+      *target = r[(w >> 21) & 31];
+      const u32 rd = (w >> 11) & 31;
+      if (kind == JUMP_REG_LINK) SETR(rd, pc + 8);
+      return 1;
+    }
+  }
+}
+
+// Whether W, a transfer of KIND at PC to TARGET with its slot at Q, only waits
+// for an interrupt.
+AI int idles(u32 w, int kind, u64 pc, u64 target, const u8 *q) {
+  return target == pc && kind != LIKELY && q && be32(q) == 0 &&
+         (w == 0x1000ffff || kind == JUMP);
+}
+
 // Run W, the word at PC and at P in RAM, with its delay slot. OPEN: nothing
 // guards its page.
 AI int step(Ctx *c, u64 *r, u64 *at, u32 w, const u8 *p, s64 *spent, int open) {
@@ -102,30 +133,10 @@ AI int step(Ctx *c, u64 *r, u64 *at, u32 w, const u8 *p, s64 *spent, int open) {
     next = fetch(c, pc + 4);
     if (UNLIKELY(c->publish)) return STEP;
   }
-  u64 target = pc + 8;
-  int run_slot = 1;
-  switch (kind) {
-    case COND:
-    case LIKELY:
-      if (taken(c, r, w, pc)) target = pc + 4 + ((u64)(s64)(int16_t)w << 2);
-      else run_slot = kind == COND;
-      break;
-    case JUMP:
-    case JUMP_LINK:
-      target = ((pc + 4) & ~0x0fffffffull) | ((w & 0x03ffffff) << 2);
-      if (kind == JUMP_LINK) r[31] = pc + 8;
-      break;
-    default: {
-      target = r[(w >> 21) & 31];
-      const u32 rd = (w >> 11) & 31;
-      if (kind == JUMP_REG_LINK) SETR(rd, pc + 8);
-    }
-  }
+  u64 target;
+  const int run_slot = transfer(c, r, w, kind, pc, &target);
   const u8 *q = run_slot ? next : 0;
-  if (target == pc && kind != LIKELY && q && be32(q) == 0 &&
-      (w == 0x1000ffff || kind == JUMP)) {
-    return IDLE;
-  }
+  if (idles(w, kind, pc, target, q)) return IDLE;
   ++*spent;
   fetched(c, (u32)pc, (u32)(p - c->ram));
   if (run_slot) {
@@ -236,18 +247,59 @@ static int widen(Ctx *c, u32 first, u32 last) {
 int hybrid_widen_ratio(Ctx *c) { return widen(c, 7, 7); }
 int hybrid_widen_edges(Ctx *c) { return widen(c, 5, 6); }
 
+// The instruction in a live delay slot. Returns 0 to refuse.
+static int run_slot_alone(Ctx *c) {
+  const u8 *p = fetch(c, c->pc);
+  const u32 w = p ? be32(p) : 0;
+  if (!p || branch_kind(w) != NOT_BRANCH || !op(c, c->r, w, 1)) return 0;
+  c->slot = 0;
+  c->left--;
+  fetched(c, (u32)c->pc, (u32)(p - c->ram));
+  c->pc = c->resume_pc;
+  c->interpreted++;
+  return 1;
+}
+
+static int run_single(Ctx *c) {
+  if (c->slot) return run_slot_alone(c) ? QUANTUM : STEP;
+  const u64 pc = c->pc;
+  const u8 *p = fetch(c, pc);
+  if (!p) return STEP;
+  const u32 w = be32(p);
+  const int kind = branch_kind(w);
+  if (kind == NOT_BRANCH) {
+    if (!op(c, c->r, w, 1)) return STEP;
+    c->pc = pc + 4;
+  } else {
+    if (kind == REFUSED || ((w >> 26) == 0x11 && !c->cop1)) return STEP;
+    u64 target;
+    if (transfer(c, c->r, w, kind, pc, &target)) {
+      if (target == pc && idles(w, kind, pc, target, fetch(c, pc + 4))) return IDLE;
+      if (c->publish) return STEP;
+      c->slot = 1;
+      c->branch_pc = pc;
+      c->resume_pc = target;
+      c->pc = pc + 4;
+    } else {
+      c->pc = target;
+    }
+  }
+  c->left--;
+  fetched(c, (u32)pc, (u32)(p - c->ram));
+  c->interpreted++;
+  return QUANTUM;
+}
+
+// Run one instruction, for a caller that must stop after it. The slot of a
+// branch is the next instruction. No wait for a next word is counted.
+int hybrid_single(Ctx *c) {
+  const int why = run_single(c);
+  return c->publish ? PUBLISH : why;
+}
+
 // `find` returns a region whose words match RDRAM now, or null.
 static int run_burst(Ctx *c, Region (*find)(void *, u32)) {
-  if (c->slot) {
-    const u8 *p = fetch(c, c->pc);
-    const u32 w = p ? be32(p) : 0;
-    if (!p || branch_kind(w) != NOT_BRANCH || !op(c, c->r, w, 1)) return STEP;
-    c->slot = 0;
-    c->left--;
-    fetched(c, (u32)c->pc, (u32)(p - c->ram));
-    c->pc = c->resume_pc;
-    c->interpreted++;
-  }
+  if (c->slot && !run_slot_alone(c)) return STEP;
   arrive(c, c->pc);
   if (widened && c->pc == widened + 4) widened = 0; // The reference stepped it.
   for (;;) {

@@ -927,6 +927,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         );
         session.set_flat_request(pinch64_hybrid::request_size());
         session.set_flat_waits_for_rsp(std::env::var_os("PINCH64_HYBRID_RSP_WAITS").is_some());
+        if let Some(log) = pinch64_hybrid::bus::log_from_environment()? {
+            if options.paks.has_snap_station() {
+                return Err("PINCH64_BUS_LOG cannot follow a kiosk reset".into());
+            }
+            session.attach_bus_log(log);
+        }
     }
     // A movie's presses replace the options, which clap refuses with it.
     let mut presses = if movie_presses.is_empty() {
@@ -1432,6 +1438,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         };
         #[cfg(not(feature = "native-cpu"))]
         let outcome = session.run_field_observing_exceptions(ports, observe);
+        #[cfg(feature = "hybrid")]
+        pinch64_hybrid::unmeasured(|| session.checkpoint_bus_log());
         let ai_activity = session.take_ai_activity().map(Box::new);
         // Drain the capture every request so it never fills and drops frames.
         let batches = session.take_audio();
@@ -2050,6 +2058,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     {
         if let Some(stats) = session.flat_stats() {
             eprintln!("hybrid machine: {stats:?}");
+        }
+        if let Some(log) = session.detach_bus_log() {
+            match log.finish() {
+                Ok(summary) => eprintln!("bus log: {summary:?}"),
+                Err(error) => problems.push(format!("PINCH64_BUS_LOG: {error}")),
+            }
         }
         pinch64_hybrid::report_thread_cpu();
     }

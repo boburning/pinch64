@@ -10,6 +10,7 @@
 //! `pinch64_core::flat` for the execution contract.
 
 pub mod auto;
+pub mod bus;
 mod cache;
 mod prepare;
 pub mod region;
@@ -86,6 +87,7 @@ struct Ctx {
 unsafe extern "C" {
     fn hybrid_widen_ratio(context: *mut Ctx) -> i32;
     fn hybrid_widen_edges(context: *mut Ctx) -> i32;
+    fn hybrid_single(context: *mut Ctx) -> i32;
     fn hybrid_burst(
         context: *mut Ctx,
         find: unsafe extern "C" fn(*mut c_void, u32) -> Option<RegionFn>,
@@ -817,7 +819,13 @@ impl FlatEngine for Hybrid {
         unsafe { (*code).stale = &raw mut context.stale };
         // SAFETY: every pointer above covers the ranges `sem.h` indexes: RDRAM
         // addresses come from map entries, which name only installed pages.
-        let exit = unsafe { hybrid_burst(&raw mut context, find) };
+        let exit = unsafe {
+            if burst.single {
+                hybrid_single(&raw mut context)
+            } else {
+                hybrid_burst(&raw mut context, find)
+            }
+        };
         burst.pc = context.pc;
         burst.left = context.left;
         burst.fills = context.fills;

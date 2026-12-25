@@ -266,6 +266,7 @@ struct Bench {
     /// A physical address that deferred RDP output would change.
     deferred: usize,
     engine: Hybrid,
+    single: bool,
     hidden: Vec<u8>,
     written: Vec<u64>,
     map: Vec<u32>,
@@ -299,6 +300,7 @@ impl Bench {
                 ..Options::default()
             }),
             directory,
+            single: false,
             status: CU1 | FR,
             deferred: usize::MAX,
             hidden: vec![0; RAM / 2],
@@ -340,6 +342,7 @@ impl Bench {
             cop1: self.status & CU1 != 0,
             fast_fp,
             full_fpr: self.status & FR != 0,
+            single: self.single,
         };
         let exit = self.engine.burst(&mut burst);
         let waited =
@@ -739,6 +742,52 @@ fn interpreted_integer_code_matches_the_reference() {
 #[test]
 fn interpreted_floating_point_matches_the_reference() {
     against_reference(false, true, 400, 10);
+}
+
+/// One instruction at a time, with the slot of a branch still to come, as the
+/// reference does it.
+#[test]
+fn single_instructions_match_the_reference() {
+    let mut rng = Rng(11);
+    let mut bench = Bench::new(false, None);
+    bench.single = true;
+    let (mut ran, mut slots) = (0, 0);
+    for round in 0..400 {
+        bench.status = rng.pick(&[CU1 | FR, CU1 | FR, CU1, FR]);
+        let words = without_cache(&program(&mut rng, CODE, round % 2 == 1));
+        let mut ram = vec![0; RAM];
+        ram.iter_mut().for_each(|byte| *byte = rng.value() as u8);
+        write(&mut ram, CODE & 0x1fff_ffff, &words);
+        let mut probe = start(&mut rng, &ram, CODE);
+        loop {
+            let mut expected = probe.clone();
+            let (exit, count, _) = bench.burst(&mut probe, 1);
+            match exit {
+                FlatExit::Idle => break,
+                FlatExit::Step => assert_eq!(count, 0),
+                _ => assert_eq!((exit, count), (FlatExit::Quantum, 1)),
+            }
+            let report = expected.run_reference(bench.status, 1);
+            if exit == FlatExit::Step {
+                probe = expected;
+                if report.exit != ExecutionExit::BudgetExhausted {
+                    break;
+                }
+                continue;
+            }
+            assert_eq!(report.retired, 1);
+            ran += 1;
+            slots += u32::from(probe.slot.is_some());
+            for probe in [&mut probe, &mut expected] {
+                probe.fcsr &= !INEXACT;
+            }
+            assert!(probe == expected, "{words:08x?} at {:x}", expected.pc);
+        }
+    }
+    assert!(
+        ran > 5000 && slots > 300,
+        "{ran} instructions, {slots} slots"
+    );
 }
 
 #[test]

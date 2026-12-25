@@ -43,6 +43,10 @@ pub(crate) struct HiddenRdram {
     /// Pages written other than by a research engine's burst.
     #[cfg(feature = "flat-runtime")]
     other: Vec<u64>,
+    /// The bytes of those writes, for a log of what enters the CPU. Its own
+    /// stores by a reference step are taken out again.
+    #[cfg(feature = "flat-runtime")]
+    outside: Option<Vec<Range<usize>>>,
 }
 
 impl HiddenRdram {
@@ -55,6 +59,8 @@ impl HiddenRdram {
             identity_view: false,
             #[cfg(feature = "flat-runtime")]
             other: vec![0; pages.div_ceil(64)],
+            #[cfg(feature = "flat-runtime")]
+            outside: None,
         }
     }
 
@@ -62,6 +68,28 @@ impl HiddenRdram {
     pub(crate) fn record_other(&mut self, range: Range<usize>) {
         for page in range.start / WRITTEN_PAGE_BYTES..range.end.div_ceil(WRITTEN_PAGE_BYTES) {
             self.other[page / 64] |= 1 << (page % 64);
+        }
+        if let Some(outside) = &mut self.outside {
+            outside.push(range);
+        }
+    }
+
+    /// Begin or end keeping the bytes that [`Self::record_other`] is told of.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn watch_outside_writes(&mut self, watch: bool) {
+        self.outside = watch.then(Vec::new);
+    }
+
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn take_outside_writes(&mut self) -> Vec<Range<usize>> {
+        self.outside.as_mut().map_or_else(Vec::new, std::mem::take)
+    }
+
+    /// The last write recorded was the CPU's own.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn was_cpu_store(&mut self) {
+        if let Some(outside) = &mut self.outside {
+            outside.pop();
         }
     }
 
