@@ -54,7 +54,10 @@ folder** shows it in the file manager.
 ### Try a profile beside the application
 
 This is [optional portable mode](../../docs/IMPLEMENTATION_PLAN.md#optional-portable-mode).
-It is not qualified on the packages yet.
+Moving a copy, adopting a profile and updating from Preview 14 to 15 and back
+[were checked](https://github.com/boburning/pinch64/issues/41#issuecomment-8073901049)
+on the Windows and Linux packages. A Windows computer that never had developer
+tools is untested.
 
 Start the player with `--portable`, or put a file named `pinch64-portable.txt`
 beside the application to do the same at every start. What is in the file does

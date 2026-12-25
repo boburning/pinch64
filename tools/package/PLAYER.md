@@ -62,6 +62,28 @@ in `%LOCALAPPDATA%\Pinch64` on Windows. On Linux it looks in
 `$XDG_DATA_HOME/Pinch64` or, by default, `~/.local/share/Pinch64`. If you
 already use one of those folders, a normal launch can update it.
 
+## Keep everything in one folder
+
+In portable mode Pinch64 keeps its profile beside the application, so you can
+move both together. Put the application in a folder of its own and create an
+empty file named `pinch64-portable.txt` there: beside `pinch64.exe`, beside the
+AppImage, or beside the `bin` folder of the Linux archive. If Windows hides file
+extensions, check that the name isn't `pinch64-portable.txt.txt`. Then start
+Pinch64 without `--profile`. Saves and settings go into `Pinch64-profile` in
+that folder. Pinch64 copies nothing from a profile you already have.
+
+Close Pinch64 before you move the folder or copy it as a backup. Games inside it
+move along. Files outside it have to stay where they are. Moving was tested on
+one computer, also to another Windows drive. Taking the folder to another
+computer, or between Windows and Linux, is untested. Deleting the folder deletes
+your saves too.
+
+To update, close Pinch64 and copy the whole folder as a backup. Extract the new
+version to a new folder, or put the new AppImage in one. Move `Pinch64-profile`,
+`pinch64-portable.txt` and your games there before you start it. To go back,
+make another backup and move them to the old version the same way. Save in the
+game first, because a save state may not load in another version.
+
 ## Play and return
 
 Choose **Open game** on Home. On Windows and X11 (including XWayland),
