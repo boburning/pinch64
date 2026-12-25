@@ -2112,7 +2112,7 @@ fn an_answer_below_the_last_visible_row_comes_into_sight_once() {
     let visible = |text: &str| {
         ElementHandle::find_by_accessible_label(&ui, text).any(|line| {
             let top = line.absolute_position().y - list.absolute_position().y;
-            line.size().height > 20.
+            line.size().height > 0.
                 && top >= -1.
                 && top + line.size().height <= list.size().height + 1.
         })
@@ -2154,11 +2154,13 @@ fn an_answer_below_the_last_visible_row_comes_into_sight_once() {
     });
     settle();
     assert!(visible(opens));
-    // Also where the longer caption takes another line.
+    // Also where the longer caption takes another line, and where the
+    // answer has only one.
     for (width, height, text) in [
         (420., 400., 22.),
         (640., 480., 28.),
         (800., 600., 28.),
+        (1060., 690., 13.),
         (1060., 690., 14.),
         (1060., 690., 40.),
     ] {
@@ -2181,7 +2183,15 @@ fn an_answer_below_the_last_visible_row_comes_into_sight_once() {
             ..Default::default()
         });
         settle();
-        assert!(visible(opens), "{width}×{height} at {text}");
+        let lines: Vec<_> = ElementHandle::find_by_accessible_label(&ui, opens)
+            .map(|line| (line.absolute_position(), line.size()))
+            .collect();
+        assert!(
+            visible(opens),
+            "{width}×{height} at {text}: {lines:?} in {:?} {:?}",
+            list.absolute_position(),
+            list.size()
+        );
     }
     ui.set_text_size(35.);
     ui.window().set_size(LogicalSize::new(420., 400.));

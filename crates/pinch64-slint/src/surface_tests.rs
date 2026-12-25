@@ -4507,7 +4507,7 @@ fn open_with_row_on_home() {
             OpenWithState::Nowhere,
             OpenWithStep::Refused,
             open,
-            "Your desktop doesn’t accept Pinch64 for N64 files. If you removed it from “Open with” before, add it there again.",
+            "Your desktop doesn’t accept Pinch64 for N64 files. This can come from removing it from “Open with” before.",
         ),
         (
             OpenWithState::Other,

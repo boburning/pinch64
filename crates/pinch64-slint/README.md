@@ -309,6 +309,11 @@ desktop write that down in `~/.config/mimeapps.list`, where it stays. It uses th
 desktop's own tools `gio`, from GLib, and `update-desktop-database`, from
 `desktop-file-utils`. Without them it changes nothing and says so.
 
+If Home says that your desktop doesn’t accept Pinch64, you may have removed it
+from **Open with** before. Then `~/.config/mimeapps.list` names
+`io.github.boburning.pinch64.desktop` under `[Removed Associations]`. Delete that
+name there and press the button again.
+
 It asks GLib what opens N64 files now, like the file managers of GNOME, Xfce, MATE
 and Cinnamon. KDE decides in its own way: if several other applications open N64
 files there and you never chose one, check afterwards which one is the default.

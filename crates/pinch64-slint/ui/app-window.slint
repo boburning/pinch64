@@ -314,7 +314,7 @@ export component AppWindow inherits Window {
         : root.open-with.step == OpenWithStep.removed ? @tr("Your file manager no longer lists Pinch64 for N64 files.")
         : root.open-with.step == OpenWithStep.no-tools ? @tr("Nothing was changed, because system tools are missing. Install desktop-file-utils and GLib’s gio command, then try again.")
         : root.open-with.step == OpenWithStep.default-not-kept ? @tr("Pinch64 wasn’t added, because the application that opens N64 files now wouldn’t have stayed the default.")
-        : root.open-with.step == OpenWithStep.refused ? @tr("Your desktop doesn’t accept Pinch64 for N64 files. If you removed it from “Open with” before, add it there again.")
+        : root.open-with.step == OpenWithStep.refused ? @tr("Your desktop doesn’t accept Pinch64 for N64 files. This can come from removing it from “Open with” before.")
         : root.open-with.step == OpenWithStep.failed ? @tr("Couldn’t change which applications open N64 files. Check the folder {}", root.open-with.folder)
         : "";
     in property <image> game-image;
