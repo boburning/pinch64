@@ -2554,6 +2554,7 @@ fn rewind_never_goes_back_past_saved_progress() {
     for go in moves {
         play_on(&mut active, &exchange, 90);
         go(&mut active, &exchange);
+        assert_eq!(active.rewind.newest(), None);
         play_on(&mut active, &exchange, 1);
         assert_eq!(
             hold_rewind(&mut active, &exchange).stopped,
