@@ -1422,13 +1422,9 @@ impl Progress {
     /// Once per guest request. A pause or a storage retry cannot finish a save.
     pub(crate) fn follow_game_card(&mut self, session: &CartridgeSession) {
         if self.game_card_mounted()
-            && let Some(activity) = self
-                .game_card
-                .as_mut()
-                .and_then(|card| card.activity.as_mut())
             && let Some(bytes) = session.controller_pak()
         {
-            activity.follow(bytes);
+            self.game_card.as_mut().unwrap().follow(bytes);
         }
     }
 
@@ -1440,12 +1436,7 @@ impl Progress {
             return Some(StateResult::RestartFailed);
         };
         // A structurally valid empty directory can be between two notes.
-        if self
-            .game_card
-            .as_ref()
-            .and_then(|card| card.activity.as_ref())
-            .is_some_and(pinch64_host::PakActivity::awaiting_note)
-        {
+        if self.game_card.as_ref().unwrap().awaiting_note() {
             return Some(StateResult::RestartPakBusy);
         }
         (!pinch64_host::AutoPak::can_mount_card(session.cartridge_sha256(), bytes))
@@ -1659,7 +1650,15 @@ impl Progress {
             }
         };
         match session.change_pak(port, change) {
-            Ok(_) => {
+            Ok(removed) => {
+                if port == 0 && self.game_card_mounted() {
+                    self.game_card.as_mut().unwrap().remove(removed);
+                } else if choice == PakChoice::GameCard {
+                    self.game_card
+                        .as_mut()
+                        .unwrap()
+                        .reinsert(session.controller_pak().unwrap());
+                }
                 self.controller_paks[port] = incoming;
                 if choice == PakChoice::NoPak {
                     PakResult::Removed

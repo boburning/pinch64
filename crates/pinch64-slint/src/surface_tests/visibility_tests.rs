@@ -520,6 +520,53 @@ fn save_warning_leaves_room_to_act_and_stays_named_while_scrolling() {
 }
 
 #[test]
+fn a_pak_save_refusal_shows_how_to_resume_on_a_compact_desktop() {
+    let ui = compact();
+    ui.set_text_size(16.);
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        showing: true,
+        ready: true,
+        has_state: true,
+        undo: true,
+        question: Question::Restart,
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    draw(&ui);
+    // The list would scroll the instruction away if Restart regained focus.
+    ui.set_progress(ProgressView {
+        question: Question::None,
+        status: PointStatus::RestartPakBusy,
+        focus: Intent::Back,
+        ..ui.get_progress()
+    });
+    draw(&ui);
+    let text = "The game didn’t restart. Resume play to finish saving to the Controller Pak.";
+    let notice = ElementHandle::find_by_accessible_label(&ui, text)
+        .next()
+        .unwrap();
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let y = notice.absolute_position().y - list.absolute_position().y;
+    assert!(y >= -1. && y + notice.size().height <= list.size().height + 1.);
+    let back = "Back to pause menu";
+    inside(&ui, back);
+    assert_eq!(button(&ui, back).accessible_description().unwrap(), text);
+    keystroke(&ui, Key::Return);
+    assert_eq!(requests.take(), [Intent::Back]);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn a_fast_retry_stays_visible_when_the_warning_rewraps() {
     let ui = compact();
     ui.set_text_size(56.);

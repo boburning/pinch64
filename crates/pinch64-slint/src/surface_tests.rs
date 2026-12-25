@@ -3215,23 +3215,6 @@ fn desktop_controls_on_the_semantic_backend() {
     });
     button(&ui, "Restart game…").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::Restart);
-    ui.set_progress(ProgressView {
-        status: PointStatus::RestartPakBusy,
-        focus: Intent::Restart,
-        ..ui.get_progress()
-    });
-    let saving = "The game didn’t restart. Resume play to let the Controller Pak save finish, then try again.";
-    assert!(
-        ElementHandle::find_by_accessible_label(&ui, saving)
-            .next()
-            .is_some()
-    );
-    assert_eq!(
-        button(&ui, "Restart game…")
-            .accessible_description()
-            .unwrap(),
-        saving
-    );
     // The first page offers where the game ended last, unless a card
     // warning comes first.
     let showing = ui.get_progress();

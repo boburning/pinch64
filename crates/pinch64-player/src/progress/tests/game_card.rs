@@ -173,10 +173,8 @@ fn dedicated_conflict_blocks_exit_and_invalid_guest_directory_blocks_restart() {
     assert!(!paths.data.exists());
 }
 
-#[test]
-fn a_save_in_free_pages_stays_with_the_dedicated_card_until_the_game_finishes() {
+fn writing_game_card(root: &Scratch) -> (CartridgeSession, Progress, PathBuf) {
     use crate::progress::game_card;
-    let root = scratch("game-card-writing");
     let profile = root.0.join("profile");
     let game = root.0.join("image.z64");
     fs::write(&game, cartridge_bytes(0)).unwrap();
@@ -185,6 +183,7 @@ fn a_save_in_free_pages_stays_with_the_dedicated_card_until_the_game_finishes() 
     // Use the measured Free64Doom v0.23 identity with authored Pak bytes.
     let hex = "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe";
     let (paths, digest) = game_card::named(&profile, hex).unwrap();
+    let data = paths.data.clone();
     let (_, binding) = game_card::open(paths, &profile, &game, &[], digest, Some(42)).unwrap();
     progress.game_card = Some(binding);
     assert_eq!(
@@ -199,10 +198,21 @@ fn a_save_in_free_pages_stays_with_the_dedicated_card_until_the_game_finishes() 
         .reset_with_media(None, Some(Accessory::ControllerPak(Box::new(pending))))
         .unwrap();
     progress.follow_game_card(&session);
-    let busy = Some(StateResult::RestartPakBusy);
-    assert_eq!(progress.restart_refusal(&session), busy);
+    assert_eq!(
+        progress.restart_refusal(&session),
+        Some(StateResult::RestartPakBusy)
+    );
     progress.sync(&session).unwrap();
-    assert_eq!(create_card(&profile, 99), Ok(1));
+    (session, progress, data)
+}
+
+#[test]
+fn a_save_in_free_pages_stays_with_the_dedicated_card_until_the_game_finishes() {
+    let root = scratch("game-card-writing");
+    let (mut session, mut progress, _) = writing_game_card(&root);
+    let pending = *session.controller_pak().unwrap();
+    let busy = Some(StateResult::RestartPakBusy);
+    assert_eq!(create_card(&progress.profile, 99), Ok(1));
     assert_eq!(
         progress.change_pak(&mut session, 0, PakChoice::NoPak, 0),
         PakResult::Removed
@@ -233,6 +243,32 @@ fn a_save_in_free_pages_stays_with_the_dedicated_card_until_the_game_finishes() 
     }
     assert_eq!(progress.restart_refusal(&session), busy);
     progress.follow_game_card(&session);
+    assert_eq!(progress.restart_refusal(&session), None);
+}
+
+#[test]
+fn reinserting_a_card_with_a_completed_note_allows_restart_immediately() {
+    let root = scratch("game-card-complete");
+    let (mut session, mut progress, data) = writing_game_card(&root);
+    let mut pending = *session.controller_pak().unwrap();
+    // Between removal and reinsertion another session can complete a save
+    // on the very same card. Check the bytes just inserted before resuming.
+    assert_eq!(
+        progress.change_pak(&mut session, 0, PakChoice::NoPak, 0),
+        PakResult::Removed
+    );
+    for table in [0x100, 0x200] {
+        pending[table + 11] = 1; // Page 5 ends the one-page note.
+        pending[table + 1] -= 2;
+    }
+    pending[0x300..0x30a].copy_from_slice(b"\0\0\0AE5\0\x05\x02\x03");
+    pending[0x310..0x318].copy_from_slice(&[0x1f, 0x2b, 0x1e, 0x1e, 0x1d, 0x28, 0x28, 0x26]);
+    fs::write(&data, pending).unwrap();
+    assert_eq!(
+        progress.change_pak(&mut session, 0, PakChoice::GameCard, PORTS),
+        PakResult::Inserted
+    );
+    assert_eq!(*session.controller_pak().unwrap(), pending);
     assert_eq!(progress.restart_refusal(&session), None);
 }
 
