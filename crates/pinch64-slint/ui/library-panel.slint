@@ -74,6 +74,16 @@ export component LibraryPanel inherits Rectangle {
 
     // Rows change while files are checked. Their selection follows the game.
     private property <bool> searched;
+    // What asked for a file or folder. It is off meanwhile, and the list to
+    // choose in takes the focus from it.
+    private property <LibraryAction> asked: LibraryAction.show;
+    changed enabled => {
+        if (!root.enabled) { return; }
+        if (root.asked == LibraryAction.choose-folder) { choose.focus(); }
+        if (root.asked == LibraryAction.add-picture) { cover-button.focus(); }
+        root.asked = LibraryAction.show;
+    }
+
     changed key => {
         if (root.searched) {
             root.searched = false;
@@ -274,6 +284,7 @@ export component LibraryPanel inherits Rectangle {
                         changed pressed => { self.late = false; }
                         clicked => {
                             if (!self.late) {
+                                root.asked = self.shown ? LibraryAction.show : LibraryAction.add-picture;
                                 root.action(self.shown ? LibraryAction.remove-picture : LibraryAction.add-picture, list.current-item, root.key);
                             }
                         }
@@ -325,7 +336,10 @@ export component LibraryPanel inherits Rectangle {
                         caption: @tr("Choose folder…");
                         description: root.chosen ? root.library.folder : root.hint;
                         enabled: root.enabled;
-                        clicked => { root.action(LibraryAction.choose-folder, 0, root.key); }
+                        clicked => {
+                            root.asked = LibraryAction.choose-folder;
+                            root.action(LibraryAction.choose-folder, 0, root.key);
+                        }
                     }
                     again := WrappedButton {
                         viewport: scroll.bounds;

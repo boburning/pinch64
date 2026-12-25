@@ -11,6 +11,7 @@ use pinch64_player::{Action, Export, Observation, PakChoice, Pending, Phase, Pro
 use slint::{ComponentHandle, SharedString, winit_030::WinitWindowAccessor};
 
 use super::Desktop;
+use super::folders;
 use crate::{AppWindow, CopyResult, CopyStatus, Intent, PlayerMessages};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -183,7 +184,8 @@ impl Desktop {
         title: SharedString,
         finish: impl FnOnce(&mut Self, &AppWindow, Option<PathBuf>) + 'static,
     ) -> Result<(), CopyStatus> {
-        if !ui.window().has_winit_window() {
+        let gamepad = ui.get_by_gamepad();
+        if !gamepad && !ui.window().has_winit_window() {
             return Err(CopyStatus::NoPicker);
         }
         let mut desktop = state.borrow_mut();
@@ -191,18 +193,15 @@ impl Desktop {
         desktop.menu.invalidate();
         desktop.publish_keys();
         desktop.project(ui);
+        drop(desktop);
 
         // Keep the native parent alive while the portal or system chooser
         // has its raw handle. An accepted Close invalidates any selection.
-        let title = title.to_string();
         let parent = ui.clone_strong();
         let weak = Rc::downgrade(state);
-        let task = slint::spawn_local(async move {
-            let folder = rfd::AsyncFileDialog::new()
-                .set_parent(&parent.window().window_handle())
-                .set_title(title)
-                .pick_folder()
-                .await;
+        let task = Self::spawn_asker(state, gamepad, async move {
+            let folder =
+                folders::pick_folder(&weak, &parent, gamepad, title, folders::Want::Folder).await;
             let Some(state) = weak.upgrade() else { return };
             let mut desktop = state.borrow_mut();
             desktop.picking = false;
@@ -211,11 +210,12 @@ impl Desktop {
             // Closing a native picker must never authorize ending the game
             // or a fresh attempt to write conflicting profile saves.
             if !std::mem::take(&mut desktop.closing) {
-                finish(&mut desktop, &parent, folder.map(|f| f.path().to_owned()));
+                finish(&mut desktop, &parent, folder);
             }
             desktop.observe(&parent, false);
         });
         if task.is_err() {
+            let mut desktop = state.borrow_mut();
             desktop.picking = false;
             desktop.publish_keys();
             return Err(CopyStatus::PickerFailed);

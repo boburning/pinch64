@@ -80,6 +80,7 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                 || ui.get_showing_controls()
                 // The list of games takes the arrows, and its page the rest.
                 || ui.get_library().showing
+                || ui.get_folders().showing
                 || ui.get_report().step != crate::ReportStep::Closed
                 || progress.question != crate::Question::None
                 || matches!(

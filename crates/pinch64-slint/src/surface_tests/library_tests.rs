@@ -842,13 +842,11 @@ fn a_gamepad_finds_the_games_folder_without_the_systems_window() {
     // An action for rows that were replaced does nothing.
     ui.invoke_folder_action(crate::FolderAction::Up, 0, "1".into());
     assert_eq!(ui.get_folders().folder, new.to_str().unwrap());
-    // Back leaves the folder in use as it was.
+    // Back leaves the folder in use as it was, on the button that asked.
     press(MenuCommand::TogglePause);
     assert!(!ui.get_folders().showing);
     assert_eq!(ui.get_library().folder, old.to_str().unwrap());
 
-    press(MenuCommand::Next);
-    press(MenuCommand::Next);
     press(MenuCommand::Activate);
     ready(&old);
     ui.invoke_folder_action(crate::FolderAction::Up, 0, ui.get_folders().key);
@@ -864,7 +862,7 @@ fn a_gamepad_finds_the_games_folder_without_the_systems_window() {
     assert_eq!(ui.get_library().folder, new.to_str().unwrap());
     assert_eq!(rows(&ui), ["Beta.z64"]);
 
-    // The search field starts empty again, and so does what it found.
+    // The page behind keeps its search.
     ui.invoke_library_search("nothing like it".into());
     assert!(rows(&ui).is_empty());
     ui.set_by_gamepad(true);
@@ -872,7 +870,7 @@ fn a_gamepad_finds_the_games_folder_without_the_systems_window() {
     ui.set_by_gamepad(false);
     ready(&new);
     press(MenuCommand::TogglePause);
-    assert_eq!(rows(&ui), ["Beta.z64"]);
+    assert!(ui.get_library().searching && rows(&ui).is_empty());
 
     // A folder that is gone says so, and Up still leads out of it.
     std::fs::remove_dir_all(&new).unwrap();
@@ -913,5 +911,102 @@ fn a_gamepad_finds_the_games_folder_without_the_systems_window() {
     }
     assert_eq!(use_it(), Some(false));
     assert!(ui.get_folder_rows().row_count() > 0);
+    app::Desktop::finish(app).unwrap();
+}
+
+#[test]
+fn a_gamepad_opens_a_file_from_home_and_from_game_setup() {
+    use crate::FolderStatus;
+    use pinch64_player::{MenuCommand, Pending, Phase};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let games = directory.path().join("games");
+    std::fs::create_dir_all(games.join("more")).unwrap();
+    std::fs::create_dir(&profile).unwrap();
+    for name in ["bad.z64", "Fix.BPS", "notes.txt"] {
+        std::fs::write(games.join(name), b"nothing").unwrap();
+    }
+    pinch64_player::save_folder(&profile, &games, None).unwrap();
+    let (ui, app) = connect(&profile);
+    let press = |command| {
+        app::menu::navigate(&ui, Phase::Home, Pending::None, vec![command]);
+        settle();
+    };
+    let files = || {
+        until(&ui, "the folder is read", || {
+            ui.get_folders().status == FolderStatus::Ready
+        });
+        assert!(ui.get_folders().showing && ui.get_screen().modal);
+        ui.get_folder_rows()
+            .iter()
+            .map(|row| row.text.to_string())
+            .collect::<Vec<_>>()
+    };
+
+    // Home starts on Open game. Back leaves the list, on the same button.
+    for _ in 0..2 {
+        press(MenuCommand::Activate);
+        assert_eq!(files(), ["more (folder)", "bad.z64"]);
+        assert!(shows(&ui, "1 file to choose"));
+        press(MenuCommand::TogglePause);
+        assert!(!ui.get_folders().showing && !ui.get_screen().modal);
+    }
+
+    // A patch, and then the game for it. Cancelling the second one opens
+    // nothing and goes back to the row that asked.
+    button(&ui, "Game setup…").invoke_accessible_default_action();
+    settle();
+    ui.set_by_gamepad(true);
+    ui.invoke_setup_action(
+        crate::SetupAction::OpenPatched,
+        0,
+        crate::SetupChoice::Auto,
+        ui.get_setup().key,
+    );
+    ui.set_by_gamepad(false);
+    for _ in 0..2 {
+        assert_eq!(files(), ["more (folder)", "Fix.BPS"]);
+        let patch = ui.get_folders().title;
+        press(MenuCommand::ScrollDown);
+        press(MenuCommand::Activate);
+        assert_eq!(files(), ["more (folder)", "bad.z64"]);
+        assert_ne!(ui.get_folders().title, patch);
+        press(MenuCommand::TogglePause);
+        assert!(!ui.get_folders().showing && !ui.get_screen().modal);
+        assert_eq!(ui.get_screen().status, "");
+        // Nothing scrolled to that row yet, so one press only shows it.
+        press(MenuCommand::Activate);
+        press(MenuCommand::Activate);
+    }
+    files();
+    press(MenuCommand::TogglePause);
+    ui.invoke_setup_action(
+        crate::SetupAction::Back,
+        0,
+        crate::SetupChoice::Auto,
+        ui.get_setup().key,
+    );
+    settle();
+
+    // The file that is chosen opens.
+    ui.set_by_gamepad(true);
+    ui.invoke_request(Intent::OpenGame);
+    ui.set_by_gamepad(false);
+    files();
+    press(MenuCommand::ScrollDown);
+    press(MenuCommand::Activate);
+    assert!(!ui.get_folders().showing);
+    assert_eq!(ui.get_game_name(), "bad.z64");
+    until(&ui, "the open fails", || !ui.get_screen().status.is_empty());
+    assert!(!ui.get_screen().modal);
+
+    // Closing the window with the list open waits for no choice.
+    ui.set_by_gamepad(true);
+    ui.invoke_request(Intent::OpenGame);
+    ui.set_by_gamepad(false);
+    files();
+
     app::Desktop::finish(app).unwrap();
 }

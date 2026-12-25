@@ -21,6 +21,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, StandardListViewItem, VecMod
 
 use super::Desktop;
 use super::artwork::Pictures;
+use super::folders::{self, Want};
 use super::launch::GameOpen;
 use crate::{AppWindow, LibraryAction, LibraryStatus, LibraryView, PictureState, PlayerMessages};
 
@@ -255,6 +256,10 @@ impl Library {
         self.readable
     }
 
+    pub(super) fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
     pub(super) fn showing(&self) -> bool {
         self.view.showing
     }
@@ -359,7 +364,7 @@ impl Library {
         self.arrange();
     }
 
-    pub(super) fn choose(&mut self, profile: &Path, folder: PathBuf) {
+    fn choose(&mut self, profile: &Path, folder: PathBuf) {
         let folder = pinch64_player::settle(profile, &folder);
         match pinch64_player::save_folder(profile, &folder, self.folder.as_deref()) {
             // Replaced, though storage did not confirm it. A lost choice only
@@ -716,9 +721,9 @@ impl Desktop {
         row: i32,
         key: &str,
     ) {
-        let mut desktop = state.borrow_mut();
-        let desktop = &mut *desktop;
-        if desktop.closing || desktop.picking || desktop.folders.showing() {
+        let mut borrowed = state.borrow_mut();
+        let desktop = &mut *borrowed;
+        if desktop.closing || desktop.picking {
             return;
         }
         if action == LibraryAction::Show {
@@ -756,8 +761,9 @@ impl Desktop {
                     }
                     Some(row) => {
                         if let Some(game) = desktop.library.can_add_picture(row) {
-                            Self::choose_picture(state, desktop, ui, game);
-                            desktop.publish_keys();
+                            drop(borrowed);
+                            Self::choose_picture(state, ui, game);
+                            return;
                         }
                     }
                 }
@@ -776,101 +782,114 @@ impl Desktop {
                     desktop.open(ui, game.path, None, GameOpen::Listed);
                 }
             }
-            // A gamepad can't work the system's window.
-            LibraryAction::ChooseFolder if ui.get_by_gamepad() => {
-                // The search field goes away, so what it left out comes back.
-                desktop.library.search("");
-                desktop.folders.show(desktop.library.folder.clone());
-            }
             LibraryAction::ChooseFolder => {
-                Self::choose_folder(state, desktop, ui);
-                desktop.publish_keys();
+                drop(borrowed);
+                Self::choose_folder(state, ui);
+                return;
             }
         }
         desktop.observe(ui, false);
     }
 
-    fn choose_picture(
-        state: &Rc<RefCell<Self>>,
-        desktop: &mut Self,
-        ui: &AppWindow,
-        game: [u8; 32],
-    ) {
-        if !ui.window().has_winit_window() {
-            desktop
-                .library
-                .refuse_picture(game, LibraryStatus::NoPicker);
+    fn choose_picture(state: &Rc<RefCell<Self>>, ui: &AppWindow, game: [u8; 32]) {
+        let refuse =
+            move |library: &mut Library| library.refuse_picture(game, LibraryStatus::NoPicker);
+        let Some(gamepad) = Self::start_picking(state, ui, refuse) else {
             return;
-        }
-        desktop.picking = true;
+        };
         let parent = ui.clone_strong();
         let weak = Rc::downgrade(state);
         let text = ui.global::<PlayerMessages>();
         let (title, kind) = (text.get_picture_title(), text.get_picture_files());
-        let task = slint::spawn_local(async move {
-            let file = rfd::AsyncFileDialog::new()
-                .set_parent(&parent.window().window_handle())
-                .set_title(title.as_str())
-                .add_filter(kind.as_str(), &["png", "jpg", "jpeg", "PNG", "JPG", "JPEG"])
-                .pick_file()
-                .await;
-            let Some(state) = weak.upgrade() else { return };
-            let mut desktop = state.borrow_mut();
-            let desktop = &mut *desktop;
-            desktop.picking = false;
-            if let Some(file) = file
-                && !desktop.closing
-                && desktop.library.showing()
-            {
-                desktop.library.trouble = None;
-                desktop.library.picture_troubles.remove(&game);
-                desktop.library.pictures.add(game, file.path().to_owned());
-            }
-            desktop.publish_keys();
-            desktop.observe(&parent, false);
+        let task = Self::spawn_asker(state, gamepad, async move {
+            let file = if gamepad {
+                let formats = vec!["png", "jpg", "jpeg"];
+                folders::ask(&weak, &parent, title, Want::File(formats)).await
+            } else {
+                rfd::AsyncFileDialog::new()
+                    .set_parent(&parent.window().window_handle())
+                    .set_title(title.as_str())
+                    .add_filter(kind.as_str(), &["png", "jpg", "jpeg", "PNG", "JPG", "JPEG"])
+                    .pick_file()
+                    .await
+                    .map(|file| file.path().to_owned())
+            };
+            Self::finish_picking(&weak, &parent, |desktop| {
+                if let Some(file) = file {
+                    desktop.library.trouble = None;
+                    desktop.library.picture_troubles.remove(&game);
+                    desktop.library.pictures.add(game, file);
+                }
+            });
         });
         if task.is_err() {
-            desktop.picking = false;
-            desktop
-                .library
-                .refuse_picture(game, LibraryStatus::NoPicker);
+            Self::refuse_picking(state, ui, refuse);
         }
     }
 
-    fn choose_folder(state: &Rc<RefCell<Self>>, desktop: &mut Self, ui: &AppWindow) {
-        if !ui.window().has_winit_window() {
-            desktop.library.refuse(LibraryStatus::NoPicker);
+    fn choose_folder(state: &Rc<RefCell<Self>>, ui: &AppWindow) {
+        let refuse = |library: &mut Library| library.refuse(LibraryStatus::NoPicker);
+        let Some(gamepad) = Self::start_picking(state, ui, refuse) else {
             return;
-        }
-        desktop.picking = true;
+        };
         let parent = ui.clone_strong();
         let weak = Rc::downgrade(state);
         let title = ui.global::<PlayerMessages>().get_library_title();
-        let task = slint::spawn_local(async move {
-            let folder = rfd::AsyncFileDialog::new()
-                .set_parent(&parent.window().window_handle())
-                .set_title(title.as_str())
-                .pick_folder()
-                .await;
-            let Some(state) = weak.upgrade() else { return };
-            let mut desktop = state.borrow_mut();
-            let desktop = &mut *desktop;
-            desktop.picking = false;
-            if let Some(folder) = folder
-                && !desktop.closing
-                && desktop.library.showing()
-            {
-                desktop
-                    .library
-                    .choose(&desktop.profile, folder.path().to_owned());
-            }
-            desktop.publish_keys();
-            desktop.observe(&parent, false);
+        let task = Self::spawn_asker(state, gamepad, async move {
+            let folder =
+                folders::pick_folder(&weak, &parent, gamepad, title, folders::Want::GamesFolder)
+                    .await;
+            Self::finish_picking(&weak, &parent, |desktop| {
+                if let Some(folder) = folder {
+                    desktop.library.choose(&desktop.profile, folder);
+                }
+            });
         });
         if task.is_err() {
-            desktop.picking = false;
-            desktop.library.refuse(LibraryStatus::NoPicker);
+            Self::refuse_picking(state, ui, refuse);
         }
+    }
+
+    /// Whether a gamepad asked, unless there is no window to choose in.
+    fn start_picking(
+        state: &Rc<RefCell<Self>>,
+        ui: &AppWindow,
+        refuse: impl Fn(&mut Library),
+    ) -> Option<bool> {
+        let gamepad = ui.get_by_gamepad();
+        if !gamepad && !ui.window().has_winit_window() {
+            Self::refuse_picking(state, ui, refuse);
+            return None;
+        }
+        let mut desktop = state.borrow_mut();
+        desktop.picking = true;
+        desktop.publish_keys();
+        desktop.observe(ui, false);
+        Some(gamepad)
+    }
+
+    fn refuse_picking(state: &Rc<RefCell<Self>>, ui: &AppWindow, refuse: impl Fn(&mut Library)) {
+        let mut desktop = state.borrow_mut();
+        desktop.picking = false;
+        refuse(&mut desktop.library);
+        desktop.publish_keys();
+        desktop.observe(ui, false);
+    }
+
+    /// Use the choice, unless the player left meanwhile.
+    fn finish_picking(
+        state: &std::rc::Weak<RefCell<Self>>,
+        ui: &AppWindow,
+        choose: impl FnOnce(&mut Self),
+    ) {
+        let Some(state) = state.upgrade() else { return };
+        let mut desktop = state.borrow_mut();
+        desktop.picking = false;
+        if !desktop.closing && desktop.library.showing() {
+            choose(&mut desktop);
+        }
+        desktop.publish_keys();
+        desktop.observe(ui, false);
     }
 }
 

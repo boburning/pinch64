@@ -640,6 +640,11 @@ impl Desktop {
         !self.ask_to_lose()
     }
 
+    /// The menu asks about progress that can't be written.
+    pub(super) fn losing(&self) -> bool {
+        self.rooms.view.losing
+    }
+
     /// The player was asked and ends the game without its progress.
     pub(super) fn gives_up(&self) -> bool {
         self.rooms.lose
@@ -1282,6 +1287,24 @@ mod tests {
             let state = state.upgrade().unwrap();
             Desktop::room_action(&state, &ui.unwrap(), action, &text);
         });
+        // A gamepad gets the list, and Back returns to the row that asked.
+        rig.ui.set_by_gamepad(true);
+        rig.press("Join the game at 192.168.1.9:4100…");
+        for _ in 0..2 {
+            settle();
+            assert!(rig.ui.get_folders().showing);
+            let title = rig.ui.global::<RoomMessages>().get_join_title();
+            assert_eq!(rig.ui.get_folders().title, title);
+            rig.tap(Key::Escape);
+            settle();
+            assert!(!rig.ui.get_folders().showing);
+            assert_eq!(rig.ui.get_room().step, RoomStep::Finding);
+            rig.tap(Key::Return);
+        }
+        settle();
+        rig.tap(Key::Escape);
+        settle();
+        rig.ui.set_by_gamepad(false);
         rig.press("Join the game at 192.168.1.9:4100…");
         let failed = rig.ui.global::<RoomMessages>().get_no_picker();
         assert_eq!(rig.ui.get_room().note, failed);
@@ -1643,6 +1666,62 @@ mod tests {
             assert_eq!(desktop.told.0, text.get_not_copied());
         }
         assert_eq!(folder.path().read_dir().unwrap().count(), 0);
+        rig.finish();
+    }
+
+    #[test]
+    fn the_folder_list_gives_way_to_the_room() {
+        let rig = Rig::new();
+        let pauses = std::cell::Cell::new(0);
+        let see = |phase: Phase| {
+            if phase == Phase::Playing {
+                pauses.update(|over| over + 1);
+            }
+            let room = RoomView {
+                pauses: pauses.get(),
+                keeps: true,
+                unkept: true,
+                paused: (phase == Phase::Paused).then_some(Asked::Here),
+                ..RoomView::default()
+            };
+            rig.see(phase, Pending::None, Problem::None, Some(room));
+            settle();
+        };
+        let ask = || {
+            rig.ui.set_by_gamepad(true);
+            rig.press("Copy progress…");
+            rig.ui.set_by_gamepad(false);
+            // Asking took the state of the real player, which has no room.
+            see(Phase::Paused);
+            assert!(rig.ui.get_folders().showing && rig.app.borrow().picking);
+        };
+        let pad = |command| {
+            crate::app::menu::navigate(&rig.ui, Phase::Paused, Pending::None, vec![command]);
+            settle();
+        };
+        let closed = || !rig.ui.get_folders().showing && !rig.app.borrow().picking;
+        see(Phase::Playing);
+        see(Phase::Paused);
+        ask();
+        // The other player goes on, and the game gets the keys.
+        see(Phase::Playing);
+        assert!(closed() && !rig.ui.get_room().menu);
+        rig.ui.invoke_focus_game();
+        assert!(rig.ui.get_game_focused());
+
+        // Closing the window asks about the progress, where it can be seen
+        // and answered.
+        see(Phase::Paused);
+        ask();
+        {
+            let mut desktop = rig.app.borrow_mut();
+            assert!(!desktop.may_close());
+            desktop.project(&rig.ui);
+        }
+        settle();
+        assert!(closed() && rig.ui.get_room().losing);
+        pad(MenuCommand::Activate);
+        assert!(!rig.ui.get_room().losing);
         rig.finish();
     }
 

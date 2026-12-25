@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Choose the games folder with a gamepad, which can't work the system's
-//! folder window. Folders are read on threads that nothing joins, because a
+//! Choose a file or folder with a gamepad, which can't work the system's
+//! window for it. Folders are read on threads that nothing joins, because a
 //! dead network drive can hold one for minutes.
 
+use std::cell::{Cell, RefCell};
+use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::rc::{Rc, Weak as RcWeak};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::task::{Context, Poll, Waker};
 
 use pinch64_player::library::is_candidate;
 use slint::{ComponentHandle, ModelRc, SharedString, StandardListViewItem, VecModel};
@@ -28,27 +33,54 @@ enum Name {
 
 type Row = (Name, PathBuf);
 
+/// The endings of the files to choose from, without their dots.
+type Formats = Vec<&'static str>;
+
+/// What to choose.
+pub(super) enum Want {
+    GamesFolder,
+    Folder,
+    File(Formats),
+}
+
+/// Where a choice goes. The inner value is absent if the player cancelled.
+type Reply = Rc<Cell<Option<Option<PathBuf>>>>;
+
+/// What asked, and goes on once there is a reply.
+type Asker = Pin<Box<dyn Future<Output = ()>>>;
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Listing {
-    rows: Vec<Row>,
-    /// The files here that may be games.
-    games: usize,
+    folders: Vec<Row>,
+    /// The files to choose from. For a folder, those that may be games.
+    files: Vec<Row>,
 }
 
 /// Where a read leaves its answer.
 type Answer = Mutex<Option<io::Result<Listing>>>;
 type Slot = Arc<Answer>;
 
+/// What a read looks for, and where.
+type Search = (PathBuf, Option<Formats>);
+
 pub(super) struct Folders {
+    asker: Option<Asker>,
+    reply: Option<Reply>,
+    /// Absent to choose a folder.
+    formats: Option<Formats>,
+    /// Where the last file was.
+    last: Option<PathBuf>,
     wake: Arc<dyn Fn() + Send + Sync>,
     /// The folder on show, or none for the places to start from.
     at: Option<PathBuf>,
     /// The folder to select once its row is there.
     from: Option<PathBuf>,
     rows: Vec<Row>,
+    /// How many of the rows are folders. Files follow them.
+    folders: usize,
     slot: Option<Slot>,
     /// The reads that have not ended, also of folders that were left.
-    readers: Vec<(PathBuf, Weak<Answer>)>,
+    readers: Vec<(Search, Weak<Answer>)>,
     revision: u64,
     view: FolderView,
 }
@@ -56,10 +88,15 @@ pub(super) struct Folders {
 impl Folders {
     pub(super) fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
+            asker: None,
+            reply: None,
+            formats: None,
+            last: None,
             wake: Arc::new(wake),
             at: None,
             from: None,
             rows: Vec::new(),
+            folders: 0,
             slot: None,
             readers: Vec::new(),
             revision: 0,
@@ -72,15 +109,38 @@ impl Folders {
     }
 
     /// Start in the folder in use, or where the drives are listed.
-    pub(super) fn show(&mut self, folder: Option<PathBuf>) {
-        self.view.showing = true;
-        self.go(folder, None);
+    fn show(&mut self, title: SharedString, want: Want, folder: Option<PathBuf>) -> Reply {
+        let reply = Reply::default();
+        self.reply = Some(reply.clone());
+        self.view = FolderView {
+            showing: true,
+            title,
+            files: matches!(want, Want::File(_)),
+            games: matches!(want, Want::GamesFolder),
+            ..FolderView::default()
+        };
+        self.formats = match want {
+            Want::File(formats) => Some(formats),
+            Want::GamesFolder | Want::Folder => None,
+        };
+        let last = self.last.clone().filter(|_| self.formats.is_some());
+        self.go(last.or(folder), None);
+        reply
     }
 
-    pub(super) fn close(&mut self) {
+    fn answer(&mut self, choice: Option<PathBuf>) {
+        if let Some(reply) = self.reply.take() {
+            reply.set(Some(choice));
+        }
         self.view = FolderView::default();
         self.slot = None;
         self.rows = Vec::new();
+    }
+
+    /// Close the list without telling what asked, which is over too.
+    pub(super) fn abandon(&mut self) {
+        self.asker = None;
+        self.answer(None);
     }
 
     fn go(&mut self, at: Option<PathBuf>, from: Option<PathBuf>) {
@@ -90,7 +150,8 @@ impl Folders {
         };
         (self.at, self.from) = (at, from);
         self.rows.clear();
-        self.view.games = 0;
+        self.folders = 0;
+        self.view.count = 0;
         self.view.selected = -1;
         self.view.status = FolderStatus::Reading;
         self.renew();
@@ -98,7 +159,10 @@ impl Folders {
         self.readers.retain(|(_, slot)| slot.strong_count() > 0);
         if let Some(folder) = &self.at {
             // Back in a folder that still does not answer: keep waiting.
-            let reading = self.readers.iter().find(|(busy, _)| busy == folder);
+            let reading = self
+                .readers
+                .iter()
+                .find(|((busy, formats), _)| busy == folder && *formats == self.formats);
             self.slot = reading.and_then(|(_, slot)| slot.upgrade());
             if self.slot.is_some() {
                 return;
@@ -110,14 +174,15 @@ impl Folders {
         }
         let slot = Slot::default();
         let (at, answer, wake) = (self.at.clone(), slot.clone(), self.wake.clone());
+        let formats = self.formats.clone();
         let started = std::thread::Builder::new()
             .name("folder list".into())
             .spawn(move || {
                 let listing = match at {
-                    Some(folder) => read(&folder),
+                    Some(folder) => read(&folder, formats.as_deref()),
                     None => Ok(Listing {
-                        rows: places(),
-                        games: 0,
+                        folders: places(),
+                        files: Vec::new(),
                     }),
                 };
                 *answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(listing);
@@ -130,7 +195,8 @@ impl Folders {
         }
         // The places don't touch the drives, so they are always there to go to.
         if let Some(folder) = &self.at {
-            self.readers.push((folder.clone(), Arc::downgrade(&slot)));
+            let search = (folder.clone(), self.formats.clone());
+            self.readers.push((search, Arc::downgrade(&slot)));
         }
         self.slot = Some(slot);
     }
@@ -147,8 +213,15 @@ impl Folders {
     }
 
     fn enter(&mut self, row: usize) {
-        if let Some((_, folder)) = self.rows.get(row) {
-            self.go(Some(folder.clone()), None);
+        let Some((_, path)) = self.rows.get(row) else {
+            return;
+        };
+        let path = path.clone();
+        if row < self.folders {
+            self.go(Some(path), None);
+        } else {
+            self.last = self.at.clone();
+            self.answer(Some(path));
         }
     }
 
@@ -156,7 +229,7 @@ impl Folders {
     fn chosen(&self) -> Option<PathBuf> {
         self.at
             .clone()
-            .filter(|_| self.view.status == FolderStatus::Ready)
+            .filter(|_| self.view.status == FolderStatus::Ready && self.formats.is_none())
     }
 
     fn observe(&mut self) {
@@ -167,12 +240,17 @@ impl Folders {
         let Some(listing) = listing else { return };
         // This answer is used up, so nothing may wait for it again.
         self.slot = None;
-        self.readers
-            .retain(|(folder, _)| Some(folder) != self.at.as_ref());
+        self.readers.retain(|((folder, formats), _)| {
+            Some(folder) != self.at.as_ref() || *formats != self.formats
+        });
         match listing {
             Ok(listing) => {
-                self.rows = listing.rows;
-                self.view.games = i32::try_from(listing.games).unwrap_or(i32::MAX);
+                self.view.count = i32::try_from(listing.files.len()).unwrap_or(i32::MAX);
+                self.folders = listing.folders.len();
+                self.rows = listing.folders;
+                if self.formats.is_some() {
+                    self.rows.extend(listing.files);
+                }
                 self.view.status = FolderStatus::Ready;
             }
             Err(_) => self.view.status = FolderStatus::Unreadable,
@@ -199,10 +277,15 @@ impl Folders {
         let rows = self
             .rows
             .iter()
-            .map(|(name, _)| {
+            .enumerate()
+            .map(|(row, (name, _))| {
                 StandardListViewItem::from(match name {
                     Name::Home => text.get_home_folder(),
                     Name::Computer => text.get_whole_computer(),
+                    // Among files, a folder says what it is.
+                    Name::Own(name) if self.view.files && row < self.folders => {
+                        text.invoke_folder_row(name.into())
+                    }
                     Name::Own(name) => name.into(),
                 })
             })
@@ -215,8 +298,15 @@ impl Folders {
 
 /// This touches nothing in the folder, because a single dead drive in it, or
 /// at the end of a link, would hide the rest. So a link counts as a folder
-/// unless its name is a game's, and may turn out not to open.
-fn read(folder: &Path) -> io::Result<Listing> {
+/// unless its name is that of a file to choose, and may turn out not to open.
+fn read(folder: &Path, formats: Option<&[&str]>) -> io::Result<Listing> {
+    let wanted = |path: &Path| match formats {
+        None => is_candidate(path),
+        Some(formats) => path
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|ending| formats.iter().any(|it| ending.eq_ignore_ascii_case(it))),
+    };
     let mut listing = Listing::default();
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
@@ -228,18 +318,18 @@ fn read(folder: &Path) -> io::Result<Listing> {
         if name.starts_with('.') || hidden(&entry) {
             continue;
         }
-        if kind.is_dir() || kind.is_symlink() && !is_candidate(&path) {
-            listing.rows.push((Name::Own(name), path));
-        } else {
-            listing.games += usize::from(is_candidate(&path));
+        if !kind.is_dir() && wanted(&path) {
+            listing.files.push((Name::Own(name), path));
+        } else if kind.is_dir() || kind.is_symlink() {
+            listing.folders.push((Name::Own(name), path));
         }
     }
-    listing.rows.sort_by_cached_key(|(name, path)| {
-        let Name::Own(name) = name else {
-            unreachable!("a folder has a name of its own")
-        };
-        (name.to_lowercase(), path.clone())
-    });
+    for rows in [&mut listing.folders, &mut listing.files] {
+        rows.sort_by_cached_key(|(_, path)| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            (name.to_lowercase(), path.clone())
+        });
+    }
     Ok(listing)
 }
 
@@ -293,8 +383,8 @@ fn drives() -> Vec<PathBuf> {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 fn drives() -> Vec<PathBuf> {
-    read(Path::new("/Volumes"))
-        .map(|volumes| volumes.rows.into_iter().map(|(_, path)| path).collect())
+    read(Path::new("/Volumes"), None)
+        .map(|volumes| volumes.folders.into_iter().map(|(_, path)| path).collect())
         .unwrap_or_default()
 }
 
@@ -335,34 +425,119 @@ fn unescape(mut path: &[u8]) -> Vec<u8> {
     plain
 }
 
+/// Ask for a file or folder, in a task that `Desktop::spawn_asker` started
+/// for a gamepad.
+pub(super) async fn ask(
+    state: &RcWeak<RefCell<Desktop>>,
+    ui: &AppWindow,
+    title: SharedString,
+    want: Want,
+) -> Option<PathBuf> {
+    let reply = {
+        let state = state.upgrade()?;
+        let mut desktop = state.borrow_mut();
+        if desktop.closing {
+            return None;
+        }
+        let games = desktop.library.folder().map(Path::to_owned);
+        let reply = desktop.folders.show(title, want, games);
+        desktop.publish_keys();
+        desktop.observe(ui, false);
+        reply
+    };
+    std::future::poll_fn(|_| match reply.take() {
+        Some(choice) => Poll::Ready(choice),
+        None => Poll::Pending,
+    })
+    .await
+}
+
+/// Ask for a folder, for a gamepad or in the system's window.
+pub(super) async fn pick_folder(
+    state: &RcWeak<RefCell<Desktop>>,
+    ui: &AppWindow,
+    gamepad: bool,
+    title: SharedString,
+    want: Want,
+) -> Option<PathBuf> {
+    if gamepad {
+        return ask(state, ui, title, want).await;
+    }
+    let folder = rfd::AsyncFileDialog::new()
+        .set_parent(&ui.window().window_handle())
+        .set_title(title.as_str())
+        .pick_folder()
+        .await?;
+    Some(folder.path().to_owned())
+}
+
 impl Desktop {
+    /// The system's own window for files is open.
+    pub(super) fn native_picker(&self) -> bool {
+        self.picking && !self.folders.showing()
+    }
+
+    /// Start a task that asks for files. One for a gamepad only waits for the
+    /// list here, so it goes on when `folder_action` gives it a choice.
+    pub(super) fn spawn_asker(
+        state: &Rc<RefCell<Self>>,
+        gamepad: bool,
+        task: impl Future<Output = ()> + 'static,
+    ) -> Result<(), ()> {
+        if !gamepad {
+            return slint::spawn_local(task).map(|_| ()).map_err(|_| ());
+        }
+        state.borrow_mut().folders.asker = Some(Box::pin(task));
+        Self::resume_asker(state);
+        Ok(())
+    }
+
+    /// The task borrows the desktop, so nothing else may.
+    fn resume_asker(state: &Rc<RefCell<Self>>) {
+        let asker = state.borrow_mut().folders.asker.take();
+        if let Some(mut asker) = asker
+            && asker
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        {
+            state.borrow_mut().folders.asker = Some(asker);
+        }
+    }
+
     pub(super) fn folder_action(
-        &mut self,
+        state: &Rc<RefCell<Self>>,
         ui: &AppWindow,
         action: FolderAction,
         row: i32,
         key: &str,
     ) {
-        if self.closing || self.picking || !self.folders.showing() || self.folders.view.key != key {
+        let mut desktop = state.borrow_mut();
+        let folders = &mut desktop.folders;
+        if !folders.showing() || folders.view.key != key {
             return;
         }
         match action {
-            FolderAction::Back => self.folders.close(),
-            FolderAction::Up => self.folders.up(),
-            FolderAction::Places => self.folders.go(None, None),
+            FolderAction::Back => folders.answer(None),
+            FolderAction::Up => folders.up(),
+            FolderAction::Places => folders.go(None, None),
             FolderAction::Enter => {
                 if let Ok(row) = usize::try_from(row) {
-                    self.folders.enter(row);
+                    folders.enter(row);
                 }
             }
             FolderAction::Use => {
-                if let Some(folder) = self.folders.chosen() {
-                    self.folders.close();
-                    self.library.choose(&self.profile, folder);
+                if let Some(folder) = folders.chosen() {
+                    folders.answer(Some(folder));
                 }
             }
         }
-        self.observe(ui, false);
+        if desktop.folders.showing() {
+            desktop.observe(ui, false);
+        } else {
+            drop(desktop);
+            Self::resume_asker(state);
+        }
     }
 }
 
@@ -380,11 +555,16 @@ mod tests {
         for name in ["one.z64", "two.ZIP", "notes.txt"] {
             std::fs::write(at(name), b"").unwrap();
         }
-        let listing = read(directory.path()).unwrap();
+        let listing = read(directory.path(), None).unwrap();
         let rows = ["Alpha", "beta", "folder.z64"].map(|name| (Name::Own(name.into()), at(name)));
-        assert_eq!(listing.rows, rows);
-        assert_eq!(listing.games, 2);
-        assert!(read(&at("missing")).is_err());
+        assert_eq!(listing.folders, rows);
+        assert_eq!(listing.files.len(), 2);
+        // Another kind of file, whatever its case.
+        let listing = read(directory.path(), Some(&["TXT", "zip"])).unwrap();
+        let files = ["notes.txt", "two.ZIP"].map(|name| (Name::Own(name.into()), at(name)));
+        assert_eq!(listing.files, files);
+        assert_eq!(listing.folders.len(), 3);
+        assert!(read(&at("missing"), None).is_err());
     }
 
     #[cfg(unix)]
@@ -396,9 +576,9 @@ mod tests {
         for name in ["gone", "game.z64"] {
             symlink("/nowhere", at(name)).unwrap();
         }
-        let listing = read(directory.path()).unwrap();
-        assert_eq!(listing.rows, [(Name::Own("gone".into()), at("gone"))]);
-        assert_eq!(listing.games, 1);
+        let listing = read(directory.path(), None).unwrap();
+        assert_eq!(listing.folders, [(Name::Own("gone".into()), at("gone"))]);
+        assert_eq!(listing.files.len(), 1);
     }
 
     #[test]
@@ -417,11 +597,12 @@ mod tests {
             panic!("the folder was never read");
         };
         let dead = |number: usize| PathBuf::from(format!("/dead/{number}"));
+        let search = |number| (dead(number), None);
         let mut held = vec![Slot::default()];
-        folders.readers = vec![(dead(0), Arc::downgrade(&held[0]))];
+        folders.readers = vec![(search(0), Arc::downgrade(&held[0]))];
         // Going back to it often starts no other read.
         for _ in 0..2 * READERS {
-            folders.show(Some(dead(0)));
+            folders.go(Some(dead(0)), None);
             assert_eq!(folders.view.status, FolderStatus::Reading);
             folders.go(healthy(), None);
             assert_eq!(settled(&mut folders), FolderStatus::Ready);
@@ -435,7 +616,7 @@ mod tests {
         // Too many of them at once. The starting places are always there.
         held = (0..READERS).map(|_| Slot::default()).collect();
         folders.readers = (0..)
-            .map(dead)
+            .map(search)
             .zip(held.iter().map(Arc::downgrade))
             .collect();
         folders.go(healthy(), None);

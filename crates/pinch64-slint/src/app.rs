@@ -363,7 +363,7 @@ impl Desktop {
         let (state, window) = weak();
         ui.on_folder_action(move |action, row, key| {
             if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
-                state.borrow_mut().folder_action(&ui, action, row, &key);
+                Self::folder_action(&state, &ui, action, row, &key);
             }
         });
         let (state, window) = weak();
@@ -643,7 +643,10 @@ impl Desktop {
 
     /// Whether what the player does in this window can still act.
     fn attended(&self) -> bool {
-        self.focused && !self.picking && !self.closing && self.view.problem != Problem::Worker
+        self.focused
+            && !self.native_picker()
+            && !self.closing
+            && self.view.problem != Problem::Worker
     }
 
     fn context(&self) -> Context {
@@ -1300,7 +1303,7 @@ impl Desktop {
         self.project(ui);
         self.menu.sample(
             devices,
-            self.focused && !self.picking && !self.closing,
+            self.focused && !self.native_picker() && !self.closing,
             self.modifiers,
             &mut self.view.menu_commands,
         );
@@ -1343,6 +1346,16 @@ impl Desktop {
     }
 
     fn project(&mut self, ui: &AppWindow) {
+        // The list covers a question about lost progress, the game that the
+        // other player of a room went on with, and a player that stopped.
+        let covers = self.losing()
+            || self.view.phase == Phase::Playing
+            || self.view.problem == Problem::Worker;
+        if self.folders.showing() && (self.closing || covers) {
+            self.folders.abandon();
+            self.picking = false;
+            self.menu.invalidate();
+        }
         // A canceled picker or menu can return us to the same Home screen.
         // It cannot make an earlier drag current again.
         if self.drop_offer.is_some() && !self.idle() {
@@ -1496,9 +1509,6 @@ impl Desktop {
         }
         if self.library.project(ui, self.window_active(ui)) {
             self.menu.invalidate();
-        }
-        if !self.library.showing() && self.folders.showing() {
-            self.folders.close();
         }
         if self.folders.project(ui) {
             self.menu.invalidate();
