@@ -406,7 +406,7 @@ fn end_paced_field() {
 /// how often the picture on show moved to another frame buffer, then the
 /// three times in `rsp_code::HELD_NS`, then the RSP words that prepared code
 /// ran, then `compiled`: how many RSP blocks the ordinary machine has compiled
-/// on demand and the ns that took.
+/// and the ns that this thread spent on it, none if another thread compiles.
 pub fn report_field_cpu(video: Option<[u32; 14]>, compiled: [u64; 2]) {
     if !*WANTED {
         return;

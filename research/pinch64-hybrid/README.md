@@ -129,7 +129,7 @@ as the ordinary machine does by itself.
 
 `PINCH64_HYBRID_SWITCH=auto` moves without being told when. The ordinary machine
 starts the game. Once the game draws steadily, the runtime takes over, and hands
-it back when it has not drawn for 90 fields. Should it then draw again at once,
+it back after 90 fields in which it has drawn nothing. Should it then draw again at once,
 the runtime may have been at fault, so the next try waits longer. `src/auto.rs`
 has the numbers. It does not notice a game that goes on drawing something wrong.
 Moves are reported on standard error.

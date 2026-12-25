@@ -10,7 +10,7 @@ const AGAIN: u64 = 60;
 /// It moves once it has had this many graphics tasks in this many fields.
 const STEADY_FIELDS: usize = 60;
 const STEADY_TASKS: u64 = 10;
-/// It moves back after this many fields without one.
+/// It moves back after this many fields there without one.
 const STALL: u64 = 90;
 /// If it then draws again within this many fields, the runtime may have been
 /// at fault, and the next try waits this long, twice as long each time.
@@ -65,6 +65,7 @@ impl Auto {
         if moves {
             self.ordinary = !self.ordinary;
             self.moved = field;
+            self.drew = field;
             self.wait = AGAIN;
         }
         self.ordinary
@@ -101,15 +102,21 @@ mod tests {
         // Nothing from field 1,000 to 1,400, on either machine.
         let pause = |field, _| !(1000..1400).contains(&field);
         assert_eq!(moves(10_000, pause), [300, 1089, 1409]);
+        // One that ends 36 fields after the move back is still harmless.
+        let pause = |field, _| !(1000..1125).contains(&field);
+        assert_eq!(moves(10_000, pause), [300, 1089, 1149]);
     }
 
     #[test]
     fn a_game_that_stops_only_on_the_runtime_is_tried_less_and_less() {
         let stops = |_, ordinary| ordinary;
-        let [first, .., last] = moves(20_000, stops)[..] else {
-            panic!("it moves");
-        };
-        assert_eq!(first, 300);
-        assert!(moves(20_000, stops).len() <= 12, "{last}");
+        let waits = [300, 600, 1200, 2400, 4800];
+        let mut back = 0;
+        let expected = waits.map(|wait| {
+            let there = back + wait;
+            back = there + 90;
+            [there, back]
+        });
+        assert_eq!(moves(back + 1, stops), expected.as_flattened());
     }
 }

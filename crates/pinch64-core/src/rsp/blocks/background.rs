@@ -12,8 +12,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-/// What a plan is made from: the PC if a link depends on it and otherwise
-/// zero, the words, and whether it is the larger vector plan.
+/// What a plan is made from: its PC, the words, and whether it is the larger
+/// vector plan. One that serves every PC has zero. A larger one is asked for
+/// only once at each PC, so it keeps its own.
 type Key = (u16, Box<[u32]>, bool);
 
 /// IMEM words that direct control flow reaches, and where its blocks start.
@@ -118,7 +119,8 @@ pub(super) struct Background {
 }
 
 fn work(shared: &Shared) {
-    // Every plan made or asked for, so that none is made ahead twice.
+    // Plans made or asked for, so that none is made ahead twice. Once it is
+    // full, no more are made ahead.
     let mut made = HashSet::new();
     let mut ahead = VecDeque::new();
     let mut queue = shared.queue.lock().expect("no panic under the lock");
@@ -127,11 +129,14 @@ fn work(shared: &Shared) {
             return;
         }
         let (request, is_ahead) = if let Some(request) = queue.wanted.pop_front() {
-            made.insert(request.key.clone());
+            if made.len() < MAX_ENTRIES {
+                made.insert(request.key.clone());
+            }
             (request, false)
         } else if let Some(program) = queue.programs.pop_front() {
             drop(queue);
-            for (pc, words) in program.spans() {
+            let spans = catch_unwind(AssertUnwindSafe(|| program.spans()));
+            for (pc, words) in spans.unwrap_or_default() {
                 let key = key(pc, &words, false);
                 if made.len() < MAX_ENTRIES && made.insert(key.clone()) {
                     ahead.push_back(Request { pc, key });
@@ -163,7 +168,11 @@ fn work(shared: &Shared) {
 
 fn key(pc: u16, words: &[u32], promote: bool) -> Key {
     let linked = words.iter().any(|&word| links(word));
-    (if linked { pc } else { 0 }, words.into(), promote)
+    (
+        if linked || promote { pc } else { 0 },
+        words.into(),
+        promote,
+    )
 }
 
 impl Background {

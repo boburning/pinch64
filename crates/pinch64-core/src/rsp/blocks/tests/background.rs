@@ -83,6 +83,20 @@ fn a_program_seen_elsewhere_needs_no_wait() {
 }
 
 #[test]
+fn a_linking_plan_made_ahead_returns_to_its_own_address() {
+    let mut words = vec![0; 0x40];
+    words.extend([0x0c00_0010, ADDIU]); // 0x100: jal 0x40
+    let mut blocks = in_background();
+    let mut program = program_of(&words, &[0x100]);
+    program.words.retain(|&pc, _| pc >= 0x100);
+    blocks.expect_program(program);
+    receive(&mut blocks, 1);
+    let mut rsp = loaded(&words, 0x100);
+    assert!(rsp.try_block(&mut blocks, 9).is_some());
+    assert_eq!(rsp.registers[31], 0x108);
+}
+
+#[test]
 fn a_program_is_searched_past_what_stops_its_blocks() {
     let program = program_of(
         &[

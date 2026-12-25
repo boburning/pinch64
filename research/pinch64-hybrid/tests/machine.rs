@@ -581,6 +581,10 @@ fn a_running_guest_can_change_machines_at_any_time() {
                 ..Options::default()
             },
         );
+        if compiled {
+            machine.set_native_rsp(true);
+            machine.compile_rsp_in_background().unwrap();
+        }
         let (mut held, mut switches, mut total) = (false, [0u32; 2], 0);
         let mut seen = (None, None);
         while register(&machine, 22) != 1 {
@@ -622,6 +626,9 @@ fn a_running_guest_can_change_machines_at_any_time() {
         );
         let native = engine(&mut machine).counters().rsp_native;
         assert_eq!(native != 0, compiled, "{native} compiled RSP words");
+        let blocks = machine.rsp_compilation_stats();
+        assert_eq!(blocks.compiled != 0, compiled, "{blocks:?}");
+        assert_eq!(blocks.compilation_ns, 0);
     }
 }
 
