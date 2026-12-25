@@ -1078,9 +1078,10 @@ export component AppWindow inherits Window {
     // result alternates between two and a repeated result is spoken again.
     // The second sits one item deeper: the new announcer can reuse the old
     // one's freed component id, and only a different item index then gives
-    // it a new accessibility node instead of a silent update.
-    if root.screen.told != "" && root.screen.told-odd : Announcement { text: root.screen.told; }
+    // it a new accessibility node instead of a silent update. The old one can
+    // still be there when the text changes, and must not speak it too.
+    if root.screen.told != "" && root.screen.told-odd : Announcement { text: root.screen.told-odd ? root.screen.told : ""; }
     if root.screen.told != "" && !root.screen.told-odd : Rectangle {
-        Announcement { text: root.screen.told; }
+        Announcement { text: root.screen.told-odd ? "" : root.screen.told; }
     }
 }

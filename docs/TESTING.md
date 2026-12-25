@@ -4870,7 +4870,11 @@ not tried there. On December 24, two private commercial games, one that saves
 on its cartridge and one on a Controller Pak, each kept a setting that was
 saved in a room for the next room, on both screens. Two such players whose
 link went through a relay that stopped passing anything went on when it did so
-again, and once one had gone on alone, the other was told.
+again, and once one had gone on alone, the other was told. On December 25, two
+release players on two X11 desktops, each with Orca, hosted, failed to host and
+to join, let in, paused, lost and regained the link, copied progress and ended.
+Each result was spoken once, but leaving while the other player has the menu
+open is told there in two sentences. Narrator and VoiceOver were not tried.
 
 Both player packages require the semantic UI test for closing a room with
 unsaved progress. It supplies the room's observations and checks a double

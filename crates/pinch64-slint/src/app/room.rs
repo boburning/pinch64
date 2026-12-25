@@ -1435,6 +1435,69 @@ mod tests {
     }
 
     #[test]
+    fn a_room_that_fails_at_once_leaves_the_focus_on_its_button() {
+        let rig = Rig::new();
+        rig.press("Play with another player…");
+        let note = "Couldn’t read this game’s save.";
+        // The failure can come before the page with Cancel was drawn, after
+        // only the interface's own events.
+        let step = |step| {
+            rig.app.borrow_mut().rooms.view.step = step;
+            rig.app.borrow_mut().project(&rig.ui);
+            slint::platform::update_timers_and_animations();
+        };
+        for (joins, button) in [(false, "Host a game…"), (true, "Join a game…")] {
+            if joins {
+                let field = rig.find("Invitation").unwrap();
+                field.set_accessible_value("pinch64-room/2/half");
+                settle();
+                rig.press(button);
+                settle();
+            }
+            // The page is there, and its button has the focus.
+            assert!(rig.find(button).is_some());
+            settle();
+            // Then the game is chosen.
+            rig.app.borrow_mut().picking = true;
+            step(RoomStep::Choose);
+            settle();
+            rig.app.borrow_mut().picking = false;
+            step(if joins {
+                RoomStep::Joining
+            } else {
+                RoomStep::Hosting
+            });
+            rig.app.borrow_mut().rooms.retry(note.into());
+            step(RoomStep::Choose);
+            settle();
+            let it = rig.find(button).unwrap();
+            assert_eq!(it.accessible_description().unwrap(), note);
+            let top = it.absolute_position().y;
+            assert!(top >= 0. && top + it.size().height <= 720., "{button}");
+            // The reason is in sight right above it.
+            let reason = rig.find(note).unwrap();
+            let bottom = reason.absolute_position().y + reason.size().height;
+            assert!(reason.absolute_position().y >= 0., "{button}");
+            assert!(
+                (0. ..=20.).contains(&(top - bottom)),
+                "{button}: {bottom} {top}"
+            );
+            // The keyboard is on it again: there is no chooser here, or the
+            // invitation is no good. The other page's button would leave.
+            rig.tap(Key::Return);
+            let room = rig.ui.get_room();
+            let text = rig.ui.global::<RoomMessages>();
+            let why = if joins {
+                text.get_not_an_invitation()
+            } else {
+                text.get_no_picker()
+            };
+            assert_eq!((room.step, room.note), (RoomStep::Choose, why), "{button}");
+        }
+        rig.finish();
+    }
+
+    #[test]
     fn the_host_copies_the_progress_from_the_menu() {
         let rig = Rig::new();
         let row = "Copy progress…";
@@ -2116,23 +2179,25 @@ mod tests {
         rig.press("Play with another player…");
         let row = |computer: &str, count: i32| format!("Players on {computer}: {count}");
         let press = |computer: &str| {
-            let room = rig.ui.get_room();
+            let before = rig.ui.get_room();
             let count = if computer == "this computer" {
-                room.here
+                before.here
             } else {
-                room.there
+                before.there
             };
             rig.press(&row(computer, count));
             let room = rig.ui.get_room();
             assert!(rig.find(&row("this computer", room.here)).is_some());
             assert!(rig.find(&row("the other computer", room.there)).is_some());
-            // One press can change both, so both are announced.
-            let both = format!(
-                "{}. {}.",
-                row("this computer", room.here),
-                row("the other computer", room.there)
-            );
-            assert!(rig.find(&both).is_some());
+            // The button says its own number. If the other one changed too,
+            // that is announced.
+            let named =
+                |label: &str| ElementHandle::find_by_accessible_label(&rig.ui, label).count();
+            let ours = computer == "this computer";
+            let here = usize::from(!ours && room.here != before.here);
+            let there = usize::from(ours && room.there != before.there);
+            assert_eq!(named(&row("this computer", room.here)), 1 + here);
+            assert_eq!(named(&row("the other computer", room.there)), 1 + there);
             (room.here, room.there)
         };
         let seats = |rig: &Rig| {
@@ -2162,6 +2227,9 @@ mod tests {
         rig.press("Play with another player…");
         assert_eq!((rig.ui.get_room().here, rig.ui.get_room().there), (3, 1));
         assert_eq!(press("this computer"), (1, 1));
+        assert_eq!(press("the other computer"), (1, 2));
+        assert_eq!(press("the other computer"), (1, 3));
+        assert_eq!(press("this computer"), (2, 2));
 
         // The game says at its start who plays here, and the menu does too.
         for (ports, says) in [
@@ -2302,9 +2370,27 @@ mod tests {
         settle();
         assert!(rig.ui.get_room().menu && rig.find(&told).is_some());
         assert_eq!(rig.ui.get_screen().notice, "");
-        // One that begins there is only said.
+        // The button with the focus says it too, a moment after the menu
+        // is there.
+        settle();
+        let reminds = || {
+            let resume = rig.find("Resume").unwrap();
+            resume.accessible_description().unwrap().contains(&*told)
+        };
+        assert!(reminds());
+        // One that begins there is only said, once.
         see(Phase::Paused, false);
+        settle();
+        assert!(!reminds());
+        rig.press("Resume");
+        see(Phase::Playing, false);
+        settle();
+        see(Phase::Paused, false);
+        assert!(!reminds());
+        settle();
         see(Phase::Paused, true);
+        settle();
+        assert!(!reminds());
         let screen = rig.ui.get_screen();
         assert_eq!((screen.told, screen.notice), (told, "".into()));
 
@@ -2537,23 +2623,20 @@ mod tests {
             // Also if a wait for the other player already wrote some.
             block();
             assert!(!host.ui.get_room().unkept);
-            // Nothing is known yet, so it tries, and then asks. On a slow
-            // machine the try can already have failed when the action returns.
-            let failed = || {
-                let desktop = host.app.borrow();
-                desktop.view.room.as_ref().unwrap().refused_ends > 0
-            };
+            // Nothing is known yet, so it tries, and then asks.
             if menu {
                 // At once. The pause that comes with the menu also writes.
                 host.tap_now(Key::Escape);
                 let room = host.ui.get_room();
                 assert!(room.menu && !room.losing);
                 host.press_now("End game");
-                assert_eq!(asks(), room.unkept || failed());
+                // On a slow machine the try can already have failed by now.
+                let failed = host.app.borrow().view.room.as_ref().unwrap().refused_ends > 0;
+                assert_eq!(asks(), room.unkept || failed);
             } else {
                 close();
-                assert_eq!(asks(), failed());
-                assert_eq!(host.app.borrow().closing, !asks());
+                // It looks for news first, and only then tries.
+                assert!(!asks() && host.app.borrow().closing);
             }
             until(&asks);
             let still_open = host.ui.global::<crate::PlayerMessages>().get_still_open();
@@ -2567,6 +2650,7 @@ mod tests {
         close();
         assert!(asks() && !host.app.borrow().closing);
         // Not by a double click.
+        host.app.borrow_mut().rooms.asked = Some(Instant::now());
         close();
         assert!(asks() && !host.app.borrow().closing);
         let before = Instant::now() - 2 * SETTLED;
