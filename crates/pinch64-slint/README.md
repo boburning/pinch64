@@ -437,6 +437,10 @@ desktop that offers the `org.freedesktop.ScreenSaver` service, or an X11
 session. Some small Wayland desktops have neither. Windows can still start a
 screen saver, if you use one.
 
+If the screen went dark in the pause menu, the first gamepad's directional pad
+or Back turns it back on, if the desktop supports that. Back also resumes the
+game. A locked screen stays locked.
+
 The mouse pointer disappears after two seconds without movement over the
 picture. Move the mouse or pause to see it again.
 
