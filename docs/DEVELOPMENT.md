@@ -1749,6 +1749,43 @@ available and attributable to the work. Elapsed PR time includes work and waitin
 and cannot establish AI consumption. Leave unmeasured effects uncertain and add
 instrumentation only for a concrete, substantial need.
 
+### Measure CI on demand
+
+In a trusted clone with authenticated GitHub CLI, choose a short UTC window.
+Include the start and exclude the end. This example includes a superseded push.
+
+```sh
+git fetch --no-tags origin main
+python3 -I tools/ci/ci_metrics.py 2026-12-25T02:30:00Z 2026-12-25T02:35:00Z
+```
+
+The [report](../tools/ci/ci_metrics.py) reads merged PRs and workflow runs
+created on PRs and main pushes, with one REST job read per run. Use `--main`
+to omit PR runs. Narrow a window reaching 1,000 results per query. Compare
+similar scopes over natural traffic. The JSON gives seconds and sample sizes,
+with interpolated P90 from ten observations and P95 from twenty.
+
+- Measure latency from workflow creation (a proxy for push receipt) to
+  `Required` completion or the last active platform job. Queue time runs from
+  job creation to start. Runner time sums valid start-to-finish intervals across
+  attempts. Canceled-run time is the subset in runs currently marked canceled.
+  Neither measures billing. Inspect untimed jobs and unfinished runs.
+- Compare first failed steps with last jobs. The report separates successful
+  first attempts by observed job scope and Windows player step. Check `inspect`
+  for failures, reruns, incomplete results and site/tool shadow proposals.
+  Expected CI jobs come from this checkout's workflow. Job metadata alone
+  cannot prove which individual tests ran.
+- For PRs merged in the window, `lead` starts at PR creation. `observed` spans
+  successful final-head workflows seen before merge. `residual` runs from
+  their last completion to merge and can include pauses and coordination.
+  A deleted or reused branch can leave only an exact head and branch match
+  (`linked: false`). This cannot establish review time or platform completeness.
+- `delay` ends at the first observed successful main CI completion containing
+  the squash on the live tip's first-parent chain. An unavailable or ambiguous
+  result, rerun or window boundary can leave coverage pending. Check the
+  actual source and attempt with the [waiter](#wait-for-ci) for delivery.
+  No timing report grants merge or release authority.
+
 ### Project-state pilot and expansion gates
 
 Use [#1988](https://github.com/boburning/pinch64/issues/1988) for the bounded
