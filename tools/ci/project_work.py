@@ -458,12 +458,22 @@ def completed_pr_run(api, checks, pr, number, sha, expected_run):
     for row in runs:
         if row["head_sha"] != sha or row["event"] != "pull_request":
             continue
+        if not isinstance(row.get("pull_requests"), list):
+            raise ValueError("PR workflow association is incomplete")
         associated = any(p["number"] == number and p["head"]["sha"] == sha
                          and p["base"]["ref"] == "main" for p in row["pull_requests"])
-        missing = (row["pull_requests"] == [] and row.get("head_branch") == pr["head"].get("ref")
-                   and row.get("head_repository", {}).get("full_name")
-                   == pr["head"].get("repo", {}).get("full_name")
-                   and row.get("repository", {}).get("full_name") == REPO)
+        missing = False
+        if row["pull_requests"] == []:
+            branch = row.get("head_branch")
+            repositories = (row.get("head_repository"), row.get("repository"), pr["head"].get("repo"))
+            if (not isinstance(branch, str) or not branch or re.search(r"\s", branch)
+                    or any(not isinstance(repo, dict) or not isinstance(repo.get("full_name"), str)
+                           or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo["full_name"])
+                           for repo in repositories)):
+                raise ValueError("Unassociated PR workflow identity is incomplete; relevance is unknown")
+            missing = (branch == pr["head"].get("ref")
+                       and repositories[0]["full_name"] == repositories[2]["full_name"]
+                       and repositories[1]["full_name"] == REPO)
         if associated or missing:
             relevant.append(row)
             if not ci.successful(row):

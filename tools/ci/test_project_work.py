@@ -540,6 +540,45 @@ class HistoricalFinish(unittest.TestCase):
             work.finish(api, 1, value, apply=True)
         self.assertEqual(api.writes, 0)
 
+    def test_unknown_workflow_identity_never_becomes_irrelevant(self):
+        absent = object()
+        variants = [("head_branch", item) for item in (absent, None, "", " ", 7, {}, [])]
+        variants += [(key, item) for key in ("head_repository", "repository")
+                     for item in (absent, None, "", 7, [], {}, {"full_name": None},
+                                  {"full_name": ""}, {"full_name": 7}, {"full_name": []},
+                                  {"full_name": "missing-owner"})]
+        for native in (False, True):
+            for state, conclusion in (("completed", "failure"), ("in_progress", None)):
+                for key, invalid in variants:
+                    api = API()
+                    value = historical_implementation(api)
+                    listing = api.extra[work.API + f"/actions/runs?event=pull_request&head_sha={HEAD}&per_page=100"]
+                    row = copy.deepcopy(listing["workflow_runs"][0])
+                    row.update(id=12, path=".github/workflows/player.yml", status=state, conclusion=conclusion)
+                    if invalid is absent:
+                        del row[key]
+                    else:
+                        row[key] = invalid
+                    listing["workflow_runs"].append(row)
+                    listing["total_count"] += 1
+                    if native:
+                        listing["workflow_runs"][0]["pull_requests"] = [
+                            dict(number=3, head={"sha": HEAD}, base={"ref": "main"})]
+                    with self.subTest(native=native, state=state, key=key, invalid=invalid), self.assertRaisesRegex(ValueError, "identity is incomplete"):
+                        work.finish(api, 1, value, apply=True)
+                    self.assertEqual(api.writes, 0)
+
+    def test_complete_identity_can_distinguish_an_unrelated_failed_workflow(self):
+        api = API()
+        value = historical_implementation(api)
+        listing = api.extra[work.API + f"/actions/runs?event=pull_request&head_sha={HEAD}&per_page=100"]
+        row = copy.deepcopy(listing["workflow_runs"][0])
+        row.update(id=12, path=".github/workflows/player.yml", head_branch="another/branch", conclusion="failure")
+        listing["workflow_runs"].append(row)
+        listing["total_count"] += 1
+        self.assertEqual(work.finish(api, 1, value)["result"], "preview")
+        self.assertEqual(api.writes, 0)
+
 
 class ContextAndClaims(unittest.TestCase):
     def test_replayed_checkpoint_and_lost_post_response_reuse_one_comment(self):
