@@ -78,6 +78,69 @@ KEY_H = entry(H, WORDS[8:12])
 KEY_A, KEY_B = entry(OVERLAY, A_WORDS[:2]), entry(OVERLAY, B_WORDS[:2])
 
 
+# A module of three functions with four words each, as its own build has
+# them and as the image holds them where the game loaded it. p calls and
+# takes an address, and r loads through one: the loader rewrote the fields.
+MODULE, ROM_M = 0x8010_0000, 0x400
+P_BUILT = [0x27BD_FFE8, 0x0C00_0000, 0x3C04_0000, 0x2484_0000]
+P_FIELDS = ["", "R_MIPS_26", "R_MIPS_HI16", "R_MIPS_LO16"]
+P_HELD = [0x27BD_FFE8, 0x0C04_0010, 0x3C04_8010, 0x2484_0123]
+Q_HELD = [0x2407_0001, 0x2407_0002, 0x2407_0003, 0x2407_0004]
+R_BUILT, R_FIELDS = [0x2408_0001, 0x8C82_0000], ["", "R_MIPS_LO16"]
+R_HELD = [0x2408_0001, 0x8C82_0040, 0x2408_0003, 0x2408_0004]
+M_HELD = P_HELD + Q_HELD + R_HELD
+PQR = ("private_p", "private_q", "private_r")
+
+
+def image_with(*parts):
+    """`IMAGE` and then words at image offsets, ascending."""
+    image = IMAGE
+    for rom, words in parts:
+        image = image.ljust(rom, b"\0") + packed(words)
+    return image
+
+
+M_IMAGE = image_with((ROM_M, M_HELD))
+
+
+def module_map(rom=ROM_M, vram=MODULE, names=PQR):
+    """A section of 0x30 bytes with a start each 0x10, for each name given."""
+    return section(rom, vram, 0x30, [(name, vram + 0x10 * index, 0x10)
+                                     for index, name in enumerate(names) if name]).encode()
+
+
+def part(offset, words, fields=None, **more):
+    return {"offset": offset, "words": [f"{word:08x}" for word in words],
+            "fields": [""] * len(words) if fields is None else list(fields), **more}
+
+
+PART_P, PART_Q = part(0, P_BUILT, P_FIELDS), part(0x10, Q_HELD[:2])
+PART_R = part(0x20, R_BUILT, R_FIELDS)
+
+
+def keyed(*modules, functions=None):
+    """A version 2 key. A module is a list of its functions."""
+    value = {"format": "pinch64-map-key", "version": 2,
+             "modules": [{"functions": list(module)} for module in modules]}
+    if functions is not None:
+        value["functions"] = list(functions)
+    return value
+
+
+M_KEY = keyed([PART_P, PART_Q, PART_R])
+
+
+def placed(result):
+    found = result["modules"]
+    return [found[name] for name in ("modules", "unplaceable", "placements", "placed",
+                                     "starts", "fit_unsupported", "ambiguous")]
+
+
+def module_recall(result):
+    found = result["modules"]
+    return [found["functions"], found["found"], found["recall"], found["recall_percent"]]
+
+
 def absent(result):
     return [result[name] for name in ("reported", "absent", "absent_share",
                                       "absent_share_percent", "verdict")]
@@ -95,14 +158,15 @@ class Starts(unittest.TestCase):
         for inline in (True, False):
             result = check(main_map(inline=inline), IMAGE, key(KEY_F, KEY_G, KEY_H, extra))
             self.assertEqual(result, {
-                "format": "pinch64-map-key-check", "version": 1, "verdict": "pass",
+                "format": "pinch64-map-key-check", "version": 2, "verdict": "pass",
                 "threshold_percent": "5", "reported": 3, "absent": 0, "absent_share": "0/1",
                 "absent_share_percent": "0.0000", "by_address_only": 0,
                 "through_relocation": 0, "kinds": None, "without_call_elsewhere": None,
                 "key": {"functions": 4, "found": 3, "recall": "3/4",
                         "recall_percent": "75.0000"},
                 "library_names": {"library": 0, "named": 0, "right": 0, "wrong": 0,
-                                  "unknown": 0, "not_reported": 0}})
+                                  "unknown": 0, "not_reported": 0},
+                "modules": None})
 
     def test_a_start_the_key_lacks_is_absent(self):
         result = check(main_map(), IMAGE, key(KEY_F, KEY_H))
@@ -280,6 +344,344 @@ class Starts(unittest.TestCase):
                          ["lowest_absent"], [])
 
 
+class Modules(unittest.TestCase):
+    def test_a_module_is_found_where_the_image_holds_it(self):
+        # p, q and r start at the module's base and 0x10 and 0x20 after.
+        result = check(module_map(), M_IMAGE, M_KEY)
+        self.assertEqual(absent(result), [3, 0, "0/1", "0.0000", "pass"])
+        self.assertEqual(result["modules"], {
+            "modules": 1, "unplaceable": 0, "placements": 1, "placed": 1, "starts": 3,
+            "fit_unsupported": 0, "ambiguous": 0, "functions": 3, "found": 3,
+            "recall": "1/1", "recall_percent": "100.0000"})
+        # The key has no function with an address, and these starts are
+        # present by no relocation of the map.
+        self.assertEqual(result["key"], {"functions": 0, "found": 0, "recall": None,
+                                         "recall_percent": None})
+        self.assertEqual((result["by_address_only"], result["through_relocation"]), (0, 0))
+        # The same module at another address and another image offset.
+        result = check(module_map(0x800, 0x8040_0000), image_with((0x800, M_HELD)), M_KEY)
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([3, 0], [1, 0, 1, 1, 3, 0, 0]))
+        # One start is enough: the image holds the other functions there.
+        result = check(module_map(names=(None, "private_q", None)), M_IMAGE, M_KEY)
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([1, 0], [1, 0, 1, 1, 1, 0, 0]))
+        self.assertEqual(module_recall(result), [3, 1, "1/3", "33.3333"])
+        # A start between the functions fits none.
+        text = section(ROM_M, MODULE, 0x30, (("private_p", MODULE + 4, 4),)).encode()
+        result = check(text, M_IMAGE, M_KEY)
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([1, 1], [1, 0, 0, 0, 0, 0, 0]))
+        # A section without `rom` has no words.
+        bare = section(None, MODULE, 0x30, (("private_p", MODULE, 0x10),)).encode()
+        result = check(bare, M_IMAGE, M_KEY)
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([1, 1], [1, 0, 0, 0, 0, 0, 0]))
+
+    def test_a_fit_where_the_image_does_not_hold_the_module_is_absent(self):
+        # The four words of q once more, right after the module. As q they
+        # put the base at r, where the image does not hold p.
+        image = image_with((ROM_M, M_HELD + Q_HELD))
+        text = section(ROM_M, MODULE, 0x40, [
+            (name, MODULE + 0x10 * index, 0x10)
+            for index, name in enumerate((*PQR, "private_s"))]).encode()
+        result = check(text, image, M_KEY, listed=9)
+        self.assertEqual(absent(result), [4, 1, "1/4", "25.0000", "fail"])
+        self.assertEqual(placed(result), [1, 0, 1, 1, 3, 1, 0])
+        self.assertEqual(result["lowest_absent"], ["0x80100030"])
+        self.assertEqual(module_recall(result), [3, 3, "1/1", "100.0000"])
+        # The words of q alone in other bytes: one function of three.
+        image = image_with((0x800, Q_HELD))
+        stray = section(0x800, 0x8040_0000, 0x10, (("private_s", 0x8040_0000, 0x10),)).encode()
+        result = check(stray, image, M_KEY)
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([1, 1], [1, 0, 0, 0, 0, 1, 0]))
+        self.assertEqual(module_recall(result), [3, 0, "0/1", "0.0000"])
+        # At the lowest address they would put the base below zero, and
+        # the image offset of p before the image.
+        low = section(0, 0, 0x10, (("private_s", 0, 0x10),)).encode()
+        self.assertEqual(placed(check(low, packed(Q_HELD), M_KEY)), [1, 0, 0, 0, 0, 1, 0])
+        # p and q without r: two functions of three do not place the module.
+        # The start of r fits nothing.
+        image = image_with((ROM_M, P_HELD + Q_HELD + [0] * 4))
+        result = check(module_map(), image, M_KEY)
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([3, 3], [1, 0, 0, 0, 0, 2, 0]))
+        # The image ends inside r: the same.
+        result = check(module_map(), image_with((ROM_M, M_HELD[:9])), M_KEY)
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([3, 3], [1, 0, 0, 0, 0, 2, 0]))
+        # A second function right after the image's end is not there, not
+        # even one whose word is zero.
+        image = image_with((0x800, Q_HELD))
+        result = check(stray, image, keyed([part(0, Q_HELD), part(0x10, [0])]))
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([1, 1], [1, 0, 0, 0, 0, 1, 0]))
+        # Another section with the same addresses and other bytes does not
+        # borrow the place: q's words are there and the module is not. Its
+        # three starts are absent, and one of them fits.
+        image = image_with((ROM_M, M_HELD), (0x800, [0] * 4 + Q_HELD + [0] * 4))
+        result = check(module_map() + module_map(0x800), image, M_KEY)
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([6, 3], [1, 0, 1, 1, 3, 1, 0]))
+
+    def test_a_module_of_one_function(self):
+        image = image_with((0x800, Q_HELD))
+        text = section(0x800, 0x8040_0000, 0x10, (("private_q", 0x8040_0000, 0x10),)).encode()
+        # Four words without a field place it.
+        result = check(text, image, keyed([part(0, Q_HELD)]))
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([1, 0], [1, 0, 1, 1, 1, 0, 0]))
+        # The image ends after them: a fifth word is not there, not even zero.
+        result = check(text, image, keyed([part(0, Q_HELD + [0])]))
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([1, 1], [1, 0, 0, 0, 0, 0, 0]))
+        # Three do not, whatever the image holds.
+        result = check(text, image, keyed([part(0, Q_HELD[:3])]))
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([1, 1], [1, 1, 0, 0, 0, 1, 0]))
+        # A word with a field is not one of the four.
+        image = image_with((0x800, P_HELD + Q_HELD))
+        text = section(0x800, 0x8040_0000, 0x10, (("private_p", 0x8040_0000, 0x10),)).encode()
+        result = check(text, image, keyed([part(0, P_BUILT + Q_HELD[:2], P_FIELDS + ["", ""])]))
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([1, 1], [1, 1, 0, 0, 0, 1, 0]))
+        result = check(text, image, keyed([part(0, P_BUILT + Q_HELD[:3], P_FIELDS + [""] * 3)]))
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([1, 0], [1, 0, 1, 1, 1, 0, 0]))
+        # The four may come from more than one function.
+        self.assertEqual(placed(check(module_map(), M_IMAGE, keyed(
+            [part(0, P_BUILT[:1]), part(0x10, Q_HELD[:2]), part(0x20, R_HELD[:1])]))),
+            [1, 0, 1, 1, 3, 0, 0])
+        self.assertEqual(placed(check(module_map(), M_IMAGE, keyed(
+            [part(0, P_BUILT[:1]), part(0x10, Q_HELD[:1]), part(0x20, R_HELD[:1])]))),
+            [1, 1, 0, 0, 0, 3, 0])
+
+    def test_a_word_fits_only_outside_its_field(self):
+        def fits(*functions):
+            return placed(check(module_map(), M_IMAGE, keyed(list(functions)))) \
+                == [1, 0, 1, 1, 3, 0, 0]
+        self.assertTrue(fits(PART_P, PART_Q, PART_R))
+        for index, word in (
+                # The first word, which has no field.
+                (0, 0x27BD_FFE0),
+                # `j` where the image holds `jal`.
+                (1, 0x0800_0000),
+                # `lui` of another register.
+                (2, 0x3C05_0000),
+                # `addiu` from another register.
+                (3, 0x24A4_0000)):
+            with self.subTest(index=index):
+                words = list(P_BUILT)
+                words[index] = word
+                result = check(module_map(), M_IMAGE,
+                               keyed([part(0, words, P_FIELDS), PART_Q, PART_R]))
+                # p fits nothing. q and r fit, and the module is not placed.
+                self.assertEqual((absent(result)[:2], placed(result)),
+                                 ([3, 3], [1, 0, 0, 0, 0, 2, 0]))
+        # A field that the key does not state excuses nothing.
+        for index in (1, 2, 3):
+            fields = list(P_FIELDS)
+            fields[index] = ""
+            self.assertFalse(fits(part(0, P_BUILT, fields), PART_Q, PART_R))
+        self.assertFalse(fits(PART_P, PART_Q, part(0x20, R_BUILT)))
+        # A relocation of the map excuses nothing in a module either.
+        text = section(ROM_M, MODULE, 0x30, [
+            (name, MODULE + 0x10 * index, 0x10) for index, name in enumerate(PQR)],
+            (("R_MIPS_LO16", MODULE + 0x24),)).encode()
+        result = check(text, M_IMAGE, keyed([PART_P, PART_Q, part(0x20, R_BUILT)]))
+        self.assertEqual(placed(result), [1, 0, 0, 0, 0, 2, 0])
+        # All eight words count: q's four and the four of r after them.
+        eight = Q_HELD + R_BUILT + R_HELD[2:]
+        fields = [""] * 5 + ["R_MIPS_LO16", "", ""]
+        self.assertTrue(fits(PART_P, part(0x10, eight, fields), PART_R))
+        other = part(0x10, eight[:7] + [0x2408_00FF], fields)
+        self.assertFalse(fits(PART_P, other, PART_R))
+        # The start of q does not fit it at all: p and r alone fit.
+        self.assertEqual(placed(check(module_map(), M_IMAGE, keyed([PART_P, other, PART_R]))),
+                         [1, 0, 0, 0, 0, 2, 0])
+        self.assertFalse(fits(PART_P, part(0x10, eight, [""] * 8), PART_R))
+        # Functions of one, two and three words.
+        for count in (1, 2, 3):
+            self.assertTrue(fits(part(0, P_BUILT[:count], P_FIELDS[:count]), PART_Q, PART_R))
+        self.assertFalse(fits(part(0, P_BUILT[:3], ["", "R_MIPS_26", ""]), PART_Q, PART_R))
+
+    def test_a_field_counts_only_on_an_instruction_that_carries_it(self):
+        def fits(words, fields):
+            result = check(module_map(), M_IMAGE, keyed([PART_P, PART_Q, part(0x20, words, fields)]))
+            return placed(result) == [1, 0, 1, 1, 3, 0, 0]
+        self.assertTrue(fits(R_BUILT, R_FIELDS))
+        # The load of r differs in its low half. `lw` has no high half of
+        # an address and no call target.
+        self.assertFalse(fits(R_BUILT, ["", "R_MIPS_HI16"]))
+        self.assertFalse(fits(R_BUILT, ["", "R_MIPS_26"]))
+        # Equal words fit under any field.
+        self.assertTrue(fits(R_HELD[:2], ["", "R_MIPS_HI16"]))
+        # p's `jal` is not a load, and its `lui` is not an `addiu`.
+        for fields in (["", "R_MIPS_LO16", "R_MIPS_HI16", "R_MIPS_LO16"],
+                       ["", "R_MIPS_HI16", "R_MIPS_HI16", "R_MIPS_LO16"],
+                       ["", "R_MIPS_26", "R_MIPS_LO16", "R_MIPS_LO16"],
+                       ["", "R_MIPS_26", "R_MIPS_HI16", "R_MIPS_HI16"]):
+            with self.subTest(fields=fields):
+                result = check(module_map(), M_IMAGE,
+                               keyed([part(0, P_BUILT, fields), PART_Q, PART_R]))
+                self.assertEqual(placed(result), [1, 0, 0, 0, 0, 2, 0])
+        # A word that is no instruction with the field does not count as
+        # one of the four without a field either: it is compared whole.
+        image = image_with((0x800, R_HELD))
+        text = section(0x800, 0x8040_0000, 0x10, (("private_r", 0x8040_0000, 0x10),)).encode()
+        result = check(text, image, keyed([part(0, R_HELD, ["", "R_MIPS_HI16", "", ""])]))
+        self.assertEqual(placed(result), [1, 0, 1, 1, 1, 0, 0])
+        result = check(text, image, keyed([part(0, R_HELD, ["", "R_MIPS_LO16", "", ""])]))
+        self.assertEqual(placed(result), [1, 1, 0, 0, 0, 1, 0])
+
+    def test_a_module_loaded_twice_is_placed_twice(self):
+        # The second copy has other values in its fields.
+        second = [0x27BD_FFE8, 0x0C0C_0010, 0x3C04_8030, 0x2484_0456,
+                  *Q_HELD, 0x2408_0001, 0x8C82_0080, 0x2408_0003, 0x2408_0004]
+        image = image_with((ROM_M, M_HELD), (0x800, second))
+        text = module_map() + module_map(0x800, 0x8030_0000)
+        result = check(text, image, M_KEY)
+        self.assertEqual(absent(result), [6, 0, "0/1", "0.0000", "pass"])
+        self.assertEqual(placed(result), [1, 0, 2, 1, 6, 0, 0])
+        self.assertEqual(module_recall(result), [3, 3, "1/1", "100.0000"])
+        # The same bytes at two addresses are two places as well.
+        result = check(module_map() + module_map(vram=0x8030_0000), M_IMAGE, M_KEY)
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([6, 0], [1, 0, 2, 1, 6, 0, 0]))
+        # Two copies in one section, one right after the other.
+        image = image_with((ROM_M, M_HELD + second))
+        text = section(ROM_M, MODULE, 0x60, [
+            (f"private_{index}", MODULE + 0x10 * index, 0x10) for index in range(6)]).encode()
+        result = check(text, image, M_KEY)
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([6, 0], [1, 0, 2, 1, 6, 0, 0]))
+
+    def test_functions_with_an_address_and_modules_in_one_key(self):
+        both = keyed([PART_P, PART_Q, PART_R], functions=(KEY_F, KEY_G, KEY_H))
+        result = check(main_map() + module_map(), M_IMAGE, both)
+        self.assertEqual(absent(result), [6, 0, "0/1", "0.0000", "pass"])
+        self.assertEqual(recall(result), [3, 3, "1/1", "100.0000"])
+        self.assertEqual(placed(result), [1, 0, 1, 1, 3, 0, 0])
+        self.assertEqual(module_recall(result), [3, 3, "1/1", "100.0000"])
+        # Each part of the key finds its own starts and no other.
+        result = check(main_map() + module_map(), M_IMAGE, keyed(functions=(KEY_F, KEY_H)))
+        self.assertEqual((absent(result)[:2], result["modules"]), ([6, 4], None))
+        result = check(main_map() + module_map(), M_IMAGE, M_KEY)
+        self.assertEqual(absent(result), [6, 3, "1/2", "50.0000", "fail"])
+        # The words of g are in no module at g's own address either.
+        result = check(main_map(), IMAGE, keyed([part(0x10, WORDS[4:8])],
+                                                functions=(KEY_F, KEY_H)))
+        self.assertEqual((absent(result)[:2], placed(result)),
+                         ([3, 0], [1, 0, 1, 1, 1, 0, 0]))
+        # Shares by basis count a start in a module as present.
+        text = section(ROM_M, MODULE, 0x30, (
+            ("private_p", MODULE, 0x10, "call"),
+            ("private_x", MODULE + 0x14, 4, "call"),
+            ("private_r", MODULE + 0x20, 0x10, "call_elsewhere"))).encode()
+        result = check(text, M_IMAGE, M_KEY)
+        self.assertEqual(result["kinds"], {
+            "call": {"reported": 2, "absent": 1, "absent_share": "1/2",
+                     "absent_share_percent": "50.0000"},
+            "call_elsewhere": {"reported": 1, "absent": 0, "absent_share": "0/1",
+                               "absent_share_percent": "0.0000"}})
+
+    def test_a_start_found_by_address_is_not_counted_in_a_module(self):
+        # p has an address in the key as well, with the words the image holds.
+        both = keyed([PART_P, PART_Q, PART_R], functions=(entry(MODULE, P_HELD[:1]),))
+        result = check(module_map(), M_IMAGE, both)
+        self.assertEqual(absent(result), [3, 0, "0/1", "0.0000", "pass"])
+        self.assertEqual(recall(result), [1, 1, "1/1", "100.0000"])
+        self.assertEqual(placed(result), [1, 0, 1, 1, 2, 0, 0])
+        self.assertEqual(module_recall(result), [3, 2, "2/3", "66.6666"])
+        # By address alone, and where the module is not placed.
+        both = keyed([PART_P, PART_Q, part(0x20, R_BUILT)], functions=(entry(MODULE),))
+        result = check(module_map(), M_IMAGE, both)
+        # q fits and r does not: both are absent.
+        self.assertEqual((absent(result)[:2], result["by_address_only"]), ([3, 2], 1))
+        self.assertEqual(placed(result), [1, 0, 0, 0, 0, 1, 0])
+
+    def test_a_start_that_fits_two_placed_functions_is_ambiguous(self):
+        # Two modules with the same functions. A third begins as they do.
+        third = [part(0, P_BUILT[:1]), part(0x10, Q_HELD)]
+        twice = keyed([PART_P, PART_Q, PART_R], [PART_P, PART_Q, PART_R], third)
+        result = check(module_map(), M_IMAGE, twice)
+        self.assertEqual(absent(result), [3, 0, "0/1", "0.0000", "pass"])
+        # p and q fit three functions and r two.
+        self.assertEqual(placed(result), [3, 0, 3, 3, 3, 0, 3])
+        self.assertEqual(module_recall(result), [8, 8, "1/1", "100.0000"])
+        # A function that is placed and one that is not: not ambiguous.
+        other = [part(0, Q_HELD), part(0x10, [0x2409_0000])]
+        result = check(module_map(), M_IMAGE, keyed([PART_P, PART_Q, PART_R], other))
+        self.assertEqual(placed(result), [2, 0, 1, 1, 3, 0, 0])
+        self.assertEqual(module_recall(result), [5, 3, "3/5", "60.0000"])
+        # The order of the modules changes nothing.
+        modules = [[PART_P, PART_Q, PART_R], other, third]
+        self.assertEqual(check(module_map(), M_IMAGE, keyed(*modules)),
+                         check(module_map(), M_IMAGE, keyed(*reversed(modules))))
+
+    def test_a_key_without_modules_reads_as_before(self):
+        text = main_map(relocs=(("R_MIPS_26", F + 4),)) + overlay(ROM_A) + overlay(ROM_B)
+        entries = (entry(F, [WORDS[0], LINKED]), entry(G), KEY_H, entry(OVERLAY, name="secret_o",
+                                                                       library=True), KEY_A)
+        first = check(text, IMAGE, key(*entries), listed=3)
+        # The start of each overlay has another name than the key's: a fail.
+        self.assertEqual(absent(first), [5, 0, "0/1", "0.0000", "fail"])
+        self.assertEqual((first["by_address_only"], first["through_relocation"],
+                          recall(first), first["modules"]),
+                         (2, 1, [5, 5, "1/1", "100.0000"], None))
+        self.assertEqual(first["library_names"], {
+            "library": 1, "named": 1, "right": 0, "wrong": 1, "unknown": 0, "not_reported": 0})
+        for value in ({**key(*entries), "version": 2},
+                      {**key(*entries), "version": 2, "modules": []}):
+            self.assertEqual(check(text, IMAGE, value, listed=3), first)
+
+    def test_names_of_library_functions_in_modules(self):
+        def names(q_name, *more, verdict="pass"):
+            functions = [PART_P, part(0x10, Q_HELD[:2], name="secret_q", library=True), PART_R]
+            text = module_map(names=("private_p", q_name, "private_r"))
+            result = check(text, M_IMAGE, keyed(functions, *more))
+            self.assertEqual(result["verdict"], verdict)
+            for name in ("secret", "private", "func_"):
+                self.assertNotIn(name, json.dumps(result))
+            found = result["library_names"]
+            return [found[name] for name in ("library", "named", "right", "wrong", "unknown",
+                                             "not_reported")]
+        self.assertEqual(names("secret_q"), [1, 1, 1, 0, 0, 0])
+        self.assertEqual(names("func_80100010_00000410"), [1, 1, 0, 0, 1, 0])
+        # A wrong name fails though no start is absent.
+        self.assertEqual(names("secret_other", verdict="fail"), [1, 1, 0, 1, 0, 0])
+        self.assertEqual(names(None), [1, 1, 0, 0, 0, 1])
+        # A library function of a module that is not placed is not reported.
+        other = [part(0, Q_HELD[:1], name="secret_o", library=True), part(4, [0x2409_0000])]
+        self.assertEqual(names("secret_q", other), [2, 2, 1, 0, 0, 1])
+        # Only named functions marked `library` are compared.
+        functions = [part(0, P_BUILT, P_FIELDS, name="secret_p"),
+                     part(0x10, Q_HELD[:2], name="secret_q", library=False),
+                     part(0x20, R_BUILT, R_FIELDS, library=True)]
+        result = check(module_map(), M_IMAGE, keyed(functions))
+        self.assertEqual(result["library_names"], {
+            "library": 1, "named": 0, "right": 0, "wrong": 0, "unknown": 0, "not_reported": 0})
+
+    def test_many_functions_that_begin_alike(self):
+        # 300 modules of 4 functions that share their first three words,
+        # all in the image, and a start at each function.
+        count, held, modules, rows = 300, [], [], []
+        for m in range(count):
+            functions = []
+            for f in range(4):
+                words = [0x27BD_FFE8, 0xAFBF_0014, 0x0C00_0000, 0x2402_0000 + 4 * m + f]
+                functions.append(part(0x10 * f, words, ["", "", "R_MIPS_26", ""]))
+                held += words[:2] + [0x0C00_0000 + 4 * m + f, words[3]]
+                rows.append((f"private_{m}_{f}", MODULE + 0x40 * m + 0x10 * f, 0x10))
+            modules.append(functions)
+        text = section(ROM_M, MODULE, 0x40 * count, rows).encode()
+        result = check(text, image_with((ROM_M, held)), keyed(*modules))
+        self.assertEqual(absent(result), [1200, 0, "0/1", "0.0000", "pass"])
+        self.assertEqual(placed(result), [300, 0, 300, 300, 1200, 0, 0])
+        self.assertEqual(module_recall(result), [1200, 1200, "1/1", "100.0000"])
+
+
 class Names(unittest.TestCase):
     def names(self, text, *entries, verdict="pass"):
         result = check(text, IMAGE, key(*entries))
@@ -382,9 +784,9 @@ class Refused(unittest.TestCase):
     def test_keys(self):
         good = key(KEY_F, KEY_G)
         check(main_map(), IMAGE, good)
-        envelope = "not a version 1 map key"
+        envelope = "not a version 1 or 2 map key"
         for value in ([], None, "private", {**good, "format": "pinch64-map-key-check"},
-                      {**good, "version": 2}, {**good, "version": True},
+                      {**good, "version": 3}, {**good, "version": 0}, {**good, "version": True},
                       {**good, "version": 1.0}, {"version": 1, "functions": []}):
             self.refused(envelope, main_map(), IMAGE, value)
         self.refused("the key has a member the format does not read", main_map(), IMAGE,
@@ -437,6 +839,85 @@ class Refused(unittest.TestCase):
         # Ascending: by address, then no words, then by words as numbers.
         check(main_map(), IMAGE, key(entry(F), entry(F, [2]), entry(F, [2, 1]),
                                      entry(F, [0x10]), entry(G)))
+
+    def test_keys_with_modules(self):
+        good = keyed([PART_P, PART_Q, PART_R], functions=(KEY_F,))
+        check(main_map(), IMAGE, good)
+        member = "the key has a member the format does not read"
+        # Version 1 has no modules, and neither version another member.
+        self.refused(member, main_map(), IMAGE, {**good, "version": 1})
+        self.refused(member, main_map(), IMAGE, {**good, "private_note": 1})
+        self.refused("the key has neither functions nor modules", main_map(), IMAGE,
+                     {"format": "pinch64-map-key", "version": 2})
+        for value in ({}, None, "private"):
+            self.refused("the key has no list of modules", main_map(), IMAGE,
+                         {**good, "modules": value})
+            self.refused("the key has no list of functions", main_map(), IMAGE,
+                         {**good, "functions": value})
+        for value in (keyed(), keyed(functions=()), {**keyed(), "functions": []}):
+            self.refused("the key lists no function", main_map(), IMAGE, value)
+        for value in ([], None, {}, {"functions": {}}, {"functions": None}):
+            self.refused("a module of the key has no list of functions", main_map(), IMAGE,
+                         {**good, "modules": [value]})
+        self.refused("a module of the key has a member the format does not read",
+                     main_map(), IMAGE, {**good, "modules": [{"functions": [PART_P],
+                                                              "name": "private_m"}]})
+        self.refused("a module of the key lists no function", main_map(), IMAGE, keyed([]))
+        self.refused("a module of the key lists no function", main_map(), IMAGE,
+                     keyed([PART_P], [], functions=(KEY_F,)))
+        without = {name: value for name, value in PART_P.items() if name != "fields"}
+        cases = (
+            ("an entry of a module is malformed",
+             [0], None, without, {"words": [], "fields": []}, {"offset": 0, "fields": []},
+             {**without, "vram": F}),
+            ("an entry of a module has a member the format does not read",
+             {**PART_P, "vram": F}, {**PART_P, "libary": True}, {**PART_P, "size": 16}),
+            ("an offset of a module is not an unsigned integer in range",
+             part(-4, [0]), part(1 << 32, [0]), part("0", [0]), part(4.0, [0]),
+             part(True, [0])),
+            ("an offset of a module is not word aligned", part(2, [0]), part(5, [0])),
+            ("an entry of a module has no list of 1 to 8 words",
+             part(0, []), part(0, range(9)), {"offset": 0, "words": "24020000", "fields": [""]},
+             {"offset": 0, "words": None, "fields": []}),
+            ("a word of the key is not 8 lowercase hexadecimal digits",
+             {"offset": 0, "words": [0x2402_0000], "fields": [""]},
+             {"offset": 0, "words": ["0C000000"], "fields": [""]},
+             {"offset": 0, "words": ["2402000"], "fields": [""]}),
+            ("an entry of a module has no field for each word",
+             part(0, [0, 0], [""]), part(0, [0], ["", ""]), part(0, [0], []),
+             {**part(0, [0]), "fields": ""}, {**part(0, [0]), "fields": None},
+             {**part(0, [0]), "fields": {"0": ""}}),
+            ("a field of a module is not a relocation of a code word",
+             part(0, [0], ["R_MIPS_32"]), part(0, [0], ["r_mips_26"]),
+             part(0, [0], ["R_MIPS_16"]), part(0, [0], [None]), part(0, [0], [0]),
+             part(0, [0], [["R_MIPS_26"]]), part(0, [0], [" "]),
+             part(0, [0, 0], ["", "R_MIPS_26 "])),
+            ("the words of an entry of a module pass the last address",
+             part(0xFFFF_FFFC, [0, 0]), part(0xFFFF_FFE4, range(8))),
+            ("a name of the key is not a string with text",
+             part(0, [0], name=""), part(0, [0], name=None), part(0, [0], name=7)),
+            ("a library mark of the key is not true or false",
+             part(0, [0], library=1), part(0, [0], library=None)),
+        )
+        for said, *entries in cases:
+            for bad in entries:
+                with self.subTest(said=said, bad=bad):
+                    self.refused(said, main_map(), IMAGE, keyed([bad], functions=(KEY_F,)))
+                    # In a second module as well.
+                    self.refused(said, main_map(), IMAGE, keyed([PART_P], [PART_Q, bad]))
+        check(main_map(), IMAGE, keyed([part(0xFFFF_FFFC, [0])]))
+        check(main_map(), IMAGE, keyed([part(0xFFFF_FFE0, range(8))]))
+        order = "a module is not in ascending order of offset without repeats"
+        for functions in ((PART_Q, PART_P), (PART_P, PART_P), (PART_P, PART_R, PART_Q),
+                          # One offset holds one function, whatever its words.
+                          (part(0, [1]), part(0, [2])), (part(0, [1]), part(0, [1, 2]))):
+            with self.subTest(functions=functions):
+                self.refused(order, main_map(), IMAGE, keyed(functions))
+        # Each module has its own offsets, and modules have no order.
+        check(main_map(), IMAGE, keyed([PART_Q, PART_R], [PART_P, PART_Q], [PART_P]))
+        # A fixed function is still checked in a version 2 key.
+        self.refused("the key is not in ascending order without repeats", main_map(), IMAGE,
+                     keyed([PART_P], functions=(KEY_G, KEY_F)))
 
     def test_maps(self):
         good = key(KEY_F)
@@ -524,10 +1005,30 @@ class CommandLine(unittest.TestCase):
             self.assertEqual(json.loads(done.stdout)["lowest_absent"], ["0x80001020"])
             self.private(folder, done)
 
+    def test_a_key_with_modules(self):
+        with tempfile.TemporaryDirectory() as folder:
+            functions = [PART_P, part(0x10, Q_HELD[:2], name="secret-name", library=True), PART_R]
+            answer = keyed(functions, functions=(KEY_F, KEY_G, KEY_H))
+            text = main_map() + module_map(names=("private_p", "secret-name", "private_r"))
+            done = self.run_tool(folder, text=text, image=M_IMAGE, answer=answer)
+            self.assertEqual((done.returncode, done.stderr), (0, ""))
+            printed = json.loads(done.stdout)
+            self.assertEqual(printed, check(text, M_IMAGE, answer))
+            self.assertEqual((absent(printed), placed(printed)),
+                             ([6, 0, "0/1", "0.0000", "pass"], [1, 0, 1, 1, 3, 0, 0]))
+            self.assertEqual(printed["library_names"]["right"], 1)
+            self.private(folder, done)
+            for address in ("8000", "8010", "2147", "2148"):
+                self.assertNotIn(address, done.stdout)
+            done = self.run_tool(folder, text=text, image=M_IMAGE, answer={
+                **answer, "modules": [{"functions": [{**PART_P, "fields": ["private_"] * 4}]}]})
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (
+                2, "", "a field of a module is not a relocation of a code word\n"))
+
     def test_refusals_exit_2_without_private_text(self):
         with tempfile.TemporaryDirectory() as folder:
             cases = (
-                ((), {"answer": {"format": "private_other"}}, "not a version 1 map key\n"),
+                ((), {"answer": {"format": "private_other"}}, "not a version 1 or 2 map key\n"),
                 ((), {"answer": key({"vram": F, "words": ["private_"]})},
                  "a word of the key is not 8 lowercase hexadecimal digits\n"),
                 ((), {"text": b'section = "private_text"'},

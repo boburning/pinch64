@@ -1425,11 +1425,41 @@ A key is one JSON object:
   refused. So are other members, in an entry or beside `functions`, and a
   key without a function.
 
+Some games load modules at an address that they choose as they run, and
+rewrite the fields that depend on it. A key cannot give such a function
+a `vram`. Version 2 of the key lists these modules beside `functions`.
+A version 1 key is read as before.
+
+```json
+{"format": "pinch64-map-key", "version": 2, "functions": [],
+ "modules": [{"functions": [
+   {"offset": 0, "words": ["27bdffe8", "0c000000", "3c040000"],
+    "fields": ["", "R_MIPS_26", "R_MIPS_HI16"]},
+   {"offset": 64, "words": ["8c820000"], "fields": ["R_MIPS_LO16"],
+    "name": "NAME", "library": true}]}]}
+```
+
+- A version 2 key has `functions`, `modules` or both, and at least one
+  function in all. `functions` is as in version 1.
+- A module is an object with `functions` only. It has no name. The order
+  of the modules means nothing.
+- `offset` is the function's distance in bytes from the base of its
+  module: an integer, word aligned. The functions of a module ascend by
+  `offset`, and no two have one offset.
+- `words` holds one to eight words, as the module's own build has them.
+- `fields` has one entry for each word: `R_MIPS_26`, `R_MIPS_HI16` or
+  `R_MIPS_LO16` when the module's own relocation table lists that type
+  on the word, and `""` when it lists none. `R_MIPS_32` is refused: it
+  rewrites a whole word, which is data.
+- `name` and `library` are as in `functions`.
+
 These rules are interpretations of the gate. On December 25, 2026 its
 owner accepted that starts are compared by place, that every start
 counts and that the figures per kind are reported and not gated, as
 [recorded on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8066820295).
-The other rules are this tool's:
+That acceptance covers comparison by place. **The module rule below is
+this tool's reading and the owner has not yet accepted it.** The other
+rules are this tool's too:
 
 - **Place.** A start is compared by its place and not by its address
   alone. A reported start at an address is present in the key when the
@@ -1468,14 +1498,56 @@ The other rules are this tool's:
   name, `right` when a start has its name and none has another, `unknown`
   when the starts have only builder names, and `not_reported` when no
   start matches. Any `wrong` fails the verdict at every threshold.
+- **Modules.** Not accepted by the owner. A start that no entry of
+  `functions` matches is compared with the modules:
+  - The start *fits* a module function when the image holds each of the
+    function's words at the start. A word with a field may differ in the
+    bits that its relocation rewrites, by
+    [the reader's](#measure-the-share-of-a-run-inside-a-code-map) masks
+    and on the instruction kinds that carry the field. On another
+    instruction the word must be equal. The fields come from the key.
+    A relocation of the map excuses nothing here.
+  - A fit puts the base of the module at the start's address less the
+    function's `offset`.
+  - The module is *placed* at that base when the image holds every
+    function of the module at its offset from the base, read at the
+    image offset of the start's section, and the functions of the module
+    have together at least four words that are compared whole. The map
+    need not list the other functions.
+  - The start is present when it fits a function of a module that is
+    placed so. A start that fits only where no module is placed is
+    absent, and `fit_unsupported` counts it.
 
-The output is one JSON object, `pinch64-map-key-check` version 1:
+  A module function is found when such a start fits it. Its name is
+  compared as the name of an entry of `functions` is, and counts in
+  `library_names`. A start that an entry of `functions` matches is not
+  compared with the modules.
+
+The output is one JSON object, `pinch64-map-key-check` version 2:
 `verdict`, `threshold_percent`, `reported`, `absent`, `absent_share`,
 `absent_share_percent`, `by_address_only`, `through_relocation`, `kinds`,
-`without_call_elsewhere`, `key` and `library_names`. `--list N` (off by
+`without_call_elsewhere`, `key`, `library_names` and `modules`. A start
+is absent when it is present neither by `functions` nor in a placed
+module. `key` counts the entries of `functions` only, and its `recall`
+is `null` when there is none. `--list N` (off by
 default) adds `lowest_absent`: the N lowest absent starts as guest
 addresses. Exit status is 0 for pass, 1 for fail and 2 for usage or an
 input that cannot be checked.
+
+`modules` is `null` when the key lists no module. Version 1 of the
+output did not have it, and nothing else changed for such a key. No
+figure in it is gated:
+
+| Member | Count |
+| --- | --- |
+| `modules` | Modules in the key |
+| `unplaceable` | Modules with fewer than four words that are compared whole. They are placed nowhere |
+| `placements` | Places where a module is placed and some start fits: a module, a base and a section's image offset |
+| `placed` | Modules with at least one such place |
+| `starts` | Starts present through a module |
+| `fit_unsupported` | Starts that fit a module function only where no module is placed. They are absent |
+| `ambiguous` | Starts present through more than one function of placed modules |
+| `functions`, `found`, `recall`, `recall_percent` | Module functions in the key, those found, and their share |
 
 Known limits:
 
@@ -1498,6 +1570,22 @@ Known limits:
   match other code at the same address.
 - **A relocation is a claim of the map.** The check trusts it, as the
   reader does.
+- **The words alone say where a module is.** Two modules with the same
+  functions cannot be told apart: each start in them is `ambiguous`, and
+  each of the two functions counts as found and takes the start's name.
+  A copy of a whole module's functions in other code is placed too. The
+  floor of four words is this tool's choice. It keeps a module that is
+  one short stub from being placed at every such stub.
+- **A start in a module that the key lacks is absent**, as is a start
+  in a module whose image differs from the key's build in one function.
+- **A module is read from one section's bytes.** Its functions are read
+  at the image offset of the start's section, also past that section's
+  end. A module that the map splits over sections with different
+  offsets is not placed.
+- **A field is a claim of the key.** A field that the module's table
+  does not have lets other code fit.
+- **A module function that no start reaches is not found**, though the
+  image holds it. Only `recall` shows it.
 - **A name is compared only from the key's side.** A start that carries a
   library function's name at a place where the key has another function
   is not counted.
