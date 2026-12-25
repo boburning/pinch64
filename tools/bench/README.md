@@ -1347,8 +1347,8 @@ A key is one JSON object:
   at most eight, and there may be none.
 - `name` is optional text. `library` is optional and `false` when left
   out. Mark the functions of the system library `true`.
-- A `name` that is given is not empty, and `vram` plus four times the
-  number of words does not pass `0xFFFFFFFF`.
+- A `name` that is given is not empty, and no word lies past the last
+  address.
 - Entries ascend by `vram`, and at one `vram` by their words, compared
   word by word as numbers. An entry whose words begin another's comes
   first. Two entries with one `vram` and the same words are
