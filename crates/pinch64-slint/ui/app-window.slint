@@ -343,6 +343,12 @@ export component AppWindow inherits Window {
                     root.library-action(LibraryAction.back, 0, root.library.key);
                     return accept;
                 }
+                // The list takes these first.
+                if ((event.text == Key.DownArrow || event.text == Key.UpArrow)
+                    && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
+                    root.move-focus(event.text == Key.DownArrow);
+                    return accept;
+                }
                 return reject;
             }
             if (root.reporting) {
