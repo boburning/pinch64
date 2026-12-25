@@ -63,7 +63,7 @@ class GitHub:
             raise ValueError("Use a full GitHub REST path, not a URL or fragment")
         return path.lstrip("/")
 
-    def _request(self, path, method="GET", payload=None, *, project=False, write=None):
+    def _request(self, path, method="GET", payload=None, *, project=False, write=None, raw=False):
         path = self._path(path)
         method = method.upper()
         if method not in ("GET", "POST", "PATCH", "PUT", "DELETE"):
@@ -131,6 +131,8 @@ class GitHub:
                 name, colon, value = line.partition(":")
                 if colon:
                     headers[name.lower()] = value.strip()
+        if raw:
+            return body, headers
         try:
             return (json.loads(body) if body.strip() else None), headers
         except (UnicodeError, json.JSONDecodeError) as error:
@@ -138,6 +140,12 @@ class GitHub:
 
     def rest(self, path, method="GET", payload=None):
         return self._request(path, method, payload)[0]
+
+    def job_log(self, job):
+        if not positive_id(job):
+            raise ValueError("Expected a positive job number")
+        return self._request(
+            f"repos/boburning/pinch64/actions/jobs/{job}/logs", raw=True)[0]
 
     def graphql(self, query, variables=None):
         operation = re.sub(r"(?m)^\s*#.*$", "", query).lstrip()

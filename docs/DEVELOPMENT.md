@@ -399,6 +399,18 @@ issues or Project fields.
 Inspect the returned result and source links instead of independently posting
 the same checkpoint or completion record again.
 
+GitHub can remove a merged PR's Actions association after its branch is deleted.
+For that case, `finish` corroborates historical CI using the retained checkout
+job's PR merge ref and tested commit, that commit's reviewed-head parent, and
+the complete issue-events history. The merged PR must still target `main` with
+no recorded explicit or automatic base change. Relevant workflows and the exact
+`Required` attempt must have succeeded; historical `Required` must precede the
+merge. This does not change the live pre-merge gate. Retargeted PRs, expired or
+unavailable logs, unfamiliar checkout output, contradictory records and incomplete
+history remain unconfirmed and need explicit assessment through the existing
+connector route. Logs may require authenticated Actions read access even for a
+public repository. No additional credential or permanent evidence store is needed.
+
 Keep claims, checkpoints and acceptance evidence in scoped issue/PR comments.
 Reuse the matching checkpoint when appropriate and preserve links to earlier
 evidence. Before replacing a comment or editing a shared body, reread it and

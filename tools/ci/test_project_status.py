@@ -168,6 +168,33 @@ def apply(api, trigger=None, **kwargs):
 
 
 class TransportTests(unittest.TestCase):
+    @patch("project_status.subprocess.run")
+    def test_job_log_is_a_read_with_plain_text_and_normal_issue_credentials(self, run):
+        run.return_value = subprocess.CompletedProcess(
+            [], 0, 'HTTP/2.0 200 OK\nContent-Type: text/plain\n\ncheckout evidence\n', "")
+        api = status.GitHub(issues_token="issue-token", project_token="project-token")
+        self.assertEqual(api.job_log(123), "checkout evidence\n")
+        self.assertEqual(run.call_args.args[0][2], "repos/boburning/pinch64/actions/jobs/123/logs")
+        self.assertEqual(run.call_args.kwargs["env"]["GH_TOKEN"], "issue-token")
+        self.assertEqual((api.reads, api.writes), (1, 0))
+        with self.assertRaises(ValueError):
+            api.job_log(True)
+        self.assertEqual(run.call_count, 1)
+
+    @patch("project_status.urllib.request.urlopen")
+    def test_public_job_log_is_plain_text_or_explicitly_unavailable(self, open_url):
+        response = Mock()
+        response.read.return_value = b"checkout evidence\n"
+        response.headers = {"Content-Type": "text/plain"}
+        open_url.return_value.__enter__.return_value = response
+        api = status.GitHub(gh=None)
+        self.assertEqual(api.job_log(123), "checkout evidence\n")
+        open_url.side_effect = status.urllib.error.HTTPError("https://api.github.com", 403, "Forbidden", {}, None)
+        with self.assertRaises(status.GitHubError) as caught:
+            api.job_log(123)
+        self.assertEqual(caught.exception.status, 403)
+        self.assertEqual((api.reads, api.writes), (2, 0))
+
     @patch.dict(os.environ, {"GH_TOKEN": "normal-local-token"}, clear=True)
     @patch("project_status.subprocess.run")
     def test_credentials_json_and_counters_are_separate(self, run):
