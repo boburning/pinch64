@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use pinch64_player::{Action, Observation, Pending, Phase};
 use slint::{ComponentHandle, SharedString};
 
-use super::quick::{NOTICE, primary_missing};
+use super::quick::primary_missing;
 use crate::{AppWindow, PlayerMessages};
 
 /// Some desktops take the focus for a moment, such as to show a message.
@@ -36,6 +36,8 @@ pub(super) struct Away {
     /// one from a launcher can be, isn't away.
     left: Option<Instant>,
     stage: Stage,
+    /// Until when a notice was kept waiting.
+    held: Option<Instant>,
 }
 
 /// The parts of an observation that matter here.
@@ -116,13 +118,17 @@ impl super::Desktop {
         {
             self.away.stage = Stage::None;
         }
-        // Nobody is reading: a notice from before is there on return.
-        let now = Instant::now();
-        if self.away.hides_menu()
-            && let Some((_, until)) = &mut self.notice
-            && *until > now
-        {
-            *until = (*until).max(now + NOTICE);
+        self.hold_notice(Instant::now());
+    }
+
+    /// Nobody is reading: a notice from before waits for the return.
+    fn hold_notice(&mut self, now: Instant) {
+        let since = self.away.held.take();
+        if self.away.hides_menu() {
+            if let (Some(since), Some((_, until))) = (since, &mut self.notice) {
+                *until += now.duration_since(since);
+            }
+            self.away.held = Some(now);
         }
     }
 
@@ -278,6 +284,7 @@ mod tests {
         assert!(away.next(stopped, at(9_000)).is_none());
         assert!(!away.hides_menu());
     }
+
     #[test]
     fn the_window_hides_the_pause_menu_and_keeps_a_notice_while_away() {
         use slint::winit_030::winit::event::WindowEvent;
@@ -304,17 +311,37 @@ mod tests {
             desktop.away.stage = Stage::Paused {
                 primary_missing: false,
             };
-            desktop.notice.as_mut().unwrap().1 = Instant::now() + Duration::from_millis(200);
-            desktop.follow_focus();
+            let left = Instant::now();
+            desktop.notice.as_mut().unwrap().1 = left + Duration::from_millis(200);
+            desktop.hold_notice(left);
+            // News waits too.
+            desktop.unwritable = Some("Nothing is saved".into());
+            desktop.view.state_unkept = 1;
+            desktop.warn_unkept(&ui);
+            desktop.warn_unwritable();
+            assert_eq!(
+                (desktop.state_unkept, desktop.unwritable.is_some()),
+                (0, true)
+            );
             desktop.project(&ui);
             let screen = ui.get_screen();
             assert!(screen.quick && screen.waiting && screen.paused);
             assert_eq!(screen.notice, "Paused while you are in another window");
             std::thread::sleep(Duration::from_millis(250));
+            let back = Instant::now();
+            desktop.hold_notice(back);
+            let rest = desktop.notice.as_ref().unwrap().1 - back;
+            assert_eq!(rest, Duration::from_millis(200));
+            desktop.notice.as_mut().unwrap().1 = back + Duration::from_secs(60);
             desktop.away.stage = Stage::Resuming;
             desktop.view.phase = Phase::Playing;
             desktop.project(&ui);
             assert_eq!(ui.get_screen().notice, "State saved");
+            desktop.away.stage = Stage::None;
+            desktop.warn_unkept(&ui);
+            assert_eq!(desktop.state_unkept, 1);
+            desktop.warn_unwritable();
+            assert_eq!(desktop.notice(), "Nothing is saved");
             // Closing asks its questions in the pause menu.
             desktop.view.phase = Phase::Paused;
             desktop.closing = true;
@@ -324,7 +351,11 @@ mod tests {
             desktop.closing = false;
             desktop.event(&ui, &WindowEvent::Focused(true));
             assert!(desktop.away.left.is_none());
-            desktop.view.phase = Phase::Home;
+            // Every look at the player follows up. Here no game is left.
+            desktop.away.stage = Stage::Resuming;
+            desktop.observe(&ui, false);
+            assert!(!desktop.away.hides_menu());
+            assert!(desktop.view.phase == Phase::Home);
         }
         super::super::Desktop::finish(app).unwrap();
     }

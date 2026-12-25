@@ -16,7 +16,7 @@ use super::progress;
 use crate::{AppWindow, Intent, PlayerMessages, StateSlotText};
 
 /// How long a notice stays over the game.
-pub(super) const NOTICE: Duration = Duration::from_secs(2);
+const NOTICE: Duration = Duration::from_secs(2);
 /// The same for one that offers something to do.
 pub(super) const OFFER: Duration = Duration::from_secs(6);
 
