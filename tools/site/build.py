@@ -782,14 +782,25 @@ def player_entries(inventory):
     return result
 
 
-def basis(identifiers):
-    if not identifiers:
-        return ""
-    links = ", ".join(
-        f'<a href="#observation-{escape(item)}" aria-label="Test {index} · {escape(item)}">Test {index}</a>'
-        for index, item in enumerate(identifiers, 1)
-    )
-    return f'<p class="basis">Evidence · {links}</p>'
+def evidence_links(entry):
+    """Name the same observation consistently wherever a claim cites it."""
+    places = {key: place_name(entry, place) for place in entry["platforms"] for key in place["sources"]}
+    labels = {}
+    for revision in entry["revisions"]:
+        for check in revision["observations"]:
+            key = check["id"]
+            day = tested_on(check["tested_at"]) if check.get("tested_at") else None
+            scope = "Automated survey" if key.startswith("survey-") else places.get(key)
+            level = {"Gameplay demonstrated": "Gameplay check", "Boots": "Boot check"}.get(check["level"], check["level"] or "Test")
+            when = f'{day.day} {day.strftime("%b %Y")}' if day else check["outcome"]
+            labels[key] = " · ".join(filter(None, (scope, level, when)))
+    counts = Counter(labels.values())
+    links = {}
+    for key, label in labels.items():
+        name = f"{label} · {key}"
+        text = name if counts[label] > 1 else label
+        links[key] = f'<a href="#observation-{escape(key)}" aria-label="{escape(name)}">{escape(text)}</a>'
+    return links
 
 
 def state(text_value, icon_name, tone, css="answer"):
@@ -988,6 +999,13 @@ def render_history(entry):
 
 
 def render_game_body(entry):
+    links = evidence_links(entry)
+
+    def basis(identifiers):
+        if not identifiers:
+            return ""
+        return '<p class="basis">Evidence · ' + ", ".join(links[key] for key in identifiers) + '</p>'
+
     output = []
     if entry["summarized"]:
         output.extend(['<h4 class="all-tests" hidden>All tests for this title</h4>',
@@ -1431,6 +1449,7 @@ def build_site(root, releases_path, source_revision, output, generated_at=None):
         dict(r, catalog_names=report.aliases.get(r["sha256"], ())) for r in inventory["revisions"]
     ])
     not_tried = validate_not_tried(read_json(root / "site" / "not-tried.json"), view)
+    entry_count = len(player_entries(inventory))
     releases = public_releases(read_json(releases_path))
     action, downloads = render_downloads(releases)
     template = (root / "site" / "index.html").read_text(encoding="utf-8")
@@ -1439,6 +1458,7 @@ def build_site(root, releases_path, source_revision, output, generated_at=None):
         "@@DOWNLOADS@@": downloads,
         "@@COMPATIBILITY_SUMMARY@@": render_compatibility_summary(inventory, not_tried),
         "@@COMPATIBILITY@@": render_compatibility(view, not_tried),
+        "@@ENTRY_COUNT@@": plural(entry_count + len(not_tried), "entry", "entries"),
         "@@EDITIONS@@": escape(json.dumps(report.index, ensure_ascii=False, separators=(",", ":"))),
         "@@CATALOG@@": (
             f'No-Intro {manifest["version"]} lists {totals["archives"]:,} entries including demos, BIOS and aftermarket releases. '
@@ -1469,7 +1489,7 @@ def build_site(root, releases_path, source_revision, output, generated_at=None):
         "release_tags": [release["tag"] for release in releases],
         "revision_entries": len(inventory["revisions"]),
         "observations": sum(len(revision["observations"]) for revision in inventory["revisions"]),
-        "player_entries": len(player_entries(inventory)),
+        "player_entries": entry_count,
         "not_tried_titles": len(not_tried),
         "evidence_scope": "Publication time is not a test date. Each observation identifies its own tested build and scenario.",
     }

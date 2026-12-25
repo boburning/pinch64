@@ -344,8 +344,8 @@
       "id": "star-fox-64",
       "title": "Star Fox 64",
       "kind": "retail",
-      "summary": "Flew the opening of Corneria in Expert mode. The rest of the game is untried.",
-      "answer": "Too early to count on. The opening of one mission flies as expected on Linux. Finishing a mission, versus mode, saving, speed and sound are unchecked.",
+      "summary": "These Linux tests covered the opening flight over Corneria in Expert mode.",
+      "answer": "Both scripted runs started with Expert mode unlocked and ended during the first mission. Neither checked a mission finish, versus mode, medal saving, real-time speed or audible sound.",
       "sources": [
         "star-fox-64-us-expert-native",
         "star-fox-64-us-expert"
@@ -353,21 +353,21 @@
       "players": {
         "checked": 1,
         "max": 4,
-        "note": "Only the one-player campaign has been touched. Versus mode is untried.",
+        "note": "These runs covered the single-player campaign only.",
         "sources": [
           "star-fox-64-us-expert-native"
         ]
       },
       "saving": {
         "state": "not-checked",
-        "note": "The save stayed unchanged during the flight. Earning and keeping a medal has not been tried.",
+        "note": "The save stayed unchanged during the flights. Neither run tested earning and keeping a medal.",
         "sources": [
           "star-fox-64-us-expert"
         ]
       },
       "ending": {
         "state": "not-checked",
-        "note": "The opening of the first mission, from a save with Expert already unlocked.",
+        "note": "Both runs stopped during the opening of Corneria.",
         "sources": [
           "star-fox-64-us-expert"
         ]
@@ -656,8 +656,8 @@
       "id": "driving-strikers-64",
       "title": "Driving Strikers 64",
       "kind": "homebrew",
-      "summary": "A full match plays, but saved options are lost after a restart unless buffered save writes are on.",
-      "answer": "Works for one match, with a catch. A whole match ran to the final whistle on Linux. Options you save are back to their defaults next time unless buffered save writes are on.",
+      "summary": "One full match finished on Linux. Only buffered save writes kept the new Duration setting after restart.",
+      "answer": "One player reached the final whistle on Linux. After a restart, Duration went back to two minutes with default save timing. It stayed at three minutes when saved with buffered writes.",
       "sources": [
         "strikers-castle-match",
         "strikers-restart-timed",
@@ -691,7 +691,7 @@
         {
           "kind": "setting",
           "title": "Turn on buffered save writes",
-          "body": "Without it, changed options are not kept between sessions. The option is off by default.",
+          "body": "To keep the new Duration, turn on buffering before saving. It’s off by default. Turning it on only when reopening the save didn’t recover the change.",
           "sources": [
             "strikers-restart-timed",
             "strikers-restart-buffered"
@@ -811,12 +811,13 @@
       "id": "superbounce64",
       "title": "Superbounce64",
       "kind": "homebrew",
-      "summary": "Plays and rumbles, but your best score does not come back after a restart. The records point at the game itself.",
-      "answer": "Works for one sitting. The game writes your best score to a Controller Pak and then does not find it next time. The records point at how this alpha release names its save, not at Pinch64, but no rebuilt game or real console has confirmed it.",
+      "summary": "The game sent rumble signals, but BEST showed zero after restart even though the score was still on the Controller Pak.",
+      "answer": "The game saved 530 points to a Controller Pak but showed BEST as 0 on the next start. The way this alpha names its save may explain the mismatch. That explanation remains unconfirmed on a rebuilt game or real console. A separate test checked rumble signals only.",
       "sources": [
         "superbounce-pak-write",
         "superbounce-pak-reload",
-        "superbounce-raw-reload"
+        "superbounce-raw-reload",
+        "superbounce-rumble"
       ],
       "players": {
         "checked": 1,
@@ -846,7 +847,7 @@
         {
           "name": "Linux",
           "problem": true,
-          "note": "Automated run: best score not found after a restart.",
+          "note": "An automated run failed to find the best score after a restart.",
           "sources": [
             "superbounce-raw-reload"
           ]
@@ -854,7 +855,7 @@
         {
           "name": "libretro",
           "problem": true,
-          "note": "After restart, BEST showed 0 instead of 530. A separate run sent rumble signals to the test frontend. Physical feedback is untested.",
+          "note": "After restart, BEST showed 0 instead of 530. In a separate run the test frontend received 30 motor-start signals on port 1. That run didn’t test physical vibration.",
           "sources": [
             "superbounce-pak-reload",
             "superbounce-rumble"
@@ -986,8 +987,8 @@
       "id": "mario-kart-64",
       "title": "Mario Kart 64",
       "kind": "retail",
-      "summary": "Lap one started on Windows but ran about 13% slow, with gaps in the sound output.",
-      "answer": "One driver raced through the pack on Luigi Raceway. The start ran about 13% slower than real time, and the sound output came up short 34 times. Sound went to a file and was not listened to. The test stopped during lap one, so a full race, saving and split-screen are untried.",
+      "summary": "The start of lap one ran about 13% slow in this Windows test, with gaps in the recorded audio.",
+      "answer": "One driver raced through the pack on Luigi Raceway. The start ran about 13% slower than real time, and the sound output came up short 34 times. Sound went to a file without a listening check. This run stopped during lap one and didn’t cover a full race, saving or split-screen.",
       "sources": [
         "mk64-us-luigi-raceway-windows-player"
       ],
@@ -1001,7 +1002,7 @@
       },
       "saving": {
         "state": "not-checked",
-        "note": "No save and restart check.",
+        "note": "This run didn’t test saving and restarting.",
         "sources": [
           "mk64-us-luigi-raceway-windows-player"
         ]
@@ -1078,8 +1079,8 @@
       "id": "banjo-kazooie",
       "title": "Banjo-Kazooie",
       "kind": "retail",
-      "summary": "A save with 100 jigsaws and 900 notes loaded into Gruntilda’s Lair. Banjo has not been moved.",
-      "answer": "Too early to count on. An existing file with 100 jigsaws loads on Linux. Moving, collecting, saving in the app, speed and sound are unchecked.",
+      "summary": "This run loaded a save with 100 jigsaws and 900 notes into Gruntilda’s Lair and stopped before moving Banjo.",
+      "answer": "This Linux test loaded an existing file and saw the same file details after a second start. It didn’t check movement, collecting items, saving in the app, real-time speed or audible sound.",
       "sources": [
         "banjo-kazooie-us-completed-seed"
       ],
@@ -1093,14 +1094,14 @@
       },
       "saving": {
         "state": "not-checked",
-        "note": "Reading an existing save worked. A second automated boot from the save the test exported after the game’s own load write showed the same file. Saving in the app and saving new progress have not been tried.",
+        "note": "The game wrote to the save on load. A second automated start from the exported save showed the same file. This didn’t test saving new progress in the app.",
         "sources": [
           "banjo-kazooie-us-completed-seed"
         ]
       },
       "ending": {
         "state": "not-checked",
-        "note": "Only the file was loaded.",
+        "note": "This test reached Gruntilda’s Lair from an existing file.",
         "sources": [
           "banjo-kazooie-us-completed-seed"
         ]
@@ -1108,7 +1109,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "An automated run on Linux loaded a file with 100 jigsaws into Gruntilda’s Lair. Movement is untested.",
+          "note": "The automated run loaded a file with 100 jigsaws into Gruntilda’s Lair and stopped before moving Banjo.",
           "sources": [
             "banjo-kazooie-us-completed-seed"
           ]
@@ -1119,8 +1120,8 @@
       "id": "f-zero-x",
       "title": "F-Zero X",
       "kind": "retail",
-      "summary": "A save with the four main cups cleared on every difficulty showed the X Cup unlocked. No race has been run.",
-      "answer": "Too early to count on. An existing save loads its unlocked cups on Linux. Racing, creating a save, speed and sound are all unchecked.",
+      "summary": "This test reached course selection with the X Cup unlocked and stopped before a race.",
+      "answer": "On Linux, an existing save showed all four main cups cleared on every difficulty. This test didn’t check racing, creating a save, real-time speed or audible sound.",
       "sources": [
         "f-zero-x-us-unlocked-seed"
       ],
@@ -1134,14 +1135,14 @@
       },
       "saving": {
         "state": "not-checked",
-        "note": "Reading an existing save worked. Creating a new save has not been tried.",
+        "note": "This run read an existing save. It didn’t test saving new progress in the app.",
         "sources": [
           "f-zero-x-us-unlocked-seed"
         ]
       },
       "ending": {
         "state": "not-checked",
-        "note": "Only the menus were checked.",
+        "note": "This run stopped at course selection.",
         "sources": [
           "f-zero-x-us-unlocked-seed"
         ]
@@ -1149,7 +1150,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "An automated run on Linux reached course selection with the X Cup unlocked from an existing save. Racing is untested.",
+          "note": "The automated run reached course selection with the X Cup unlocked from an existing save. It stopped before a race.",
           "sources": [
             "f-zero-x-us-unlocked-seed"
           ]
@@ -1160,8 +1161,8 @@
       "id": "goldeneye-007",
       "title": "GoldenEye 007",
       "kind": "retail",
-      "summary": "A save with every mission unlocked listed all 20 missions. No mission has been played.",
-      "answer": "Too early to count on. An existing save lists every mission on Linux. Mission play, creating a save, speed and sound are unchecked.",
+      "summary": "This run showed all 20 missions from an existing save and stopped before entering one.",
+      "answer": "The 007 folder listed all 20 missions in this Linux test. The default folder offered only Dam. This run didn’t check mission play, creating a save, real-time speed or audible sound.",
       "sources": [
         "goldeneye-us-missions-seed"
       ],
@@ -1175,14 +1176,14 @@
       },
       "saving": {
         "state": "not-checked",
-        "note": "Reading an existing save worked. Creating a new save has not been tried.",
+        "note": "This run read an existing save. It didn’t test saving new progress in the app.",
         "sources": [
           "goldeneye-us-missions-seed"
         ]
       },
       "ending": {
         "state": "not-checked",
-        "note": "Only the menus were checked.",
+        "note": "This run stopped at mission selection.",
         "sources": [
           "goldeneye-us-missions-seed"
         ]
@@ -1190,7 +1191,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "An automated run on Linux listed all 20 missions from an existing save. Playing a mission is untested.",
+          "note": "The automated run listed all 20 missions from an existing save and stopped before entering a mission.",
           "sources": [
             "goldeneye-us-missions-seed"
           ]
@@ -1201,8 +1202,8 @@
       "id": "super-smash-bros",
       "title": "Super Smash Bros.",
       "kind": "retail",
-      "summary": "A save with every fighter unlocked opened the full character select. No match has been played.",
-      "answer": "Too early to count on. An existing save shows all 12 fighters on Linux. Fighting, saving in the app, speed and sound are unchecked.",
+      "summary": "This run showed all 12 fighters at character selection and stopped before a match.",
+      "answer": "This Linux test showed the full roster from an existing save. This test didn’t check fighting, saving in the app, real-time speed or audible sound.",
       "sources": [
         "smash-us-roster-seed"
       ],
@@ -1216,14 +1217,14 @@
       },
       "saving": {
         "state": "not-checked",
-        "note": "Reading an existing save worked. A second automated boot from the save the test exported after the game’s own menu writes showed the same roster. Saving in the app and saving new progress have not been tried.",
+        "note": "The game wrote to the save in the menus. A second automated start from the exported save showed the same roster. This didn’t test saving new progress in the app.",
         "sources": [
           "smash-us-roster-seed"
         ]
       },
       "ending": {
         "state": "not-checked",
-        "note": "Only the menus were checked.",
+        "note": "This test reached character selection.",
         "sources": [
           "smash-us-roster-seed"
         ]
@@ -1231,7 +1232,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "An automated run on Linux showed all 12 fighters from an existing save. Matches are untested.",
+          "note": "The automated run showed all 12 fighters from an existing save. It stopped at the one-player character screen.",
           "sources": [
             "smash-us-roster-seed"
           ]
@@ -1242,8 +1243,8 @@
       "id": "perfect-dark",
       "title": "Perfect Dark",
       "kind": "retail",
-      "summary": "An existing save listed Mission 9 and both Special Assignments, each with three stars. No mission has been played.",
-      "answer": "Too early to count on. An existing save lists its missions in Mission Select on Linux with the Expansion Pak. Playing a mission, saving in the app, speed and sound are unchecked.",
+      "summary": "This test reached Mission Select with three stars for Mission 9 and both Special Assignments.",
+      "answer": "The Linux run loaded an existing save with the Expansion Pak and stopped before entering a mission. It didn’t check saving in the app, real-time speed or audible sound.",
       "sources": [
         "pd-us-rev1-5gen-seed"
       ],
@@ -1257,14 +1258,14 @@
       },
       "saving": {
         "state": "not-checked",
-        "note": "Reading an existing save worked. Saving in the app has not been tried.",
+        "note": "This run read an existing save. The game rewrote it, but this test didn’t reload it or check saving in the app.",
         "sources": [
           "pd-us-rev1-5gen-seed"
         ]
       },
       "ending": {
         "state": "not-checked",
-        "note": "Only the menus were checked.",
+        "note": "This run stopped at Mission Select.",
         "sources": [
           "pd-us-rev1-5gen-seed"
         ]
@@ -1272,7 +1273,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "An automated run on Linux with the Expansion Pak reached Mission Select from an existing save. Missions are untested.",
+          "note": "The automated run with the Expansion Pak loaded an existing save and stopped at Mission Select.",
           "sources": [
             "pd-us-rev1-5gen-seed"
           ]
@@ -1283,8 +1284,8 @@
       "id": "zelda-majoras-mask",
       "title": "The Legend of Zelda: Majora’s Mask",
       "kind": "retail",
-      "summary": "An early saved file loaded into South Clock Town on the first day. Link has not been moved.",
-      "answer": "Too early to count on. An existing early save loads on Linux with the Expansion Pak. Playing, saving in the app, speed and sound are unchecked.",
+      "summary": "This test loaded a first-day save in South Clock Town and opened the pause screen without moving Link.",
+      "answer": "The Linux run loaded an early save with the Expansion Pak. It didn’t check movement, saving in the app, real-time speed or audible sound.",
       "sources": [
         "mm-us-5gen-seed"
       ],
@@ -1298,14 +1299,14 @@
       },
       "saving": {
         "state": "not-checked",
-        "note": "Reading an existing save worked. Saving in the app has not been tried.",
+        "note": "This run read an existing save. It didn’t test saving new progress in the app.",
         "sources": [
           "mm-us-5gen-seed"
         ]
       },
       "ending": {
         "state": "not-checked",
-        "note": "Only the file was loaded.",
+        "note": "This run reached the first day in South Clock Town.",
         "sources": [
           "mm-us-5gen-seed"
         ]
@@ -1313,7 +1314,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "An automated run on Linux with the Expansion Pak loaded an early saved file into South Clock Town. Movement is untested.",
+          "note": "The automated run with the Expansion Pak reached South Clock Town and the pause screen without moving Link.",
           "sources": [
             "mm-us-5gen-seed"
           ]
@@ -1324,8 +1325,8 @@
       "id": "mario-tennis",
       "title": "Mario Tennis",
       "kind": "retail",
-      "summary": "An existing save listed 18 characters on Player Select. No match was played.",
-      "answer": "Too early to count on. An existing save lists its unlocked characters on Player Select on Linux with the Expansion Pak. Playing, saving in the app, speed and sound are unchecked.",
+      "summary": "This run showed 18 characters on Player Select and stopped before a match.",
+      "answer": "The Linux test used an existing save and the Expansion Pak. It didn’t check match play, saving in the app, real-time speed or audible sound.",
       "sources": [
         "mario-tennis-us-retropie-seed"
       ],
@@ -1339,14 +1340,14 @@
       },
       "saving": {
         "state": "not-checked",
-        "note": "Reading an existing save worked. Saving in the app has not been tried.",
+        "note": "This run read an existing save. It didn’t test saving new progress in the app.",
         "sources": [
           "mario-tennis-us-retropie-seed"
         ]
       },
       "ending": {
         "state": "not-checked",
-        "note": "Only the menus were shown.",
+        "note": "This run stopped at Player Select.",
         "sources": [
           "mario-tennis-us-retropie-seed"
         ]
@@ -1354,7 +1355,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "An automated run on Linux with the Expansion Pak reached Player Select with an existing save. Matches are untested.",
+          "note": "The automated run with the Expansion Pak reached Player Select with 18 characters from an existing save. It stopped before a match.",
           "sources": [
             "mario-tennis-us-retropie-seed"
           ]
@@ -1365,8 +1366,8 @@
       "id": "conkers-bad-fur-day",
       "title": "Conker’s Bad Fur Day",
       "kind": "retail",
-      "summary": "An existing save showed Game 1 on the file screen. The game was not played.",
-      "answer": "Too early to count on. An existing save shows on the file screen on Linux with the Expansion Pak. Playing, saving in the app, speed and sound are unchecked.",
+      "summary": "This run opened Game 1 on the file screen and stopped at the Play and Erase choices.",
+      "answer": "The Linux test showed an existing file with the Expansion Pak. It didn’t check gameplay, saving in the app, real-time speed or audible sound.",
       "sources": [
         "conker-us-retropie-seed"
       ],
@@ -1380,14 +1381,14 @@
       },
       "saving": {
         "state": "not-checked",
-        "note": "Reading an existing save worked. Saving in the app has not been tried.",
+        "note": "This run read an existing save. It didn’t test saving new progress in the app.",
         "sources": [
           "conker-us-retropie-seed"
         ]
       },
       "ending": {
         "state": "not-checked",
-        "note": "Only the file screen was shown.",
+        "note": "This run stopped at the file screen.",
         "sources": [
           "conker-us-retropie-seed"
         ]
@@ -1395,7 +1396,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "An automated run on Linux with the Expansion Pak showed an existing Game 1 on the file screen. Play is untested.",
+          "note": "The automated run with the Expansion Pak opened the details for Game 1 and stopped before play.",
           "sources": [
             "conker-us-retropie-seed"
           ]
@@ -1406,8 +1407,8 @@
       "id": "banjo-tooie",
       "title": "Banjo-Tooie",
       "kind": "retail",
-      "summary": "An existing save showed Game 1 and loaded an outdoor area. Banjo has not been moved.",
-      "answer": "Too early to count on. An existing save loads on Linux with the Expansion Pak. Playing, saving in the app, speed and sound are unchecked.",
+      "summary": "This run loaded Game 1 into an outdoor area and stopped before moving Banjo.",
+      "answer": "The Linux test loaded an existing file with the Expansion Pak. It didn’t check movement, saving in the app, real-time speed or audible sound.",
       "sources": [
         "banjo-tooie-us-retropie-seed"
       ],
@@ -1421,14 +1422,14 @@
       },
       "saving": {
         "state": "not-checked",
-        "note": "Reading an existing save worked. Saving in the app has not been tried.",
+        "note": "This run read an existing save. It didn’t test saving new progress in the app.",
         "sources": [
           "banjo-tooie-us-retropie-seed"
         ]
       },
       "ending": {
         "state": "not-checked",
-        "note": "Only the file was loaded.",
+        "note": "This run reached an outdoor area from an existing file.",
         "sources": [
           "banjo-tooie-us-retropie-seed"
         ]
@@ -1436,7 +1437,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "An automated run on Linux with the Expansion Pak loaded an existing Game 1. Movement is untested.",
+          "note": "The automated run with the Expansion Pak loaded Game 1 and stopped before moving Banjo.",
           "sources": [
             "banjo-tooie-us-retropie-seed"
           ]

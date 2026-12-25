@@ -5,6 +5,7 @@ import copy
 import json
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 from html.parser import HTMLParser
@@ -224,6 +225,27 @@ class Evidence(unittest.TestCase):
 
 
 class PlayerView(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node.js needed to run the browser matcher")
+    def test_edition_search(self):
+        subprocess.run(["node", Path(__file__).with_name("test_search.js")], check=True)
+
+    def test_evidence_links_identify_the_test_and_keep_the_observation_id(self):
+        data = summarized()
+        check = data["revisions"][1]["observations"][0]
+        check["tested_at"] = "2026-12-16"
+        source = build.render_compatibility(build.validate_inventory(data))
+        label = "Linux (PAL, v1.0) · Title/menu · 16 Dec 2026"
+        link = f'<a href="#observation-case-after" aria-label="{label} · case-after">{label}</a>'
+        self.assertEqual(source.count(link), 6)  # Answer, setting, players, saving, ending and platform.
+        self.assertNotIn(">Test 1</a>", source)
+
+        data = summarized()
+        data["revisions"][1]["observations"].append(observation("also-passed", "passed"))
+        data["games"][0]["platforms"][0]["sources"].append("also-passed")
+        source = build.render_compatibility(build.validate_inventory(data))
+        for key in ("case-after", "also-passed"):
+            self.assertIn(f'>Linux (PAL, v1.0) · Title/menu · passed · {key}</a>', source)
+
     def test_records_without_player_fields_still_build(self):
         data = inventory()
         self.assertNotIn("games", data)
@@ -996,6 +1018,7 @@ class Publication(unittest.TestCase):
             source = self.snapshot()["index.html"].decode()
             self.assertNotRegex(source, r"@@[A-Z_]+@@")
             self.assertIn(verdict, source)
+            self.assertIn("Showing all 2 entries.", source)  # One reviewed entry plus the untried fixture.
             self.assertIn(f'data-label="{label}"', source)
             self.assertIn('href="#observation-case-after"', source)
             self.assertIn('id="observation-case-after"', source)

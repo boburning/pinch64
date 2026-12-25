@@ -27,14 +27,14 @@
     <main id="content" tabindex="-1">
       <section id="compatibility" class="compat wrap" aria-labelledby="intro-heading">
         <div class="compat-intro">
-          <h1 id="intro-heading">Will your game play on Pinch64?</h1>
+          <h1 id="intro-heading">Will your game play<span class="intro-more"> on Pinch64</span>?</h1>
           <div class="compat-lede">
-            <p class="intro">Nintendo 64 emulator<span class="intro-more"> built in Rust</span>. In early development for Windows and Linux.</p>
+            <p class="intro">Nintendo 64 emulator<span class="intro-more"> built in Rust. In early development</span> for Windows and Linux.</p>
             @@COMPATIBILITY_SUMMARY@@
           </div>
         </div>
 
-        <form id="compatibility-filters" class="filters" role="search" aria-label="Find a game" data-editions="@@EDITIONS@@" hidden>
+        <form id="compatibility-filters" class="filters" role="search" aria-label="Find a game" data-editions="@@EDITIONS@@" inert>
           <div class="search-field">
             <label class="visually-hidden" for="game-search">Search by title or edition</label>
             <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-search"/></svg>
@@ -48,13 +48,16 @@
           </div>
           <div class="status-field">
             <label for="platform-filter">Platform</label>
-            <select id="platform-filter" aria-controls="compatibility-records">
+            <select id="platform-filter" aria-controls="compatibility-records" aria-describedby="platform-help">
               <option value="">All platforms</option>
             </select>
           </div>
           <button id="clear-filters" class="button secondary" type="button" disabled>Clear</button>
         </form>
-        <p id="filter-summary" class="filter-summary" role="status" aria-live="polite" aria-atomic="true" hidden></p>
+        <p class="filter-info">
+          <span id="filter-summary" role="status" aria-live="polite" aria-atomic="true">Showing all @@ENTRY_COUNT@@.</span>
+          <span id="platform-help">Platform filters skip survey-only rows. libretro is tested separately.</span>
+        </p>
 
         <div id="compatibility-records" class="compat-list">
           @@COMPATIBILITY@@

@@ -3,6 +3,40 @@
 
 // Progressive enhancement only: the generated page is complete without it.
 (() => {
+  function createSearch(catalog, identities) {
+    // Match the generator's folding: case, accents and punctuation do not matter.
+    const fold = value => value.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[’']/gu, "")
+      .toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+    // Keep version components in order. The J in a title cannot satisfy NTSC-J.
+    const normalizeEdition = value => value.toLowerCase()
+      .replace(/\bntsc\s*\(\s*([aju])\s*\)/gu, "ntsc-$1")
+      .replace(/\bntsc\s*(?:[\p{Pd}/]\s*)?([aju])\b/gu, "ntsc-$1");
+    const editionTerm = /\b(?:ntsc-[aju]|pal|v?\d+(?:\.\d+)+[a-z]*|rev(?:ision)?\.? *\d+(?!\.\d))\b/gu;
+    const key = term => term.replace(/^v(?=\d)/, "").replace(/^rev(?:ision)?\.? */, "rev");
+    const editions = new Map();
+    for (const el of identities) {
+      editions.set(el, (normalizeEdition(el.dataset.identity).match(editionTerm) || []).map(key));
+    }
+    return query => {
+      const exact = catalog.get(query.toLowerCase().replace(/’/gu, "'"));
+      const normalized = normalizeEdition(query);
+      const required = (normalized.match(editionTerm) || []).map(key);
+      const terms = fold(normalized.replace(editionTerm, " "));
+      // A 4 Kibit query must not match the 4 in “64” on a different edition.
+      const matches = el => exact ? (el.dataset.revision || el.id) === exact
+        : required.every(term => editions.get(el)?.includes(term))
+        && terms.every(term => /^\d+$/.test(term)
+          ? el.dataset.search.match(/\d+/g)?.includes(term)
+          : el.dataset.search.includes(term));
+      return { exact, matches };
+    };
+  }
+
+  if (typeof document === "undefined") {
+    module.exports = createSearch;
+    return;
+  }
+
   const form = document.getElementById("compatibility-filters");
   const search = document.getElementById("game-search");
   const status = document.getElementById("status-filter");
@@ -29,19 +63,7 @@
   // An older cached page can load this script before it has the release index.
   const catalog = new Map(Object.entries(JSON.parse(form.dataset.editions || "{}")));
 
-  // Match the generator's folding: case, accents and punctuation do not matter.
-  const fold = value => value.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[’']/gu, "")
-    .toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
-  // Keep version components in order. The J in a title cannot satisfy NTSC-J.
-  const normalizeEdition = value => value.toLowerCase().replace(/\p{Pd}/gu, "-")
-    .replace(/\bntsc\s*\(\s*([aju])\s*\)/gu, "ntsc-$1");
-  const editionTerm = /\b(?:ntsc[ -]?[aju]|pal|v?\d+(?:\.\d+)+[a-z]*|rev(?:ision)?\.? *\d+(?!\.\d))\b/gu;
-  const key = term => term.replace(/^v(?=\d)/, "").replace(/^rev(?:ision)?\.? */, "rev")
-    .replace(/^ntsc[ -]?/, "ntsc");
-  const editions = new Map();
-  for (const el of document.querySelectorAll("[data-identity]")) {
-    editions.set(el, (normalizeEdition(el.dataset.identity).match(editionTerm) || []).map(key));
-  }
+  const searchFor = createSearch(catalog, document.querySelectorAll("[data-identity]"));
   const count = n => `${n} ${n === 1 ? "entry" : "entries"}`;
 
   // A status can exist on just one edition, without its own headline group.
@@ -77,18 +99,10 @@
     }
   };
 
+  let announcement;
   const update = (userAction = false) => {
     const query = search.value.trim();
-    const exact = catalog.get(query.toLowerCase().replace(/’/gu, "'"));
-    const normalized = normalizeEdition(query);
-    const required = (normalized.match(editionTerm) || []).map(key);
-    const terms = fold(normalized.replace(editionTerm, " "));
-    // A 4 Kibit query must not match the 4 in “64” on a different edition.
-    const matches = el => exact ? (el.dataset.revision || el.id) === exact
-      : required.every(term => editions.get(el)?.includes(term))
-      && terms.every(term => /^\d+$/.test(term)
-        ? el.dataset.search.match(/\d+/g)?.includes(term)
-        : el.dataset.search.includes(term));
+    const { exact, matches } = searchFor(query);
     const label = status.value;
     const route = platform.value;
     const constrained = Boolean(label || route);
@@ -162,7 +176,11 @@
         emptyText.textContent = "No-Intro flagged this copy. It is excluded from compatibility coverage.";
       }
     }
-    summary.textContent = query || constrained ? `Showing ${visible} of ${count(total)}.` : userAction ? `Showing all ${count(total)}.` : "";
+    const message = query || constrained ? `Showing ${visible} of ${count(total)}.` : `Showing all ${count(total)}.`;
+    // Let typing and the focus change after Clear finish before speaking the count.
+    clearTimeout(announcement);
+    if (userAction) announcement = setTimeout(() => { summary.textContent = message; }, 300);
+    else summary.textContent = message;
     if (target && target.closest(".game, .label-group") && (target.closest("[hidden]") || excludedEdition)) {
       history.replaceState(history.state, "", location.pathname + location.search);
     }
@@ -211,11 +229,15 @@
   document.addEventListener("click", event => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const anchor = event.target.closest?.('a[href^="#observation-"], a[href^="#game-"]');
-    if (anchor && anchor.hash === location.hash) revealFragment();
+    if (anchor && anchor.hash === location.hash) {
+      // No hashchange fires here. A second native jump would drop summary focus.
+      event.preventDefault();
+      revealFragment();
+    }
   });
   window.addEventListener("hashchange", revealFragment);
   update();
-  form.hidden = false;
-  summary.hidden = false;
-  revealFragment();
+  form.removeAttribute("inert");
+  // Let the browser finish its initial fragment navigation before moving focus.
+  if (location.hash) window.addEventListener("load", () => requestAnimationFrame(revealFragment), { once: true });
 })();
