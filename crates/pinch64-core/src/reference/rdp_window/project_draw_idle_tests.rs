@@ -622,3 +622,17 @@ fn store_tracking_keeps_the_draw_window_closed() {
     machine.enable_code_store_record();
     assert!(!machine.can_extend_pending_draw());
 }
+
+#[test]
+fn the_retire_record_keeps_the_draw_window_closed_until_it_is_taken() {
+    let mut machine = pending_draw_setup(36, &[IDLE_BRANCH, 0], &[IDLE_BRANCH, 0]);
+    assert!(machine.can_extend_pending_draw());
+    machine.enable_retire_record();
+    assert!(!machine.can_extend_pending_draw());
+    // A pending-draw step would retire outside the record's one place.
+    let targets = std::slice::from_ref(&FRAMEBUFFER);
+    let progress = machine.advance_pending_draw(64, targets, |_, _: &Range<usize>| false);
+    assert_eq!(progress.retired, 0);
+    assert_eq!(machine.take_retire_record(), Some(Default::default()));
+    assert!(machine.can_extend_pending_draw());
+}

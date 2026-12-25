@@ -192,6 +192,10 @@ pub struct RunOptions<'a> {
     /// A replay file to check this run's fetched lines against (needs
     /// `code_record`).
     pub code_verify: Option<&'a Path>,
+    /// A new file for the retired instruction counts and call targets.
+    pub retire_record: Option<&'a Path>,
+    /// The first request the retire record counts.
+    pub retire_from: u32,
     pub format: Format,
 }
 
@@ -537,6 +541,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.disk_out.map(|p| ("--disk-out", p)),
         options.code_record.map(|p| ("--code-record", p)),
         options.code_replay_out.map(|p| ("--code-replay-out", p)),
+        options.retire_record.map(|p| ("--retire-record", p)),
         options.movie_out.map(|p| ("--movie-out", p)),
         #[cfg(feature = "native-rsp")]
         options.rsp_spans_out.map(|p| ("--rsp-spans-out", p)),
@@ -560,6 +565,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         ("--disk-out", options.disk_out),
         ("--code-record", options.code_record),
         ("--code-replay-out", options.code_replay_out),
+        ("--retire-record", options.retire_record),
         ("--movie-out", options.movie_out),
         #[cfg(feature = "native-rsp")]
         ("--rsp-spans-out", options.rsp_spans_out),
@@ -661,6 +667,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.format.startup_failure(StartupStage::Input);
         return Err("--roundtrip-after must be less than the request count".into());
     }
+    let retire_from = options.retire_record.map(|_| options.retire_from);
+    if retire_from.is_some_and(|n| n >= requests) {
+        options.format.startup_failure(StartupStage::Input);
+        return Err("--retire-from must be less than the request count".into());
+    }
     // Parsed before boot. Its program is checked once the image is loaded.
     let route = options
         .routes
@@ -686,6 +697,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     for (flag, request) in [
         ("--roundtrip-after", options.roundtrip_after),
         ("--cpu-interval", interval_request),
+        ("--retire-from", retire_from),
     ] {
         if let Some(request) = request.filter(|&request| request < first_request) {
             options.format.startup_failure(StartupStage::Input);
@@ -991,6 +1003,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             options.code_record.map(|_| "--code-record"),
             options.code_stores.then_some("--code-stores"),
             options.code_replay.as_ref().map(|_| "--code-replay"),
+            options.retire_record.map(|_| "--retire-record"),
         ]
         .into_iter()
         .chain(rsp)
@@ -1226,6 +1239,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         // consume input or count a request without its state file.
         if !state_outs.write_before(&session, index) {
             break;
+        }
+        // The record is not machine state: a --state or --roundtrip-after
+        // restore leaves it as it is.
+        if retire_from == Some(index) {
+            session.enable_retire_record();
         }
         if by_poll && script.as_ref().and_then(Script::end) == Some(cursor) {
             poll_error = Some(format!(
@@ -1667,6 +1685,38 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             );
         }
         (record, written)
+    });
+    let retire_record = options.retire_record.map(|path| {
+        // Requests from --retire-from on that this run performed.
+        let counted = (first_request + fields.len() as u32).saturating_sub(options.retire_from);
+        let record = session.take_retire_record();
+        let written = if counted == 0 {
+            problems.push(format!(
+                "--retire-record: the run ended before request {}, so {} was not written",
+                options.retire_from,
+                path.display()
+            ));
+            false
+        } else if let Some(record) = &record {
+            let header = RetireHeader {
+                cartridge_sha256: &image_sha256,
+                from_request: options.retire_from,
+                requests: counted,
+            };
+            write_new(path, |file| write_retire_record(file, &header, record))
+                .map_err(|error| {
+                    problems.push(format!("--retire-record {}: {error}", path.display()));
+                })
+                .is_ok()
+        } else {
+            // An empty file would read as a run that retired nothing.
+            problems.push(format!(
+                "--retire-record: the machine kept no record, so {} was not written",
+                path.display()
+            ));
+            false
+        };
+        (record.unwrap_or_default(), counted, written)
     });
     let mut replay_out = None;
     if let (Some(path), Some((record, _))) = (options.code_replay_out, &code_record) {
@@ -2118,6 +2168,17 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     if *written { "" } else { " not written" }
                 );
             }
+            if let Some((record, counted, written)) = &retire_record {
+                println!(
+                    "Retire record from request {} over {counted}: {} retired, {} idle skipped, {} instructions, {} call targets{}",
+                    options.retire_from,
+                    record.retired,
+                    record.idle_skipped,
+                    record.instructions.len(),
+                    record.call_targets.len(),
+                    if *written { "" } else { " not written" }
+                );
+            }
             println!("State digest {state_digest}");
             #[cfg(feature = "native-rsp")]
             if let Some(stats) = rsp_blocks {
@@ -2333,6 +2394,17 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "dropped": record.dropped,
                     "written": written,
                     "stores": options.code_stores,
+                });
+            }
+            if let Some((record, counted, written)) = &retire_record {
+                json["retire_record"] = serde_json::json!({
+                    "from_request": options.retire_from,
+                    "requests": counted,
+                    "retired": record.retired,
+                    "idle_skipped": record.idle_skipped,
+                    "instructions": record.instructions.len(),
+                    "call_targets": record.call_targets.len(),
+                    "written": written,
                 });
             }
             if let Some(replay) = &code_replay {
@@ -3024,6 +3096,47 @@ fn write_code_record(
     stores: bool,
 ) -> std::io::Result<()> {
     write_new(path, |file| write_code_entries(file, record, stores))
+}
+
+/// What a retire record file says of its run beside the counts.
+struct RetireHeader<'a> {
+    cartridge_sha256: &'a str,
+    from_request: u32,
+    requests: u32,
+}
+
+/// One JSON document, `pinch64-retire-record` version 1. `instructions`
+/// holds `[pc, word, count]` in order of PC and then word, one per line,
+/// and `call_targets` holds `[pc, word]` in the same order. A PC is the
+/// low 32 bits of the virtual address, in decimal like every number here.
+fn write_retire_record(
+    file: &std::fs::File,
+    header: &RetireHeader,
+    record: &pinch64_core::RetireRecord,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut out = std::io::BufWriter::new(file);
+    writeln!(
+        out,
+        "{{\"format\":\"pinch64-retire-record\",\"version\":1,\"cartridge_sha256\":\"{}\",\"from_request\":{},\"requests\":{},\"retired\":{},\"idle_skipped\":{},",
+        header.cartridge_sha256,
+        header.from_request,
+        header.requests,
+        record.retired,
+        record.idle_skipped
+    )?;
+    write!(out, "\"instructions\":[")?;
+    for (index, (pc, word, count)) in record.instructions.iter().enumerate() {
+        let comma = if index == 0 { "" } else { "," };
+        write!(out, "{comma}\n[{pc},{word},{count}]")?;
+    }
+    write!(out, "\n],\n\"call_targets\":[")?;
+    for (index, (pc, word)) in record.call_targets.iter().enumerate() {
+        let comma = if index == 0 { "" } else { "," };
+        write!(out, "{comma}\n[{pc},{word}]")?;
+    }
+    writeln!(out, "\n]}}")?;
+    out.flush()
 }
 
 fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

@@ -266,6 +266,34 @@ fn cached_flag_wait_keeps_a_faulting_rsp_tick_on_a_cpu_stall() {
 }
 
 #[test]
+fn a_retire_record_reports_idle_laps_passed_beside_a_running_rsp() {
+    let mut candidate = setup_loop(IDLE_BRANCH, 0, &[IDLE_BRANCH, 0]);
+    start_rsp(&mut candidate, 0);
+    let [mut control, _] = variants(&candidate.snapshot());
+    candidate.enable_retire_record();
+    let report = run(&mut candidate, 40);
+    assert_eq!(report, run_unbatched(&mut control, request(40)));
+    assert_eq!(report.retired, 40);
+    assert_eq!(candidate.state_digest(), control.state_digest());
+    let record = candidate.take_retire_record().unwrap();
+    // Each of the forty retirements is counted or reported as passed,
+    // and the window beside the RSP passed some of them.
+    assert_eq!(record.retired + record.idle_skipped, 40);
+    assert!(record.idle_skipped > 0, "{record:?}");
+    let counted: u64 = record.instructions.iter().map(|entry| entry.2).sum();
+    assert_eq!(counted, record.retired);
+    for entry in &record.instructions {
+        let word = if entry.0 == BRANCH.0 as u32 {
+            IDLE_BRANCH
+        } else {
+            0
+        };
+        assert!(entry.0 == BRANCH.0 as u32 || entry.0 == SLOT.0 as u32);
+        assert_eq!(entry.1, word);
+    }
+}
+
+#[test]
 fn cached_idle_pair_is_admitted_up_to_the_next_count_match() {
     for branch in [IDLE_BRANCH, SELF_JUMP] {
         let mut candidate = setup_loop(branch, 0, &[IDLE_BRANCH, 0]);
