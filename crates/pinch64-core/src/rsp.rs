@@ -658,6 +658,10 @@ impl Rsp {
         (laps * lap, laps)
     }
 
+    /// More words than any wait seen takes, and few enough to try often.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) const LONGEST_IDLE_LAP: u64 = 16;
+
     /// The words in one lap after the DPC_CURRENT `read` that has just run,
     /// when the words after it lead back to the read and leave everything
     /// as it is now once the read returns the same value again. They may
@@ -671,8 +675,6 @@ impl Rsp {
     /// order or meaning is assumed.
     #[cfg(feature = "flat-runtime")]
     fn flat_idle_lap(&mut self, (pc, word): (u16, u32)) -> Option<u64> {
-        /// More words than any wait seen takes, and few enough to try often.
-        const LONGEST: u64 = 16;
         // The read is no branch, so no slot is pending after it.
         let pending = self.taken_slot || self.resume_pc.is_some();
         let follows = self.pc == (pc + 4) & Self::PC_MASK;
@@ -691,7 +693,7 @@ impl Rsp {
                 break same.then_some(words);
             }
             let next = self.memory.instruction(self.pc);
-            if words == LONGEST
+            if words == Self::LONGEST_IDLE_LAP
                 || !Self::sets_only_scalars(next)
                 || self.step(next, &mut NoLocalDpc).is_err()
             {

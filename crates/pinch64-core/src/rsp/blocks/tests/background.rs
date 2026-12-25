@@ -72,14 +72,44 @@ fn a_program_seen_elsewhere_needs_no_wait() {
     let words = [ADDIU, 0x1400_0002, ADDIU, BREAK, ADDIU, ADDIU, BREAK, BREAK];
     let mut blocks = in_background();
     blocks.expect_program(program_of(&words, &[0]));
-    // From 0, from 16, and without the word before BREAK, which is too short
-    // for a block of its own.
-    receive(&mut blocks, 2);
-    for pc in [0, 16] {
+    // From 0 and from 16, then from 4, where a clock window can end. One
+    // word alone is no block.
+    receive(&mut blocks, 3);
+    for pc in [0, 16, 4] {
         let mut rsp = loaded(&words, pc);
         assert!(rsp.try_block(&mut blocks, 9).is_some(), "from {pc}");
     }
-    assert_eq!(blocks.stats().compiled, 2);
+    assert_eq!(blocks.stats().compiled, 3);
+}
+
+#[test]
+fn a_plan_made_ahead_is_the_larger_one() {
+    // vmudh $v1, $v2, $v3, which the first plan leaves to the core. The last
+    // one pairs with BREAK, so the block holds the first two.
+    let words = [0x4a03_1047, 0x4a03_1047, 0x4a03_1047, BREAK];
+    let calls = |ahead: bool| {
+        let mut blocks = in_background();
+        let mut rsp = loaded(&words, 0);
+        if ahead {
+            blocks.expect_program(program_of(&words, &[0]));
+            receive(&mut blocks, 2);
+        } else {
+            assert_eq!(rsp.try_block(&mut blocks, 9), None);
+            receive(&mut blocks, 1);
+        }
+        assert!(rsp.try_block(&mut blocks, 9).is_some());
+        assert_eq!(blocks.stats().promotions, 0);
+        blocks.stats().interpreted
+    };
+    assert_eq!(calls(false), 2);
+    assert_eq!(
+        calls(true),
+        if pinch64_native::rsp::Vector::SUPPORTED {
+            0
+        } else {
+            2
+        }
+    );
 }
 
 #[test]
@@ -120,10 +150,10 @@ fn a_program_is_searched_past_what_stops_its_blocks() {
         .collect();
     // From 0 up to MTC0, with and without its last word, which may pair with
     // it, the call after it, where that returns to and what it calls.
-    assert_eq!(
-        found,
-        BTreeSet::from([(0, 2), (0, 3), (0x10, 2), (0x18, 4), (0x20, 2)])
-    );
+    let reached = [(0, 2), (0, 3), (0x10, 2), (0x18, 4), (0x20, 2)];
+    // From every other word that two words follow before the block ends.
+    let inside = [(4, 2), (0x14, 5), (0x1c, 3)];
+    assert_eq!(found, reached.into_iter().chain(inside).collect());
 }
 
 #[test]

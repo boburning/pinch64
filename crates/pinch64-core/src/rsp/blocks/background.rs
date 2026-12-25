@@ -25,11 +25,16 @@ pub struct RspProgram {
 }
 
 impl RspProgram {
-    /// Where blocks can start and their words. A block that starts elsewhere,
-    /// after a clock window ended inside another, is not among them.
-    pub(super) fn spans(&self) -> Vec<(u16, Vec<u32>)> {
+    /// The words from `start` to where a block would end.
+    fn span(&self, start: u16) -> Span {
         // BREAK stops a block where the program has no word.
-        let read = |pc| self.words.get(&pc).copied().unwrap_or(0x0d);
+        span(|pc| self.words.get(&pc).copied().unwrap_or(0x0d), start)
+    }
+
+    /// Where blocks can start and their words, first those that control flow
+    /// reaches. A clock window can end at any word of one, and the next block
+    /// then starts there, so these come after them.
+    pub(super) fn spans(&self) -> Vec<(u16, Vec<u32>)> {
         let mut seen = self.starts.clone();
         let mut open: Vec<u16> = self.starts.iter().rev().copied().collect();
         let mut spans = Vec::new();
@@ -39,7 +44,7 @@ impl RspProgram {
                 stop_words,
                 exit,
                 after,
-            } = span(read, start);
+            } = self.span(start);
             words.truncate(words.len() - stop_words);
             // A call returns to the word after its slot.
             let returns = words.iter().any(|&word| links(word)).then_some(after);
@@ -56,15 +61,24 @@ impl RspProgram {
                     open.push(next);
                 }
             }
-            if matches!(exit, Exit::Sequential) && words.len() > MIN_WORDS {
-                // The last word may pair with the one that stopped the block.
-                spans.push((start, words[..words.len() - 1].to_vec()));
-            }
-            if words.len() >= MIN_WORDS {
-                spans.push((start, words));
-            }
+            push(&mut spans, start, words, exit);
+        }
+        for &start in self.words.keys().filter(|pc| !seen.contains(pc)) {
+            let mut found = self.span(start);
+            found.words.truncate(found.words.len() - found.stop_words);
+            push(&mut spans, start, found.words, found.exit);
         }
         spans
+    }
+}
+
+fn push(spans: &mut Vec<(u16, Vec<u32>)>, start: u16, words: Vec<u32>, exit: Exit) {
+    if matches!(exit, Exit::Sequential) && words.len() > MIN_WORDS {
+        // The last word may pair with the one that stopped the block.
+        spans.push((start, words[..words.len() - 1].to_vec()));
+    }
+    if words.len() >= MIN_WORDS {
+        spans.push((start, words));
     }
 }
 
@@ -151,8 +165,9 @@ fn work(shared: &Shared) {
             continue;
         };
         drop(queue);
+        // There is time for the larger plan before a block needs this one.
         let (_, words, promote) = &request.key;
-        let compile = || Plan::compile(request.pc, words, *promote);
+        let compile = || Plan::compile(request.pc, words, *promote || is_ahead);
         // Without this plan the interpreter goes on.
         let plan = catch_unwind(AssertUnwindSafe(compile))
             .unwrap_or_else(|_| Err(CompileError::Code("the compiler panicked".into())));
