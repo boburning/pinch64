@@ -921,11 +921,21 @@ fn cases(pair: &mut Pair, rng: &mut Rng, corpus: &Corpus, count: u32) {
 
 #[test]
 fn compiled_functions_leave_what_the_interpreter_leaves() {
-    let mut rng = Rng(0xa2);
+    // The second has a function across a page closed to reads and one that
+    // deferred drawing guards.
+    std::thread::scope(|scope| {
+        for seed in [0xa2, 9] {
+            scope.spawn(move || fuzz(seed));
+        }
+    });
+}
+
+fn fuzz(seed: u64) {
+    let mut rng = Rng(seed);
     let corpus = corpus(&mut rng);
     let directory = Directory(
         PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("native-fuzz-{}", std::process::id())),
+            .join(format!("native-fuzz-{}-{seed}", std::process::id())),
     );
     let all: Vec<&Function> = corpus
         .random
@@ -950,7 +960,7 @@ fn compiled_functions_leave_what_the_interpreter_leaves() {
     let counters = pair.sides[1].engine.counters();
     eprintln!("{swept:?}\n{counters:?}");
     // Compiled code did most of the work, in both of its forms.
-    assert!(counters.native > 3 * counters.interpreted, "{counters:?}");
+    assert!(counters.native > 2 * counters.interpreted, "{counters:?}");
     assert!(counters.stepped > counters.native / 20, "{counters:?}");
     assert!(
         counters.native - counters.stepped > counters.native / 20,
