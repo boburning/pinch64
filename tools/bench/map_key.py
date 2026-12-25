@@ -63,10 +63,15 @@ tool's:
   section, the module lies within the addresses, and its functions give
   at least four different words, not counting a word with a field or a
   word of zero. A start is present when it fits a function of a module
-  placed so, and no other start is present at its image offset: in the
-  order of the map the first such start counts, and a start that a
-  function with an address matches comes before them all. A name of one
-  of the functions that a start fits is not a wrong name of another.
+  placed so. A start that fits a module function at an image offset
+  where a start is already present is a repeat: the same function start
+  at one more address. It is counted once, so a repeat is neither
+  present nor absent and is not among the starts of the share. Of the
+  starts at one offset that are in a placed module, the one at the
+  lowest address is present, whatever the order of the map, and none is
+  where a function with an address matches a start. A name
+  of one of the functions that a start fits is not a wrong name of
+  another.
 
 A key is as good as the decompilation it came from. This tool makes no
 key and does not verify one. Keys, maps and images of a private game are
@@ -307,11 +312,12 @@ def recall_of(found, functions):
     return result
 
 
-def figure(reported, absent):
-    """The count of starts, those absent, and their share where there is one."""
-    found = {"reported": reported, "absent": absent}
-    if reported:
-        found.update(share["shares"]("absent_share", absent, reported))
+def figure(reported, counted, absent):
+    """The starts listed, those counted, those absent, and the share of the
+    counted ones that are absent, where there is one."""
+    found = {"reported": reported, "counted": counted, "absent": absent}
+    if counted:
+        found.update(share["shares"]("absent_share", absent, counted))
     else:
         found.update({"absent_share": None, "absent_share_percent": None})
     return found
@@ -350,11 +356,12 @@ def check(map_bytes, image, key, threshold="5", listed=0):
         return placements[place]
 
     found, named = set(), {}
-    # The image offsets of the starts that are present: one start of the
-    # map is present through a module at each, and none where a function
-    # with an address matches a start. An address costs a map nothing in
-    # a module, so more sections over the same bytes would add starts
-    # that are present without one more function found.
+    # The image offsets of the starts that are present. Another start
+    # that fits a module function at one of them is a repeat: the same
+    # function start at one more address, counted once. An address costs
+    # a map nothing in a module, so more sections over the same bytes
+    # would otherwise add starts that are present without one more
+    # function found. Nothing here depends on the order of the map.
     taken, all_hits = set(), []
     for start, section, name, _ in starts:
         hits = []
@@ -369,22 +376,27 @@ def check(map_bytes, image, key, threshold="5", listed=0):
             taken.add(start + section["delta"])
         all_hits.append(hits)
 
-    in_modules, unsupported, ambiguous, repeated, used = 0, 0, 0, 0, set()
-    absent, address_only, masked = [], 0, 0
-    kinds = dict.fromkeys((*KINDS, UNSTATED), (0, 0))
-    # In the order of the map: the first start at an image offset counts.
-    for (start, section, name, kind), hits in zip(starts, all_hits):
-        # A start that no function with an address matches may be a module's.
-        fits = []
-        if not hits and modules and section["delta"] is not None:
-            delta = section["delta"]
+    # A start that no function with an address matches may be a module's:
+    # the functions it fits, and those of them in a module placed there.
+    all_fits, lowest = [], {}
+    for (start, section, _, _), hits in zip(starts, all_hits):
+        fits, there, delta = [], [], section["delta"]
+        if not hits and modules and delta is not None:
             fits = fits_of(image, start + delta, tree)
             there = [(m, f) for m, f in fits if placed(m, start - modules[m][f][0], delta)]
-            if there and start + delta in taken:
-                repeated += 1
-                fits = []
-            elif there:
-                taken.add(start + delta)
+            # Of the starts at one image offset, the one at the lowest
+            # address is present. Two at one address are one place.
+            if there and start + delta not in taken:
+                lowest[start + delta] = min(start, lowest.get(start + delta, start))
+        all_fits.append((fits, there))
+
+    in_modules, unsupported, ambiguous, repeated, used = 0, 0, 0, 0, set()
+    absent, address_only, masked = [], 0, 0
+    kinds = dict.fromkeys((*KINDS, UNSTATED), (0, 0, 0))
+    for (start, section, name, kind), hits, (fits, there) in zip(starts, all_hits, all_fits):
+        if fits:
+            delta = section["delta"]
+            if lowest.get(start + delta) == start:
                 in_modules += 1
                 ambiguous += len(there) > 1
                 # A name of one of the functions is not a wrong name of another.
@@ -395,12 +407,20 @@ def check(map_bytes, image, key, threshold="5", listed=0):
                     said = named.setdefault((m, f), [])
                     if name == modules[m][f][3] or name not in theirs:
                         said.append(name)
+            elif start + delta in taken or start + delta in lowest:
+                # The same bytes of a module at one more address: the same
+                # function start, which is counted once. It is neither
+                # present nor absent, and gives no name.
+                repeated += 1
+                reported, counted, missing = kinds[kind or UNSTATED]
+                kinds[kind or UNSTATED] = (reported + 1, counted, missing)
+                continue
             else:
-                unsupported += bool(fits)
+                unsupported += 1
                 fits = []
         present = bool(hits or fits)
-        reported, missing = kinds[kind or UNSTATED]
-        kinds[kind or UNSTATED] = (reported + 1, missing + (not present))
+        reported, counted, missing = kinds[kind or UNSTATED]
+        kinds[kind or UNSTATED] = (reported + 1, counted + 1, missing + (not present))
         if not present:
             absent.append(start)
         elif not hits:
@@ -433,7 +453,9 @@ def check(map_bytes, image, key, threshold="5", listed=0):
             names["right" if given else "unknown"] += 1
 
     reported = len(starts)
-    passes = Fraction(len(absent) * 100, reported) <= limit and not names["wrong"]
+    # A repeat is of a start that is counted, so some start is.
+    counted = reported - repeated
+    passes = Fraction(len(absent) * 100, counted) <= limit and not names["wrong"]
     stated = any(kind is not None for *_, kind in starts)
     elsewhere = kinds["call_elsewhere"]
     fixed = sum(type(index) is int for index in found)
@@ -441,8 +463,9 @@ def check(map_bytes, image, key, threshold="5", listed=0):
         "format": FORMAT, "version": VERSION,
         "verdict": "pass" if passes else "fail",
         "threshold_percent": threshold,
-        # Gated: every start the map lists, whatever it came from.
-        **figure(reported, len(absent)),
+        # Gated: every start the map lists, whatever it came from, but a
+        # repeat of a start in a module.
+        **figure(reported, counted, len(absent)),
         # Present only by a key function that gives no words.
         "by_address_only": address_only,
         # Present only through a relocation that the map lists itself.
@@ -450,7 +473,8 @@ def check(map_bytes, image, key, threshold="5", listed=0):
         # Not gated. `None` when no function of the map states a basis.
         "kinds": {kind: figure(*counts) for kind, counts in kinds.items() if counts[0]}
                  if stated else None,
-        "without_call_elsewhere": figure(reported - elsewhere[0], len(absent) - elsewhere[1])
+        "without_call_elsewhere": figure(reported - elsewhere[0], counted - elsewhere[1],
+                                         len(absent) - elsewhere[2])
                                   if stated else None,
         # Not gated: the key's functions that some reported start matches.
         "key": recall_of(fixed, len(functions)),

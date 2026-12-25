@@ -1477,14 +1477,17 @@ rules are this tool's too:
   its address. `by_address_only` counts the starts that only such a
   function matches. They are present.
 - **Every start counts.** Each function of the map is one reported start,
-  whatever it came from, and the gated share counts them all.
-  `absent_share` is the absent starts over the reported ones, as an exact
+  whatever it came from, and the gated share counts them all, but for
+  the repeats of the module rule. `counted` is the reported starts less
+  those repeats. It equals `reported` when the key lists no module.
+  `absent_share` is the absent starts over the counted ones, as an exact
   fraction and as a percentage rounded down. The verdict passes when it
   is at most `--threshold` (default 5), compared exactly.
 - **Kinds.** Where the map states a `basis` for its functions, as
   [the builder](#build-a-code-map-from-retire-records) does, `kinds`
-  gives the same figure for each basis, and `unstated` for functions
-  without one. `without_call_elsewhere` gives it without the
+  gives the same figures for each basis, `reported` and `counted`
+  included, and `unstated` for functions without one. A share is `null`
+  where no start is counted. `without_call_elsewhere` gives it without the
   `call_elsewhere` starts, which are the reader's rule and not the
   program's. Both are reported and not gated. Both are `null` when no
   function states a basis.
@@ -1519,18 +1522,29 @@ rules are this tool's too:
     more about the place. Nor is it placed at a base below address 0, or
     where its last word would pass the last address.
   - The start is present when it fits a function of a module that is
-    placed so, and no other start is present at its image offset. A
-    start that fits only where no module is placed is absent, and
-    `fit_unsupported` counts it.
-  - **One start at each image offset.** The address of a module is free,
-    so a map could list the bytes of one placed module in many sections
-    at many addresses. Only one start is present through a module at
-    each image offset, `rom + (address - section vram)`: the first in
-    the order of the map, by section and then by function. No start is
-    present through a module at an image offset where an entry of
-    `functions` matches a start, wherever the map lists that start. The
-    other starts are absent, and `repeated` counts them. A module that
-    the game loads at two addresses from the same bytes counts once.
+    placed so. A start that fits only where no module is placed is
+    absent, and `fit_unsupported` counts it.
+  - **One function, one count.** A module that ran at two addresses is
+    once in the image, and an honest map lists its functions at both.
+    The same function at two addresses is one function start. So a
+    start is a *repeat* when it fits a module function, where a module
+    is placed or not, and a start is already present at its image
+    offset, `rom + (address - section vram)`. A repeat is neither
+    present nor absent. It is in `reported` and not in `counted`, so it
+    changes no share, and `repeated` counts it. The address of a module
+    is free, so without this rule a map could list the bytes of one
+    placed module at many addresses and thin out its absent starts:
+    with it such sections add nothing.
+  - Of the starts at one image offset that fit a function of a module
+    placed there, the one at the lowest address is present. Two starts
+    at one offset and one address are refused, so there is one such
+    start. No start is present through a module at an offset where an
+    entry of `functions` matches a start. The order of the sections of
+    the map and of their functions changes nothing in the output. The
+    same bytes fit the same functions, so every other start at an
+    offset where one is present through a module is a repeat. At an
+    offset where an entry of `functions` matched, a start that fits no
+    module function is absent as before.
 
   A module function is found when a start is present through it. A
   start that an entry of `functions` matches is not compared with the
@@ -1543,11 +1557,11 @@ rules are this tool's too:
   name is taken for a function when it is that function's name, or when
   it is the name of none of them. So a start that one of two equal
   functions names right makes that one `right` and not the other
-  `wrong`. An absent start gives its name to no function.
+  `wrong`. An absent start and a repeat give their names to no function.
 
 The output is one JSON object, `pinch64-map-key-check` version 2:
-`verdict`, `threshold_percent`, `reported`, `absent`, `absent_share`,
-`absent_share_percent`, `by_address_only`, `through_relocation`, `kinds`,
+`verdict`, `threshold_percent`, `reported`, `counted`, `absent`,
+`absent_share`, `absent_share_percent`, `by_address_only`, `through_relocation`, `kinds`,
 `without_call_elsewhere`, `key`, `library_names` and `modules`. A start
 is absent when it is present neither by `functions` nor in a placed
 module. `key` counts the entries of `functions` only, and its `recall`
@@ -1568,7 +1582,7 @@ figure in it is gated:
 | `placed` | Modules with at least one such place |
 | `starts` | Starts present through a module |
 | `fit_unsupported` | Starts that fit a module function only where no module is placed. They are absent |
-| `repeated` | Starts that fit a function of a placed module at an image offset where another start is present. They are absent |
+| `repeated` | Starts that fit a module function at an image offset where another start is present. They are not counted |
 | `ambiguous` | Starts present through more than one function of placed modules |
 | `functions`, `found`, `recall`, `recall_percent` | Module functions in the key, those found, and their share |
 
@@ -1602,11 +1616,11 @@ Known limits:
 - **Placements of one module may overlap.** A module whose functions
   repeat is placed at each base where the image holds all of them, also
   where two such bases share bytes. Each start still counts once.
-- **The order of the map decides which repeated start is absent.** The
-  counts do not depend on it. The figures per kind and `lowest_absent`
-  do.
+- **The lowest address decides which start is counted** at an image
+  offset, and so the basis under which the function is counted and the
+  name that is compared. That choice is this tool's.
 - **A function without words is present in every section** that the map
-  lists at its address, with any `rom`. The rule of one start at each
+  lists at its address, with any `rom`. The rule of one count for each
   image offset covers modules only. `by_address_only` counts these
   starts.
 - **A start in a module that the key lacks is absent**, as is a start

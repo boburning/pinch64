@@ -159,7 +159,7 @@ class Starts(unittest.TestCase):
             result = check(main_map(inline=inline), IMAGE, key(KEY_F, KEY_G, KEY_H, extra))
             self.assertEqual(result, {
                 "format": "pinch64-map-key-check", "version": 2, "verdict": "pass",
-                "threshold_percent": "5", "reported": 3, "absent": 0, "absent_share": "0/1",
+                "threshold_percent": "5", "reported": 3, "counted": 3, "absent": 0, "absent_share": "0/1",
                 "absent_share_percent": "0.0000", "by_address_only": 0,
                 "through_relocation": 0, "kinds": None, "without_call_elsewhere": None,
                 "key": {"functions": 4, "found": 3, "recall": "3/4",
@@ -289,27 +289,27 @@ class Starts(unittest.TestCase):
         # Present: f, overlay A. Absent: g, h, overlay B.
         result = check(text, IMAGE, key(KEY_F, KEY_A))
         self.assertEqual(absent(result), [5, 3, "3/5", "60.0000", "fail"])
-        one = {"reported": 1, "absent": 1, "absent_share": "1/1",
+        one = {"reported": 1, "counted": 1, "absent": 1, "absent_share": "1/1",
                "absent_share_percent": "100.0000"}
         self.assertEqual(result["kinds"], {
-            "call": {"reported": 1, "absent": 0, "absent_share": "0/1",
+            "call": {"reported": 1, "counted": 1, "absent": 0, "absent_share": "0/1",
                      "absent_share_percent": "0.0000"},
-            "call_elsewhere": {"reported": 2, "absent": 1, "absent_share": "1/2",
+            "call_elsewhere": {"reported": 2, "counted": 2, "absent": 1, "absent_share": "1/2",
                                "absent_share_percent": "50.0000"},
             "after_function": one, "unstated": one})
         self.assertEqual(result["without_call_elsewhere"], {
-            "reported": 3, "absent": 2, "absent_share": "2/3",
+            "reported": 3, "counted": 3, "absent": 2, "absent_share": "2/3",
             "absent_share_percent": "66.6666"})
         # The gate counts every start: without them this map would differ.
         result = check(text, IMAGE, key(KEY_F, KEY_H, KEY_B), "20")
         self.assertEqual(absent(result), [5, 2, "2/5", "40.0000", "fail"])
         self.assertEqual(result["without_call_elsewhere"], {
-            "reported": 3, "absent": 0, "absent_share": "0/1",
+            "reported": 3, "counted": 3, "absent": 0, "absent_share": "0/1",
             "absent_share_percent": "0.0000"})
         # Every start is of that kind: no share without them.
         result = check(overlay(ROM_A, basis=("call_elsewhere",)), IMAGE, key(KEY_A))
         self.assertEqual(result["without_call_elsewhere"], {
-            "reported": 0, "absent": 0, "absent_share": None, "absent_share_percent": None})
+            "reported": 0, "counted": 0, "absent": 0, "absent_share": None, "absent_share_percent": None})
         self.assertEqual(list(result["kinds"]), ["call_elsewhere"])
         for basis in ("call", "call_in_code", "call_elsewhere", "retired", "after_function"):
             result = check(overlay(ROM_A, basis=(basis,)), IMAGE, key(KEY_B))
@@ -574,25 +574,36 @@ class Modules(unittest.TestCase):
         self.assertEqual((absent(result)[:2], placed(result)),
                          ([6, 0], [1, 0, 2, 1, 6, 0, 0]))
 
-    def test_one_start_is_present_through_a_module_at_each_image_offset(self):
-        # The same bytes at two addresses: the starts of the first section
-        # of the map are present, and those of the second are absent.
-        text = module_map() + module_map(vram=0x8030_0000)
-        result = check(text, M_IMAGE, M_KEY, listed=9)
-        self.assertEqual(absent(result), [6, 3, "1/2", "50.0000", "fail"])
-        self.assertEqual((placed(result), result["modules"]["repeated"]),
-                         ([1, 0, 1, 1, 3, 0, 0], 3))
-        self.assertEqual(result["lowest_absent"], ["0x80300000", "0x80300010", "0x80300020"])
-        self.assertEqual(module_recall(result), [3, 3, "1/1", "100.0000"])
-        result = check(module_map(vram=0x8030_0000) + module_map(), M_IMAGE, M_KEY, listed=9)
-        self.assertEqual(result["lowest_absent"], ["0x80100000", "0x80100010", "0x80100020"])
-        # A repeated start gives its name to no function.
+    def test_a_start_in_a_module_is_counted_once_at_each_image_offset(self):
+        def counts(result):
+            return [result["counted"], result["modules"]["starts"],
+                    result["modules"]["repeated"], result["modules"]["fit_unsupported"]]
+        # A module that ran at two addresses, once in the image. The map
+        # lists q at both: one function start, found once.
+        again = section(ROM_M + 0x10, 0x8030_0010, 0x10,
+                        (("private_q", 0x8030_0010, 0x10),)).encode()
+        # q is found at the lower address, wherever the map lists it.
+        for text, places in ((module_map() + again, 1), (again + module_map(), 1)):
+            result = check(text, M_IMAGE, M_KEY, listed=9)
+            self.assertEqual(absent(result), [4, 0, "0/1", "0.0000", "pass"])
+            self.assertEqual(counts(result), [3, 3, 1, 0])
+            self.assertEqual(result["lowest_absent"], [])
+            self.assertEqual(placed(result)[:4], [1, 0, places, 1])
+            self.assertEqual(module_recall(result), [3, 3, "1/1", "100.0000"])
+        # The whole module at two addresses.
+        result = check(module_map() + module_map(vram=0x8030_0000), M_IMAGE, M_KEY)
+        self.assertEqual(absent(result), [6, 0, "0/1", "0.0000", "pass"])
+        self.assertEqual(counts(result), [3, 3, 3, 0])
+        # The start at the lowest address is the one counted, and a
+        # repeat gives its name to no function.
         named = keyed([PART_P, part(0x10, Q_HELD[:2], name="secret_q", library=True), PART_R])
-        text = module_map(names=("private_p", "secret_q", "private_r")) + module_map(
-            vram=0x8030_0000, names=("private_p", "secret_other", "private_r"))
-        result = check(text, M_IMAGE, named)
-        self.assertEqual((result["library_names"]["right"], result["library_names"]["wrong"]),
-                         (1, 0))
+        for low, high, right, wrong in (("secret_q", "secret_other", 1, 0),
+                                        ("secret_other", "secret_q", 0, 1)):
+            first = module_map(names=("private_p", low, "private_r"))
+            second = module_map(vram=0x8030_0000, names=("private_p", high, "private_r"))
+            for text in (first + second, second + first):
+                found = check(text, M_IMAGE, named)["library_names"]
+                self.assertEqual((found["right"], found["wrong"]), (right, wrong))
         # 40 starts that the key lacks and the module: 40 of 43 are absent.
         other = [0x2409_0000 + index for index in range(40)]
         image = image_with((ROM_M, M_HELD), (0x800, other))
@@ -600,23 +611,82 @@ class Modules(unittest.TestCase):
             (f"private_{index}", 0x8050_0000 + 4 * index, 4) for index in range(40)]).encode()
         result = check(lacking + module_map(), image, M_KEY)
         self.assertEqual(absent(result), [43, 40, "40/43", "93.0232", "fail"])
-        # 300 more sections over the bytes of the module add 900 starts,
-        # and each of them is absent: 940 of 943.
+        self.assertEqual(counts(result), [43, 3, 0, 0])
+        # 300 more sections over the bytes of the module list 900 more
+        # starts and change no share: still 40 of 43.
         more = b"".join(module_map(vram=0x8100_0000 + 0x100 * index) for index in range(300))
-        result = check(lacking + module_map() + more, image, M_KEY)
-        self.assertEqual(absent(result), [943, 940, "940/943", "99.6818", "fail"])
-        self.assertEqual((placed(result), result["modules"]["repeated"]),
-                         ([1, 0, 1, 1, 3, 0, 0], 900))
+        for text in (lacking + module_map() + more, more + lacking + module_map()):
+            result = check(text, image, M_KEY)
+            self.assertEqual(absent(result), [943, 40, "40/43", "93.0232", "fail"])
+            self.assertEqual(counts(result), [43, 3, 900, 0])
+            self.assertEqual(placed(result)[:4], [1, 0, 1, 1])
+        # The verdict is of 40 in 43, and not of 40 in 943.
+        self.assertEqual(check(lacking + module_map() + more, image, M_KEY, "93.02")["verdict"],
+                         "fail")
+        self.assertEqual(check(lacking + module_map() + more, image, M_KEY, "93.03")["verdict"],
+                         "pass")
         # A start that a function with an address matches takes its image
         # offset wherever the map lists it. p has an address in this key.
         both = keyed([PART_P, PART_Q, PART_R], functions=(entry(MODULE, P_HELD[:1]),))
         for text in (module_map() + module_map(vram=0x8030_0000),
                      module_map(vram=0x8030_0000) + module_map()):
             result = check(text, M_IMAGE, both)
-            self.assertEqual(absent(result), [6, 3, "1/2", "50.0000", "fail"])
-            self.assertEqual((placed(result), result["modules"]["repeated"]),
-                             ([1, 0, 1, 1, 2, 0, 0], 3))
+            self.assertEqual(absent(result), [6, 0, "0/1", "0.0000", "pass"])
+            self.assertEqual(counts(result), [3, 2, 3, 0])
             self.assertEqual(recall(result), [1, 1, "1/1", "100.0000"])
+        # A repeat fits a function. It need not fit where a module is
+        # placed: q once more at address 0 would put the base below zero.
+        low = section(ROM_M + 0x10, 0, 0x10, (("private_q", 0, 0x10),)).encode()
+        # It is at the lowest address, and is still not the start that counts.
+        for text in (module_map() + low, low + module_map()):
+            result = check(text, M_IMAGE, M_KEY)
+            self.assertEqual((absent(result)[:2], counts(result)), ([4, 0], [3, 3, 1, 0]))
+        # Alone it is absent.
+        result = check(low, M_IMAGE, M_KEY)
+        self.assertEqual((absent(result)[:2], counts(result)), ([1, 1], [1, 0, 0, 1]))
+        # A start that fits no module function is no repeat: f once more
+        # at another address, where the key has f at its own.
+        key_f = keyed([PART_P, PART_Q, PART_R], functions=(KEY_F,))
+        alias = section(ROM, 0x8060_0000, 0x10, (("private_f", 0x8060_0000, 0x10),)).encode()
+        result = check(main_map() + alias, M_IMAGE, key_f)
+        self.assertEqual(absent(result), [4, 3, "3/4", "75.0000", "fail"])
+        self.assertEqual(counts(result), [4, 0, 0, 0])
+
+    def test_shares_by_basis_do_not_count_a_repeat(self):
+        rows = (("private_p", MODULE, 0x10, "call"), ("private_x", MODULE + 0x14, 4, "call"),
+                ("private_r", MODULE + 0x20, 0x10, "call_elsewhere"))
+        other = 0x8030_0000
+        more = (("private_p", other, 0x10, "call_elsewhere"),
+                ("private_q", other + 0x10, 0x10, "call_elsewhere"),
+                ("private_r", other + 0x20, 0x10, "retired"))
+        text = (section(ROM_M, MODULE, 0x30, rows) + section(ROM_M, other, 0x30, more)).encode()
+        # At the lower address p and r are present and x is absent. At the
+        # higher one p and r are repeats, and q is present: no other
+        # start is at its image offset. So p counts as `call` and r as
+        # `call_elsewhere`, and no start counts as `retired`.
+        result = check(text, M_IMAGE, M_KEY, listed=9)
+        # In any order of the sections and of their functions.
+        for first, second in ((rows, more), (rows[::-1], more[::-1]),
+                              ((rows[1], rows[2], rows[0]), (more[2], more[0], more[1]))):
+            lower = section(ROM_M, MODULE, 0x30, first)
+            higher = section(ROM_M, other, 0x30, second)
+            for permuted in (lower + higher, higher + lower):
+                self.assertEqual(check(permuted.encode(), M_IMAGE, M_KEY, listed=9), result)
+        self.assertEqual(result["lowest_absent"], ["0x80100014"])
+        self.assertEqual(absent(result), [6, 1, "1/4", "25.0000", "fail"])
+        self.assertEqual((result["counted"], result["modules"]["repeated"]), (4, 2))
+        self.assertEqual(result["kinds"], {
+            "call": {"reported": 2, "counted": 2, "absent": 1, "absent_share": "1/2",
+                     "absent_share_percent": "50.0000"},
+            "call_elsewhere": {"reported": 3, "counted": 2, "absent": 0, "absent_share": "0/1",
+                               "absent_share_percent": "0.0000"},
+            "retired": {"reported": 1, "counted": 0, "absent": 0, "absent_share": None,
+                        "absent_share_percent": None}})
+        self.assertEqual(result["without_call_elsewhere"], {
+            "reported": 3, "counted": 2, "absent": 1, "absent_share": "1/2",
+            "absent_share_percent": "50.0000"})
+        for name in ("reported", "counted", "absent"):
+            self.assertEqual(sum(kind[name] for kind in result["kinds"].values()), result[name])
 
     def test_a_module_runs_at_addresses(self):
         image = image_with((0x800, M_HELD))
@@ -669,9 +739,9 @@ class Modules(unittest.TestCase):
             ("private_r", MODULE + 0x20, 0x10, "call_elsewhere"))).encode()
         result = check(text, M_IMAGE, M_KEY)
         self.assertEqual(result["kinds"], {
-            "call": {"reported": 2, "absent": 1, "absent_share": "1/2",
+            "call": {"reported": 2, "counted": 2, "absent": 1, "absent_share": "1/2",
                      "absent_share_percent": "50.0000"},
-            "call_elsewhere": {"reported": 1, "absent": 0, "absent_share": "0/1",
+            "call_elsewhere": {"reported": 1, "counted": 1, "absent": 0, "absent_share": "0/1",
                                "absent_share_percent": "0.0000"}})
 
     def test_a_start_found_by_address_is_not_counted_in_a_module(self):
@@ -871,14 +941,14 @@ class Built(unittest.TestCase):
                    for index, name in ((0, "secret_main"), (10, "secret_f"), (17, "secret_g"))]
         result = check(text.encode(), image, key(*entries), "25")
         self.assertEqual(absent(result), [4, 1, "1/4", "25.0000", "pass"])
-        present = {"reported": 1, "absent": 0, "absent_share": "0/1",
+        present = {"reported": 1, "counted": 1, "absent": 0, "absent_share": "0/1",
                    "absent_share_percent": "0.0000"}
         self.assertEqual(result["kinds"], {
             "call": present, "call_in_code": present, "retired": present,
-            "after_function": {"reported": 1, "absent": 1, "absent_share": "1/1",
+            "after_function": {"reported": 1, "counted": 1, "absent": 1, "absent_share": "1/1",
                                "absent_share_percent": "100.0000"}})
         self.assertEqual(result["without_call_elsewhere"], {
-            "reported": 4, "absent": 1, "absent_share": "1/4",
+            "reported": 4, "counted": 4, "absent": 1, "absent_share": "1/4",
             "absent_share_percent": "25.0000"})
         self.assertEqual(recall(result), [3, 3, "1/1", "100.0000"])
         self.assertEqual(result["library_names"], {
