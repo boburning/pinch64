@@ -13,7 +13,7 @@ The format is the one `Context::from_symbol_file` reads in N64Recomp's
 an optional `relocs` array of `type`, `vram`, `target_vram`.
 
 Three rules are interpretations of gate A1. Its owner accepted them on
-December 25, 2026:
+December 25, 2026, and the call target rule as it now reads later that day:
 
 - Content. An instruction (PC, word) lies inside a function only if the
   function's range holds the PC and the image holds that word at
@@ -23,9 +23,12 @@ December 25, 2026:
 - Idle. Instructions that the machine passed while idle are in neither
   part of the share. A second share adds them to the total, and to the
   part inside where a version 2 record places them inside the map.
-- Call target. A function counts for nothing when the address of a
-  recorded call target lies after its first instruction and inside its
-  range.
+- Call target. A function counts for nothing when a recorded call target
+  lies after its first instruction and inside its range, and the
+  instruction that retired at the target is the function's code. The
+  function's bytes also count as that instruction when they differ from
+  it only in a field that a relocation could cover, whether or not the
+  map states one.
 
 The map and its relocations come from whoever made the map. This tool
 does not verify them, and it scores only the image the run loaded unless
@@ -51,7 +54,7 @@ routes = runpy.run_path(str(Path(__file__).with_name("route_compare.py")))
 Refusal, unsigned = routes["Refusal"], routes["unsigned"]
 U32, U64 = routes["U32"], routes["U64"]
 FORMAT = "pinch64-map-share"
-VERSION = 2
+VERSION = 3
 # The types `from_symbol_file` accepts. For each, the field it rewrites and
 # the MIPS III opcodes that carry that field: `j` and `jal` have a 26-bit
 # target, `lui` loads the high half of an address, and its low half is the
@@ -134,7 +137,7 @@ def record_of(value):
             raise Refusal("the idle places do not add up to the idle count")
     return {"cartridge": value["cartridge_sha256"], "from_request": first, "requests": requests,
             "retired": retired, "idle_skipped": idle, "idle": places, "instructions": instructions,
-            "targets": len(targets), "target_addresses": {pc for pc, _ in targets}}
+            "targets": len(targets), "target_pairs": {(pc, word) for pc, word in targets}}
 
 
 def field(table, name, kind, what):
@@ -229,14 +232,30 @@ def score(record, sections, image):
                    for f, (first, end) in enumerate(section["functions"]))
     mapped = len(spans)
 
-    def holds(section, pc, word):
-        """How the section's bytes at `pc` agree with `word`, or `None`."""
-        delta, kind = sections[section]["delta"], sections[section]["relocs"].get(pc)
-        if kind == "R_MIPS_32":
-            return UNVERIFIED
+    def stored(section, pc):
+        """The image word of the section at `pc`, or `None`."""
+        delta = sections[section]["delta"]
         if delta is None or not 0 <= pc + delta <= len(image) - 4:
             return None
-        return agreement(int.from_bytes(image[pc + delta:pc + delta + 4], "big"), word, kind)
+        return int.from_bytes(image[pc + delta:pc + delta + 4], "big")
+
+    def holds(section, pc, word):
+        """How the section's bytes at `pc` agree with `word`, or `None`."""
+        kind, there = sections[section]["relocs"].get(pc), stored(section, pc)
+        if kind == "R_MIPS_32":
+            return UNVERIFIED
+        return None if there is None else agreement(there, word, kind)
+
+    def could_hold(section, pc, word):
+        """Whether the section's bytes at `pc` differ from `word` only in a
+        field that some relocation could cover, stated or not."""
+        there = stored(section, pc)
+        return there is not None and any(
+            agreement(there, word, kind) == MASKED for kind in RELOCATIONS)
+
+    # A caller that gives addresses without words gets the older rule, by
+    # address alone. It excludes every function that the pairs exclude.
+    pairs_given = record.get("target_pairs")
 
     active, following = [], 0
     placed, interior, reached = [], set(), set()
@@ -248,10 +267,16 @@ def score(record, sections, image):
         active = [span for span in active if span[1] > pc]
         found = [(span, holds(span[2], pc, word)) for span in active]
         reached.update(span for span, how in found if how in (EXACT, MASKED))
-        # By address alone: a map cannot hide a target by leaving out a
-        # relocation or a section.
-        if pc in record["target_addresses"]:
-            interior.update(span for span in active if span[0] != pc)
+        # The instruction at the target must be the function's code. A
+        # relocation that the map states says its bytes vary there, and
+        # one that it leaves out cannot hide the target: the field of
+        # every relocation type is tried.
+        if pairs_given is None:
+            if pc in record["target_addresses"]:
+                interior.update(span for span in active if span[0] != pc)
+        elif (pc, word) in pairs_given:
+            interior.update(span for span, how in found if span[0] != pc and (
+                how is not None or could_hold(span[2], pc, word)))
         placed.append((pc, count, found))
     excluded = interior & reached
 
