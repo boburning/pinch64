@@ -354,6 +354,13 @@ impl FlatMode {
         self.engaged
     }
 
+    /// Whether an Inexact may have been kept out of FCSR before a state that
+    /// came from elsewhere, which does not say so. It may once the runtime has
+    /// run anything, also if the reference machine has the guest back.
+    fn may_miss_inexact(&self) -> bool {
+        self.position != Position::default()
+    }
+
     /// Whether a restored contract, carry and line records are in range.
     pub(crate) fn valid(&self) -> bool {
         !self.engaged
@@ -628,8 +635,7 @@ impl Machine {
     pub fn set_flat_engine(&mut self, engine: Box<dyn FlatEngine>, contract: Contract) {
         assert!(contract.valid(), "{contract:?}");
         let mut flat = Flat::new(engine, self.ram.len());
-        // In a state that it did not run up to, one may have been kept out.
-        flat.inexact_missing = self.flat_mode.engaged;
+        flat.inexact_missing = self.flat_mode.may_miss_inexact();
         self.flat = Some(Box::new(flat));
         if !self.flat_mode.engaged {
             self.flat_mode.contract = contract;
@@ -663,8 +669,7 @@ impl Machine {
     pub(crate) fn flat_restored(&mut self, mode: FlatMode) {
         self.flat_mode = mode;
         if let Some(flat) = self.flat.as_mut() {
-            // A snapshot does not say whether one was kept out before it.
-            flat.inexact_missing = true;
+            flat.inexact_missing = self.flat_mode.may_miss_inexact();
         }
         if self
             .flat

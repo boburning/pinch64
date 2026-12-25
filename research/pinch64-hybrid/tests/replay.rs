@@ -250,21 +250,43 @@ fn a_read_after_a_restore_may_miss_an_inexact() {
         run(&mut machine, 50);
     }
     assert_eq!(reads(&mut machine), 0);
-    let bytes = machine.snapshot_bytes();
-    let mut before = start(&words);
-    before.restore(&Snapshot::from_bytes(&bytes, &before).unwrap());
-    let mut after = Machine::start_cartridge_ipl3(image(&words)).unwrap();
-    after.restore(&Snapshot::from_bytes(&bytes, &after).unwrap());
-    after.set_flat_engine(
-        Box::new(Hybrid::new(Options::default())),
-        Contract::default(),
-    );
-    for mut machine in [machine, before, after] {
+    // The runtime is there before the restore, or comes after it.
+    let restored = |bytes: &[u8]| {
+        let mut before = start(&words);
+        before.restore(&Snapshot::from_bytes(bytes, &before).unwrap());
+        let mut after = Machine::start_cartridge_ipl3(image(&words)).unwrap();
+        after.restore(&Snapshot::from_bytes(bytes, &after).unwrap());
+        after.set_flat_engine(
+            Box::new(Hybrid::new(Options::default())),
+            Contract::default(),
+        );
+        [before, after]
+    };
+    let ends_with = |mut machine: Machine, expected: u64| {
         while register(&machine, 22) != 1 {
             run(&mut machine, 500);
         }
-        assert_eq!(reads(&mut machine), 1);
+        assert_eq!(reads(&mut machine), expected);
+    };
+    let running = machine.snapshot_bytes();
+    // The same once the reference machine has the guest back.
+    machine.hold_flat(true);
+    while machine.flat_engine().unwrap().1.released_at.is_none() {
+        run(&mut machine, 50);
     }
+    let released = machine.snapshot_bytes();
+    machine.hold_flat(false);
+    ends_with(machine, 1);
+    for bytes in [running, released] {
+        restored(&bytes).map(|machine| ends_with(machine, 1));
+    }
+
+    // The reference machine ran the division, so FCSR has its Inexact.
+    let mut machine = Machine::start_cartridge_ipl3(image(&words)).unwrap();
+    while register(&machine, 18) != 3000 || register(&machine, 17) < 5 {
+        run(&mut machine, 50);
+    }
+    restored(&machine.snapshot_bytes()).map(|machine| ends_with(machine, 0));
 }
 
 #[test]

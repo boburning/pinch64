@@ -62,8 +62,27 @@ def thread_seconds(errors, binary):
     return int(found[1]) / 1e9 if found else None
 
 
-def ratio(interpreted, compiled):
-    return round(interpreted / compiled, 4) if interpreted and compiled else None
+def comparison(control, logged, compiled_seconds):
+    """What the run without a log says, and the ratio if it did the same.
+
+    `control` and `logged` are what `play` returns, or `control` is why there
+    is none. Nothing here is part of the verdict.
+    """
+    if isinstance(control, str):
+        control, problem = (None, {}, None), control
+    else:
+        problem = None
+    status, report, seconds = control
+    facts = {
+        "succeeded": status == 0,
+        "final_state_equal": bool(report.get("state_digest"))
+        and report["state_digest"] == logged[1].get("state_digest"),
+        "report_equal": problem is None and report == logged[1],
+        "problem": problem,
+    }
+    same = facts["succeeded"] and facts["final_state_equal"] and facts["report_equal"]
+    ratio = round(seconds / compiled_seconds, 4) if same and seconds and compiled_seconds else None
+    return facts, ratio, seconds
 
 
 def ran_compiled(errors):
@@ -151,7 +170,6 @@ def main():
         (work / "replay.txt").write_text(replay.stdout + replay.stderr)
         if not arguments.keep_log:
             log.unlink()
-        control = play("control", PINCH64_HYBRID="rsp", **rsp)
         share = json.loads((work / "share.json").read_bytes())
         facts = {
             "interpreted_status": interpreted[0], "interpreted": interpreted[1],
@@ -164,6 +182,12 @@ def main():
         print(f"native_trial.py: {problem}", file=sys.stderr)
         return 2
     conditions = verdict(facts)
+    # The verdict is settled. No fault of this run may keep it from being given.
+    try:
+        control = play("control", PINCH64_HYBRID="rsp", **rsp)
+    except (Stop, OSError, ValueError) as problem:
+        control = str(problem) or type(problem).__name__
+    control, ratio, control_seconds = comparison(control, interpreted, compiled[2])
     passed = all(conditions.values())
     functions = share.pop("functions")
     print(json.dumps({
@@ -175,18 +199,12 @@ def main():
         "replay_ran": dict(zip(("compiled", "interpreted"), facts["replay_ran"])),
         "replay_error": None if replay.returncode == 0 else
         [line for line in replay.stderr.splitlines() if "hybrid engine" not in line][-1:],
-        # Reported only. The control counts for the ratio if it did the same.
+        # Reported only. There is no ratio unless the control did the same.
         "thread_cpu_seconds": {
-            "interpreted": control[2], "compiled": compiled[2],
+            "interpreted": control_seconds, "compiled": compiled[2],
             "interpreted_with_log": interpreted[2],
         },
-        "interpreted_over_compiled": ratio(control[2], compiled[2]),
-        "control": {
-            "succeeded": control[0] == 0,
-            "final_state_equal": bool(control[1].get("state_digest"))
-            and control[1]["state_digest"] == interpreted[1].get("state_digest"),
-            "report_equal": control[1] == interpreted[1],
-        },
+        "interpreted_over_compiled": ratio, "control": control,
     }, indent=2))
     return 0 if passed else 1
 

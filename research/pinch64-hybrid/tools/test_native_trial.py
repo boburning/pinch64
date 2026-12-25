@@ -2,8 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for the verdict of `native_trial.py`. Run with `python3 -I`."""
 import copy
+import json
+import os
 from pathlib import Path
 import runpy
+import subprocess
+import sys
+import tempfile
 import unittest
 
 trial = runpy.run_path(str(Path(__file__).with_name("native_trial.py")))
@@ -59,6 +64,96 @@ class Verdict(unittest.TestCase):
         line = "hybrid engine: Counters { interpreted: 12, native: 345, native_calls: 6 }"
         self.assertEqual(trial["ran_compiled"](line), (345, 12))
         self.assertEqual(trial["ran_compiled"]("no such line"), (0, 0))
+
+
+    def test_a_ratio_needs_a_control_that_did_the_same(self):
+        logged = (0, {"state_digest": "ab", "fields": [1]}, 9.0)
+        compare = lambda control: trial["comparison"](control, logged, 4.0)
+        facts, ratio, seconds = compare((0, {"state_digest": "ab", "fields": [1]}, 8.0))
+        self.assertEqual((ratio, seconds, facts["problem"]), (2.0, 8.0, None))
+        self.assertTrue(facts["succeeded"] and facts["final_state_equal"]
+                        and facts["report_equal"])
+        for control in [
+            (1, {"state_digest": "ab", "fields": [1]}, 8.0),
+            (0, {"state_digest": "cd", "fields": [1]}, 8.0),
+            (0, {"state_digest": "ab", "fields": [2]}, 8.0),
+            (0, {"state_digest": "ab", "fields": [1]}, None),
+            "the control run gave no report",
+        ]:
+            with self.subTest(control):
+                self.assertIsNone(compare(control)[1])
+        self.assertEqual(compare("why")[0]["problem"], "why")
+
+
+# Stands in for the emulator. It does what the environment variable STUB says
+# in one of its runs, and otherwise what a good one does.
+STUB = """#!{python}
+import json, os, sys
+from pathlib import Path
+said, mode = os.environ.get("STUB", ""), os.environ.get("PINCH64_HYBRID")
+if "native-build" in sys.argv:
+    Path(sys.argv[-1]).mkdir(exist_ok=True)
+    print("Built")
+elif "bus-replay" in sys.argv:
+    print("hybrid engine: Counters {{ interpreted: 1, native: 99, x }}", file=sys.stderr)
+    sys.exit(said == "mismatch")
+else:
+    log, share = (os.environ.get(name) for name in ("PINCH64_BUS_LOG", "PINCH64_HYBRID_SHARE"))
+    if log:
+        Path(log).write_text("log")
+        Path(os.environ["PINCH64_BUS_LOG_IDENTITY"]).write_text(json.dumps(
+            dict(retired=100, faults=0, starts=1, checkpoints=5, sha256="")))
+    if share:
+        Path(share).write_text(json.dumps(dict(
+            retired=100, faults=0, compiled=96, stepped_inside=4, stepped_outside=0,
+            interpreted=0, functions=[])))
+    control = not log and not share
+    print('thread cpu ns by name: {{"stub": 2000000000}}', file=sys.stderr)
+    if control and said == "silent control":
+        sys.exit(3)
+    if control and said == "no control":
+        os.kill(os.getpid(), 9)
+    print(json.dumps(dict(state_digest="b" if control and said == "other control" else "a")))
+"""
+
+
+class Command(unittest.TestCase):
+    def run_tool(self, said):
+        with tempfile.TemporaryDirectory() as directory:
+            here = Path(directory)
+            stub = here / "stub"
+            stub.write_text(STUB.format(python=sys.executable))
+            stub.chmod(0o755)
+            (here / "image").write_bytes(bytes.fromhex("80371240") + bytes(12))
+            (here / "map").write_text(
+                '[[section]]\nname = "a"\nrom = 4\nvram = 0x80000400\nsize = 8\n'
+                'functions = [ { name = "f", vram = 0x80000400, size = 8 } ]\n')
+            done = subprocess.run(
+                [sys.executable, "-I", str(Path(__file__).with_name("native_trial.py")),
+                 "--binary", str(stub), "--map", str(here / "map"), "--image",
+                 str(here / "image"), "--work", str(here / "work"), str(here / "image")],
+                capture_output=True, text=True, check=False, env=os.environ | {"STUB": said})
+            self.assertTrue(done.stdout, done.stderr)
+            return done.returncode, json.loads(done.stdout)
+
+    def test_a_good_trial_passes_with_a_ratio(self):
+        status, report = self.run_tool("")
+        self.assertEqual((status, report["passed"]), (0, True))
+        self.assertEqual(report["interpreted_over_compiled"], 1.0)
+
+    def test_a_bad_control_changes_no_verdict(self):
+        for said in ("silent control", "no control", "other control"):
+            with self.subTest(said):
+                status, report = self.run_tool(said)
+                self.assertEqual((status, report["passed"]), (0, True))
+                self.assertIsNone(report["interpreted_over_compiled"])
+                self.assertFalse(report["control"]["final_state_equal"])
+
+    def test_a_mismatch_fails(self):
+        status, report = self.run_tool("mismatch")
+        self.assertEqual(status, 1)
+        self.assertEqual([name for name, holds in report["conditions"].items() if not holds],
+                         ["every_checkpoint_matches"])
 
 
 if __name__ == "__main__":
