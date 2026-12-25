@@ -96,6 +96,11 @@ class API:
 
     def paginate(self, path, **kwargs):
         self.reads += 1
+        if path in self.extra:
+            value = self.extra[path]
+            if isinstance(value, Exception):
+                raise value
+            return copy.deepcopy(value)
         if "/events?" in path or path.endswith("/events"):
             return [dict(created_at="2026-12-24T10:00:00Z", **copy.deepcopy(row))
                     if "created_at" not in row else copy.deepcopy(row) for row in self.events]
@@ -107,6 +112,9 @@ class API:
                 raise value
             return copy.deepcopy(value)
         raise AssertionError(path)
+
+    def job_log(self, job):
+        return self.rest(f"{work.API}/actions/jobs/{job}/logs")
 
 
 def run(identifier, sha, event):
@@ -146,6 +154,38 @@ def implementation(api):
         work.API + f"/compare/{MERGE}...{MAIN}?per_page=1":
             {"status": "ahead", "merge_base_commit": {"sha": MERGE}},
     })
+    return value
+
+
+def historical_implementation(api):
+    value = implementation(api)
+    pr = api.extra[work.API + "/pulls/3"]
+    pr.update(number=3, created_at="2026-12-24T10:00:00Z", merged_at="2026-12-24T12:10:00Z")
+    pr["head"].update(ref="work/selected", repo={"full_name": work.REPO})
+    run = api.extra[work.API + "/actions/runs/10"]
+    run.update(pull_requests=[], head_branch="work/selected", repository={"full_name": work.REPO},
+               head_repository={"full_name": work.REPO}, created_at="2026-12-24T11:00:00Z")
+    api.extra[work.API + "/issues/3/events?per_page=100"] = [
+        dict(id=200, event="merged", commit_id=MERGE, created_at=pr["merged_at"]),
+        dict(id=201, event="closed", created_at=pr["merged_at"]),
+        dict(id=202, event="head_ref_deleted", created_at="2026-12-24T12:10:02Z")]
+    for event in api.extra[work.API + "/issues/3/events?per_page=100"]:
+        event["url"] = f"https://api.github.com/{work.API}/issues/events/{event['id']}"
+    checkout = dict(id=31, run_id=10, run_attempt=1, head_sha=HEAD, name="Select native checks",
+                    status="completed", conclusion="success", steps=[
+                        dict(name="Check out the tested source", number=2, status="completed", conclusion="success")])
+    rows = api.extra[work.API + "/actions/runs/10/jobs?filter=latest"]
+    rows["jobs"].append(checkout)
+    rows["total_count"] += 1
+    tested, base = "d" * 40, "e" * 40
+    api.extra[work.API + "/git/commits/" + tested] = {
+        "sha": tested, "parents": [{"sha": base}, {"sha": HEAD}]}
+    api.extra[work.API + "/actions/jobs/31/logs"] = "\n".join([
+        "2026-12-24T11:00:02.1234567Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags "
+        f"--prune --no-recurse-submodules --depth=2 origin +{tested}:refs/remotes/pull/3/merge",
+        "2026-12-24T11:00:03.1234567Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/3/merge",
+        "2026-12-24T11:00:04.1234567Z [command]/usr/bin/git log -1 --format=%H",
+        f"2026-12-24T11:00:04.1234568Z {tested}"])
     return value
 
 
@@ -382,6 +422,123 @@ class Finish(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises((ValueError, RuntimeError)):
                 work.finish(api, 1, value, apply=True)
             self.assertEqual(api.writes, 0)
+
+
+class HistoricalFinish(unittest.TestCase):
+    def test_merged_deleted_branch_uses_retained_checkout_and_issue_events(self):
+        api = API()
+        value = historical_implementation(api)
+        result = work.finish(api, 1, value)
+        self.assertEqual(result["result"], "preview")
+        self.assertIn("historical checkout and issue events", result["comment"])
+        self.assertIn('"tested_merge": "' + "d" * 40, result["comment"])
+        self.assertEqual(api.writes, 0)
+
+    def test_historical_identity_failures_never_write(self):
+        cases = ("wrong_ref", "duplicate_fetch", "wrong_logged_sha", "wrong_parent", "missing_log",
+                 "retarget", "automatic_retarget", "incomplete_events", "duplicate_event", "foreign_event",
+                 "missing_merge", "foreign_repo", "foreign_head_repo", "wrong_branch", "wrong_attempt",
+                 "wrong_job_head", "ambiguous_job", "bad_step", "required_after_merge", "run_before_pr",
+                 "run_after_merge", "missing_commit", "known_wrong_pr", "known_wrong_base", "ambiguous_run")
+        for case in cases:
+            api = API()
+            value = historical_implementation(api)
+            run = api.extra[work.API + "/actions/runs/10"]
+            events = api.extra[work.API + "/issues/3/events?per_page=100"]
+            rows = api.extra[work.API + "/actions/runs/10/jobs?filter=latest"]
+            job = rows["jobs"][1]
+            log_path = work.API + "/actions/jobs/31/logs"
+            commit_path = work.API + "/git/commits/" + "d" * 40
+            if case == "wrong_ref":
+                api.extra[log_path] = api.extra[log_path].replace("pull/3/merge", "pull/999/merge")
+            elif case == "duplicate_fetch":
+                api.extra[log_path] += "\n" + api.extra[log_path].splitlines()[0]
+            elif case == "wrong_logged_sha":
+                api.extra[log_path] = api.extra[log_path].rsplit("d" * 40, 1)[0] + "e" * 40
+            elif case == "wrong_parent":
+                api.extra[commit_path]["parents"][1]["sha"] = MAIN
+            elif case == "missing_log":
+                api.extra[log_path] = work.status.GitHubError("Logs unavailable", 403)
+            elif case in ("retarget", "automatic_retarget"):
+                events[-1]["event"] = "base_ref_changed" if case == "retarget" else "automatic_base_change_succeeded"
+            elif case == "incomplete_events":
+                api.extra[work.API + "/issues/3/events?per_page=100"] = work.status.GitHubError("Page unavailable")
+            elif case == "duplicate_event":
+                events.append(copy.deepcopy(events[0]))
+            elif case == "foreign_event":
+                events[0]["url"] = "https://api.github.com/repos/other/project/issues/events/200"
+            elif case == "missing_merge":
+                events.pop(0)
+            elif case == "foreign_repo":
+                run["repository"]["full_name"] = "other/project"
+            elif case == "foreign_head_repo":
+                run["head_repository"]["full_name"] = "other/project"
+            elif case == "wrong_branch":
+                run["head_branch"] = "another/branch"
+            elif case == "wrong_attempt":
+                job["run_attempt"] = 2
+            elif case == "wrong_job_head":
+                job["head_sha"] = MAIN
+            elif case == "ambiguous_job":
+                rows["jobs"].append(copy.deepcopy(job))
+                rows["total_count"] += 1
+            elif case == "bad_step":
+                job["steps"][0]["conclusion"] = "failure"
+            elif case == "required_after_merge":
+                rows["jobs"][0]["completed_at"] = "2026-12-24T12:11:00Z"
+            elif case == "run_before_pr":
+                run["created_at"] = "2026-12-24T09:59:59Z"
+            elif case == "run_after_merge":
+                run["created_at"] = "2026-12-24T12:11:00Z"
+            elif case == "missing_commit":
+                api.extra[commit_path] = work.status.GitHubError("Commit unavailable", 404)
+            elif case.startswith("known_wrong"):
+                run["pull_requests"] = [dict(number=999 if case == "known_wrong_pr" else 3,
+                                            head={"sha": HEAD}, base={"ref": "main" if case == "known_wrong_pr" else "other"})]
+            else:
+                listing = api.extra[work.API + f"/actions/runs?event=pull_request&head_sha={HEAD}&per_page=100"]
+                listing["workflow_runs"].append(dict(copy.deepcopy(run), id=12))
+                listing["total_count"] += 1
+            with self.subTest(case=case), self.assertRaises((RuntimeError, ValueError)):
+                work.finish(api, 1, value, apply=True)
+            self.assertEqual(api.writes, 0)
+
+    def test_other_unassociated_workflows_still_have_to_succeed(self):
+        for native in (False, True):
+            for state, conclusion in (("completed", "failure"), ("in_progress", None)):
+                api = API()
+                value = historical_implementation(api)
+                listing = api.extra[work.API + f"/actions/runs?event=pull_request&head_sha={HEAD}&per_page=100"]
+                row = copy.deepcopy(listing["workflow_runs"][0])
+                row.update(id=12, path=".github/workflows/player.yml", status=state, conclusion=conclusion)
+                listing["workflow_runs"].append(row)
+                listing["total_count"] += 1
+                if native:
+                    listing["workflow_runs"][0]["pull_requests"] = [
+                        dict(number=3, head={"sha": HEAD}, base={"ref": "main"})]
+                with self.subTest(native=native, state=state), self.assertRaises((RuntimeError, ValueError)):
+                    work.finish(api, 1, value, apply=True)
+                self.assertEqual(api.writes, 0)
+
+    def test_pr_is_rechecked_after_historical_reads(self):
+        api = API()
+        value = historical_implementation(api)
+        original = api.rest
+        reads = 0
+
+        def changed(path, *args, **kwargs):
+            nonlocal reads
+            observed = original(path, *args, **kwargs)
+            if path == work.API + "/pulls/3":
+                reads += 1
+                if reads == 2:
+                    observed["base"]["ref"] = "other"
+            return observed
+
+        api.rest = changed
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            work.finish(api, 1, value, apply=True)
+        self.assertEqual(api.writes, 0)
 
 
 class ContextAndClaims(unittest.TestCase):

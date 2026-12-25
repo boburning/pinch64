@@ -362,9 +362,124 @@ class CIReads:
     def __init__(self, api):
         self.api = api
         self.etag = None
+        self.observed = {}
 
     def get(self, path, conditional=False):
-        return self.api.rest(f"{API}/{path}")
+        result = self.api.rest(f"{API}/{path}")
+        self.observed[path] = result
+        return result
+
+
+def merged_pr_identity(pr):
+    return (pr["number"], pr.get("merged"), pr["base"]["ref"], pr["base"]["repo"]["full_name"],
+            pr["head"]["sha"], pr["head"]["ref"], pr["head"]["repo"]["full_name"],
+            pr["merge_commit_sha"], pr["created_at"], pr["merged_at"])
+
+
+def historical_pr_identity(api, checks, pr, number, run):
+    """Corroborate a merged PR whose native run association has disappeared."""
+    identity = merged_pr_identity(pr)
+    if (pr["number"] != number or run.get("pull_requests") != [] or run["repository"]["full_name"] != REPO
+            or run["head_repository"]["full_name"] != pr["head"]["repo"]["full_name"]
+            or run["head_branch"] != pr["head"]["ref"]
+            or not timestamp(pr["created_at"]) <= timestamp(run["created_at"]) <= timestamp(pr["merged_at"])):
+        raise ValueError("Historical CI repository, branch, time or missing association is unconfirmed")
+    # Base-change events are supported by issue EVENTS, not the timeline API.
+    events = history(api, number)
+    seen = set()
+    merged = []
+    for event in events:
+        if (not ci.positive_id(event.get("id")) or event["id"] in seen
+                or not isinstance(event.get("event"), str) or not event["event"]
+                or event.get("url") != f"https://api.github.com/{API}/issues/events/{event['id']}"
+                or timestamp(event["created_at"]) < timestamp(pr["created_at"])):
+            raise ValueError("Incomplete or conflicting historical PR events")
+        seen.add(event["id"])
+        if event["event"] in ("base_ref_changed", "automatic_base_change_succeeded"):
+            raise ValueError("Historical CI for a retargeted PR needs explicit assessment")
+        if event["event"] == "merged":
+            merged.append(event)
+    if (len(merged) != 1 or merged[0].get("commit_id") != pr["merge_commit_sha"]
+            or timestamp(merged[0]["created_at"]) != timestamp(pr["merged_at"])):
+        raise ValueError("Historical PR merge event is missing or conflicting")
+    rows = ci.records(checks.get(f"actions/runs/{run['id']}/jobs?filter=latest"),
+                      "jobs", "historical PR jobs")
+    jobs = [job for job in rows if job["name"] == "Select native checks"]
+    if len(jobs) != 1:
+        raise ValueError("Historical checkout job is missing or ambiguous")
+    job = jobs[0]
+    if (not ci.positive_id(job.get("id")) or job.get("run_id") != run["id"]
+            or job.get("run_attempt") != run["run_attempt"] or job.get("head_sha") != run["head_sha"]
+            or job.get("status") != "completed" or job.get("conclusion") != "success"):
+        raise ValueError("Historical checkout job does not match the successful run attempt")
+    steps = [step for step in job["steps"] if step["name"] == "Check out the tested source"]
+    if (len(steps) != 1 or steps[0].get("status") != "completed"
+            or steps[0].get("conclusion") != "success" or not ci.positive_id(steps[0].get("number"))):
+        raise ValueError("Historical checkout step is missing or unsuccessful")
+    log = api.job_log(job["id"])
+    lines = "\n".join(re.sub(r"^\d{4}-\d\d-\d\dT\S+\s", "", line) for line in log.splitlines())
+    fetched = re.findall(r"(?m)^\[command\][^\n]*\bgit\b[^\n]*\bfetch\b[^\n]* "
+                         r"\+([0-9a-f]{40}):refs/remotes/pull/(\d+)/merge$", lines)
+    checked = re.findall(r"(?m)^\[command\][^\n]*\bgit checkout --progress --force "
+                         r"refs/remotes/pull/(\d+)/merge$", lines)
+    tested = re.findall(r"(?m)^\[command\][^\n]*\bgit log -1 --format=%H\n([0-9a-f]{40})$", lines)
+    if (len(fetched) != 1 or checked != [str(number)] or len(tested) != 1
+            or fetched[0] != (tested[0], str(number))):
+        raise ValueError("Historical checkout log has missing or conflicting PR identity")
+    commit = api.rest(f"{API}/git/commits/{tested[0]}")
+    parents = commit.get("parents")
+    if (commit.get("sha") != tested[0] or not isinstance(parents, list) or len(parents) != 2
+            or not ci.SHA.fullmatch(parents[0].get("sha", "")) or parents[1].get("sha") != run["head_sha"]):
+        raise ValueError("Historical tested merge does not contain the reviewed PR head")
+    required = ci.required(checks, run)
+    if timestamp(required["completed_at"]) > timestamp(pr["merged_at"]):
+        raise ValueError("Historical Required result did not finish before merge")
+    if merged_pr_identity(api.rest(f"{API}/pulls/{number}")) != identity:
+        raise ValueError("Merged PR identity changed during historical verification")
+    return {"route": "historical checkout and issue events", "checkout_job": job["id"],
+            "checkout_step": steps[0]["number"], "tested_merge": tested[0],
+            "tested_base": parents[0]["sha"], "issue_events_read": len(events),
+            "limits": "Retargeted PRs and unavailable, expired or unfamiliar logs stay unconfirmed."}
+
+
+def completed_pr_run(api, checks, pr, number, sha, expected_run):
+    """Reuse the live CI verifier, with conservative post-merge corroboration."""
+    native = ci.pr_run(checks, number, sha, 0)
+    path = f"actions/runs?event=pull_request&head_sha={sha}&per_page=100"
+    runs = ci.records(checks.observed[path], "workflow_runs", "completed PR workflow list")
+    selected = [run for run in runs if run["id"] == expected_run]
+    if len(selected) != 1:
+        raise ValueError("Supplied PR CI run is missing or ambiguous")
+    run = selected[0]
+    if (run["path"] != ci.CI or run["event"] != "pull_request" or run["head_sha"] != sha
+            or not ci.positive_id(run.get("run_attempt"))):
+        raise ValueError("Supplied PR CI workflow, event, head or attempt differs")
+    relevant = []
+    for row in runs:
+        if row["head_sha"] != sha or row["event"] != "pull_request":
+            continue
+        associated = any(p["number"] == number and p["head"]["sha"] == sha
+                         and p["base"]["ref"] == "main" for p in row["pull_requests"])
+        missing = (row["pull_requests"] == [] and row.get("head_branch") == pr["head"].get("ref")
+                   and row.get("head_repository", {}).get("full_name")
+                   == pr["head"].get("repo", {}).get("full_name")
+                   and row.get("repository", {}).get("full_name") == REPO)
+        if associated or missing:
+            relevant.append(row)
+            if not ci.successful(row):
+                raise ValueError("A relevant PR workflow is incomplete")
+    matching = [row for row in relevant if row["path"] == ci.CI]
+    if len(matching) != 1 or matching[0]["id"] != expected_run:
+        raise ValueError("PR CI is ambiguous or belongs to another PR, base or repository")
+    if native is not None:
+        if native["id"] != expected_run:
+            raise ValueError("Supplied PR CI is not the qualifying native run")
+        proof = {"route": "native PR association"}
+    else:
+        proof = historical_pr_identity(api, checks, pr, number, run)
+    if native is not None:
+        ci.required(checks, run)
+    return run, proof
 
 
 def public_link(value):
@@ -446,13 +561,10 @@ def verify_delivery(api, packet):
         run_id = supplied["pr_ci_run"]
         if not ci.positive_id(run_id):
             raise ValueError("Invalid PR CI run")
-        run = ci.pr_run(checks, number, supplied["head"], 0)
-        if run is None or run["id"] != run_id:
-            raise ValueError("Supplied PR Required evidence is not the qualifying run for this PR, head and main base")
-        ci.required(checks, run)
+        run, identity = completed_pr_run(api, checks, pr, number, supplied["head"], run_id)
         merges.append(supplied["merge"])
         evidence.append({"pr": number, "head": supplied["head"], "merge": supplied["merge"],
-                         "pr_ci": ci.run_url(run), "review": review_url})
+                         "pr_ci": ci.run_url(run), "review": review_url, "ci_identity": identity})
     target = packet.get("main_sha", "")
     if not ci.SHA.fullmatch(target):
         raise ValueError("Supply the qualifying main SHA from the existing CI waiter")
