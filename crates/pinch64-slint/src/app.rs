@@ -1346,6 +1346,14 @@ impl Desktop {
     }
 
     fn project(&mut self, ui: &AppWindow) {
+        // The list covers a question about lost progress, and the game that
+        // the other player of a room went on with.
+        let covers = self.losing() || self.view.phase == Phase::Playing;
+        if self.folders.showing() && (self.closing || covers) {
+            self.folders.abandon();
+            self.picking = false;
+            self.menu.invalidate();
+        }
         // A canceled picker or menu can return us to the same Home screen.
         // It cannot make an earlier drag current again.
         if self.drop_offer.is_some() && !self.idle() {
@@ -1499,10 +1507,6 @@ impl Desktop {
         }
         if self.library.project(ui, self.window_active(ui)) {
             self.menu.invalidate();
-        }
-        if self.closing && self.folders.showing() {
-            self.folders.abandon();
-            self.picking = false;
         }
         if self.folders.project(ui) {
             self.menu.invalidate();

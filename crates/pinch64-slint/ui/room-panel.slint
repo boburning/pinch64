@@ -597,7 +597,16 @@ export component RoomPanel inherits Frame {
                     if (self.has-focus) { root.focused-row = address; }
                     else if (root.focused-row == address) { root.focused-row = ""; }
                 }
-                clicked => { root.action(RoomAction.knock, address); }
+                // The list for a gamepad takes the focus from it.
+                private property <bool> asked;
+                changed enabled => {
+                    if (self.enabled && self.asked) { self.focus(); }
+                    self.asked = self.asked && !self.enabled;
+                }
+                clicked => {
+                    self.asked = true;
+                    root.action(RoomAction.knock, address);
+                }
             }
             if root.matching : Line { text: root.compare; }
             if root.matching : Line {
@@ -1029,7 +1038,16 @@ export component RoomMenu inherits Frame {
                 // How it went is announced once it is over.
                 description: @tr("Copy the progress of this game together to a new folder, for example to go on alone with it.");
                 enabled: root.enabled && (root.room.paused || root.stopped);
-                clicked => { root.action(RoomAction.copy, ""); }
+                // The list for a gamepad takes the focus from it.
+                private property <bool> asked;
+                changed enabled => {
+                    if (self.enabled && self.asked) { self.focus(); }
+                    self.asked = self.asked && !self.enabled;
+                }
+                clicked => {
+                    self.asked = true;
+                    root.action(RoomAction.copy, "");
+                }
             }
             if !root.question : Action {
                 // The control with the focus goes away.

@@ -1093,7 +1093,7 @@ export component AppWindow inherits Window {
                 // Over the page that asked, which can't be used meanwhile.
                 if root.folders.showing : Rectangle {
                     background: Theme.background;
-                    TouchArea { }
+                    TouchArea { scroll-event(event) => { return accept; } }
                     FolderPanel {
                         width: min(stage.width - 32px, max(720px, 30rem));
                         height: min(stage.height - 24px, 620px);

@@ -137,7 +137,7 @@ impl Folders {
         self.rows = Vec::new();
     }
 
-    /// The window closes, so nothing waits for a choice any more.
+    /// Close the list without telling what asked, which is over too.
     pub(super) fn abandon(&mut self) {
         self.asker = None;
         self.answer(None);
