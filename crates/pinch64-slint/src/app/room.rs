@@ -860,6 +860,7 @@ impl Desktop {
                 || cut
                 || self.rooms.menu() && !resumed && !back);
         let back = self.rooms.menu() && !menu && self.view.phase == Phase::Playing;
+        let opens = menu && !self.rooms.menu();
         if menu != self.rooms.menu() {
             self.show_room_menu(menu);
         }
@@ -892,11 +893,12 @@ impl Desktop {
                     self.tell_for(told, super::quick::OFFER);
                 }
             } else {
-                // The menu shows it. Only say it.
+                // The menu shows it. Only say it, unless the menu does too,
+                // with why the game stands still.
                 if self.notice.as_ref().is_some_and(|(it, _)| *it == told) {
                     self.notice = None;
                 }
-                if begins {
+                if begins && !opens {
                     self.told = (told, !self.told.1);
                 }
             }
@@ -2459,7 +2461,56 @@ mod tests {
         see(Phase::Paused, true);
         once();
         let screen = rig.ui.get_screen();
-        assert_eq!((screen.told, screen.notice), (told, "".into()));
+        assert_eq!((screen.told, screen.notice), (told.clone(), "".into()));
+        // The menu says one that begins just as it opens.
+        see(Phase::Paused, false);
+        rig.press("Resume");
+        see(Phase::Playing, false);
+        settle();
+        rig.app.borrow_mut().told.0 = SharedString::default();
+        see(Phase::Paused, true);
+        settle();
+        settle();
+        assert_eq!(rig.ui.get_screen().told, "");
+        assert_eq!((rig.announced(&both), rig.announced(&told)), (1, 0));
+        // The question says what it is about, also if it takes the place of
+        // another one that had the focus.
+        rig.press("Restart game…");
+        settle();
+        settle();
+        let restarts = "The game starts again from the beginning for everyone.";
+        assert_eq!(rig.announced(restarts), 1);
+        rig.app.borrow_mut().rooms.view.losing = true;
+        rig.app.borrow_mut().project(&rig.ui);
+        settle();
+        settle();
+        let losing = rig.ui.global::<RoomMessages>().get_losing();
+        assert_eq!((rig.announced(&losing), rig.announced(restarts)), (1, 0));
+        assert_eq!(rig.description("Back"), "");
+        // The other button takes a moment before it can be used.
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(800));
+        settle();
+        rig.tap(Key::Tab);
+        rig.tap(Key::Backtab);
+        assert_eq!(rig.description("Back"), losing);
+        rig.tap(Key::Return);
+        // Back in the menu, its reason is said once too.
+        settle();
+        settle();
+        assert_eq!((rig.announced(&both), rig.announced(&losing)), (1, 0));
+        assert_eq!(rig.description("Resume"), "");
+        // A room that stops with the focus on the button that stays says why.
+        rig.tap(Key::Backtab);
+        assert!(
+            rig.description("End game")
+                .starts_with("The other player can")
+        );
+        see(Phase::Interrupted, false);
+        settle();
+        settle();
+        let stopped = "The room is closed, and the progress of your game is saved.";
+        assert_eq!(rig.announced(stopped), 1);
+        assert_eq!(rig.description("End game"), "");
 
         // Ending the game asks first. It is the same in one that stopped.
         let asks = || rig.find("End game without saving?").is_some();
@@ -2821,9 +2872,35 @@ mod tests {
         assert!(chosen().is_some());
         assert_eq!(rig.ui.get_room().note, note);
 
-        rig.press(remove);
+        // The button goes on to say what it does now.
+        rig.app.borrow_mut().rooms.view.note = SharedString::default();
+        rig.app.borrow_mut().project(&rig.ui);
+        settle();
+        for _ in 0..4 {
+            rig.tap(Key::Tab);
+        }
+        assert!(rig.description(remove).starts_with("They act for everyone"));
+        rig.tap(Key::Return);
         assert_eq!(chosen(), None);
-        assert!(rig.find("Add cheats…").is_some());
+        let add = "Add cheats…";
+        assert!(
+            rig.description(add)
+                .starts_with("For a game that you host.")
+        );
+        // Each press that finds no chooser is answered.
+        for _ in 0..2 {
+            rig.tap_now(Key::Return);
+            slint::platform::update_timers_and_animations();
+            assert_eq!(rig.ui.get_room().note, note);
+            assert_eq!(rig.announced(&note), 0);
+            settle();
+            settle();
+            assert_eq!(rig.announced(&note), 1);
+            assert!(
+                rig.description(add)
+                    .starts_with("For a game that you host.")
+            );
+        }
 
         // One that can't be used says why.
         let desktop = |file| {
