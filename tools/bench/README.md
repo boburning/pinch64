@@ -1080,9 +1080,14 @@ them on December 25, 2026, as [recorded on #1891](https://github.com/boburning/p
   passed each lap, in `idle`. Those laps go to the part inside where
   every instruction that retired stepped at that address is inside, and
   `idle_inside` counts them. The address is one in the idle code, not
-  that of each instruction passed, so this places a lap by its loop. A
-  version 1 record places none: `idle_placed` is `false` and the share
-  is a lower bound. `idle_changes_verdict` is `true` when
+  that of each instruction passed, so `share_with_idle` is an estimate
+  and neither bound. A poll loop can call a routine, and a lap placed
+  inside by its loop's address can then hold instructions that no
+  function covers. A loop that starts with padding is placed at its
+  first padding word, which steps only when a window is declined. If it
+  never retired stepped in the counted requests, its laps count
+  outside. A version 1 record places none, whatever it holds:
+  `idle_placed` is `false` and the share is a lower bound. `idle_changes_verdict` is `true` when
   `share_with_idle` and `share` fall on different sides of the
   threshold. The verdict goes by `share` alone.
 - **Call target.** A function counts for nothing when the address of a
@@ -1113,8 +1118,11 @@ Known limits, for the owner:
   decompressed one, and marks the output `image: derived, unverified`.
   Nothing checks how the image was derived.
 
-The output is one JSON object, `pinch64-map-share` version 1. It holds
-counts only: `retired`, `inside`, `inside_masked`, and each of `share`,
+The output is one JSON object, `pinch64-map-share` version 2. Version 1
+had no `idle_inside` and no `idle_placed`, and its `share_with_idle` put
+every idle lap outside. It holds
+counts only: `retired`, `inside`, `inside_masked`, `idle_skipped`,
+`idle_inside`, and each of `share`,
 `share_exact` and `share_with_idle` as an exact fraction and as a
 percentage rounded down to four places. `outside` says where the rest
 went. `uncovered` had no function over the PC. `other_bytes` had a function

@@ -93,7 +93,7 @@ class Share(unittest.TestCase):
         # 40 + 20 inside of 70: six sevenths, 85.714285...%, shown rounded
         # down. With the 41 idle instructions, 60 of 111 is 20/37, 54.054054...%.
         self.assertEqual(result, {
-            "format": "pinch64-map-share", "version": 1, "verdict": "fail",
+            "format": "pinch64-map-share", "version": 2, "verdict": "fail",
             "threshold_percent": "95", "retired": 70, "inside": 60, "inside_masked": 0,
             "share": "6/7", "share_percent": "85.7142",
             "share_exact": "6/7", "share_exact_percent": "85.7142",
@@ -172,6 +172,12 @@ class Share(unittest.TestCase):
         # and the verdict still goes by the share alone.
         low = [(F, WORDS[0], 9), (FAR, OTHER, 1)]
         self.assertEqual(placed(low, [(F, 990)]), ("fail", "9/10", 990, "999/1000", True, True))
+        # A version 1 record places none, whatever it holds.
+        old = record(run, idle=80)
+        old["idle"] = [[F, 80]]
+        result = measure(old, one_map(), IMAGE)
+        self.assertEqual((result["idle_inside"], result["idle_placed"], result["share_with_idle"]),
+                         (0, False, "19/100"))
         # No idle laps: nothing to place.
         self.assertEqual(placed(run, []), ("pass", "19/20", 0, "19/20", False, True))
 
@@ -239,6 +245,12 @@ class Share(unittest.TestCase):
         result = measure(record(MIXED, CALLED + [(G + 4, WORDS[5])]), one_map(), IMAGE)
         self.assertEqual((result["inside"], outside(result), functions(result)),
                          (40, [7, 3, 20], [3, 2, 1]))
+        # Idle laps passed in the excluded function count outside, and
+        # those in a function that still counts are inside.
+        made = record(MIXED, CALLED + [(G + 4, WORDS[5])], idle=9)
+        made.update(version=2, idle=[[F, 4], [G, 5]])
+        result = measure(made, one_map(), IMAGE)
+        self.assertEqual((result["inside"], result["idle_inside"]), (40, 4))
         # A function that no retired instruction is credited to is not
         # counted as excluded: h holds a target and nothing else.
         result = measure(record(MIXED + [(H + 4, OTHER, 1)], CALLED + [(H + 4, OTHER)]),
@@ -513,6 +525,14 @@ class Refused(unittest.TestCase):
              "idle places are not in ascending order without repeats"),
             (changed(version=2, idle=[[G, 1]], idle_skipped=2),
              "the idle places do not add up to the idle count"),
+            (changed(version=2, idle=[[G, 3]], idle_skipped=2),
+             "the idle places do not add up to the idle count"),
+            (changed(version=2, idle=[[G + 4, 1], [G, 1]], idle_skipped=2),
+             "idle places are not in ascending order without repeats"),
+            (changed(version=2, idle=[[G, 1, 1]], idle_skipped=1),
+             "idle places are not a list of pairs"),
+            (changed(version=2, idle=[[G + 2, 1]], idle_skipped=1),
+             "an idle address is not word aligned"),
             (changed(version=True), "not a version 1 or 2 retire record"),
             (changed(cartridge_sha256="A" * 64), "no cartridge SHA-256"),
             (changed(from_request=-1),

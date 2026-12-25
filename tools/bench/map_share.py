@@ -51,7 +51,7 @@ routes = runpy.run_path(str(Path(__file__).with_name("route_compare.py")))
 Refusal, unsigned = routes["Refusal"], routes["unsigned"]
 U32, U64 = routes["U32"], routes["U64"]
 FORMAT = "pinch64-map-share"
-VERSION = 1
+VERSION = 2
 # The types `from_symbol_file` accepts. For each, the field it rewrites and
 # the MIPS III opcodes that carry that field: `j` and `jal` have a 26-bit
 # target, `lui` loads the high half of an address, and its low half is the
@@ -124,7 +124,8 @@ def record_of(value):
                 not isinstance(row, list) or len(row) != 2 for row in places):
             raise Refusal("idle places are not a list of pairs")
         for row in places:
-            unsigned(row[0], U32, "an idle address")
+            if unsigned(row[0], U32, "an idle address") % 4:
+                raise Refusal("an idle address is not word aligned")
             if unsigned(row[1], U64, "an idle count") == 0:
                 raise Refusal("an idle place is listed with no retirement")
         if any(first[0] >= second[0] for first, second in zip(places, places[1:])):
@@ -307,7 +308,8 @@ def measure(record, map_bytes, image, threshold="95", listed=0, derived=False):
     assert inside + sum(counts.values()) == retired
     idle = record["idle_skipped"]
     # An idle lap that was passed counts inside only where every instruction
-    # that retired stepped at its address is inside. Version 1 places none.
+    # that retired stepped at its one recorded address is inside. That is an
+    # estimate and neither bound. Version 1 places none.
     verdicts = {}
     for pc, _, reason in reasons:
         verdicts.setdefault(pc, set()).add(reason)

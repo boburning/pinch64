@@ -597,7 +597,7 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
             share,
             serde_json::json!({
                 "format": "pinch64-map-share",
-                "version": 1,
+                "version": 2,
                 "verdict": if passes { "pass" } else { "fail" },
                 "threshold_percent": "95",
                 "retired": retired,

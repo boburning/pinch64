@@ -22,8 +22,9 @@
 //! **Idle.** An idle window still passes at once: a self-branch, a status
 //! or Count poll, and the NOPs that pad one. Those retirements are not
 //! counted. [`RetireRecord::idle_skipped`] holds their number, and
-//! [`RetireRecord::idle`] holds it by the PC at which each window opened,
-//! an address in the idle code. The laps
+//! [`RetireRecord::idle`] holds it by the PC at which each window opened:
+//! the idle loop's first instruction, or the first NOP of padding before
+//! it. The laps
 //! that the machine steps before it admits a window, and after a window
 //! ends, do retire and are counted. An integer IR request and a machine
 //! that tracks stores step every lap, so there every lap counts.
