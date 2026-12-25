@@ -179,6 +179,11 @@ pub(crate) struct CodeObserver {
     reads: BTreeMap<(u32, u32), (u32, GuestTime)>,
     pub(crate) capture: Option<Box<crate::code_replay::Capture>>,
     replayed: crate::code_replay::Instructions,
+    /// Made for the retire record alone: fills and loads are not recorded.
+    pub(crate) counts_only: bool,
+    /// See [`crate::RetireRecord`]. It shares this observer so that the
+    /// step tests one pointer whether or not anything is recorded.
+    pub(crate) retire: Option<Box<crate::retire_record::RetireObserver>>,
 }
 
 enum Stores {
@@ -399,6 +404,9 @@ impl CodeObserver {
         bytes: [u8; LINE_BYTES],
         source: Option<(Range<usize>, &CartridgeImage)>,
     ) {
+        if self.counts_only {
+            return;
+        }
         let line = PhysicalAddress(physical.0 & !(LINE_BYTES as u32 - 1));
         let (stores, rom) = match &mut self.stores {
             Some(Stores::Record(shadow)) => {
@@ -548,6 +556,9 @@ impl CodeObserver {
     }
 
     pub(crate) fn loaded(&mut self, load: CartridgeLoad) {
+        if self.counts_only {
+            return;
+        }
         if self.record.loads.len() == LIMIT {
             self.record.dropped += 1;
         } else {
@@ -595,7 +606,9 @@ impl Machine {
     /// is not reconstructed. The record stays with this machine instance,
     /// across a restore too, so entry times can step back after one.
     pub fn enable_code_record(&mut self) {
-        self.code_observer.get_or_insert_with(Box::default);
+        self.code_observer
+            .get_or_insert_with(Box::default)
+            .counts_only = false;
     }
 
     /// Begin recording as [`Self::enable_code_record`] does, and also track
@@ -608,6 +621,7 @@ impl Machine {
     pub fn enable_code_store_record(&mut self) {
         let bytes = self.ram.len();
         let observer = self.code_observer.get_or_insert_with(Box::default);
+        observer.counts_only = false;
         observer
             .stores
             .get_or_insert_with(|| Stores::Record(StoreShadow::new(bytes)));
@@ -618,7 +632,10 @@ impl Machine {
     /// the drain. An active code capture keeps its segments, retired code
     /// and any drop count. Replay checks only fills since the last drain.
     pub fn take_code_record(&mut self) -> Option<CodeRecord> {
-        let observer = self.code_observer.as_mut()?;
+        let observer = self
+            .code_observer
+            .as_mut()
+            .filter(|observer| !observer.counts_only)?;
         observer.seen.clear();
         if let Some(capture) = &mut observer.capture {
             capture.record_drained(observer.record.dropped);

@@ -49,8 +49,8 @@ pub struct StateOptions {
     /// covers only the requests this run performs. Load only your own
     /// files: the state is trusted, and bound to this build. Excludes
     /// options that describe a run from its first request or keep their
-    /// own place in it. --roundtrip-after and --cpu-interval must name a
-    /// request this run performs.
+    /// own place in it. --roundtrip-after, --cpu-interval and --retire-from
+    /// must name a request this run performs.
     #[arg(long, value_name = "FILE", conflicts_with_all = [
         "movie", "movie_out", "poll_input", "verify_trace", "input_digest", "voice_unit",
         "snap_station", "pak_change", "disk_change", "code_record",

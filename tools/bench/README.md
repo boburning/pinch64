@@ -1016,6 +1016,92 @@ For fewer than 512 distinct uncovered patterns the tool searches for
 each one. For larger sets it scans the aligned windows once for all of
 them. Duplicate observations count separately either way.
 
+### Measure the share of a run inside a code map
+
+`cartridge run --retire-record FILE` counts the CPU instructions that
+retired in a run and the instructions that calls went to
+([TESTING.md](../../docs/TESTING.md)). `map_share.py` reads that record, a
+code map and the image the map describes. It prints the share of the
+retired instructions that lie inside mapped functions.
+
+```sh
+target/release/pinch64 cartridge run --render --route "$work/play.route" \
+  --fields 20000 --retire-from 600 --retire-record "$work/retire.json" IMAGE.z64
+python3 -I tools/bench/map_share.py "$work/retire.json" MAP.toml IMAGE.z64
+```
+
+The map is in N64Recomp's symbol-file format, as `Context::from_symbol_file`
+reads it in `src/config.cpp` at commit
+`598ce2080004a5672d604dceadbda436045307b7`. Each `[[section]]` has `name`,
+`rom`, `vram` and `size`, a `functions` array whose entries have `name`,
+`vram` and `size`, and an optional `relocs` array whose entries have `type`,
+`vram` and `target_vram`. Inline arrays, as N64Recomp's `--dump-context`
+writes them, and `[[section.functions]]` tables read the same. The tool
+needs Python 3.11 or later for `tomllib`.
+
+The measure serves gate A1 of the
+[native builds proposal](../../docs/audits/2026-12-22-native-builds-proposal.md).
+These three rules are interpretations of that gate. Its owner has yet to
+accept them.
+
+- **Content.** A retired instruction is a pair of PC and word. It lies
+  inside a function only if the function's range holds the PC and the image
+  holds that word at `rom + (PC - section vram)`. Two overlays at one
+  address are told apart this way. Where a relocation of the section names
+  the instruction's address, the bits that it rewrites are not compared:
+  the low 16 for `R_MIPS_HI16` and `R_MIPS_LO16`, the low 26 for `R_MIPS_26`
+  and all 32 for `R_MIPS_32`.
+- **Idle.** An instruction of an idle lap that the machine passed without
+  running it did not retire. It is in neither part of the share. The record
+  counts those apart and the output repeats the count as `idle_skipped`.
+- **Call target.** A function counts for nothing when a recorded call
+  target lies after its first instruction and inside its range, with the
+  section's bytes at the target by the content rule. Its retired
+  instructions stay in the total. A linking branch to the word after its
+  own delay slot is a call, so a function that uses one to read the PC is
+  excluded.
+
+The output is one JSON object, `pinch64-map-share` version 1. It holds
+counts only: `retired`, `inside`, the `share` as an exact fraction,
+`share_percent` rounded down to four places, and `outside`, which says
+where the rest went. `uncovered` had no function over the PC. `other_bytes`
+had a function over the PC and another word, or no word, in the image
+there. `excluded` lay only inside excluded functions. `functions` counts
+those `mapped`, those `reached` by at least one retired instruction and
+those `excluded`. `image` is `cartridge` when the image is the one the run
+loaded and `other` when it is not, such as a decompressed image.
+`verdict` is `pass` when the share is at least `--threshold PERCENT`
+(default 95), compared exactly. The exit status is 0 for a pass, 1 for a
+fail and 2 for usage or an input that cannot be scored.
+
+Other choices:
+
+- A section without `rom`, and an offset past the end of the image, supply
+  no word. Instructions there count as `other_bytes`.
+- A function of size 0 is mapped and holds nothing.
+- Functions may overlap. An instruction counts once if any function that is
+  not excluded holds it.
+- Two sections with the same bytes at one address count an instruction
+  once. A call target there excludes the functions of both.
+- The image is read big-endian (z64). A byte-swapped or little-endian
+  cartridge image is refused.
+- A record that counts no instruction is refused: it has no share.
+- The tool refuses a relocation type that N64Recomp does not read, a
+  function that is not word aligned and a function outside its section.
+
+`--ranges N` (off by default) adds `largest_outside`: the N runs of
+adjacent addresses outside the map with the most retirements, each with
+its `reason`. That list names guest addresses. Messages never repeat a
+path, a section name or a function name. Keep the record, the map, the
+image and the output of a private game private, and report only
+authorized counts.
+
+The public control is
+[`cartridge_run/retire.rs`](../../crates/pinch64-headless/tests/cartridge_run/retire.rs).
+Its authored guest calls two functions a known number of times and loads
+two overlays over one address. The test derives the counts from the
+listing and scores four maps.
+
 ### Recover capacity after instruction changes
 
 Check the two `replacement` markers above first. Then measure requests

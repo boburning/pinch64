@@ -1444,6 +1444,41 @@ request and never changes execution; the [module
 notes](../crates/pinch64-headless/src/run/code_metadata.rs) give the rules.
 These results appear only in JSON output.
 
+`--retire-record FILE` counts the CPU instructions that retired, from
+request `--retire-from REQUEST` (default 0) to the end of the run. It
+writes one JSON document, `pinch64-retire-record` version 1, to a new file:
+
+- `instructions` has `[pc, word, count]` for each distinct pair of virtual
+  PC (its low 32 bits) and instruction word, in order of PC and then word;
+- `call_targets` has `[pc, word]` for each instruction that a call went to;
+- `retired` is the sum of the counts and `idle_skipped` counts apart the
+  instructions of idle laps that the machine passed without running them;
+- `cartridge_sha256`, `from_request` and `requests` (how many requests were
+  counted) name the run.
+
+All numbers are decimal. An instruction that faults does not retire. A call
+is a `jal`, a `jalr` whose link register is not `zero`, or a taken `bltzal`,
+`bgezal`, `bltzall` or `bgezall`. Its target is recorded when the next
+instruction retires at the target address, so an interrupt between the two
+does not lose it and a call that is never completed names nothing. A linking
+branch to the word after its delay slot names that word. The
+[core notes](../crates/pinch64-core/src/retire_record.rs) give the rules.
+While the record is on, all code runs on the stepped CPU path, where every
+retirement is counted in one place. The run is slower. Idle loops are still
+passed at once, and RDP draw windows are not extended. The report, the
+pictures and the state digest are those of the same run without the option.
+The JSON report adds `retire_record` with `from_request`, `requests`,
+`retired`, `idle_skipped`, the numbers of `instructions` and `call_targets`,
+and `written`. The command refuses `--code-stores`, `--snap-station`,
+`--require-native-retirement`, a `--retire-from` at or past the request
+count, and one before the request where `--state` starts. A run that ends
+before request `--retire-from` writes no file and fails. The file holds
+guest code words, so keep one made from a private game private. Like
+`--code-record` it must be a new file, is created with mode 0600 on Unix,
+and is removed if the write fails.
+[`map_share.py`](../tools/bench/README.md#measure-the-share-of-a-run-inside-a-code-map)
+scores a code map against it.
+
 For a scripted gameplay objective with a known RAM witness, add
 `--until-memory PHYSICAL:HEX`. For example, if the scenario's independently
 specified counter occupies four big-endian bytes at physical `0xc00`, wait
@@ -1949,7 +1984,8 @@ with `written` set to `false`, an SD export with `sd_card.written` set to
 `false`, or a `--save-out` file that
 was not written, because the image has no save board or the write failed
 (`save_written` is `false`), a `--code-record` file that was not
-written (`code_record.written` is `false`), or a `--code-replay-out` file
+written (`code_record.written` is `false`), a `--retire-record` file that
+was not written (`retire_record.written` is `false`), or a `--code-replay-out` file
 that was not written because the replay was not clean or the write failed
 (`code_replay.out` is absent), a `--state-out` file that was not written
 (its `states[]` `status` is `failed` or `not_reached`), a `--shots`
@@ -2058,7 +2094,7 @@ them applied, and `written` when export was requested) with `--sd-card`,
 drive with them applied, and `written` when export was requested) with
 `--disk`, `--disk-change` or `--disk-out`, `disk_changes` after a `--disk-change`,
 `disk_drive` (`ipl_sha256`) with a 64DD attached,
-and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, `code_replay_out` after a written `--code-replay-out`, and `code_verify` with `--code-verify`.
+and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, `code_replay_out` after a written `--code-replay-out`, `code_verify` with `--code-verify`, and `retire_record` with `--retire-record`.
 `--state` adds `state` (`before_request`, `bytes`, `sha256`), `--state-out`
 adds `states[]` (`before_request`, `status`, and `bytes` and `sha256` once
 written), `--shots` adds `shots[]` (`request`, `file`, `signature`) and
@@ -2198,7 +2234,9 @@ uses two prefixes of the resolved script and two cold boots to check
 progress carried by the ordinary cartridge save. With `--pak PORT` it
 checks progress carried by the
 [Controller Pak](../tools/bench/README.md#carry-a-controller-pak) in
-that port.
+that port. With `--retire-record`, the
+[map share reader](../tools/bench/README.md#measure-the-share-of-a-run-inside-a-code-map)
+scores a code map against the instructions that the route's play retired.
 
 A wait retimes input to follow the picture, which the rule in
 [Agent control](#agent-control-and-reproduction-qualification) forbids

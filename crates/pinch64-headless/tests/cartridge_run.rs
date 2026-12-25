@@ -1929,6 +1929,9 @@ mod state;
 #[path = "cartridge_run/route.rs"]
 mod route;
 
+#[path = "cartridge_run/retire.rs"]
+mod retire;
+
 #[cfg(feature = "room")]
 #[path = "cartridge_run/room.rs"]
 mod room;

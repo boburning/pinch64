@@ -36,6 +36,8 @@ mod mi;
 mod pi;
 mod rdp_footprint;
 mod reference;
+mod retire_record;
+pub use retire_record::RetireRecord;
 mod ri;
 mod rsp;
 mod rsp_divider;
