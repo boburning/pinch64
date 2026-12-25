@@ -402,6 +402,14 @@ impl Machine {
         self.rsp_blocks.prepared()
     }
 
+    /// Host policy: compile RSP blocks on another thread from here on. The
+    /// interpreter runs a block until its code is there. Guest behavior is
+    /// unchanged.
+    #[cfg(all(feature = "native-rsp", feature = "flat-runtime"))]
+    pub fn compile_rsp_in_background(&mut self) -> std::io::Result<()> {
+        self.rsp_blocks.compile_in_background()
+    }
+
     /// Read the compiler counters from [`Self::rsp_block_stats`] without
     /// visiting resident plans or advancing the guest.
     #[cfg(feature = "native-rsp")]

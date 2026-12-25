@@ -121,6 +121,19 @@ and the record of open RDRAM rows start empty, and a carried part of a tick is
 dropped. These affect only timing. Everything else stays as it is. The game is
 not asked and nothing about it is known.
 
+On such a run another thread compiles the ordinary machine's RSP blocks. A block
+that waits for it is interpreted, which takes the same guest time. RSP code that
+the runtime has learned is compiled there too, before the ordinary machine first
+reaches it. `PINCH64_HYBRID_RSP_WAITS=1` compiles each block when it is reached,
+as the ordinary machine does by itself.
+
+`PINCH64_HYBRID_SWITCH=auto` moves without being told when. The ordinary machine
+starts the game. Once the game draws steadily, the runtime takes over, and hands
+it back when it has not drawn for 90 fields. Should it then draw again at once,
+the runtime may have been at fault, so the next try waits longer. `src/auto.rs`
+has the numbers. It does not notice a game that goes on drawing something wrong.
+Moves are reported on standard error.
+
 ## Tests
 
 ```sh

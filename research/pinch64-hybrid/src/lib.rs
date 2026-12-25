@@ -9,6 +9,7 @@
 //! earlier one, and runs only while RDRAM still holds those words. See
 //! `pinch64_core::flat` for the execution contract.
 
+pub mod auto;
 mod cache;
 mod prepare;
 pub mod region;
@@ -316,12 +317,25 @@ pub fn reload_before(field: u64) -> bool {
     STEP.is_some_and(|step| field != 0 && field.is_multiple_of(step))
 }
 
+/// `PINCH64_HYBRID_SWITCH=auto`.
+pub fn moves_by_itself() -> bool {
+    std::env::var_os("PINCH64_HYBRID_SWITCH").is_some_and(|value| value == "auto")
+}
+
+/// Graphics tasks that any machine in this process has started.
+pub fn graphics_tasks() -> u64 {
+    flat::GRAPHICS_TASKS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether the ordinary machine runs the guest in this field, for
 /// `PINCH64_HYBRID_SWITCH=FIELD,FIELD,...`: it starts, and at each of these
 /// fields, in rising order, the other machine takes over.
 pub fn held_at(field: u64) -> Option<bool> {
     static FIELDS: std::sync::LazyLock<Option<Vec<u64>>> = std::sync::LazyLock::new(|| {
         let text = std::env::var("PINCH64_HYBRID_SWITCH").ok()?;
+        if text == "auto" {
+            return None;
+        }
         let fields: Vec<u64> = text
             .split(',')
             .map(|field| field.parse().expect("field numbers"))
@@ -391,8 +405,9 @@ fn end_paced_field() {
 /// time of all other threads, then the audio tasks and RDP command words, then
 /// how often the picture on show moved to another frame buffer, then the
 /// three times in `rsp_code::HELD_NS`, then the RSP words that prepared code
-/// ran.
-pub fn report_field_cpu(video: Option<[u32; 14]>) {
+/// ran, then `compiled`: how many RSP blocks the ordinary machine has compiled
+/// on demand and the ns that took.
+pub fn report_field_cpu(video: Option<[u32; 14]>, compiled: [u64; 2]) {
     if !*WANTED {
         return;
     }
@@ -409,7 +424,7 @@ pub fn report_field_cpu(video: Option<[u32; 14]>) {
         shown.0 = origin;
     }
     eprintln!(
-        "fieldcpu {} {} {} {} {} {} {} {} {} {} {} {}",
+        "fieldcpu {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
         thread - UNMEASURED.load(std::sync::atomic::Ordering::Relaxed),
         clock_ns(libc::CLOCK_MONOTONIC),
         count(&flat::GRAPHICS_TASKS),
@@ -422,6 +437,8 @@ pub fn report_field_cpu(video: Option<[u32; 14]>) {
         count(&rsp_code::HELD_NS[1]),
         count(&rsp_code::HELD_NS[2]),
         count(&RSP_NATIVE),
+        compiled[0],
+        compiled[1],
     );
     end_paced_field();
 }
@@ -827,6 +844,12 @@ impl FlatEngine for Hybrid {
         let native = rsp::run(rsp, self.rsp_code.as_deref_mut());
         self.rsp_native += native;
         RSP_NATIVE.fetch_add(native, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn learned_rsp(&mut self) -> Vec<pinch64_core::RspProgram> {
+        self.rsp_code
+            .as_mut()
+            .map_or_else(Vec::new, |code| code.learned())
     }
 
     fn pages_written(&mut self, pages: &[u64]) {

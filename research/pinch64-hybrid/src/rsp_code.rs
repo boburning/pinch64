@@ -9,6 +9,7 @@ use crate::cache::{self, digest};
 use crate::rsp::{self, RegionFn};
 use crate::rsp_blocks::actions;
 use crate::{Compiler, Counters, Options};
+use pinch64_core::RspProgram;
 use pinch64_native::rsp::region::{Block, CompiledRegion, End, Word};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::c_void;
@@ -572,6 +573,8 @@ pub(crate) struct RspCode {
     fixed: bool,
     withhold: Option<u64>,
     counters: Counters,
+    /// What modules were made from, until the machine asks.
+    learned: Vec<RspProgram>,
 }
 
 impl RspCode {
@@ -627,6 +630,7 @@ impl RspCode {
             fixed: options.fixed,
             withhold: options.withhold,
             counters: Counters::default(),
+            learned: Vec::new(),
         };
         match compiler {
             Compiler::Clang => {
@@ -666,6 +670,10 @@ impl RspCode {
     }
 
     fn send(&mut self, module: Module, leaders: BTreeSet<u16>, recalled: bool) {
+        self.learned.push(RspProgram {
+            words: module.words.clone(),
+            starts: leaders.clone(),
+        });
         self.requests
             .as_ref()
             .expect("open until drop")
@@ -679,6 +687,10 @@ impl RspCode {
         if self.paced.is_some() {
             self.asked.push_back(crate::paced_ns());
         }
+    }
+
+    pub(crate) fn learned(&mut self) -> Vec<RspProgram> {
+        std::mem::take(&mut self.learned)
     }
 
     /// The next response that has arrived.

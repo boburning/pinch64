@@ -29,11 +29,18 @@ use super::Rsp;
 use crate::rsp_pipeline::{Pipeline, PipelineKey, vector_compute};
 use crate::rsp_vector::VectorUnit;
 use crate::sp_memory::{ImemGeneration, SpLocalMemory};
+#[cfg(feature = "flat-runtime")]
+pub use background::RspProgram;
+#[cfg(feature = "flat-runtime")]
+use background::{Background, Taken};
 use pinch64_native::CompileError;
 use pinch64_native::rsp::{
     Alu, Banks, Comparison, CompiledBlock, Condition, Control, Host, Logic, Operand, Operation,
     ProductKind, Transfer, TransferKind, Vector, VectorByte, VectorOp, Width,
 };
+
+#[cfg(feature = "flat-runtime")]
+mod background;
 
 /// Words a block may hold before it ends at the next word. A branch or
 /// jump found at this bound still takes its delay slot along.
@@ -205,6 +212,9 @@ struct Timed {
     /// The position of its code in the PC slot's [`Blocks::code`], once
     /// compiled. Valid until [`Blocks::clear`], which drops this entry too.
     code: Option<usize>,
+    /// How many plans had arrived when this one was last looked for.
+    #[cfg(feature = "flat-runtime")]
+    waiting: Option<usize>,
 }
 
 struct Entry {
@@ -308,6 +318,8 @@ const _: () = assert!(MAX_WORDS < u8::MAX as usize);
 struct Compilation {
     publication_failure: Option<String>,
     nanos: u64,
+    #[cfg(feature = "flat-runtime")]
+    background: Option<Background>,
 }
 
 impl Compilation {
@@ -327,6 +339,15 @@ impl Compilation {
             }
         }
     }
+}
+
+/// Where the plan for a block is.
+enum Found {
+    /// At this position in the PC slot's [`Blocks::code`].
+    At(usize),
+    #[cfg(feature = "flat-runtime")]
+    Waiting,
+    Refused,
 }
 
 struct Code {
@@ -358,12 +379,21 @@ impl Code {
     // Try just once. A refusal keeps the original callable plan.
     #[cold]
     fn promote(&mut self, pc: u16, stats: &mut RspBlockStats, compilation: &mut Compilation) {
-        if let Some(plan) = compilation.attempt(|| Plan::compile(pc, &self.words, true)) {
-            self.plan.add_work(stats, self.words.len());
-            self.plan = plan;
-            stats.compiled += 1;
-            stats.promotions += 1;
+        #[cfg(feature = "flat-runtime")]
+        if let Some(background) = &mut compilation.background {
+            background.ask(pc, &self.words, true);
+            return;
         }
+        if let Some(plan) = compilation.attempt(|| Plan::compile(pc, &self.words, true)) {
+            self.replace(plan, stats);
+        }
+    }
+
+    fn replace(&mut self, plan: Plan, stats: &mut RspBlockStats) {
+        self.plan.add_work(stats, self.words.len());
+        self.plan = plan;
+        stats.compiled += 1;
+        stats.promotions += 1;
     }
 }
 
@@ -519,6 +549,10 @@ impl Blocks {
         self.entries.clear();
         self.code.clear();
         self.count = 0;
+        #[cfg(feature = "flat-runtime")]
+        if let Some(background) = &mut self.compilation.background {
+            background.forget();
+        }
     }
 
     fn reserve(&mut self) {
@@ -536,20 +570,31 @@ impl Blocks {
 
     /// The position in `code[index]` of the shared plan for `words` at PC
     /// slot `index`, compiled on first use. Positions last until [`Self::clear`].
-    fn plan(&mut self, index: usize, pc: u16, words: &[u32]) -> Option<usize> {
+    fn plan(&mut self, index: usize, pc: u16, words: &[u32]) -> Found {
         if let Some(found) = self.code[index]
             .iter()
             .position(|code| *code.words == *words)
         {
-            return Some(found);
+            return Found::At(found);
         }
         let plan = if let Some(plan) = self.prepared.remove(words) {
             self.prepared_counts.used += 1;
             plan
         } else {
-            let plan = self
-                .compilation
-                .attempt(|| Plan::compile(pc, words, false))?;
+            #[cfg(feature = "flat-runtime")]
+            if let Some(background) = &mut self.compilation.background {
+                match background.take(pc, words) {
+                    Taken::Plan(plan) => {
+                        self.totals.compiled += 1;
+                        return self.add_code(index, words, *plan);
+                    }
+                    Taken::Refused => return Found::Refused,
+                    Taken::Waiting => return Found::Waiting,
+                }
+            }
+            let Some(plan) = self.compilation.attempt(|| Plan::compile(pc, words, false)) else {
+                return Found::Refused;
+            };
             self.totals.compiled += 1;
             if let Some(record) = &mut self.recorded
                 && !words.iter().any(|&word| links(word))
@@ -559,6 +604,10 @@ impl Blocks {
             }
             plan
         };
+        self.add_code(index, words, plan)
+    }
+
+    fn add_code(&mut self, index: usize, words: &[u32], plan: Plan) -> Found {
         let until_promotion = if plan.calls.iter().any(|&call| match call {
             Call::Compute(_, word) => arithmetic(word).is_some(),
             Call::Transfer(word) => transfer(word).is_some(),
@@ -574,7 +623,45 @@ impl Blocks {
             plan,
             until_promotion,
         });
-        Some(self.code[index].len() - 1)
+        Found::At(self.code[index].len() - 1)
+    }
+
+    /// Compile on another thread from here on, and interpret a block until
+    /// its plan arrives.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn compile_in_background(&mut self) -> std::io::Result<()> {
+        if self.compilation.background.is_none() {
+            self.compilation.background = Some(Background::start()?);
+        }
+        Ok(())
+    }
+
+    /// Compile the blocks of this program before one is reached, if there is
+    /// a thread for it.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn expect_program(&mut self, program: RspProgram) {
+        if let Some(background) = &self.compilation.background {
+            background.expect(program);
+        }
+    }
+
+    #[cfg(feature = "flat-runtime")]
+    #[inline]
+    fn receive(&mut self) {
+        if let Some(background) = &mut self.compilation.background
+            && background.has_answers()
+        {
+            for (pc, words, plan) in background.receive() {
+                let code = self.code.get_mut(usize::from(pc >> 2));
+                let mut code = code.into_iter().flatten();
+                if let Some(code) = code.find(|code| code.words == words) {
+                    code.replace(plan, &mut self.totals);
+                }
+            }
+            if let Some(reason) = background.failure() {
+                self.compilation.publication_failure.get_or_insert(reason);
+            }
+        }
     }
 }
 
@@ -1015,17 +1102,25 @@ fn issue(pipeline: &mut Pipeline, word: u32, pc: u16, next: Option<u32>, taken_s
     }
 }
 
-fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
+/// The words that a block at `pc` looks at, before timing shortens it.
+struct Span {
+    words: Vec<u32>,
+    /// Trailing words that stopped the block, kept so that a later program
+    /// that compiles further gets its own entry. They include the word after
+    /// a sequential exit, which decides whether the last word pairs.
+    stop_words: usize,
+    exit: Exit,
+    /// The word after the covered ones.
+    after: u16,
+}
+
+fn span(read: impl Fn(u16) -> u32, mut pc: u16) -> Span {
     let mut words = Vec::new();
-    let mut pc = rsp.pc;
     let mut exit = Exit::Sequential;
-    // Trailing words that stopped the block, kept so that a later program
-    // that compiles further gets its own entry. They include the word after
-    // a sequential exit, which decides whether the last word pairs.
     let mut stop_words = 0;
     let mut operations = Vec::new();
     while words.len() < MAX_WORDS {
-        let word = rsp.memory.instruction(pc);
+        let word = read(pc);
         match decode(word, pc, &mut operations) {
             Word::Plain | Word::Interpreted => {
                 words.push(word);
@@ -1033,7 +1128,7 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
             }
             Word::Control(control) => {
                 let slot_pc = sequential(pc);
-                let slot = rsp.memory.instruction(slot_pc);
+                let slot = read(slot_pc);
                 words.extend([word, slot]);
                 if matches!(
                     decode(slot, slot_pc, &mut operations),
@@ -1056,9 +1151,24 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
         }
     }
     if words.len() == MAX_WORDS && matches!(exit, Exit::Sequential) && stop_words == 0 {
-        words.push(rsp.memory.instruction(pc));
+        words.push(read(pc));
         stop_words = 1;
     }
+    Span {
+        words,
+        stop_words,
+        exit,
+        after: pc,
+    }
+}
+
+fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
+    let Span {
+        words,
+        stop_words,
+        exit,
+        after: mut pc,
+    } = span(|pc| rsp.memory.instruction(pc), rsp.pc);
     let mut covered = words.len() - stop_words;
     let has_slot = !matches!(exit, Exit::Sequential);
     let body = covered - usize::from(has_slot);
@@ -1110,6 +1220,8 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
             targets,
             exits: pipelines.map(|pipeline| pipeline.key()),
             code: None,
+            #[cfg(feature = "flat-runtime")]
+            waiting: None,
         })
     };
     Entry {
@@ -1140,6 +1252,8 @@ impl Rsp {
         if !blocks.totals.enabled || available < MIN_WORDS as u64 {
             return None;
         }
+        #[cfg(feature = "flat-runtime")]
+        blocks.receive();
         let mut index = usize::from(self.pc >> 2);
         let generation = self.memory.imem_generation();
         let found = blocks.entries.get_mut(index).and_then(|entries| {
@@ -1180,15 +1294,28 @@ impl Rsp {
         let mut code = match block.code {
             Some(code) => code,
             None => {
+                #[cfg(feature = "flat-runtime")]
+                if let Some(background) = &blocks.compilation.background {
+                    // Nothing has arrived since this block last looked.
+                    let received = Some(background.received());
+                    let block = blocks.entries[index][0].block.as_mut()?;
+                    if std::mem::replace(&mut block.waiting, received) == received {
+                        return None;
+                    }
+                }
+                let entry = &blocks.entries[index][0];
+                let block = entry.block.as_ref()?;
                 let words = entry.words[..block.covered].to_vec();
                 let code = blocks.plan(index, self.pc, &words);
                 let block = blocks.entries[index][0].block.as_mut()?;
                 match code {
-                    Some(code) => {
+                    Found::At(code) => {
                         block.code = Some(code);
                         code
                     }
-                    None => {
+                    #[cfg(feature = "flat-runtime")]
+                    Found::Waiting => return None,
+                    Found::Refused => {
                         // Leave an uncompilable block to the interpreter.
                         blocks.entries[index][0].block = None;
                         return None;

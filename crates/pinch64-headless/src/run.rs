@@ -922,6 +922,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             requested.contract,
         );
         session.set_flat_request(pinch64_hybrid::request_size());
+        session.set_flat_waits_for_rsp(std::env::var_os("PINCH64_HYBRID_RSP_WAITS").is_some());
     }
     // A movie's presses replace the options, which clap refuses with it.
     let mut presses = if movie_presses.is_empty() {
@@ -1225,7 +1226,38 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let boot_sha256 = lower_hex(&session.cartridge_sha256());
     // A run from --state goes on at the request its state was taken before.
     // Earlier requests are neither run nor reported.
+    #[cfg(feature = "hybrid")]
+    let mut auto =
+        pinch64_hybrid::moves_by_itself().then(|| (pinch64_hybrid::auto::Auto::default(), true));
+    #[cfg(feature = "hybrid")]
+    let mut saved = [0; 2];
     for index in first_request..requests {
+        #[cfg(feature = "hybrid")]
+        if let Some((auto, was)) = &mut auto {
+            let ordinary = auto.ordinary(index.into(), pinch64_hybrid::graphics_tasks());
+            session.hold_flat(ordinary);
+            if ordinary != *was {
+                eprintln!("auto {index} ordinary {ordinary}");
+                *was = ordinary;
+            }
+        }
+        #[cfg(feature = "hybrid")]
+        if std::env::var_os("PINCH64_FIELD_CPU").is_some() {
+            use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+            let hash = |bytes: Option<&[u8]>| {
+                BuildHasherDefault::<DefaultHasher>::default().hash_one(bytes)
+            };
+            let now = pinch64_hybrid::unmeasured(|| {
+                [
+                    hash(session.save()),
+                    hash(session.controller_pak().map(|pak| &pak[..])),
+                ]
+            });
+            if now != saved {
+                eprintln!("saved before field {index}: {now:x?}");
+                saved = now;
+            }
+        }
         #[cfg(feature = "hybrid")]
         if let Some(held) = pinch64_hybrid::held_at(index.into()) {
             session.hold_flat(held);
@@ -1432,7 +1464,16 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             _ => None,
         };
         #[cfg(feature = "hybrid")]
-        pinch64_hybrid::report_field_cpu(session.machine().video_registers());
+        {
+            #[cfg(feature = "native-rsp")]
+            let compiled = {
+                let stats = session.machine().rsp_compilation_stats();
+                [stats.compiled, stats.compilation_ns]
+            };
+            #[cfg(not(feature = "native-rsp"))]
+            let compiled = [0; 2];
+            pinch64_hybrid::report_field_cpu(session.machine().video_registers(), compiled);
+        }
         let (outcome, digest) = match outcome {
             CartridgeField::Field => {
                 let image = scanout(&session);

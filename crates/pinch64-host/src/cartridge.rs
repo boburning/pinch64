@@ -927,6 +927,9 @@ fn insert_fresh_disk(machine: &mut Machine, disk: Option<DiskImage>) {
     }
 }
 
+#[cfg(feature = "flat-runtime")]
+type MakeFlatEngine = fn() -> Box<dyn pinch64_core::flat::FlatEngine>;
+
 /// One booted cartridge, with or without a 64DD, or 64DD with no cartridge,
 /// and its instance-owned machine.
 pub struct CartridgeSession {
@@ -958,12 +961,11 @@ pub struct CartridgeSession {
     /// Host policy: whether local RSP windows run compiled blocks.
     native_rsp: bool,
     #[cfg(feature = "flat-runtime")]
-    flat_engine: Option<(
-        fn() -> Box<dyn pinch64_core::flat::FlatEngine>,
-        pinch64_core::flat::Contract,
-    )>,
+    flat_engine: Option<(MakeFlatEngine, pinch64_core::flat::Contract)>,
     #[cfg(feature = "flat-runtime")]
     flat_request: u64,
+    #[cfg(feature = "flat-runtime")]
+    flat_waits_for_rsp: bool,
     /// Host policy: whether field starts produce pictures.
     #[cfg(feature = "rdp")]
     pictures: bool,
@@ -1106,6 +1108,8 @@ impl CartridgeSession {
             flat_engine: None,
             #[cfg(feature = "flat-runtime")]
             flat_request: u64::MAX,
+            #[cfg(feature = "flat-runtime")]
+            flat_waits_for_rsp: false,
             #[cfg(feature = "rdp")]
             pictures: true,
             cheats: None,
@@ -1119,10 +1123,17 @@ impl CartridgeSession {
     #[cfg(feature = "flat-runtime")]
     pub fn set_flat_engine(
         &mut self,
-        engine: fn() -> Box<dyn pinch64_core::flat::FlatEngine>,
+        engine: MakeFlatEngine,
         contract: pinch64_core::flat::Contract,
     ) {
         self.flat_engine = Some((engine, contract));
+    }
+
+    /// Research only: have the ordinary machine wait for each RSP block it
+    /// compiles, as it does without a flat engine.
+    #[cfg(feature = "flat-runtime")]
+    pub fn set_flat_waits_for_rsp(&mut self, waits: bool) {
+        self.flat_waits_for_rsp = waits;
     }
 
     /// Research only: ask the machine for at most this many instructions at
@@ -1765,6 +1776,11 @@ impl CartridgeSession {
         {
             // Also after a reset, which starts a new machine.
             self.machine.set_flat_engine(engine(), contract);
+            #[cfg(feature = "native-rsp")]
+            if !self.flat_waits_for_rsp {
+                // Without the thread, blocks compile on demand.
+                let _ = self.machine.compile_rsp_in_background();
+            }
         }
         loop {
             let budget = remaining - carried;

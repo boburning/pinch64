@@ -224,6 +224,12 @@ pub trait FlatEngine: Send {
     fn rsp(&mut self, rsp: &mut FlatRsp<'_>);
     /// RDRAM pages (a bitmap) written since the last burst other than by it.
     fn pages_written(&mut self, pages: &[u64]);
+    /// RSP programs seen in use since this was last called, for the machine
+    /// that may take the game back.
+    #[cfg(feature = "native-rsp")]
+    fn learned_rsp(&mut self) -> Vec<crate::RspProgram> {
+        Vec::new()
+    }
     /// Whether steady DPC_CURRENT poll laps pass without running. Guest
     /// state is the same either way, so refusing is only for comparing.
     fn pass_polls(&self) -> bool {
@@ -761,6 +767,10 @@ impl Machine {
                 && let Some(engine) = flat.engine.as_mut()
             {
                 engine.rsp(&mut view);
+                #[cfg(feature = "native-rsp")]
+                for program in engine.learned_rsp() {
+                    self.rsp_blocks.expect_program(program);
+                }
                 let (pc, resume, taken) = (view.pc, view.resume, view.taken);
                 let ran = words - view.left;
                 rsp.set_flat_position(pc, resume, taken);

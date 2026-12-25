@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! When a game moves between the ordinary machine and the runtime by itself.
+//! Only graphics tasks decide, so the same input makes the same moves.
+
+/// Fields from power-on, or after a harmless move back, until the game may
+/// move to the runtime.
+const START: u64 = 300;
+const AGAIN: u64 = 60;
+/// It moves once it has had this many graphics tasks in this many fields.
+const STEADY_FIELDS: usize = 60;
+const STEADY_TASKS: u64 = 10;
+/// It moves back after this many fields without one.
+const STALL: u64 = 90;
+/// If it then draws again within this many fields, the runtime may have been
+/// at fault, and the next try waits this long, twice as long each time.
+const CURED: u64 = 30;
+const DISTRUST: u64 = 600;
+
+pub struct Auto {
+    ordinary: bool,
+    /// The field of the last move, and how many fields must pass before the
+    /// next one to the runtime.
+    moved: u64,
+    wait: u64,
+    distrust: u64,
+    drew: u64,
+    /// Graphics tasks by the end of each recent field, the latest last.
+    tasks: [u64; STEADY_FIELDS],
+}
+
+impl Default for Auto {
+    fn default() -> Self {
+        Self {
+            ordinary: true,
+            moved: 0,
+            wait: START,
+            distrust: DISTRUST,
+            drew: 0,
+            tasks: [0; STEADY_FIELDS],
+        }
+    }
+}
+
+impl Auto {
+    /// Whether the ordinary machine runs `field`, given how many graphics
+    /// tasks there were before it. Call it once before each field.
+    pub fn ordinary(&mut self, field: u64, tasks: u64) -> bool {
+        let [oldest, .., latest] = self.tasks;
+        if tasks != latest {
+            self.drew = field;
+            let since = field - self.moved;
+            if self.ordinary && self.moved != 0 && since <= CURED && self.wait == AGAIN {
+                self.wait = self.distrust;
+                self.distrust *= 2;
+            }
+        }
+        self.tasks.rotate_left(1);
+        self.tasks[STEADY_FIELDS - 1] = tasks;
+        let moves = if self.ordinary {
+            field >= self.moved + self.wait && tasks - oldest >= STEADY_TASKS
+        } else {
+            field >= self.drew + STALL
+        };
+        if moves {
+            self.ordinary = !self.ordinary;
+            self.moved = field;
+            self.wait = AGAIN;
+        }
+        self.ordinary
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fields at which a game moves that has a graphics task before each
+    /// of the fields that `draws` accepts, given which machine runs it.
+    fn moves(fields: u64, draws: impl Fn(u64, bool) -> bool) -> Vec<u64> {
+        let (mut auto, mut tasks, mut ordinary) = (Auto::default(), 0, true);
+        let mut moves = Vec::new();
+        for field in 0..fields {
+            tasks += u64::from(draws(field, ordinary));
+            if auto.ordinary(field, tasks) != ordinary {
+                ordinary = !ordinary;
+                moves.push(field);
+            }
+        }
+        moves
+    }
+
+    #[test]
+    fn a_game_that_draws_moves_once() {
+        assert_eq!(moves(10_000, |field, _| field % 3 == 0), [300]);
+        assert_eq!(moves(10_000, |_, _| false), []);
+    }
+
+    #[test]
+    fn a_pause_costs_little_time_on_the_runtime() {
+        // Nothing from field 1,000 to 1,400, on either machine.
+        let pause = |field, _| !(1000..1400).contains(&field);
+        assert_eq!(moves(10_000, pause), [300, 1089, 1409]);
+    }
+
+    #[test]
+    fn a_game_that_stops_only_on_the_runtime_is_tried_less_and_less() {
+        let stops = |_, ordinary| ordinary;
+        let [first, .., last] = moves(20_000, stops)[..] else {
+            panic!("it moves");
+        };
+        assert_eq!(first, 300);
+        assert!(moves(20_000, stops).len() <= 12, "{last}");
+    }
+}

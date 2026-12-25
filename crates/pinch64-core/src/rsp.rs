@@ -19,10 +19,10 @@ mod local_vector_runs;
 
 #[cfg(feature = "native-rsp")]
 pub(crate) use blocks::Blocks;
-#[cfg(all(feature = "native-rsp", feature = "flat-runtime"))]
-pub use blocks::word_operations as rsp_word_operations;
 #[cfg(feature = "native-rsp")]
 pub use blocks::{RspBlockStats, RspCompilationStats, RspIssueStats, RspPrepared};
+#[cfg(all(feature = "native-rsp", feature = "flat-runtime"))]
+pub use blocks::{RspProgram, word_operations as rsp_word_operations};
 
 /// Without `native-rsp`, local windows always interpret.
 #[cfg(not(feature = "native-rsp"))]
