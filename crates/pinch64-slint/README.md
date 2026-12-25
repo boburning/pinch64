@@ -543,13 +543,14 @@ letter. The Keyboard panel shows which.
 
 Use Back on controller 1 to pause. On Home and in the pause menu, use the
 D-pad to move focus, the bottom face button to choose an action and Back to
-leave a page. So you can start a recent game or one from your
-games folder without a keyboard. In the folder's list, up and
-down choose a game, and left and right leave the list. On pages with more to
-read, such as **Game setup…**, up and down scroll, and left and right move focus. The system's own file
-windows, such as the one of **Open game**, need a keyboard or mouse. If you scroll
-a focused button out of view, pressing Enter, Space or the bottom face
-button brings it back into view. Release and press again to use it.
+leave a page. So you can start a recent game or one from your games folder
+without a keyboard. Hold a direction to keep moving. In the folder's list, up
+and down choose a game, and left and right leave the list. On pages with more
+to read, such as **Game setup…**, up and down scroll, and left and right move
+focus. The system's own file windows, such as the one of **Open game**, need a
+keyboard or mouse. If you scroll a focused button out of view, pressing Enter,
+Space or the bottom face button brings it back into view. Release and press
+again to use it.
 
 On Home, **Gamepads…** lets you set **Pause on disconnect**. To identify,
 move or adjust a gamepad, open **Gamepads…** while paused. Tilt the left
