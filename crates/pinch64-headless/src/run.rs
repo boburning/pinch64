@@ -1569,7 +1569,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 match write_new_private(path, bytes) {
                     Ok(()) => memory_written = true,
                     Err(error) => {
-                        problems.push(format!("--memory-out: {}: {error}", path.display()));
+                        problems.push(format!("--memory-out {}: {error}", path.display()));
                     }
                 }
             }

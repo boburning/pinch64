@@ -25,6 +25,7 @@ cannot be used.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import sys
@@ -62,6 +63,23 @@ def derive(image, dumps):
         "bytes": len(whole), "sha256": hashlib.sha256(whole).hexdigest()}
 
 
+def write_new(path, data):
+    """Create `path` for its owner alone, and leave no part of it behind."""
+    try:
+        handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError:
+        raise Refusal("could not create the derived image") from None
+    try:
+        with open(handle, "wb") as file:
+            file.write(data)
+    except OSError:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise Refusal("could not write the derived image") from None
+
+
 def main():
     parser = routes["PrivateParser"](description=__doc__, allow_abbrev=False)
     parser.add_argument("--out", type=Path, required=True, metavar="DERIVED",
@@ -77,11 +95,7 @@ def main():
             except Refusal as error:
                 raise Refusal(f"{role}: {error}") from None
         whole, layout = derive(loaded[0], loaded[1:])
-        try:
-            with open(args.out, "xb") as file:
-                file.write(whole)
-        except OSError:
-            raise Refusal("could not create the derived image") from None
+        write_new(args.out, whole)
     except Refusal as error:
         parser.exit(2, f"{error}\n")
     except MemoryError:

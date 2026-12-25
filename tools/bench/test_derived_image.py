@@ -2,6 +2,7 @@
 """Hand-built images and dumps for derived_image.py."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -62,6 +63,8 @@ class CommandLine(unittest.TestCase):
                                  folder / "private-ram.bin")
             self.assertEqual((done.returncode, done.stderr), (0, ""))
             self.assertEqual(out.read_bytes(), IMAGE + FIRST)
+            if os.name == "posix":
+                self.assertEqual(out.stat().st_mode & 0o077, 0)
             self.assertEqual(json.loads(done.stdout)["sha256"], digest(IMAGE + FIRST))
             self.assertNotIn("private", done.stdout)
             again = self.run_tool("--out", out, folder / "private-game.z64",
@@ -74,6 +77,28 @@ class CommandLine(unittest.TestCase):
             self.assertTrue(missing.stderr.startswith("dump: "))
             self.assertNotIn("private", missing.stderr)
             self.assertFalse((folder / "other.z64").exists())
+
+
+class WriteNew(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix" and Path("/dev/full").exists(), "needs /dev/full")
+    def test_a_failed_write_leaves_no_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "derived.z64"
+            real_open = os.open
+
+            def full(path, flags, mode=0o777):
+                # Create the file as asked, then hand back a device that
+                # takes no byte.
+                os.close(real_open(path, flags, mode))
+                return real_open("/dev/full", os.O_WRONLY)
+
+            os.open = full
+            try:
+                with self.assertRaisesRegex(Refusal, "could not write the derived image"):
+                    tool["write_new"](out, IMAGE)
+            finally:
+                os.open = real_open
+            self.assertFalse(out.exists())
 
 
 if __name__ == "__main__":

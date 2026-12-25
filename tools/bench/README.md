@@ -1198,8 +1198,9 @@ byte count and SHA-256 of the whole. It names no path.
 - **A dump holds what was loaded at its moment.** Code that a later scene
   loads is in another dump or in none. Several dumps of one game overlap
   where code stays in place.
-- **Dirty data-cache lines are not in a dump**, as with `--memory`. Code is
-  fetched through the instruction cache from the same RDRAM bytes.
+- **Dirty data-cache lines are not in a dump**, as with `--memory`. Code
+  that a game has just stored and not yet written back is missing, and
+  an instruction-cache line may still hold words that RDRAM has lost.
 - The whole may not exceed 64 MiB, the readers' limit.
 
 A dump and a derived image of a private game are private.
