@@ -3397,9 +3397,10 @@ waits for that full tick.
 
 Microcode polls DPC_CURRENT while it waits for the RDP to drain an RDRAM
 command buffer. Only a DPC write changes what CURRENT reports at a tick,
-and a lead ends before any, so a lead reads CURRENT from a copy of the
-DPC intakes taken when it began. A replay reads the same copy: device
-ticks during the lead may retire intakes that earlier ticks still report.
+and a lead ends before any. At its start the lead copies the DPC intakes
+whose first tick falls on or before its last possible tick. A replay
+can only be shorter and uses that same copy. Device ticks during the lead
+may retire intakes that earlier ticks still report.
 A lead clocks the common poll loops (the read, an optional LW of the
 value to compare with, then BEQ back to the read with a NOP slot) by
 whole laps. After a read whose lap is certain to branch back, it keeps the

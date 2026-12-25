@@ -69,6 +69,7 @@ fn scheduled(program: &[u8], words: &[u32]) -> Machine {
 #[test]
 fn lead_retry_can_extend_past_the_last_guest_tick() {
     let mut candidate = machine(0, 1);
+    candidate.dp = Some(crate::dp::Dpc::with_intakes(0, &[(u64::MAX, 0x100, 1)]));
     candidate.cpu.time = GuestTime::from_ticks(u64::MAX - 3);
     candidate.rsp_lead.open(true, None);
     assert!(candidate.start_rsp_lead());
@@ -796,6 +797,58 @@ fn a_lead_issues_current_reads_from_its_copy() {
     assert_eq!(rsp.read_reg(PhysicalAddress(0x0408_0000)), Some(4));
     guest.catch_up_rsp_lead(true);
     guest.rsp_lead.close();
+}
+
+#[test]
+fn current_sees_an_arrival_on_the_last_tick_of_a_lead_or_replay() {
+    let read = |guest: &Machine, offset: u32| {
+        guest
+            .rsp
+            .as_ref()
+            .unwrap()
+            .read_local_word(PhysicalAddress(0x0400_0000 + offset))
+    };
+    // First run exactly to the second read. Then project past it and
+    // replay through it after the DPC has retired both fetches.
+    for limit in [9, 14] {
+        let mut guest = with_program(
+            0x4_001c,
+            3,
+            &[
+                0,           // tick 2
+                0x4008_5000, // tick 3: mfc0 t0, DPC_CURRENT
+                0,
+                0,           // ticks 5, 6: let the result reach the store
+                0xac08_0000, // tick 8: sw t0, 0(zero)
+                0x4008_5000, // tick 9: mfc0 t0, DPC_CURRENT
+                0,
+                0,           // ticks 11, 12
+                0xac08_0004, // tick 14: sw t0, 4(zero)
+            ],
+        );
+        guest.dp = Some(crate::dp::Dpc::with_intakes(
+            0x80,
+            &[(3, 0x100, 1), (4, 0x200, 0), (9, 0x300, 1), (10, 0x400, 0)],
+        ));
+        guest.cpu.time = GuestTime::from_ticks(2);
+        guest
+            .rsp_lead
+            .open(true, Some(GuestTime::from_ticks(limit)));
+        assert!(guest.start_rsp_lead());
+        assert_eq!(guest.rsp_lead.through(), limit);
+        assert_eq!(read(&guest, 4), Some(if limit == 14 { 0x308 } else { 0 }));
+        guest.cpu.time = GuestTime::from_ticks(9);
+        guest.dp.as_mut().unwrap().advance(guest.cpu.time);
+        guest.catch_up_rsp_lead(true);
+        guest.rsp_lead.close();
+        assert_eq!(read(&guest, 0), Some(0x108));
+        assert_eq!(read(&guest, 4), Some(0));
+        for tick in [11, 12, 14] {
+            guest.cpu.time = GuestTime::from_ticks(tick);
+            guest.issue_rsp_tick().unwrap();
+        }
+        assert_eq!(read(&guest, 4), Some(0x308));
+    }
 }
 
 /// While FREEZE holds a transfer with an END waiting, CURRENT is unknown.
