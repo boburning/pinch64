@@ -1118,7 +1118,7 @@ fn the_builder_maps_the_control_from_its_record() {
     assert_eq!(
         summary["functions"],
         serde_json::json!({
-            "mapped": 6, "call": 5, "call_in_code": 0, "call_elsewhere": 0, "retired": 1,
+            "mapped": 6, "call": 5, "call_in_code": 0, "retired": 1,
             "after_function": 0,
             "bytes": 4 * (END - FRAME + 3 + 4),
             "smallest_bytes": 12, "median_bytes": 16,

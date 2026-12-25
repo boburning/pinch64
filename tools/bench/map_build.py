@@ -22,11 +22,12 @@ counts.
 4. Sweep. Code between two functions, and near the ends of a section, is
    cut into functions where each begins after the last one ended.
 
-The reader once excluded a function when a retired call went to an
-address inside it, whatever ran there, and this builder still scores its
-own map that way. So a call target of one overlay also starts a function
-in another that ran at the same address. The reader now needs the
-target's instruction to be the function's code.
+The reader excludes a function when a retired call went to an
+instruction inside it that is the function's code. A call into another
+overlay at the same address starts no function here. Where this overlay
+holds the same instruction there, or one that differs only in a field a
+relocation could cover, the reader excludes its function, and the
+summary counts that as `excluded`.
 
 Each function says where its start came from: `observed` (a retired call
 went there) or `inferred` (all others). This tool marks none `validated`:
@@ -44,7 +45,7 @@ Exit status: 0 when a map was written, 2 for usage or an input that cannot
 be read.
 """
 from array import array
-from bisect import bisect_left, bisect_right, insort
+from bisect import bisect_right, insort
 from collections import Counter
 import hashlib
 import json
@@ -56,7 +57,7 @@ share = runpy.run_path(str(Path(__file__).with_name("map_share.py")))
 routes = share["routes"]
 Refusal, unsigned, U32 = share["Refusal"], share["unsigned"], share["U32"]
 FORMAT = "pinch64-map-build"
-VERSION = 1
+VERSION = 2
 
 # A word that the image holds at most this often can anchor a placement.
 RARE = 8
@@ -88,7 +89,7 @@ TABLE = 3
 # A second return after one function in this many shows a compiler that
 # leaves them.
 DOUBLED = 20
-CALLED = ("call", "call_in_code", "call_elsewhere")
+CALLED = ("call", "call_in_code")
 # `addiu sp, sp, -N` without its low 15 bits: the word that opens a frame.
 FRAME = 0x27BD_8000 >> 15
 
@@ -693,7 +694,7 @@ def sweep(sections):
             # functions gave: they go, and it is swept again.
             section.twice = True
             for start in [start for start, basis in section.starts.items()
-                          if basis[2] in ("after_function", "call_elsewhere")
+                          if basis[2] == "after_function"
                           or basis[1:] == (False, "call_in_code")]:
                 del section.starts[start]
                 section.functions.pop(start, None)
@@ -788,31 +789,6 @@ def sweep(sections):
     return added or reset
 
 
-def split(sections, addresses):
-    """Start a function at each call target that lies inside one that ran.
-
-    This builder scores its map by the reader's older rule, which
-    excludes a function by the address of a call target, whatever ran
-    there, so code that another section ran at the same
-    address splits this one's functions too. Such a start is in the
-    middle of a function, so only a function that holds a retired word
-    which a rule placed in this section is split. Excluding another
-    costs only the credit for common words that ran elsewhere at its
-    addresses, which no rule placed: they are then `excluded`.
-    """
-    added = False
-    for section in sections:
-        for start, end in section.ends().items():
-            ran = bisect_left(section.retired, start)
-            if ran == len(section.retired) or section.retired[ran] >= end:
-                continue
-            first = bisect_right(addresses, start)
-            for address in addresses[first:bisect_right(addresses, end - 4)]:
-                section.starts[address] = (False, False, "call_elsewhere")
-                added = True
-    return added
-
-
 def whole(found):
     """Whether a descent found code and no word that is no instruction."""
     return found is not None and not found[4]
@@ -903,10 +879,9 @@ def build(values, data, derived=False, swept=True):
             unplaced_targets += 1
         else:
             owner.starts[pc] = (True, True, "call")
-    addresses = sorted({pc for pc, _ in targets})
     grow(sections)
     rounds = 0
-    while rounds < ROUNDS and ((swept and sweep(sections)) or split(sections, addresses)):
+    while rounds < ROUNDS and swept and sweep(sections):
         grow(sections)
         rounds += 1
     text, listed = render(sections)
@@ -914,7 +889,7 @@ def build(values, data, derived=False, swept=True):
     # The share of these same records inside the map, by the reader's rules.
     retired = sum(counts.values())
     merged = {"instructions": [(pc, word, count) for (pc, word), count in sorted(counts.items())],
-              "target_addresses": {pc for pc, _ in targets}}
+              "target_pairs": set(targets)}
     outside, functions, reasons = share["score"](merged, share["map_of"](text.encode()), data)
     inside, masked = outside.pop("inside"), outside.pop("masked")
     # What the reader credits though no rule here placed it: a common word
@@ -943,8 +918,7 @@ def build(values, data, derived=False, swept=True):
                      "relocated": len({id(section) for section, *_ in listed if section.relocs})},
         "functions": {"mapped": len(listed),
                       **{basis: sum(1 for *_, found in listed if found == basis)
-                         for basis in ("call", "call_in_code", "call_elsewhere", "retired",
-                                       "after_function")},
+                         for basis in ("call", "call_in_code", "retired", "after_function")},
                       "bytes": sum(end - start for _, start, end, _ in listed),
                       "smallest_bytes": functions["smallest_bytes"],
                       "median_bytes": functions["median_bytes"]},

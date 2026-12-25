@@ -1255,17 +1255,6 @@ from retire records alone, before the bus log of that issue exists.
     code, when the code there has no reserved word. The target belongs to
     the section whose retired words span it, or else to the caller's
     section when it lies within 0x40000 bytes of them.
-  - `call_elsewhere`: the address of a recorded call target, in a section
-    that ran other code at that address. The reader excluded a function
-    by a call target's address, whatever ran there, until its version 3.
-    It now needs the target's instruction to be the function's code, so
-    these starts are needed only where the two sections hold the same
-    code at the target by the reader's test. The builder still adds them
-    all. Only a function that
-    holds a retired word which a rule above placed in its section is
-    split so. Excluding another costs only common words that ran
-    elsewhere at its addresses and that no rule placed: the reader
-    then counts them as `excluded`.
   - `retired`: the first word of retired code that no function holds. It
     goes when a function with another basis comes to hold it.
   - `after_function`: found by the sweep below.
@@ -1317,7 +1306,7 @@ are extra members of a function's table. N64Recomp's
 `vram` and `size` and ignores other members. A section's `vram` is where
 the code ran, not where a relocatable overlay was linked.
 
-The output is one JSON object, `pinch64-map-build` version 1, of counts:
+The output is one JSON object, `pinch64-map-build` version 2, of counts:
 the records and their retirements, pairs `retired`, `anchored` (placed by
 the rules above) and `relocated`, sections, and functions by basis with
 their bytes and smallest and median size. `own_records` is the share of
@@ -1348,14 +1337,16 @@ Known limits:
 - **A relocation is a claim of the map.** The reader trusts it. A second
   build of the same code that differs only in jump targets and in address
   halves after a `lui` is placed on the first, with relocations.
-- **`call_elsewhere` starts are the reader's rule, not the program's.**
-  Where many overlays that ran share addresses they can be a large part
-  of the starts, and a key that lists real functions lacks them. A map
-  without them lost those functions to the reader's exclusion by
-  address. The reader's version 3 excludes by the target's instruction
-  and no longer needs most of them. The builder has not changed: it
-  still adds them, and the share in its own summary still excludes by
-  address alone, which is never above the reader's.
+- **A call target of another overlay starts no function.** Two overlays
+  that ran at one address are two sections. A retired call into one
+  starts a function there only. The builder whose summary was version 1
+  also started one, `call_elsewhere`, in the other, for a reader that
+  excluded by address. Where the other section holds the same
+  instruction at the target, or one that differs only in a field that a
+  relocation could cover, the reader excludes its function there. The
+  builder puts no start in the middle of that function to prevent it,
+  so its retirements are lost to the share: the summary's `excluded`
+  counts them. Version 1's `own_records` excluded by address.
 - **A function that only returns, after a second return, is lost** when
   it follows a function that has no second return in a section whose
   compiler leaves them: the sweep then takes the function for the
