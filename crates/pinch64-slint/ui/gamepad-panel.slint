@@ -448,8 +448,9 @@ export component GamepadPanel inherits Rectangle {
                         text: @tr("Using default buttons. Check gamepads.bin in the profile folder.");
                         color: Theme.error;
                     }
-                    if root.gamepads.own-buttons-unreadable && root.page == GamepadPage.controls : Explanation {
-                        text: @tr("Couldn’t read this game’s own buttons. The buttons below are for every game. Check gamepads-….bin in the profile folder.");
+                    if root.gamepads.own-buttons-unreadable
+                            && (root.page == GamepadPage.controls || (root.overview && root.in-room)) : Explanation {
+                        text: @tr("Couldn’t read this game’s own buttons. Using the ones for every game. Check gamepads-….bin in the profile folder.");
                         color: Theme.error;
                     }
                     if root.gamepads.stick-warning && (root.overview || root.page == GamepadPage.controls) : Explanation {

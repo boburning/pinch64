@@ -1273,8 +1273,22 @@ fn gamepad_shortcuts(ui: &AppWindow) {
         );
         let warning = "Using default buttons. Check gamepads.bin in the profile folder.";
         assert_eq!(shown(warning), !own);
-        let unreadable = "Couldn’t read this game’s own buttons. The buttons below are for every game. Check gamepads-….bin in the profile folder.";
+        let unreadable = "Couldn’t read this game’s own buttons. Using the ones for every game. Check gamepads-….bin in the profile folder.";
         assert_eq!(shown(unreadable), !own);
+        // A room has no controls page, so its overview says it.
+        for playing in [true, false] {
+            let room = ui.get_room();
+            ui.set_room(crate::RoomPanelView {
+                playing,
+                ..room.clone()
+            });
+            ui.set_gamepads(GamepadView {
+                page: GamepadPage::Assignments,
+                ..ui.get_gamepads()
+            });
+            assert_eq!(shown(unreadable), playing && !own);
+            ui.set_room(room);
+        }
     }
     // An unreadable speed.bin is reported on controller 1's page.
     ui.set_gamepads(GamepadView {

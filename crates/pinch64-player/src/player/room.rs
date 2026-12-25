@@ -4,7 +4,8 @@
 //! thread in place of an ordinary session. Both machines start alike and get
 //! the same controllers for every request, so nothing here may depend on the
 //! profile, the time of day or what this player does outside the game. Only a
-//! copy of the host's progress can come in, for both.
+//! copy of the host's progress can come in, for both. How a player's gamepad
+//! maps to its controllers is read from its profile, outside the machines.
 
 use std::net::{IpAddr, SocketAddr};
 

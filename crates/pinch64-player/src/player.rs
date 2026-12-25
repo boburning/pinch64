@@ -5933,6 +5933,17 @@ mod tests {
         read(&mut player);
         buttons.set_virtual_button(0, true).unwrap();
         assert_eq!(read(&mut player), [Some(0x8000), None, None, Some(0)]);
+        // The game gets its own buttons while it uses them.
+        for (in_use, pressed) in [(true, 0x4000), (false, 0x8000)] {
+            player.exchange.output.lock().unwrap().game_buttons = GameButtons {
+                readable: true,
+                saved: Some(GameBindings {
+                    in_use,
+                    map: PadBindings::default().bind(0, 1, 0).unwrap(),
+                }),
+            };
+            assert_eq!(read(&mut player), [Some(pressed), None, None, Some(0)]);
+        }
         drop(buttons);
         drop(pad);
         player.exchange.output.lock().unwrap().phase = Phase::Home;
