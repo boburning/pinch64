@@ -58,8 +58,8 @@ test](https://github.com/boburning/pinch64/issues/4#issuecomment-7939511874).
 `reference/flat.rs` in the core implements it.
 
 The runtime takes over at the first instruction the guest runs from KSEG0
-RDRAM at or above `0x80000400`, or from RDRAM that the TLB maps. The boot ROM runs on the unchanged core.
-From then on:
+RDRAM at or above `0x80000400`, or from RDRAM that the TLB maps. The boot ROM
+runs on the unchanged core. From then on:
 
 | Topic | Contract |
 | --- | --- |
@@ -116,9 +116,10 @@ order, the other one takes over, so `0` alone is the runtime throughout. It
 takes over at the first place where nothing of an instruction is still to come,
 usually within that field. Toward the runtime, changed data cache lines are
 written to RDRAM, a running SP DMA completes, and the line records start empty.
-Toward the ordinary machine, both caches and the RSP's record of its last
-issues start empty. Everything else stays as it is. The game is not asked and
-nothing about it is known.
+Toward the ordinary machine, both caches, the RSP's record of its last issues
+and the record of open RDRAM rows start empty, and a carried part of a tick is
+dropped. These affect only timing. Everything else stays as it is. The game is
+not asked and nothing about it is known.
 
 ## Tests
 

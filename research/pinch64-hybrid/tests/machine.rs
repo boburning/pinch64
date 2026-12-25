@@ -672,3 +672,62 @@ fn a_guest_in_mapped_memory_can_change_machines() {
     // Every instruction is counted, whichever machine ran it.
     assert!((3 * (sum(&machine) - before)).abs_diff(retired) <= 3);
 }
+
+/// Each pass maps the same address to the other of two pages and loads from it.
+/// A machine that missed a change made by the other one adds the wrong word.
+#[test]
+fn a_page_mapped_by_one_machine_is_used_by_the_other() {
+    let cartridge = image(&[
+        0x4080_6000, // mtc0 zero, Status
+        0x4080_0000, // mtc0 zero, Index
+        0x4080_2800, // mtc0 zero, PageMask
+        0x3c08_1000, // lui t0, 0x1000
+        0x4088_5000, // mtc0 t0, EntryHi
+        0x3409_0001, // ori t1, zero, 1
+        0x4089_1800, // mtc0 t1, EntryLo1: global, not valid
+        0x340a_0100, // ori t2, zero, 0x100
+        0x3c0b_a020, // lui t3, 0xa020
+        0xad69_0000, // sw t1, 0(t3)
+        0xad6a_1000, // sw t2, 0x1000(t3)
+        0x2410_0000, // addiu s0, zero, 0
+        0x2411_0000, // addiu s1, zero, 0
+        0x3412_8017, // ori s2, zero, 0x8017: page 0x200, uncached
+        0x4092_1000, // pass: mtc0 s2, EntryLo0
+        0,
+        0,
+        0x4200_0002, // tlbwi
+        0,
+        0,
+        0,
+        0,
+        0x8d0a_0000, // lw t2, 0(t0)
+        0,
+        0x020a_8021, // addu s0, s0, t2
+        0x2631_0001, // addiu s1, s1, 1
+        0x1000_fff3, // b pass
+        0x3a52_0040, // xori s2, s2, 0x40: page 0x201 and back
+    ]);
+    let mut machine = machine_of(cartridge, Options::default());
+    machine.hold_flat(true);
+    // The boot code uses s1 too, but never this EntryLo.
+    while register(&machine, 18) | 0x40 != 0x8057 {
+        run(&mut machine, 10_000);
+    }
+    let answer = |passes: u64| passes.div_ceil(2) + passes / 2 * 0x100;
+    for turn in 0..200u32 {
+        let (held, before) = (turn % 2 == 1, register(&machine, 17));
+        let earlier = machine.flat_engine().unwrap().1;
+        machine.hold_flat(held);
+        run(&mut machine, 5000 + u64::from(turn));
+        let now = machine.flat_engine().unwrap().1;
+        assert_ne!(earlier.engaged_at == now.engaged_at, !held);
+        assert_ne!(earlier.released_at == now.released_at, held);
+        let (sum, passes) = (register(&machine, 16), register(&machine, 17));
+        assert!(passes > before + 100);
+        // A run can end between the two additions.
+        assert!(
+            sum == answer(passes) || sum == answer(passes + 1),
+            "turn {turn}: {sum:#x} after {passes} passes"
+        );
+    }
+}
