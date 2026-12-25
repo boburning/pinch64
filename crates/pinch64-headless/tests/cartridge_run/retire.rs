@@ -1303,9 +1303,9 @@ fn explore(arguments: &[&str]) -> Option<(i32, String, String)> {
 /// The explorer on the exact machine. The control guest does all of its
 /// work by request 8 whatever the controller holds and then idles, so the
 /// start segment retires everything and no later segment adds a pair.
-/// Two runs with one seed agree to the byte, and a second process that
-/// plays the kept script from boot gets the record and the memory that
-/// the explorer got from its snapshots.
+/// Two runs with one seed agree to the byte. A plain run of the kept
+/// script from boot writes the same record, and reports the digest of the
+/// memory that the explorer dumped one field past its snapshot.
 #[test]
 fn the_explorer_replays_from_its_seed_and_from_boot() {
     let scratch = Scratch::new("retire-explore");
@@ -1429,4 +1429,98 @@ fn the_explorer_replays_from_its_seed_and_from_boot() {
         number(&layout["memory_pairs_in_no_part"]) < number(&layout["memory_pairs"]) / 2,
         "{layout}"
     );
+}
+
+/// The pinned libdragon crash cartridge ends in libdragon's inspector,
+/// which reads the controller, so segments differ with their input and
+/// some that start from a snapshot are kept. Each kept segment is then
+/// played again from boot by a plain run with its whole script: the
+/// retire record and guest memory must be the explorer's, byte for byte.
+#[test]
+fn kept_segments_from_snapshots_replay_from_boot() {
+    let rom =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/libdragon-crash/crash.z64");
+    let rom_arg = rom.to_str().unwrap();
+    let scratch = Scratch::new("retire-explore-replay");
+    let work = scratch.0.join("work");
+    let Some((status, printed, errors)) = explore(&[
+        "run",
+        "--work",
+        work.to_str().unwrap(),
+        "--seed",
+        "9",
+        "--rounds",
+        "4",
+        "--fields",
+        "8",
+        "--start-fields",
+        "16",
+        "--keep",
+        "1",
+        rom_arg,
+    ]) else {
+        return;
+    };
+    assert_eq!((status, errors.as_str()), (0, ""), "{printed}");
+    let manifest: Value = serde_json::from_str(&printed).unwrap();
+    let nodes = manifest["nodes"].as_array().unwrap();
+    // A kept segment that starts from the snapshot of another kept
+    // segment that itself started from one: two snapshots deep.
+    let parent = |node: &Value| node["parent"].as_u64().map(|id| &nodes[id as usize]);
+    assert!(
+        nodes
+            .iter()
+            .any(|node| parent(node).and_then(parent).is_some()),
+        "{printed}"
+    );
+    let derived = scratch.0.join("derived.z64");
+    let (status, _, errors) = explore(&[
+        "image",
+        "--work",
+        work.to_str().unwrap(),
+        "--out",
+        derived.to_str().unwrap(),
+        "--min-gain",
+        "0",
+        rom_arg,
+    ])
+    .unwrap();
+    assert_eq!((status, errors.as_str()), (0, ""));
+    for node in nodes {
+        let id = number(&node["id"]);
+        let folder = work.join(format!("nodes/{id:04}"));
+        let script = folder.join("input.script");
+        assert_eq!(
+            node["script_sha256"],
+            sha256_hex(&std::fs::read(&script).unwrap())
+        );
+        let fields = (number(&node["end"]) + 1).to_string();
+        let from = number(&node["start"]).to_string();
+        let record = scratch.0.join(format!("boot-{id}.retire.json"));
+        let (output, report) = run_json(
+            &rom,
+            &[
+                "--fields",
+                &fields,
+                "--input",
+                script.to_str().unwrap(),
+                "--retire-from",
+                &from,
+                "--retire-record",
+                record.to_str().unwrap(),
+                "--memory",
+                "0:0x400000",
+            ],
+        );
+        assert!(output.status.success(), "node {id}: {report}");
+        let kept = std::fs::read(folder.join("retire.json")).unwrap();
+        assert_eq!(std::fs::read(&record).unwrap(), kept, "node {id}");
+        assert_eq!(node["record_sha256"], sha256_hex(&kept), "node {id}");
+        let memory = std::fs::read(folder.join("memory-400000.bin")).unwrap();
+        assert_eq!(
+            report["memory"][0]["sha256"],
+            sha256_hex(&memory),
+            "node {id}"
+        );
+    }
 }

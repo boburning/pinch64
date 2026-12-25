@@ -18,7 +18,9 @@ Everything follows from the image, the `pinch64` build, the options and
 the seed. A second party who runs the same command gets the same
 segments, records and digests, so a short command line stands for all of
 it. The generator knows no game: an input segment is random held buttons
-and stick positions of one of five styles. What a game needs to get
+and stick positions of one of four styles. A change to what it draws
+changes every recipe made with it, so `test_explore.py` pins its output
+for some seeds. What a game needs to get
 through its menus goes in a start script that the caller writes.
 
 The output is JSON counts and digests. It names no path. The work
@@ -30,15 +32,16 @@ be used or a `pinch64` run that failed.
 """
 import hashlib
 import json
+import math
 from pathlib import Path
 import random
 import runpy
 import subprocess
 import sys
 
-routes = runpy.run_path(str(Path(__file__).with_name("route_compare.py")))
 derived = runpy.run_path(str(Path(__file__).with_name("derived_image.py")))
-Refusal = routes["Refusal"]
+# One `Refusal` class for this tool and for what it calls there.
+routes, Refusal = derived["routes"], derived["Refusal"]
 FORMAT = "pinch64-explore"
 VERSION = 1
 
@@ -171,7 +174,7 @@ def play(runner, folder, lines, start, end, state):
     what retires there and writing a snapshot before the last field."""
     folder.mkdir(parents=True)
     script = folder / "input.script"
-    script.write_text(script_text(lines), encoding="ascii")
+    script.write_bytes(script_text(lines).encode("ascii"))
     runner.run(end, script, state, ["--retire-record", str(folder / "retire.json"),
                                     "--retire-from", str(start),
                                     "--state-out", f"{end - 1}={folder / 'state'}"])
@@ -195,7 +198,7 @@ def explore(runner, work, image_digest, options, start_lines):
         pool = nodes[-options["last"]:] if options["last"] else nodes
         # A snapshot that found much and was tried little is tried more,
         # and a later one more than an earlier one.
-        weights = [(1 + node["new"]) ** 0.5 / (1 + node["visits"]) * (1 + n / len(pool))
+        weights = [math.sqrt(1 + node["new"]) / (1 + node["visits"]) * (1 + n / len(pool))
                    for n, node in enumerate(pool)]
         for parent in rng.choices(pool, weights, k=options["tries"]):
             parent["visits"] += 1
@@ -263,12 +266,16 @@ def image(runner, work, data, manifest, size, least, most):
     held, dumps = {}, {}
     for node in manifest["nodes"]:
         folder = work / "nodes" / f"{node['id']:04d}"
-        dump = folder / "memory.bin"
+        dump = folder / f"memory-{size:x}.bin"
+        if digest(routes["read_bytes"](folder / "input.script")) != node["script_sha256"]:
+            raise Refusal("a kept script is not the one the manifest names")
         if not dump.exists():
             # One field past the snapshot: memory after field `end`.
             runner.run(node["end"] + 1, folder / "input.script", folder / "state",
                        ["--memory", f"0:{size:#x}", "--memory-out", str(dump)])
         dumps[node["id"]] = routes["read_bytes"](dump)
+        if len(dumps[node["id"]]) != size:
+            raise Refusal("a memory dump in the work directory is not whole")
         held[node["id"]] = {
             (pc, word) for pc, word in pairs
             if dumps[node["id"]][physical(pc, size):physical(pc, size) + 4]
@@ -388,11 +395,14 @@ def main():
             except OSError:
                 raise Refusal("could not create the work directory: it must be new") from None
             result = explore(runner, args.work, digest(data), options, lines)
-            (args.work / "manifest.json").write_text(json.dumps(result, indent=1) + "\n")
+            (args.work / "manifest.json").write_bytes(
+                (json.dumps(result, indent=1) + "\n").encode("ascii"))
         else:
             manifest = load_manifest(args.work)
             if manifest.get("image_sha256") != digest(data):
                 raise Refusal("the work directory is of another image")
+            if manifest.get("options", {}).get("launch") != launch:
+                raise Refusal("the run had other launch options")
             size = 0x80_0000 if args.expansion_pak else 0x40_0000
             whole, result = image(runner, args.work, data, manifest, size,
                                   count(args.min_gain, 0, 2**32, "--min-gain"),
@@ -402,6 +412,9 @@ def main():
         parser.exit(2, f"{error}\n")
     except MemoryError:
         parser.exit(2, "input too large\n")
+    except OSError:
+        # The message of the error would name a path.
+        parser.exit(2, "a file of the work directory could not be read or written\n")
     print(json.dumps(result, indent=1))
     return 0
 

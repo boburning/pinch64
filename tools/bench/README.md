@@ -1470,7 +1470,7 @@ python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "
   and records what retires from there. A segment is kept when its record
   holds at least `--keep` pairs of PC and word that no kept record held.
   `--last N` starts only from the N latest snapshots.
-- **The generator knows no game.** A segment has one of five styles,
+- **The generator knows no game.** A segment has one of four styles,
   drawn from the seed: `mash` (twice as likely as `walk` or `idle`) is
   short presses of START, A, both or B with pauses; `play` (three times
   as likely) holds a random set of buttons and one of nine stick
@@ -1499,9 +1499,15 @@ python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "
   `random` module supplies the draws: its Mersenne Twister and the
   methods used here give the same values on Python 3.11 to 3.13.
 - A kept segment's files are `nodes/NNNN/input.script` (the whole input
-  from boot), `retire.json`, `state` and, after `image`, `memory.bin`. A
+  from boot), `retire.json`, `state` and, after `image`,
+  `memory-400000.bin` (`memory-800000.bin` with `--expansion-pak`). A
   record from a snapshot equals the one a run from boot writes with the
-  same script, `--fields` and `--retire-from`.
+  same script, `--fields` and `--retire-from`, and so does the memory.
+  `image` refuses a work directory whose launch options, scripts or
+  dumps are not the manifest's.
+- **A change to the draws changes every recipe.** `test_explore.py` pins
+  the generator's output for three seeds. An edit that fails it needs a
+  new `version`.
 
 Limits:
 
@@ -1514,13 +1520,24 @@ Limits:
 - **Shown on one kind of host.** Equal digests on a second host with
   another renderer are not shown; a dump of a rendered run includes what
   the renderer wrote back.
+- **The manifest names no build.** A recipe has to state the commit and
+  features of `pinch64`. Environment variables that change how `pinch64`
+  runs reach it unchanged.
+- **One failed run ends the exploration** with no manifest, and it does
+  not resume. Past 9,999 kept segments the directory names no longer sort
+  in order.
+- Retired code outside KSEG0 and KSEG1 of RDRAM is not counted by `image`.
 - Output and work files of a private game are private.
 
-The public control is `the_explorer_replays_from_its_seed_and_from_boot`
-in [`cartridge_run/retire.rs`](../../crates/pinch64-headless/tests/cartridge_run/retire.rs):
-two runs with one seed agree to the byte, the kept record is the one a
-plain run from boot writes, and the derived image's part has the digest
-that `cartridge run --memory` reports from boot.
+The public controls are in
+[`cartridge_run/retire.rs`](../../crates/pinch64-headless/tests/cartridge_run/retire.rs).
+`the_explorer_replays_from_its_seed_and_from_boot` uses the authored
+overlay guest: two runs with one seed agree to the byte, and the derived
+image's part has the digest that `cartridge run --memory` reports from
+boot. `kept_segments_from_snapshots_replay_from_boot` uses the pinned
+libdragon crash cartridge, whose inspector reads the controller: every
+kept segment, two snapshots deep, is played again from boot by a plain
+run, and its retire record and memory are the explorer's byte for byte.
 
 ### Derive an image from guest memory
 

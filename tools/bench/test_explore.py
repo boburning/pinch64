@@ -2,6 +2,7 @@
 """explore.py against a stand-in for `pinch64` whose records are known by rule."""
 import hashlib
 import json
+import math
 from pathlib import Path
 import random
 import runpy
@@ -14,6 +15,7 @@ SCRIPT = Path(__file__).with_name("explore.py")
 tool = runpy.run_path(str(SCRIPT))
 Refusal = tool["Refusal"]
 IMAGE = bytes.fromhex("80371240") + bytes(60)
+PINNED = ["1c27032aee4e6777", "c3de0fce5730d903", "753843b460598303"]
 FIELDS = 10
 BASE = 0x8000_1000
 
@@ -77,6 +79,20 @@ class Segment(unittest.TestCase):
             self.assertEqual(tool["segment"](random.Random(seed), 1000, 600), (style, lines))
         self.assertEqual(styles, {"mash", "play", "walk", "idle"})
 
+    def test_the_draws_are_pinned(self):
+        # Not an independent expectation: these digests are this
+        # generator's own output, kept so that an edit which changes what
+        # a seed draws fails here. Such an edit changes every recipe that
+        # names a seed, and needs a new VERSION.
+        def drawn(seed):
+            rng = random.Random(seed)
+            text = "".join(tool["script_text"](tool["segment"](rng, 600 * n, 600)[1])
+                           for n in range(40))
+            picks = rng.choices(range(7), [math.sqrt(1 + 50 * n) / (1 + n % 3) * (1 + n / 7)
+                                           for n in range(7)], k=40)
+            return hashlib.sha256((text + repr(picks)).encode()).hexdigest()
+        self.assertEqual([drawn(seed)[:16] for seed in (0, 1, 2)], PINNED)
+
     def test_a_script_is_one_line_for_each_change(self):
         self.assertEqual(tool["script_text"]([(0, 0x9000, 0, 0), (3, 0, -80, 57)]),
                          "0 0x9000 0 0\n3 0x0000 -80 57\n")
@@ -134,6 +150,21 @@ class Explore(unittest.TestCase):
         # line first, and every run but the first began at a snapshot.
         self.assertEqual([call[2] for call in runner.calls], [False] + [True] * 12)
         self.assertTrue(all(call[1].startswith("2 0x1000 0 0\n") for call in runner.calls))
+        # A segment's input is its parent's whole input before the field
+        # it starts at, and then its own lines from that field on. So a
+        # run from boot with it plays every segment before it again.
+        scripts = {}
+        for fields, text, _, extra in runner.calls:
+            start = int(option(extra, "--retire-from"))
+            lines = tool["read_script"](text, fields)
+            if start:
+                before = [line for line in lines if line[0] < start]
+                self.assertEqual(before, [line for line in scripts[start] if line[0] < start])
+                self.assertTrue(len(lines) > len(before) and lines[len(before)][0] >= start)
+            if fields - 1 not in scripts and (start // 9 + 1) * 100 > 100 * len(scripts):
+                # The first segment to end at this field is the kept one.
+                scripts[fields - 1] = lines
+        self.assertGreater(len([line for line in scripts[27] if line[0] < 27]), 1)
         for fields, _, _, extra in runner.calls:
             self.assertEqual(int(option(extra, "--retire-from")) + FIELDS, fields)
         # A kept segment keeps its script, record and snapshot. One that
@@ -209,13 +240,32 @@ class Image(unittest.TestCase):
                          [(10, True), (19, True), (28, True), (37, True)])
         self.assertTrue(all(option(call[3], "--memory") == "0:0x400000" for call in dumps))
 
+    def test_a_work_directory_that_does_not_fit_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder) / "work"
+            work.mkdir()
+            runner = Depths()
+            manifest = tool["explore"](runner, work, "image", options(last=1, rounds=2), [])
+            tool["image"](runner, work, IMAGE, manifest, 0x40_0000, 1, 10)
+            # A dump that was cut short, and a script that was edited.
+            dump = work / "nodes" / "0001" / "memory-400000.bin"
+            dump.write_bytes(dump.read_bytes()[:0x10_0000])
+            with self.assertRaisesRegex(Refusal, "dump in the work directory is not whole"):
+                tool["image"](runner, work, IMAGE, manifest, 0x40_0000, 1, 10)
+            dump.unlink()
+            script = work / "nodes" / "0002" / "input.script"
+            script.write_text(script.read_text() + "999 0x8000 0 0\n")
+            with self.assertRaisesRegex(Refusal, "not the one the manifest names"):
+                tool["image"](runner, work, IMAGE, manifest, 0x40_0000, 1, 10)
+
 
 FAKE = '''import json, sys
 from pathlib import Path
 a = sys.argv[1:]
 assert a[:4] == ["cartridge", "run", "--format", "json"], a
 def opt(name): return a[a.index(name) + 1]
-if "--fail" in Path(opt("--input")).read_text(): sys.exit(1)
+if "--expansion-pak" in a: sys.exit(1)
+if "--render" not in a: sys.exit(3)
 start = int(opt("--retire-from"))
 Path(opt("--retire-record")).write_text(json.dumps(
     {"instructions": [[0x80001000 + 4 * k, k, 1] for k in range(100 * (start // 9 + 1))]}))
@@ -255,13 +305,36 @@ class CommandLine(unittest.TestCase):
                                   folder / "private-game.z64")
             self.assertEqual((again.returncode, again.stdout), (2, ""))
             self.assertIn("it must be new", again.stderr)
-            (folder / "bad.script").write_text("0 0x0000 0 0 --fail\n")
-            (folder / "fail.script").write_text("0 0x0000 0 0\n")
+            (folder / "bad.script").write_text("0 0x0000 0 0 0\n")
             bad = self.run_tool(folder, "run", *common, "--work", folder / "w2",
                                 "--start-script", folder / "bad.script", folder / "private-game.z64")
             self.assertEqual((bad.returncode, bad.stdout), (2, ""))
             self.assertIn("a start script line", bad.stderr)
             self.assertFalse((folder / "w2").exists())
+            # A `pinch64` run that fails ends the exploration, and the
+            # launch options reach `pinch64`: the stand-in fails with an
+            # Expansion Pak and without a renderer.
+            for flag, status in (("--expansion-pak", 1), ("--no-render", 3)):
+                failed = self.run_tool(folder, "run", *common, flag, "--work", folder / "w5",
+                                       folder / "private-game.z64")
+                self.assertEqual((failed.returncode, failed.stdout), (2, ""), flag)
+                self.assertEqual(failed.stderr, f"a pinch64 run ended with status {status}\n")
+                self.assertFalse((folder / "w5" / "manifest.json").exists())
+                again = self.run_tool(folder, "run", *common, "--work", folder / "w5",
+                                      folder / "private-game.z64")
+                self.assertIn("it must be new", again.stderr)
+                (folder / "w5").rename(folder / f"w5{flag}")
+            # An existing output is refused as a refusal, not a traceback.
+            for arguments in (("script", "--out", folder / "private-game.z64", "--fields", "60",
+                               "0:36:1:1000"),
+                              ("image", "--binary", folder / "pinch64", "--work",
+                               folder / "private-work", "--out", folder / "private-game.z64",
+                               folder / "private-game.z64")):
+                kept = self.run_tool(folder, *arguments)
+                self.assertEqual((kept.returncode, kept.stdout), (2, ""), arguments[0])
+                self.assertNotIn("Traceback", kept.stderr)
+                self.assertNotIn("private", kept.stderr)
+            self.assertEqual((folder / "private-game.z64").read_bytes(), IMAGE)
             for value in ("-1", "1.5", "x", ""):
                 usage = self.run_tool(folder, "run", *common[:-1], value, "--work", folder / "w3",
                                       folder / "private-game.z64")
