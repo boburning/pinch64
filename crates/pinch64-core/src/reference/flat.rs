@@ -142,6 +142,10 @@ pub struct FlatBurst<'a> {
     pub hi: &'a mut u64,
     pub lo: &'a mut u64,
     pub fcsr: &'a mut u32,
+    /// Whether a read of FCSR now would miss an Inexact that was kept out of
+    /// it, and how many reads the engine ran.
+    pub inexact_missing: bool,
+    pub inexact_reads: u64,
     pub ram: &'a mut [u8],
     /// Hidden RDRAM values and the written-page bitmap, kept as
     /// `hidden_rdram::transfer` does for each store.
@@ -272,6 +276,11 @@ pub struct FlatStats {
     /// Reference steps of floating-point operations whose Inexact was kept out
     /// of FCSR. The engine's own are not counted, since it never finds out.
     pub inexact_dropped: u64,
+    /// Guest reads of FCSR at which it would have shown such an Inexact. None
+    /// means that keeping it out has changed nothing the guest could see. A
+    /// kernel that saves FCSR for a thread switch counts too, and so may a
+    /// read after an operation of the engine cleared the cause.
+    pub inexact_reads: u64,
     pub idle_ticks: u64,
     pub slices: u64,
     pub rsp_words: u64,
@@ -300,6 +309,7 @@ impl Default for FlatStats {
             steps: 0,
             step_opcodes: [0; 64],
             inexact_dropped: 0,
+            inexact_reads: 0,
             idle_ticks: 0,
             slices: 0,
             rsp_words: 0,
@@ -463,12 +473,23 @@ pub(crate) struct Flat {
     /// The address of the last DPC_CURRENT read and the half tick up to which
     /// it and its passed repeats ran.
     last_read: (u16, u64),
+    /// See [`FlatStats::inexact_reads`].
+    inexact_missing: bool,
     stats: FlatStats,
 }
 
 impl Flat {
-    pub(super) fn count_inexact(&mut self) {
-        self.stats.inexact_dropped += 1;
+    /// Follow the Inexact kept out of FCSR through a reference step of `word`,
+    /// which `dropped` one or not.
+    pub(super) fn follow_inexact(&mut self, word: u32, dropped: bool) {
+        self.stats.inexact_dropped += u64::from(dropped);
+        self.inexact_missing |= dropped;
+        match word & 0xffe0_ffff {
+            // CFC1 and CTC1 of FCSR.
+            0x4440_f800 => self.stats.inexact_reads += u64::from(self.inexact_missing),
+            0x44c0_f800 => self.inexact_missing = false,
+            _ => {}
+        }
     }
 
     fn direct_map(ram_bytes: usize) -> Box<[u32]> {
@@ -497,6 +518,7 @@ impl Flat {
             guarded: vec![(0, 0); (ram_bytes / 0x1000).div_ceil(64)],
             any_guarded: false,
             current: crate::dp::CurrentView::default(),
+            inexact_missing: false,
             last_read: (0, 0),
             stats: FlatStats::default(),
         }
@@ -1262,6 +1284,8 @@ impl Machine {
             data_fill_instructions: self.flat_mode.contract.data_fill_instructions,
             data_fills: 0,
             stalls: 0,
+            inexact_missing: flat.inexact_missing,
+            inexact_reads: 0,
             cop1,
             fast_fp: cop1 && *fcsr & (3 | 1 << 7) == 0,
             full_fpr: cop0.full_fpr_width(),
@@ -1284,6 +1308,7 @@ impl Machine {
             branch_pc: VirtualAddress(branch),
             resume_pc: VirtualAddress(resume),
         });
+        flat.stats.inexact_reads += burst.inexact_reads;
         flat.stats.bursts += 1;
         flat.stats.burst_instructions += count;
         flat.stats.fills += fills;

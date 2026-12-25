@@ -199,6 +199,23 @@ against a log that the interpreter made.
 and outside. `src/share.rs` says what the numbers mean. Plans, libraries, logs
 and shares of a private game are private.
 
+`tools/native_trial.py` does all of this for one game and gives one verdict:
+
+```sh
+cargo build --release -p pinch64-headless --features rdp,native-rsp,hybrid
+python3 -I research/pinch64-hybrid/tools/native_trial.py --binary target/release/pinch64 \
+  --map MAP.toml --image IMAGE --work DIR ROM -- --render --route FILE --fields N
+```
+
+A function's words are compared with RDRAM in parts of up to 1,024. One word
+that differs leaves its whole part to the interpreter, so a map whose
+functions take in data gives a lower share than `map_share.py` does.
+
+A recording's identity is its digest, restarts, checkpoints and final position.
+`PINCH64_BUS_LOG_IDENTITY=FILE` writes it apart from the log, and `bus-replay
+--identity FILE` refuses a log that was cut, that begins again or that is
+another one, even if everything in it matches.
+
 ## Tests
 
 ```sh
@@ -246,7 +263,8 @@ loops, calls of every kind, a slot left to the reference step, an annulled
 slot, a system call, the idle loop and prepared code that must not run.
 `tests/functions.rs` runs a guest with interrupts, system calls and DMA
 compiled and interpreted, and compares the whole machine after every request.
-`tools/test_native_plan.py` checks the plan.
+`tools/test_native_plan.py` checks the plan and `tools/test_native_trial.py`
+the verdict.
 `tests/polls.rs` compares waits with laps passed against the same words run
 one at a time, for several word costs and slice lengths. Its programs
 include laps that only look idle: ones that count, store, use a vector or

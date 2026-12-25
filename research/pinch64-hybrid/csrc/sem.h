@@ -88,6 +88,9 @@ typedef struct Ctx {
   Way *ways;
   // Changes with every change to what `find` can find.
   const u32 *generation;
+  // Reads of FCSR while an Inexact that was kept out of it is missing.
+  u32 inexact_missing;
+  u64 inexact_reads;
   // The observed interpreter only. `call` is `CALL` with the target while
   // the word to retire next is a call that it took.
   void (*observe)(void *, u32 pc, u32 word, u64 call);
@@ -752,7 +755,11 @@ AI int fp_move(FIELDS) {
   switch (rs) {
     case 0: SETR(rt, sx(*fpr_word(c, rd))); return 1;
     case 1: SETR(rt, c->f[c->full ? rd : rd & ~1u]); return 1;
-    case 2: if (rd != 31) return 0; SETR(rt, sx(*c->fcsr)); return 1;
+    case 2:
+      if (rd != 31) return 0;
+      c->inexact_reads += c->inexact_missing;
+      SETR(rt, sx(*c->fcsr));
+      return 1;
     case 4: *fpr_word(c, rd) = (u32)b; return 1;
     case 5: c->f[c->full ? rd : rd & ~1u] = b; return 1;
     default: return 0;

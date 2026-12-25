@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Try one game's compiled functions against the interpreter, for gate A2.
+
+    native_trial.py --binary PINCH64 --map MAP.toml --image IMAGE --work DIR
+        ROM -- RUN-OPTIONS
+
+IMAGE is what the map's offsets refer to: the cartridge image or a derived
+one. ROM is what runs. RUN-OPTIONS go to `cartridge run`, such as
+`--render --route FILE --fields N`. DIR must be new or empty, except that
+`functions` in it may be there from an earlier trial. PINCH64 needs the
+features `rdp,native-rsp,hybrid`.
+
+1. Compile the map's functions.
+2. Run ROM interpreted and write a bus log, with its identity apart from it.
+3. Run ROM with the compiled functions, and count what they ran.
+4. Replay the log with the compiled functions, and refuse another log.
+
+Print one JSON object. `passed` needs all of: both runs succeed, the
+final machine state and the whole report of both runs are equal, every
+checkpoint matches, the log is the recording, and the share of retired
+instructions that ran in compiled functions is at least --threshold
+percent. CPU times are of the emulation thread, once each, and are not part
+of it.
+
+Everything in DIR is made from the game. Keep that of a private game private.
+The log is removed after the replay unless --keep-log is given.
+
+Exit status: 0 passed, 1 not passed, 2 usage or a step that could not run.
+"""
+import argparse
+from fractions import Fraction
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+
+
+class Stop(Exception):
+    pass
+
+
+def environment(**settings):
+    """This one without any setting of the runtime, and then `settings`."""
+    kept = {name: value for name, value in os.environ.items()
+            if not name.startswith(("PINCH64_HYBRID", "PINCH64_BUS_LOG", "PINCH64_FIELD"))}
+    return kept | {name: str(value) for name, value in settings.items()}
+
+
+def thread_seconds(errors, binary):
+    """The CPU time of the thread that has the program's name."""
+    name = re.escape(Path(binary).name[:15])
+    found = re.search(rf'thread cpu ns by name: .*"{name}": (\d+)', errors)
+    return int(found[1]) / 1e9 if found else None
+
+
+def verdict(facts, threshold):
+    """Which conditions hold, from what the steps gave."""
+    share = facts["share"]
+    retired = share["retired"]
+    parts = [share[name] for name in
+             ("compiled", "stepped_inside", "stepped_outside", "interpreted")]
+    return {
+        "runs_succeeded": facts["interpreted_status"] == 0 and facts["compiled_status"] == 0,
+        "final_state_equal": bool(facts["interpreted"].get("state_digest"))
+        and facts["interpreted"]["state_digest"] == facts["compiled"].get("state_digest"),
+        "report_equal": facts["interpreted"] == facts["compiled"],
+        "same_instructions": facts["identity"]["retired"] == retired
+        and facts["identity"]["faults"] == share["faults"],
+        "every_checkpoint_matches": facts["replay_status"] == 0
+        and facts["identity"]["checkpoints"] > 0,
+        "one_start": facts["identity"]["starts"] == 1,
+        "parts_add_up": retired > 0 and sum(parts) == retired,
+        "share_reached": retired > 0
+        and Fraction(100 * share["compiled"], retired) >= threshold,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--binary", required=True)
+    parser.add_argument("--map", required=True, type=Path)
+    parser.add_argument("--image", required=True, type=Path)
+    parser.add_argument("--work", required=True, type=Path)
+    parser.add_argument("--threshold", type=Fraction, default=Fraction(95))
+    parser.add_argument("--keep-log", action="store_true")
+    parser.add_argument("rom", type=Path)
+    parser.add_argument("options", nargs="*")
+    arguments = parser.parse_args()
+    work, binary = arguments.work, arguments.binary
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        if any(entry.name != "functions" for entry in work.iterdir()):
+            raise Stop("the work directory holds another trial")
+
+        def tool(command, what, **settings):
+            done = subprocess.run([str(part) for part in command], text=True,
+                                  capture_output=True, env=environment(**settings), check=False)
+            if done.returncode:
+                raise Stop(f"{what}: {done.stderr.strip()[-2000:]}")
+            return done.stdout
+
+        plan = json.loads(tool(
+            [sys.executable, "-I", HERE / "native_plan.py", arguments.map, arguments.image,
+             work / "plan"], "the plan"))
+        built = tool([binary, "cartridge", "native-build", work / "plan", work / "functions"],
+                     "compiling").strip()
+
+        def play(name, **settings):
+            command = [binary, "cartridge", "run", "--format", "json", *arguments.options,
+                       str(arguments.rom)]
+            with open(work / f"{name}.json", "wb") as out, \
+                    open(work / f"{name}.err", "wb") as errors:
+                status = subprocess.run(command, stdout=out, stderr=errors, check=False,
+                                        env=environment(**settings)).returncode
+            errors = (work / f"{name}.err").read_text(errors="replace")
+            try:
+                report = json.loads((work / f"{name}.json").read_bytes())
+            except ValueError:
+                raise Stop(f"the {name} run gave no report: {errors[-2000:]}") from None
+            return status, report, thread_seconds(errors, binary)
+
+        log, identity = work / "bus.log", work / "identity"
+        rsp = {"PINCH64_HYBRID_COMPILER": "cranelift"}
+        interpreted = play("interpreted", PINCH64_HYBRID="rsp", PINCH64_BUS_LOG=log,
+                           PINCH64_BUS_LOG_IDENTITY=identity, **rsp)
+        native = {"PINCH64_HYBRID": "native",
+                  "PINCH64_HYBRID_FUNCTIONS": work / "functions", **rsp}
+        compiled = play("compiled", PINCH64_HYBRID_SHARE=work / "share.json", **native)
+        replay = subprocess.run(
+            [binary, "cartridge", "bus-replay", "--identity", str(identity), str(log)],
+            text=True, capture_output=True, env=environment(**native), check=False)
+        (work / "replay.txt").write_text(replay.stdout + replay.stderr)
+        if not arguments.keep_log:
+            log.unlink()
+        share = json.loads((work / "share.json").read_bytes())
+        facts = {
+            "interpreted_status": interpreted[0], "interpreted": interpreted[1],
+            "compiled_status": compiled[0], "compiled": compiled[1],
+            "replay_status": replay.returncode,
+            "identity": json.loads(identity.read_bytes()), "share": share,
+        }
+    except (Stop, OSError, ValueError) as problem:
+        print(f"native_trial.py: {problem}", file=sys.stderr)
+        return 2
+    conditions = verdict(facts, arguments.threshold)
+    passed = all(conditions.values())
+    functions = share.pop("functions")
+    print(json.dumps({
+        "format": "pinch64-native-trial", "version": 1, "passed": passed,
+        "conditions": conditions,
+        "compiled_percent": round(100 * share["compiled"] / max(share["retired"], 1), 4),
+        "share": share, "functions_run": len(functions), "plan": plan, "built": built,
+        "recording": facts["identity"],
+        "replay": None if replay.returncode == 0 else
+        [line for line in replay.stderr.splitlines() if "hybrid engine" not in line][-1:],
+        "thread_cpu_seconds": {"interpreted_with_log": interpreted[2], "compiled": compiled[2]},
+    }, indent=2))
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

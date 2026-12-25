@@ -201,6 +201,13 @@ fn a_reference_step_leaves_inexact_alone() {
             total += run(&mut machine, 999);
             assert!(total < BOOT);
         }
+        let stats = machine.flat_engine().unwrap().1;
+        // To nearest, the engine runs the division and never finds out.
+        let missing = u64::from(mode != 0);
+        assert_eq!(
+            (stats.inexact_dropped, stats.inexact_reads),
+            (missing, missing)
+        );
         [8, 9].map(|index| register(&machine, index) as u32)
     };
     // 1/3 is 0x3eaaaaaa.aaaa..., so to nearest and up it ends in b.

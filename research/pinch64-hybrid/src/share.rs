@@ -18,7 +18,8 @@
 //!   Compare with `map_share.py` on a retire record for how much that is.
 //!
 //! `inexact_dropped` counts floating-point reference steps whose Inexact this
-//! contract keeps out of FCSR.
+//! contract keeps out of FCSR. `inexact_reads` counts the guest's reads of
+//! FCSR that would have shown one, saves for a thread switch among them.
 //! `plan` is a digest of the plan that was compiled.
 //!
 //! Laps of a branch to itself do not retire, so they are in none of these.
@@ -84,7 +85,7 @@ pub fn report(engine: &Hybrid, stats: &FlatStats, at: Position) -> Result<String
             "{{\"format\":\"pinch64-native-share\",\"version\":1,\"plan\":\"{}\",",
             "\"retired\":{},\"faults\":{},\"compiled\":{},\"one_at_a_time\":{},",
             "\"stepped_inside\":{},\"stepped_outside\":{},\"interpreted\":{},",
-            "\"stepped_inside_by_cause\":{{{}}},\"inexact_dropped\":{},",
+            "\"stepped_inside_by_cause\":{{{}}},\"inexact_dropped\":{},\"inexact_reads\":{},",
             "\"functions\":[\n{}\n]}}\n"
         ),
         plan,
@@ -102,6 +103,7 @@ pub fn report(engine: &Hybrid, stats: &FlatStats, at: Position) -> Result<String
             .collect::<Vec<_>>()
             .join(","),
         stats.inexact_dropped,
+        stats.inexact_reads,
         functions,
     ))
 }

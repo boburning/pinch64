@@ -733,8 +733,8 @@ impl Machine {
                 let kept = flat::without_inexact(instruction, before, *fcsr);
                 let dropped = kept != *fcsr;
                 *fcsr = kept;
-                if dropped && let Some(flat) = self.flat.as_mut() {
-                    flat.count_inexact();
+                if let Some(flat) = self.flat.as_mut() {
+                    flat.follow_inexact(instruction, dropped);
                 }
             }
             flow

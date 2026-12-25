@@ -339,6 +339,8 @@ impl Bench {
             data_fill_instructions: DATA_FILL,
             data_fills: 0,
             stalls: 0,
+            inexact_missing: false,
+            inexact_reads: 0,
             cop1: self.status & CU1 != 0,
             fast_fp,
             full_fpr: self.status & FR != 0,

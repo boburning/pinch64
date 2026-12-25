@@ -105,6 +105,8 @@ struct Ctx {
     found: u32,
     ways: *mut Way,
     generation: *const u32,
+    inexact_missing: u32,
+    inexact_reads: u64,
     observe: unsafe extern "C" fn(*mut c_void, u32, u32, u64),
     observe_with: *mut c_void,
     call: u64,
@@ -971,6 +973,8 @@ impl FlatEngine for Hybrid {
             ways: unsafe { (*code).ways.as_mut_ptr() },
             // SAFETY: as above.
             generation: unsafe { &raw const (*code).generation },
+            inexact_missing: burst.inexact_missing.into(),
+            inexact_reads: 0,
             observe,
             observe_with: report
                 .as_mut()
@@ -998,6 +1002,7 @@ impl FlatEngine for Hybrid {
         burst.fills = context.fills;
         burst.data_fills = context.data_fills;
         burst.stalls = context.stalls;
+        burst.inexact_reads = context.inexact_reads;
         burst.slot = (context.slot != 0).then_some((context.branch_pc, context.resume_pc));
         let code = self.code.as_mut().expect("created above");
         code.found = std::ptr::null_mut();
