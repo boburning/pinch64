@@ -1185,8 +1185,11 @@ from the ELF's functions, and far more are where a compiler leaves dead
 code, or where the image is a memory dump with data and stale code
 between functions. Without the sweep the same control lists 185 starts,
 none absent, finds 185 of the key's 268 functions instead of 256, and
-its record's share is the same. Code that first runs on another route is
-then outside the map unless a call in mapped code names it.
+its record's share is the same. The share can be lower without the
+sweep: a retired word that no rule placed, and that a swept function
+happened to cover, loses the reader's credit. No word that a rule placed
+does. Code that first runs on another route is then outside the map
+unless a call in mapped code names it.
 
 It serves gate A1 of the
 [native builds proposal](../../docs/audits/2026-12-22-native-builds-proposal.md)
@@ -1276,7 +1279,7 @@ from retire records alone, before the bus log of that issue exists.
     call gave, that do more than return and that end in `jr ra` and
     `nop`. The section shows the habit when there are at least 20 of
     them and at least 1 in 20 is followed by a `jr ra` and `nop` that
-    no call gave as a start. From then on, a `jr ra` and `nop` right
+    did not run and that no call gave as a start. From then on, a `jr ra` and `nop` right
     after a `jr ra` and `nop` starts no function, and the one after it
     may. When the habit shows only after a sweep, that section's swept
     starts are dropped and it is swept again. Once seen it stays.

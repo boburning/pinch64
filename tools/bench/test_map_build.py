@@ -339,10 +339,11 @@ class Build(unittest.TestCase):
         self.assertEqual((result["share"], result["outside"]["excluded"]), ("22/23", 1))
         self.assertEqual(summary["own_records"]["share"], "22/23")
 
-    def doubled(self, dead, called=20):
+    def doubled(self, dead, called=20, reached=False):
         """`called` called functions, `dead` of them with a second return
         that nothing reaches, then two functions that did not run: the
-        first with a second return."""
+        first with a second return. With `reached` each second return
+        of a called function ran: it is a function that a jump enters."""
         code, starts = [], []
         for n in range(called):
             starts.append(len(code))
@@ -350,12 +351,16 @@ class Build(unittest.TestCase):
         after = len(code)
         code += [addiu(V0, A0, 0x500), JR_RA, NOP, JR_RA, NOP, addiu(V0, A0, 0x501), JR_RA, NOP]
         image = image_of((ROM, code))
-        taken = record(image, ran(code, [start + n for start in starts for n in range(3)]),
-                       [(at(start), code[start]) for start in starts])
+        words = [start + n for start in starts for n in range(3)]
+        if reached:
+            words += [start + n for start in starts[:dead] for n in (3, 4)]
+        taken = record(image, ran(code, words), [(at(start), code[start]) for start in starts])
         found, _, _ = self.built(image, taken)
         (_, _, mapped), = found
         self.assertEqual([(first, last) for first, last, _, basis in mapped if basis == "call"],
                          [(start, start + 3) for start in starts])
+        self.assertEqual([first for first, _, _, basis in mapped if basis == "retired"],
+                         [start + 3 for start in starts[:dead]] if reached else [])
         return after, [(first, last) for first, last, _, basis in mapped
                        if basis == "after_function"]
 
@@ -378,6 +383,19 @@ class Build(unittest.TestCase):
         self.assertEqual(len(swept), 19 + 3)
         self.assertEqual(swept[-3:], [(after, after + 3), (after + 3, after + 5),
                                       (after + 5, after + 8)])
+        # The rate is one in twenty: two of forty show the habit, two
+        # of forty-one do not.
+        after, swept = self.doubled(2, called=40)
+        self.assertEqual(swept, [(after, after + 3), (after + 5, after + 8)])
+        after, swept = self.doubled(2, called=41)
+        self.assertEqual(len(swept), 2 + 3)
+        self.assertEqual(swept[-3:], [(after, after + 3), (after + 3, after + 5),
+                                      (after + 5, after + 8)])
+        # A bare return that ran is a function, whatever entered it. It
+        # shows no habit, though no call went to it.
+        after, swept = self.doubled(2, reached=True)
+        self.assertEqual(swept, [(after, after + 3), (after + 3, after + 5),
+                                 (after + 5, after + 8)])
 
     def test_second_returns_that_show_late_undo_the_sweep_before_them(self):
         # Nineteen called functions with a second return, and a function

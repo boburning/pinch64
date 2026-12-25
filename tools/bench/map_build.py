@@ -441,13 +441,14 @@ class Section:
         """Whether this code's compiler leaves a second return after a
         function's own. Of the functions that a call gave, that do more
         than return and that end in a bare return, one in `DOUBLED` or
-        more is followed by a bare return that no call goes to."""
+        more is followed by a bare return that no call goes to and that
+        did not run."""
         own = twice = 0
         for start, end in ends.items():
             if self.starts[start][2] in CALLED and end - start > 8 and self.bare(end - 8):
                 own += 1
-                twice += self.bare(end) and (end not in self.starts
-                                               or self.starts[end][2] not in CALLED)
+                twice += self.bare(end) and end not in self.ran_at and (
+                    end not in self.starts or self.starts[end][2] not in CALLED)
         return own >= DOUBLED and twice * DOUBLED >= own
 
     def enters(self, start, end, before, spans):
