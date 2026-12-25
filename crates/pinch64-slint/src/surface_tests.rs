@@ -4441,3 +4441,109 @@ fn update_row_on_home() {
         1
     );
 }
+
+#[test]
+fn open_with_row_on_home() {
+    i_slint_backend_testing::init_no_event_loop();
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    let home = |home| Screen {
+        home,
+        ..Default::default()
+    };
+    ui.set_screen(home(true));
+    let pressed = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = pressed.clone();
+    ui.on_change_open_with(move || count.set(count.get() + 1));
+    ui.show().unwrap();
+    settle();
+    let shown = |text: &str| ElementHandle::find_by_accessible_label(&ui, text).count();
+    let open = "Open N64 files with Pinch64";
+    let stop = "Stop opening N64 files with Pinch64";
+    // Systems without it don't show it.
+    assert_eq!(shown(open), 0);
+    let failed = "Couldn’t change which applications open N64 files. Check the folder /apps";
+    for (state, step, caption, text) in [
+        (OpenWithState::Nowhere, OpenWithStep::Idle, open, ""),
+        (
+            OpenWithState::Nowhere,
+            OpenWithStep::Working,
+            "Changing how N64 files open…",
+            "",
+        ),
+        (
+            OpenWithState::This,
+            OpenWithStep::Opens,
+            stop,
+            "Your file manager now opens N64 files (.z64, .n64 and .v64) with Pinch64.",
+        ),
+        (
+            OpenWithState::This,
+            OpenWithStep::Offered,
+            stop,
+            "Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). Another application still opens them by default.",
+        ),
+        (
+            OpenWithState::Nowhere,
+            OpenWithStep::Removed,
+            open,
+            "Your file manager no longer lists Pinch64 for N64 files.",
+        ),
+        (
+            OpenWithState::Nowhere,
+            OpenWithStep::NoTools,
+            open,
+            "Nothing was changed, because system tools are missing. Install desktop-file-utils and GLib’s gio command, then try again.",
+        ),
+        (
+            OpenWithState::Nowhere,
+            OpenWithStep::DefaultNotKept,
+            open,
+            "Pinch64 wasn’t added, because the application that opens N64 files now wouldn’t have stayed the default.",
+        ),
+        (
+            OpenWithState::Nowhere,
+            OpenWithStep::Refused,
+            open,
+            "Your desktop doesn’t accept Pinch64 for N64 files. This can come from removing it from “Open with” before.",
+        ),
+        (
+            OpenWithState::Other,
+            OpenWithStep::Changed,
+            "Open N64 files with this Pinch64",
+            "Nothing was changed. Another Pinch64 window changed this in the meantime, so check the button and choose again if you like.",
+        ),
+        (
+            OpenWithState::Other,
+            OpenWithStep::Failed,
+            "Open N64 files with this Pinch64",
+            failed,
+        ),
+    ] {
+        ui.set_open_with(OpenWithView {
+            state,
+            step,
+            folder: "/apps".into(),
+        });
+        settle();
+        pressed.set(0);
+        let row = button(&ui, caption);
+        // A second voice beside the announcement.
+        assert_eq!(row.accessible_description().unwrap(), "");
+        row.invoke_accessible_default_action();
+        assert_eq!(pressed.get(), 1, "{caption}");
+        if !text.is_empty() {
+            // The line and its announcement.
+            assert_eq!(shown(text), 2, "{text}");
+        }
+    }
+    // It stays on Home after a game, but isn't said again.
+    ui.set_screen(home(false));
+    settle();
+    assert_eq!(shown(failed), 0);
+    ui.set_screen(home(true));
+    settle();
+    assert_eq!(shown(failed), 1);
+}

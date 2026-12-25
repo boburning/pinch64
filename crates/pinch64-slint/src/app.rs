@@ -37,8 +37,10 @@ mod keyboard;
 mod launch;
 mod library;
 pub(crate) mod menu;
+mod open_with;
 mod pointer;
 mod progress;
+mod question;
 mod quick;
 mod recent;
 mod recovery;
@@ -141,6 +143,7 @@ pub struct Desktop {
     recents: recent::Recents,
     rooms: room::Rooms,
     updates: updates::Updates,
+    open_with: open_with::OpenWith,
     /// A listed game is being opened. If it fails, focus goes to Open game.
     listed_open: bool,
 }
@@ -238,6 +241,7 @@ impl Desktop {
         let window_readable = window.readable();
         let library = library::Library::load(&launch.profile, wakeup(ui.as_weak()));
         let recents = recent::Recents::load(&launch.profile, wakeup(ui.as_weak()));
+        let open_with = open_with::OpenWith::new(&launch.profile, launch.portable);
         let profile = recovery::display(&launch.profile);
         // The player must not learn it from the first save that is lost.
         let unwritable =
@@ -294,6 +298,7 @@ impl Desktop {
             recents,
             rooms: room::Rooms::default(),
             updates: updates::Updates::default(),
+            open_with,
             listed_open: false,
         }));
 
@@ -350,6 +355,16 @@ impl Desktop {
                 let mut desktop = state.borrow_mut();
                 if desktop.idle() {
                     desktop.updates.ask(wakeup(ui.as_weak()));
+                    desktop.observe(&ui, false);
+                }
+            }
+        });
+        let (state, window) = weak();
+        ui.on_change_open_with(move || {
+            if let (Some(state), Some(ui)) = (state.upgrade(), window.upgrade()) {
+                let mut desktop = state.borrow_mut();
+                if desktop.idle() {
+                    desktop.open_with.change(wakeup(ui.as_weak()));
                     desktop.observe(&ui, false);
                 }
             }
@@ -1269,6 +1284,7 @@ impl Desktop {
         ));
         self.rest_pointer(ui);
         self.updates.observe();
+        self.open_with.observe();
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {
             // A gamepad moves through Home only while the window has the focus.
@@ -1505,6 +1521,7 @@ impl Desktop {
             ui.set_advance_key(crate::input::speed_label(advance).into());
         }
         self.updates.project(ui);
+        self.open_with.project(ui);
         if self.rooms.project(ui) {
             self.menu.invalidate();
         }

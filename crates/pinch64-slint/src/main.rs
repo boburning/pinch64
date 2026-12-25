@@ -12,6 +12,7 @@ mod failure;
 #[path = "../../pinch64-desktop/tests/support/mod.rs"]
 mod guest;
 mod input;
+mod open_with;
 mod report;
 mod startup;
 #[cfg(all(test, slint_inspection))]
