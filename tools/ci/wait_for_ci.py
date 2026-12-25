@@ -304,8 +304,8 @@ class Progress:
 
     def pending(self, missing):
         waiting = [f"{r['path']} {run_url(r)}" for r in self.runs if r["status"] != "completed"]
-        waiting.extend(f"{name} (not listed)" for name in sorted(missing))
-        message = ", ".join(waiting)
+        waiting.extend(f"{name} (not listed)" for name in missing)
+        message = ", ".join(sorted(waiting))
         if message and message != self.last:
             print(f"Pending: {message}", file=sys.stderr, flush=True)
         self.last = message

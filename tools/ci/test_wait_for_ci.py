@@ -404,6 +404,23 @@ class EarlyEvidence(unittest.TestCase):
             else:
                 self.assertIn("Required passed", ci.wait(self.api, 5, [HEAD], budget))
 
+    def test_pending_changes_only_when_the_evidence_changes(self):
+        # The same two pending workflows can arrive in either order.
+        watch = ci.Progress(self.api, 5, ())
+        player = dict(PENDING, path=".github/workflows/player.yml", id=72)
+        with patch("sys.stderr", new_callable=io.StringIO) as output:
+            watch.runs = [player, PENDING]
+            watch.pending(())
+            watch.runs.reverse()
+            watch.pending(())
+            watch.runs = [PENDING, dict(player, run_attempt=3)]
+            watch.pending(())
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len(lines), 2)
+        first, second = lines
+        self.assertIn("runs/72/attempts/2", first)
+        self.assertIn("runs/72/attempts/3", second)
+
     def test_expected_or_observed_platform_cannot_be_absent_skipped_or_empty(self):
         # #1826 had a failing Windows control even though Required passed.
         player = dict(RUN, path=".github/workflows/windows-player.yml", id=72)
