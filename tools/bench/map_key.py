@@ -47,12 +47,14 @@ tool's:
 - Every start counts. Each function of the map is one reported start,
   whatever it came from. The gated share is of them all. The share for
   each `basis` that the map states, and the share without
-  `call_elsewhere` starts, are reported and not gated.
+  `call_elsewhere` starts, are reported and not gated. Only maps of the
+  builder's version 1 carry such starts.
 - Recall. A key function is found when some reported start matches it.
 - Names. A library function with a name is compared with the name of
   each start that matches it. A name that `map_build.py` generates is
   unknown. Any wrong name fails the check.
-- Modules. This rule is not among those the owner accepted. A start that
+- Modules. The owner accepted this rule on December 25, 2026, with a
+  repeat counted once. A start that
   no function with an address matches is compared with the modules. It
   fits a module function when the image holds each of the function's
   words at the start, where a word with a field may differ in the bits

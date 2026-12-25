@@ -1448,9 +1448,10 @@ These rules are interpretations of the gate. On December 25, 2026 its
 owner accepted that starts are compared by place, that every start
 counts and that the figures per kind are reported and not gated, as
 [recorded on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8066820295).
-That acceptance covers comparison by place. **The module rule below is
-this tool's reading and the owner has not yet accepted it.** The other
-rules are this tool's too:
+On the same day the owner accepted the module rule below, with a repeat
+counted once, as
+[recorded on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8072375844).
+The other rules are this tool's:
 
 - **Place.** A start is compared by its place and not by its address
   alone. A reported start at an address is present in the key when the
@@ -1479,8 +1480,9 @@ rules are this tool's too:
   gives the same figures for each basis, `reported` and `counted`
   included, and `unstated` for functions without one. A share is `null`
   where no start is counted. `without_call_elsewhere` gives it without the
-  `call_elsewhere` starts, which are the reader's rule and not the
-  program's. Both are reported and not gated. Both are `null` when no
+  `call_elsewhere` starts. Only maps of the builder's version 1 carry
+  them: they served the reader's older rule and are in the middle of
+  functions. Both are reported and not gated. Both are `null` when no
   function states a basis.
 - **Recall.** A key function is found when some reported start matches
   it. One with words is not found by a start that holds other words at
