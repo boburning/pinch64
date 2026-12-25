@@ -1128,16 +1128,36 @@ fn a_gamepad_types_a_search() {
     press(&[ScrollUp, Previous, Activate]);
     assert!(!typing());
     assert_eq!(rows(&ui), ["Alpha 2.z64"]);
+    assert_eq!(ui.get_library().selected, 0);
+
+    // Another game takes over the first row, and is the one selected.
+    press(&[Previous, Activate]);
+    ui.global::<crate::Typing>().set_text("beta".into());
+    press(&[ScrollUp, ScrollUp, Previous, Activate]);
+    assert_eq!(rows(&ui), ["Beta.z64"]);
+    assert_eq!(ui.get_library().selected, 0);
+
+    // A question that covers the page keeps the keyboard and its text.
+    press(&[Previous, Activate]);
+    for modal in [true, false] {
+        ui.set_screen(Screen {
+            modal,
+            ..ui.get_screen()
+        });
+        settle();
+        assert_eq!(typing(), !modal);
+    }
+    assert_eq!(text(), "beta");
+    press(&[TogglePause]);
+    assert!(!typing() && ui.get_library().showing);
 
     // Return on a real keyboard still goes from the field to the list.
-    key(&ui, Key::Backtab);
     key(&ui, Key::Return);
     assert!(!typing());
 
     // It goes away with its page.
     press(&[Previous, Activate]);
     assert!(typing());
-    assert_eq!(text(), "a 2");
     ui.invoke_library_action(LibraryAction::Back, 0, ui.get_library().key);
     settle();
     assert!(!typing());

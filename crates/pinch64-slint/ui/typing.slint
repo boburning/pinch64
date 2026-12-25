@@ -31,7 +31,6 @@ export global Typing {
 
 component Cap inherits ReleaseScope {
     in property <string> text;
-    in property <string> name: root.text;
     in property <bool> primary;
     in property <bool> current;
     // How many characters have to fit.
@@ -44,12 +43,12 @@ component Cap inherits ReleaseScope {
     init => { if (self.current) { self.focus(); } }
     changed current => { if (self.current) { self.focus(); } }
     accessible-role: button;
-    accessible-label: root.name;
+    accessible-label: root.text;
     accessible-action-default => { root.cancel(); root.pressed(); }
     private property <bool> down: touch.pressed || root.armed;
     Rectangle {
-        border-width: root.has-focus ? 3px : 1px;
-        border-color: !root.has-focus ? Theme.control-line : root.down ? Theme.selection-text : Theme.control-focus;
+        border-width: root.has-focus && !root.primary ? 3px : 1px;
+        border-color: root.primary ? self.background : !root.has-focus ? Theme.control-line : root.down ? Theme.selection-text : Theme.control-focus;
         border-radius: 6px;
         background: root.down ? Theme.selection : root.primary ? Theme.action : touch.has-hover ? Theme.hover : Theme.raised;
         Text {
@@ -60,6 +59,16 @@ component Cap inherits ReleaseScope {
             horizontal-alignment: center;
             vertical-alignment: center;
             accessible-role: none;
+        }
+        // Inside the fill, as the other primary buttons have it.
+        if root.has-focus && root.primary : Rectangle {
+            x: 2px;
+            y: 2px;
+            width: parent.width - 4px;
+            height: parent.height - 4px;
+            border-radius: 4px;
+            border-width: 2px;
+            border-color: root.down ? Theme.selection-text : Theme.action-text;
         }
     }
     touch := TouchArea {

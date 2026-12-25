@@ -590,7 +590,8 @@ press the bottom face button. Pinch64 shows letters and digits. Move with the
 D-pad, press the bottom face button for each one and choose **Done**. Back or
 **Cancel** leaves the text as it was. The keyboard has no accents or capitals,
 and searches need no capitals. An invitation to a room is too long to type this
-way: paste it, or use **Find a game nearby…**.
+way: paste it, or use **Find a game nearby…**. It also has no brackets, which
+an IPv6 address needs when you give it a port.
 
 On Home, **Gamepads…** lets you set **Pause on disconnect**. To identify,
 move or adjust a gamepad, open **Gamepads…** while paused. Tilt the left

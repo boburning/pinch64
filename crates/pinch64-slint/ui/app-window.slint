@@ -254,10 +254,10 @@ export component AppWindow inherits Window {
     callback folder-action(FolderAction, int, string);
     // The key that is being pressed stands for a gamepad's button.
     in-out property <bool> by-gamepad <=> Typing.by-gamepad;
+    out property <bool> typing: Typing.open && root.text-page && !root.screen.modal && !root.folders.showing;
     // The page with the text field can go away while the keyboard is open.
-    out property <bool> typing: Typing.open && !root.screen.modal && !root.folders.showing
-        && (root.library.showing || root.configuring || root.setting-room);
-    changed typing => { if (!root.typing) { Typing.open = false; } }
+    private property <bool> text-page: root.library.showing || root.configuring || root.setting-room;
+    changed text-page => { if (!root.text-page) { Typing.open = false; } }
     // Newest first. Opening one is like choosing its file again.
     in property <[RecentGame]> recent-games;
     // After Forget, the row to focus, or -2 for Open game, which also takes

@@ -43,6 +43,16 @@ export component SearchField inherits Rectangle {
         if (Typing.kept) {
             input.text = Typing.text;
             root.edited(input.text);
+            root.leaving = true;
+        }
+    }
+    // The page takes in the edit first, as between two real keys.
+    private property <bool> leaving;
+    Timer {
+        interval: 1ms;
+        running: root.leaving;
+        triggered => {
+            root.leaving = false;
             root.leave();
         }
     }
