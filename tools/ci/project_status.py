@@ -332,7 +332,10 @@ def validate_source(issue, data, events):
         if not isinstance(event, dict):
             raise ValueError("Incomplete issue history")
         kind = event.get("event")
-        label = (event.get("label") or {}).get("name")
+        if kind in ("labeled", "unlabeled") and (
+                not isinstance(event.get("label"), dict) or not isinstance(event["label"].get("name"), str)):
+            raise ValueError("Incomplete issue label event")
+        label = event["label"]["name"] if kind in ("labeled", "unlabeled") else None
         if kind not in ("closed", "reopened") and not (
             kind in ("labeled", "unlabeled") and isinstance(label, str) and label.startswith("status:")
         ):

@@ -92,9 +92,14 @@ def history(api, number):
     return api.paginate(f"{issue_path(number)}/events?per_page=100")
 
 
-def checked_history(api, issue):
+def checked_history(api, issue, receipt=None):
     number = issue["number"]
-    return status.validate_source(number, issue, history(api, number))["history"]
+    source = status.validate_source(number, issue, history(api, number))
+    if receipt:
+        if (receipt["project_owner"], receipt["project_number"]) != ("boburning", 3):
+            raise RuntimeError("Acknowledgement belongs to another Project")
+        status.validate_receipt_history(source, receipt)
+    return source["history"]
 
 
 def reopened_event(events):
@@ -341,7 +346,7 @@ def request_status(api, number, phase, wait_seconds=90, sleep=time.sleep):
         raise ValueError("Status requests require an open issue and a supported phase")
     label = "status:" + phase
     receipt = status.read_receipt(api, REPO, number)
-    before = checked_history(api, issue)
+    before = checked_history(api, issue, receipt)
     if label in label_names(issue):
         api.rest(f"{issue_path(number)}/labels/{quote(label, safe='')}", "DELETE")
     api.rest(f"{issue_path(number)}/labels", "POST", {"labels": [label]})
@@ -369,7 +374,7 @@ def request_status(api, number, phase, wait_seconds=90, sleep=time.sleep):
             if receipt.get("label") != label or receipt.get("observed_status") != PHASES[phase]:
                 raise RuntimeError("Request acknowledgement contradicts the requested phase")
             latest = read_issue(api, number)
-            latest_request = status.status_request(checked_history(api, latest), label_names(latest))
+            latest_request = status.status_request(checked_history(api, latest, receipt), label_names(latest))
             if latest["state"] != "open" or not latest_request or latest_request["id"] != request_id:
                 raise RuntimeError("Request was superseded after acknowledgement")
             return {"result": "acknowledged", "event_id": request_id, "receipt": receipt,
@@ -633,7 +638,7 @@ def dispositions(api, number):
     return found
 
 
-def closure_projection(api, number, reason, wait_seconds=0, sleep=time.sleep):
+def closure_projection(api, number, reason, wait_seconds=0, sleep=time.sleep, *, packet=None):
     """Confirm the separate closure projection, including preserved archives."""
     end = time.monotonic() + wait_seconds
     receipt = None
@@ -652,6 +657,9 @@ def closure_projection(api, number, reason, wait_seconds=0, sleep=time.sleep):
             source = None
         if source:
             observed = source["issue"]
+            if packet and (reopened_event(source["history"]) != packet["reopened_event_id"]
+                           or digest(observed.get("body") or "") != packet["body_sha256"]):
+                raise RuntimeError("Issue scope or reopening changed while confirming closure")
             if observed["state"] != "closed" or observed.get("state_reason") != reason:
                 raise RuntimeError("Issue state changed while confirming Project closure")
         covered = False
@@ -698,7 +706,7 @@ def finish(api, number, packet, apply=False, wait_seconds=0):
     if issue["state"] == "closed":
         if len(same) == 1 and issue.get("state_reason") == packet["outcome"]:
             return {"result": "already_closed", "disposition": same[0][0]["html_url"],
-                    "projection": closure_projection(api, number, packet["outcome"], wait_seconds)}
+                    "projection": closure_projection(api, number, packet["outcome"], wait_seconds, packet=packet)}
         raise RuntimeError("Issue was closed outside this finish operation; inspect its disposition")
     delivery = verify_delivery(api, packet)
     close = {"state": "closed", "state_reason": packet["outcome"]}
@@ -737,13 +745,15 @@ def finish(api, number, packet, apply=False, wait_seconds=0):
             or live["state"] != "open" or reopened_event(checked_history(api, live)) != epoch):
         raise RuntimeError("Disposition is conflicting or scope changed; issue was not closed")
     api.rest(issue_path(number), "PATCH", close)
+    # Reject a visible reopening immediately. Let closure_projection wait for
+    # the new close event to become visible before confirming its receipt.
     closed = read_issue(api, number)
     if (closed["state"] != "closed" or closed.get("state_reason") != packet["outcome"]
             or digest(closed.get("body") or "") != expected[0]
-            or reopened_event(checked_history(api, closed)) != epoch):
+            or reopened_event(history(api, number)) != epoch):
         raise RuntimeError("Closure is unconfirmed; inspect without blindly repeating")
     return {"result": "closed", "disposition": comment["html_url"], "reason": packet["outcome"],
-            "projection": closure_projection(api, number, packet["outcome"], wait_seconds)}
+            "projection": closure_projection(api, number, packet["outcome"], wait_seconds, packet=packet)}
 
 
 def search_candidates(api, qualifier, limit, cutoff):
