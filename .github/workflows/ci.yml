@@ -59,7 +59,8 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # A PR cannot authorize omissions with its own selector.
             selector="$RUNNER_TEMP/select_checks.py"
-            if [[ "$(git rev-list -1 --parents HEAD)" != "$GITHUB_SHA $PR_BASE $PR_HEAD" ]] ||
+            if [[ "$GITHUB_BASE_REF" != main ||
+                  "$(git rev-list -1 --parents HEAD)" != "$GITHUB_SHA $PR_BASE $PR_HEAD" ]] ||
                ! git cat-file blob "$PR_BASE:tools/ci/select_checks.py" > "$selector"; then
               echo "Cannot confirm the merge and base selector. Running all native checks."
               echo "native=true" >> "$GITHUB_OUTPUT"

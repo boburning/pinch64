@@ -54,14 +54,28 @@ def distribution(samples):
     return result
 
 
-def ci_jobs():
-    """Read the trusted checkout's literal job names and native conditions."""
-    source = (ROOT / ci.CI).read_text(encoding="utf-8")
+def ci_jobs(sha=None):
+    """Inspect the workflow as data, never execute selector or PR code."""
+    if sha is None:
+        source = (ROOT / ci.CI).read_text(encoding="utf-8")
+    else:
+        source = subprocess.check_output(
+            ["git", "--no-replace-objects", "cat-file", "blob", f"{sha}:{ci.CI}"],
+            cwd=ROOT, text=True, encoding="utf-8", timeout=10)
     blocks = re.split(r"^  ([\w-]+):\n", source.partition("\njobs:\n")[2], flags=re.M)
-    names, native = {}, set()
+    names, commands, native = {}, {}, set()
     for key, body in zip(blocks[1::2], blocks[2::2]):
         name, = re.findall(r"^    name: ([\w -]+)$", body, re.M)
         names[key] = name
+        # Step names travel in the jobs API. Ignore conditionals (including
+        # Renovate and shadow markers), require the unconditional commands.
+        commands[name] = set()
+        for step in body.split("\n      - name: ")[1:]:
+            label = step.splitlines()[0]
+            if "\n        run:" in step and "\n        if:" not in step:
+                commands[name].add(label)
+        if not commands[name]:
+            raise ValueError(f"Inspect {name} command names in ci.yml")
         if "\n    if: needs.scope.outputs.native != 'false'\n" in body:
             native.add(name)
     needs, = re.findall(r"^    needs: \[([\w, -]+)\]$", source, re.M)
@@ -69,7 +83,7 @@ def ci_jobs():
             or set(needs.split(", ")) != set(names) - {"required"}
             or len(set(names.values())) != len(names)):
         raise ValueError("Unexpected ci.yml layout; inspect the trusted workflow")
-    return set(names.values()), native, names["scope"]
+    return commands, native, names["scope"]
 
 
 def classify(row, jobs, steps, contract):
@@ -80,8 +94,10 @@ def classify(row, jobs, steps, contract):
     if row["path"] == ci.CI and row["event"] == "pull_request":
         shadow = [s for j, s in steps if j["name"] == selector and s["name"].startswith(SHADOW)]
         row["shadow"] = "ambiguous" if shadow else "absent"
-        if len(shadow) == 1:
-            row["shadow"] = shadow[0]["name"][len(SHADOW):]
+        if len(shadow) == 1 and shadow[0]["conclusion"] == "success":
+            label = shadow[0]["name"][len(SHADOW):]
+            if label in ("site", "tool", "full", "existing", "unknown"):
+                row["shadow"] = label
     if row["run_attempt"] != 1:
         row["limit"] = "rerun"
         return
@@ -89,14 +105,20 @@ def classify(row, jobs, steps, contract):
     names = {j["name"] for j in jobs}
     skipped = {j["name"] for j in jobs if j["conclusion"] == "skipped"}
     if row["path"] == ci.CI:
-        if names != expected or skipped not in (set(), native) or len(jobs) != len(names):
+        if names != expected.keys() or skipped not in (set(), native) or len(jobs) != len(names):
             row["limit"] = "unexpected job set"
-        elif shadow and (shadow[0]["conclusion"] != "success"
-                         or row["shadow"] not in ("site", "tool", "full", "existing", "unknown")
-                         or (row["shadow"] == "existing") != bool(skipped)):
+        elif shadow and (row["shadow"] == "ambiguous" or (row["shadow"] == "existing") != bool(skipped)):
             row["limit"] = "shadow and executed scope differ"
         else:
             row["scope"] = "reduced" if skipped else "full"
+            if row["state"] == "success":
+                for job in jobs:
+                    if job["name"] in skipped:
+                        continue
+                    passed = Counter(s["name"] for s in job.get("steps") or ()
+                                     if s["conclusion"] == "success")
+                    if any(passed[name] != 1 for name in expected[job["name"]]):
+                        row["limit"] = "missing or ambiguous CI command"
         if shadow or "limit" in row:
             row["jobs"] = {j["name"]: j["conclusion"] for j in jobs}
     elif row["path"] == ".github/workflows/windows-player.yml":
@@ -106,6 +128,15 @@ def classify(row, jobs, steps, contract):
             row["scope"] = modes[0]
         elif row["state"] == "success":
             row["limit"] = "unclear Windows player mode"
+    elif row["path"] == ".github/workflows/windows-session.yml":
+        # Keep any development comparison separate from ordinary sessions.
+        labels = {s["name"] for _, s in steps if s["conclusion"] == "success"}
+        if "Exercise the Windows development player alongside qualification" in labels:
+            row["scope"] = "session with development comparison"
+        elif "No Windows session changes" in labels:
+            row["scope"] = "no session work"
+        else:
+            row["scope"] = "session"
     else:
         # Name the actually executed platform jobs, without copying trigger rules.
         row["scope"] = ", ".join(sorted(names - skipped))
@@ -126,6 +157,7 @@ def observe(run, jobs, contract):
     row = {k: run[k] for k in ("event", "path", "head_branch", "head_sha", "id",
                                "run_attempt", "created_at")}
     row.update(state=state, work=sum(t or 0 for t in work), untimed=work.count(None),
+               head_repo=(run.get("head_repository") or {}).get("node_id"),
                same_head_prs=[(p["number"], p["base"]["ref"]) for p in run["pull_requests"]
                               if p["head"]["sha"] == run["head_sha"]],
                queue=[seconds(j["created_at"], j["started_at"]) for j in active],
@@ -154,7 +186,10 @@ def observe(run, jobs, contract):
             stamp = max(j["completed_at"] for j in final)
             if seconds(run["created_at"], stamp) is None:
                 raise ValueError(f"Invalid completion for {run['id']}")
-            row["completed_at"] = stamp
+            if any(j["completed_at"] > stamp for j in active):
+                row["limit"] = "Required completed before its dependencies"
+            else:
+                row["completed_at"] = stamp
     return row
 
 
@@ -207,11 +242,13 @@ def deliveries(rows, merges, history):
                                 "no unambiguous covering success in sample")
         # A deleted or reused branch can have no association or a newer head's
         # PR. Keep this proxy separate from historical verification.
+        repo = (pr.get("headRepository") or {}).get("id")
         batch = [r for r in rows if r["event"] == "pull_request" and
                  r["head_sha"] == pr["headRefOid"] and r["head_branch"] == pr["headRefName"]
                  and pr["createdAt"] <= r["created_at"] <= merged]
         paths = {r["path"] for r in batch}
-        if (ci.CI in paths and len(batch) == len(paths)
+        if (repo and ci.CI in paths and len(batch) == len(paths)
+                and all(r["head_repo"] == repo for r in batch)
                 and all(not r["same_head_prs"] or r["same_head_prs"] == [(pr["number"], "main")]
                         for r in batch)
                 and all(r["completed_at"] and r["completed_at"] <= merged for r in batch)):
@@ -262,11 +299,11 @@ def collect(api, window, main_only=False):
     merges = json.loads(subprocess.check_output([
         "gh", "pr", "list", "--repo", "github.com/" + ci.REPO, "--base", "main", "--state", "merged",
         "--search", "merged:" + window, "--limit", "1000", "--json",
-        "number,createdAt,mergedAt,headRefName,headRefOid,mergeCommit",
+        "number,createdAt,mergedAt,headRefName,headRefOid,headRepository,mergeCommit",
     ], timeout=90))
     if len(merges) >= 1000 or len({p["number"] for p in merges}) != len(merges):
         raise ValueError("Too many or duplicate PRs; narrow the time window")
-    contract = ci_jobs()
+    checkout, integrated = ci_jobs(), set(history)
     rows = []
     events = ["push&branch=main"] if main_only else ["pull_request", "push&branch=main"]
     for event in events:
@@ -276,6 +313,11 @@ def collect(api, window, main_only=False):
                     or r["event"] == "push" and r["head_branch"] != "main"):
                 raise ValueError(f"Unexpected run {r['id']}")
             jobs = api.get(f"actions/runs/{r['id']}/jobs?filter=all&per_page=100")
+            # The accepted push may predate today's required steps. Use only
+            # a verified first-parent revision. A PR cannot set its own scope.
+            contract = checkout
+            if r["path"] == ci.CI and r["event"] == "push" and r["head_sha"] in integrated:
+                contract = ci_jobs(r["head_sha"])
             rows.append(observe(r, ci.records(jobs, "jobs", f"jobs for {r['id']}"), contract))
     return summary(rows, merges, history)
 

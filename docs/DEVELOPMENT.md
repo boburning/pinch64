@@ -1042,9 +1042,9 @@ kinds of complete tested merge diff.
   The [site tests](../tools/site/test_build.py) validate and render the live
   inventory. Mixing an inventory edit with any other change runs full CI.
 
-For PRs, the selection step checks the tested merge and both parents against
-the event, then runs the base commit's selector. If it cannot confirm those
-inputs it requests all native checks. A change to CI itself still needs
+For PRs to `main`, the selection step checks the tested merge and both parents
+against the event, then runs the base commit's selector. If it cannot confirm those
+inputs, or for a different base, it requests all native checks. CI changes need
 independent review against the accepted base contract.
 
 The **Shadow native checks** step records a comparison only. On a PR,
@@ -1773,18 +1773,44 @@ with interpolated P90 from ten observations and P95 from twenty.
 - Compare first failed steps with last jobs. The report separates successful
   first attempts by observed job scope and Windows player step. Check `inspect`
   for failures, reruns, incomplete results and site/tool shadow proposals.
-  Expected CI jobs come from this checkout's workflow. Job metadata alone
-  cannot prove which individual tests ran.
+  For integrated pushes, the report reads expected CI jobs and unconditional
+  commands from the workflow at that main revision. PRs use the trusted
+  checkout, so inspect differences across workflow changes. Job metadata
+  alone cannot prove which individual tests ran.
 - For PRs merged in the window, `lead` starts at PR creation. `observed` spans
   successful final-head workflows seen before merge. `residual` runs from
   their last completion to merge and can include pauses and coordination.
-  A deleted or reused branch can leave only an exact head and branch match
+  A deleted or reused branch can leave only a repository, head and branch match
   (`linked: false`). This cannot establish review time or platform completeness.
 - `delay` ends at the first observed successful main CI completion containing
   the squash on the live tip's first-parent chain. An unavailable or ambiguous
   result, rerun or window boundary can leave coverage pending. Check the
   actual source and attempt with the [waiter](#wait-for-ci) for delivery.
   No timing report grants merge or release authority.
+
+### Native selection comparison
+
+Keep the comparison nonblocking for at least fourteen days after deployment.
+At the first review on **2027-01-08 UTC**, or later if deployment moves,
+the implementation owner or acknowledged successor uses the existing PR
+and the on-demand report above. No new schedule or per-PR record is needed.
+
+- Separate `site` and `tool`. For each proposal, inspect the complete tested
+  merge, all consumers, the attempt's job outcomes and actual test names.
+  A native failure omitted by a proposal needs investigation even if the
+  smaller set passed. Missing observations, cancellations, reruns and unknown
+  scope cannot support adoption.
+- Exercise at least one clean and one adverse case per proposed class. For
+  example, leave an unknown token in an otherwise complete template or let a
+  later code load explain an earlier fetch. Require the relevant suite to
+  detect it. Check that mixed, shared, fixture, feature and selector edits
+  still demand the full suite. Inspect the graph again if a consumer changes.
+- Keep full checks for sparse or conflicting evidence. Stop on a missed
+  consumer, unexpected skip, lost failure or unexplained identity change.
+  Remove the implicated proposal or the comparison step and leave the base
+  guard in place. Any actual omission needs a separate owner decision,
+  independent review and a guarded change. Compare latency and total work
+  on like scopes before setting a target.
 
 ### Project-state pilot and expansion gates
 

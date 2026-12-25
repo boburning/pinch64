@@ -121,7 +121,8 @@ class Selection(unittest.TestCase):
             with tempfile.TemporaryDirectory() as temp:
                 output = Path(temp) / "out"
                 env = dict(os.environ, GITHUB_EVENT_NAME="pull_request", GITHUB_SHA=sha,
-                           PR_BASE=base, PR_HEAD=head, RUNNER_TEMP=temp, GITHUB_OUTPUT=str(output))
+                           GITHUB_BASE_REF="main", PR_BASE=base, PR_HEAD=head,
+                           RUNNER_TEMP=temp, GITHUB_OUTPUT=str(output))
                 env.update(overrides)
                 subprocess.run(
                     ["bash", "-eo", "pipefail", "-c", workflow_script("Select native checks")],
@@ -137,6 +138,7 @@ class Selection(unittest.TestCase):
         self.write("README.md", "prose")
         self.commit()
         self.assertEqual(scope(), ["native=false", "shadow=existing"])
+        self.assertEqual(scope(GITHUB_BASE_REF="other"), ["native=true"])
         for key in ("GITHUB_SHA", "PR_BASE", "PR_HEAD"):
             with self.subTest(key=key):
                 self.assertEqual(scope(**{key: "a" * 40}), ["native=true"])
