@@ -401,6 +401,10 @@ class RouteCompare(unittest.TestCase):
         # Sooner inside the window is within, as without the option.
         near = self.judge(run(), run(star=880), "--earlier")
         self.assertEqual(self.verdicts(near)["star"], (-20, "within"))
+        self.assertEqual(self.verdicts(self.judge(run(), run(star=870), "--earlier"))["star"],
+                         (-30, "within"))
+        self.assertEqual(self.verdicts(self.judge(run(), run(star=869), "--earlier"))["star"],
+                         (-31, "earlier"))
         self.counts(near, judged=4, within=4, earlier=0)
         # Later is held to the window still.
         late = self.judge(run(), run(star=600, flag=1531), "--earlier")
@@ -422,6 +426,18 @@ class RouteCompare(unittest.TestCase):
         # Two actions that the candidate has at one request have not changed order.
         level = self.judge(run(), run(star=650, door=650, flag=1000), "--earlier")
         self.assertEqual((level["verdict"], level["counts"]["order_inversions"]), ("pass", 0))
+
+    def test_earlier_fails_an_action_the_candidate_had_at_arming(self):
+        # The star is armed at 101, after the title. Matched there, its
+        # picture was already showing: sooner by 799 says nothing.
+        stale = run(star=101)
+        result = self.judge(run(), stale, "--earlier")
+        self.assertEqual(self.verdicts(result)["star"], (-799, "earlier"))
+        self.assertEqual(result["failures"], ["earlier_at_arming"])
+        self.assertEqual(self.judge(run(), stale)["failures"], ["outside_window"])
+        # At arming and inside the window is reported and passes, as without the option.
+        near = self.judge(run(star=120), stale, "--earlier")
+        self.assertEqual((near["verdict"], near["counts"]["at_arming"]), ("pass", 1))
 
     def test_earlier_shows_in_the_counts_line_and_the_table(self):
         fast = run(star=600, door=800, flag=1000)

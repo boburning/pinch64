@@ -24,11 +24,12 @@ request, whose request is no time to align at.
 `--earlier` is for a candidate that is meant to run faster. An action may
 then come any number of requests sooner than the reference, a later one
 must still be within the window, and a pair of actions that changed order
-fails the comparison.
+fails the comparison. So does an action that is sooner than the window
+and that the candidate matched at its armed request.
 
-Reported and never judged: the aligned difference in ticks, pairs of
-actions that changed order unless `--earlier` is given, launch settings that differ between the runs,
-and `at_arming`, an action matched at its armed request, whose picture was
+Reported and never judged: the aligned difference in ticks, launch
+settings that differ between the runs, pairs of actions that changed
+order unless `--earlier` is given, and `at_arming`, an action matched at its armed request, whose picture was
 already showing, so that its request says when it was armed and not when
 the picture appeared.
 
@@ -494,6 +495,9 @@ def compare(reference, candidate, align, window, same_actions=False, earlier=Fal
         ("alignment_at_arming", at < len(pairs) and rows[at]["at_arming"] is not None),
         ("outside_window", counts["outside"]),
         ("order_changed", earlier and swapped),
+        # Sooner than the window only because its picture was showing when it was armed.
+        ("earlier_at_arming", any(row["verdict"] == "earlier" and
+                                  row["at_arming"] in ("candidate", "both") for row in rows)),
         ("not_reached", counts["not_reached"]),
         ("reference_missing", counts["reference_missing"]),
         ("nothing_judged", aligned and not counts["judged"]),
