@@ -1178,6 +1178,16 @@ python3 -I tools/bench/map_build.py --out "$work/MAP.toml" IMAGE.z64 \
   "$work/first.retire.json" "$work/second.retire.json"
 ```
 
+`--no-sweep` lists no start that only the sweep below gives. Every start
+then comes from a call or from retired code. A sweep's starts are guesses
+about code that did not run: on the libdragon control 1 of 72 was absent
+from the ELF's functions, and far more are where a compiler leaves dead
+code, or where the image is a memory dump with data and stale code
+between functions. Without the sweep the same control lists 185 starts,
+none absent, finds 185 of the key's 268 functions instead of 256, and
+its record's share is the same. Code that first runs on another route is
+then outside the map unless a call in mapped code names it.
+
 It serves gate A1 of the
 [native builds proposal](../../docs/audits/2026-12-22-native-builds-proposal.md)
 and [#1890](https://github.com/boburning/pinch64/issues/1890). It works
@@ -1224,8 +1234,9 @@ from retire records alone, before the bus log of that issue exists.
     that ran other code at that address. The reader excludes a function
     by a call target's address, whatever ran there. Only a function that
     holds a retired word which a rule above placed in its section is
-    split so. Excluding another costs only what `inside_unplaced`
-    counts there: common words that ran elsewhere at its addresses.
+    split so. Excluding another costs only common words that ran
+    elsewhere at its addresses and that no rule placed: the reader
+    then counts them as `excluded`.
   - `retired`: the first word of retired code that no function holds. It
     goes when a function with another basis comes to hold it.
   - `after_function`: found by the sweep below.
@@ -1289,7 +1300,7 @@ the reader prints them. `inside_unplaced` is the part that no rule above placed:
 word that the image also holds where a function of the map lies. A large
 value means the map is credited for code it does not describe. `settled`
 is `false` when the build stopped after 200 rounds of sweeping with more
-to find.
+to find. `swept` is `false` with `--no-sweep`.
 
 Known limits:
 

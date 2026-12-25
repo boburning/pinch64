@@ -1267,6 +1267,24 @@ fn the_builder_finds_the_functions_of_compiled_code() {
     assert_eq!(status, 0, "{share}");
     assert_eq!(share["image"], "derived, unverified");
     assert_eq!(share["functions"]["excluded"], 0, "{share}");
+
+    // Without the sweep every start comes from a call or from retired
+    // code. None is then absent from the key, fewer of the key's
+    // functions are found, and the record's share is the same: the
+    // sweep adds only code that did not run.
+    let bare = scratch.0.join("bare.toml");
+    let unswept = map_build(&["--derived-image", "--no-sweep"], &elf, &[&file], &bare).unwrap();
+    assert_eq!(unswept["swept"], false);
+    assert_eq!(unswept["functions"]["after_function"], 0);
+    assert_eq!(unswept["own_records"], summary["own_records"]);
+    let starts: Vec<_> = built_functions(&std::fs::read_to_string(&bare).unwrap())
+        .into_iter()
+        .map(|function| function.1)
+        .filter(|start| (first..=last).contains(start))
+        .collect();
+    // At the time of writing 185 starts, all in the key's 268.
+    assert!(starts.len() >= 150, "{}", starts.len());
+    assert!(starts.iter().all(|start| key.contains_key(start)));
 }
 
 /// Run `tools/bench/explore.py`: its exit status, output and errors, or

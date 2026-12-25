@@ -686,10 +686,12 @@ def sweep(sections):
             last = min(last, BOOT_END - delta)
         if not section.twice and section.doubled(found):
             # The second returns show only now. What the sweep gave
-            # before did not know of them: it is swept again.
+            # before did not know of them, nor did the starts that its
+            # functions gave: they go, and it is swept again.
             section.twice = True
             for start in [start for start, basis in section.starts.items()
-                          if basis[2] == "after_function"]:
+                          if basis[2] in ("after_function", "call_elsewhere")
+                          or basis[1:] == (False, "call_in_code")]:
                 del section.starts[start]
                 section.functions.pop(start, None)
                 section.done.pop(start, None)
@@ -792,7 +794,7 @@ def split(sections, addresses):
     middle of a function, so only a function that holds a retired word
     which a rule placed in this section is split. Excluding another
     costs only the credit for common words that ran elsewhere at its
-    addresses, which the map does not describe: `inside_unplaced`.
+    addresses, which no rule placed: they are then `excluded`.
     """
     added = False
     for section in sections:
@@ -874,8 +876,9 @@ def render(sections):
     return "".join(text), listed
 
 
-def build(values, data, derived=False):
-    """The map of `data` from the retire records `values`, and its counts."""
+def build(values, data, derived=False, swept=True):
+    """The map of `data` from the retire records `values`, and its counts.
+    Without `swept` no start comes from the sweep."""
     data = share["big_endian"](data)
     digest = hashlib.sha256(data).hexdigest()
     counts, targets, skipped, cartridge = read_records(values, digest, derived)
@@ -899,7 +902,7 @@ def build(values, data, derived=False):
     addresses = sorted({pc for pc, _ in targets})
     grow(sections)
     rounds = 0
-    while rounds < ROUNDS and (sweep(sections) or split(sections, addresses)):
+    while rounds < ROUNDS and ((swept and sweep(sections)) or split(sections, addresses)):
         grow(sections)
         rounds += 1
     text, listed = render(sections)
@@ -930,6 +933,7 @@ def build(values, data, derived=False):
         "weak_placements": weak,
         # Whether sweeping stopped because nothing more was found.
         "settled": rounds < ROUNDS,
+        "swept": swept,
         "call_targets": {"recorded": len(targets), "unplaced": unplaced_targets},
         "sections": {"mapped": len({id(section) for section, *_ in listed}),
                      "relocated": len({id(section) for section, *_ in listed if section.relocs})},
@@ -958,6 +962,9 @@ def main():
     parser.add_argument("--derived-image", action="store_true",
                         help="map an image that is not the cartridge the records name; "
                              "nothing verifies how it was derived")
+    parser.add_argument("--no-sweep", action="store_true",
+                        help="list no start that only the sweep gives: every start then "
+                             "comes from a call or from retired code")
     parser.add_argument("image", type=Path, metavar="IMAGE")
     parser.add_argument("records", type=Path, nargs="+", metavar="RECORD.json")
     args = parser.parse_args()
@@ -974,7 +981,7 @@ def main():
                 values.append(routes["load"](path))
             except Refusal as error:
                 raise Refusal(f"record: {error}") from None
-        text, summary = build(values, data, args.derived_image)
+        text, summary = build(values, data, args.derived_image, not args.no_sweep)
         try:
             with open(args.out, "x", encoding="utf-8") as file:
                 file.write(text)

@@ -741,6 +741,18 @@ class CommandLine(unittest.TestCase):
             self.assertNotIn("private", done.stdout)
             self.assertNotIn("func_", done.stdout)
             self.assertEqual(len(functions(out.read_text())[0][2]), 4)
+            self.assertIs(summary["swept"], True)
+            # Without the sweep h, which nothing names, is no function.
+            bare = folder / "private-bare.toml"
+            done = self.run_tool("--no-sweep", "--out", bare, folder / "private-game.z64",
+                                 folder / "private.json")
+            self.assertEqual((done.returncode, done.stderr), (0, ""))
+            summary = json.loads(done.stdout)
+            self.assertEqual((summary["swept"], summary["functions"]["after_function"],
+                              summary["own_records"]["share"]), (False, 0, "1/1"))
+            self.assertEqual(functions(bare.read_text())[0][2], [
+                (0, 10, "inferred", "retired"), (10, 17, "observed", "call"),
+                (17, 20, "inferred", "call_in_code")])
             # The map is not written twice, and a missing input is named
             # by its role alone.
             again = self.run_tool("--out", out, folder / "private-game.z64",
