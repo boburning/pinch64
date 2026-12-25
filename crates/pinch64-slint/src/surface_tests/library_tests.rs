@@ -1010,3 +1010,62 @@ fn a_gamepad_opens_a_file_from_home_and_from_game_setup() {
 
     app::Desktop::finish(app).unwrap();
 }
+
+#[test]
+fn a_gamepad_saves_a_report_in_the_folder_it_chooses() {
+    use crate::{FolderStatus, ReportAction, ReportStep};
+    use pinch64_player::{MenuCommand, Pending, Phase};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let folder = directory.path().join("reports");
+    std::fs::create_dir(&profile).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    pinch64_player::save_folder(&profile, &folder, None).unwrap();
+    let (ui, app) = connect(&profile);
+    let press = |command| {
+        app::menu::navigate(&ui, Phase::Home, Pending::None, vec![command]);
+        settle();
+    };
+    ui.invoke_report_action(ReportAction::Show, "".into());
+    // The first report hashes this large test program.
+    let start = std::time::Instant::now();
+    while ui.get_report().step == ReportStep::Preparing {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        ui.invoke_observe(false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(ui.get_report().step, ReportStep::Preview);
+    settle();
+    // Close report has the focus first, and Save report follows.
+    press(MenuCommand::Next);
+    for (cancel, name) in [
+        (true, ""),
+        (false, "Pinch64-report.json"),
+        (false, "Pinch64-report-2.json"),
+    ] {
+        press(MenuCommand::Activate);
+        until(&ui, "the folder is read", || {
+            ui.get_folders().showing && ui.get_folders().status == FolderStatus::Ready
+        });
+        assert_eq!(ui.get_folders().folder, folder.to_str().unwrap());
+        if cancel {
+            press(MenuCommand::TogglePause);
+            assert_eq!(ui.get_report().step, ReportStep::NoSelection);
+            continue;
+        }
+        for _ in 0..4 {
+            press(MenuCommand::Next);
+        }
+        press(MenuCommand::Activate);
+        until(&ui, "the report is saved", || {
+            ui.get_report().step == ReportStep::Saved
+        });
+        assert!(shows(&ui, &format!("Report saved as {name}.")));
+        let saved = std::fs::read_to_string(folder.join(name)).unwrap();
+        assert_eq!(ui.get_report().content.as_str(), saved);
+    }
+    assert_eq!(folder.read_dir().unwrap().count(), 2);
+    app::Desktop::finish(app).unwrap();
+}

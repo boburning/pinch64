@@ -61,7 +61,7 @@ fn report_controls(ui: &AppWindow) {
         ui.set_report(ReportView {
             step,
             content: "{}".into(),
-            return_focus: false,
+            ..Default::default()
         });
         inside(ui, "Close report");
         inside(ui, "Save report…");
