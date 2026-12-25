@@ -28,5 +28,6 @@ earlier verdict still covers any harmless edits.
 ## Integration and handoff
 
 Record the guarded head, verified merge commit, integration result, and cleanup.
-Update outstanding acceptance in any owning issue and use its PR cross-reference
-to point to delivery evidence.
+Record the [acceptance disposition](https://github.com/boburning/pinch64/blob/main/docs/DEVELOPMENT.md#finish-the-claimed-outcome)
+in each owning issue and use its PR cross-reference to point to delivery evidence.
+Keep unmet criteria open after merge.

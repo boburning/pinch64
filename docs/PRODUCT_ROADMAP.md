@@ -31,11 +31,10 @@ and its evidence limits explicit.
 | Improve execution in parallel | Follow [the time lost during play](IMPLEMENTATION_PLAN.md#gameplay-efficiency). Favor changes that help several games or make a larger improvement possible. Test the unchanged candidate on an unfamiliar engine and retain ordinary execution. |
 | Expand after evidence | Qualify fixed native resolution and startup choices first. Spend on higher scales, live changes, shared images or additional platforms when they solve a measured problem and can preserve progress and guest behavior. |
 
-The standalone preview announcement retains its installed-player criteria. On the
-[installed Windows routes](https://github.com/boburning/pinch64/issues/1264#issuecomment-7790917686),
-all three games slowed down and ran short of audio in demanding sections.
-Recheck those sections with real playback after changes to
-[execution and timing](IMPLEMENTATION_PLAN.md#gameplay-efficiency).
+The standalone preview announcement retains its installed-player criteria.
+[#1264](https://github.com/boburning/pinch64/issues/1264) holds the current
+qualification disposition and links the [installed Windows baseline](https://github.com/boburning/pinch64/issues/1264#issuecomment-7790917686).
+Use its remaining checks after changes to [execution and timing](IMPLEMENTATION_PLAN.md#gameplay-efficiency).
 Keep [save, quit, reopen and play on](TESTING.md#ordinary-save-recovery-journey)
 separate from restoring a snapshot. The [preview criteria](IMPLEMENTATION_PLAN.md#december-15-audit-follow-through)
 and the combined PC beta retain their own scope. See the
@@ -62,10 +61,11 @@ only when they can inform a specific decision.
 ## Shared execution direction — December 10, 2026
 
 D29/D30 make emulation, program analysis, recompilation and native technology one
-long-term objective. Current research follows [D33](DECISIONS.md#d33-delivery-boundaries)
-and the [December 23 sequence](IMPLEMENTATION_PLAN.md#december-23-status) under
-existing M6-01/#3 and M6-02/#4 owners. Ordinary Windows/Linux player delivery
-continues alongside it. Preserve
+long-term objective. [D33](DECISIONS.md#d33-delivery-boundaries) and the
+[December 23 scope](IMPLEMENTATION_PLAN.md#december-23-status) bound the authorized research.
+M6-01 [#3](https://github.com/boburning/pinch64/issues/3) and M6-02
+[#4](https://github.com/boburning/pinch64/issues/4) hold current claims, results
+and next checks. Ordinary Windows/Linux player delivery continues alongside it. Preserve
 ordinary cartridge execution, arbitrary covered RSP microcode, suitable shared
 host services and the existing M0–M6 IDs.
 
@@ -135,7 +135,7 @@ must also account for maintenance owners, upstream forks and the runtime/compile
 paths that will coexist, converge, remain diagnostic-only or retire. A permanent
 second runtime is an outcome to justify, not an assumption of the experiment.
 
-The completed Slint migration remains the product foundation. Player controls,
+The Slint desktop player remains the product foundation. Player controls,
 saves, audio/pacing, libretro and packaging continue through existing M4/M5 owners.
 After an adoption decision, qualify an optional native path in those same services,
 initially selected explicitly at launch for supported content and features.
@@ -162,10 +162,8 @@ owners remain the applicable routes for the other lessons.
 ## Frontend direction — December 18, 2026
 
 [D13](DECISIONS.md#d13-frontend-delivery-boundaries) selects a single Slint
-desktop player for Windows and Linux. The
-[frontend](../crates/pinch64-slint/README.md) opens local games, presents
-renderer output and provides the controls for play, pause, progress and per-port
-controller and Pak choices. The [Rust service](../crates/pinch64-player/README.md)
+desktop player for Windows and Linux. Its [guide](../crates/pinch64-slint/README.md)
+owns current setup and controls. The [Rust service](../crates/pinch64-player/README.md)
 owns the session, command results and recovery.
 
 [M4-09 / #370](https://github.com/boburning/pinch64/issues/370) owns the
@@ -181,10 +179,10 @@ and acceptance criteria. Optional library features,
 [RetroAchievements (M6-26)](https://github.com/boburning/pinch64/issues/973)
 and online play remain M6 work.
 
-Use the reference CPU for the standalone player by default. Native CPU builds
-are opt-in comparisons. On x86-64 the SDL desktop diagnostic, libretro and
-Slint player default to [compiled RSP blocks](EXECUTION_STRATEGY.md#rsp-block-compilation)
-for covered work. Record both engines actually used when comparing builds.
+Follow [D33's CPU boundary](DECISIONS.md#d33-delivery-boundaries), the
+[RSP modes](EXECUTION_STRATEGY.md#rsp-block-compilation) and each adapter's
+guide for supported execution modes and defaults. Record both engines
+actually used when comparing builds.
 Keep historical Qt evidence scoped to the tested builds. Verify native input,
 rendering, dialogs and accessibility on the Slint player.
 

@@ -1,46 +1,66 @@
 name: Project status
 
-# Cloud runners can label issues but cannot call the Projects API. A status:*
-# label is a request to move the issue on Project #3; the Project stays the
-# status owner. See docs/DEVELOPMENT.md#project-status-labels.
+# Status labels are event-identified requests. The Project owns delivery state;
+# the bot-owned issue receipt acknowledges attempts without becoming desired state.
 on:
   issues:
     types: [opened, labeled, closed, reopened]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Refresh snapshot, report drift, or explicitly repair one card
+        type: choice
+        options: [snapshot, audit, repair]
+        default: snapshot
+      issue:
+        description: Issue number (required for repair)
+        type: string
+      status:
+        description: Target Project Status (required for repair; Done requires a closed issue)
+        type: string
+      expected_status:
+        description: Observed current Status, missing, or unset (required for repair)
+        type: string
+  schedule:
+    - cron: '43 10 * * 1'
   push:
     branches: [main]
-    paths: [.github/workflows/project-status.yml, tools/ci/project_snapshot.py]
+    paths:
+      - .github/workflows/project-status.yml
+      - tools/ci/project_status.py
+      - tools/ci/project_work.py
+      - tools/ci/project_snapshot.py
 
 permissions:
-  issues: write
+  contents: read
 
-# Serialize label, closure and reopening runs per issue. A newer pending run
-# replaces an older one and reads the live issue state. Unrelated labels use
-# unique groups so they cannot cancel a pending status run.
+# Serialize only writes to the same issue. Replaced pending runs do not lose
+# intent: handlers reread issue history and the acknowledged request identity.
 concurrency:
-  group: project-status-${{ github.event.issue.number }}-${{ (github.event.action == 'closed' || github.event.action == 'reopened' || startsWith(github.event.label.name, 'status:')) && 'status' || github.run_id }}
+  group: project-status-${{ inputs.mode == 'repair' && inputs.issue || github.event.issue.number }}-${{ (inputs.mode == 'repair' || github.event.action == 'closed' || github.event.action == 'reopened' || startsWith(github.event.label.name, 'status:')) && 'status' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   sync:
     name: Sync Project status
-    # A closure can race with a status run that has already read a label the
-    # issue no longer has, so even a label-free closure must reconcile. A
-    # reopened card would otherwise keep Done.
-    if: github.event_name == 'issues' && (github.event.action == 'closed' || github.event.action == 'reopened' || startsWith(github.event.label.name, 'status:'))
+    if: >-
+      (github.event_name == 'issues' && (github.event.action == 'closed' ||
+       github.event.action == 'reopened' || startsWith(github.event.label.name, 'status:'))) ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'repair')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    # PROJECT_TOKEN lives in this environment, which only main may use, so
-    # workflows on other branches cannot read it.
     environment: project-board
+    permissions:
+      contents: read
+      issues: write
     env:
       PROJECT_OWNER: boburning
       PROJECT_NUMBER: 3
       REPO: ${{ github.repository }}
-      ISSUE_NUMBER: ${{ github.event.issue.number }}
-      ISSUE_NODE_ID: ${{ github.event.issue.node_id }}
-      TRIGGER_ACTION: ${{ github.event.action }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Report the Project credential's scope and expiry
         # Reads only response headers, never the token, so a too-broad or
         # soon-expiring credential is visible before it stops synchronization.
@@ -74,196 +94,46 @@ jobs:
             echo "::warning::PROJECT_TOKEN expires on ${expiry}; replace it before then."
           fi
 
-      - name: Reconcile the issue status on the Project
-        shell: bash
+      - name: Apply an issue event
+        if: github.event_name == 'issues'
         env:
           ISSUES_TOKEN: ${{ github.token }}
           PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
-        run: |
-          # $-names inside single quotes below are jq or GraphQL variables (SC2016).
-          set -euo pipefail
+        run: python3 -I tools/ci/project_status.py --summary event
+      - name: Repair an explicitly observed card
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'repair'
+        env:
+          ISSUES_TOKEN: ${{ github.token }}
+          PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+          REPAIR_ISSUE: ${{ inputs.issue }}
+          REPAIR_STATUS: ${{ inputs.status }}
+          EXPECTED_STATUS: ${{ inputs.expected_status }}
+        run: >-
+          python3 -I tools/ci/project_status.py --summary repair
+          --issue "$REPAIR_ISSUE" --status "$REPAIR_STATUS"
+          --expected-status "$EXPECTED_STATUS"
 
-          # Prints the card's Status name, or nothing while it has none.
-          item_status() {
-            # shellcheck disable=SC2016
-            GH_TOKEN="${PROJECT_TOKEN}" gh api graphql -f item="$1" -f query='
-              query($item: ID!) {
-                node(id: $item) {
-                  ... on ProjectV2Item {
-                    fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
-                  }
-                }
-              }' --jq '.data.node.fieldValueByName.name // ""'
-          }
-
-          issue_url="repos/${REPO}/issues/${ISSUE_NUMBER}"
-          issue="$(GH_TOKEN="${ISSUES_TOKEN}" gh api "${issue_url}")"
-          current="$(jq -r '.labels[].name | select(startswith("status:"))' <<<"${issue}")"
-          state="$(jq -er '.state | select(. == "open" or . == "closed")' <<<"${issue}")"
-
-          prune_labels() {
-            while IFS= read -r name; do
-              if [[ -n "${name}" && "${name}" != "${chosen}" ]]; then
-                # shellcheck disable=SC2016
-                encoded="$(jq -rn --arg v "${name}" '$v | @uri')"
-                GH_TOKEN="${ISSUES_TOKEN}" gh api -X DELETE "${issue_url}/labels/${encoded}" > /dev/null
-                echo "Removed status label ${name}."
-              fi
-            done <<<"${current}"
-          }
-
-          chosen=""
-          if [[ "${state}" == "closed" ]]; then
-            option="Done"
-          else
-            # A command substitution stops the step if any history page fails.
-            history="$(GH_TOKEN="${ISSUES_TOKEN}" gh api --paginate "${issue_url}/events?per_page=100" \
-              --jq '.[] | select(.event == "labeled") | .label.name | select(startswith("status:"))')"
-            # A label the history does not list yet may be the newest request,
-            # including one whose pending run a reopening replaced. Fail rather
-            # than choose an older label or prune it.
-            while IFS= read -r name; do
-              if [[ -n "${name}" ]] && ! grep -Fxq -- "${name}" <<<"${history}"; then
-                echo "::error::The label history does not yet include ${name}; re-run this job. If it still fails, remove and re-add the label."
-                exit 1
-              fi
-            done <<<"${current}"
-            while IFS= read -r name; do
-              if [[ -n "${name}" ]] && grep -Fxq -- "${name}" <<<"${current}"; then
-                chosen="${name}"
-              fi
-            done <<<"${history}"
-            case "${chosen}" in
-              status:ready) option="Ready" ;;
-              status:in-progress) option="In progress" ;;
-              status:review) option="Review" ;;
-              status:verification) option="Verification" ;;
-              "")
-                # A reopened issue without a request returns to Backlog rather
-                # than keeping the Done its closure set.
-                if [[ "${TRIGGER_ACTION}" != "reopened" ]]; then
-                  echo "No status label remains on #${ISSUE_NUMBER}; nothing to apply."
-                  exit 0
-                fi
-                option="Backlog"
-                ;;
-              *)
-                echo "::error::Unknown label '${chosen}'. Use status:ready, status:in-progress, status:review, or status:verification."
-                exit 1
-                ;;
-            esac
-          fi
-
-          # shellcheck disable=SC2016
-          project="$(GH_TOKEN="${PROJECT_TOKEN}" gh api graphql \
-            -f owner="${PROJECT_OWNER}" -F number="${PROJECT_NUMBER}" -f query='
-              query($owner: String!, $number: Int!) {
-                user(login: $owner) {
-                  projectV2(number: $number) {
-                    id
-                    field(name: "Status") {
-                      ... on ProjectV2SingleSelectField { id options { id name } }
-                    }
-                  }
-                }
-              }')"
-          project_id="$(jq -r '.data.user.projectV2.id // empty' <<<"${project}")"
-          field_id="$(jq -r '.data.user.projectV2.field.id // empty' <<<"${project}")"
-          # shellcheck disable=SC2016
-          option_id="$(jq -r --arg o "${option}" \
-            '.data.user.projectV2.field.options[]? | select(.name == $o) | .id' <<<"${project}")"
-          if [[ -z "${project_id}" || -z "${field_id}" || -z "${option_id}" ]]; then
-            echo "::error::Project ${PROJECT_NUMBER} has no single-select Status field with option '${option}'."
-            exit 1
-          fi
-
-          # shellcheck disable=SC2016
-          item="$(GH_TOKEN="${PROJECT_TOKEN}" gh api graphql -f issue="${ISSUE_NODE_ID}" -f query='
-              query($issue: ID!) {
-                node(id: $issue) { ... on Issue { projectItems(first: 100, includeArchived: true) { nodes { id isArchived project { id } } } } }
-              }' | jq -c --arg p "${project_id}" '.data.node.projectItems.nodes[]? | select(.project.id == $p)')"
-          item_id="$(jq -r '.id // empty' <<<"${item}")"
-          # An archived card, such as the Dependency Dashboard's, cannot be
-          # updated. Closure and reopening leave it archived; only a status
-          # label restores it.
-          if [[ "$(jq -r '.isArchived // false' <<<"${item}")" == true ]]; then
-            if [[ -z "${chosen}" ]]; then
-              prune_labels
-              echo "The card of #${ISSUE_NUMBER} is archived on Project ${PROJECT_NUMBER}; left unchanged." | tee -a "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            # shellcheck disable=SC2016
-            GH_TOKEN="${PROJECT_TOKEN}" gh api graphql \
-              -f project="${project_id}" -f item="${item_id}" -f query='
-                mutation($project: ID!, $item: ID!) {
-                  unarchiveProjectV2Item(input: {projectId: $project, itemId: $item}) { item { id } }
-                }' > /dev/null
-            echo "Restored the archived card of #${ISSUE_NUMBER}."
-          fi
-          if [[ -z "${item_id}" ]]; then
-            # Enroll a closed issue too, so it holds Done rather than the default
-            # Status that auto-add would give it.
-            # shellcheck disable=SC2016
-            item_id="$(GH_TOKEN="${PROJECT_TOKEN}" gh api graphql \
-              -f project="${project_id}" -f content="${ISSUE_NODE_ID}" -f query='
-                mutation($project: ID!, $content: ID!) {
-                  addProjectV2ItemById(input: {projectId: $project, contentId: $content}) { item { id } }
-                }' --jq '.data.addProjectV2ItemById.item.id // ""')"
-            if [[ "${item_id}" != PVTI_* ]]; then
-              echo "::error::Adding #${ISSUE_NUMBER} to Project ${PROJECT_NUMBER} returned no card."
-              exit 1
-            fi
-          fi
-
-          # The Project's "Item added to project" automation gives a new card its
-          # default Status shortly after an add (by this run or by auto-add). Wait
-          # until that value is visible so it cannot replace the requested Status.
-          # An older card without a Status has no such update pending.
-          # shellcheck disable=SC2016
-          created="$(GH_TOKEN="${PROJECT_TOKEN}" gh api graphql -f item="${item_id}" -f query='
-              query($item: ID!) { node(id: $item) { ... on ProjectV2Item { createdAt } } }' \
-            --jq '.data.node.createdAt // ""')"
-          # An assignment, so an unreadable time stops the step.
-          created_at="$(date -d "${created:?The card has no creation time.}" +%s)"
-          age=$(( $(date +%s) - created_at ))
-          status="$(item_status "${item_id}")"
-          if [[ -z "${status}" ]] && (( age < 300 )); then
-            for _ in {1..30}; do
-              sleep 2
-              status="$(item_status "${item_id}")"
-              if [[ -n "${status}" ]]; then
-                break
-              fi
-            done
-            if [[ -z "${status}" ]]; then
-              echo "::error::The new card has no default Status after 60 seconds, so the Project's item-added automation could still replace this request. Check that automation, then re-run this job."
-              exit 1
-            fi
-          fi
-
-          # shellcheck disable=SC2016
-          GH_TOKEN="${PROJECT_TOKEN}" gh api graphql \
-            -f project="${project_id}" -f item="${item_id}" -f field="${field_id}" -f option="${option_id}" -f query='
-              mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
-                updateProjectV2ItemFieldValue(input: {
-                  projectId: $project, itemId: $item, fieldId: $field,
-                  value: {singleSelectOptionId: $option}
-                }) { projectV2Item { id } }
-              }' > /dev/null
-
-          # Report success only for the Status the Project actually holds.
-          status="$(item_status "${item_id}")"
-          if [[ "${status}" != "${option}" ]]; then
-            if [[ "${state}" == "open" ]] && GH_TOKEN="${ISSUES_TOKEN}" gh api "${issue_url}" --jq '.state' | grep -Fxq closed; then
-              echo "#${ISSUE_NUMBER} closed during this run; its closure run applies Done and removes status labels."
-              exit 0
-            fi
-            echo "::error::Project ${PROJECT_NUMBER} shows '${status:-no Status}' for #${ISSUE_NUMBER} instead of '${option}'. Something else changed the card after this run's update; check the card, then remove and re-add the status label if the request still applies."
-            exit 1
-          fi
-
-          prune_labels
-          echo "Set #${ISSUE_NUMBER} to '${option}' on Project ${PROJECT_NUMBER}." | tee -a "$GITHUB_STEP_SUMMARY"
+  audit:
+    name: Report Project state drift
+    if: >-
+      github.repository == 'boburning/pinch64' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && inputs.mode == 'audit'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Report bounded observations without changing issues or the Project
+        env:
+          ISSUES_TOKEN: ${{ github.token }}
+        run: python3 -I tools/ci/project_work.py audit --limit 200 --summary
 
   snapshot:
     name: Publish Project snapshot
@@ -272,7 +142,8 @@ jobs:
       always() && !cancelled() && github.ref == 'refs/heads/main' &&
       github.repository == 'boburning/pinch64' &&
       (needs.sync.result == 'success' || github.event.action == 'opened' ||
-       github.event_name == 'workflow_dispatch' || github.event_name == 'push')
+       (github.event_name == 'workflow_dispatch' && inputs.mode == 'snapshot') ||
+       github.event_name == 'push')
     concurrency: project-snapshot-publisher
     runs-on: ubuntu-24.04
     timeout-minutes: 5

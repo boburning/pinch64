@@ -29,6 +29,13 @@ the page, counts, labels, links and dated history from those inputs.
 | Package or channel changes | The release owner updates [assets, labels and notes](#application-download-labels) on GitHub Releases. The site selects the corresponding build or download action. |
 | Ordinary code change, issue closure, Project #3 update or guide edit at a stable URL | Update only the source of that information. These changes need no separate website edit or manual refresh. |
 
+Link current development work to Issues and Project #3. Any derived progress
+summary must name its source and observation date, separate accepted outcomes
+from other closure reasons and preserve unknowns. A Done count is a count of
+closed cards, not proof of features or milestone acceptance. Keep strategic
+narrative in its owning guide and compatibility/release claims on the evidence
+path above; a tracking report cannot establish those claims.
+
 ### Review a player answer
 
 Write a self-contained platform note for each tested edition and setup.

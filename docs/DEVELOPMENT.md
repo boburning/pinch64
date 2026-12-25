@@ -347,10 +347,66 @@ alongside its source. Check affected links and examples during
 review, and record runtime evidence in the owning PR or issue with its host,
 workload and limits. Keep historical evidence tied to its original inputs.
 
+Each Status describes the owning issue's scope. One PR can satisfy part of an
+issue or criteria in several issues. Request Review when a candidate is ready
+for independent assessment, return to In progress for required changes, and use
+Verification while integration or acceptance checks remain. Record blockers and
+paused work on the issue. A parent can stay In progress while independent slices
+advance; do not infer its completion from one PR or a count of closed children.
+
 In this pre-release foundation, remove obsolete internal APIs, unused exports,
 superseded paths, and temporary workarounds. Do not retain adapters for hypothetical
 consumers. Preserve accepted functionality and user data; establish explicit
 upgrade/compatibility contracts before durable external releases.
+
+### Task context and updates
+
+Use [project_work.py](../tools/ci/project_work.py) with the runner's existing
+GitHub CLI access for a focused issue view and bounded lifecycle operations.
+For example, `python3 -I tools/ci/project_work.py context 1986` starts with
+the owning issue. Use `--comment ID` or `--pr NUMBER` to select evidence;
+these replace the corresponding automatic pointer or PR discovery, while recent
+issue comments remain included. Run the command with `--help` for its options.
+Start with the
+selected issue, its acceptance, current claims, relevant relationships and
+linked PRs. Read the matching contract section when the work
+needs it. Expand on an incomplete read, conflict or changed scope; routine work
+does not require loading the whole roadmap or every historical comment.
+
+The helper reads or updates existing GitHub records. Its output is an observation,
+not another authority or a completion verdict. Preserve source links, observation
+times, omitted information and access failures when handing it off. A successful
+empty relationship list differs from an unavailable one. Use the issue/PR and
+[Project snapshot](#project-snapshot) through a connector when the CLI is
+unavailable; the same ownership and verification rules apply.
+
+Use `checkpoint` for the existing claim or handoff, with a distinct session and
+a body file. Repeating creation with the same issue, session and body reuses the
+existing record without a write. A different body needs an explicit guarded edit;
+multiple records for the same session need inspection.
+Editing it requires `--comment-id` and `--expected-comment-sha`
+from a fresh read; `--state paused` also requires `--next-check` in UTC.
+`request-status` requests a Project move through the status-label route.
+`finish --example` prints the temporary JSON input shape for an explicit
+disposition. Fill it with current criteria and evidence, then run
+`finish ISSUE --receipt-file PATH` to preview; `--apply` records the disposition
+and closes the issue. Its separate Project closure acknowledgement wait defaults
+to 90 seconds (`--wait` accepts 0–300). An unconfirmed projection needs inspection
+or a retry with the same input, not another completion record. Use the approved
+outcome and evidence under the existing authorization; the switch does not
+replace review or acceptance. `audit` reports discrepancies without changing
+issues or Project fields.
+Inspect the returned result and source links instead of independently posting
+the same checkpoint or completion record again.
+
+Keep claims, checkpoints and acceptance evidence in scoped issue/PR comments.
+Reuse the matching checkpoint when appropriate and preserve links to earlier
+evidence. Before replacing a comment or editing a shared body, reread it and
+preserve concurrent criteria, evidence and other claims. Stop and reassess a
+changed source instead of replaying a stale whole-body replacement. Read-back
+detects an observed mismatch; it does not make an issue-body update a
+transactional lock. Keep one editor for a shared Current work section and link
+the original evidence rather than copying it.
 
 ### Roadmap updates
 
@@ -383,9 +439,11 @@ those requirements or stand in for acceptance evidence.
 
 Check the issue's current scope, relevant claims and open PRs before starting.
 Put your claim in the existing issue or PR with the slice, public branch or
-distinct session name, and remaining blockers. One GitHub assignee may represent
-several sessions. Recheck for overlap after posting, coordinate with the existing
-owner of shared files or interfaces, and request In progress for the owning card
+distinct session name, remaining blockers and a next check or handoff time in UTC.
+Choose that time from the expected work or wait; update it at meaningful work
+boundaries rather than posting heartbeat comments. One GitHub assignee may
+represent several sessions. Recheck for overlap after posting, coordinate with
+the existing owner of shared files or interfaces, and request In progress for the owning card
 with a [status label](#project-status-labels) when it is Ready. Keep an
 in-progress parent available for independent slices.
 Use the existing PR for PR-only work such as routine Renovate updates.
@@ -397,14 +455,19 @@ when a whole issue is a prerequisite. If only part of an issue is required, link
 the accepted behavior and record the remaining gap on its owning issue.
 
 For a long-lived parent, coordinate one editor for a short **Current work**
-section in its body. Link live claims and PRs, the latest evidence relevant to
-acceptance and outstanding blockers. When several deliveries share one checkbox,
-name each affected criterion and link its evidence and remaining check here.
-Keep earlier evidence in its existing threads. On pause or handoff, update
-the claim or PR with the candidate and the next useful action. Check recent
-branch, PR and CI activity before treating a claim as stale. Coordinate
-takeover in the issue, or continue an independent slice while ownership is
-uncertain.
+section in its body. Keep live claim and PR links, unresolved criteria and the
+next useful check there. When several deliveries share a criterion, link its
+evidence and remaining check. Earlier deliveries stay in their original threads;
+do not grow the section into another change log.
+
+On pause or handoff, record the candidate, evidence so far, remaining check and
+who can resume it or what unblocks it. Release a reservation explicitly when
+deferring or abandoning the slice. An overdue next check asks for reconciliation:
+inspect recent branch, PR and CI activity and contact or coordinate with the
+claim owner through the existing issue. Missing public activity cannot prove
+that no local patch exists. Preserve recoverable work and choose an independent
+slice while ownership is uncertain. Neither a comment, label nor elapsed time
+grants an exclusive lock or automatic takeover.
 
 #### Check relationships before claiming work
 
@@ -434,14 +497,28 @@ especially duplicates and work closed as not planned.
 Name the observable result and the check that will prove it in the claim.
 Use `Refs #…` while acceptance remains open. If verification must happen after
 merge, avoid automatic closure and request [Verification](#project-status-labels).
-Record the merged revision, environment and result against each criterion on
-the issue. Distinguish demonstrated, partial, unverified and contradicted
-outcomes in plain language. Reuse results while their assumptions hold.
+After confirming the reviewed candidate's actual merge, reuse the
+[main CI wait](#wait-for-ci) and record the tested commit and covering result.
+Record the revision, environment and result against each affected criterion on
+the issue, linking the PR's review and integration evidence. Distinguish
+demonstrated, partial, unverified and contradicted outcomes in plain language.
+Reuse results while their assumptions hold.
 Recheck affected evidence when the contract, inputs or implementation change.
 For a remaining gap, identify the next check and the runner or
 hardware needed. Once satisfied, close the child as completed, confirm the
 close reason and recheck downstream work. Assess the parent's own criteria
-before closing it, even when every child has closed.
+before closing it, even when every child has closed. A completed investigation
+can have an accepted negative result. Superseded, duplicate or abandoned scope
+needs its own explicit disposition and appropriate close reason; a merged PR or
+green CI alone cannot supply it.
+
+The task helper's finish operation checks mechanical evidence and records the
+implementer's disposition. The implementer still assesses each acceptance
+criterion and confirms that the review covers the delivered candidate. Missing,
+contradictory or inaccessible evidence leaves the work open. Closing one child
+does not close a parent or milestone. Reopen work when evidence contradicts its
+accepted result, preserve the original record and state which criterion is open
+again. Reassess only the dependent outcomes that relied on it.
 
 If a write times out, reread the affected state before retrying. Confirm
 relationship edits from both ends. If access is missing, hand off the issue
@@ -470,24 +547,55 @@ The `Project status` workflow lets runners without Projects API access move an
 issue on the Project. Adding `status:ready`, `status:in-progress`, `status:review`,
 or `status:verification` to an issue sets the matching Project Status, adds the
 issue to the Project if needed, and removes the issue's other `status:*` labels;
-the newest remaining status label wins. Labels on pull requests have no effect.
-The Project owns status. To repeat a request whose label is already present,
-remove and re-add it. Backlog and Done have no labels.
+each new labeling event identifies a request. Labels on pull requests have no
+effect. The Project owns status. To make a new request whose label is already
+present, remove and re-add it. Backlog and Done have no labels.
 
-The remaining label is the last applied request. For observed values without
-Project access, read the [Project snapshot](#project-snapshot). Request moves
-through labels even when you can edit the Project, and after a direct Project
-change, replace or remove the label in the same step. To check a request, read
-the `Sync Project status` job in the issue's latest relevant run. Check its
-read-back for the applied Status. If only `Publish Project snapshot` failed,
-refresh the snapshot without repeating the move. Ignore the native REST
-`status` field, which is independent of the Project.
+The remaining label records the last request. The workflow's single bot-owned
+receipt comment records an attempt as `pending` before mutation and `applied`
+after verification; only `applied` confirms the result. This is derived operation
+evidence, not another Status field. A phase change adds two automatic comment
+writes alongside the Project write; a fresh request already satisfied without
+cleanup needs one receipt write. This is a recovery cost, not an API reduction.
+Duplicate or out-of-order events must not replay an acknowledged label over a later board
+edit. For observed values without Project access, read the
+[Project snapshot](#project-snapshot). Request moves through labels even when
+you can edit the Project, and after a direct Project change, replace or remove
+the label in the same step.
 
-Project #3's own workflows add new issues with the default Backlog Status and set
-Done when an issue closes; "Auto-close issue" closes an issue whose card is set to
-Done. No other native workflow should change Status. Done means closed. The
-close reason records the outcome: completed, not planned, or duplicate. Close the
-issue with the right reason; do not set Done, which closes it as completed.
+Check the applied request acknowledgement and the `Sync Project status` job's
+read-back.
+A label by itself proves only that a move was requested. If only
+`Publish Project snapshot` failed, refresh the snapshot without repeating the
+move. For an uncertain or failed mutation, first reread the issue, request and
+card. Retrying a pending attempt confirms a matching current result without
+replaying its Project mutation; a mismatch requires guarded repair.
+A repair must name its intended target and the freshly observed current
+Status; refuse the repair if that observation changed. Do not infer a repair
+target from an old standing label. Ignore the native REST `status` field, which
+is independent of the Project.
+
+For example, after observing Review and establishing that Verification is
+appropriate:
+
+```sh
+gh workflow run project-status.yml --ref main -f mode=repair \
+  -f issue=1986 -f status=Verification -f expected_status=Review
+```
+
+`expected_status` also accepts `missing` or `unset` for those observations.
+Done requires an already closed issue. Repair refuses archived cards; a fresh
+status-label request on an open issue is the existing restoration route.
+
+Required configuration for explicit completion: keep Project #3's new-issue
+auto-add, default Backlog and closed-issue → Done workflows; disable its
+"Auto-close issue" workflow and the repository's merge-linked issue auto-close
+setting. Verify both live settings when rolling out or repairing this workflow
+and record any remaining configuration gap. No other native workflow should
+change Status. Done means closed; the close reason records completed, not planned
+or duplicate. Close the issue explicitly with its supported reason after the
+disposition above. A direct Done edit cannot establish acceptance and should be
+reported for reconciliation if the issue is still open.
 
 #### Project snapshot
 
@@ -521,9 +629,12 @@ Before applying a request to a card created in the last five minutes, the
 repository workflow waits up to 60 seconds for its default Status. It then reads
 the requested Status back. On closure, or when a label request finds a closed
 issue, it sets Done, adding the card if needed, and removes active status
-labels. Reopening an issue applies its newest status label, or Backlog when it
-has none. An archived card stays archived through closure and reopening; a
-status label on an open issue restores it. The Dependency Dashboard's card is
+labels. Reopening applies the newest verifiably unacknowledged request, or
+Backlog when none is pending. An acknowledged retained label does not replay.
+A legacy label without a readable
+acknowledgement leaves its request state uncertain: fail visibly and use a
+fresh request or guarded repair. An archived card stays archived through
+closure and reopening; a status label on an open issue restores it. The Dependency Dashboard's card is
 archived and takes no status labels, because Renovate resets the dashboard's
 labels. A run fails without changes when a present status label is missing from
 the issue's label history; re-run it, or remove and re-add the label if it fails
@@ -543,6 +654,38 @@ The `Sync Project status` job reports the token's scopes and expiry from
 response headers and warns about extra scopes. If a replacement token has an expiry, the run also warns within 14 days of
 it, and the owner replaces the token before then. Revoke and replace the token if
 it may have leaked.
+
+### Project state reconciliation
+
+The [task helper](#task-context-and-updates) can inspect selected work without
+changing it. The `Project status` workflow runs a report-only job on trusted
+`main` weekly, Monday at 10:43 UTC. Run it manually with
+`gh workflow run project-status.yml --ref main -f mode=audit`, or use
+`python3 -I tools/ci/project_work.py audit --limit 200 --summary` at a useful work
+boundary. It searches all open issues plus closed issues updated within the last
+seven days, reads their current records, and inspects each issue's newest twenty
+comments. The combined issue limit, time budget, search indexing and omitted
+history bound its coverage; access failures and incomplete reads remain unknown.
+A partial read cannot establish consistency.
+
+The scheduled report identifies mechanical contradictions and missing evidence
+for inspection: an open issue at Done, a closed issue at an active Status,
+unresolved status requests, snapshots predating known requests or overdue
+structured claim checks. Missing legacy dispositions or older ownership evidence
+are unknown, not proof of a defect. The report does not certify review quality,
+semantic acceptance or direct board changes. Publish the dated report in
+workflow output; do not create
+recurring issues, comments, administrative PRs or another maintained status
+document for unchanged findings.
+
+Keep repairs explicit and scoped to the latest observed issue and card. The
+report does not close or reopen work, move cards, expire claims, promote
+dependencies to Ready, alter milestones or resolve strategy. An implementing
+agent can perform an authorized mechanical repair; semantic acceptance,
+priority conflicts and supersession require the existing responsible owner.
+Preserve the current issue and PR evidence through an interrupted repair and
+reread before retrying. A second attempt should reuse an acknowledged operation
+or report the remaining step, without duplicating its evidence.
 
 ### Labels and issue metadata
 
@@ -1571,6 +1714,36 @@ records support those conclusions. Use native usage records when they are
 available and attributable to the work. Elapsed PR time includes work and waiting
 and cannot establish AI consumption. Leave unmeasured effects uncertain and add
 instrumentation only for a concrete, substantial need.
+
+### Project-state pilot and expansion gates
+
+Use [#1988](https://github.com/boburning/pinch64/issues/1988) for the bounded
+pilot and its evidence. Observe roughly the next twenty comparable work items;
+include local and cloud Claude and Codex where available and disclose missing
+coverage. Compare the same kinds of delivery under the previous route and the
+task helper. Collect administration time separately from CI or review waits,
+API reads and writes, returned bytes, unchanged operations, request-to-observation
+latency, overdue claims, conflicting updates, duplicate work and interrupted
+update recovery. Use attributable native token records when available; never
+convert elapsed time or text size into a claim of measured token savings.
+
+Keep the pilot in ordinary work. Routine issue refinement must need no
+administrative PR or whole-roadmap read. Repeating an unchanged operation must
+not add a second claim or acceptance record. Any unsupported closure, lost
+concurrent edit or silent successful report over incomplete evidence requires
+repair or containment before wider use. Compare the observed benefit with tool
+upkeep and extra automation writes; narrow or remove machinery that adds work.
+There is no percentage-saving quota or new emulator acceptance gate.
+
+Revisit native issue-status synchronization only after current user-owned
+Project capabilities can represent the needed phases and one authority with
+safe reopening, permissions and connector access. Validate those transitions
+before retiring the label adapter; a second parallel status field is no gain.
+Consider an exclusive claim broker only if repeated collisions remain after
+scoped claims, read-back and coordinated ownership, and a small measured trial
+proves safe acquisition, takeover and recovery at acceptable cost. Until then,
+keep advisory next checks and per-issue coordination. Neither gate authorizes a
+new database, queue, paid service or permanently running maintenance agent.
 
 ## Research behind the agent workflow
 

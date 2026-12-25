@@ -30,9 +30,10 @@ owns any later Discussions adoption.
 | Task | Start here |
 | --- | --- |
 | Add, prioritize or refine roadmap work | [Issue-first roadmap updates](DEVELOPMENT.md#roadmap-updates), [Issues](https://github.com/boburning/pinch64/issues), [Project #3](https://github.com/users/boburning/projects/3) |
-| Select and claim an available slice | [Ready work in Project #3](https://github.com/users/boburning/projects/3), [claim and handoff](DEVELOPMENT.md#claim-and-hand-off-a-slice), [status requests](DEVELOPMENT.md#project-status-labels) |
-| Resume or hand off a slice | [Startup checkpoint](DEVELOPMENT.md#start-or-resume), [interruption recovery](DEVELOPMENT.md#recover-interruption) |
-| Review or deliver a change | [Accepted policy and instruction trust](DEVELOPMENT.md#instruction-trust-and-policy-changes), [independent review](DEVELOPMENT.md#independent-review), [CI and guarded merge](DEVELOPMENT.md#ci-and-merge-contract), [post-merge verification](DEVELOPMENT.md#complete-a-merged-pr) |
+| Select and claim an available slice | [Ready work in Project #3](https://github.com/users/boburning/projects/3), [task context](DEVELOPMENT.md#task-context-and-updates), [claim and handoff](DEVELOPMENT.md#claim-and-hand-off-a-slice) |
+| Resume or hand off a slice | [Task context](DEVELOPMENT.md#task-context-and-updates), [startup checkpoint](DEVELOPMENT.md#start-or-resume), [interruption recovery](DEVELOPMENT.md#recover-interruption) |
+| Review or deliver a change | [Accepted policy and instruction trust](DEVELOPMENT.md#instruction-trust-and-policy-changes), [independent review](DEVELOPMENT.md#independent-review), [CI and guarded merge](DEVELOPMENT.md#ci-and-merge-contract), [post-merge verification](DEVELOPMENT.md#complete-a-merged-pr), [acceptance and closure](DEVELOPMENT.md#finish-the-claimed-outcome) |
+| Inspect or recover a tracking discrepancy | [Status requests and recovery](DEVELOPMENT.md#project-status-labels), [dated Project snapshot](DEVELOPMENT.md#project-snapshot), [report-only reconciliation](DEVELOPMENT.md#project-state-reconciliation) |
 | Change dependencies, fixtures, or generated inputs | [Selection and reuse](DEPENDENCIES.md#agent-workflow), [update triage](DEPENDENCIES.md#triage-and-ownership), [provenance](DEPENDENCIES.md#versions-provenance-and-patches) |
 | Install or evaluate optional local hooks | [Codex and Git hooks](../tools/hooks/README.md) |
 | Use or maintain specialist agent workflows | [Skill boundaries, discovery and maintenance](SKILLS.md) |
