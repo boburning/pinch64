@@ -7,7 +7,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
-use std::time::{Duration, Instant};
 
 use pinch64_player::library::is_candidate;
 use slint::{ComponentHandle, ModelRc, SharedString, StandardListViewItem, VecModel};
@@ -15,10 +14,9 @@ use slint::{ComponentHandle, ModelRc, SharedString, StandardListViewItem, VecMod
 use super::Desktop;
 use crate::{AppWindow, FolderAction, FolderStatus, FolderView, PlayerMessages};
 
-/// Reads that may be under way at once. One that was left can hang.
-const READERS: usize = 4;
-/// How long the links in a folder may take together.
-const LINKS: Duration = Duration::from_millis(500);
+/// Folders that may be read at once. One on a dead drive can hang, and stays
+/// counted after the player left it.
+const READERS: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Name {
@@ -37,7 +35,9 @@ struct Listing {
     games: usize,
 }
 
-type Slot = Arc<Mutex<Option<io::Result<Listing>>>>;
+/// Where a read leaves its answer.
+type Answer = Mutex<Option<io::Result<Listing>>>;
+type Slot = Arc<Answer>;
 
 pub(super) struct Folders {
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -47,7 +47,8 @@ pub(super) struct Folders {
     from: Option<PathBuf>,
     rows: Vec<Row>,
     slot: Option<Slot>,
-    readers: Vec<Weak<Mutex<Option<io::Result<Listing>>>>>,
+    /// The reads that have not ended, also of folders that were left.
+    readers: Vec<(PathBuf, Weak<Answer>)>,
     revision: u64,
     view: FolderView,
 }
@@ -94,20 +95,26 @@ impl Folders {
         self.view.status = FolderStatus::Reading;
         self.renew();
         self.slot = None;
-        self.readers.retain(|slot| slot.strong_count() > 0);
+        self.readers.retain(|(_, slot)| slot.strong_count() > 0);
+        if let Some(folder) = &self.at {
+            // Back in a folder that still does not answer: keep waiting.
+            let reading = self.readers.iter().find(|(busy, _)| busy == folder);
+            self.slot = reading.and_then(|(_, slot)| slot.upgrade());
+            if self.slot.is_some() {
+                return;
+            }
+            if self.readers.len() >= READERS {
+                self.view.status = FolderStatus::Busy;
+                return;
+            }
+        }
         let slot = Slot::default();
         let (at, answer, wake) = (self.at.clone(), slot.clone(), self.wake.clone());
-        // The places don't touch the drives, so they are always there to go to.
-        let counted = self.at.is_some();
-        if counted && self.readers.len() >= READERS {
-            self.view.status = FolderStatus::Busy;
-            return;
-        }
         let started = std::thread::Builder::new()
             .name("folder list".into())
             .spawn(move || {
                 let listing = match at {
-                    Some(folder) => read(&folder, &answer),
+                    Some(folder) => read(&folder),
                     None => Ok(Listing {
                         rows: places(),
                         games: 0,
@@ -116,16 +123,16 @@ impl Folders {
                 *answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(listing);
                 drop(answer);
                 wake();
-            })
-            .is_ok();
-        if started {
-            if counted {
-                self.readers.push(Arc::downgrade(&slot));
-            }
-            self.slot = Some(slot);
-        } else {
+            });
+        if started.is_err() {
             self.view.status = FolderStatus::Unreadable;
+            return;
         }
+        // The places don't touch the drives, so they are always there to go to.
+        if let Some(folder) = &self.at {
+            self.readers.push((folder.clone(), Arc::downgrade(&slot)));
+        }
+        self.slot = Some(slot);
     }
 
     fn renew(&mut self) {
@@ -158,7 +165,10 @@ impl Folders {
             .as_ref()
             .and_then(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).take());
         let Some(listing) = listing else { return };
+        // This answer is used up, so nothing may wait for it again.
         self.slot = None;
+        self.readers
+            .retain(|(folder, _)| Some(folder) != self.at.as_ref());
         match listing {
             Ok(listing) => {
                 self.rows = listing.rows;
@@ -203,10 +213,11 @@ impl Folders {
     }
 }
 
-/// Nothing here touches what is in the folder, except where a link leads.
-fn read(folder: &Path, slot: &Slot) -> io::Result<Listing> {
+/// This touches nothing in the folder, because a single dead drive in it, or
+/// at the end of a link, would hide the rest. So a link counts as a folder
+/// unless its name is a game's, and may turn out not to open.
+fn read(folder: &Path) -> io::Result<Listing> {
     let mut listing = Listing::default();
-    let mut links = Vec::new();
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
         let path = entry.path();
@@ -217,15 +228,12 @@ fn read(folder: &Path, slot: &Slot) -> io::Result<Listing> {
         if name.starts_with('.') || hidden(&entry) {
             continue;
         }
-        if kind.is_symlink() {
-            links.push((name, path));
-        } else if kind.is_dir() {
+        if kind.is_dir() || kind.is_symlink() && !is_candidate(&path) {
             listing.rows.push((Name::Own(name), path));
         } else {
             listing.games += usize::from(is_candidate(&path));
         }
     }
-    follow(links, slot, &mut listing);
     listing.rows.sort_by_cached_key(|(name, path)| {
         let Name::Own(name) = name else {
             unreachable!("a folder has a name of its own")
@@ -233,42 +241,6 @@ fn read(folder: &Path, slot: &Slot) -> io::Result<Listing> {
         (name.to_lowercase(), path.clone())
     });
     Ok(listing)
-}
-
-/// Add what the links lead to. One to a dead drive must not hide the rest of
-/// the folder, so this leaves out those that take too long.
-fn follow(links: Vec<(String, PathBuf)>, slot: &Slot, listing: &mut Listing) {
-    if links.is_empty() {
-        return;
-    }
-    let deadline = Instant::now() + LINKS;
-    let (found, targets) = std::sync::mpsc::channel();
-    // It counts as a reader while it hangs.
-    let reader = slot.clone();
-    let started = std::thread::Builder::new()
-        .name("folder links".into())
-        .spawn(move || {
-            for (name, path) in links {
-                if let Ok(target) = std::fs::metadata(&path)
-                    && found.send((name, path, target.is_dir())).is_err()
-                {
-                    break;
-                }
-            }
-            drop(reader);
-        });
-    if started.is_err() {
-        return;
-    }
-    while let Ok((name, path, folder)) =
-        targets.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-    {
-        if folder {
-            listing.rows.push((Name::Own(name), path));
-        } else {
-            listing.games += usize::from(is_candidate(&path));
-        }
-    }
 }
 
 /// Of a link too, not of what it leads to.
@@ -321,7 +293,7 @@ fn drives() -> Vec<PathBuf> {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 fn drives() -> Vec<PathBuf> {
-    read(Path::new("/Volumes"), &Slot::default())
+    read(Path::new("/Volumes"))
         .map(|volumes| volumes.rows.into_iter().map(|(_, path)| path).collect())
         .unwrap_or_default()
 }
@@ -408,53 +380,74 @@ mod tests {
         for name in ["one.z64", "two.ZIP", "notes.txt"] {
             std::fs::write(at(name), b"").unwrap();
         }
-        let listing = read(directory.path(), &Slot::default()).unwrap();
+        let listing = read(directory.path()).unwrap();
         let rows = ["Alpha", "beta", "folder.z64"].map(|name| (Name::Own(name.into()), at(name)));
         assert_eq!(listing.rows, rows);
         assert_eq!(listing.games, 2);
-        assert!(read(&at("missing"), &Slot::default()).is_err());
+        assert!(read(&at("missing")).is_err());
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_link_to_a_folder_is_one_and_a_broken_link_is_left_out() {
+    fn links_are_listed_without_being_followed() {
         use std::os::unix::fs::symlink;
         let directory = tempfile::tempdir().unwrap();
         let at = |name: &str| directory.path().join(name);
-        std::fs::create_dir(at("real")).unwrap();
-        symlink(at("real"), at("link")).unwrap();
-        symlink(at("gone"), at("broken")).unwrap();
-        let rows = ["link", "real"].map(|name| (Name::Own(name.into()), at(name)));
-        assert_eq!(read(directory.path(), &Slot::default()).unwrap().rows, rows);
+        for name in ["gone", "game.z64"] {
+            symlink("/nowhere", at(name)).unwrap();
+        }
+        let listing = read(directory.path()).unwrap();
+        assert_eq!(listing.rows, [(Name::Own("gone".into()), at("gone"))]);
+        assert_eq!(listing.games, 1);
     }
 
     #[test]
-    fn dead_drives_leave_a_way_to_the_starting_places() {
+    fn a_folder_that_does_not_answer_holds_up_no_other() {
         let directory = tempfile::tempdir().unwrap();
+        let healthy = || Some(directory.path().to_owned());
         let mut folders = Folders::new(|| {});
-        let mut held: Vec<_> = (0..READERS).map(|_| Slot::default()).collect();
-        folders.readers = held.iter().map(Arc::downgrade).collect();
         let settled = |folders: &mut Folders| {
             for _ in 0..2000 {
                 folders.observe();
                 if folders.view.status != FolderStatus::Reading {
                     return folders.view.status;
                 }
-                std::thread::sleep(Duration::from_millis(5));
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
             panic!("the folder was never read");
         };
-        folders.show(Some(directory.path().to_owned()));
+        let dead = |number: usize| PathBuf::from(format!("/dead/{number}"));
+        let mut held = vec![Slot::default()];
+        folders.readers = vec![(dead(0), Arc::downgrade(&held[0]))];
+        // Going back to it often starts no other read.
+        for _ in 0..2 * READERS {
+            folders.show(Some(dead(0)));
+            assert_eq!(folders.view.status, FolderStatus::Reading);
+            folders.go(healthy(), None);
+            assert_eq!(settled(&mut folders), FolderStatus::Ready);
+            assert_eq!(folders.readers.len(), 1);
+        }
+        // Its answer still arrives.
+        folders.go(Some(dead(0)), None);
+        *held[0].lock().unwrap() = Some(Ok(Listing::default()));
+        assert_eq!(settled(&mut folders), FolderStatus::Ready);
+
+        // Too many of them at once. The starting places are always there.
+        held = (0..READERS).map(|_| Slot::default()).collect();
+        folders.readers = (0..)
+            .map(dead)
+            .zip(held.iter().map(Arc::downgrade))
+            .collect();
+        folders.go(healthy(), None);
         assert_eq!(folders.view.status, FolderStatus::Busy);
         assert_eq!(folders.chosen(), None);
         folders.go(None, None);
         assert_eq!(settled(&mut folders), FolderStatus::Ready);
         assert!(!folders.rows.is_empty());
-        // One of them answers.
         held.pop();
-        folders.go(Some(directory.path().to_owned()), None);
+        folders.go(healthy(), None);
         assert_eq!(settled(&mut folders), FolderStatus::Ready);
-        assert_eq!(folders.chosen().as_deref(), Some(directory.path()));
+        assert_eq!(folders.chosen(), healthy());
     }
 
     #[cfg(target_os = "linux")]

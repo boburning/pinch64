@@ -186,7 +186,7 @@ folder and the drives that are connected. The bottom face button opens the
 highlighted folder, and **Up one folder** goes back. **Other places** leads to
 your home folder and the drives from anywhere. **Use this folder** chooses the
 folder whose name is shown, and Back or **Cancel** changes nothing. Hidden
-folders are left out, and so are links to a drive that does not answer. The
+folders are left out. A link shows as a folder, even if it leads nowhere. The
 games list looks in the folders below too, but does not follow links to other
 folders.
 
