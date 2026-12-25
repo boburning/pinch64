@@ -42,6 +42,8 @@ pub enum Failure {
     /// The desktop leaves the entry out, for example because somebody
     /// removed the player from this type before.
     Refused,
+    /// Another window changed it since this one looked, so nothing was done.
+    Changed,
     Storage,
 }
 
@@ -63,7 +65,7 @@ impl Registration {
         match *self {}
     }
 
-    pub fn change(&self, _: bool) -> Result<Done, Failure> {
+    pub fn change(&self, _: Listed) -> (Result<Done, Failure>, Listed) {
         match *self {}
     }
 }

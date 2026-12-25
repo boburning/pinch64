@@ -4511,6 +4511,12 @@ fn open_with_row_on_home() {
         ),
         (
             OpenWithState::Other,
+            OpenWithStep::Changed,
+            "Open N64 files with this Pinch64",
+            "Nothing was changed. Another Pinch64 window changed this in the meantime, so check the button and choose again if you like.",
+        ),
+        (
+            OpenWithState::Other,
             OpenWithStep::Failed,
             "Open N64 files with this Pinch64",
             failed,

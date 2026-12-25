@@ -209,7 +209,7 @@ component AnsweredRow inherits VerticalLayout {
 export enum OpenWithState { unavailable, nowhere, this, other }
 /// How the last change went. With `offered`, another application stays the
 /// default.
-export enum OpenWithStep { idle, working, opens, offered, removed, no-tools, default-not-kept, refused, failed }
+export enum OpenWithStep { idle, working, opens, offered, removed, no-tools, default-not-kept, refused, changed, failed }
 export struct OpenWithView {
     state: OpenWithState,
     step: OpenWithStep,
@@ -306,7 +306,7 @@ export component AppWindow inherits Window {
     }
     private property <bool> open-with-failed: root.open-with.step == OpenWithStep.no-tools
         || root.open-with.step == OpenWithStep.default-not-kept || root.open-with.step == OpenWithStep.refused
-        || root.open-with.step == OpenWithStep.failed;
+        || root.open-with.step == OpenWithStep.changed || root.open-with.step == OpenWithStep.failed;
     private property <string> open-with-text: root.open-with.step == OpenWithStep.opens
             ? @tr("Your file manager now opens N64 files (.z64, .n64 and .v64) with Pinch64.")
         : root.open-with.step == OpenWithStep.offered
@@ -314,6 +314,7 @@ export component AppWindow inherits Window {
         : root.open-with.step == OpenWithStep.removed ? @tr("Your file manager no longer lists Pinch64 for N64 files.")
         : root.open-with.step == OpenWithStep.no-tools ? @tr("Nothing was changed, because system tools are missing. Install desktop-file-utils and GLib’s gio command, then try again.")
         : root.open-with.step == OpenWithStep.default-not-kept ? @tr("Pinch64 wasn’t added, because the application that opens N64 files now wouldn’t have stayed the default.")
+        : root.open-with.step == OpenWithStep.changed ? @tr("Nothing was changed. Another Pinch64 window changed this in the meantime, so check the button and choose again if you like.")
         : root.open-with.step == OpenWithStep.refused ? @tr("Your desktop doesn’t accept Pinch64 for N64 files. This can come from removing it from “Open with” before.")
         : root.open-with.step == OpenWithStep.failed ? @tr("Couldn’t change which applications open N64 files. Check the folder {}", root.open-with.folder)
         : "";

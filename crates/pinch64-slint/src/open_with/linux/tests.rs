@@ -371,6 +371,111 @@ fn the_real_tools_agree() {
 }
 
 #[test]
+fn a_window_never_acts_on_what_another_one_changed() {
+    let data = tempfile::tempdir().unwrap();
+    let a = registration(data.path(), "/apps/pinch64");
+    let b = registration(data.path(), "/apps/newer/pinch64");
+    let desk = Desk::new("");
+    let change = |window: &Registration, seen| {
+        window.change_seen(seen, &|name, arguments| desk.run(name, arguments))
+    };
+    use Listed::{Nowhere, Other, This};
+    // Both looked when there was nothing.
+    assert_eq!(change(&a, Nowhere), (Ok(Done::Opens), This));
+    assert_eq!(change(&b, Nowhere), (Err(Failure::Changed), Other));
+    assert_eq!(a.listed(), This);
+    // Now the other one knows, and takes over.
+    assert_eq!(change(&b, Other), (Ok(Done::Opens), This));
+    // The first still offers to stop, but this isn't its entry any more.
+    desk.calls.take();
+    assert_eq!(change(&a, This), (Err(Failure::Changed), Other));
+    assert_eq!(b.listed(), This);
+    assert_eq!(*desk.calls.borrow(), [] as [String; 0]);
+    // And after it is gone altogether.
+    assert_eq!(change(&b, This), (Ok(Done::Removed), Nowhere));
+    assert_eq!(change(&a, Other), (Err(Failure::Changed), Nowhere));
+    assert_eq!(files(data.path()), [] as [PathBuf; 0]);
+}
+
+#[test]
+fn a_window_waits_for_the_change_of_another_one() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    for fails in [false, true] {
+        let data = tempfile::tempdir().unwrap();
+        let folder = data.path();
+        let a = registration(folder, "/apps/pinch64");
+        let (begun, done) = (AtomicBool::new(false), AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            let second = scope.spawn(|| {
+                while !begun.load(SeqCst) {
+                    std::thread::yield_now();
+                }
+                let b = registration(folder, "/apps/newer/pinch64");
+                let desk = Desk::new("");
+                let answer = b.change_seen(Listed::Nowhere, &|name, arguments| {
+                    assert!(done.load(SeqCst), "not its turn");
+                    desk.run(name, arguments)
+                });
+                assert!(done.load(SeqCst), "not its turn");
+                answer
+            });
+            let desk = Desk::new("");
+            let first = a.change_seen(Listed::Nowhere, &|name, arguments| {
+                let last = a.listed() == Listed::This && name == "gio";
+                if last {
+                    // The second has long come by now.
+                    begun.store(true, SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    assert!(!second.is_finished());
+                    if fails {
+                        // Nothing but the way back follows.
+                        done.store(true, SeqCst);
+                        return Err(io::ErrorKind::Other.into());
+                    }
+                    done.store(true, SeqCst);
+                }
+                desk.run(name, arguments)
+            });
+            let second = second.join().unwrap();
+            if fails {
+                assert_eq!(first, (Err(Failure::Storage), Listed::Nowhere));
+                // The way back came first and took nothing from it.
+                assert_eq!(second, (Ok(Done::Opens), Listed::This));
+                assert_eq!(a.listed(), Listed::Other);
+            } else {
+                assert_eq!(first, (Ok(Done::Opens), Listed::This));
+                assert_eq!(second, (Err(Failure::Changed), Listed::Other));
+                assert_eq!(a.listed(), Listed::This);
+            }
+        });
+    }
+}
+
+#[test]
+fn the_way_back_spares_a_newer_entry() {
+    // Where the folder has no locks, another copy can come in between.
+    for earlier in [false, true] {
+        let data = tempfile::tempdir().unwrap();
+        let this = registration(data.path(), "/apps/pinch64");
+        let newer = registration(data.path(), "/apps/newer/pinch64");
+        if earlier {
+            let old = registration(data.path(), "/apps/gone/pinch64");
+            write(&old.applications, ENTRY, &old.entry).unwrap();
+        }
+        let desk = Desk::new("");
+        let done = this.change_with(true, &|name, arguments| {
+            if name == "gio" && this.listed() == Listed::This {
+                write(&newer.applications, ENTRY, &newer.entry).unwrap();
+                return Err(io::ErrorKind::Other.into());
+            }
+            desk.run(name, arguments)
+        });
+        assert_eq!(done, Err(Failure::Storage));
+        assert_eq!(newer.listed(), Listed::This);
+    }
+}
+
+#[test]
 fn an_entry_from_somebody_else_is_never_touched() {
     let data = tempfile::tempdir().unwrap();
     let this = registration(data.path(), "/apps/pinch64");

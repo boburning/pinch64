@@ -24,6 +24,7 @@ const DRAWING: &str = include_str!("../../../../tools/package/appimage/pinch64.s
 const MARK: &str = "X-Pinch64-OpenWith=true";
 
 pub struct Registration {
+    data: PathBuf,
     applications: PathBuf,
     icons: PathBuf,
     /// Where this account's choices are.
@@ -60,6 +61,7 @@ impl Registration {
         portable: bool,
     ) -> Option<Self> {
         Some(Self {
+            data: data.to_owned(),
             applications: data.join("applications"),
             icons: data.join("icons/hicolor/scalable/apps"),
             choices: config.join("mimeapps.list"),
@@ -80,9 +82,26 @@ impl Registration {
         }
     }
 
-    /// Add this player, or take any copy of it back.
-    pub fn change(&self, add: bool) -> Result<Done, Failure> {
-        self.change_with(add, &tool)
+    /// Do what a window offers that last saw this: take this player back,
+    /// or add it. Also say what is there afterwards.
+    pub fn change(&self, seen: Listed) -> (Result<Done, Failure>, Listed) {
+        self.change_seen(seen, &tool)
+    }
+
+    /// Every window of this account changes the same entry, so they take
+    /// turns, and none acts on what another one has changed since.
+    fn change_seen(&self, seen: Listed, tool: &Tool) -> (Result<Done, Failure>, Listed) {
+        // Until it is dropped. A folder on a network may not have locks.
+        // Then the checks here and after a failure still hold.
+        let _turn = fs::create_dir_all(&self.data)
+            .and_then(|()| fs::File::open(&self.data))
+            .and_then(|folder| folder.lock().map(|()| folder));
+        let done = if self.listed() == seen {
+            self.change_with(seen != Listed::This, tool)
+        } else {
+            Err(Failure::Changed)
+        };
+        (done, self.listed())
     }
 
     fn change_with(&self, add: bool, tool: &Tool) -> Result<Done, Failure> {
@@ -109,8 +128,11 @@ impl Registration {
         let chosen = before.is_some() && self.chosen();
         let keep = default.filter(|it| it != ENTRY && !chosen);
         let done = self.place(keep.as_deref(), tool);
-        if done.is_err() {
-            // As it was before.
+        // As it was before, unless somebody else has changed it since.
+        if done.is_err()
+            && let Ok(now) = self.present()
+            && (now == before || now.as_ref() == Some(&self.entry))
+        {
             let _ = match &before {
                 Some(text) => write(&self.applications, ENTRY, text),
                 None => self.delete(),

@@ -14,22 +14,27 @@ use crate::{AppWindow, OpenWithState, OpenWithStep, OpenWithView};
 pub(super) struct OpenWith {
     registration: Option<Arc<Registration>>,
     asked: Question<(Result<Done, Failure>, Listed)>,
+    /// What the row goes by. Another window can have changed it since.
+    listed: Listed,
     view: OpenWithView,
 }
 
 impl OpenWith {
     pub(super) fn new(profile: &Path, portable: bool) -> Self {
         let registration = Registration::new(profile, portable).map(Arc::new);
+        let listed = registration.as_deref().map(Registration::listed);
+        let listed = listed.unwrap_or_default();
         let view = registration
             .as_deref()
             .map_or_else(OpenWithView::default, |it| OpenWithView {
-                state: state(it.listed()),
+                state: state(listed),
                 step: OpenWithStep::Idle,
                 folder: super::recovery::display(it.folder()),
             });
         Self {
             registration,
             asked: Question::default(),
+            listed,
             view,
         }
     }
@@ -39,11 +44,8 @@ impl OpenWith {
         let Some(registration) = self.registration.clone() else {
             return;
         };
-        let add = self.view.state != OpenWithState::This;
-        self.change_with(question::least(), wake, move || {
-            let done = registration.change(add);
-            (done, registration.listed())
-        });
+        let seen = self.listed;
+        self.change_with(question::least(), wake, move || registration.change(seen));
     }
 
     fn change_with(
@@ -65,6 +67,7 @@ impl OpenWith {
             let listed = self.registration.as_deref().map(Registration::listed);
             (Err(Failure::Storage), listed.unwrap_or_default())
         });
+        self.listed = listed;
         self.view.state = state(listed);
         self.view.step = match done {
             Ok(Done::Opens) => OpenWithStep::Opens,
@@ -73,6 +76,7 @@ impl OpenWith {
             Err(Failure::Tools) => OpenWithStep::NoTools,
             Err(Failure::Default) => OpenWithStep::DefaultNotKept,
             Err(Failure::Refused) => OpenWithStep::Refused,
+            Err(Failure::Changed) => OpenWithStep::Changed,
             Err(Failure::Storage) => OpenWithStep::Failed,
         };
     }
@@ -133,6 +137,11 @@ mod tests {
                 OpenWithState::Nowhere,
             ),
             (
+                (Err(Failure::Changed), Listed::Other),
+                OpenWithStep::Changed,
+                OpenWithState::Other,
+            ),
+            (
                 (Err(Failure::Storage), Listed::Other),
                 OpenWithStep::Failed,
                 OpenWithState::Other,
@@ -147,6 +156,7 @@ mod tests {
             woken.recv().unwrap();
             row.observe();
             assert_eq!((row.view.step, row.view.state), (step, state));
+            assert_eq!(row.listed, answer.1);
         }
         // An answer that never comes.
         let (wake, woken) = mpsc::channel();

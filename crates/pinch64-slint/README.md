@@ -309,6 +309,9 @@ desktop write that down in `~/.config/mimeapps.list`, where it stays. It uses th
 desktop's own tools `gio`, from GLib, and `update-desktop-database`, from
 `desktop-file-utils`. Without them it changes nothing and says so.
 
+With several windows open, the first change counts. A window that still shows the
+old button changes nothing, says so and shows what is set now.
+
 If Home says that your desktop doesn’t accept Pinch64, you may have removed it
 from **Open with** before. Then `~/.config/mimeapps.list` names
 `io.github.boburning.pinch64.desktop` under `[Removed Associations]`. Delete that
