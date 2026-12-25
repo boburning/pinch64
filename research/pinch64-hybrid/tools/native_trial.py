@@ -15,13 +15,15 @@ features `rdp,native-rsp,hybrid`.
 2. Run ROM interpreted and write a bus log, with its identity apart from it.
 3. Run ROM with the compiled functions, and count what they ran.
 4. Replay the log with the compiled functions, and refuse another log.
+5. Run ROM interpreted once more without a log. Writing one takes time on the
+   emulation thread, so this run is what the compiled one is compared with.
 
 Print one JSON object. `passed` needs all of: both runs succeed, the
 final machine state and the whole report of both runs are equal, every
 checkpoint matches, the replay ran mostly compiled code, the log is the
 recording, and at least 95% of retired instructions ran in compiled
-functions in the live run. CPU times are of the emulation thread, once each, and are not part
-of it.
+functions in the live run. CPU times are of the emulation thread, once each,
+and are not part of it.
 
 Everything in DIR is made from the game. Keep that of a private game private.
 The log is removed after the replay unless --keep-log is given.
@@ -58,6 +60,10 @@ def thread_seconds(errors, binary):
     name = re.escape(Path(binary).name[:15])
     found = re.search(rf'thread cpu ns by name: .*"{name}": (\d+)', errors)
     return int(found[1]) / 1e9 if found else None
+
+
+def ratio(interpreted, compiled):
+    return round(interpreted / compiled, 4) if interpreted and compiled else None
 
 
 def ran_compiled(errors):
@@ -145,6 +151,7 @@ def main():
         (work / "replay.txt").write_text(replay.stdout + replay.stderr)
         if not arguments.keep_log:
             log.unlink()
+        control = play("control", PINCH64_HYBRID="rsp", **rsp)
         share = json.loads((work / "share.json").read_bytes())
         facts = {
             "interpreted_status": interpreted[0], "interpreted": interpreted[1],
@@ -168,7 +175,18 @@ def main():
         "replay_ran": dict(zip(("compiled", "interpreted"), facts["replay_ran"])),
         "replay_error": None if replay.returncode == 0 else
         [line for line in replay.stderr.splitlines() if "hybrid engine" not in line][-1:],
-        "thread_cpu_seconds": {"interpreted_with_log": interpreted[2], "compiled": compiled[2]},
+        # Reported only. The control counts for the ratio if it did the same.
+        "thread_cpu_seconds": {
+            "interpreted": control[2], "compiled": compiled[2],
+            "interpreted_with_log": interpreted[2],
+        },
+        "interpreted_over_compiled": ratio(control[2], compiled[2]),
+        "control": {
+            "succeeded": control[0] == 0,
+            "final_state_equal": bool(control[1].get("state_digest"))
+            and control[1]["state_digest"] == interpreted[1].get("state_digest"),
+            "report_equal": control[1] == interpreted[1],
+        },
     }, indent=2))
     return 0 if passed else 1
 
