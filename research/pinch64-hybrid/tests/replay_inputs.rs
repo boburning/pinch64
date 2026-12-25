@@ -663,9 +663,34 @@ fn a_step_refused_for_drawing_is_logged_once() {
         T3 << 21 | 31 << 11 | 9, // jalr t3
         0,
     ]);
-    let mut machine = entered(&guest(&SKIP, &body));
+    replays_a_drawing(&body, true, &[(S0, 0x1234_5678)]);
+}
+
+/// The store that starts a drawing has retired when the host is asked to
+/// draw, but Random follows only with the next request. A checkpoint between
+/// the two has it as the replay does.
+#[test]
+fn a_checkpoint_can_stand_beside_a_drawing() {
+    let mut body = vec![];
+    put(&mut body, 0xa010_0000, &FILL);
+    body.extend([
+        i(LUI, 0, T1, 0xa410),
+        i(LUI, 0, T2, 0x0010),
+        i(SW, T1, T2, 0),
+        i(ADDIU, T2, T2, FILL.len() as u32 * 4),
+        i(SW, T1, T2, 4),
+        i(LUI, 0, T9, 0xa020),
+        i(LW, T9, S0, 0),
+    ]);
+    replays_a_drawing(&body, false, &[(S0, 0x1234_5678)]);
+}
+
+/// Record a guest that draws [`FILL`] once, with the host drawing at once or
+/// `deferred`, and replay it.
+fn replays_a_drawing(body: &[u32], deferred: bool, expected: &[(u32, u64)]) {
+    let mut machine = entered(&guest(&SKIP, body));
     assert!(machine.set_rdp_output(RdpOutput::Host));
-    machine.set_rdp_deferral(true);
+    machine.set_rdp_deferral(deferred);
     let mut pauses = 0;
     let (log, checkpoints, machine) = record_from(machine, small, |machine, instructions| {
         let report = machine.run(RunRequest {
@@ -696,7 +721,7 @@ fn a_step_refused_for_drawing_is_logged_once() {
         report.retired
     });
     assert_eq!(pauses, 1);
-    matches_log(&log, checkpoints, &machine, &[(S0, 0x1234_5678)]);
+    matches_log(&log, checkpoints, &machine, expected);
 }
 
 /// A store after the last checkpoint that the host asked for is still checked,

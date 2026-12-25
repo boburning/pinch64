@@ -155,8 +155,9 @@ everything by retired instructions, not by guest time. It holds the game's
 memory, so keep that of a private game private. It cannot follow a kiosk reset.
 
 ```sh
-PINCH64_BUS_LOG=FILE PINCH64_HYBRID=interpret pinch64 cartridge run --render ROM --fields N
-PINCH64_HYBRID=interpret pinch64 cartridge bus-replay FILE
+PINCH64_BUS_LOG=FILE PINCH64_BUS_LOG_IDENTITY=IDENTITY PINCH64_HYBRID=interpret \
+  pinch64 cartridge run --render ROM --fields N
+PINCH64_HYBRID=interpret pinch64 cartridge bus-replay FILE --identity IDENTITY
 ```
 
 The replay has a CPU and RDRAM and no devices. It must reach every checkpoint
@@ -166,6 +167,11 @@ names the position, the PC and what differs. Only the build that wrote a log
 reads it. A checkpoint leaves out hidden RDRAM, which the CPU cannot read,
 guest time, and the interrupt lines in Cause, which are inputs. A difference
 that the guest undoes before the next checkpoint is not seen.
+
+A recording's identity is its digest, restarts, checkpoints and final position,
+written apart from the log. With it, a replay refuses a log that was cut and
+ended again, that begins again or that is another one, even if everything in it
+matches. `--any-recording` goes without.
 
 ## Functions compiled ahead of time
 
@@ -210,11 +216,6 @@ python3 -I research/pinch64-hybrid/tools/native_trial.py --binary target/release
 A function's words are compared with RDRAM in parts of up to 1,024. One word
 that differs leaves its whole part to the interpreter, so a map whose
 functions take in data gives a lower share than `map_share.py` does.
-
-A recording's identity is its digest, restarts, checkpoints and final position.
-`PINCH64_BUS_LOG_IDENTITY=FILE` writes it apart from the log, and `bus-replay
---identity FILE` refuses a log that was cut, that begins again or that is
-another one, even if everything in it matches.
 
 ## Tests
 

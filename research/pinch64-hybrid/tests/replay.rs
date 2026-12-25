@@ -5,6 +5,7 @@
 
 use pinch64_core::flat::{BusLog, Mismatch};
 use pinch64_core::{ExecutionExit, RunRequest, Snapshot, VirtualAddress};
+use pinch64_hybrid::bus;
 use sha2::{Digest, Sha256};
 
 mod image;
@@ -331,6 +332,16 @@ fn a_changed_input_is_found_where_it_matters() {
     assert_eq!(why.checkpoints, before);
     assert!((range.start() - 1..=*range.end()).contains(&why.at.retired));
 
+    // An interrupt that no line asks for. The guest reads Cause by an input
+    // of its own, so only the lines here say that this one was taken.
+    let mut changed = whole.clone();
+    let kind_at = changed[at].kind_at;
+    changed[at].payload.truncate(kind_at + 1);
+    changed[at].payload.push(0);
+    let why = refused(&sign(&log, &changed));
+    assert_eq!(why.at.retired, whole[at].retired());
+    assert!(matches!(why.why, Mismatch::Refused(_)), "{why}");
+
     // An input that no instruction asks for there.
     let at = find(COP0, 5);
     let mut changed = whole.clone();
@@ -459,6 +470,22 @@ fn a_replay_says_which_recording_it_was() {
     assert_eq!(found.starts, 2);
     assert_eq!(found.at, recorded.at);
     assert_ne!(found.sha256, Some(recorded.sha256));
+
+    // As the command does it, from files.
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("recording-{}", std::process::id()));
+    let identity = bus::identity(&recorded) + "\n";
+    for (log, whole) in [
+        (&log, true),
+        (&sign(&log, &short), false),
+        (&sign(&log, &again), false),
+    ] {
+        std::fs::write(&path, log).unwrap();
+        assert!(bus::replay(&path, None).is_ok());
+        let found = bus::replay(&path, Some(&identity));
+        assert_eq!(found.is_ok(), whole, "{found:?}");
+    }
+    std::fs::remove_file(&path).unwrap();
 
     let mut longer = log.clone();
     longer.push(0);
