@@ -1107,14 +1107,20 @@ them on December 25, 2026, as [recorded on #1891](https://github.com/boburning/p
   the map states there. Where two
   overlays share an address, a target inside one excludes the other's
   function only when the two hold the same code there by this test. So a
-  `lui`, a jump or a load that differs only in its address field still
-  excludes both. The function's retired
+  `lui`, an `addiu`, an `ori`, a jump, a load or a store that differs only
+  in its address field still excludes both. The function's retired
   instructions stay in the total. A linking branch to the word after its
   own delay slot is a call, so a function that uses one to read the PC is
   excluded. A call that retired before `--retire-from` is not recorded.
 
 Known limits, for the owner:
 
+- **Bytes that differ at a call's target keep the function.** A map whose
+  section holds another word at the target, outside any relocation field,
+  is not excluded by a call that went there. It loses that one word and
+  keeps the rest of the function. A cartridge cannot be arranged so. A
+  derived image can, so its digests have to be checked against a rebuild
+  from its recipe.
 - **A map of one-word functions passes.** No call target lies after the
   first instruction of a function that has only one. This is inherent in
   A1's share as worded. The map's worth for gate A2 is what catches it.

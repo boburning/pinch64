@@ -227,7 +227,11 @@ def agreement(stored, word, kind):
 
 
 def score(record, sections, image):
-    """Place every retired instruction and return the counts."""
+    """Place every retired instruction and return the counts.
+
+    A record with `target_pairs` excludes by the target's instruction. One
+    with `target_addresses` alone, which only `map_build.py` passes, gets
+    the older rule by address."""
     spans = sorted((first, end, s, f) for s, section in enumerate(sections)
                    for f, (first, end) in enumerate(section["functions"]))
     mapped = len(spans)
