@@ -4,13 +4,14 @@
 //! sees no terminal, and it would seem that nothing happened.
 
 use std::any::Any;
+use std::io::Write;
 
 #[cfg(target_os = "linux")]
 mod linux;
 
 const CANNOT_START: &str = "Pinch64 can’t start";
 
-/// The window system's libraries are looked for only when the window opens.
+/// X11's libraries are looked for only when the window opens.
 /// Keep this in step with tools/package/PLAYER.md.
 const LIBRARIES: &str = "\
 A system library is missing. Install these, then start Pinch64 again.\n\
@@ -40,27 +41,33 @@ pub fn command_line(error: &str) {
 
 /// There is no profile to start with.
 pub fn startup(error: &str) {
-    eprintln!("Pinch64 — {error}");
+    print(&format!("Pinch64 — {error}"));
     show(CANNOT_START, error);
 }
 
 /// The player ended with this, before or after its window opened.
 pub fn stopped(error: &str, display: bool) {
     let (title, advice) = advice(error, display);
-    eprintln!("Pinch64 — {error}");
+    print(&format!("Pinch64 — {error}"));
     if advice == LIBRARIES {
-        eprintln!("{advice}");
+        print(advice);
         // A notification can be cut off after a few lines.
         return show(title, &format!("{advice}\n\n{error}"));
     }
     if display {
-        eprintln!("For display problems, restart with SLINT_BACKEND=winit-software.");
+        print("For display problems, restart with SLINT_BACKEND=winit-software.");
     }
     show(title, format!("{error}\n\n{advice}").trim_end());
 }
 
+/// Without a terminal, this can fail. The desktop is told all the same.
+fn print(text: &str) {
+    let _ = writeln!(std::io::stderr(), "{text}");
+}
+
 fn advice(error: &str, display: bool) -> (&'static str, &'static str) {
-    if cfg!(target_os = "linux") && error.to_lowercase().contains("librar") {
+    let missing = ["xlib's shared libraries", "libxkbcommon"];
+    if cfg!(target_os = "linux") && missing.iter().any(|it| error.contains(it)) {
         (CANNOT_START, LIBRARIES)
     } else if display {
         ("Pinch64 display error", DISPLAY)
@@ -112,21 +119,25 @@ mod tests {
             let missing = advice(error, display).1 == LIBRARIES;
             assert_eq!(missing, cfg!(target_os = "linux"), "{error}");
         }
-        assert_eq!(advice("No screens found", true).1, DISPLAY);
+        for error in [
+            "No screens found",
+            "The wayland library could not be loaded",
+        ] {
+            assert_eq!(advice(error, true).1, DISPLAY);
+        }
         assert_eq!(advice("Worker failed", false), ("Pinch64 stopped", ""));
     }
 
     #[test]
     fn the_guide_names_the_same_libraries() {
         let guide = include_str!("../../../tools/package/PLAYER.md");
-        for (system, name) in [
-            ("Debian and Ubuntu", "`libvulkan1 "),
-            ("Fedora", "`vulkan-loader "),
-        ] {
-            let line = |text: &'static str| text.lines().find(|it| it.contains(system)).unwrap();
-            let guide = line(guide).split_once(name).unwrap().1;
-            let packages = line(LIBRARIES).split_once(": ").unwrap().1;
-            assert!(guide.trim_end_matches('`').ends_with(packages), "{guide}");
+        for system in ["Debian and Ubuntu: ", "Fedora: "] {
+            let packages = |text: &'static str| {
+                let line = text.lines().find_map(|it| it.split_once(system));
+                line.unwrap().1.trim_matches('`')
+            };
+            // The guide's list begins with what the window doesn't need.
+            assert!(packages(guide).ends_with(packages(LIBRARIES)), "{system}");
         }
     }
 
