@@ -1201,6 +1201,9 @@ struct Exchange {
     /// Milliseconds from a failed last write until the room stays open.
     #[cfg(test)]
     refuses_late: std::sync::atomic::AtomicU64,
+    /// The first write at the end of a room is done, and it closes.
+    #[cfg(test)]
+    closes: AtomicBool,
     /// Milliseconds that each request of a room takes longer. Unless it is 0
     /// the machine is not hashed, which would slow the room down too.
     #[cfg(test)]

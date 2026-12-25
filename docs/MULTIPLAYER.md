@@ -797,7 +797,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   the host's player can try again or end the game without that progress. A
   write that fails leaves the last file as it is. What becomes agreed on only
   after that first write, as over a slow link, is written as the room closes.
-  The player is only told if just that second write fails.
+  If just that second write fails, the other player is gone and the game can't
+  go on, but it stays, stopped, and the host's player is asked in the same way.
 
   The host's player can export the progress that both machines agree on to a
   new folder that they choose, with the receipt of **Copy saves…**. It

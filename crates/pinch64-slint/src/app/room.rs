@@ -2377,6 +2377,43 @@ mod tests {
         rig.finish();
     }
 
+    #[test]
+    fn a_write_that_fails_as_the_room_closes_asks_over_the_stopped_game() {
+        let rig = Rig::new();
+        let see = |phase, pending, unkept, refused_ends| {
+            let room = RoomView {
+                ports: [true, false, false, false],
+                keeps: true,
+                unkept,
+                refused_ends,
+                ..RoomView::default()
+            };
+            rig.see(phase, pending, Problem::None, Some(room));
+            settle();
+        };
+        let asks = || rig.find("End game without saving?").is_some();
+        see(Phase::Playing, Pending::None, false, 0);
+        // The window closes, and the first write went well.
+        rig.app.borrow_mut().closing = true;
+        see(Phase::Playing, Pending::Returning, false, 0);
+        assert!(!asks());
+        see(Phase::Interrupted, Pending::None, true, 1);
+        assert!(asks() && !rig.app.borrow().closing);
+        rig.press("Back");
+        assert!(!asks() && rig.find("Resume").is_none());
+        assert!(rig.find("Copy progress…").is_some());
+        let closed = "The room is closed, so the game can’t go on.";
+        assert!(rig.find(closed).is_some());
+        // Each refusal asks again, until it is saved.
+        see(Phase::Interrupted, Pending::None, true, 2);
+        assert!(asks() && !rig.app.borrow().rooms.lose);
+        see(Phase::Interrupted, Pending::None, false, 2);
+        assert!(!asks() && rig.find("End game").is_some());
+        let saved = "The room is closed, and the progress of your game is saved.";
+        assert!(rig.find(saved).is_some() && rig.find(closed).is_none());
+        rig.finish();
+    }
+
     // The Windows package runner has no Vulkan device. Keep the real
     // two-player test available there for an explicit run on a Vulkan host.
     #[cfg_attr(windows, ignore = "requires a Windows Vulkan device")]
