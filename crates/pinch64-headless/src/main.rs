@@ -621,6 +621,12 @@ enum CartridgeAction {
         /// not included. Repeatable.
         #[arg(long, value_name = "PHYSICAL:LENGTH", value_parser = run::parse_memory_range)]
         memory: Vec<run::MemoryRange>,
+        /// Write the bytes of the --memory range, the ones its digest
+        /// covers, to this new file after the last request. Needs exactly
+        /// one --memory. An unobservable range writes no file. The bytes
+        /// are guest memory: those of a private game are private.
+        #[arg(long, value_name = "FILE", requires = "memory")]
+        memory_out: Option<PathBuf>,
         /// Stop after a request observes these 1–64 hexadecimal bytes at the
         /// physical RDRAM address (PHYSICAL:HEX, e.g. 0xc00:00000001).
         /// Reads device-visible bytes, excluding dirty CPU cache lines.
@@ -1004,6 +1010,16 @@ fn main() -> ExitCode {
                     )
                     .exit(),
                 CartridgeAction::Run {
+                    ref memory,
+                    memory_out: Some(_),
+                    ..
+                } if memory.len() != 1 => Cli::command()
+                    .error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        "--memory-out requires exactly one --memory",
+                    )
+                    .exit(),
+                CartridgeAction::Run {
                     image,
                     disk_drive,
                     drive_media,
@@ -1034,6 +1050,7 @@ fn main() -> ExitCode {
                     cpu_exceptions,
                     ai_activity,
                     memory,
+                    memory_out,
                     until_memory,
                     vi_memory,
                     scanout,
@@ -1091,6 +1108,7 @@ fn main() -> ExitCode {
                     cpu_exceptions,
                     ai_activity,
                     memory: &memory,
+                    memory_out: memory_out.as_deref(),
                     until_memory: until_memory.as_ref(),
                     vi_memory,
                     scanout: scanout.as_ref(),
