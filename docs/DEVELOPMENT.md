@@ -381,7 +381,10 @@ empty relationship list differs from an unavailable one. Use the issue/PR and
 unavailable; the same ownership and verification rules apply.
 
 Use `checkpoint` for the existing claim or handoff, with a distinct session and
-a body file. Editing it requires `--comment-id` and `--expected-comment-sha`
+a body file. Repeating creation with the same issue, session and body reuses the
+existing record without a write. A different body needs an explicit guarded edit;
+multiple records for the same session need inspection.
+Editing it requires `--comment-id` and `--expected-comment-sha`
 from a fresh read; `--state paused` also requires `--next-check` in UTC.
 `request-status` requests a Project move through the status-label route.
 `finish --example` prints the temporary JSON input shape for an explicit

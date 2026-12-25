@@ -248,6 +248,19 @@ def context(api, number, comments=(), prs=()):
     return output
 
 
+def checkpoint_records(api, number, session):
+    matches = []
+    for comment in api.paginate(f"{issue_path(number)}/comments?per_page=100"):
+        value = record(comment, CHECKPOINT)
+        if value and value.get("session") == session:
+            if value.get("issue") != number:
+                raise ValueError("Checkpoint identity differs from its containing issue")
+            matches.append(comment)
+    if len(matches) > 1:
+        raise RuntimeError("Multiple checkpoints identify this session; inspect before retrying")
+    return matches
+
+
 def checkpoint(api, number, session, body, state="active", next_check=None,
                comment_id=None, expected_comment_sha=None):
     issue = read_issue(api, number)
@@ -262,7 +275,10 @@ def checkpoint(api, number, session, body, state="active", next_check=None,
     data = {"schema": 1, "issue": number, "session": session, "state": state,
             "next_check": next_check}
     rendered = record_body(CHECKPOINT, data, body)
+    existing = checkpoint_records(api, number, session)
     if comment_id:
+        if len(existing) != 1 or existing[0]["id"] != comment_id:
+            raise ValueError("Checkpoint identity changed; reread before editing")
         previous = api.rest(f"{API}/issues/comments/{comment_id}")
         old = record(previous, CHECKPOINT)
         if (previous.get("issue_url") != f"https://api.github.com/{issue_path(number)}"
@@ -272,10 +288,16 @@ def checkpoint(api, number, session, body, state="active", next_check=None,
         if previous["body"] == rendered:
             return {"result": "unchanged", "comment": comment_view(previous)}
         updated = api.rest(f"{API}/issues/comments/{comment_id}", "PATCH", {"body": rendered})
+    elif existing:
+        if existing[0]["body"] != rendered:
+            raise ValueError("This session already has a checkpoint; use its ID and expected body for an edit")
+        return {"result": "unchanged", "comment": comment_view(existing[0])}
     else:
         updated = api.rest(f"{issue_path(number)}/comments", "POST", {"body": rendered})
     observed = api.rest(f"{API}/issues/comments/{updated['id']}")
-    if observed["body"] != rendered:
+    matching = checkpoint_records(api, number, session)
+    if (observed["body"] != rendered or len(matching) != 1
+            or matching[0]["id"] != updated["id"] or matching[0]["body"] != rendered):
         raise RuntimeError("Checkpoint write is unconfirmed; inspect concurrent edits")
     return {"result": "recorded", "comment": comment_view(observed),
             "ownership": "Cooperative claim; inspect overlapping scope before implementing."}
@@ -424,10 +446,9 @@ def verify_delivery(api, packet):
         run_id = supplied["pr_ci_run"]
         if not ci.positive_id(run_id):
             raise ValueError("Invalid PR CI run")
-        run = api.rest(f"{API}/actions/runs/{run_id}")
-        if (run["event"] != "pull_request" or run["path"] != ci.CI
-                or run["head_sha"] != supplied["head"] or not ci.successful(run)):
-            raise ValueError("PR Required evidence does not cover the reviewed head")
+        run = ci.pr_run(checks, number, supplied["head"], 0)
+        if run is None or run["id"] != run_id:
+            raise ValueError("Supplied PR Required evidence is not the qualifying run for this PR, head and main base")
         ci.required(checks, run)
         merges.append(supplied["merge"])
         evidence.append({"pr": number, "head": supplied["head"], "merge": supplied["merge"],
@@ -469,14 +490,24 @@ def closure_projection(api, number, reason, wait_seconds=0, sleep=time.sleep):
             receipt = status.read_receipt(api, REPO, number)
         if receipt and (receipt.get("project_owner"), receipt.get("project_number")) != ("boburning", 3):
             raise RuntimeError("Closure acknowledgement belongs to another Project")
-        observed = read_issue(api, number)
-        events = history(api, number)
-        closed_events = [e for e in events if e.get("event") == "closed"]
-        if observed["state"] != "closed" or observed.get("state_reason") != reason:
-            raise RuntimeError("Issue state changed while confirming Project closure")
-        if (receipt and receipt.get("state") == "applied" and closed_events
-                and receipt.get("event") == "closed"
-                and receipt.get("event_id") == closed_events[-1]["id"]):
+        try:
+            source = status.read_source(api, REPO, number)
+        except status.StateChanged:
+            # An issue write and its event history can become visible separately.
+            source = None
+        if source:
+            observed = source["issue"]
+            if observed["state"] != "closed" or observed.get("state_reason") != reason:
+                raise RuntimeError("Issue state changed while confirming Project closure")
+        covered = False
+        if receipt and source:
+            status.validate_receipt_history(source, receipt)
+            closed = source["state_event"]
+            covered = bool(closed and closed["event"] == "closed"
+                           and status.history_index(source, receipt["acknowledged_through"])
+                           >= status.history_index(source, closed["id"]))
+        if (receipt and receipt.get("state") == "applied" and covered
+                and receipt.get("issue_state") == "closed" and receipt.get("requested_status") == "Done"):
             archived = bool((receipt.get("expected_item") or {}).get("archived"))
             if receipt.get("observed_status") == "Done" or archived:
                 return {"confirmed": True, "receipt_comment_id": receipt["comment_id"],

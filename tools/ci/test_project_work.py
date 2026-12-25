@@ -25,7 +25,7 @@ def packet():
 
 
 def issue(number=1, **changes):
-    return dict(id=number + 40, number=number, title="Bounded investigation", body=BODY,
+    return dict(id=number + 40, node_id=f"I_{number}", number=number, title="Bounded investigation", body=BODY,
                 state="open", state_reason=None, comments=0, labels=[],
                 html_url=f"{work.WEB}/issues/{number}",
                 updated_at="2026-12-24T10:00:00Z", **changes)
@@ -59,6 +59,8 @@ class API:
         if path == work.issue_path(1):
             if method == "PATCH":
                 self.item.update(payload)
+                if payload.get("state") == "closed":
+                    self.events.append(dict(id=500, event="closed"))
                 if self.on_close:
                     self.on_close(self)
             return copy.deepcopy(dict(self.item, comments=len(self.comments)))
@@ -94,8 +96,9 @@ class API:
 
     def paginate(self, path, **kwargs):
         self.reads += 1
-        if "/events?" in path:
-            return copy.deepcopy(self.events)
+        if "/events?" in path or path.endswith("/events"):
+            return [dict(created_at="2026-12-24T10:00:00Z", **copy.deepcopy(row))
+                    if "created_at" not in row else copy.deepcopy(row) for row in self.events]
         if "/comments?" in path or path.endswith("/comments"):
             return copy.deepcopy(self.comments)
         if path in self.extra:
@@ -125,12 +128,16 @@ def implementation(api):
                                review_url=work.WEB + "/pull/3#issuecomment-9",
                                review_confirmed=True)],
     }
+    pr_ci = run(10, HEAD, "pull_request")
+    pr_ci["pull_requests"] = [dict(number=3, head={"sha": HEAD}, base={"ref": "main"})]
     api.extra.update({
         work.API + "/pulls/3": {
             "merged": True, "base": {"ref": "main", "repo": {"full_name": work.REPO}},
             "head": {"sha": HEAD}, "merge_commit_sha": MERGE},
         work.API + "/issues/comments/9": comment(9, "Independent review approved.", number=3),
-        work.API + "/actions/runs/10": run(10, HEAD, "pull_request"),
+        work.API + "/actions/runs/10": pr_ci,
+        work.API + f"/actions/runs?event=pull_request&head_sha={HEAD}&per_page=100":
+            {"total_count": 1, "workflow_runs": [pr_ci]},
         work.API + "/actions/runs/10/jobs?filter=latest": jobs(run(10, HEAD, "pull_request")),
         work.API + "/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=" + MAIN:
             {"total_count": 1, "workflow_runs": [run(11, MAIN, "push")]},
@@ -272,14 +279,48 @@ class Finish(unittest.TestCase):
                 ("applied", 500, True, "Review", True)):
             api = API()
             api.item.update(state="closed", state_reason="completed")
-            api.events = [dict(id=500, event="closed")]
+            api.events = [dict(id=400, event="closed"), dict(id=450, event="reopened"),
+                          dict(id=500, event="closed")]
             api.comments = [bot_receipt(state=state, event="closed", label=None,
-                                       event_id=event_id, acknowledged_through=500,
+                                       event_id=event_id, acknowledged_through=event_id,
                                        issue_state="closed", requested_status="Done", observed_status=observed,
                                        expected_item=dict(id="PVTI_1", archived=archived, status="Review"))]
             with self.subTest(state=state, event_id=event_id, archived=archived):
                 self.assertEqual(work.closure_projection(api, 1, "completed")["confirmed"], confirmed)
                 self.assertEqual(api.writes, 0)
+
+    def test_later_label_or_explicit_repair_can_confirm_current_closed_episode(self):
+        for event in ("labeled", "repair"):
+            api = API()
+            api.item.update(state="closed", state_reason="completed")
+            api.events = [dict(id=500, event="closed"),
+                          dict(id=300, event="labeled", label={"name": "status:verification"}),
+                          dict(id=301, event="unlabeled", label={"name": "status:verification"})]
+            api.comments = [bot_receipt(event=event, event_id=300 if event == "labeled" else None,
+                                       label="status:verification" if event == "labeled" else None,
+                                       acknowledged_through=300, issue_state="closed",
+                                       requested_status="Done", observed_status="Done")]
+            with self.subTest(event=event):
+                self.assertTrue(work.closure_projection(api, 1, "completed")["confirmed"])
+                api.events.append(dict(id=302, event="reopened"))
+                # A fresh close whose event has not appeared yet cannot use the old acknowledgement.
+                self.assertFalse(work.closure_projection(api, 1, "completed")["confirmed"])
+                api.events.append(dict(id=303, event="closed"))
+                self.assertFalse(work.closure_projection(api, 1, "completed")["confirmed"])
+
+    def test_closure_projection_rejects_contradictory_history_and_changed_reason(self):
+        api = API()
+        api.item.update(state="closed", state_reason="completed")
+        api.events = [dict(id=500, event="closed")]
+        api.comments = [bot_receipt(event="repair", event_id=None, label=None,
+                                   acknowledged_through=999, issue_state="closed",
+                                   requested_status="Done", observed_status="Done")]
+        with self.assertRaises(RuntimeError):
+            work.closure_projection(api, 1, "completed")
+        api.comments = []
+        api.item["state_reason"] = "not_planned"
+        with self.assertRaises(RuntimeError):
+            work.closure_projection(api, 1, "completed")
 
     def test_stopped_and_duplicate_work_preserve_their_close_reasons(self):
         for reason in ("not_planned", "duplicate"):
@@ -321,8 +362,59 @@ class Finish(unittest.TestCase):
                 work.finish(api, 1, value, apply=True)
             self.assertEqual(api.writes, 0)
 
+    def test_pr_ci_requires_current_association_and_the_selected_run(self):
+        for change in ("other_pr", "other_base", "missing", "ambiguous", "wrong_run"):
+            api = API()
+            value = implementation(api)
+            data = api.extra[work.API + f"/actions/runs?event=pull_request&head_sha={HEAD}&per_page=100"]
+            observed = data["workflow_runs"][0]
+            if change == "other_pr":
+                observed["pull_requests"][0]["number"] = 999
+            elif change == "other_base":
+                observed["pull_requests"][0]["base"]["ref"] = "release/other"
+            elif change == "missing":
+                observed["pull_requests"] = []
+            elif change == "ambiguous":
+                data["workflow_runs"].append(dict(copy.deepcopy(observed), id=12))
+                data["total_count"] = 2
+            else:
+                value["pull_requests"][0]["pr_ci_run"] = 12
+            with self.subTest(change=change), self.assertRaises((ValueError, RuntimeError)):
+                work.finish(api, 1, value, apply=True)
+            self.assertEqual(api.writes, 0)
+
 
 class ContextAndClaims(unittest.TestCase):
+    def test_replayed_checkpoint_and_lost_post_response_reuse_one_comment(self):
+        for lost in (False, True):
+            api = API()
+            if lost:
+                api.on_post = lambda _: (_ for _ in ()).throw(OSError("lost POST response"))
+                with self.assertRaises(OSError):
+                    work.checkpoint(api, 1, "runner-repeat", "Only the parser slice.")
+                api.on_post = None
+            else:
+                work.checkpoint(api, 1, "runner-repeat", "Only the parser slice.")
+            writes = api.writes
+            observed = work.checkpoint(api, 1, "runner-repeat", "Only the parser slice.")
+            self.assertEqual(observed["result"], "unchanged")
+            self.assertEqual(len(api.comments), 1)
+            self.assertEqual(api.writes, writes)
+            with self.assertRaises(ValueError):
+                work.checkpoint(api, 1, "runner-repeat", "A changed checkpoint without an edit guard.")
+            self.assertEqual(api.writes, writes)
+
+    def test_concurrent_duplicate_checkpoint_is_visible_and_never_overwritten(self):
+        api = API()
+        api.on_post = lambda target: target.comments.append(dict(copy.deepcopy(target.comments[0]), id=999))
+        with self.assertRaises(RuntimeError):
+            work.checkpoint(api, 1, "runner-repeat", "Only the parser slice.")
+        writes = api.writes
+        with self.assertRaises(RuntimeError):
+            work.checkpoint(api, 1, "runner-repeat", "Only the parser slice.")
+        self.assertEqual(api.writes, writes)
+        self.assertEqual(len(api.comments), 2)
+
     def test_pending_receipt_is_never_accepted_despite_later_cleanup_watermark(self):
         api = API()
         api.on_label = lambda target: target.comments.append(bot_receipt(state="pending"))
