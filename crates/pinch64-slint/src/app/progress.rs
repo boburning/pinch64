@@ -360,6 +360,7 @@ impl Progress {
                     StateResult::OtherMemory => PointStatus::OtherMemory,
                     StateResult::Unreadable => PointStatus::Unreadable,
                     StateResult::Restarted => PointStatus::Restarted,
+                    StateResult::RestartPakBusy => PointStatus::RestartPakBusy,
                     StateResult::RestartFailed if view.phase == Phase::Interrupted => {
                         PointStatus::RestartStopped
                     }
@@ -469,6 +470,12 @@ mod tests {
             focus: Intent::Restart,
             ..Progress::default()
         };
+        view.state_result = StateResult::RestartPakBusy;
+        let saving = progress.project(&view);
+        assert_eq!(
+            (saving.status, saving.focus),
+            (PointStatus::RestartPakBusy, Intent::Restart)
+        );
         view.state_result = StateResult::RestartFailed;
         view.problem = pinch64_player::Problem::GameCardUnavailable;
         let card = progress.project(&view);

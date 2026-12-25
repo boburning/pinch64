@@ -62,7 +62,7 @@ fn dedicated_card_survives_relaunch_and_copies_without_using_a_numbered_slot() {
     let paths = SavePaths::game_card(&profile, &open_image(&game));
     let (session, progress) = boot(&game, &profile, LaunchHardware::default(), AUTO).unwrap();
     assert_eq!(progress.cards(), [5, 0, 0, 0]);
-    assert!(progress.can_restart(&session));
+    assert_eq!(progress.restart_refusal(&session), None);
     let bytes = fs::read(&paths.data).unwrap();
     assert_ne!(bytes, shared);
     assert_eq!(session.controller_pak().unwrap().as_slice(), bytes);
@@ -155,7 +155,10 @@ fn dedicated_conflict_blocks_exit_and_invalid_guest_directory_blocks_restart() {
     session
         .reset_with_media(None, Some(Accessory::ControllerPak(Box::new(pending))))
         .unwrap();
-    assert!(!progress.can_restart(&session));
+    assert_eq!(
+        progress.restart_refusal(&session),
+        Some(StateResult::RestartFailed)
+    );
     fs::write(&paths.data, b"external").unwrap();
     let failure = progress.sync_closing(&session).unwrap_err();
     assert_eq!(failure.conflicts, 1 << 6);
@@ -168,6 +171,69 @@ fn dedicated_conflict_blocks_exit_and_invalid_guest_directory_blocks_restart() {
     fs::remove_file(paths.data.with_extension("owner")).unwrap();
     assert!(matches!(launch(), Err(Problem::GameCardUnavailable)));
     assert!(!paths.data.exists());
+}
+
+#[test]
+fn a_save_in_free_pages_stays_with_the_dedicated_card_until_the_game_finishes() {
+    use crate::progress::game_card;
+    let root = scratch("game-card-writing");
+    let profile = root.0.join("profile");
+    let game = root.0.join("image.z64");
+    fs::write(&game, cartridge_bytes(0)).unwrap();
+    let (mut session, mut progress) =
+        boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
+    // Use the measured Free64Doom v0.23 identity with authored Pak bytes.
+    let hex = "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe";
+    let (paths, digest) = game_card::named(&profile, hex).unwrap();
+    let (_, binding) = game_card::open(paths, &profile, &game, &[], digest, Some(42)).unwrap();
+    progress.game_card = Some(binding);
+    assert_eq!(
+        progress.change_pak(&mut session, 0, PakChoice::GameCard, PORTS),
+        PakResult::Inserted
+    );
+    assert_eq!(progress.restart_refusal(&session), None);
+    let mut pending = *session.controller_pak().unwrap();
+    pending[0x500] = 1; // Guest data in a still-free page.
+    assert!(pinch64_host::AutoPak::can_mount_card(digest, &pending));
+    session
+        .reset_with_media(None, Some(Accessory::ControllerPak(Box::new(pending))))
+        .unwrap();
+    progress.follow_game_card(&session);
+    let busy = Some(StateResult::RestartPakBusy);
+    assert_eq!(progress.restart_refusal(&session), busy);
+    progress.sync(&session).unwrap();
+    assert_eq!(create_card(&profile, 99), Ok(1));
+    assert_eq!(
+        progress.change_pak(&mut session, 0, PakChoice::NoPak, 0),
+        PakResult::Removed
+    );
+    assert_eq!(progress.restart_refusal(&session), None);
+    assert_eq!(
+        progress.change_pak(&mut session, 0, PakChoice::Controller, 0),
+        PakResult::Inserted
+    );
+    for _ in 0..300 {
+        progress.follow_game_card(&session);
+    }
+    assert_eq!(progress.restart_refusal(&session), None);
+    assert_eq!(
+        progress.change_pak(&mut session, 0, PakChoice::NoPak, 0),
+        PakResult::Removed
+    );
+    assert_eq!(
+        progress.change_pak(&mut session, 0, PakChoice::GameCard, PORTS),
+        PakResult::Inserted
+    );
+    assert_eq!(*session.controller_pak().unwrap(), pending);
+    // Neither storage checks, repeated requests to restart nor time on
+    // another card count toward settling a real deletion.
+    for _ in 0..299 {
+        assert_eq!(progress.restart_refusal(&session), busy);
+        progress.follow_game_card(&session);
+    }
+    assert_eq!(progress.restart_refusal(&session), busy);
+    progress.follow_game_card(&session);
+    assert_eq!(progress.restart_refusal(&session), None);
 }
 
 #[test]

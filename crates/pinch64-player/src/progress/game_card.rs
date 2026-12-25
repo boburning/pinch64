@@ -8,7 +8,9 @@ use super::{
     cheats::{self, SaveHome, Unfit},
 };
 use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage};
-use pinch64_host::{AutoPak, check_output_paths, create_owned_state, new_controller_pak};
+use pinch64_host::{
+    AutoPak, PakActivity, check_output_paths, create_owned_state, new_controller_pak,
+};
 use pinch64_sdl::gamepad::PORTS;
 use std::{
     fs, io,
@@ -144,6 +146,8 @@ pub(super) struct Binding {
     data: PathBuf,
     digest: [u8; 32],
     expected: Vec<u8>,
+    // Removing and reinserting this same card must not forget a pending note.
+    pub(super) activity: Option<PakActivity>,
     pub(super) conflict: bool,
 }
 
@@ -237,10 +241,12 @@ pub(super) fn open(
         }
         _ => return Err(unavailable),
     }
+    let card = file.committed.as_deref().unwrap();
     let identity = Binding {
         data: file.path.clone(),
         digest,
-        expected: binding(digest, file.committed.as_deref().unwrap()),
+        expected: binding(digest, card),
+        activity: PakActivity::start(digest, card.try_into().map_err(|_| unavailable)?),
         conflict: false,
     };
     Ok((file, identity))

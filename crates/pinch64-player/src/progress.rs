@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use crate::player::{PakChoice, PakResult, Problem};
+use crate::player::{PakChoice, PakResult, Problem, StateResult};
 
 pub(crate) use cheats::SaveHome;
 pub use game_card::game_card_title;
@@ -1412,18 +1412,44 @@ impl Progress {
         self.game_card.is_some()
     }
 
-    pub(crate) fn can_restart(&self, session: &CartridgeSession) -> bool {
-        self.controller_paks
-            .iter()
-            .enumerate()
-            .all(|(port, mounted)| {
-                !mounted
-                    .as_ref()
-                    .is_some_and(|card| card.index == GAME_CARD_INDEX)
-                    || card_bytes(session, port).is_some_and(|bytes| {
-                        pinch64_host::AutoPak::can_mount_card(session.cartridge_sha256(), bytes)
-                    })
-            })
+    fn game_card_mounted(&self) -> bool {
+        // Boot and live insertion admit the dedicated card only on port 1.
+        self.controller_paks[0]
+            .as_ref()
+            .is_some_and(|card| card.index == GAME_CARD_INDEX)
+    }
+
+    /// Once per guest request. A pause or a storage retry cannot finish a save.
+    pub(crate) fn follow_game_card(&mut self, session: &CartridgeSession) {
+        if self.game_card_mounted()
+            && let Some(activity) = self
+                .game_card
+                .as_mut()
+                .and_then(|card| card.activity.as_mut())
+            && let Some(bytes) = session.controller_pak()
+        {
+            activity.follow(bytes);
+        }
+    }
+
+    pub(crate) fn restart_refusal(&self, session: &CartridgeSession) -> Option<StateResult> {
+        if !self.game_card_mounted() {
+            return None;
+        }
+        let Some(bytes) = session.controller_pak() else {
+            return Some(StateResult::RestartFailed);
+        };
+        // A structurally valid empty directory can be between two notes.
+        if self
+            .game_card
+            .as_ref()
+            .and_then(|card| card.activity.as_ref())
+            .is_some_and(pinch64_host::PakActivity::awaiting_note)
+        {
+            return Some(StateResult::RestartPakBusy);
+        }
+        (!pinch64_host::AutoPak::can_mount_card(session.cartridge_sha256(), bytes))
+            .then_some(StateResult::RestartFailed)
     }
 
     /// The game restarted with the same media. A save that it had not left

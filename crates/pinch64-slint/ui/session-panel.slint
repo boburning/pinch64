@@ -86,6 +86,7 @@ export component SessionPanel inherits FocusScope {
         : progress.status == PointStatus.recover ? @tr("Graphics stopped during loading. Recover the current game to keep playing.")
         : progress.status == PointStatus.recovered ? @tr("The current game recovered. You can resume or try loading again.")
         : progress.status == PointStatus.restarted ? @tr("Game restarted. Resume from the pause menu.")
+        : progress.status == PointStatus.restart-pak-busy ? @tr("The game didn’t restart. Resume play to let the Controller Pak save finish, then try again.")
         : progress.status == PointStatus.restart-stopped ? @tr("Graphics stopped during restart. Go back to the pause menu, end the game and reopen it.")
         : @tr("The game’s Controller Pak is unavailable. The current game is still paused.");
     private property <bool> card-alert: progress.warning.port > 0;
@@ -472,6 +473,7 @@ export component SessionPanel inherits FocusScope {
                 }
                 if !root.asking && root.progress.showing : MenuButton {
                     caption: @tr("Restart game…");
+                    description: root.progress.status == PointStatus.restart-pak-busy ? root.point : "";
                     enabled: root.paused && !root.screen.save-blocked;
                     preferred: root.progress.focus == Intent.restart;
                     viewport: scroll.bounds;

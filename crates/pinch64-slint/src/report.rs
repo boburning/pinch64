@@ -223,6 +223,7 @@ fn active_session(session: &mut Value, view: &Observation) {
         StateResult::OtherMemory => "OtherMemory",
         StateResult::Unreadable => "Unreadable",
         StateResult::Restarted => "Restarted",
+        StateResult::RestartPakBusy => "RestartPakBusy",
         StateResult::RestartFailed => "RestartFailed",
     });
     session["first_picture"] = json!(match view.picture {
