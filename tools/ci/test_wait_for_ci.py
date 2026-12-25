@@ -198,11 +198,13 @@ class Delivery(unittest.TestCase):
         # The ref moved before the replacement appeared in Actions. Two merges
         # share one successful push. Each needs its own containment evidence.
         ref = {"object": {"sha": TIP}}
-        evidence = [{"object": {"sha": MERGE}},
-                    runs(dict(PUSH, id=70, head_sha=MERGE, conclusion="cancelled")), ref,
-                    runs(), runs(dict(PUSH, status="queued", conclusion=None)), runs(PUSH), ref,
+        stopped = runs(dict(PUSH, id=70, head_sha=MERGE, conclusion="cancelled"))
+        evidence = [{"object": {"sha": MERGE}}, stopped, ref, runs(),
+                    runs(), runs(), stopped,
+                    runs(dict(PUSH, status="queued", conclusion=None)), runs(), None,
+                    runs(PUSH), ref,
                     {"status": "ahead", "merge_base_commit": {"sha": HEAD}},
-                    {"status": "ahead", "merge_base_commit": {"sha": MERGE}}]
+                    {"status": "ahead", "merge_base_commit": {"sha": MERGE}}, runs(), stopped]
         with patch.object(ci.sys, "stderr", io.StringIO()) as trace:
             result = observe([*evidence, jobs(dict(JOB, head_sha=TIP))], None, [HEAD, MERGE],
                              ["timer"] * 3)
@@ -219,6 +221,72 @@ class Delivery(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "contains"):
             observe([runs(dict(PUSH, head_sha=MERGE)), ref, {"status": "diverged"}],
                     None, [MERGE])
+
+    def test_group_observes_an_earlier_failure_even_when_the_tip_passes(self):
+        # Two supplied main pushes. The older one can still be active on attach.
+        older = dict(PUSH, id=70, head_sha=MERGE, status="in_progress", conclusion=None)
+        failed = dict(JOB, run_id=70, name="Tests", head_sha=MERGE, status="in_progress",
+                      conclusion=None, steps=[dict(name="Test saves", number=2, conclusion="failure")])
+        for tip in (PUSH, dict(PUSH, status="queued", conclusion=None)):
+            with self.subTest(status=tip["status"]):
+                api = ci.GitHub(None)
+                api.wakeups = lambda *_: (s for s in ["initial"])
+
+                def read(path, conditional=False):
+                    if path == "git/ref/heads/main":
+                        return {"object": {"sha": TIP}}
+                    if path.endswith("head_sha=" + MERGE):
+                        return runs(older)
+                    if path.endswith("head_sha=" + TIP):
+                        return runs(tip)
+                    if path.startswith(f"compare/{MERGE}...{TIP}"):
+                        return {"status": "ahead", "merge_base_commit": {"sha": MERGE}}
+                    if path == "actions/runs/70/attempts/2/jobs?per_page=100":
+                        return jobs(failed)
+                    if path == "actions/runs/70":
+                        return older
+                    if path == "actions/runs/71/jobs?filter=latest":
+                        return jobs(dict(JOB, head_sha=TIP))
+                    self.fail(path)
+
+                api.get = read
+                with self.assertRaisesRegex(RuntimeError, "Test saves") as result:
+                    ci.wait(api, None, [MERGE, TIP], 120)
+                self.assertIn(MERGE, str(result.exception))
+                self.assertIn("/runs/70/attempts/2", str(result.exception))
+
+    def test_group_reconciles_earlier_pushes_and_rechecks_the_tip(self):
+        ref = {"object": {"sha": TIP}}
+        proof = {"status": "ahead", "merge_base_commit": {"sha": MERGE}}
+        earlier = dict(PUSH, id=70, head_sha=MERGE)
+        active = runs(dict(earlier, status="queued", conclusion=None))
+        cancelled = runs(dict(earlier, conclusion="cancelled"))
+        tip = [runs(PUSH), ref, proof]
+        final = jobs(dict(JOB, head_sha=TIP))
+        # Earlier cancellation supplies no success. The current tip must still pass.
+        result = observe([ref, *tip, active, *tip, cancelled, final], None, [MERGE, TIP], ["timer"])
+        self.assertIn("Required passed on " + TIP, result)
+        self.assertIn(f"Covers main {MERGE} {TIP}", result)
+        with self.assertRaisesRegex(RuntimeError, "Missing"):
+            observe([ref, *tip, active, *tip, runs(), final], None, [MERGE, TIP], ["timer"])
+        with self.assertRaisesRegex(RuntimeError, "failure"):
+            observe([ref, *tip, runs(dict(earlier, conclusion="failure")), final], None, [MERGE, TIP])
+        with self.assertRaisesRegex(RuntimeError, "Unexpected main"):
+            observe([ref, *tip, runs(PUSH), final], None, [MERGE, TIP])
+
+        # No run was ever listed. Only the descendant can supply the proof.
+        result = observe([ref, *tip, runs(), final], None, [MERGE, TIP])
+        self.assertIn("Required passed on " + TIP, result)
+        # A green earlier run can be retried before the current tip passes.
+        queued = runs(dict(PUSH, status="queued", conclusion=None))
+        retry = runs(dict(earlier, run_attempt=3, conclusion="failure"))
+        with self.assertRaisesRegex(RuntimeError, MERGE + ".*failure.*attempts/3"):
+            observe([ref, queued, runs(earlier), *tip, retry, final], None, [MERGE, TIP], ["timer"])
+        for bad in (dict(earlier, id=73), dict(earlier, run_attempt=1)):
+            with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError, "stale main CI"):
+                observe([ref, queued, runs(earlier), *tip, runs(bad)], None, [MERGE, TIP], ["timer"])
+        with self.assertRaisesRegex(RuntimeError, "Timed out.*runs/70/attempts/2"):
+            observe([ref, *tip, active], None, [MERGE, TIP])
 
     def test_success_between_samples_survives_a_new_pending_push(self):
         # On Dec 16 only 18 seconds separated CI success on #1326 from

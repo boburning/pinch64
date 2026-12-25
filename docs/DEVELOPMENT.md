@@ -1421,7 +1421,9 @@ pushes. Inspect Actions for a full history.
   gate. A known integration failure still blocks dependent work.
 - **Main.** The command follows the squash's automatic push, or the current
   tip for a group. A missing or canceled run can give way to a newer push.
-  A later push cannot hide a completed result on the watched commit.
+  The group watch also checks each named push for failures, waits for
+  listed runs to settle and rechecks them before success. If an earlier
+  push failed, inspect it and verify the repair or revert on its own SHA.
   Record the successful `Required` attempt and tested commit. A descendant
   needs positive ancestry evidence for each supplied merge. A canceled run
   verifies nothing. Coordinate one owner for overlapping waits when possible,

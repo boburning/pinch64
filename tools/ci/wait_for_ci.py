@@ -220,7 +220,7 @@ def successful(run):
     if run["status"] != "completed":
         return False
     if run["conclusion"] != "success":
-        raise RuntimeError(f"{run['path']} {run['conclusion']} {run_url(run)}")
+        raise RuntimeError(f"{run['head_sha']} {run['path']} {run['conclusion']} {run_url(run)}")
     return True
 
 
@@ -375,18 +375,58 @@ def require_ancestor(api, older, newer):
             raise RuntimeError(f"Cannot prove {newer} contains {older}")
 
 
-def main_run(api, merges, sha, first, progress=None):
-    # A push can finish and be overtaken between reads. Keep its result,
-    # including failures, even if the next push is already running.
+def push_runs(api, sha, *, conditional):
     data = api.get(f"actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={sha}",
-                   conditional=True)
+                   conditional=conditional)
     if data is None:
-        if progress:
-            progress.observe()
-        return sha, None
+        return None
     runs = records(data, "workflow_runs", "main workflow list")
     if len(runs) > 1:
         raise RuntimeError("Ambiguous main CI runs")
+    for run in runs:
+        if (run["event"] != "push" or run["path"] != CI or run["head_branch"] != "main"
+                or run["head_sha"] != sha):
+            raise RuntimeError("Unexpected main workflow")
+    return runs
+
+
+def group_settled(api, commits, target, progress, final):
+    """Surface other named pushes' failures. Only the covering push can pass."""
+    previous = {r["head_sha"]: r for r in progress.runs}
+    current = []
+    for sha in dict.fromkeys(commits):
+        if sha == target:
+            continue
+        runs = push_runs(api, sha, conditional=sha in previous and not final)
+        if runs is None:
+            current.append(previous[sha])
+        elif not runs and sha in previous:
+            raise RuntimeError(f"Missing previously observed main CI for {sha}")
+        elif runs:
+            run = runs[0]
+            run_url(run)  # Validate the attempt even on a cancellation.
+            if sha in previous and (run["id"] != previous[sha]["id"]
+                                    or run["run_attempt"] < previous[sha]["run_attempt"]):
+                raise RuntimeError(f"Changed or stale main CI for {sha}")
+            current.append(run)
+    if not progress.observe(current):
+        progress.runs = current  # Keep identities, re-read after the race.
+        return False
+    progress.pending(())
+    for run in current:
+        if run["status"] == "completed" and run["conclusion"] != "cancelled":
+            successful(run)
+    return all(r["status"] == "completed" for r in current)
+
+
+def main_run(api, merges, sha, first, progress=None):
+    # A push can finish and be overtaken between reads. Keep its result,
+    # including failures, even if the next push is already running.
+    runs = push_runs(api, sha, conditional=True)
+    if runs is None:
+        if progress:
+            progress.observe()
+        return sha, None
     if not runs:
         if progress:
             progress.runs = []
@@ -401,9 +441,6 @@ def main_run(api, merges, sha, first, progress=None):
         print(f"Main {sha} no push run listed, following {tip}", file=sys.stderr)
         return tip, None
     run = runs[0]
-    if (run["event"] != "push" or run["path"] != CI or run["head_branch"] != "main"
-            or run["head_sha"] != sha):
-        raise RuntimeError("Unexpected main workflow")
     if progress and not progress.observe([run]):
         return sha, None
     if run["status"] != "completed":
@@ -458,6 +495,7 @@ def wait(api, number, commits, timeout):
     if timeout is None:
         timeout = (max(expected.values()) + 10) * 60 if number else 2700
     progress = Progress(api, number, expected)
+    others = Progress(api, None, (CI,)) if len(commits) > 1 else None
     end = api.deadline = start + timeout
     refresh = start + PR_REFRESH
     target = commits[0] if len(commits) == 1 else main_tip(api)
@@ -476,6 +514,12 @@ def wait(api, number, commits, timeout):
                 run = pr_run(api, number, commits[0], now - start, progress)
             else:
                 watched, run = main_run(api, commits, target, first, progress)
+                if others:
+                    settled = group_settled(api, commits, target, others, bool(run))
+                    if run and not settled:
+                        # Recheck the covering push after other named attempts settle.
+                        api.etags.clear()
+                        run = None
                 first = watched != target
                 target = watched
             if run:
@@ -493,7 +537,8 @@ def wait(api, number, commits, timeout):
                     return result
                 break
 
-    raise RuntimeError(f"Timed out after {timeout}s. Pending: {progress.last or target}")
+    pending = ", ".join(filter(None, [progress.last, others and others.last]))
+    raise RuntimeError(f"Timed out after {timeout}s. Pending: {pending or target}")
 
 
 def main():
