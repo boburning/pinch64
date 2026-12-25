@@ -950,3 +950,284 @@ fn the_retire_record_excludes_required_native_retirement() {
     assert_eq!(output.status.code(), Some(2));
     assert!(!file.exists());
 }
+
+/// Run the map builder on `records` of `image`: what it printed, or
+/// `None` where there is no python3 to run it with.
+fn map_build(options: &[&str], image: &Path, records: &[&Path], out: &Path) -> Option<Value> {
+    let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/bench/map_build.py");
+    assert!(tool.is_file(), "{}", tool.display());
+    let output = Command::new("python3")
+        .args(["-I", "-B"])
+        .arg(&tool)
+        .args(options)
+        .arg("--out")
+        .arg(out)
+        .arg(image)
+        .args(records)
+        .output();
+    let output = match output {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "python3 is needed to run tools/bench/map_build.py"
+            );
+            eprintln!("SKIPPED: no python3 to run tools/bench/map_build.py with");
+            return None;
+        }
+        Err(error) => panic!("python3: {error}"),
+    };
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(errors.is_empty(), "{errors}");
+    assert_eq!(output.status.code(), Some(0));
+    Some(serde_json::from_slice(&output.stdout).unwrap())
+}
+
+/// The functions of a map that the builder wrote: section, start, size,
+/// provenance and basis, in the file's order.
+fn built_functions(map: &str) -> Vec<(usize, u32, u32, String, String)> {
+    let hex = |line: &str, key: &str| {
+        let at = line.find(key).unwrap_or_else(|| panic!("{key}: {line}")) + key.len();
+        let digits: String = line[at..]
+            .chars()
+            .take_while(char::is_ascii_hexdigit)
+            .collect();
+        u32::from_str_radix(&digits, 16).unwrap()
+    };
+    let quoted = |line: &str, key: &str| {
+        let at = line.find(key).unwrap_or_else(|| panic!("{key}: {line}")) + key.len();
+        line[at..].split('"').next().unwrap().to_owned()
+    };
+    let (mut section, mut functions) = (0, Vec::new());
+    for line in map.lines() {
+        if line == "[[section]]" {
+            section += 1;
+        } else if line.contains("provenance = ") {
+            functions.push((
+                section - 1,
+                hex(line, "vram = 0x"),
+                hex(line, "size = 0x"),
+                quoted(line, "provenance = \""),
+                quoted(line, "basis = \""),
+            ));
+        }
+    }
+    functions
+}
+
+/// The builder has only the control's record and image. Every expected
+/// function below follows from the listing in [`code`].
+#[test]
+fn the_builder_maps_the_control_from_its_record() {
+    let scratch = Scratch::new("retire-build");
+    let (file, _, record) = record_control(&scratch, "control", &[]);
+    let rom = scratch.0.join("control.z64");
+    let built = scratch.0.join("built.toml");
+    let Some(summary) = map_build(&[], &rom, &[&file], &built) else {
+        return;
+    };
+    let text = std::fs::read_to_string(&built).unwrap();
+
+    // The frame's code from where the record begins, which no call enters;
+    // the three functions that it calls; and each overlay where it ran.
+    // The sweep adds what the image holds beside each overlay, which is
+    // the other overlay: they lie together in the image, and nothing
+    // tells the sweep that neither follows the other in memory.
+    let observed = |section, start: u32, words: u32| {
+        (
+            section,
+            start,
+            4 * words,
+            "observed".to_owned(),
+            "call".to_owned(),
+        )
+    };
+    let inferred = |section, start: u32, words: u32, basis: &str| {
+        (
+            section,
+            start,
+            4 * words,
+            "inferred".to_owned(),
+            basis.to_owned(),
+        )
+    };
+    assert_eq!(
+        built_functions(&text),
+        [
+            inferred(0, at(FRAME), F1 - FRAME, "retired"),
+            observed(0, at(F1), F2 - F1),
+            observed(0, at(F2), DMA - F2),
+            observed(0, at(DMA), END - DMA),
+            // Sections are in the order of where they ran and then of
+            // the image. Overlay A, and overlay B's four words after it.
+            observed(1, OVERLAY, 3),
+            inferred(1, OVERLAY + 16, 4, "after_function"),
+            // Overlay B at its own address, after overlay A's three words
+            // and its word of padding, which lie before it in the image.
+            inferred(2, OVERLAY - 16, 3, "after_function"),
+            observed(2, OVERLAY, 4),
+        ],
+        "{text}"
+    );
+    // The one word that the guest linked is a relocation with its target.
+    let relocs: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains("type = "))
+        .collect();
+    assert_eq!(
+        relocs,
+        [format!(
+            "    {{ type = \"R_MIPS_26\", vram = 0x{:08X}, target_vram = 0x{:08X} }},",
+            at(LINKED),
+            at(F1)
+        )]
+    );
+    assert_eq!(summary["format"], "pinch64-map-build");
+    assert_eq!(summary["image"], "cartridge");
+    assert_eq!(summary["image_sha256"], sha256_hex(&control_image()));
+    assert_eq!(summary["retired"], record.retired);
+    assert_eq!(summary["absent_from_image"]["pairs"], 0);
+    assert_eq!(
+        summary["functions"],
+        serde_json::json!({
+            "mapped": 8, "call": 5, "call_in_code": 0, "call_elsewhere": 0, "retired": 1,
+            "after_function": 2,
+            "bytes": 4 * (END - FRAME + 2 * (3 + 4)),
+            "smallest_bytes": 12, "median_bytes": 16,
+        })
+    );
+
+    // The reader credits every retirement, four of them through the
+    // relocation, and excludes no function.
+    let files = [file.as_path(), built.as_path(), rom.as_path()];
+    let (status, share) = map_share(&[], files).unwrap();
+    assert_eq!(status, 0, "{share}");
+    assert_eq!(share["inside"], record.retired);
+    assert_eq!(share["inside_masked"], 4);
+    assert_eq!(share["functions"]["mapped"], 8);
+    assert_eq!(share["functions"]["reached"], 6);
+    assert_eq!(share["functions"]["excluded"], 0);
+    assert_eq!(summary["own_records"]["inside"], record.retired);
+
+    // A record of another cartridge is refused, and so is an existing map.
+    let other = scratch.file("green.z64", &green_image());
+    for (image, out) in [
+        (&other, scratch.0.join("other.toml")),
+        (&rom, built.clone()),
+    ] {
+        let output = Command::new("python3")
+            .args(["-I", "-B"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/bench/map_build.py"))
+            .arg("--out")
+            .arg(&out)
+            .arg(image)
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+    }
+    assert!(!scratch.0.join("other.toml").exists());
+    assert_eq!(std::fs::read_to_string(&built).unwrap(), text);
+}
+
+/// The function symbols of a big-endian ELF32 file: address to size.
+fn elf_functions(elf: &[u8]) -> std::collections::BTreeMap<u32, u32> {
+    let half = |at: usize| u32::from(u16::from_be_bytes(elf[at..at + 2].try_into().unwrap()));
+    let word = |at: usize| u32::from_be_bytes(elf[at..at + 4].try_into().unwrap());
+    assert_eq!(elf[..6], [0x7f, b'E', b'L', b'F', 1, 2]);
+    let (headers, size, count) = (
+        word(0x20) as usize,
+        half(0x2e) as usize,
+        half(0x30) as usize,
+    );
+    let mut functions = std::collections::BTreeMap::new();
+    for header in (0..count).map(|index| headers + index * size) {
+        // SHT_SYMTAB, with entries of sixteen bytes.
+        if word(header + 4) != 2 {
+            continue;
+        }
+        let (first, bytes) = (word(header + 16) as usize, word(header + 20) as usize);
+        for symbol in (first..first + bytes).step_by(16) {
+            // STT_FUNC in a section of the file.
+            if elf[symbol + 12] & 15 == 2 && half(symbol + 14) != 0 {
+                functions
+                    .entry(word(symbol + 4))
+                    .or_insert(word(symbol + 8));
+            }
+        }
+    }
+    functions
+}
+
+/// The pinned libdragon crash cartridge is compiled C, and its ELF names
+/// every function. The cartridge holds that code compressed, so the map
+/// is of the ELF as a derived image. The ELF's symbol table, which the
+/// builder never reads, is the key that its starts are checked against.
+#[test]
+fn the_builder_finds_the_functions_of_compiled_code() {
+    let fixture = |name: &str| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/libdragon-crash")
+            .join(name)
+    };
+    let (rom, elf) = (fixture("crash.z64"), fixture("crash.elf"));
+    let scratch = Scratch::new("retire-compiled");
+    let file = scratch.0.join("crash.retire.json");
+    let (output, report) = run_json(
+        &rom,
+        &["--fields", "12", "--retire-record", file.to_str().unwrap()],
+    );
+    assert!(output.status.success(), "{report}");
+
+    // Against the cartridge, the builder says what it cannot place.
+    let compressed = scratch.0.join("compressed.toml");
+    let Some(summary) = map_build(&[], &rom, &[&file], &compressed) else {
+        return;
+    };
+    assert_eq!(summary["image"], "cartridge");
+    assert!(
+        number(&summary["absent_from_image"]["pairs"]) > 3000,
+        "{summary}"
+    );
+    assert!(number(&summary["own_records"]["inside"]) * 2 < number(&summary["retired"]));
+
+    let built = scratch.0.join("built.toml");
+    let summary = map_build(&["--derived-image"], &elf, &[&file], &built).unwrap();
+    assert_eq!(summary["image"], "derived, unverified");
+    let key = elf_functions(&std::fs::read(&elf).unwrap());
+    let (first, last) = (
+        *key.keys().next().unwrap(),
+        *key.keys().next_back().unwrap(),
+    );
+    let text = std::fs::read_to_string(&built).unwrap();
+    let reported: Vec<_> = built_functions(&text)
+        .into_iter()
+        .filter(|function| (first..=last).contains(&function.1))
+        .collect();
+    let absent: Vec<_> = reported
+        .iter()
+        .filter(|function| !key.contains_key(&function.1))
+        .collect();
+    let found = reported.len() - absent.len();
+    // Gate A1's limit on starts that a key lacks is 5%. Recall is not
+    // gated there. Both hold here with room: at the time of writing 1 of
+    // 257 reported starts was absent, and 256 of the key's 268 were found.
+    assert!(absent.len() * 20 <= reported.len(), "{absent:?}");
+    assert!(found * 10 >= key.len() * 9, "{found} of {}", key.len());
+    // No start that a retired call gave is absent from the key.
+    assert!(
+        absent.iter().all(|function| function.3 == "inferred"),
+        "{absent:?}"
+    );
+    let observed = reported.iter().filter(|f| f.3 == "observed").count();
+    assert!(observed >= 100, "{observed}");
+
+    // The record's share inside the map, on the derived image. The boot
+    // code's decompressor ran from memory that the ELF does not hold.
+    let files = [file.as_path(), built.as_path(), elf.as_path()];
+    let (status, share) = map_share(&["--derived-image", "--threshold", "90"], files).unwrap();
+    assert_eq!(status, 0, "{share}");
+    assert_eq!(share["image"], "derived, unverified");
+    assert_eq!(share["functions"]["excluded"], 0, "{share}");
+}

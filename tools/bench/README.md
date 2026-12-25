@@ -1148,6 +1148,112 @@ unlinked. The test derives the counts from the listing and scores eight
 maps. One has the right relocation. Others omit it, use a full-word
 relocation, or claim the wrong overlay under full-word relocations.
 
+### Build a code map from retire records
+
+`map_build.py` builds the map that `map_share.py` scores. It reads the
+cartridge image and one or more [retire records](#measure-the-share-of-a-run-inside-a-code-map)
+of it, writes a new symbol file and prints counts. It reads no
+decompilation, symbol table or key.
+
+```sh
+python3 -I tools/bench/map_build.py --out "$work/MAP.toml" IMAGE.z64 \
+  "$work/first.retire.json" "$work/second.retire.json"
+```
+
+It serves gate A1 of the
+[native builds proposal](../../docs/audits/2026-12-22-native-builds-proposal.md)
+and [#1890](https://github.com/boburning/pinch64/issues/1890). It works
+from retire records alone, before the bus log of that issue exists.
+
+- **Place.** A retired instruction is a pair of PC and word. The tool
+  looks for the image offset where a run of retired pairs lies. Code that
+  a game copied from the cartridge to RAM is found this way, and two
+  overlays that ran at one address become two sections. A word that the
+  image holds at most 8 times is an anchor. A placement needs three
+  different anchors among at least eight words that the image holds, and
+  the image must hold nine in ten of the retired words between the first
+  and the last anchor. A shorter run needs one anchor and at least three
+  words, with no retired word beside it that the image lacks;
+  `weak_placements` counts these. A word that differs from the image only
+  in the field of an `R_MIPS_26`, `R_MIPS_HI16` or `R_MIPS_LO16`
+  relocation, on an instruction that carries that field, is placed with
+  that relocation. Its `target_vram` is the address that the retired
+  words form: for an address half, with the nearest other half on the
+  same register within eight instructions, or else the half alone.
+- **Start.** Each start has a `basis`:
+  - `call`: a recorded call target that was placed. Provenance `observed`.
+  - `call_in_code`: the target of a `jal` or linking branch in mapped
+    code, when the code there has no reserved word.
+  - `call_elsewhere`: the address of a recorded call target, in a section
+    that ran other code at that address. The reader excludes a function
+    by a call target's address, whatever ran there.
+  - `retired`: the first word of retired code that no function holds. It
+    goes when a function with another basis comes to hold it.
+  - `after_function`: found by the sweep below.
+- **Extend.** A function is the code that control flow reaches from its
+  start, up to the next start, as one range. `j` and a branch that always
+  goes stay inside when the target is inside. A call followed by
+  `addiu sp, sp, -N` ends the function, since such a call does not return.
+  Three or more words in a row, near the section in the image, that are
+  addresses inside a function that jumps through a register are its jump
+  table. A row ends at an address whose word is `addiu sp, sp, -N`.
+  Retired code after such a function, before the next start, joins it.
+- **Sweep.** Unmapped code between two functions of a section is cut into
+  functions: each starts at the first word that is not zero and must reach
+  an end without a reserved word. After a failure the sweep goes on at the
+  word after the next `jr ra` and its slot. After the last function it
+  stops at the first failure, or after 64 bytes of zero words. Before the
+  first, it keeps only an unbroken row of functions up to it. No sweep
+  crosses image offset 0x1000, where a cartridge's program begins.
+
+`provenance` is `observed` for `call` and `inferred` for the rest. The
+tool marks no function `validated`: it has no check for that. Both keys
+are extra members of a function's table. N64Recomp's
+`Context::from_symbol_file` at the commit named above reads `name`,
+`vram` and `size` and ignores other members. A section's `vram` is where
+the code ran, not where a relocatable overlay was linked.
+
+The output is one JSON object, `pinch64-map-build` version 1, of counts:
+the records and their retirements, pairs `retired`, `anchored` (placed by
+the rules above) and `relocated`, sections, and functions by basis with
+their bytes and smallest and median size. `own_records` is the share of
+the same records inside the map by the reader's rules. It says how much
+of what was seen is mapped. It is no measure of another run.
+
+Known limits:
+
+- **Compressed code is not mapped.** `absent_from_image` counts the
+  retired pairs, and their retirements, whose word the image holds
+  nowhere and that were not placed. When nothing can be placed the tool
+  writes no map. `--derived-image` maps an image that is not the
+  cartridge the records name, such as a decompressed one. The output then
+  says `"image": "derived, unverified"`. Nothing checks how it was derived.
+- **Relocations are only those that retired.** In a section that a loader
+  relocated, a `jal` that did not run may hold an unlinked target, so the
+  tool starts no function from it. An instruction that first runs on
+  another route has no relocation in the map, and the reader then counts
+  it as `other_bytes`.
+- **A sweep cannot tell where a section's code ends** when other code
+  follows it in the image. Its functions past that end are code of the
+  image at addresses where it did not run. They take no credit unless the
+  same words retire there.
+- **A function with holes is one range.** A start in a hole, such as a
+  case that only a two-entry jump table names, becomes an
+  `after_function` start.
+- **Evidence of the rules.** They were tuned on the pinned libdragon
+  fixtures, whose compiler is newer than those of commercial games. No
+  commercial game had been mapped when this was written.
+
+The public controls are in
+[`cartridge_run/retire.rs`](../../crates/pinch64-headless/tests/cartridge_run/retire.rs).
+One maps the authored overlay guest from its record and expects the
+functions that its listing gives. The other maps the pinned
+[libdragon crash](../../crates/pinch64-headless/tests/fixtures/libdragon-crash/README.md)
+cartridge with its ELF as a derived image, and checks the starts against
+the ELF's symbol table, which the tool never reads: at most 5% of the
+reported starts may be absent from it, as in gate A1, and at least 90% of
+its functions must be found.
+
 ### Recover capacity after instruction changes
 
 Check the two `replacement` markers above first. Then measure requests
