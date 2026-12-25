@@ -1210,9 +1210,10 @@ impl Desktop {
         }
         self.advance_quick(ui);
         self.follow_focus();
+        // The last of these to speak is the one that stays.
+        self.finish_screenshot(ui);
         self.warn_unkept(ui);
         self.warn_unwritable();
-        self.finish_screenshot(ui);
         self.settle_volume(ui, Instant::now());
         self.awake.set(keeps_screen_on(
             self.view.phase,

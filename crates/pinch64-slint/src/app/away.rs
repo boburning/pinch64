@@ -103,6 +103,7 @@ impl super::Desktop {
         // Closing takes over: its questions need the pause menu.
         if self.closing {
             self.away.stage = Stage::None;
+            self.away.held = None;
             return;
         }
         let busy = self.player.speed().background || self.quick.is_some() || self.picking;
