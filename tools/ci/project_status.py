@@ -312,7 +312,11 @@ def receipt_body(receipt):
 
 def read_source(api, repo, issue):
     path = issue_path(repo, issue)
-    data = api.rest(path)
+    return validate_source(issue, api.rest(path), api.paginate(path + "/events"))
+
+
+def validate_source(issue, data, events):
+    """Check issue and event observations together before relying on either."""
     if (not isinstance(data, dict) or data.get("number") != issue or data.get("pull_request")
             or data.get("state") not in ("open", "closed") or not data.get("node_id")
             or not isinstance(data.get("labels"), list)):
@@ -324,7 +328,7 @@ def read_source(api, repo, issue):
         if label["name"].startswith("status:"):
             labels.add(label["name"])
     history, seen, latest = [], set(), {}
-    for event in api.paginate(path + "/events"):
+    for event in events:
         if not isinstance(event, dict):
             raise ValueError("Incomplete issue history")
         kind = event.get("event")

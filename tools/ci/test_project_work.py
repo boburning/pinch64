@@ -67,7 +67,7 @@ class API:
         if path == work.issue_path(2):
             return issue(2)
         if path == work.issue_path(1) + "/labels" and method == "POST":
-            self.item["labels"] = payload["labels"]
+            self.item["labels"] = [{"name": name} for name in payload["labels"]]
             self.events.append(dict(id=400, event="labeled", label={"name": payload["labels"][0]},
                                     created_at="2026-12-24T12:00:00Z"))
             if self.on_label:
@@ -623,6 +623,27 @@ class TaskContext(unittest.TestCase):
             work.API + "/pulls?state=open&per_page=100": [],
         })
         return api
+
+    def test_inconsistent_history_withholds_epoch_and_projection_without_losing_claims(self):
+        for state, labels, events in (
+            ("closed", [], []),
+            ("open", [{"name": "status:review"}], []),
+            ("open", [], [dict(id=17, event="closed")]),
+        ):
+            api = self.reader(1)
+            api.item.update(state=state, labels=labels)
+            api.events = events
+            result = work.context(api, 1)
+            self.assertEqual(result["comments"][0]["id"], 1)
+            self.assertNotIn("reopened_event_id", result)
+            self.assertNotIn("project", result)
+            self.assertIn("history", [row["field"] for row in result["unknown"]])
+            with self.assertRaises(work.status.StateChanged):
+                work.finish(api, 1, packet(), apply=True)
+            if state == "open":
+                with self.assertRaises(work.status.StateChanged):
+                    work.request_status(api, 1, "review", wait_seconds=0)
+            self.assertEqual(api.writes, 0)
 
     def test_overflow_stops_on_issue_read_and_selection_keeps_recent_comments(self):
         api = self.reader(21)

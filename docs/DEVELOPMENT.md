@@ -376,6 +376,11 @@ starts with the owning issue. Check acceptance, current claims, relationships
 and relevant PRs. Expand on uncertainty, conflict or changed scope. Read the
 affected contract, without routinely loading the whole roadmap or every comment.
 
+- If history is unavailable or contradicts live status labels or closure,
+  context keeps the issue and claims but omits the reopening ID and snapshot.
+  Check the live Project independently. Never substitute a null reopening ID,
+  infer a receipt or replay a label. Status and finish check history again
+  before acting. Agreement cannot rule out missing pairs of events.
 - Repeat `--comment ID` or `--pr NUMBER` to replace the corresponding automatic
   discovery. Recent comments remain included. Above 20 distinct comment pointers
   the command stops before reading history. Inspect the linked issue and select

@@ -92,6 +92,11 @@ def history(api, number):
     return api.paginate(f"{issue_path(number)}/events?per_page=100")
 
 
+def checked_history(api, issue):
+    number = issue["number"]
+    return status.validate_source(number, issue, history(api, number))["history"]
+
+
 def reopened_event(events):
     relevant = [e for e in events if e.get("event") == "reopened"]
     return relevant[-1]["id"] if relevant else None
@@ -201,12 +206,10 @@ def context(api, number, comments=(), prs=(), *, defer_closed_ci=False):
                          "History and ownership unchecked.")
     if not all(ci.positive_id(i) for i in pointed):
         raise ValueError("Expected positive comment IDs")
-    events = history(api, number)
     output = {
         "issue": {k: issue.get(k) for k in
                   ("number", "html_url", "title", "body", "state", "state_reason", "updated_at")},
         "body_sha256": digest(issue.get("body") or ""),
-        "reopened_event_id": reopened_event(events),
         "guides": [f"{WEB}/blob/main/docs/DEVELOPMENT.md#claim-and-hand-off-a-slice",
                    f"{WEB}/blob/main/docs/DEVELOPMENT.md#finish-the-claimed-outcome"],
         "unknown": [], "observed_at": now(),
@@ -216,7 +219,13 @@ def context(api, number, comments=(), prs=(), *, defer_closed_ci=False):
         optional_read(output, relation, lambda relation=relation: [
             {k: x.get(k) for k in ("number", "html_url", "title", "state", "state_reason")}
             for x in api.paginate(f"{issue_path(number)}/{relation}?per_page=100")])
-    optional_read(output, "project", lambda: observed_phase(project_snapshot(api), issue, events))
+    optional_read(output, "history", lambda: checked_history(api, issue))
+    events = output.pop("history", None)
+    if events is not None:
+        output["reopened_event_id"] = reopened_event(events)
+        optional_read(output, "project", lambda: observed_phase(project_snapshot(api), issue, events))
+    else:
+        output["unknown"].append({"field": "project", "reason": "Cannot assess snapshot freshness without history."})
     recent, omitted = recent_comments(api, issue)
     by_id = {c["id"]: c for c in recent}
     for identifier in sorted(pointed):
@@ -332,12 +341,12 @@ def request_status(api, number, phase, wait_seconds=90, sleep=time.sleep):
         raise ValueError("Status requests require an open issue and a supported phase")
     label = "status:" + phase
     receipt = status.read_receipt(api, REPO, number)
-    before = history(api, number)
+    before = checked_history(api, issue)
     if label in label_names(issue):
         api.rest(f"{issue_path(number)}/labels/{quote(label, safe='')}", "DELETE")
     api.rest(f"{issue_path(number)}/labels", "POST", {"labels": [label]})
     current = read_issue(api, number)
-    events = history(api, number)
+    events = checked_history(api, current)
     active = status.status_request(events, label_names(current))
     if (not active or active["label"]["name"] != label
             or active["id"] in {e["id"] for e in before}):
@@ -360,7 +369,7 @@ def request_status(api, number, phase, wait_seconds=90, sleep=time.sleep):
             if receipt.get("label") != label or receipt.get("observed_status") != PHASES[phase]:
                 raise RuntimeError("Request acknowledgement contradicts the requested phase")
             latest = read_issue(api, number)
-            latest_request = status.status_request(history(api, number), label_names(latest))
+            latest_request = status.status_request(checked_history(api, latest), label_names(latest))
             if latest["state"] != "open" or not latest_request or latest_request["id"] != request_id:
                 raise RuntimeError("Request was superseded after acknowledgement")
             return {"result": "acknowledged", "event_id": request_id, "receipt": receipt,
@@ -369,7 +378,7 @@ def request_status(api, number, phase, wait_seconds=90, sleep=time.sleep):
             receipt.get("event_id"), receipt.get("acknowledged_through"), receipt.get("state"))
         if receipt and receipt.get("event_id") != request_id and identity != previous_receipt:
             current = read_issue(api, number)
-            newest = status.status_request(history(api, number), label_names(current))
+            newest = status.status_request(checked_history(api, current), label_names(current))
             if current["state"] != "open" or not newest or newest["id"] != request_id:
                 raise RuntimeError("A newer operation superseded this request")
         previous_receipt = identity
@@ -669,7 +678,7 @@ def closure_projection(api, number, reason, wait_seconds=0, sleep=time.sleep):
 def finish(api, number, packet, apply=False, wait_seconds=0):
     validate_packet(packet, number)
     issue = read_issue(api, number)
-    epoch = reopened_event(history(api, number))
+    epoch = reopened_event(checked_history(api, issue))
     expected = (packet["body_sha256"], packet["reopened_event_id"])
     if (digest(issue.get("body") or ""), epoch) != expected:
         raise ValueError("Issue scope or reopening changed; reassess and refresh the disposition")
@@ -713,7 +722,7 @@ def finish(api, number, packet, apply=False, wait_seconds=0):
                 "next": "Assess the criteria and rerun this same input with --apply."}
     current = read_issue(api, number)
     if (current["state"] != "open" or digest(current.get("body") or "") != expected[0]
-            or reopened_event(history(api, number)) != epoch):
+            or reopened_event(checked_history(api, current)) != epoch):
         raise RuntimeError("Issue changed before disposition; no closure attempted")
     if same:
         comment = same[0][0]
@@ -725,13 +734,13 @@ def finish(api, number, packet, apply=False, wait_seconds=0):
     if (len(relevant) != 1 or relevant[0][1].get("packet_sha256") != packet_hash
             or relevant[0][0]["id"] != comment["id"]
             or digest(live.get("body") or "") != expected[0]
-            or live["state"] != "open" or reopened_event(history(api, number)) != epoch):
+            or live["state"] != "open" or reopened_event(checked_history(api, live)) != epoch):
         raise RuntimeError("Disposition is conflicting or scope changed; issue was not closed")
     api.rest(issue_path(number), "PATCH", close)
     closed = read_issue(api, number)
     if (closed["state"] != "closed" or closed.get("state_reason") != packet["outcome"]
             or digest(closed.get("body") or "") != expected[0]
-            or reopened_event(history(api, number)) != epoch):
+            or reopened_event(checked_history(api, closed)) != epoch):
         raise RuntimeError("Closure is unconfirmed; inspect without blindly repeating")
     return {"result": "closed", "disposition": comment["html_url"], "reason": packet["outcome"],
             "projection": closure_projection(api, number, packet["outcome"], wait_seconds)}
@@ -849,7 +858,7 @@ def audit(api, limit=200, budget_seconds=180):
                                                "session": session,
                                                "action": "Check activity and coordinate; no takeover."})
             if any(x.startswith("status:") for x in label_names(issue)):
-                events = history(api, number)
+                events = checked_history(api, issue)
                 request = status.status_request(events, label_names(issue))
                 if request and not any(r.get("state") == "applied"
                                        and r.get("event_id") == request["id"] for r in receipts):
