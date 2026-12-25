@@ -21,8 +21,13 @@ file. Nothing else is left out. A run that stopped before its route's end
 fails, and so does an alignment action that either run matched at its armed
 request, whose request is no time to align at.
 
+`--earlier` is for a candidate that is meant to run faster. An action may
+then come any number of requests sooner than the reference, a later one
+must still be within the window, and a pair of actions that changed order
+fails the comparison.
+
 Reported and never judged: the aligned difference in ticks, pairs of
-actions that changed order, launch settings that differ between the runs,
+actions that changed order unless `--earlier` is given, launch settings that differ between the runs,
 and `at_arming`, an action matched at its armed request, whose picture was
 already showing, so that its request says when it was armed and not when
 the picture appeared.
@@ -55,7 +60,7 @@ ACTION_STATUSES = {"wait": ("matched", "timed_out", "pending", "not_armed"),
 WINDOW = re.compile("0|[1-9][0-9]{0,9}")
 JUDGED = ("within", "outside", "not_reached", "reference_missing")
 # The verdicts that rest on a request of each run.
-MEASURED = ("aligned", "within", "outside")
+MEASURED = ("aligned", "within", "earlier", "outside")
 # The run ended before the route did, so later input was not used.
 STOPPED = ("wait_timed_out", "budget_exhausted", "halted", "interrupted")
 
@@ -404,11 +409,13 @@ def action_pairs(reference, candidate, same_actions=False):
     return pairs
 
 
-def compare(reference, candidate, align, window, same_actions=False):
+def compare(reference, candidate, align, window, same_actions=False, earlier=False):
     """Judge the candidate's actions against the reference's. Return the result.
 
     With `same_actions`, two route files are compared if they list the same
-    actions, and the result says that the files differ.
+    actions, and the result says that the files differ. With `earlier`, an
+    action may come any number of requests sooner, and a changed order
+    fails.
     """
     files_differ = reference["route"] != candidate["route"]
     pairs = action_pairs(reference, candidate, same_actions)
@@ -448,6 +455,8 @@ def compare(reference, candidate, align, window, same_actions=False):
             verdict = "not_reached"
         elif not aligned:
             verdict = "not_judged"
+        elif earlier and difference < -window:
+            verdict = "earlier"
         else:
             verdict = "within" if abs(difference) <= window else "outside"
         # Matched at the armed request: the picture was showing before the action looked.
@@ -462,7 +471,8 @@ def compare(reference, candidate, align, window, same_actions=False):
             "at_arming": "both" if len(early) == 2 else early[0] if early else None,
         })
 
-    counts = {verdict: sum(row["verdict"] == verdict for row in rows) for verdict in JUDGED}
+    judged = JUDGED + ("earlier",) if earlier else JUDGED
+    counts = {verdict: sum(row["verdict"] == verdict for row in rows) for verdict in judged}
     # Of the actions whose requests the verdict uses.
     measured = [row for row in rows if row["verdict"] in MEASURED]
     swapped, pair = inversions([(row["reference"]["request"], row["candidate"]["request"],
@@ -473,7 +483,8 @@ def compare(reference, candidate, align, window, same_actions=False):
               "not_judged": sum(row["verdict"] == "not_judged" for row in rows),
               "at_arming": sum(row["at_arming"] is not None for row in measured),
               "order_inversions": swapped, "setup_differences": len(differing)}
-    differences = [abs(row["difference"]) for row in rows if row["verdict"] in ("within", "outside")]
+    differences = [abs(row["difference"]) for row in rows
+                   if row["verdict"] in ("within", "earlier", "outside")]
 
     failures = [reason for reason, failed in (
         ("reference_not_completed", reference["status"] != "completed"),
@@ -482,6 +493,7 @@ def compare(reference, candidate, align, window, same_actions=False):
         # Its request is when it was armed there: no time to take an offset from.
         ("alignment_at_arming", at < len(pairs) and rows[at]["at_arming"] is not None),
         ("outside_window", counts["outside"]),
+        ("order_changed", earlier and swapped),
         ("not_reached", counts["not_reached"]),
         ("reference_missing", counts["reference_missing"]),
         ("nothing_judged", aligned and not counts["judged"]),
@@ -489,7 +501,7 @@ def compare(reference, candidate, align, window, same_actions=False):
     return {
         "format": FORMAT, "version": VERSION,
         "verdict": "fail" if failures else "pass", "failures": failures,
-        "window": window, "counts": counts,
+        "window": window, **({"earlier_allowed": True} if earlier else {}), "counts": counts,
         "largest_difference": max(differences, default=None),
         "reference_status": reference["status"], "candidate_status": candidate["status"],
         # Only of two route files, which `same_actions` alone lets through.
@@ -505,7 +517,8 @@ def compare(reference, candidate, align, window, same_actions=False):
     }
 
 
-PUBLIC = ("format", "version", "verdict", "failures", "window", "counts", "largest_difference",
+PUBLIC = ("format", "version", "verdict", "failures", "window", "earlier_allowed", "counts",
+          "largest_difference",
           "reference_status", "candidate_status", "route_files_differ")
 
 
@@ -515,7 +528,9 @@ def counts_line(result):
     reasons = f" ({', '.join(result['failures'])})" if result["failures"] else ""
     return (f"Route comparison {result['verdict']}{reasons}: "
             f"reference {result['reference_status']}, candidate {result['candidate_status']}, "
-            f"judged {counts['judged']}, within {counts['within']}, outside {counts['outside']}, "
+            f"judged {counts['judged']}, within {counts['within']}, "
+            f"{'earlier ' + str(counts['earlier']) + ', ' if 'earlier' in counts else ''}"
+            f"outside {counts['outside']}, "
             f"not reached {counts['not_reached']}, reference missing {counts['reference_missing']}, "
             f"not judged {counts['not_judged']}, "
             f"largest difference {'none' if largest is None else largest}, "
@@ -556,7 +571,8 @@ def text(result):
                  for row in table)
     pair = result["order_pair"]
     if pair is not None:
-        lines.append(f"Order, not judged: first, reference has {pair['reference_first']} before "
+        judged = "judged" if result.get("earlier_allowed") else "not judged"
+        lines.append(f"Order, {judged}: first, reference has {pair['reference_first']} before "
                      f"{pair['candidate_first']}, candidate has them the other way round")
     if result["setup_differences"]:
         lines.append(f"Setup differs, not judged: {', '.join(result['setup_differences'])}")
@@ -577,6 +593,8 @@ def main(argv=None):
     parser.add_argument("--same-actions", action="store_true",
                         help="also compare the reports of two route files that list the same "
                              "actions, such as a copy with idle requests added")
+    parser.add_argument("--earlier", action="store_true",
+                        help="let an action come any number of requests sooner, and fail a changed order")
     parser.add_argument("--json", action="store_true", help="print one JSON object")
     parser.add_argument("--counts-only", action="store_true",
                         help="print only the verdict and counts, without names or digests")
@@ -591,7 +609,7 @@ def main(argv=None):
                 runs.append(route_of(load(path)))
             except Refusal as error:
                 raise Refusal(f"{role} report: {error}") from None
-        result = compare(*runs, args.align, int(args.window), args.same_actions)
+        result = compare(*runs, args.align, int(args.window), args.same_actions, args.earlier)
     except Refusal as error:
         parser.error(str(error))
     except (MemoryError, RecursionError):

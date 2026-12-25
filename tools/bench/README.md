@@ -1069,6 +1069,8 @@ them on December 25, 2026, as [recorded on #1891](https://github.com/boburning/p
   stay in the share, because a relocated `jal` is real code.
   `inside_masked` counts them and `share_exact` is the share without them,
   so a reader sees how much rests on relocations.
+  `masked_changes_verdict` is `true` when `share_exact` and `share` fall
+  on different sides of the threshold.
 - **Idle.** An instruction of an idle lap that the machine passed without
   running it did not retire. It is in neither part of `share`. Which laps
   are passed is a choice of the host, so the rule can raise a share.
@@ -2177,11 +2179,22 @@ how far the input of the two is the same: a pass says only that the same
 named actions came within the window. With one route file the option
 changes nothing, and without the option the output is as before.
 
+`--earlier` is for a candidate that is meant to run faster, such as a
+run with time costs lowered. An action may then come any number of
+requests sooner than the reference. A later one must still be within the
+window. A pair of actions that changed order fails with `order_changed`,
+where the plain comparison only counts it. Actions that the candidate
+has at one request have not changed order. JSON then has
+`earlier_allowed: true` and an `earlier` count, and the last line prints
+the count. The reference is still the exact machine's run of the same
+route file. Without the option the output is as before.
+
 | Verdict | Meaning |
 | --- | --- |
 | `aligned` | The alignment action, matched in both runs. |
 | `within` | Matched in both, and the difference is at most `--window` requests (default 30) either way. |
 | `outside` | Matched in both, and the difference is larger. |
+| `earlier` | With `--earlier` only: matched in both, and the candidate is sooner by more than the window. |
 | `not_reached` | The reference matched it and the candidate did not. |
 | `reference_missing` | The reference did not match it. |
 | `not_judged` | Left out by a named alignment action, or matched in both when the alignment action was not. |
@@ -2211,9 +2224,10 @@ the window alone:
 - The `ticks` column is the same aligned difference in guest ticks.
 - `order inversions` counts the pairs of actions that the reference has
   in one order and the candidate in the other, among the alignment action
-  and the `within` and `outside` actions. Two actions at one request in
-  either run are no inversion. Two actions can change places and both
-  stay within the window, so a changed order does not fail. The table and
+  and the `within`, `earlier` and `outside` actions. Two actions at one
+  request in either run are no inversion. Two actions can change places
+  and both stay within the window, so a changed order does not fail
+  unless `--earlier` is given. The table and
   JSON `order_pair` name the first such pair: the first action in the
   reference's order that the candidate has before an earlier one, and
   the earlier action that the candidate has last.

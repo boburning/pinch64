@@ -386,6 +386,55 @@ class RouteCompare(unittest.TestCase):
         only = report(actions(EXACT)[:1])
         self.assertEqual(self.judge(only, only)["failures"], ["nothing_judged"])
 
+    def test_earlier_lets_a_faster_candidate_pass_and_keeps_the_later_limit(self):
+        fast = run(star=600, door=800, flag=1000)
+        plain = self.judge(run(), fast)
+        self.assertEqual(plain["failures"], ["outside_window"])
+        self.assertNotIn("earlier_allowed", plain)
+        result = self.judge(run(), fast, "--earlier")
+        self.assertEqual((result["verdict"], result["earlier_allowed"]), ("pass", True))
+        self.assertEqual(self.verdicts(result), {
+            "logo": (0, "aligned"), "title": (0, "within"), "star": (-300, "earlier"),
+            "door": (-400, "earlier"), "flag": (-500, "earlier")})
+        self.counts(result, judged=4, within=1, earlier=3)
+        self.assertEqual(result["largest_difference"], 500)
+        # Sooner inside the window is within, as without the option.
+        near = self.judge(run(), run(star=880), "--earlier")
+        self.assertEqual(self.verdicts(near)["star"], (-20, "within"))
+        self.counts(near, judged=4, within=4, earlier=0)
+        # Later is held to the window still.
+        late = self.judge(run(), run(star=600, flag=1531), "--earlier")
+        self.assertEqual(self.verdicts(late)["flag"], (31, "outside"))
+        self.assertEqual(late["failures"], ["outside_window"])
+        edge = self.judge(run(), run(star=600, flag=1530), "--earlier")
+        self.assertEqual(edge["verdict"], "pass")
+
+    def test_earlier_fails_a_changed_order(self):
+        # The door comes before the star: allowed sooner, but not out of order.
+        swapped = run(star=700, door=650, flag=1000)
+        result = self.judge(run(), swapped, "--earlier")
+        self.assertEqual(result["failures"], ["order_changed"])
+        self.counts(result, judged=4, within=1, earlier=3, order_inversions=1)
+        # Inside the window too, where the plain comparison only counts it.
+        near, close = run(star=900, door=910), run(star=915, door=905)
+        self.assertEqual(self.judge(near, close)["verdict"], "pass")
+        self.assertEqual(self.judge(near, close, "--earlier")["failures"], ["order_changed"])
+        # Two actions that the candidate has at one request have not changed order.
+        level = self.judge(run(), run(star=650, door=650, flag=1000), "--earlier")
+        self.assertEqual((level["verdict"], level["counts"]["order_inversions"]), ("pass", 0))
+
+    def test_earlier_shows_in_the_counts_line_and_the_table(self):
+        fast = run(star=600, door=800, flag=1000)
+        code, out, _ = self.call(run(), fast, "--earlier", "--counts-only")
+        self.assertEqual(code, 0)
+        self.assertIn("within 1, earlier 3, outside 0,", out)
+        _, plain, _ = self.call(run(), run(), "--counts-only")
+        self.assertNotIn("earlier", plain)
+        _, table, _ = self.call(run(), run(star=700, door=650, flag=1000), "--earlier")
+        self.assertIn("Order, judged: first, reference has star before door", table)
+        public = json.loads(self.call(run(), fast, "--earlier", "--counts-only", "--json")[1])
+        self.assertEqual(public["earlier_allowed"], True)
+
     def test_a_changed_order_is_counted_and_not_judged(self):
         # Both within the window, but the door now comes before the star.
         result = self.judge(run(star=900, door=910), run(star=915, door=905))
