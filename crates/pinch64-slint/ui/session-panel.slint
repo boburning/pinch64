@@ -89,6 +89,8 @@ export component SessionPanel inherits FocusScope {
         : progress.status == PointStatus.restart-pak-busy ? @tr("The game didn’t restart. Resume play to finish saving to the Controller Pak.")
         : progress.status == PointStatus.restart-stopped ? @tr("Graphics stopped during restart. Go back to the pause menu, end the game and reopen it.")
         : @tr("The game’s Controller Pak is unavailable. The current game is still paused.");
+    private property <bool> restart-notice: progress.status == PointStatus.restart-pak-busy
+        || progress.status == PointStatus.restarted;
     private property <bool> card-alert: progress.warning.port > 0;
     private property <string> card-name: progress.warning.game-card ? @tr("this game’s card")
         : @tr("Card {}", progress.warning.card);
@@ -200,14 +202,18 @@ export component SessionPanel inherits FocusScope {
                 if !root.asking && !root.progress.showing && root.screen.no-audio : Explanation {
                     text: @tr("Audio unavailable");
                 }
-                // Put the result before general help so returning to Back
-                // reveals the instruction even with large text.
-                if !root.asking && root.progress.showing && root.progress.status != PointStatus.idle : Explanation {
+                // Back returns to the top after Restart. Keep other results
+                // next to their controls when the list scrolls down.
+                if !root.asking && root.progress.showing && root.restart-notice : Explanation {
                     text: root.point;
                     color: Theme.text;
                 }
                 if !root.asking && root.progress.showing && root.screen.paused : Explanation {
                     text: @tr("Each state slot keeps one point in this game, also after you end it. Save in the game too: another version of Pinch64 can’t load a state.");
+                }
+                if !root.asking && root.progress.showing && !root.restart-notice && root.progress.status != PointStatus.idle : Explanation {
+                    text: root.point;
+                    color: Theme.text;
                 }
                 if !root.asking && !root.progress.showing && root.save-hint != "" : Explanation {
                     text: root.save-hint;
