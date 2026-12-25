@@ -63,8 +63,8 @@ fn press(ui: &AppWindow, key: Key) {
 /// action can synchronously present a different menu. End the batch there.
 pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands: Vec<MenuCommand>) {
     for command in commands {
-        // This menu covers a game that goes on.
-        let phase = if ui.get_room().menu {
+        // The room menu covers a game that goes on. Home moves the same way.
+        let phase = if ui.get_room().menu || (phase, pending) == (Phase::Home, Pending::None) {
             Phase::Paused
         } else {
             phase
@@ -74,6 +74,8 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
             let progress = ui.get_progress();
             !progress.details.is_empty()
                 || ui.get_showing_controls()
+                // The list of games takes the arrows, and its page the rest.
+                || ui.get_library().showing
                 || ui.get_report().step != crate::ReportStep::Closed
                 || progress.question != crate::Question::None
                 || matches!(

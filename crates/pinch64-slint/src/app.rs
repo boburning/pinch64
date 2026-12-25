@@ -93,6 +93,8 @@ pub struct Desktop {
     focused: bool,
     game_focused: bool,
     awaiting_window: bool,
+    /// The gamepads open once Home has been drawn.
+    gamepads_due: bool,
     picking: bool,
     closing: bool,
     ending: bool,
@@ -246,6 +248,7 @@ impl Desktop {
             focused: false,
             game_focused: false,
             awaiting_window: launch.game.is_some(),
+            gamepads_due: true,
             picking: false,
             closing: false,
             ending: false,
@@ -658,6 +661,9 @@ impl Desktop {
 
     fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
         self.pointer_event(ui, event);
+        if self.gamepads_due && matches!(event, WindowEvent::RedrawRequested) {
+            self.ensure_timer(ui);
+        }
         match event {
             WindowEvent::RedrawRequested if self.awaiting_window => {
                 self.awaiting_window = false;
@@ -1033,6 +1039,9 @@ impl Desktop {
     }
 
     fn observe(&mut self, ui: &AppWindow, devices: bool) {
+        if devices && std::mem::take(&mut self.gamepads_due) {
+            self.player.open_gamepads();
+        }
         let mut next = self.player.observe(devices);
         if next.problem == Problem::Worker {
             if self.view.problem != Problem::Worker {
@@ -1225,7 +1234,12 @@ impl Desktop {
         self.updates.observe();
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {
-            250
+            // A gamepad moves through Home only while the window has the focus.
+            if self.focused && self.player.has_gamepad() {
+                16
+            } else {
+                250
+            }
         } else {
             8
         });
