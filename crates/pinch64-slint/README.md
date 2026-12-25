@@ -291,10 +291,14 @@ message and exits with status 3 when you close the window or press the
 bottom face button on a gamepad, even if you play another game first. If
 the player's worker fails, Pinch64 also stays on Home with the message
 and exits with status 3 when you close the window. Status 2 means a
-wrong command line, and 1 that Pinch64 itself could not run, for example
-without a display. A launcher on Windows must wait for the process to
-exit. Without `--exit-after-game`, ending a game returns to Home as
-usual.
+wrong command line, 1 that Pinch64 itself could not run, for example
+without a display, and 101 that it broke off with an internal error, which
+a missing system library can cause. In these cases Pinch64 also says why. On
+Windows it shows a window that has to be closed first. On Linux it sends
+a desktop notification, unless it was started in a terminal, and waits
+for the desktop for up to three seconds. A launcher on Windows must wait
+for the process to exit. Without `--exit-after-game`, ending a game
+returns to Home as usual.
 
 Add `--fullscreen`, which also needs the game, to play it in fullscreen
 from the start. F11, Alt+Enter or **Exit fullscreen** in the pause menu

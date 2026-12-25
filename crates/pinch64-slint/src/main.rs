@@ -7,6 +7,7 @@ mod awake;
 mod contrast;
 #[cfg(all(test, slint_inspection))]
 mod contrast_tests;
+mod failure;
 #[cfg(all(test, feature = "player"))]
 #[path = "../../pinch64-desktop/tests/support/mod.rs"]
 mod guest;
@@ -18,6 +19,7 @@ mod surface_tests;
 mod updates;
 mod video;
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -37,6 +39,9 @@ fn pseudolocale(ui: &AppWindow, mode: &str) -> Result<(), Box<dyn std::error::Er
 /// The exit status when a game launched with `--exit-after-game` did not
 /// run cleanly. Clap already exits with 2 for a wrong command line.
 const GAME_FAILED: u8 = 3;
+
+/// The exit status that Rust gives a program whose main thread panics.
+const PANICKED: u8 = 101;
 
 fn run(startup: Startup) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let ui = AppWindow::new()?;
@@ -72,36 +77,34 @@ fn run(startup: Startup) -> Result<ExitCode, Box<dyn std::error::Error>> {
 }
 
 fn main() -> ExitCode {
-    let startup = match Options::parse().resolve() {
-        Ok(paths) => paths,
+    let options = match Options::try_parse() {
+        Ok(options) => options,
         Err(error) => {
-            eprintln!("Pinch64 — {error}");
+            let _ = error.print();
+            // Asking for help is no error.
+            if error.use_stderr() {
+                failure::command_line(&error.to_string());
+            }
+            return ExitCode::from(error.exit_code() as u8);
+        }
+    };
+    let startup = match options.resolve() {
+        Ok(startup) => startup,
+        Err(error) => {
+            failure::startup(&error.to_string());
             return ExitCode::FAILURE;
         }
     };
-    match run(startup) {
-        Ok(code) => code,
-        Err(error) => {
-            eprintln!("Pinch64 — {error}");
-            if error.is::<slint::PlatformError>() {
-                eprintln!("For display problems, restart with SLINT_BACKEND=winit-software.");
-                // A Windows shell launch has no console, and the failed UI
-                // may never have created a window. Use a native dialog.
-                #[cfg(windows)]
-                rfd::MessageDialog::new()
-                    .set_level(rfd::MessageLevel::Error)
-                    .set_title("Pinch64 display error")
-                    .set_description(format!(
-                        "{error}\n\n\
-                         To try a software-rendered interface, open PowerShell in the folder \
-                         containing pinch64.exe and run these two lines.\n\n\
-                         $env:SLINT_BACKEND = 'winit-software'\n.\\pinch64.exe\n\n\
-                         If you use --profile or --portable, keep that option on the second line. \
-                         Games still require Vulkan."
-                    ))
-                    .show();
-            }
+    // Without some libraries, the window system panics as it starts.
+    match catch_unwind(AssertUnwindSafe(|| run(startup))) {
+        Ok(Ok(code)) => code,
+        Ok(Err(error)) => {
+            failure::stopped(&error.to_string(), error.is::<slint::PlatformError>());
             ExitCode::FAILURE
+        }
+        Err(panic) => {
+            failure::stopped(failure::panicked(&*panic), false);
+            ExitCode::from(PANICKED)
         }
     }
 }
