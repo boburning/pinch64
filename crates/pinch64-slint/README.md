@@ -285,16 +285,16 @@ for it and needs no connection.
 
 On Linux and Windows, choose **Open N64 files with Pinch64** on Home to add
 Pinch64 to your file manager for `.z64`, `.n64` and `.v64` files. An application
-that opens them now stays the default, and Pinch64 is under **Open with**. If
-nothing opened them before, a double-click on Linux then starts the game in
-Pinch64. Windows leaves that choice to you: choose Pinch64 under **Open with** as
-the app to always use. ZIP and 7z files stay with your archive program. Pinch64
-never does this by itself.
+that opens them now stays the default, and Pinch64 is under **Open with**. At the
+next double-click, Windows may ask you which application to use, as it does after
+other applications are installed. If nothing opened them before, a double-click
+then starts the game in Pinch64. ZIP and 7z files stay with your archive program.
+Pinch64 never does this by itself.
 
 The game opens with the profile that this window uses, also a portable one, so
 it finds the same saves. If you move or replace the application, do it again
-from its new place. Until then a file manager on Linux skips the old entry, and
-Explorer still lists it but can’t start it. If another copy of Pinch64 is listed, **Open N64 files with this Pinch64** takes its
+from its new place. Until then a file manager on Linux skips the old entry.
+Windows may still list it. If another copy of Pinch64 is listed, **Open N64 files with this Pinch64** takes its
 place. If you had made that copy the default in your file manager yourself, the
 new one is the default too.
 
@@ -325,7 +325,9 @@ files there and you never chose one, check afterwards which one is the default.
 On Windows it is the key `Software\Classes\Pinch64.Game.1` in `HKEY_CURRENT_USER`
 and that name under `OpenWithProgids` of the three types beside it. If the path
 of `pinch64.exe` or of the profile contains a percent sign, Home has no such
-button, because Explorer would read it as something else.
+button, because Explorer would read it as something else. If you chose Pinch64
+as the app to always use, Windows remembers that. It counts again when you add
+Pinch64 later, so choose another application first if you don’t want that.
 
 With several windows open, the first change counts. A window that still shows the
 old button changes nothing, says so and shows what is set now.

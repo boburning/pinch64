@@ -73,12 +73,12 @@ fn it_adds_only_its_own_names_and_takes_them_back() {
     assert_eq!((done, listed), (Ok(Done::Unchosen), This));
     let command = format!(r"{}\{}\shell\open\command", place.root, place.class);
     assert_eq!(
-        read(&command).unwrap().as_deref(),
+        read(&command, "").unwrap().as_deref(),
         Some(r#""C:\Spiele ü\pinch64.exe" --profile "C:\My games\Pinch64" "%1""#)
     );
     // The default of a type is never written.
-    assert_eq!(read(&other).unwrap().as_deref(), Some("Other.Rom"));
-    assert_eq!(read(&format!(r"{}\.n64", place.root)).unwrap(), None);
+    assert_eq!(read(&other, "").unwrap().as_deref(), Some("Other.Rom"));
+    assert_eq!(read(&format!(r"{}\.n64", place.root), "").unwrap(), None);
 
     let (done, listed) = this.change_seen(This, &|_| None);
     assert_eq!((done, listed), (Ok(Done::Removed), Nowhere));
@@ -108,6 +108,7 @@ fn the_answer_says_what_opens_the_files() {
     let this = place.copy(r"C:\a\pinch64.exe");
     let own = Some(place.class.to_uppercase());
     let other = || Some("Other.Rom".to_owned());
+    let picked = || Some(r"Applications\PINCH64.exe".to_owned());
     for (before, now, done) in [
         ([None, None, None], [None, None, None], Ok(Done::Unchosen)),
         (
@@ -135,6 +136,12 @@ fn the_answer_says_what_opens_the_files() {
             [None, None, None],
             Err(Failure::Default),
         ),
+        // Somebody picked the program by its file.
+        (
+            [picked(), picked(), picked()],
+            [picked(), picked(), picked()],
+            Ok(Done::Opens),
+        ),
         // An earlier copy had them.
         (
             [own.clone(), None, None],
@@ -142,8 +149,14 @@ fn the_answer_says_what_opens_the_files() {
             Ok(Done::Unchosen),
         ),
     ] {
-        assert_eq!(this.judge(&before, &now), done, "{before:?} {now:?}");
+        let judged = this.judge(&before, &now, [false; 3]);
+        assert_eq!(judged, done, "{before:?} {now:?}");
     }
+    // It is back, and with it what somebody chose before.
+    let (before, now) = ([other(), None, None], [own.clone(), None, None]);
+    let judged = |chosen| this.judge(&before, &now, chosen);
+    assert_eq!(judged([true, false, false]), Ok(Done::Unchosen));
+    assert_eq!(judged([false, true, true]), Err(Failure::Default));
 }
 
 #[test]
@@ -178,6 +191,40 @@ fn a_lost_default_brings_everything_back() {
 }
 
 #[test]
+fn a_partial_entry_comes_back_as_it_was_and_a_failure_leaves_nothing() {
+    let place = Place::new("Partial");
+    let old = place.copy(r"C:\old\pinch64.exe");
+    old.write(&old.command, [true, false, true]).unwrap();
+    let before = dump(&place.root);
+    let new = place.copy(r"C:\new\pinch64.exe");
+    let asked = RefCell::new(0);
+    let done = new.change_seen(Other, &|_| {
+        *asked.borrow_mut() += 1;
+        (*asked.borrow() <= 3).then(|| "Other.Rom".to_owned())
+    });
+    assert_eq!(done, (Err(Failure::Default), Other));
+    assert_eq!(dump(&place.root), before);
+    old.remove().unwrap();
+
+    // A type whose key has too long a name can't be written or deleted.
+    let mut odd = place.copy(r"C:\new\pinch64.exe");
+    odd.kinds[0] = format!(".{}", "x".repeat(300));
+    let done = odd.change_seen(Nowhere, &|_| None);
+    assert_eq!(done, (Err(Failure::Storage), Nowhere));
+    assert_eq!(dump(&place.root), [] as [String; 0]);
+}
+
+#[test]
+fn a_window_does_not_wait_for_ever() {
+    let place = Place::new("Patience");
+    let _turn = Turn::take(&place.class, PATIENCE).unwrap();
+    std::thread::scope(|scope| {
+        let waited = scope.spawn(|| Turn::take(&place.class, 50).is_some());
+        assert!(!waited.join().unwrap());
+    });
+}
+
+#[test]
 fn a_window_never_acts_on_what_another_one_changed() {
     let place = Place::new("Windows");
     let (a, b) = (
@@ -203,12 +250,12 @@ fn a_window_waits_for_the_change_of_another_one() {
         place.copy(r"C:\a\pinch64.exe"),
         place.copy(r"C:\b\pinch64.exe"),
     );
-    let (begun, begin) = mpsc::channel();
     std::thread::scope(|scope| {
+        let (begun, begin) = mpsc::channel();
         let second = scope.spawn(move || {
             // Also ends if the first one never gets there.
-            begin.recv().unwrap();
-            b.change_seen(Nowhere, &|_| None)
+            begin.recv().ok()?;
+            Some(b.change_seen(Nowhere, &|_| None))
         });
         let first = a.change_seen(Nowhere, &|_| {
             if begun.send(()).is_ok() && a.listed() == This {
@@ -218,8 +265,10 @@ fn a_window_waits_for_the_change_of_another_one() {
             }
             None
         });
+        drop(begun);
+        let second = second.join().unwrap();
         assert_eq!(first, (Ok(Done::Unchosen), This));
-        assert_eq!(second.join().unwrap(), (Err(Failure::Changed), Other));
+        assert_eq!(second, Some((Err(Failure::Changed), Other)));
     });
 }
 
@@ -237,8 +286,8 @@ fn a_command_names_the_program_and_the_profile_in_use() {
         Some(r#""C:\a b\pinch64.exe" --profile "D:\\" "%1""#)
     );
     assert_eq!(
-        icon(r#""C:\a b\pinch64.exe" --portable "%1""#),
-        r#""C:\a b\pinch64.exe",0"#
+        program(r#""C:\a b\pinch64.exe" --portable "%1""#),
+        r"C:\a b\pinch64.exe"
     );
     // Explorer would put something else in its place.
     assert_eq!(line(r"C:\100%1\pinch64.exe", r"D:\", false), None);
@@ -274,7 +323,8 @@ fn windows_lists_it_and_keeps_the_default() {
     assert_eq!(kinds.map(default), [const { None }; 3]);
     let (done, listed) = this.change(Nowhere);
     eprintln!("nobody has them: {done:?}, {:?}", kinds.map(default));
-    assert!(matches!(done, Ok(Done::Unchosen | Done::Opens)), "{done:?}");
+    // It is the only one, so Windows takes it.
+    assert_eq!(done, Ok(Done::Opens));
     assert_eq!(listed, This);
     assert_eq!(this.change(This), (Ok(Done::Removed), Nowhere));
     assert_eq!(kinds.map(default), [const { None }; 3]);
@@ -290,13 +340,30 @@ fn windows_lists_it_and_keeps_the_default() {
     for kind in kinds {
         text(kind, &other).unwrap();
     }
-    changed();
-    assert_eq!(
-        kinds.map(default),
-        [const { None }; 3].map(|_: Option<()>| Some(other.clone()))
-    );
-    assert_eq!(this.change(Nowhere), (Ok(Done::Offered), This));
-    assert_eq!(default(kinds[0]), Some(other.clone()));
-    assert_eq!(this.change(This), (Ok(Done::Removed), Nowhere));
-    assert_eq!(default(kinds[0]), Some(other));
+    // Later it also offers itself, as Microsoft recommends.
+    for named in [false, true] {
+        if named {
+            for kind in kinds {
+                Key::create(&format!(r"{CLASSES}\{kind}\OpenWithProgids"))
+                    .unwrap()
+                    .set_name(&other)
+                    .unwrap();
+            }
+        }
+        changed();
+        assert_eq!(
+            kinds.map(default),
+            [const { None }; 3].map(|_: Option<()>| Some(other.clone()))
+        );
+        let done = this.change(Nowhere);
+        assert_eq!(
+            done,
+            (Ok(Done::Offered), This),
+            "{named} {:?}",
+            kinds.map(default)
+        );
+        assert_eq!(default(kinds[0]), Some(other.clone()));
+        assert_eq!(this.change(This), (Ok(Done::Removed), Nowhere));
+        assert_eq!(default(kinds[0]), Some(other.clone()));
+    }
 }

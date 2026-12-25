@@ -71,6 +71,8 @@ impl OpenWith {
         self.view.state = state(listed);
         self.view.step = match done {
             Ok(Done::Opens) => OpenWithStep::Opens,
+            // Windows lets the person choose again when an application is new.
+            Ok(Done::Offered) if cfg!(windows) => OpenWithStep::OfferedAnew,
             Ok(Done::Offered) => OpenWithStep::Offered,
             Ok(Done::Unchosen) => OpenWithStep::Unchosen,
             Ok(Done::Removed) => OpenWithStep::Removed,
@@ -114,7 +116,11 @@ mod tests {
             ),
             (
                 (Ok(Done::Offered), Listed::This),
-                OpenWithStep::Offered,
+                if cfg!(windows) {
+                    OpenWithStep::OfferedAnew
+                } else {
+                    OpenWithStep::Offered
+                },
                 OpenWithState::This,
             ),
             (

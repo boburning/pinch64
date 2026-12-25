@@ -3,8 +3,9 @@
 //! A class of files in this account's part of the registry, and its name in
 //! each type's `OpenWithProgids`, which Explorer shows under "Open with".
 //!
-//! Windows leaves the default to whoever uses the account. So this never
-//! writes one, and takes itself back if another application loses it.
+//! Windows would give a type to the newest name there. An entry of the class
+//! tells it not to, so another application stays the default. This never
+//! writes a default, and takes itself back if another application loses it.
 
 use std::path::Path;
 
@@ -17,9 +18,7 @@ use windows::Win32::System::Registry::{
     RRF_RT_ANY, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteKeyW,
     RegDeleteTreeW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegSetValueExW,
 };
-use windows::Win32::System::Threading::{
-    CreateMutexW, INFINITE, ReleaseMutex, WaitForSingleObject,
-};
+use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use windows::Win32::UI::Shell::{
     ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_NOTRUNCATE, ASSOCSTR_PROGID, AssocQueryStringW,
     SHCNE_ASSOCCHANGED, SHCNF_FLUSH, SHCNF_IDLIST, SHChangeNotify,
@@ -30,6 +29,13 @@ use super::{Done, Failure, Listed};
 
 const CLASSES: &str = r"Software\Classes";
 const CLASS: &str = "Pinch64.Game.1";
+/// Windows passes over a class with this value when it looks for a default,
+/// and still shows it under "Open with".
+const MODEST: &str = "AllowSilentDefaultTakeOver";
+/// Where Windows keeps what somebody chose for a type.
+const CHOICES: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts";
+/// Longer than any change takes, in milliseconds.
+const PATIENCE: u32 = 30_000;
 const KINDS: [&str; 3] = [".z64", ".n64", ".v64"];
 
 pub struct Registration {
@@ -78,7 +84,9 @@ impl Registration {
     pub fn listed(&self) -> Listed {
         match self.present() {
             Ok(None) => Listed::Nowhere,
-            Ok(Some(command)) if command == self.command && self.complete() => Listed::This,
+            Ok(Some(command)) if command == self.command && self.names() == [true; 3] => {
+                Listed::This
+            }
             Ok(Some(_)) | Err(_) => Listed::Other,
         }
     }
@@ -92,9 +100,10 @@ impl Registration {
     /// Every window of this account changes the same keys, so they take
     /// turns, and none acts on what another one has changed since.
     fn change_seen(&self, seen: Listed, ask: &Ask) -> (Result<Done, Failure>, Listed) {
-        // Without it, the checks here and after a failure still hold.
-        let _turn = Turn::take(&self.class);
-        let done = if self.listed() != seen {
+        let turn = Turn::take(&self.class, PATIENCE);
+        let done = if turn.is_none() {
+            Err(Failure::Storage)
+        } else if self.listed() != seen {
             Err(Failure::Changed)
         } else if seen == Listed::This {
             self.remove()
@@ -108,20 +117,21 @@ impl Registration {
 
     fn add(&self, ask: &Ask) -> Result<Done, Failure> {
         let before = self.present().map_err(|_| Failure::Storage)?;
+        let names = self.names();
         let defaults = self.defaults(ask);
         let done = self
-            .write(&self.command)
+            .write(&self.command, [true; 3])
             .map_err(|_| Failure::Storage)
-            .and_then(|()| self.judge(&defaults, &self.defaults(ask)));
+            .and_then(|()| self.judge(&defaults, &self.defaults(ask), self.chosen()));
         // As it was before, unless somebody else has changed it since.
         if done.is_err()
             && let Ok(now) = self.present()
             && (now == before || now.as_ref() == Some(&self.command))
         {
-            let _ = match &before {
-                Some(command) => self.write(command),
-                None => self.remove(),
-            };
+            let _ = self.remove();
+            if let Some(command) = &before {
+                let _ = self.write(command, names);
+            }
         }
         done
     }
@@ -130,15 +140,29 @@ impl Registration {
         self.kinds.each_ref().map(|kind| ask(kind))
     }
 
-    fn judge(&self, before: &Defaults, now: &Defaults) -> Result<Done, Failure> {
+    /// The types for which somebody chose this class. Windows keeps that while
+    /// the class is gone, and goes by it again when it is back.
+    fn chosen(&self) -> [bool; 3] {
+        self.kinds.each_ref().map(|kind| {
+            let choice = read(&format!(r"{CHOICES}\{kind}\UserChoice"), "ProgId");
+            matches!(choice, Ok(Some(it)) if it.eq_ignore_ascii_case(&self.class))
+        })
+    }
+
+    fn judge(&self, before: &Defaults, now: &Defaults, chosen: [bool; 3]) -> Result<Done, Failure> {
+        // Windows' own name for a program that somebody picked by its file.
+        let picked = Path::new(program(&self.command)).file_name();
+        let picked = picked.map(|it| format!(r"Applications\{}", it.display()));
         let ours = |it: &Option<String>| {
-            it.as_deref()
-                .is_some_and(|it| it.eq_ignore_ascii_case(&self.class))
+            it.as_deref().is_some_and(|it| {
+                let is = |name: &str| it.eq_ignore_ascii_case(name);
+                is(&self.class) || picked.as_deref().is_some_and(is)
+            })
         };
-        let lost = |(before, now): (&Option<String>, &Option<String>)| {
-            before.is_some() && !ours(before) && before != now
+        let lost = |((before, now), chosen): ((&Option<String>, &Option<String>), bool)| {
+            before.is_some() && !ours(before) && before != now && !chosen
         };
-        if before.iter().zip(now).any(lost) {
+        if before.iter().zip(now).zip(chosen).any(lost) {
             Err(Failure::Default)
         } else if now.iter().all(ours) {
             Ok(Done::Opens)
@@ -149,31 +173,39 @@ impl Registration {
         }
     }
 
-    fn write(&self, command: &str) -> windows_core::Result<()> {
+    /// The class, and its name in these types.
+    fn write(&self, command: &str, names: [bool; 3]) -> windows_core::Result<()> {
         let class = format!(r"{}\{}", self.classes, self.class);
         let text = |key: &str, text: &str| Key::create(key)?.set_text(text);
         text(&class, "Nintendo 64 game")?;
-        text(&format!(r"{class}\DefaultIcon"), &icon(command))?;
+        Key::create(&class)?.set_name(MODEST)?;
+        text(
+            &format!(r"{class}\DefaultIcon"),
+            &format!("\"{}\",0", program(command)),
+        )?;
         text(&format!(r"{class}\shell\open\command"), command)?;
         // Only now, so that Explorer never finds a name without a command.
-        for kind in &self.kinds {
-            Key::create(&self.offers(kind))?.set_name(&self.class)?;
-        }
+        let mut named = self.kinds.iter().zip(names).filter(|it| it.1);
+        let done =
+            named.try_for_each(|(kind, _)| Key::create(&self.offers(kind))?.set_name(&self.class));
         changed();
-        Ok(())
+        done
     }
 
+    /// As much as can be. The first failure is the answer.
     fn remove(&self) -> windows_core::Result<()> {
+        let mut done = Ok(());
         for kind in &self.kinds {
             let offers = self.offers(kind);
             // SAFETY: Both names outlive the call.
-            gone(unsafe {
+            let gone = gone(unsafe {
                 RegDeleteKeyValueW(
                     HKEY_CURRENT_USER,
                     &HSTRING::from(&offers),
                     &HSTRING::from(&self.class),
                 )
-            })?;
+            });
+            done = done.and(gone);
             // Leave no key behind that nobody uses.
             if delete_empty(&offers) {
                 delete_empty(&format!(r"{}\{kind}", self.classes));
@@ -181,18 +213,18 @@ impl Registration {
         }
         let class = HSTRING::from(format!(r"{}\{}", self.classes, self.class));
         // SAFETY: The name outlives the call.
-        gone(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &class) })?;
+        done = done.and(gone(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &class) }));
         changed();
-        Ok(())
+        done
     }
 
     fn offers(&self, kind: &str) -> String {
         format!(r"{}\{kind}\OpenWithProgids", self.classes)
     }
 
-    /// Each type names the class.
-    fn complete(&self) -> bool {
-        self.kinds.iter().all(|kind| {
+    /// Which types name the class.
+    fn names(&self) -> [bool; 3] {
+        self.kinds.each_ref().map(|kind| {
             // SAFETY: The names outlive the call, which writes nothing.
             let found = unsafe {
                 RegGetValueW(
@@ -211,17 +243,14 @@ impl Registration {
 
     /// The command that is there now.
     fn present(&self) -> windows_core::Result<Option<String>> {
-        read(&format!(
-            r"{}\{}\shell\open\command",
-            self.classes, self.class
-        ))
+        let class = format!(r"{}\{}", self.classes, self.class);
+        read(&format!(r"{class}\shell\open\command"), "")
     }
 }
 
 /// The program of a command that was made here.
-fn icon(command: &str) -> String {
-    let program = command.split('"').nth(1).unwrap_or_default();
-    format!("\"{program}\",0")
+fn program(command: &str) -> &str {
+    command.split('"').nth(1).unwrap_or_default()
 }
 
 fn command(program: &Path, profile: &Path, portable: bool) -> Option<String> {
@@ -280,16 +309,16 @@ fn gone(removed: WIN32_ERROR) -> windows_core::Result<()> {
     }
 }
 
-/// The text of a key's unnamed value.
-fn read(key: &str) -> windows_core::Result<Option<String>> {
-    let key = HSTRING::from(key);
+/// The text of a key's value, or of its unnamed one.
+fn read(key: &str, name: &str) -> windows_core::Result<Option<String>> {
+    let (key, name) = (HSTRING::from(key), HSTRING::from(name));
     let mut size = 0;
     // SAFETY: The names and the size outlive the call.
     let found = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
             &key,
-            None,
+            &name,
             RRF_RT_REG_SZ,
             None,
             None,
@@ -306,7 +335,7 @@ fn read(key: &str) -> windows_core::Result<Option<String>> {
         RegGetValueW(
             HKEY_CURRENT_USER,
             &key,
-            None,
+            &name,
             RRF_RT_REG_SZ,
             None,
             Some(text.as_mut_ptr().cast()),
@@ -419,12 +448,12 @@ impl Drop for Key {
 struct Turn(HANDLE);
 
 impl Turn {
-    fn take(name: &str) -> Option<Self> {
+    fn take(name: &str, patience: u32) -> Option<Self> {
         let name = HSTRING::from(format!(r"Local\{name}.OpenWith"));
         // SAFETY: The name outlives the call.
         let mutex = unsafe { CreateMutexW(None, false, &name) }.ok()?;
         // SAFETY: The mutex was made just now.
-        let waited = unsafe { WaitForSingleObject(mutex, INFINITE) };
+        let waited = unsafe { WaitForSingleObject(mutex, patience) };
         if waited == WAIT_OBJECT_0 || waited == WAIT_ABANDONED {
             return Some(Self(mutex));
         }

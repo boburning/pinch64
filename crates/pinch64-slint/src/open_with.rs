@@ -34,7 +34,7 @@ pub enum Done {
     Opens,
     /// Another application stays the default.
     Offered,
-    /// Nothing opens them yet. Windows leaves that to whoever uses it.
+    /// Nothing opens them by default, so the desktop asks.
     Unchosen,
     Removed,
 }
