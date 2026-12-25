@@ -281,6 +281,8 @@ impl Machine {
             #[cfg(feature = "native-cpu")]
             let try_block = NATIVE && std::mem::take(&mut block_start) && may_run;
             if may_batch && idle_probes.take_hint(self) {
+                // Where the idle code stands as a window opens.
+                let idle_pc = self.cpu.pc.0;
                 // A leading RSP has already clocked a bounded window for
                 // a status poll. Self-branches keep their projection path.
                 if self.rsp_or_dma_active()
@@ -288,7 +290,7 @@ impl Machine {
                 {
                     let (count, exit) = self.retire_active_rsp_idle(&request, retired);
                     retired += count;
-                    self.observe_idle_skip(count);
+                    self.observe_idle_skip(idle_pc, count);
                     if let Some(exit) = exit {
                         break exit;
                     }
@@ -302,7 +304,7 @@ impl Machine {
                     let skipped = idle_probes.try_skip(self, &request, retired);
                     if skipped != 0 {
                         retired += skipped;
-                        self.observe_idle_skip(skipped);
+                        self.observe_idle_skip(idle_pc, skipped);
                         // A NOP prefix may end at a stop or inside the loop.
                         // The observed backedge then no longer describes entry.
                         observed_edge = None;

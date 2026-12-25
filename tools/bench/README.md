@@ -1069,13 +1069,27 @@ them on December 25, 2026, as [recorded on #1891](https://github.com/boburning/p
   stay in the share, because a relocated `jal` is real code.
   `inside_masked` counts them and `share_exact` is the share without them,
   so a reader sees how much rests on relocations.
+  `masked_changes_verdict` is `true` when `share_exact` and `share` fall
+  on different sides of the threshold. Like `idle_changes_verdict`, it
+  is computed for an `unscored` result too.
 - **Idle.** An instruction of an idle lap that the machine passed without
   running it did not retire. It is in neither part of `share`. Which laps
   are passed is a choice of the host, so the rule can raise a share.
-  `share_with_idle` adds the record's `idle_skipped` to the total and
-  nothing to the part inside: it is a lower bound. `idle_changes_verdict`
-  is `true` when that bound and `share` fall on different sides of the
-  threshold.
+  `share_with_idle` adds the record's `idle_skipped` to the total. A
+  version 2 record says at which address the machine stood when it
+  passed each lap, in `idle`. Those laps go to the part inside where
+  every instruction that retired stepped at that address is inside, and
+  `idle_inside` counts them. The address is one in the idle code, not
+  that of each instruction passed, so `share_with_idle` is an estimate
+  and neither bound. A poll loop can call a routine, and a lap placed
+  inside by its loop's address can then hold instructions that no
+  function covers. A loop that starts with padding is placed at its
+  first padding word, which steps only when a window is declined. If it
+  never retired stepped in the counted requests, its laps count
+  outside. A version 1 record places none, whatever it holds:
+  `idle_placed` is `false` and the share is a lower bound. `idle_changes_verdict` is `true` when
+  `share_with_idle` and `share` fall on different sides of the
+  threshold. The verdict goes by `share` alone.
 - **Call target.** A function counts for nothing when the address of a
   recorded call target lies after its first instruction and inside its
   range, and at least one retired instruction is credited to the function.
@@ -1104,8 +1118,11 @@ Known limits, for the owner:
   decompressed one, and marks the output `image: derived, unverified`.
   Nothing checks how the image was derived.
 
-The output is one JSON object, `pinch64-map-share` version 1. It holds
-counts only: `retired`, `inside`, `inside_masked`, and each of `share`,
+The output is one JSON object, `pinch64-map-share` version 2. Version 1
+had no `idle_inside` and no `idle_placed`, and its `share_with_idle` put
+every idle lap outside. It holds
+counts only: `retired`, `inside`, `inside_masked`, `idle_skipped`,
+`idle_inside`, and each of `share`,
 `share_exact` and `share_with_idle` as an exact fraction and as a
 percentage rounded down to four places. `outside` says where the rest
 went. `uncovered` had no function over the PC. `other_bytes` had a function
@@ -1130,6 +1147,7 @@ Other choices:
 - The image is read big-endian (z64). A byte-swapped or little-endian
   cartridge image is refused.
 - A record that counts no instruction, or has no `idle_skipped`, is refused.
+  So is a version 2 record whose `idle` does not add up to it.
 - The tool refuses a relocation type that N64Recomp does not read, a
   function that is not word aligned and a function outside its section.
 
@@ -2283,11 +2301,28 @@ how far the input of the two is the same: a pass says only that the same
 named actions came within the window. With one route file the option
 changes nothing, and without the option the output is as before.
 
+`--earlier` is for a candidate that is meant to run faster, such as a
+run with time costs lowered. An action may then come any number of
+requests sooner than the reference. A later one must still be within the
+window. A pair of actions that changed order fails with `order_changed`,
+where the plain comparison only counts it. Actions that the candidate
+has at one request have not changed order. An action sooner than the
+window that the candidate matched at its armed request fails with
+`earlier_at_arming`: its picture was already showing, so nothing says
+that the candidate reached it. The option sets no lower bound. A pass
+with it does not show a frame rate, and does not show that a sooner
+picture is the same moment of play. With a named alignment action, the
+order of the actions it leaves out is not judged. JSON then has
+`earlier_allowed: true` and an `earlier` count, and the last line prints
+the count. The reference is still the exact machine's run of the same
+route file. Without the option the output is as before.
+
 | Verdict | Meaning |
 | --- | --- |
 | `aligned` | The alignment action, matched in both runs. |
 | `within` | Matched in both, and the difference is at most `--window` requests (default 30) either way. |
 | `outside` | Matched in both, and the difference is larger. |
+| `earlier` | With `--earlier` only: matched in both, and the candidate is sooner by more than the window. |
 | `not_reached` | The reference matched it and the candidate did not. |
 | `reference_missing` | The reference did not match it. |
 | `not_judged` | Left out by a named alignment action, or matched in both when the alignment action was not. |
@@ -2309,17 +2344,20 @@ The comparison passes only when all of these hold:
   and not when its picture appeared, so the offset and what a named
   alignment leaves out would rest on no measurement. Arm the alignment
   action before its picture can show, or align on another action;
-- no judged action is `outside`, `not_reached` or `reference_missing`.
+- no judged action is `outside`, `not_reached` or `reference_missing`;
+- with `--earlier`, no pair of actions changed order and no `earlier`
+  action was matched by the candidate at its armed request.
 
-The rest is reported and never judged, because the gate this serves is
-the window alone:
+The rest is reported and never judged, because without `--earlier` the
+gate this serves is the window alone:
 
 - The `ticks` column is the same aligned difference in guest ticks.
 - `order inversions` counts the pairs of actions that the reference has
   in one order and the candidate in the other, among the alignment action
-  and the `within` and `outside` actions. Two actions at one request in
-  either run are no inversion. Two actions can change places and both
-  stay within the window, so a changed order does not fail. The table and
+  and the `within`, `earlier` and `outside` actions. Two actions at one
+  request in either run are no inversion. Two actions can change places
+  and both stay within the window, so a changed order does not fail
+  unless `--earlier` is given. The table and
   JSON `order_pair` name the first such pair: the first action in the
   reference's order that the candidate has before an earlier one, and
   the earlier action that the candidate has last.
@@ -2338,8 +2376,8 @@ the window alone:
   shows what a named alignment action left out.
 
 The last line has the verdict, the reasons for a failure, both route
-statuses, the counts, the largest absolute difference among `within` and
-`outside` actions and the window:
+statuses, the counts, the largest absolute difference among `within`,
+`earlier` and `outside` actions and the window:
 
 ```text
 Route comparison pass: reference completed, candidate completed, judged 3, within 3, outside 0, not reached 0, reference missing 0, not judged 1, largest difference 8, matched at arming 0, order inversions 0, setup differences 1, window 30
@@ -2355,8 +2393,8 @@ report. Its picture was already showing when the action was armed, so
 the request says when it was armed and not when the picture appeared,
 and its difference is [no measurement](../../docs/TESTING.md#routes) of
 the machines. The comparison does not fail on it. `matched at arming`
-counts these among the alignment action and the `within` and `outside`
-actions, the ones whose requests the verdict uses. A pass with a count
+counts these among the alignment action and the `within`, `earlier` and
+`outside` actions, the ones whose requests the verdict uses. A pass with a count
 above 0 rests partly on arming times. On the alignment action the note
 fails the comparison, as above. Change the route to arm that action
 before the earliest request at which its picture can show, and run both
@@ -2379,8 +2417,8 @@ did not match, or one armed before the wait before it was over. A
 refusal names the reference or candidate report and, where it applies,
 an action by its position. It prints no path, name or digest.
 
-A pass is evidence within the window and the route's own picture
-tolerances only: these actions happened this many requests apart after
+A pass is evidence within the window, or with `--earlier` up to the
+window on the later side, and the route's own picture tolerances only: these actions happened this many requests apart after
 alignment. It is never exact evidence and never evidence that
 either machine is accurate. A difference says that the machines differ,
 not which is right. The reports of a private game, the table and the full

@@ -1472,13 +1472,17 @@ These results appear only in JSON output.
 
 `--retire-record FILE` counts the CPU instructions that retired, from
 request `--retire-from REQUEST` (default 0) to the end of the run. It
-writes one JSON document, `pinch64-retire-record` version 1, to a new file:
+writes one JSON document, `pinch64-retire-record` version 2, to a new file:
 
 - `instructions` has `[pc, word, count]` for each distinct pair of virtual
   PC (its low 32 bits) and instruction word, in order of PC and then word;
 - `call_targets` has `[pc, word]` for each instruction that a call went to;
 - `retired` is the sum of the counts and `idle_skipped` counts apart the
   instructions of idle laps that the machine passed without running them;
+- `idle` has `[pc, count]` for each address at which the machine stood
+  when it passed such laps, in order of PC. The address is one in the
+  idle code, not that of each instruction passed, and the counts sum to
+  `idle_skipped`. Version 1 had no `idle`;
 - `cartridge_sha256`, `from_request` and `requests` (how many requests were
   counted) name the run.
 
