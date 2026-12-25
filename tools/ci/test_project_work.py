@@ -579,6 +579,30 @@ class HistoricalFinish(unittest.TestCase):
         self.assertEqual(work.finish(api, 1, value)["result"], "preview")
         self.assertEqual(api.writes, 0)
 
+    def test_unknown_pr_branch_cannot_exclude_an_unassociated_workflow(self):
+        absent = object()
+        for native in (False, True):
+            for state, conclusion in (("completed", "failure"), ("in_progress", None)):
+                for invalid in (absent, None, "", " ", 7, {}, []):
+                    api = API()
+                    value = historical_implementation(api)
+                    listing = api.extra[work.API + f"/actions/runs?event=pull_request&head_sha={HEAD}&per_page=100"]
+                    row = copy.deepcopy(listing["workflow_runs"][0])
+                    row.update(id=12, path=".github/workflows/player.yml", status=state, conclusion=conclusion)
+                    listing["workflow_runs"].append(row)
+                    listing["total_count"] += 1
+                    if native:
+                        listing["workflow_runs"][0]["pull_requests"] = [
+                            dict(number=3, head={"sha": HEAD}, base={"ref": "main"})]
+                    head = api.extra[work.API + "/pulls/3"]["head"]
+                    if invalid is absent:
+                        del head["ref"]
+                    else:
+                        head["ref"] = invalid
+                    with self.subTest(native=native, state=state, invalid=invalid), self.assertRaisesRegex(ValueError, "identity is incomplete"):
+                        work.finish(api, 1, value, apply=True)
+                    self.assertEqual(api.writes, 0)
+
 
 class ContextAndClaims(unittest.TestCase):
     def test_replayed_checkpoint_and_lost_post_response_reuse_one_comment(self):
