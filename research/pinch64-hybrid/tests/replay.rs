@@ -5,6 +5,7 @@
 
 use pinch64_core::flat::{BusLog, Mismatch};
 use pinch64_core::{ExecutionExit, RunRequest, Snapshot, VirtualAddress};
+use sha2::{Digest, Sha256};
 
 mod image;
 #[path = "image/switching.rs"]
@@ -393,4 +394,67 @@ fn a_damaged_log_is_refused() {
     let mut foreign = log.clone();
     foreign[25] ^= 1;
     assert_eq!(refused(&foreign).why, Mismatch::Foreign);
+}
+
+/// A log that ends early, or begins again, can be whole and consistent by
+/// itself. What the recording said about itself tells them apart.
+#[test]
+fn a_replay_says_which_recording_it_was() {
+    let written = Shared::default();
+    let mut machine = start(&switching_guest());
+    machine.attach_bus_log(BusLog::new(Box::new(written.clone())));
+    while register(&machine, 17) < 3 || register(&machine, 18) != 24 {
+        run(&mut machine, 500);
+    }
+    for _ in 0..40 {
+        run(&mut machine, 777);
+        machine.checkpoint_bus_log();
+    }
+    let recorded = machine.detach_bus_log().unwrap().finish().unwrap();
+    let log = written.0.lock().unwrap().clone();
+    let found = check(&log).unwrap().1.replayed();
+    assert_eq!(found.at, recorded.at);
+    assert_eq!(found.starts, recorded.starts);
+    assert_eq!(found.checkpoints, recorded.checkpoints);
+    assert_eq!(found.sha256, Some(recorded.sha256));
+    assert_eq!(recorded.sha256, <[u8; 32]>::from(Sha256::digest(&log)));
+
+    // The same run, cut after 20 checkpoints and ended properly.
+    let whole = items(&log);
+    let ends: Vec<usize> = (0..whole.len())
+        .filter(|&at| whole[at].kind() == CHECKPOINT)
+        .collect();
+    let mut short = whole[..=ends[19]].to_vec();
+    let mut end = whole.last().unwrap().clone();
+    // An end is its position, its kind, a count below 128 and a digest. The
+    // position is that of the checkpoint before it.
+    let last = &whole[ends[19]];
+    end.payload = [
+        &last.payload[..last.kind_at],
+        &[END, 20],
+        &end.payload[end.payload.len() - 32..],
+    ]
+    .concat();
+    end.kind_at = last.kind_at;
+    short.push(end);
+    let found = check(&sign(&log, &short)).unwrap().1.replayed();
+    assert_eq!(found.checkpoints, 20);
+    assert_ne!(found.at, recorded.at);
+    assert_ne!(found.sha256, Some(recorded.sha256));
+
+    // The same run with a second beginning in the middle, which goes back to
+    // the first. Everything in it matches, and it is one start too many.
+    let mut again = whole[..=ends[19]].to_vec();
+    again.extend_from_slice(&whole);
+    let count = again.last().unwrap().payload.len() - 33;
+    again.last_mut().unwrap().payload[count] += 20;
+    let found = check(&sign(&log, &again)).unwrap().1.replayed();
+    assert_eq!(found.starts, 2);
+    assert_eq!(found.at, recorded.at);
+    assert_ne!(found.sha256, Some(recorded.sha256));
+
+    let mut longer = log.clone();
+    longer.push(0);
+    let why = refused(&longer);
+    assert!(matches!(why.why, Mismatch::Damaged(_)), "{why}");
 }
