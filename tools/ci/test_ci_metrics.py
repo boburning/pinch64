@@ -78,6 +78,15 @@ class Metrics(unittest.TestCase):
         self.assertNotIn("shadow", row)
         self.assertEqual(row["completed_at"], REQUIRED["completed_at"])
 
+    def test_unknown_comparison_links_the_full_attempt_for_inspection(self):
+        marker = dict(name="Shadow native checks: unknown", conclusion="success")
+        scope = dict(SELECT, steps=SELECT["steps"] + [marker])
+        row = metrics.observe(PULL, [scope, NATIVE, REQUIRED], CONTRACT)
+        report = metrics.summary([row], [], [TIP])
+        self.assertEqual(row["completed_at"], REQUIRED["completed_at"])
+        self.assertEqual(report["shadow"], {"unknown": 1})
+        self.assertEqual([r["id"] for r in report["inspect"]], [PULL["id"]])
+
     def test_skipped_marker_is_not_a_tool_proposal(self):
         marker = dict(name="Shadow native checks: tool", conclusion="skipped")
         scope = dict(SELECT, steps=SELECT["steps"] + [marker])

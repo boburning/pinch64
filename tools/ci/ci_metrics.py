@@ -267,7 +267,7 @@ def summary(rows, merges, history):
         "workflows": dict(workflows(rows)),
         "shadow": Counter(r["shadow"] for r in rows if "shadow" in r),
         "inspect": [{k: v for k, v in r.items() if k != "queue"} for r in rows
-                    if r.get("shadow") in ("site", "tool", "ambiguous") or
+                    if r.get("shadow") in ("site", "tool", "ambiguous", "unknown") or
                     r["state"] not in ("success", "cancelled") or "limit" in r],
         "main_coverage": Counter(d["coverage"] for d in deliveries_seen),
         "merge_seconds": {key: distribution(d.get(key) for d in deliveries_seen)
