@@ -41,11 +41,12 @@ jobs:
             exit 1
           fi
           mode=session
-          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_BASE_REF" == main &&
-                "$(git rev-list --parents -1 HEAD)" == "$GITHUB_SHA $BASE $PR_HEAD" ]]; then
-            # The introducing PR exercises both modes before changing main.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # Pair both modes on introduction or if we cannot verify the base.
             mode=pilot
-            if git cat-file blob "$BASE:tools/ci/windows_player.py" > "$RUNNER_TEMP/windows_player.py"; then
+            if [[ "$GITHUB_BASE_REF" == main &&
+                  "$(git rev-list --parents -1 HEAD)" == "$GITHUB_SHA $BASE $PR_HEAD" ]] &&
+              git cat-file blob "$BASE:tools/ci/windows_player.py" > "$RUNNER_TEMP/windows_player.py"; then
               mode="$(python -I -B "$RUNNER_TEMP/windows_player.py" session)"
             fi
           fi

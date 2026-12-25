@@ -16,12 +16,14 @@ PILOT = {
     "tools/package/player.py",
 }
 FULL = ("qualification", "session")
+PAIRED = ("qualification", "pilot")
 
 
 def routes(path):
     """Return player and session coverage. Unknown/shared inputs get both."""
-    # Neither the Linux AppImage nor preview requests build Windows players.
-    if (path in ("tools/package/appimage.py", "tools/package/test_appimage.py",
+    # AppImage assets are Linux-only, but check_player imports appimage.py
+    # when verifying Windows archives too.
+    if (path in ("tools/package/test_appimage.py",
                  "tools/package/preview.py", "tools/package/test_preview.py",
                  "tools/package/README.md")
             or path.startswith("tools/package/appimage/")):
@@ -85,7 +87,7 @@ def routes(path):
 def select(diff):
     records = diff.split(b"\0")
     if len(records) < 3 or len(records) % 2 != 1 or records[-1]:
-        return FULL
+        return PAIRED
     player, session = "none", "none"
     for header, path in zip(records[::2], records[1::2]):
         try:
@@ -93,7 +95,7 @@ def select(diff):
         except UnicodeDecodeError:
             path = ""
         if path in PILOT:
-            return "qualification", "pilot"
+            return PAIRED
         # --no-renames exposes both the old and new path. A deletion, mode
         # change or submodule is never eligible for narrower verification.
         if not re.fullmatch(
@@ -118,8 +120,8 @@ def selection():
             check=True, capture_output=True,
         ).stdout
     except (OSError, subprocess.SubprocessError):
-        print("Diff unavailable. Running both Windows checks.", file=sys.stderr)
-        return FULL
+        print("Diff unavailable. Running the Windows session and both player profiles.", file=sys.stderr)
+        return PAIRED
     return select(diff)
 
 

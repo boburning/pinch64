@@ -195,13 +195,13 @@ same named UI, lifecycle and real-file save cases as qualification. A
 passing Home launch alone says nothing about those cases. Keep outputs
 local. This run creates no rebuild receipt and cannot qualify a release.
 
-The [selector](../ci/windows_player.py) keeps all manifest and lockfile
+The [selector](../ci/windows_player.py) keeps workspace manifest and lockfile
 changes, including Win32 bindings, on full qualification. The same applies
 to packaging, source verification, trainer inputs, native build scripts,
 the shipped artwork and notices. Keep the selector aligned with the
 trainer and the test fixtures when adding a feature or new shared input.
 
-A PR changing Windows verification pairs qualification with a run of the
+On paired PRs, run qualification in parallel with the
 [same development command](../ci/windows_development.cmd) after the
 [session tests](../../.github/workflows/windows-session.yml). Both builds
 run the [installed check](../ci/windows_installed.ps1) and the

@@ -58,13 +58,15 @@ class WindowsChecks(unittest.TestCase):
                      "crates/pinch64-headless/tests/fixtures/libdragon-overlay/flips.bps",
                      "crates/pinch64-headless/tests/fixtures/libdragon-crash/crash.z64"):
             self.assertEqual(windows.select(changed(name)), ("development", "session"), name)
+        self.assertEqual(windows.select(changed("tools/quic-trial/Cargo.toml", "tools/quic-trial/Cargo.lock")),
+                         ("none", "none"))
         # The rendered-only route tools and offline code report have no session consumer.
         self.assertEqual(windows.select(changed("crates/pinch64-headless/src/run/room.rs",
                                                 "tools/bench/code_origin.py", "tools/bench/route_audio.py")),
                          ("none", "none"))
         self.assertEqual(windows.select(changed(UI, "tools/bench/route_compare.py")), ("development", "session"))
 
-    def test_complete_diff_including_every_manifest_and_native_brand(self):
+    def test_complete_diff_including_workspace_manifests_and_native_brand(self):
         many = changed(*(f"docs/{index}.md" for index in range(310)))
         self.assertEqual(windows.select(many + changed(UI, HOST)), ("development", "session"))
         # #1826, #1979 and #1985 must keep the full profile, even when
@@ -78,7 +80,10 @@ class WindowsChecks(unittest.TestCase):
                      "crates/pinch64-core/src/rsp_divider.rs", "unknown"):
             self.assertEqual(windows.select(many + changed(name, UI)), ("qualification", "session"), name)
         self.assertEqual(windows.select(changed(slint, "Cargo.lock", UI)), ("qualification", "session"))
-        for name in ("tools/package/check_player.py", "tools/package/package_inputs.py", "tools/bench/roms.py"):
+        # The ZIP verifier imports appimage even on Windows.
+        for name in ("tools/package/check_player.py", "tools/package/appimage.py",
+                     "tools/package/package_inputs.py", "tools/bench/roms.py"):
+            self.assertEqual(windows.select(changed(name)), ("qualification", "none"), name)
             self.assertEqual(windows.select(changed(UI, name)), ("qualification", "none"))
             self.assertEqual(windows.select(changed(name, HOST)), ("qualification", "session"))
 
@@ -97,13 +102,15 @@ class WindowsChecks(unittest.TestCase):
         self.assertIn("--tests --source --verify --pgo", workflow("player"))
 
     def test_uncertainty_deletions_types_and_submodules_expand_both(self):
-        for raw in (b"", changed(UI)[:-1], b":100644 000000 aaa 000 D\0docs/x.md\0" + changed(UI),
-                    b":100644 100644 aaa bbb R100\0old\0docs/x.md\0", changed(UI) + b":100644 120000 aaa bbb T\0README.md\0",
+        for raw in (b"", changed(UI)[:-1], b":100644 100644 aaa bbb R100\0old\0docs/x.md\0"):
+            self.assertEqual(windows.select(raw), ("qualification", "pilot"))
+        for raw in (b":100644 000000 aaa 000 D\0docs/x.md\0" + changed(UI),
+                    changed(UI) + b":100644 120000 aaa bbb T\0README.md\0",
                     b":160000 160000 aaa bbb M\0third_party/parallel-rdp-standalone\0",
                     b":100644 100644 aaa bbb M\0docs/\xff.md\0"):
             self.assertEqual(windows.select(raw), ("qualification", "session"))
         with patch.object(windows.subprocess, "run", side_effect=OSError()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(windows.selection(), ("qualification", "session"))
+            self.assertEqual(windows.selection(), ("qualification", "pilot"))
 
     def test_only_the_expected_merge_can_run_the_accepted_selector(self):
         stub = r"""
@@ -124,9 +131,9 @@ git() {
         for override, player, session in (
             ({}, "development", "none"), ({"POLICY": ""}, "qualification", "pilot"),
             ({"POLICY": "print('invalid')"}, None, None), ({"POLICY": "print('')"}, None, None),
-            ({"CHECKOUT": "elsewhere"}, None, None), ({"GITHUB_BASE_REF": "other"}, "qualification", "session"),
-            ({"PARENTS": "merge base"}, "qualification", "session"),
-            ({"PARENTS": "merge pr base"}, "qualification", "session"),
+            ({"CHECKOUT": "elsewhere"}, None, None), ({"GITHUB_BASE_REF": "other"}, "qualification", "pilot"),
+            ({"PARENTS": "merge base"}, "qualification", "pilot"),
+            ({"PARENTS": "merge pr base"}, "qualification", "pilot"),
             ({"GITHUB_EVENT_NAME": "workflow_dispatch"}, "qualification", "session"),
             ({"GITHUB_EVENT_NAME": "push"}, "qualification", "session"),
             ({"COMMIT": "source", "ARTIFACT": "release", "CHECKOUT": "source"}, "qualification", None),

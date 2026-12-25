@@ -1113,7 +1113,7 @@ conflicts, checks the archive, opens and closes the extracted player
 and verifies the error window for a wrong shortcut.
 Qualification adds profile-guided optimization (PGO), tests that profile
 and requires an identical rebuild from offline source. Packaging, trainer,
-compiler and shared build inputs, all Cargo manifests and lock changes,
+compiler and shared build inputs, workspace Cargo manifests and lockfile,
 shipped artwork and uncertain changes qualify in full. So do candidate
 tags, player dispatches and release calls.
 See the [Windows checks](../tools/package/README.md#windows-pr-checks)
@@ -1138,8 +1138,10 @@ The [Windows session workflow](../.github/workflows/windows-session.yml)
 covers core, native engine and host changes, offscreen SDL, libretro
 storage and headless cartridge tests, including the Python tools those
 tests run. Mixed changes can select both jobs.
-Changes to Windows verification itself also exercise the development
-command alongside full qualification. For a standalone session use
+Changes to either Windows workflow, its selector, the player build
+script or its installed checks also exercise the development command
+alongside qualification. Use both profiles if the PR base or diff is
+unavailable. For a standalone session use
 `gh workflow run windows-session.yml --ref main` for a fresh Windows x64
 MSVC check. Verify the run's SHA, toolchain, selected tests and outcome.
 The PR owner checks both Windows results before merge. Stop on a failed,
