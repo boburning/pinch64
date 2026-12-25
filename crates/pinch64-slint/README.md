@@ -288,8 +288,9 @@ Pinch64 to your file manager for `.z64`, `.n64` and `.v64` files. An application
 that opens them now stays the default, and Pinch64 is under **Open with**. If
 nothing opened them before, a double-click on Linux then starts the game in
 Pinch64. Windows leaves that choice to you and asks: choose Pinch64 there as the
-app to always use. ZIP and 7z files stay with your archive program. Pinch64 never
-does this by itself.
+app to always use. If you don’t see it, look at the rest of the list, since
+Windows may not recommend it first. ZIP and 7z files stay with your archive
+program. Pinch64 never does this by itself.
 
 The game opens with the profile that this window uses, also a portable one, so it
 finds the same saves. If you move or replace the application, do it again from its
@@ -325,11 +326,14 @@ files there and you never chose one, check afterwards which one is the default.
 On Windows it is the key `Software\Classes\Applications\pinch64.exe` in
 `HKEY_CURRENT_USER`, by the name of the program’s file. Windows makes the same key
 if you once picked `pinch64.exe` yourself for a file. Home then offers to put this
-Pinch64 there, with the profile and all three types. If the path of `pinch64.exe`
-or of the profile contains a percent sign, Home has no such button, because
-Explorer would read it as something else. If you chose Pinch64 as the app to
-always use, Windows remembers that. It counts again when you add Pinch64 later, so
-choose another application first if you don’t want that.
+Pinch64 there, with the profile and all three types, and **Stop opening N64 files
+with Pinch64** removes the whole key. Take Pinch64 back before you rename
+`pinch64.exe`: under its new name it doesn’t see the old entry.
+
+If the path of `pinch64.exe` or of the profile contains a percent sign, Home has
+no such button, because Explorer would read it as something else. If you chose
+Pinch64 as the app to always use, Windows remembers that. It counts again when you
+add Pinch64 later, so choose another application first if you don’t want that.
 
 With several windows open, the first change counts. A window that still shows the
 old button changes nothing, says so and shows what is set now.

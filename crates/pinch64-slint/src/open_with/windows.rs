@@ -5,8 +5,8 @@
 //!
 //! A name in a type's `OpenWithProgids` would do that too. But then Windows
 //! asks at every double-click which application to use, even where another one
-//! was the default, or takes the type from it. This way the other one goes on
-//! opening its files, and the default is up to whoever uses the account.
+//! was the default. This way the other one goes on opening its files, and the
+//! default is up to whoever uses the account.
 
 use std::path::Path;
 
