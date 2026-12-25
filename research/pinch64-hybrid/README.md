@@ -136,7 +136,17 @@ it moved, the next try waits longer each time, up to a limit, until the game has
 drawn for long enough on the runtime. So a game that the runtime stops only after
 1,800 fields or more is tried again soon each time. `src/auto.rs` has the numbers. It does
 not notice a game that goes on drawing something wrong.
-Moves are reported on standard error.
+Headless runs report moves on standard error.
+
+The test player (`cargo build --release -p pinch64-slint --features hybrid`,
+which must be given its own `--profile`) takes the same setting. A state saved in
+the session brings back where the game was running and what the rule had seen, so
+the same moves follow after a load, an undo or a pause. After a restart, or a
+state read from a file, the ordinary machine starts again. Two-player rooms never
+use the runtime. `PINCH64_STEP_LOG=FILE` has one line for each step, with the
+machine that was to run it, the sound, and every `PINCH64_STEP_STATE` steps the
+machine's digest. The player's `play_script` example plays from a schedule
+without a window.
 
 ## Tests
 

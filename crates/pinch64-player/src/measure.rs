@@ -21,6 +21,23 @@ pub(crate) struct Measure {
     step: u64,
     shots: Option<PathBuf>,
     picture_sum: u32,
+    /// Steps between two digests of the machine, `PINCH64_STEP_STATE`.
+    digests: Option<u64>,
+    #[cfg(feature = "hybrid")]
+    mover: Option<pinch64_hybrid::auto::Mover>,
+    /// Whether the ordinary machine was to run the last step.
+    ordinary: bool,
+    last_frame: [i16; 2],
+}
+
+/// Where the script and the moves between machines were when a state was
+/// taken, so that both go on from there after a load.
+#[derive(Clone)]
+pub(crate) struct Point {
+    step: u64,
+    last_frame: [i16; 2],
+    #[cfg(feature = "hybrid")]
+    mover: Option<pinch64_hybrid::auto::Mover>,
 }
 
 /// What one paced step did.
@@ -35,6 +52,17 @@ pub(crate) struct Step {
     pub audio: AudioHealth,
     pub queue: QueueHealth,
     pub engine: Engine,
+    pub sound: Sound,
+    pub state: Option<[u8; 32]>,
+}
+
+/// The sound that the game played in a step.
+#[derive(Default)]
+pub(crate) struct Sound {
+    frames: usize,
+    sum: u32,
+    /// The largest change from one sample to the next, where a click shows.
+    jump: u16,
 }
 
 /// The research runtime's counters so far, all 0 on the ordinary machine.
@@ -85,7 +113,7 @@ impl Measure {
                      short_pulls missing_frames trimmed_frames dry_restarts dropped_frames queued \
                      rsp_words rsp_prepared rsp_from_cache pulls batches unavailable_batches \
                      picture_sum rsp_modules rsp_compile_us rsp_install_us rsp_install_cpu_us \
-                     rsp_look_us"
+                     rsp_look_us ordinary sound_frames sound_sum sound_jump state"
                 );
                 log
             }),
@@ -97,7 +125,68 @@ impl Measure {
             step: 0,
             shots: path("PINCH64_STEP_SHOTS"),
             picture_sum: 0,
+            digests: std::env::var("PINCH64_STEP_STATE")
+                .ok()
+                .map(|steps| steps.parse().expect("a number of steps")),
+            #[cfg(feature = "hybrid")]
+            mover: pinch64_hybrid::auto::Mover::from_environment(),
+            ordinary: false,
+            last_frame: [0; 2],
         }
+    }
+
+    /// Choose the machine that runs the next step, if they may change places.
+    pub(crate) fn choose_machine(&mut self, session: &mut CartridgeSession) {
+        #[cfg(feature = "hybrid")]
+        if let Some(mover) = &mut self.mover {
+            self.ordinary = mover.next_field();
+            session.hold_flat(self.ordinary);
+        }
+        #[cfg(not(feature = "hybrid"))]
+        let _ = session;
+    }
+
+    pub(crate) fn point(&self) -> Point {
+        Point {
+            step: self.step,
+            last_frame: self.last_frame,
+            #[cfg(feature = "hybrid")]
+            mover: self.mover.as_ref().map(pinch64_hybrid::auto::Mover::point),
+        }
+    }
+
+    /// The game goes on from `point`, or from one that nothing is known
+    /// about. The moves then begin as they do for a new game.
+    pub(crate) fn go_back(&mut self, point: Option<&Point>) {
+        if let Some(point) = point {
+            (self.step, self.last_frame) = (point.step, point.last_frame);
+        }
+        #[cfg(feature = "hybrid")]
+        if let Some(mover) = &mut self.mover {
+            match point.and_then(|point| point.mover.as_ref()) {
+                Some(point) => mover.go_back(point),
+                None => self.mover = pinch64_hybrid::auto::Mover::from_environment(),
+            }
+        }
+    }
+
+    pub(crate) fn sound(&mut self, batches: &[pinch64_core::AudioBatch]) -> Sound {
+        let mut sound = Sound::default();
+        for frame in batches.iter().flat_map(|batch| &batch.samples) {
+            for (sample, last) in frame.iter().zip(&mut self.last_frame) {
+                sound.sum = sound.sum.rotate_left(5).wrapping_mul(3) ^ u32::from(*sample as u16);
+                sound.jump = sound.jump.max(sample.abs_diff(*last));
+                *last = *sample;
+            }
+            sound.frames += 1;
+        }
+        sound
+    }
+
+    pub(crate) fn state(&self, session: &CartridgeSession) -> Option<[u8; 32]> {
+        self.digests
+            .filter(|steps| self.step.is_multiple_of(*steps))
+            .map(|_| session.machine().state_digest())
     }
 
     pub(crate) fn ports(&mut self) -> Option<[Option<pinch64_core::ControllerState>; 4]> {
@@ -129,7 +218,7 @@ impl Measure {
         let (audio, pulls) = (&step.audio, &step.queue.pulls);
         let _ = writeln!(
             log,
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
             self.step - 1,
             step.start.duration_since(self.begin).as_micros(),
             step.end.duration_since(step.start).as_micros(),
@@ -157,6 +246,16 @@ impl Measure {
             step.engine.rsp_held_ns[0] / 1000,
             step.engine.rsp_held_ns[1] / 1000,
             step.engine.rsp_held_ns[2] / 1000,
+            u8::from(self.ordinary),
+            step.sound.frames,
+            step.sound.sum,
+            step.sound.jump,
+            step.state.map_or("-".into(), |state| {
+                state
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            }),
         );
         if self.step.is_multiple_of(600) {
             let _ = log.flush();
