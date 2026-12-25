@@ -360,7 +360,7 @@ These are decisions, not gates: each is a yes or no on an issue, and none needs 
 
 ### Owner's answers so far
 
-The owner gave these answers in the planning session on 2026-12-22 and 2026-12-23 and in the scoring session on 2026-12-24. They take effect when they are recorded on the issues, which the owner asked for once this proposal merges. Merging this file alone changes no decision. [D33](../DECISIONS.md#d33-delivery-boundaries) now records them in the decision register. Rows not listed here are still open.
+The owner gave these answers in the planning session on 2026-12-22 and 2026-12-23 and in the scoring session on 2026-12-24 and 2026-12-25. They take effect when they are recorded on the issues, which the owner asked for once this proposal merges. Merging this file alone changes no decision. [D33](../DECISIONS.md#d33-delivery-boundaries) now records them in the decision register. Rows not listed here are still open.
 
 | Decision | Answer |
 |---|---|
@@ -377,7 +377,7 @@ The owner gave these answers in the planning session on 2026-12-22 and 2026-12-2
 | Order of the base runtime's gate | Work on it alongside phase A, not after. See [section 7](#7-the-base-runtime) |
 | The base runtime's work | Accepted: [section 7](#7-the-base-runtime) replaces the speed-test plan's next step, and a run on the owner's devices is a confirmation and not a gate |
 | Community codes | Lean: re-derive effects, do not copy Project64's files. Decide before any is shipped |
-| How A1's share is read | Accepted on December 25, as [recorded on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8052574491): an instruction counts only where the map's image holds its word; instructions skipped while idle count in neither part; a function is excluded when a retired call went inside it after its first instruction. [The reader](../../tools/bench/README.md#measure-the-share-of-a-run-inside-a-code-map) states the limits |
+| How A1's share is read | Accepted on December 25, as [recorded on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8052574491): an instruction counts only where the map's image holds its word, apart from the fields a relocation of the right kind covers; instructions skipped while idle count in neither part; a function is excluded when a retired call went inside it after its first instruction. [The reader](../../tools/bench/README.md#measure-the-share-of-a-run-inside-a-code-map) states the limits |
 | Review of kit-only changes | Full review for now. Revisit when several kits exist; the number is not set |
 
 The new goal statement, a second renderer, the adopted recompilation stack and enhancements for built games wait for their evidence, as the decisions table says.
