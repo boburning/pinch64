@@ -5,15 +5,16 @@
       "id": "super-mario-64",
       "title": "Super Mario 64",
       "kind": "retail",
-      "summary": "One star survived a restart. A later Windows run slowed down and missed audio samples.",
-      "answer": "The Windows player reopened a star earned on an earlier build. Mario could jump and move again. Another run reached the battlefield but ended before the star. Sustained speed and audible playback remain unverified.",
+      "summary": "Mario kept his first star and could jump again after a restart. Audio ran short on Windows.",
+      "answer": "In Preview 14 on Windows, Mario earned a star in Bob-omb Battlefield. After reopening the game, he returned to the course and made a long jump. The first course entry ran just below full speed. Sustained speed and audible playback remain unverified.",
       "sources": [
         "sm64-us-first-star",
         "sm64-us-first-star-windows-player",
         "sm64-us-first-star-reload",
         "sm64-us-first-star-libretro",
         "sm64-us-return-windows-player",
-        "sm64-us-first-star-windows-qt-attempt"
+        "sm64-us-first-star-windows-qt-attempt",
+        "sm64-us-first-star-windows-preview14"
       ],
       "players": {
         "checked": 1,
@@ -21,34 +22,38 @@
         "note": "One player, with scripted or keyboard input. No physical controller was used.",
         "sources": [
           "sm64-us-first-star",
-          "sm64-us-first-star-windows-player"
+          "sm64-us-first-star-windows-player",
+          "sm64-us-first-star-windows-preview14"
         ]
       },
       "saving": {
         "state": "works",
-        "note": "File A showed one star after closing and reopening the game in the Windows desktop app, in a Linux run and through the libretro core.",
+        "note": "File A kept one star after a restart in Preview 14 on Windows, in an earlier Linux test and through the libretro core.",
         "sources": [
           "sm64-us-first-star-windows-player",
           "sm64-us-first-star-reload",
-          "sm64-us-first-star-libretro"
+          "sm64-us-first-star-libretro",
+          "sm64-us-first-star-windows-preview14"
         ]
       },
       "ending": {
         "state": "not-checked",
-        "note": "Only the first star in Bob-omb Battlefield has been played.",
+        "note": "The test stopped in Bob-omb Battlefield after earning one star.",
         "sources": [
-          "sm64-us-first-star"
+          "sm64-us-first-star",
+          "sm64-us-first-star-windows-preview14"
         ]
       },
       "platforms": [
         {
           "name": "Windows",
-          "note": "The desktop player reopened a star earned on an earlier build. The long jump ran slightly slow with missing audio samples. A separate attempt ended at Game Over.",
+          "note": "In Preview 14, File A reopened with one star and a score of two coins. Audio ran short at startup, on first course entry and around saving. An older build slowed down during the long jump and missed audio samples. A separate earlier attempt ended at Game Over.",
           "sources": [
             "sm64-us-first-star-windows-player",
             "sm64-us-first-star-windows",
             "sm64-us-return-windows-player",
-            "sm64-us-first-star-windows-qt-attempt"
+            "sm64-us-first-star-windows-qt-attempt",
+            "sm64-us-first-star-windows-preview14"
           ]
         },
         {
@@ -511,12 +516,13 @@
       "id": "zelda-ocarina-of-time",
       "title": "The Legend of Zelda: Ocarina of Time",
       "kind": "retail",
-      "summary": "Saved progress returned on Windows and Linux, though both ran below full speed.",
-      "answer": "In separate tests on Windows and Linux, Link kept six rupees after a restart and collected five more. The later Windows forest run took about 10.25 seconds for 9.11 seconds of game time with silent output. The earlier Windows run followed a different route. The Linux test used software rendering.",
+      "summary": "Link kept eleven rupees after a restart on Windows and Linux.",
+      "answer": "Preview 14 on Windows remembered all four open chests in Mido’s House. Preview 4 on Linux was checked through three chests. Earlier Windows and Linux tests ran slowly. Sustained speed and audible playback remain unverified.",
       "sources": [
         "oot-forest",
         "oot-us-chests-windows-player",
-        "oot-us-chests-linux-preview4"
+        "oot-us-chests-linux-preview4",
+        "oot-us-chests-windows-preview14"
       ],
       "players": {
         "checked": 1,
@@ -524,16 +530,18 @@
         "note": "One player.",
         "sources": [
           "oot-room",
-          "oot-us-chests-linux-preview4"
+          "oot-us-chests-linux-preview4",
+          "oot-us-chests-windows-preview14"
         ]
       },
       "saving": {
         "state": "works",
-        "note": "On each platform, the two chests Link opened stayed empty after a restart. Both tests saved again at eleven rupees. Only the Linux test reopened that save and checked all three empty chests.",
+        "note": "On both Windows drives, Link returned twice with eleven rupees in Preview 14. Three chests were open on the first return and all four on the second. Preview 4 on Linux kept eleven rupees and three open chests.",
         "sources": [
           "oot-room",
           "oot-us-chests-windows-player",
-          "oot-us-chests-linux-preview4"
+          "oot-us-chests-linux-preview4",
+          "oot-us-chests-windows-preview14"
         ]
       },
       "ending": {
@@ -546,11 +554,12 @@
       "platforms": [
         {
           "name": "Windows",
-          "note": "The desktop player reopened a save with six rupees. Reloading the eleven-rupee save was untested. Both forest runs were slow, one at 43% speed. The routes differed.",
+          "note": "Preview 14 kept eleven rupees and all four open chests. Audio ran short before the first save prompt on a hard drive. An earlier test ended after saving at eleven rupees. Two earlier forest routes ran slowly, one at 43% speed.",
           "sources": [
             "oot-room",
             "oot-forest",
-            "oot-us-chests-windows-player"
+            "oot-us-chests-windows-player",
+            "oot-us-chests-windows-preview14"
           ]
         },
         {
@@ -2157,6 +2166,29 @@
             "https://github.com/boburning/pinch64/issues/38#issuecomment-7861902556",
             "https://github.com/boburning/pinch64/issues/38#issuecomment-7861958919"
           ]
+        },
+        {
+          "id": "oot-us-chests-windows-preview14",
+          "origin": "project",
+          "tested_at": "2026-12-24",
+          "build": "9860cc41d8dd6c9c844c2221304207d0ac046aca",
+          "platform": "Windows",
+          "host": "Windows 11 Home x86-64 build 26300, Ryzen 7 5700X, RX 9070 XT, driver 32.0.32031.5009, Vulkan 1.3, imported RDRAM",
+          "adapter": "Installed Preview 14 x64 ZIP, PGO, rustc 1.100.1, MSVC 14.44.35207, Slint 1.19.1 Winit and FemtoVG-WGPU Vulkan, paraLLEl-RDP at 1×, native RSP, live 48 kHz stereo",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Separate profiles on a SATA hard drive and an NVMe SSD. Each started with a copy of the same earned 32 KiB SRAM save at six rupees. Auto memory and ports, no Pak. Sent keyboard controls to the focused player on port 1. Paused for checks.",
+          "scenario": "Open File A, take the blue rupee from a third chest in Mido’s House and save. Quit and reopen, take the Recovery Heart from the last chest and save again. Quit and check all four chests on a second cold start.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "On each drive, Link returned with eleven rupees and three chests open, then with eleven rupees and all four open. Each cold start used the exact SRAM from the previous exit. The player retained both prior saves.",
+          "limits": "Four short audio pulls on the way to the first save prompt on the hard drive. None during the four confirmations. No drive ranking, listening, physical controller or sustained speed check.",
+          "compared_with": "oot-us-chests-windows-player",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/11#issuecomment-8049550460",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-8057034084",
+            "https://github.com/boburning/pinch64/releases/tag/v0.1.0-preview.14"
+          ]
         }
       ],
       "game": "zelda-ocarina-of-time",
@@ -3280,6 +3312,28 @@
             "https://github.com/boburning/pinch64/issues/38#issuecomment-7862990184"
           ],
           "compared_with": "sm64-us-120-star-seed-copy"
+        },
+        {
+          "id": "sm64-us-first-star-windows-preview14",
+          "origin": "project",
+          "tested_at": "2026-12-25",
+          "build": "9860cc41d8dd6c9c844c2221304207d0ac046aca",
+          "platform": "Windows",
+          "host": "Windows 11 Home x86-64 build 26300, Ryzen 7 5700X, RX 9070 XT, driver 32.0.32031.5009, Vulkan 1.3, imported RDRAM",
+          "adapter": "Installed Preview 14 x64 ZIP, PGO, rustc 1.100.1, MSVC 14.44.35207, Slint 1.19.1 Winit and FemtoVG-WGPU Vulkan, paraLLEl-RDP at 1×, native RSP, live 48 kHz stereo",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Empty profile on a hard drive. Auto memory and ports, no Pak, 512-byte EEPROM. Sent keyboard controls to the focused player on port 1. Paused for checks.",
+          "scenario": "Start File A, earn Behind Chain Chomp’s Gate in Bob-omb Battlefield and choose Save & Continue. Quit, reopen from the cartridge in a fresh process, return to the course and do a running long jump.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "File A reopened with one star. The course showed star six and two coins. Mario landed by the signs, then made a long jump across the path to the tree. Both copies of File A recorded the star and score. The active EEPROM matched from confirmation through both exits and the cold start.",
+          "limits": "Two earlier attempts stopped at the post because of test harness interruptions. On the completed route, first course entry ran at 0.993–0.997×. Audio ran short on both starts, during first entry and in the save confirmation interval. No listening, physical controller or sustained speed check.",
+          "compared_with": "sm64-us-first-star-windows-player",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-8057034084",
+            "https://github.com/boburning/pinch64/releases/tag/v0.1.0-preview.14"
+          ]
         }
       ],
       "game": "super-mario-64",
