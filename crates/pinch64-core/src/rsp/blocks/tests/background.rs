@@ -143,17 +143,16 @@ fn a_program_is_searched_past_what_stops_its_blocks() {
         ],
         &[0],
     );
-    let found: BTreeSet<(u16, usize)> = program
-        .spans()
-        .into_iter()
-        .map(|(start, words)| (start, words.len()))
-        .collect();
+    let found = program.spans().map(|spans| {
+        let lengths = spans.into_iter().map(|(start, words)| (start, words.len()));
+        lengths.collect::<BTreeSet<_>>()
+    });
     // From 0 up to MTC0, with and without its last word, which may pair with
     // it, the call after it, where that returns to and what it calls.
     let reached = [(0, 2), (0, 3), (0x10, 2), (0x18, 4), (0x20, 2)];
     // From every other word that two words follow before the block ends.
     let inside = [(4, 2), (0x14, 5), (0x1c, 3)];
-    assert_eq!(found, reached.into_iter().chain(inside).collect());
+    assert_eq!(found, [BTreeSet::from(reached), BTreeSet::from(inside)]);
 }
 
 #[test]

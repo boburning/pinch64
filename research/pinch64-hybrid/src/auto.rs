@@ -20,9 +20,10 @@ const CURED: u64 = 30;
 const SETTLED: u64 = 300;
 const CLEARED: u64 = 1800;
 /// From this many doubts on, the next try waits this long, twice as long each
-/// time.
+/// time up to the longest wait. The wait starts over once a doubt is gone.
 const DOUBTS: u64 = 4;
 const DISTRUST: u64 = 600;
+const LONGEST: u64 = 9600;
 
 pub struct Auto {
     ordinary: bool,
@@ -72,7 +73,7 @@ impl Auto {
                 self.doubts = (self.doubts + doubts).min(DOUBTS);
                 if self.doubts == DOUBTS {
                     self.wait = self.distrust;
-                    self.distrust *= 2;
+                    self.distrust = (self.distrust * 2).min(LONGEST);
                 }
             }
         }
@@ -87,7 +88,11 @@ impl Auto {
             self.ordinary = !self.ordinary;
             if self.ordinary {
                 self.stayed = self.drew - self.moved;
-                self.doubts = self.doubts.saturating_sub(self.stayed / CLEARED);
+                let cleared = self.stayed / CLEARED;
+                if cleared != 0 {
+                    self.doubts = self.doubts.saturating_sub(cleared);
+                    self.distrust = DISTRUST;
+                }
                 self.judged = false;
             }
             self.moved = field;
@@ -154,6 +159,31 @@ mod tests {
         let moves = moves(60_000, pauses(&starts));
         assert_eq!(moves.len(), 1 + 2 * starts.len());
         assert!(moves[1..].chunks(2).all(|pair| pair[1] - pair[0] == 60));
+    }
+
+    #[test]
+    fn a_long_stay_ends_the_growing_waits() {
+        // Four pauses close together, then one every 3,000 fields.
+        let mut starts = vec![1000, 2000, 3000, 4000];
+        starts.extend((3..20).map(|n| n * 3000));
+        let moves = moves(60_000, pauses(&starts));
+        let stays = moves[1..].chunks(2).map(|pair| pair[1] - pair[0]);
+        assert!(stays.max() <= Some(600));
+    }
+
+    /// The price of the test above: a game that the runtime does stop, but
+    /// only after a long time, stops for 90 fields each time.
+    #[test]
+    fn a_game_that_stops_late_is_always_tried_again() {
+        let (mut auto, mut tasks, mut ordinary, mut there) = (Auto::default(), 0, true, 0);
+        let mut back = 0;
+        for field in 0..60_000 {
+            tasks += u64::from(ordinary || there < 1900);
+            there = if ordinary { 0 } else { there + 1 };
+            let was = std::mem::replace(&mut ordinary, auto.ordinary(field, tasks));
+            back += u64::from(ordinary && !was);
+        }
+        assert!(back > 20, "{back} moves back");
     }
 
     #[test]

@@ -31,10 +31,10 @@ impl RspProgram {
         span(|pc| self.words.get(&pc).copied().unwrap_or(0x0d), start)
     }
 
-    /// Where blocks can start and their words, first those that control flow
-    /// reaches. A clock window can end at any word of one, and the next block
-    /// then starts there, so these come after them.
-    pub(super) fn spans(&self) -> Vec<(u16, Vec<u32>)> {
+    /// Where blocks can start and their words: those that control flow
+    /// reaches, then the others. A clock window can end at any word of a
+    /// block, and the next one then starts there.
+    pub(super) fn spans(&self) -> [Vec<(u16, Vec<u32>)>; 2] {
         let mut seen = self.starts.clone();
         let mut open: Vec<u16> = self.starts.iter().rev().copied().collect();
         let mut spans = Vec::new();
@@ -63,12 +63,13 @@ impl RspProgram {
             }
             push(&mut spans, start, words, exit);
         }
+        let mut inside = Vec::new();
         for &start in self.words.keys().filter(|pc| !seen.contains(pc)) {
             let mut found = self.span(start);
             found.words.truncate(found.words.len() - found.stop_words);
-            push(&mut spans, start, found.words, found.exit);
+            push(&mut inside, start, found.words, found.exit);
         }
-        spans
+        [spans, inside]
     }
 }
 
@@ -134,9 +135,11 @@ pub(super) struct Background {
 
 fn work(shared: &Shared) {
     // Plans made or asked for, so that none is made ahead twice. Once it is
-    // full, no more are made ahead.
+    // full, no more are made ahead. The last quarter is for blocks that
+    // control flow reaches, which later programs have as well.
     let mut made = HashSet::new();
-    let mut ahead = VecDeque::new();
+    let limits = [MAX_ENTRIES, MAX_ENTRIES / 4 * 3];
+    let mut ahead = [VecDeque::new(), VecDeque::new()];
     let mut queue = shared.queue.lock().expect("no panic under the lock");
     loop {
         if queue.closed {
@@ -150,24 +153,29 @@ fn work(shared: &Shared) {
         } else if let Some(program) = queue.programs.pop_front() {
             drop(queue);
             let spans = catch_unwind(AssertUnwindSafe(|| program.spans()));
-            for (pc, words) in spans.unwrap_or_default() {
-                let key = key(pc, &words, false);
-                if made.len() < MAX_ENTRIES && made.insert(key.clone()) {
-                    ahead.push_back(Request { pc, key });
+            for (at, spans) in spans.unwrap_or_default().into_iter().enumerate() {
+                for (pc, words) in spans {
+                    let key = key(pc, &words, false);
+                    if made.len() < limits[at] && made.insert(key.clone()) {
+                        ahead[at].push_back(Request { pc, key });
+                    }
                 }
             }
             queue = shared.queue.lock().expect("no panic under the lock");
             continue;
-        } else if let Some(request) = ahead.pop_front() {
+        } else if let Some(request) = ahead.iter_mut().find_map(VecDeque::pop_front) {
             (request, true)
         } else {
             queue = shared.asked.wait(queue).expect("no panic under the lock");
             continue;
         };
         drop(queue);
-        // There is time for the larger plan before a block needs this one.
         let (_, words, promote) = &request.key;
-        let compile = || Plan::compile(request.pc, words, *promote || is_ahead);
+        let compile = || match Plan::compile(request.pc, words, *promote || is_ahead) {
+            // There was time for the larger plan, but this block has none.
+            Err(CompileError::Code(_)) if is_ahead => Plan::compile(request.pc, words, false),
+            plan => plan,
+        };
         // Without this plan the interpreter goes on.
         let plan = catch_unwind(AssertUnwindSafe(compile))
             .unwrap_or_else(|_| Err(CompileError::Code("the compiler panicked".into())));

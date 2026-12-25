@@ -727,7 +727,8 @@ impl Rsp {
     /// [`crate::Machine`] does under the flat contract when every word takes
     /// this step. A read sees
     /// `view` at its tick. With `pass`, steady poll laps pass as they do
-    /// there. Returns the time reached and the laps passed.
+    /// there, but from the first one on. Returns the time reached and the laps
+    /// passed.
     #[cfg(feature = "flat-runtime")]
     pub(crate) fn flat_run_polling(
         &mut self,
