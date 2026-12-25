@@ -615,6 +615,12 @@ impl Rsp {
         self.taken_slot = taken;
     }
 
+    /// Forget what issued last, which an external engine does not record.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn empty_pipeline(&mut self) {
+        self.pipeline = Pipeline::default();
+    }
+
     /// Whether the word at the PC is a COP0 move to or from the DPC.
     #[cfg(feature = "flat-runtime")]
     pub(crate) fn next_moves_dpc(&self) -> bool {

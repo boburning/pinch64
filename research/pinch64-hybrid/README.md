@@ -110,6 +110,16 @@ every lap of RSP words that wait for DPC_CURRENT. It may change no guest
 state, digest or picture. The RSP word and step counters do differ, so shares
 of them are not comparable between the two.
 
+`PINCH64_HYBRID_SWITCH=FIELD,FIELD,...` hands a running game from one machine to
+the other. The ordinary machine starts. At each of these fields, in rising
+order, the other one takes over, so `0` alone is the runtime throughout. It
+takes over at the first place where nothing of an instruction is still to come,
+usually within that field. Toward the runtime, changed data cache lines are
+written to RDRAM, a running SP DMA completes, and the line records start empty.
+Toward the ordinary machine, both caches and the RSP's record of its last
+issues start empty. Everything else stays as it is. The game is not asked and
+nothing about it is known.
+
 ## Tests
 
 ```sh
@@ -139,6 +149,10 @@ and restores to before a code change. It also runs three RSP waits for the
 RDP with their laps passed and with every lap run, interpreted and compiled,
 and compares the machines. The RDP's commands include a Sync Full. A fourth
 wait has its read in a branch's slot, and must pass no lap.
+It moves a guest with changed cache lines and a running RSP task between
+the machines at uneven times and checks what both compute against values worked
+out separately, and that a machine which never had the runtime goes on from the
+handed-back state the same way.
 `tests/polls.rs` compares waits with laps passed against the same words run
 one at a time, for several word costs and slice lengths. Its programs
 include laps that only look idle: ones that count, store, use a vector or

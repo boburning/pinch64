@@ -175,8 +175,11 @@ impl Machine {
                 // devices get there with the next sync, as after any step.
                 self.advance_tick(self.cpu.time, true);
             }
-            let (exit, retired) = self.run_flat(&request, 0, !tracking_stores);
-            return self.finish_cpu_request(exit, retired, 0);
+            let exit;
+            (exit, retired) = self.run_flat(&request, 0, !tracking_stores);
+            if let Some(exit) = exit {
+                return self.finish_cpu_request(exit, retired, 0);
+            }
         }
         if let Err(exit) = self.resume_cpu_tick(&request) {
             return self.finish_cpu_request(exit, 0, 0);
@@ -305,8 +308,12 @@ impl Machine {
                 && !counting_retired
             {
                 if self.try_engage_flat() {
-                    let (exit, retired) = self.run_flat(&request, retired, true);
-                    return self.finish_cpu_request(exit, retired, ir_retired);
+                    let exit;
+                    (exit, retired) = self.run_flat(&request, retired, true);
+                    if let Some(exit) = exit {
+                        return self.finish_cpu_request(exit, retired, ir_retired);
+                    }
+                    continue;
                 }
                 if self.rdp_output_pending() {
                     continue;

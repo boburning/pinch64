@@ -1132,6 +1132,13 @@ impl CartridgeSession {
         self.flat_request = instructions;
     }
 
+    /// Research only: see `Machine::hold_flat`. A machine that the session
+    /// starts later is not held.
+    #[cfg(feature = "flat-runtime")]
+    pub fn hold_flat(&mut self, held: bool) {
+        self.machine.hold_flat(held);
+    }
+
     #[cfg(feature = "flat-runtime")]
     pub fn flat_stats(&mut self) -> Option<pinch64_core::flat::FlatStats> {
         self.machine.flat_engine().map(|(_, stats)| stats)

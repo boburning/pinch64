@@ -397,3 +397,156 @@ fn an_instruction_costs_at_least_a_tick() {
         ..Options::default()
     });
 }
+
+/// Passes over the buffer that [`switching_guest`] makes.
+const PASSES: u32 = 24;
+/// Turns of the loop that its RSP program takes.
+const TURNS: u32 = 0x2_0000;
+const BUFFER: u32 = 0x8002_0000;
+const BUFFER_WORDS: u32 = 0x1000;
+
+/// Starts an RSP program that mixes a number for [`TURNS`] turns and leaves
+/// it in DMEM. Meanwhile it goes over 16 KiB of cached memory [`PASSES`]
+/// times, twice the data cache, so that changed lines are always around. It
+/// reads each word that the last pass left, changes it and adds it to S0,
+/// and makes a system call after each pass. Then it waits for the RSP, reads
+/// its number into S5, and sets S6.
+fn switching_guest() -> Vec<u32> {
+    let rsp = [
+        0x3c0b_0000 | TURNS >> 16, // lui t3, turns
+        0x2508_0001,               // turn: addiu t0, t0, 1
+        0x0128_4826,               // xor t1, t1, t0
+        0x0009_50c0,               // sll t2, t1, 3
+        0x150b_fffc,               // bne t0, t3, turn
+        0x012a_4821,               // addu t1, t1, t2
+        0xac09_0040,               // sw t1, 0x40(zero)
+        0x0000_000d,               // break
+    ];
+    let handler = [
+        0x401a_7000, // mfc0 k0, EPC
+        0x275a_0004, // addiu k0, k0, 4
+        0x409a_7000, // mtc0 k0, EPC
+        0,
+        0,
+        0x4200_0018, // eret
+        0,
+    ];
+    let mut words = vec![0x4080_6000]; // mtc0 zero, Status
+    let mut place = |base: u32, offset: u32, code: &[u32]| {
+        words.push(0x3c08_0000 | base); // lui t0, base
+        for (index, word) in code.iter().enumerate() {
+            words.push(0x3c09_0000 | word >> 16); // lui t1, high
+            words.push(0x3529_0000 | word & 0xffff); // ori t1, t1, low
+            words.push(0xad09_0000 | (offset + 4 * index as u32)); // sw t1, offset+n(t0)
+        }
+    };
+    place(0xa000, 0x180, &handler);
+    place(0xa400, 0x1000, &rsp);
+    words.extend([
+        0x3c0a_a408, // lui t2, 0xa408
+        0xad40_0000, // sw zero, 0(t2): SP_PC
+        0x3c0a_a404, // lui t2, 0xa404
+        0x2409_0001, // addiu t1, zero, 1
+        0xad49_0010, // sw t1, 0x10(t2): SP_STATUS, clear halt
+        0x2410_0000, // addiu s0, zero, 0
+        0x2411_0000, // addiu s1, zero, 0
+        0x2412_0000 | PASSES,
+        0x2416_0000,                      // addiu s6, zero, 0
+        0x3c09_0000 | BUFFER >> 16,       // lui t1, buffer
+        0x352a_0000 | (4 * BUFFER_WORDS), // ori t2, t1, its size
+        0xad20_0000,                      // clear: sw zero, 0(t1)
+        0x2529_0004,                      // addiu t1, t1, 4
+        0x152a_fffd,                      // bne t1, t2, clear
+        0,
+        0x2631_0001,                // pass: addiu s1, s1, 1
+        0x3c09_0000 | BUFFER >> 16, // lui t1, buffer
+        0x8d2b_0000,                // word: lw t3, 0(t1)
+        0x0171_5821,                // addu t3, t3, s1
+        0x0169_5826,                // xor t3, t3, t1
+        0xad2b_0000,                // sw t3, 0(t1)
+        0x2529_0004,                // addiu t1, t1, 4
+        0x152a_fffa,                // bne t1, t2, word
+        0x020b_8021,                // addu s0, s0, t3
+        0x0000_000c,                // syscall
+        0x1632_fff5,                // bne s1, s2, pass
+        0,
+        0x3c0a_a404, // lui t2, 0xa404
+        0x8d49_0010, // wait: lw t1, 0x10(t2): SP_STATUS
+        0x3129_0001, // andi t1, t1, 1: halted
+        0x1120_fffd, // beq t1, zero, wait
+        0,
+        0x3c0a_a400, // lui t2, 0xa400
+        0x8d55_0040, // lw s5, 0x40(t2)
+        0x2416_0001, // addiu s6, zero, 1
+        0x1000_ffff, // done: b done
+        0,
+    ]);
+    words
+}
+
+/// What [`switching_guest`] leaves in S0 and S5, worked out here.
+fn switching_answer() -> (u32, u32) {
+    let mut buffer = vec![0u32; BUFFER_WORDS as usize];
+    let mut sum = 0u32;
+    for pass in 1..=PASSES {
+        for (index, word) in buffer.iter_mut().enumerate() {
+            *word = word.wrapping_add(pass) ^ (BUFFER + 4 * index as u32);
+            sum = sum.wrapping_add(*word);
+        }
+    }
+    let mut mixed = 0u32;
+    for turn in 1..=TURNS {
+        mixed ^= turn;
+        mixed = mixed.wrapping_add(mixed << 3);
+    }
+    (sum, mixed)
+}
+
+#[test]
+fn a_running_guest_can_change_machines_at_any_time() {
+    for compiled in [false, true] {
+        let mut machine = machine_of(
+            image(&switching_guest()),
+            Options {
+                prepare: compiled,
+                rsp_only: compiled,
+                compiler: Compiler::Cranelift,
+                ..Options::default()
+            },
+        );
+        let (mut held, mut switches, mut in_task, mut total) = (false, [0u32; 2], 0, 0);
+        let mut seen = (None, None);
+        while register(&machine, 22) != 1 {
+            held = !held;
+            machine.hold_flat(held);
+            let chunk = 3001 + 37 * (total % 101);
+            run(&mut machine, chunk);
+            total += chunk;
+            assert!(total < BOOT, "the guest ends");
+            let stats = machine.flat_engine().unwrap().1;
+            let now = (stats.engaged_at, stats.released_at);
+            if now != seen {
+                seen = now;
+                switches[usize::from(held)] += 1;
+                in_task += u32::from(register(&machine, 18) == u64::from(PASSES));
+                if held && in_task % 8 == 1 {
+                    // It is now an ordinary machine: one that never had an
+                    // engine takes its snapshot and goes on the same way.
+                    let mut plain =
+                        Machine::start_cartridge_ipl3(image(&switching_guest())).unwrap();
+                    let snapshot = Snapshot::from_bytes(&machine.snapshot_bytes(), &plain).unwrap();
+                    plain.restore(&snapshot);
+                    run(&mut plain, 20_000);
+                    run(&mut machine, 20_000);
+                    assert_eq!(plain.state_digest(), machine.state_digest());
+                }
+            }
+        }
+        assert!(in_task > 100, "{in_task} switches after the start");
+        assert!(switches[0].abs_diff(switches[1]) <= 1, "{switches:?}");
+        let answer = (register(&machine, 16) as u32, register(&machine, 21) as u32);
+        assert_eq!(answer, switching_answer());
+        let native = engine(&mut machine).counters().rsp_native;
+        assert_eq!(native != 0, compiled, "{native} compiled RSP words");
+    }
+}

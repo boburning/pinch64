@@ -1227,6 +1227,24 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     // Earlier requests are neither run nor reported.
     for index in first_request..requests {
         #[cfg(feature = "hybrid")]
+        if let Some(held) = pinch64_hybrid::held_at(index.into()) {
+            session.hold_flat(held);
+            // When the last switch happened, for one asked at the last field.
+            if index != 0
+                && pinch64_hybrid::held_at(u64::from(index) - 1)
+                    != pinch64_hybrid::held_at(u64::from(index).saturating_sub(2))
+                && let Some(stats) = session.flat_stats()
+            {
+                eprintln!(
+                    "switch {} engaged {:?} released {:?} now {}",
+                    index - 1,
+                    stats.engaged_at,
+                    stats.released_at,
+                    session.machine().observe_cpu().time.ticks()
+                );
+            }
+        }
+        #[cfg(feature = "hybrid")]
         if pinch64_hybrid::reload_before(index.into()) {
             let snapshot = session.snapshot().ok_or("no snapshot here")?;
             session

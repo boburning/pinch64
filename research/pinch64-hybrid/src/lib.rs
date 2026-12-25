@@ -316,6 +316,23 @@ pub fn reload_before(field: u64) -> bool {
     STEP.is_some_and(|step| field != 0 && field.is_multiple_of(step))
 }
 
+/// Whether the ordinary machine runs the guest in this field, for
+/// `PINCH64_HYBRID_SWITCH=FIELD,FIELD,...`: it starts, and at each of these
+/// fields, in rising order, the other machine takes over.
+pub fn held_at(field: u64) -> Option<bool> {
+    static FIELDS: std::sync::LazyLock<Option<Vec<u64>>> = std::sync::LazyLock::new(|| {
+        let text = std::env::var("PINCH64_HYBRID_SWITCH").ok()?;
+        let fields: Vec<u64> = text
+            .split(',')
+            .map(|field| field.parse().expect("field numbers"))
+            .collect();
+        assert!(fields.is_sorted_by(|a, b| a < b), "{text}");
+        Some(fields)
+    });
+    let passed = FIELDS.as_ref()?.partition_point(|&at| at <= field);
+    Some(passed.is_multiple_of(2))
+}
+
 static WANTED: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| std::env::var_os("PINCH64_FIELD_CPU").is_some());
 static RSP_NATIVE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

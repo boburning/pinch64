@@ -253,8 +253,10 @@ pub struct FlatStats {
     pub rsp_runs: u64,
     /// DPC_CURRENT poll laps that passed without running.
     pub rsp_poll_laps: u64,
-    /// Guest time at which the caches were dropped.
+    /// Guest time at which the caches were last dropped.
     pub engaged_at: Option<u64>,
+    /// Guest time at which the reference machine last took the guest back.
+    pub released_at: Option<u64>,
 }
 
 impl Default for FlatStats {
@@ -274,6 +276,7 @@ impl Default for FlatStats {
             rsp_runs: 0,
             rsp_poll_laps: 0,
             engaged_at: None,
+            released_at: None,
         }
     }
 }
@@ -367,6 +370,8 @@ fn cpu_local(word: u32, gpr: &[u64; 32]) -> bool {
 
 pub(crate) struct Flat {
     engine: Option<Box<dyn FlatEngine>>,
+    /// The host wants the reference machine to run the guest.
+    held: bool,
     map: Box<[u32]>,
     mapped: Vec<u32>,
     pub(crate) tlb_dirty: bool,
@@ -401,6 +406,7 @@ impl Flat {
     fn new(engine: Box<dyn FlatEngine>, ram_bytes: usize) -> Self {
         Self {
             engine: Some(engine),
+            held: false,
             map: Self::direct_map(ram_bytes),
             mapped: Vec::new(),
             tlb_dirty: false,
@@ -525,6 +531,15 @@ impl Machine {
         Some((flat.engine.as_mut()?.as_mut(), flat.stats))
     }
 
+    /// Choose which machine runs the guest from here on: the reference one
+    /// (`held`) or the engine, which does otherwise. The other one takes over
+    /// at the next place where it can, with the guest as it stands.
+    pub fn hold_flat(&mut self, held: bool) {
+        if let Some(flat) = &mut self.flat {
+            flat.held = held;
+        }
+    }
+
     pub(crate) fn flat_engaged(&self) -> bool {
         self.flat_mode.engaged
     }
@@ -587,11 +602,46 @@ impl Machine {
         true
     }
 
+    /// Give the guest back to the reference machine if the host asks for it
+    /// and nothing of an instruction is still to come. The slice is over, and
+    /// the RSP and the devices have reached the CPU's time. RDRAM is current,
+    /// so the caches start empty, as they do at the first cached access.
+    fn release_flat(&mut self) -> bool {
+        if !self.flat.as_ref().is_some_and(|flat| flat.held)
+            || self.cpu.delay_slot.is_some()
+            || self
+                .cpu_stall
+                .is_none_or(|stall| stall != crate::cpu_stall::CpuStall::default())
+            || self
+                .rsp
+                .as_ref()
+                .is_some_and(crate::rsp::Rsp::cpu_clock_tick_pending)
+        {
+            return false;
+        }
+        debug_assert!(self.icache.is_none() && self.dcache.is_none());
+        if let Some(rsp) = self.rsp.as_mut() {
+            rsp.empty_pipeline();
+        }
+        self.flat_mode = FlatMode {
+            contract: self.flat_mode.contract,
+            ..FlatMode::default()
+        };
+        self.reschedule_devices();
+        self.idle_hint = false;
+        let now = self.cpu.time.ticks();
+        if let Some(flat) = self.flat.as_mut() {
+            flat.at_local = false;
+            flat.stats.released_at = Some(now);
+        }
+        true
+    }
+
     /// Take over if the PC and machine state allow it here. The reference
     /// loop calls this between instructions until it succeeds.
     pub(super) fn try_engage_flat(&mut self) -> bool {
         let pc = self.cpu.pc.0;
-        if self.flat.is_none()
+        if !self.awaits_flat()
             || !(0xffff_ffff_8000_0400..0xffff_ffff_8000_0000 + self.ram.len() as u64).contains(&pc)
             || self.cpu.delay_slot.is_some()
         {
@@ -612,7 +662,7 @@ impl Machine {
     /// Whether an engine waits to take over. It does so at a fixed place in
     /// the guest program, which batched instructions could pass.
     pub(super) fn awaits_flat(&self) -> bool {
-        self.flat.is_some() && !self.flat_mode.engaged
+        self.flat.as_ref().is_some_and(|flat| !flat.held) && !self.flat_mode.engaged
     }
 
     /// Complete every SP DMA transfer now.
@@ -779,13 +829,14 @@ impl Machine {
     }
 
     /// Execute a request under the coarse contract. Returns the exit and the
-    /// retired instructions.
+    /// retired instructions. Without an exit, the reference machine goes on
+    /// with the request.
     pub(super) fn run_flat(
         &mut self,
         request: &RunRequest,
         mut retired: u64,
         use_engine: bool,
-    ) -> (ExecutionExit, u64) {
+    ) -> (Option<ExecutionExit>, u64) {
         let within_slice = RunRequest {
             event_at: None,
             ..*request
@@ -820,6 +871,9 @@ impl Machine {
             if ended {
                 if let Some(exit) = self.sample_flat_events() {
                     break exit;
+                }
+                if self.release_flat() {
+                    return (None, retired);
                 }
                 let now = self.cpu.time;
                 let timer = self
@@ -900,7 +954,7 @@ impl Machine {
             self.finish_sp_dma();
             self.pay_flat_stall();
         };
-        (exit, retired)
+        (Some(exit), retired)
     }
 
     /// Pass the time that a reference step owes, at once.
