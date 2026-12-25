@@ -67,7 +67,7 @@ class API:
         if path == work.issue_path(2):
             return issue(2)
         if path == work.issue_path(1) + "/labels" and method == "POST":
-            self.item["labels"] = payload["labels"]
+            self.item["labels"] = [{"name": name} for name in payload["labels"]]
             self.events.append(dict(id=400, event="labeled", label={"name": payload["labels"][0]},
                                     created_at="2026-12-24T12:00:00Z"))
             if self.on_label:
@@ -222,6 +222,32 @@ class Finish(unittest.TestCase):
         before = api.writes
         self.assertEqual(work.finish(api, 1, packet(), apply=True)["result"], "already_closed")
         self.assertEqual(api.writes, before)
+
+    def test_delayed_closure_history_keeps_bounded_wait_and_checks_episode(self):
+        for reopened in (False, True):
+            api = API()
+            def lag(target):
+                target.events.clear()
+                target.comments.append(bot_receipt(event="closed", event_id=500, label=None,
+                    acknowledged_through=500, issue_state="closed", requested_status="Done", observed_status="Done"))
+            api.on_close = lag
+            original = api.paginate
+            def delayed(path, **kwargs):
+                rows = original(path, **kwargs)
+                if path.endswith("/events") and not api.events:
+                    if reopened:
+                        api.events.extend([dict(id=498, event="closed"), dict(id=499, event="reopened")])
+                    api.events.append(dict(id=500, event="closed"))
+                return rows
+            api.paginate = delayed
+            with patch.object(work.time, "monotonic", side_effect=[0, 0, 1]):
+                if reopened:
+                    with self.assertRaisesRegex(RuntimeError, "reopening changed"):
+                        work.finish(api, 1, packet(), apply=True, wait_seconds=1)
+                else:
+                    result = work.finish(api, 1, packet(), apply=True, wait_seconds=1)
+                    self.assertTrue(result["projection"]["confirmed"])
+            self.assertEqual(api.writes, 2)
 
     def test_interrupted_disposition_resumes_without_a_second_comment(self):
         api = API()
@@ -624,6 +650,28 @@ class TaskContext(unittest.TestCase):
         })
         return api
 
+    def test_inconsistent_history_withholds_epoch_and_projection_without_losing_claims(self):
+        for state, labels, events in (
+            ("closed", [], []),
+            ("open", [], [dict(id=18, event="labeled", label="bad")]),
+            ("open", [{"name": "status:review"}], []),
+            ("open", [], [dict(id=17, event="closed")]),
+        ):
+            api = self.reader(1)
+            api.item.update(state=state, labels=labels)
+            api.events = events
+            result = work.context(api, 1)
+            self.assertEqual(result["comments"][0]["id"], 1)
+            self.assertNotIn("reopened_event_id", result)
+            self.assertNotIn("project", result)
+            self.assertIn("history", [row["field"] for row in result["unknown"]])
+            with self.assertRaises((work.status.StateChanged, ValueError)):
+                work.finish(api, 1, packet(), apply=True)
+            if state == "open":
+                with self.assertRaises((work.status.StateChanged, ValueError)):
+                    work.request_status(api, 1, "review", wait_seconds=0)
+            self.assertEqual(api.writes, 0)
+
     def test_overflow_stops_on_issue_read_and_selection_keeps_recent_comments(self):
         api = self.reader(21)
         api.item["body"] = "\n".join(c["html_url"] for c in api.comments)
@@ -738,9 +786,21 @@ class ContextAndClaims(unittest.TestCase):
         api.on_label = lambda target: target.comments.append(bot_receipt(state="pending"))
         self.assertEqual(work.request_status(api, 1, "review", wait_seconds=0)["result"], "unconfirmed")
 
+    def test_missing_receipt_history_blocks_writes_and_confirmation(self):
+        api = API()
+        api.comments = [bot_receipt(event_id=399, acknowledged_through=399)]
+        with self.assertRaises(work.status.StateChanged):
+            work.request_status(api, 1, "review", wait_seconds=0)
+        self.assertEqual(api.writes, 0)
+        api = API()
+        api.on_label = lambda target: target.comments.append(bot_receipt(acknowledged_through=401))
+        with self.assertRaises(work.status.StateChanged):
+            work.request_status(api, 1, "review", wait_seconds=0)
+        self.assertEqual(api.writes, 1)
+
     def test_status_confirmation_identifies_request_and_rechecks_current_intent(self):
         api = API()
-        api.on_label = lambda target: target.comments.append(bot_receipt())
+        api.on_label = lambda target: target.comments.append(bot_receipt(acknowledged_through=400))
         result = work.request_status(api, 1, "review", wait_seconds=0)
         self.assertEqual(result["result"], "acknowledged")
         self.assertEqual(result["event_id"], 400)

@@ -376,6 +376,11 @@ starts with the owning issue. Check acceptance, current claims, relationships
 and relevant PRs. Expand on uncertainty, conflict or changed scope. Read the
 affected contract, without routinely loading the whole roadmap or every comment.
 
+- If history is unavailable or contradicts live status labels or closure,
+  context keeps the issue and claims but omits the reopening ID and snapshot.
+  Check the live Project independently. Never substitute a null reopening ID,
+  infer a receipt or replay a label. Status and finish check history again
+  before acting. Agreement cannot rule out missing pairs of events.
 - Repeat `--comment ID` or `--pr NUMBER` to replace the corresponding automatic
   discovery. Recent comments remain included. Above 20 distinct comment pointers
   the command stops before reading history. Inspect the linked issue and select
@@ -1814,10 +1819,15 @@ Use existing PRs, issues, review records, and CI timings when a workflow problem
 warrants revisiting the policy. Consider lead time, review latency and cost or token
 use, agent idle time, repeated work, defects caught before merge, regressions after
 merge, rework, integration failures, and accepted milestone progress where the
-records support those conclusions. Use native usage records when they are
-available and attributable to the work. Elapsed PR time includes work and waiting
-and cannot establish AI consumption. Leave unmeasured effects uncertain and add
-instrumentation only for a concrete, substantial need.
+records support those conclusions. Separate administrative work from engineering
+and time waiting for review or CI. Add instrumentation only for a concrete,
+substantial need.
+
+When comparing AI usage, use attributable native counts for similar work.
+Count each attempt, repair, delegated task and independent review once, including
+unsuccessful work. Compare total usage per independently verified outcome
+alongside coverage, unfinished work and defects. Leave totals unknown if counts
+overlap or are missing. Elapsed time and text size cannot establish token savings.
 
 ### Measure CI on demand
 
@@ -1866,36 +1876,25 @@ with interpolated P90 from ten observations and P95 from twenty.
   actual source and attempt with the [waiter](#wait-for-ci) for delivery.
   No timing report grants merge or release authority.
 
-### Project-state pilot and expansion gates
+### Project-state safeguards
 
-Use [#1988](https://github.com/boburning/pinch64/issues/1988) for the bounded
-pilot and its evidence. Observe roughly the next twenty comparable work items;
-include local and cloud Claude and Codex where available and disclose missing
-coverage. Compare the same kinds of delivery under the previous route and the
-task helper. Collect administration time separately from CI or review waits,
-API reads and writes, returned bytes, unchanged operations, request-to-observation
-latency, overdue claims, conflicting updates, duplicate work and interrupted
-update recovery. Link the existing PR or issue evidence once. When comparable
-native usage is available, count each attempt, repair, delegated task and
-independent review once, including unsuccessful work. Compare the total per
-independently verified outcome alongside coverage, unfinished work and defects.
-Leave totals unknown if counters overlap or are missing. Elapsed time and text
-size cannot establish token savings.
+Use [task context and updates](#task-context-and-updates) for ordinary work.
+Link existing evidence once on the owning issue or PR. No usage report, sample
+entry or savings target is required. [Routine issue refinement](#roadmap-updates)
+needs no administrative PR or whole-roadmap read.
 
-Keep the pilot in ordinary work. Routine issue refinement must need no
-administrative PR or whole-roadmap read. Repeating an unchanged operation must
-not add a second claim or acceptance record. Any unsupported closure, lost
-concurrent edit or silent successful report over incomplete evidence requires
-repair or containment before wider use. Compare the observed benefit with tool
-upkeep and extra automation writes; narrow or remove machinery that adds work.
-There is no percentage-saving quota or new emulator acceptance gate.
+Retries must not duplicate a claim or acceptance record. If a tool closes
+work without evidence, loses a concurrent edit or silently reports success on
+incomplete evidence, repair or contain the affected operation before wider use.
+Weigh upkeep and extra writes against the work saved. Simplify or remove
+automation that adds work.
 
 Revisit native issue-status synchronization only after current user-owned
 Project capabilities can represent the needed phases and one authority with
 safe reopening, permissions and connector access. Validate those transitions
-before retiring the label adapter; a second parallel status field is no gain.
+before retiring the label adapter. Keep a single status field.
 Consider an exclusive claim broker only if repeated collisions remain after
-scoped claims, read-back and coordinated ownership, and a small measured trial
+scoped claims, read-back and coordinated ownership, and a bounded, measured test
 proves safe acquisition, takeover and recovery at acceptable cost. Until then,
 keep advisory next checks and per-issue coordination. Neither gate authorizes a
 new database, queue, paid service or permanently running maintenance agent.
