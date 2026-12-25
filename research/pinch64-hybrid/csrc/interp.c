@@ -209,6 +209,7 @@ int hybrid_interpret(Ctx *c) {
 // before it is done. `widened` is that word's address until then, so that one
 // call is not scaled twice.
 static _Thread_local u64 widened;
+u64 hybrid_widened; // Times that a view was widened.
 
 static int widen(Ctx *c, u32 first, u32 last) {
   static _Thread_local u64 stack, caller;
@@ -225,6 +226,7 @@ static int widen(Ctx *c, u32 first, u32 last) {
     c->r[n] = sx(scaled);
   }
   widened = c->pc;
+  __atomic_fetch_add(&hybrid_widened, 1, __ATOMIC_RELAXED);
   stack = c->r[29];
   caller = c->r[31];
   result[0] = (u32)c->r[first];

@@ -105,6 +105,10 @@ pub static RDP_WORDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 pub static HIDE_RECTANGLES: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Research: change the commands of each capture before the renderer takes it.
+/// The guest does not see the change, except in the pixels.
+pub static RESHAPE: std::sync::OnceLock<fn(&mut crate::RdpCapture)> = std::sync::OnceLock::new();
+
 const PAGES: usize = 1 << 20;
 /// Page map flags beside the physical page base.
 pub const NO_READ: u32 = 1;

@@ -82,6 +82,7 @@ pub fn look(field: u64, read: impl FnOnce() -> Option<Vec<u8>>) {
     let Some(wide) = &*WIDE else {
         return;
     };
+    crate::shape::start();
     let mut wide = wide.lock().expect("one machine");
     if field < wide.from || !(field - wide.from).is_multiple_of(EVERY) {
         return;

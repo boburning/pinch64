@@ -1229,6 +1229,12 @@ impl Dpc {
 
     fn take_capture(&mut self) -> RdpCapture {
         self.captured_doublewords = 0;
+        #[cfg(feature = "flat-runtime")]
+        if let Some(reshape) = crate::flat::RESHAPE.get() {
+            let mut capture = std::mem::take(&mut self.capture);
+            reshape(&mut capture);
+            return capture;
+        }
         std::mem::take(&mut self.capture)
     }
 
