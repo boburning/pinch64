@@ -167,15 +167,19 @@ and a guest in a folder with spaces and non-ASCII names: ending it from
 the pause menu (with `--fullscreen`, which Xvfb without a window manager
 does not apply) and closing the window during play must each exit with 0
 and keep the save, and a missing game must keep its window until it is
-closed, then exit with 3. Last, a copy with the
+closed, then exit with 3. Next, a copy with the
 [portable marker](../../crates/pinch64-slint/README.md#try-a-profile-beside-the-application)
 plays a guest from its own folder. After that folder is renamed and moved,
 the recent game on Home must play and keep what is in its save, and no
-ordinary profile may exist.
+ordinary profile may exist. Last, a wrong option and a missing display
+must each end the player with its documented status and one connection to
+the desktop's session bus, where it says why. Help, and a wrong option in
+a terminal, must make none.
 
 The Windows candidate workflow extracts to a path containing a space,
 starts Home from another folder, checks loaded CRT paths and closes the
-window normally. Record actual guest GPU, input, native picker, audio
+window normally. It then starts the player with a wrong option, which must
+show a message window and exit with 2 once that is closed. Record actual guest GPU, input, native picker, audio
 device and profile upgrade coverage separately on supported machines.
 
 ### Candidate and release scope

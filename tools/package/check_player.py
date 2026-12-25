@@ -471,7 +471,8 @@ def failures(binary, directory):
              ("no display", [], blind, False, 1, 1),
              ("help", ["--help"], env, False, 0, 0))
     address = directory / "bus"
-    with socket.socket(socket.AF_UNIX) as bus, (directory / "failures.log").open("xb") as log:
+    log_path = directory / "failures.log"
+    with socket.socket(socket.AF_UNIX) as bus, log_path.open("xb") as log:
         bus.bind(str(address))
         bus.listen()
         bus.settimeout(0.05)
@@ -485,15 +486,16 @@ def failures(binary, directory):
                 )
                 try:
                     count, limit = 0, time.monotonic() + 30
-                    running = True
-                    while running:
-                        # Look once more after the end.
-                        running = player.poll() is None
+                    waiting = True
+                    while waiting:
+                        # After the end, count what is still in the queue.
+                        waiting = player.poll() is None
                         if time.monotonic() > limit:
                             raise Failure(f"The player did not exit ({case})")
                         try:
                             bus.accept()[0].close()
                             count += 1
+                            waiting = True
                         except TimeoutError:
                             pass
                 finally:
@@ -504,8 +506,9 @@ def failures(binary, directory):
                 os.close(controller)
                 os.close(end)
             if (player.returncode, count) != (status, asked):
+                output = log_path.read_text(errors="replace")[-2000:]
                 raise Failure(f"Expected status {status} and {asked} messages with {case}, "
-                              f"not {player.returncode} and {count}")
+                              f"not {player.returncode} and {count}. Output: {output}")
 
 
 def main():
