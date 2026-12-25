@@ -1042,6 +1042,23 @@ kinds of complete tested merge diff.
   The [site tests](../tools/site/test_build.py) validate and render the live
   inventory. Mixing an inventory edit with any other change runs full CI.
 
+For PRs, the selection step checks the tested merge and both parents against
+the event, then runs the base commit's selector. If it cannot confirm those
+inputs it requests all native checks. A change to CI itself still needs
+independent review against the accepted base contract.
+
+The **Shadow native checks** step records a comparison only. On a PR,
+`site` and `tool` propose keeping all repository checks while omitting native
+jobs for isolated edits to the site's presentation or the offline
+`code_origin.py` report. The [selector](../tools/ci/select_checks.py)
+names the allowed files and companions. The site and benchmark suites still
+exercise these consumers. Mixed changes, the shared catalog, tools called
+by Rust tests, training inputs and unknown paths stay full. `existing` marks
+an approved reduction, `full` retains broad coverage and `unknown` supplies
+no comparison. Only the existing `native` output controls the jobs. Compare
+the proposal with actual job outcomes on the same attempt. It grants no
+exemption from review, testing or the [site checks](../tools/site/README.md#local-verification).
+
 On a `main` push only the Markdown case qualifies. The checked-out commit
 must match the push and have the previous tip as its only parent. The
 selector uses read-only Actions access and the [preview check](../tools/ci/preview_ci.py)

@@ -5,13 +5,26 @@ import contextlib
 import io
 import json
 import os
+import re
+import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import select_checks
+
+
+WORKFLOW = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
+
+
+def workflow_script(name):
+    """Exercise the actual Bash bodies in CI without a YAML dependency."""
+    step = WORKFLOW.split(f"      - name: {name}\n", 1)[1]
+    body = step.split("        run: |\n", 1)[1]
+    return textwrap.dedent(re.match(r"(?:          .*\n|\n)+", body)[0])
 
 
 class Selection(unittest.TestCase):
@@ -54,10 +67,107 @@ class Selection(unittest.TestCase):
             self.git("checkout", "-q", base)
             self.git("merge", "--no-ff", "-qm", "tested merge", branch)
 
-    def native(self, event="pull_request"):
-        # The production command always runs at the checkout root.
+    def selection(self, event="pull_request"):
         with contextlib.chdir(self.root):
-            return select_checks.native_checks(event)
+            return select_checks.selection(event)
+
+    def native(self, event="pull_request"):
+        return self.selection(event)[0]
+
+    def test_proposals_keep_the_full_gate(self):
+        for category, files in (
+            ("site", ("site/style.css", "tools/site/test_build.py", "tools/site/build.py")),
+            ("tool", ("tools/bench/code_origin.py", "tools/bench/test_code_origin.py",
+                      "tools/bench/README.md")),
+        ):
+            with self.subTest(category=category):
+                for path in files:
+                    self.write(path, "initial")
+                self.commit()
+                self.assertEqual(self.selection(), (True, "full"))  # additions
+                for path in files:
+                    self.write(path, "edited")
+                self.commit()
+                self.assertEqual(self.selection(), (True, category))
+                self.write(files[1], "test only")
+                self.commit()
+                self.assertEqual(self.selection(), (True, "full"))
+
+    def test_shared_tools_and_mixed_or_structural_changes_stay_full(self):
+        site = b":100644 100644 abc1234 def5678 M\0site/index.html\0"
+        self.assertEqual(select_checks.shadow(select_checks.regular_changes(site)), "site")
+        for path in (
+            "tools/bench/map_share.py", "tools/bench/route_audio.py", "tools/bench/roms.py",
+            "tools/site/catalog.py", "site/catalog/manifest.json", "tools/ci/select_checks.py",
+            "crates/pinch64-core/src/vi.rs", "crates/pinch64-rdp/build.rs", "Cargo.lock",
+            "rust-toolchain.toml", "docs/TESTING.md", "tools/bench/code_origin.py",
+            "crates/pinch64-core/tests/fixtures/cartridge-layout.txt",
+            ".github/workflows/ci.yml", "Cargo.toml", ".gitmodules",
+        ):
+            record = b":100644 100644 abc1234 def5678 M\0" + path.encode() + b"\0"
+            with self.subTest(path=path):
+                changes = select_checks.regular_changes(site + record)
+                self.assertEqual(select_checks.shadow(changes), "full")
+        for header in (b":100644 000000 abc1234 0000000 D", b":100644 120000 abc1234 def5678 T",
+                       b":100644 100644 abc1234 def5678 R100", b":160000 160000 abc1234 def5678 M"):
+            with self.subTest(header=header):
+                changes = select_checks.regular_changes(header + b"\0site/index.html\0")
+                self.assertEqual(select_checks.shadow(changes), "full")
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires bash")
+    def test_pr_cannot_supply_its_own_selector_or_mismatched_parents(self):
+        def scope(**overrides):
+            sha, base, head = self.git("rev-list", "-1", "--parents", "HEAD").stdout.decode().split()
+            with tempfile.TemporaryDirectory() as temp:
+                output = Path(temp) / "out"
+                env = dict(os.environ, GITHUB_EVENT_NAME="pull_request", GITHUB_SHA=sha,
+                           PR_BASE=base, PR_HEAD=head, RUNNER_TEMP=temp, GITHUB_OUTPUT=str(output))
+                env.update(overrides)
+                subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c", workflow_script("Select native checks")],
+                    env=env, cwd=self.root, capture_output=True, check=True,
+                )
+                return output.read_text().splitlines()
+
+        selector = "tools/ci/select_checks.py"
+        self.write(selector, Path(select_checks.__file__).read_text())
+        self.write("site/index.html", "template")
+        self.commit()
+        self.assertEqual(scope(), ["native=true"])  # no base selector
+        self.write("README.md", "prose")
+        self.commit()
+        self.assertEqual(scope(), ["native=false", "shadow=existing"])
+        for key in ("GITHUB_SHA", "PR_BASE", "PR_HEAD"):
+            with self.subTest(key=key):
+                self.assertEqual(scope(**{key: "a" * 40}), ["native=true"])
+        self.write("site/index.html", "edited template")
+        self.commit()
+        self.assertEqual(scope(), ["native=true", "shadow=site"])
+        self.write(selector, 'raise AssertionError("candidate ran its own selector")')
+        self.commit()
+        self.assertEqual(scope(), ["native=true", "shadow=full"])
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("bash") and shutil.which("jq"),
+                         "requires bash and jq")
+    def test_required_refuses_missing_or_failed_shadow_work(self):
+        jobs = set(re.findall(r"^  ([\w-]+):$", WORKFLOW.split("\njobs:\n")[1], re.MULTILINE))
+        jobs.remove("required")
+        results = {job: {"result": "success"} for job in jobs}
+
+        def passes(needs):
+            env = dict(os.environ, NEEDS=json.dumps(needs), NATIVE="true")
+            return subprocess.run(
+                ["bash", "-eo", "pipefail", "-c", workflow_script("Require every check")],
+                env=env, capture_output=True,
+            ).returncode == 0
+
+        self.assertTrue(passes(results))
+        self.assertFalse(passes({}))
+        for state in ("failure", "cancelled", "skipped", ""):
+            with self.subTest(state=state):
+                self.assertFalse(passes(dict(results, tests={"result": state})))
+        del results["tests"]
+        self.assertFalse(passes(results))
 
     def test_regular_prose_additions_and_edits_skip_native_checks(self):
         self.write("docs/TESTING.md", "revised\n")
@@ -85,11 +195,12 @@ class Selection(unittest.TestCase):
 
     def test_inventory_replacements_require_native_checks(self):
         for diff in (
-            b":100644 100755 a b M\0docs/compatibility.json\0",
-            b":120000 120000 a b M\0docs/compatibility.json\0",
-            b":100644 000000 a 0 D\0docs/compatibility.json\0",
-            b":100644 100644 a b R100\0other.json\0docs/compatibility.json\0",
-            b":100644 100644 a b M\0docs/compatibility.json\0:100644 100644 a b M\0docs/z.md\0",
+            b":100644 100755 abc1234 def5678 M\0docs/compatibility.json\0",
+            b":120000 120000 abc1234 def5678 M\0docs/compatibility.json\0",
+            b":100644 000000 abc1234 0000000 D\0docs/compatibility.json\0",
+            b":100644 100644 abc1234 def5678 R100\0other.json\0docs/compatibility.json\0",
+            b":100644 100644 abc1234 def5678 M\0docs/compatibility.json\0"
+            b":100644 100644 abc1234 def5678 M\0docs/z.md\0",
         ):
             with self.subTest(diff=diff):
                 self.assertFalse(select_checks.documentation_only(diff))
@@ -226,10 +337,12 @@ class Selection(unittest.TestCase):
 
     def test_malformed_or_nonregular_diff_requires_native_checks(self):
         for diff in (
-            b"", b":100644 100644 a b M\0docs/a.md", b"docs/a.md\0",
-            b":100644 100755 a b M\0docs/a.md\0",
-            b":120000 120000 a b M\0docs/a.md\0",
-            b":100644 100644 a b R100\0README.md\0docs/a.md\0",
+            b"", b":100644 100644 abc1234 def5678 M\0docs/a.md", b"docs/a.md\0",
+            b":100644 100644 bad-id def5678 M\0docs/a.md\0",
+            b":100644 100644 abc1234 def5678 M\0README.md\0" * 2,
+            b":100644 100755 abc1234 def5678 M\0docs/a.md\0",
+            b":120000 120000 abc1234 def5678 M\0docs/a.md\0",
+            b":100644 100644 abc1234 def5678 R100\0README.md\0docs/a.md\0",
         ):
             with self.subTest(diff=diff):
                 self.assertFalse(select_checks.documentation_only(diff))
@@ -249,8 +362,8 @@ class Selection(unittest.TestCase):
             "GITHUB_EVENT_NAME": "pull_request", "GITHUB_OUTPUT": str(output),
         }), contextlib.redirect_stdout(io.StringIO()) as printed:
             select_checks.main()
-        self.assertEqual(output.read_text(), "native=false\n")
-        self.assertEqual(printed.getvalue(), "native=false\n")
+        self.assertEqual(output.read_text(), "native=false\nshadow=existing\n")
+        self.assertEqual(printed.getvalue(), output.read_text())
 
 
 if __name__ == "__main__":
