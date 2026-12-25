@@ -1227,20 +1227,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     // A run from --state goes on at the request its state was taken before.
     // Earlier requests are neither run nor reported.
     #[cfg(feature = "hybrid")]
-    let mut auto =
-        pinch64_hybrid::moves_by_itself().then(|| (pinch64_hybrid::auto::Auto::default(), true));
+    let mut auto = pinch64_hybrid::moves_by_itself().then(pinch64_hybrid::auto::Auto::default);
+    // Whether the ordinary machine was to run the last field, and whether the
+    // machines changed places for it.
+    #[cfg(feature = "hybrid")]
+    let (mut held_last, mut switched) = (None, false);
     #[cfg(feature = "hybrid")]
     let mut saved = [0; 2];
     for index in first_request..requests {
-        #[cfg(feature = "hybrid")]
-        if let Some((auto, was)) = &mut auto {
-            let ordinary = auto.ordinary(index.into(), pinch64_hybrid::graphics_tasks());
-            session.hold_flat(ordinary);
-            if ordinary != *was {
-                eprintln!("auto {index} ordinary {ordinary}");
-                *was = ordinary;
-            }
-        }
         #[cfg(feature = "hybrid")]
         if std::env::var_os("PINCH64_FIELD_CPU").is_some() {
             use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
@@ -1259,14 +1253,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
         }
         #[cfg(feature = "hybrid")]
-        if let Some(held) = pinch64_hybrid::held_at(index.into()) {
+        if let Some(held) = match &mut auto {
+            Some(auto) => Some(auto.ordinary(index.into(), pinch64_hybrid::graphics_tasks())),
+            None => pinch64_hybrid::held_at(index.into()),
+        } {
             session.hold_flat(held);
-            // When the last switch happened, for one asked at the last field.
-            if index != 0
-                && pinch64_hybrid::held_at(u64::from(index) - 1)
-                    != pinch64_hybrid::held_at(u64::from(index).saturating_sub(2))
-                && let Some(stats) = session.flat_stats()
-            {
+            if switched && let Some(stats) = session.flat_stats() {
                 eprintln!(
                     "switch {} engaged {:?} released {:?} now {}",
                     index - 1,
@@ -1275,6 +1267,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     session.machine().observe_cpu().time.ticks()
                 );
             }
+            switched = held_last.is_some_and(|was| was != held);
+            if switched && auto.is_some() {
+                eprintln!("auto {index} ordinary {held}");
+            }
+            held_last = Some(held);
         }
         #[cfg(feature = "hybrid")]
         if pinch64_hybrid::reload_before(index.into()) {
