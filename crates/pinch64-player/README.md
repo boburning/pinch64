@@ -132,7 +132,7 @@ and refused while another copy runs. `RoomView::copy` says how it went.
 Otherwise only `Action::Return`, `Pause`, `Resume` and `Restart` are accepted
 in play. Frame
 advance, save states, cheats and Pak changes would part the two machines
-and are refused. Fast-forward, slow motion and the GameShark button do
+and are refused. Fast-forward, slow motion, rewind and the GameShark button do
 nothing. This player's controllers, from the first on, play its ports in
 order. `Player::set_room_menu` lets the primary gamepad move through a menu
 shown over the running game.
@@ -195,7 +195,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `toggles.bin` | Buttons that toggle on each port. |
-| `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys, the gamepad Back shortcuts and whether a game goes on in the background. |
+| `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys, the gamepad Back shortcuts, whether a game goes on in the background, and whether rewind is on and its key. |
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
 | `display.bin` | How the window draws the picture: fit, whole multiple or stretch, how much to crop at the edges, and smooth or sharp scaling. |
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
@@ -556,24 +556,25 @@ fast-forward and slow-motion keys (Tab and F8 by default), then the hotkeys in
 fullscreen, the GameShark button, the next state slot, mute, quieter and
 louder (F2, F1, F9, F10, F11, F7, F3, F4, F5 and F6 by default), then the
 first gamepad's Back shortcuts in `speed::Shortcut` order: fast-forward, slow
-motion, quick save, quick load, screenshot, the GameShark button and the next
-state slot (the right trigger, left trigger, right bumper, left bumper and the
-top, right and left face buttons by default), as `pad_bindings` sources. A
-shortcut is a button or trigger, not a right-stick direction, the seven
+motion, quick save, quick load, screenshot, the GameShark button, the next
+state slot and rewind (the right trigger, left trigger, right bumper, left bumper and the
+top, right and left face buttons and left on the D-pad by default), as `pad_bindings` sources. A
+shortcut is a button or trigger, not a right-stick direction, the eight
 differ, and `Settings::bind_shortcut` swaps them. A speed key is Tab,
 Backquote, F1 to F12 or a punctuation key, a hotkey is F1 to F12, none of them
-can be a game control, and all twelve keys differ. `Settings::bind` swaps keys
+can be a game control, and all thirteen keys differ. The rewind key takes the same keys as a speed key. `Settings::bind` swaps keys
 between controls only when the other control can use the key it receives.
 Version 1 files, without sound or keys, and version 2 and 3 files, without
 hotkeys or shortcuts, still load with the defaults they lack. So do version 4
 files, without the GameShark button, version 5 files, without the next state
-slot, version 6 files, without the volume keys, and version 7 files, without
-`background`, which lets a game go on while another window has the focus. If a
-default of those is taken, that control gets the first free function key or gamepad source
+slot, version 6 files, without the volume keys, version 7 files, without
+`background`, which lets a game go on while another window has the focus, and
+version 8 files, without rewind (off, Backquote). If a
+default of those is taken, that control gets the first key or gamepad source that is free
 instead, so no older control moves. A version 2 speed key saved as F1, F2 or
 F10, which became default hotkeys, loads as that control's default, or the
 other default if that one is taken, until the next speed save writes it. A
-version 8 file is unreadable to older builds, which then use their defaults
+version 9 file is unreadable to older builds, which then use their defaults
 and leave it in place. With a limit, each fast-forward step waits its guest
 period divided by the limit on a schedule that restarts on entry; those waits,
 like slow motion's, stay out of `requested_wait_ns` and `elapsed_wait_ns`.
@@ -589,6 +590,19 @@ picture shown. Fast-forward takes precedence while both are on.
 `worker_pacing.slow_requests` and stay out of paced health like
 fast-forward's, including their waits, which never enter
 `requested_wait_ns` or `elapsed_wait_ns`. The same exits end it.
+
+`Player::set_rewind` goes back while it is on, under the same event-thread
+rule, if `speed::Settings::rewind` is on. The worker then keeps a snapshot of
+the session once a second of guest time, the last 30 of them, in memory only.
+While rewind is held it does no timed play. Every 150 ms it restores the
+newest one behind the game, by the same rules as `Action::LoadState`, and runs
+one untimed request from there for the picture, without audio or rumble. It
+stops at the oldest one, or where the saves or Paks differ from now, and
+`Observation::rewind` says how far back it is and why it stopped. On release
+play goes on from there on a fresh schedule. Neither its waits nor its
+requests count in paced health. A load, an undo and a restart drop the
+snapshots. Taking precedence over fast-forward and slow motion, it ends with a
+pause, frame advance and the end of the game, as they do.
 
 ### Timing boundaries
 

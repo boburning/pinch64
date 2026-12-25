@@ -48,13 +48,21 @@ class WindowsChecks(unittest.TestCase):
         for name in (HOST, "crates/pinch64-core/src/vi.rs", "crates/pinch64-native/src/rsp.rs",
                      "crates/pinch64-headless/src/run/cpu_interval.rs",
                      "crates/pinch64-headless/tests/cartridge_run/route.rs",
+                     "tools/bench/map_build.py", "tools/bench/map_share.py", "tools/bench/route_compare.py",
                      "crates/pinch64-desktop/tests/control.rs", "crates/pinch64-desktop/src/main.rs",
                      "crates/pinch64-libretro/src/frontend/save_file.rs", "crates/pinch64-libretro/src/sys.rs"):
             self.assertEqual(windows.select(docs + changed(name)), ("none", "session"), name)
         for name in ("crates/pinch64-sdl/src/sound.rs", "crates/pinch64-desktop/tests/support/mod.rs",
-                     "crates/pinch64-headless/tests/fixtures/libdragon-overlay/overlay.z64"):
+                     "crates/pinch64-headless/tests/fixtures/libdragon-overlay/overlay.z64",
+                     "crates/pinch64-headless/tests/fixtures/libdragon-overlay/patched.bps",
+                     "crates/pinch64-headless/tests/fixtures/libdragon-overlay/flips.bps",
+                     "crates/pinch64-headless/tests/fixtures/libdragon-crash/crash.z64"):
             self.assertEqual(windows.select(changed(name)), ("development", "session"), name)
-        self.assertEqual(windows.select(changed("crates/pinch64-headless/src/run/room.rs")), ("none", "none"))
+        # The rendered-only route tools and offline code report have no session consumer.
+        self.assertEqual(windows.select(changed("crates/pinch64-headless/src/run/room.rs",
+                                                "tools/bench/code_origin.py", "tools/bench/route_audio.py")),
+                         ("none", "none"))
+        self.assertEqual(windows.select(changed(UI, "tools/bench/route_compare.py")), ("development", "session"))
 
     def test_complete_diff_including_every_manifest_and_native_brand(self):
         many = changed(*(f"docs/{index}.md" for index in range(310)))
@@ -77,11 +85,13 @@ class WindowsChecks(unittest.TestCase):
     def test_pilot_is_paired_and_uses_the_production_development_command(self):
         for path in (".github/workflows/windows-player.yml", ".github/workflows/windows-session.yml",
                      "tools/ci/windows_player.py", "tools/package/player.py", "tools/ci/windows_development.cmd",
-                     "tools/ci/windows_installed.ps1"):
+                     "tools/ci/windows_installed.ps1", "tools/ci/windows_shortcut.ps1"):
             self.assertEqual(windows.select(changed("Cargo.lock", path, UI)), ("qualification", "pilot"))
         for job in ("session", "player"):
             self.assertIn(r"call tools\ci\windows_development.cmd", workflow(job))
-            self.assertIn(r".\tools\ci\windows_installed.ps1", workflow(job))
+            for script in ("windows_installed.ps1", "windows_shortcut.ps1"):
+                self.assertIn(r"\tools\ci" + "\\" + script, workflow(job))
+                self.assertIn("tools/ci/" + script, workflow("player"))
         helper = (ROOT / "tools/ci/windows_development.cmd").read_text(encoding="utf-8")
         self.assertIn("player.py --revision HEAD --tests --out", helper)
         self.assertIn("--tests --source --verify --pgo", workflow("player"))
@@ -140,27 +150,29 @@ git() {
                     self.assertIn(f"steps.{ident}.outcome", body.split("name: Require selected")[1])
         gate = step("player", "Require selected Windows checks")
         for event, mode, common, deep, development, passes in (
-            ("pull_request", "none", "skipped:skipped:skipped", "skipped:skipped", "skipped", True),
-            ("pull_request", "development", "success:success:success", "skipped:skipped", "success", True),
-            ("pull_request", "qualification", "success:success:success", "success:success", "skipped", True),
-            ("pull_request", "", "success:success:success", "success:success", "skipped", False),
-            ("pull_request", "development", "success:success:skipped", "skipped:skipped", "success", False),
-            ("pull_request", "qualification", "success:success:success", "success:cancelled", "skipped", False),
-            ("push", "development", "success:success:success", "skipped:skipped", "success", False),
-            ("schedule", "qualification", "success:success:success", "success:success", "skipped", True),
+            ("pull_request", "none", "skipped:skipped:skipped:skipped", "skipped:skipped", "skipped", True),
+            ("pull_request", "development", "success:success:success:success", "skipped:skipped", "success", True),
+            ("pull_request", "qualification", "success:success:success:success", "success:success", "skipped", True),
+            ("pull_request", "", "success:success:success:success", "success:success", "skipped", False),
+            ("pull_request", "development", "success:success:skipped:success", "skipped:skipped", "success", False),
+            ("pull_request", "qualification", "success:success:success:success", "success:cancelled", "skipped", False),
+            ("pull_request", "development", "success:success:success:skipped", "skipped:skipped", "success", False),
+            ("push", "development", "success:success:success:success", "skipped:skipped", "success", False),
+            ("schedule", "qualification", "success:success:success:success", "success:success", "skipped", True),
         ):
             result = bash(gate, GITHUB_EVENT_NAME=event, MODE=mode, COMMON=common, DEEP=deep, DEVELOPMENT=development)
             self.assertEqual(result.returncode, 0 if passes else 1)
         gate = step("session", "Require selected Windows session checks")
         for event, mode, session, pilot, passes in (
-            ("pull_request", "none", "incomplete", "skipped:skipped", True),
-            ("pull_request", "session", "passed", "skipped:skipped", True),
-            ("pull_request", "pilot", "passed", "success:success", True),
-            ("pull_request", "pilot", "passed", "success:skipped", False),
-            ("pull_request", "pilot", "incomplete", "success:success", False),
-            ("pull_request", "session", "incomplete", "skipped:skipped", False),
-            ("workflow_dispatch", "session", "passed", "skipped:skipped", True),
-            ("workflow_dispatch", "pilot", "passed", "success:success", False),
+            ("pull_request", "none", "incomplete", "skipped:skipped:skipped", True),
+            ("pull_request", "session", "passed", "skipped:skipped:skipped", True),
+            ("pull_request", "pilot", "passed", "success:success:success", True),
+            ("pull_request", "pilot", "passed", "success:skipped:success", False),
+            ("pull_request", "pilot", "passed", "success:success:skipped", False),
+            ("pull_request", "pilot", "incomplete", "success:success:success", False),
+            ("pull_request", "session", "incomplete", "skipped:skipped:skipped", False),
+            ("workflow_dispatch", "session", "passed", "skipped:skipped:skipped", True),
+            ("workflow_dispatch", "pilot", "passed", "success:success:success", False),
         ):
             result = bash(gate, GITHUB_EVENT_NAME=event, MODE=mode, SESSION=session, PILOT=pilot)
             self.assertEqual(result.returncode, 0 if passes else 1)

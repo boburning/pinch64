@@ -367,6 +367,14 @@ export component SessionPanel inherits FocusScope {
                     clicked => { root.request(Intent.fast-audio); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: root.screen.rewind ? @tr("Rewind · Last 30 seconds")
+                        : @tr("Rewind · Off");
+                    enabled: root.idle && root.screen.speed-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.rewind); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     caption: root.screen.background ? @tr("In another window · Keep playing")
                         : @tr("In another window · Pause");
                     enabled: root.idle && root.screen.speed-editable;

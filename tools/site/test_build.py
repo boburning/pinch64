@@ -1065,10 +1065,14 @@ class Publication(unittest.TestCase):
             self.generate()
         self.assertEqual(previous, self.snapshot())
         self.releases_path.write_text("[]", encoding="utf-8")
-        (self.root / "site/index.html").write_text("@@UNKNOWN@@", encoding="utf-8")
-        with self.assertRaises(ValueError):
-            self.generate()
-        self.assertEqual(previous, self.snapshot())
+        template = self.root / "site/index.html"
+        valid = template.read_text(encoding="utf-8")
+        # Missing required tokens must not mask an extra, unknown token.
+        for invalid in ("@@UNKNOWN@@", valid + "@@UNKNOWN@@"):
+            template.write_text(invalid, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                self.generate()
+            self.assertEqual(previous, self.snapshot())
 
     def test_failed_final_replacement_restores_previous_output(self):
         self.generate()

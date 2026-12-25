@@ -275,6 +275,66 @@ fn games_folder_lists_checks_and_opens() {
     assert_eq!(std::fs::read(&choice).unwrap(), b"damaged");
 }
 
+#[test]
+fn a_gamepad_goes_from_home_to_a_game_in_the_folder() {
+    use pinch64_player::MenuCommand::{
+        Activate, Next, Previous, ScrollDown, ScrollUp, TogglePause,
+    };
+    use pinch64_player::{Pending, Phase};
+    i_slint_backend_testing::init_no_event_loop();
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let folder = directory.path().join("games");
+    std::fs::create_dir(&folder).unwrap();
+    for (name, last) in [("Alpha.z64", 1), ("Beta.z64", 2)] {
+        let mut rom = ROM.to_vec();
+        *rom.last_mut().unwrap() ^= last;
+        std::fs::write(folder.join(name), rom).unwrap();
+    }
+    std::fs::create_dir(&profile).unwrap();
+    pinch64_player::save_folder(&profile, &folder, None).unwrap();
+    let (ui, app) = connect(&profile);
+    let press = |command| {
+        app::menu::navigate(&ui, Phase::Home, Pending::None, vec![command]);
+        settle();
+    };
+    let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+
+    // Back has nothing to leave on Home. A second game mustn't start while
+    // one opens.
+    press(TogglePause);
+    app::menu::navigate(&ui, Phase::Home, Pending::Opening, vec![Next, Activate]);
+    assert!(!ui.get_library().showing);
+    // Open game has the focus. Game setup, Games folder, past it and back.
+    for command in [Next, ScrollDown, ScrollDown, ScrollUp, Activate] {
+        press(command);
+    }
+    assert!(ui.get_library().showing);
+    checked(&ui, LibraryStatus::Ready);
+    // Up and down stay in the list. Left and right leave it.
+    for command in [ScrollDown, ScrollDown, ScrollDown, ScrollUp] {
+        press(command);
+    }
+    assert!(shows(&ui, "1 of 2. Alpha.z64"));
+    let seen = actions.clone();
+    ui.on_library_action(move |action, row, _| seen.borrow_mut().push((action, row)));
+    press(Activate);
+    assert_eq!(actions.take(), [(LibraryAction::Open, 0)]);
+    // Outside the list, up and down move like left and right.
+    press(Next);
+    press(ScrollDown);
+    press(ScrollUp);
+    press(Previous);
+    press(ScrollDown);
+    assert!(shows(&ui, "2 of 2. Beta.z64"));
+    press(Activate);
+    assert_eq!(actions.take(), [(LibraryAction::Open, 1)]);
+    press(TogglePause);
+    assert_eq!(actions.take(), [(LibraryAction::Back, 0)]);
+    app::Desktop::finish(app).unwrap();
+    ui.hide().unwrap();
+}
+
 /// A ZIP with two games.
 fn several() -> Vec<u8> {
     let mut second = ROM.to_vec();

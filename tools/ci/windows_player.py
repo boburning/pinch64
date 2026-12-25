@@ -12,6 +12,7 @@ PILOT = {
     "tools/ci/windows_player.py",
     "tools/ci/windows_development.cmd",
     "tools/ci/windows_installed.ps1",
+    "tools/ci/windows_shortcut.ps1",
     "tools/package/player.py",
 }
 FULL = ("qualification", "session")
@@ -30,6 +31,10 @@ def routes(path):
         return "qualification", "none"
     if path == "tools/ci/test_windows_player.py":
         return FULL
+    # Headless cartridge_run tests launch both map tools. map_build.py
+    # loads map_share.py, which also executes route_compare.py.
+    if path in ("tools/bench/map_build.py", "tools/bench/map_share.py", "tools/bench/route_compare.py"):
+        return "none", "session"
     if (path.startswith(("docs/", "site/", "android/", "conformance/", ".agents/", ".claude/",
                          ".github/", "tools/site/", "tools/bench/", "tools/quic-trial/",
                          "tools/ci/", "tools/catalog/", "tools/skills/", "tools/hooks/"))
@@ -45,9 +50,14 @@ def routes(path):
                         "crates/pinch64-core/src/save_boards.rs",
                         "crates/pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64")):
         return FULL
+    # The release and standalone service tests read the patch fixtures
+    # and both images. Slint controls also use the unpatched overlay.
     if (path.startswith("crates/pinch64-desktop/tests/support/")
-            or path == "crates/pinch64-headless/tests/fixtures/libdragon-overlay/overlay.z64"):
-        return "development", "session"  # Shared by the UI and session test builds.
+            or path in ("crates/pinch64-headless/tests/fixtures/libdragon-crash/crash.z64",
+                        "crates/pinch64-headless/tests/fixtures/libdragon-overlay/overlay.z64",
+                        "crates/pinch64-headless/tests/fixtures/libdragon-overlay/patched.bps",
+                        "crates/pinch64-headless/tests/fixtures/libdragon-overlay/flips.bps")):
+        return "development", "session"
     # The diagnostic desktop uses SDL sound, gamepad, input and diagnostics.
     # Other settings and UI adapters belong to the standalone player.
     if re.fullmatch(r"crates/pinch64-sdl/src/(gamepad|input|lib|sound)(/.+)?\.rs", path):

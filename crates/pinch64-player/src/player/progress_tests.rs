@@ -90,6 +90,7 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         undo: None,
         undo_load: UndoLoad::Nothing,
         left_off,
+        rewind: Default::default(),
         state_files,
         pacer: Pacer::new(60.0),
         fast: None,
@@ -753,7 +754,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     assert_eq!(player.speed(), limited);
     assert_eq!(
         fs::read(&path).unwrap(),
-        b"P64SPD\x08\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\xF7\xF3\xF4\xF5\xF6\x10\x02\x09\x08\x0F\x0E\x01\x00"
+        b"P64SPD\x09\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\xF7\xF3\xF4\xF5\xF6\x10\x02\x09\x08\x0F\x0E\x01\x06\x00\x00\x60"
             .to_vec()
     );
 
@@ -794,10 +795,10 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     drop(reopened);
 
     // So does a current file with sound, rebound keys, hotkeys and gamepad
-    // shortcuts, and play that goes on in the background.
+    // shortcuts, play that goes on in the background and rewind.
     fs::write(
         &path,
-        b"P64SPD\x08\x00\x00\x4B\x01\xF3\x60\xF1\xF2\xF9\xFA\xFB\xF4\xF5\xF6\xF7\xF8\x0F\x02\x00\x08\x10\x01\x0E\x01",
+        b"P64SPD\x09\x00\x00\x4B\x01\xF3\x60\xF1\xF2\xF9\xFA\xFB\xF4\xF5\xF6\xF7\xF8\x0F\x02\x00\x08\x10\x01\x0E\x03\x01\x01\x09",
     )
     .unwrap();
     let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
@@ -812,17 +813,19 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
             fast_key: 0xF3,
             slow_key: crate::speed::key::BACKQUOTE,
             hotkeys: [0xF1, 0xF2, 0xF9, 0xFA, 0xFB, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8],
-            shortcuts: [15, 2, 0, 8, 16, 1, 14],
+            shortcuts: [15, 2, 0, 8, 16, 1, 14, 3],
+            rewind: true,
+            rewind_key: crate::speed::key::TAB,
         }
     );
     drop(reopened);
 
     // An unreadable file warns, uses the defaults and is left in place.
-    fs::write(&path, b"P64SPD\x09\x00\x00\x32").unwrap();
+    fs::write(&path, b"P64SPD\x0A\x00\x00\x32").unwrap();
     let (fallback, status) = Player::connect(&scratch.0, || {}).unwrap();
     assert!(!status.speed);
     assert_eq!(fallback.speed(), defaults);
-    assert_eq!(fs::read(&path).unwrap(), b"P64SPD\x09\x00\x00\x32");
+    assert_eq!(fs::read(&path).unwrap(), b"P64SPD\x0A\x00\x00\x32");
 }
 
 #[test]
@@ -2430,4 +2433,179 @@ fn a_point_that_cannot_load_is_not_offered() {
     assert!(active.continues_from().is_some());
     active.save_blocked = true;
     assert!(active.continues_from().is_none());
+}
+
+/// Play `fields` fields, with rewind on.
+fn play_on(active: &mut Active, exchange: &Exchange, fields: usize) {
+    exchange.speed.lock().unwrap().rewind = true;
+    for _ in 0..fields {
+        active.end_rewind(&mut exchange.observation());
+        active.step(exchange, &|| {}, true);
+    }
+}
+
+fn hold_rewind(active: &mut Active, exchange: &Exchange) -> Rewinding {
+    active.rewind.hurry();
+    active.step_back(exchange, &|| {});
+    exchange.observation().rewind.unwrap()
+}
+
+#[test]
+fn rewind_goes_back_through_the_last_seconds_of_the_same_play() {
+    let scratch = Scratch::new("rewind");
+    let mut active = waiting_game(&scratch.0);
+    let exchange = Exchange::default();
+    exchange.observation().phase = Phase::Playing;
+    let ticks = |active: &Active| active.session.machine().observe_cpu().time.ticks();
+    // Play as it was one field after each point, to find it again.
+    let mut played = std::collections::HashMap::new();
+    for _ in 0..34 * 60 {
+        let at_point = active.rewind.newest() == Some(ticks(&active));
+        play_on(&mut active, &exchange, 1);
+        if at_point {
+            played.insert(ticks(&active), active.session.machine().state_digest());
+        }
+    }
+    let ended = ticks(&active);
+    let second = pinch64_host::GUEST_TICKS_PER_SECOND;
+
+    let mut last = ended;
+    let mut views = Vec::new();
+    loop {
+        let view = hold_rewind(&mut active, &exchange);
+        if view.stopped.is_some() {
+            assert_eq!(view.stopped, Some(RewindStop::Oldest));
+            assert_eq!(ticks(&active), last);
+            break;
+        }
+        // One field after a point of the play before.
+        let now = ticks(&active);
+        assert_eq!(
+            played.get(&now),
+            Some(&active.session.machine().state_digest())
+        );
+        assert!(last - now <= second + second / 10, "{last} to {now}");
+        assert_eq!(exchange.observation().guest_ticks, now);
+        last = now;
+        views.push(view.seconds);
+    }
+    assert_eq!(views.len(), 30);
+    assert!(views.is_sorted());
+    assert!((28..=30).contains(views.last().unwrap()), "{views:?}");
+
+    // Play goes on from there as it did before, and can go back again.
+    play_on(&mut active, &exchange, 90);
+    assert_eq!(exchange.observation().rewind, None);
+    let view = hold_rewind(&mut active, &exchange);
+    assert_eq!(view.stopped, None);
+    assert!(ticks(&active) < last + second + second / 10);
+    // Rewind that is switched off keeps nothing.
+    exchange.speed.lock().unwrap().rewind = false;
+    active.step(&exchange, &|| {}, true);
+    let view = hold_rewind(&mut active, &exchange);
+    assert_eq!(view.stopped, Some(RewindStop::Oldest));
+}
+
+#[test]
+fn rewind_never_goes_back_past_saved_progress() {
+    let scratch = Scratch::new("rewind-progress");
+    // The guest erases a sector of its FlashRAM and then only waits, so it
+    // is done after the first point.
+    let mut code = guest::vi_ntsc(0x2000);
+    code.push(0x3c08_a801); // lui t0, FlashRAM command register
+    code.extend(guest::store(0, 0x4b00_0000)); // select sector 0
+    code.extend(guest::store(0, 0x7800_0000)); // start erase
+    code.extend([0x1000_ffff, 0]);
+    let mut bytes = guest::rom(code);
+    bytes[0x3f] = 0x50;
+    let mut active = boot(&scratch.0, "erase.z64", bytes);
+    let filled = vec![0x31; FLASH_BYTES].into_boxed_slice();
+    active.session.reset_with_save(filled).unwrap();
+    let exchange = Exchange::default();
+    exchange.observation().phase = Phase::Playing;
+    play_on(&mut active, &exchange, 1);
+    let first = active.session.save().unwrap().to_vec();
+    play_on(&mut active, &exchange, 220);
+    let save = active.session.save().unwrap().to_vec();
+    assert_ne!(first, save);
+    let mut back = 0;
+    let stopped = loop {
+        match hold_rewind(&mut active, &exchange).stopped {
+            None => back += 1,
+            Some(stopped) => break stopped,
+        }
+    };
+    assert_eq!((back, stopped), (3, RewindStop::Progress));
+    assert_eq!(active.session.save(), Some(&save[..]));
+    // It stays there while held, and later play has points of its own.
+    let before = active.session.machine().state_digest();
+    let view = hold_rewind(&mut active, &exchange);
+    assert_eq!(view.stopped, Some(RewindStop::Progress));
+    assert_eq!(active.session.machine().state_digest(), before);
+    play_on(&mut active, &exchange, 90);
+    assert_eq!(hold_rewind(&mut active, &exchange).stopped, None);
+    // A load, an undo or a restart starts over.
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    let moves: [fn(&mut Active, &Exchange); 3] = [
+        |active, _| assert_eq!(active.load_state(0), StateResult::Loaded),
+        |active, _| assert_eq!(active.undo_load(), StateResult::Undone),
+        |active, exchange| active.restart(exchange),
+    ];
+    for go in moves {
+        play_on(&mut active, &exchange, 90);
+        go(&mut active, &exchange);
+        assert_eq!(active.rewind.newest(), None);
+        play_on(&mut active, &exchange, 1);
+        assert_eq!(
+            hold_rewind(&mut active, &exchange).stopped,
+            Some(RewindStop::Oldest)
+        );
+    }
+}
+
+#[test]
+fn a_held_rewind_goes_back_until_release_or_pause() {
+    let (_scratch, mut player) = advancing_player("rewind-hold", true);
+    let ticks = pinch64_host::GUEST_TICKS_PER_SECOND;
+    // Off, it only says so, and play goes on.
+    player.set_rewind(true);
+    let off = wait_for(&mut player, &|view| view.rewind.is_some());
+    assert_eq!(off.rewind.unwrap().stopped, Some(RewindStop::Off));
+    wait_for(&mut player, &|view| view.guest_ticks > off.guest_ticks);
+    player.set_rewind(false);
+    wait_for(&mut player, &|view| view.rewind.is_none());
+
+    player.set_speed(SpeedSettings {
+        rewind: true,
+        ..SpeedSettings::default()
+    });
+    player.set_fast_forward(true);
+    let from = off.guest_ticks + 5 * ticks;
+    wait_for(&mut player, &|view| view.guest_ticks > from);
+    // It takes precedence over fast-forward.
+    player.set_rewind(true);
+    let back = wait_for(&mut player, &|view| {
+        view.rewind.is_some_and(|rewind| rewind.seconds >= 2)
+    });
+    assert_eq!(back.fast_forward, None);
+    player.set_fast_forward(false);
+    player.set_rewind(false);
+    let released = wait_for(&mut player, &|view| {
+        view.rewind.is_none() && view.pacing_health.requests > back.pacing_health.requests
+    });
+    assert_eq!(released.phase, Phase::Playing);
+    wait_for(&mut player, &|view| view.guest_ticks > released.guest_ticks);
+
+    // Frame advance and a pause end it even while the request is still on.
+    player.set_rewind(true);
+    wait_for(&mut player, &|view| view.rewind.is_some());
+    assert_eq!(advance(&mut player, 0).rewind, None);
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert!(player.request(Action::Resume));
+    wait_for(&mut player, &|view| view.rewind.is_some());
+    assert!(player.request(Action::Pause));
+    let paused = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert_eq!((paused.phase, paused.rewind), (Phase::Paused, None));
+    player.finish().unwrap();
 }

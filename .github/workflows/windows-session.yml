@@ -170,6 +170,10 @@ jobs:
         id: archive
         if: steps.scope.outputs.mode == 'pilot'
         run: .\tools\ci\windows_installed.ps1
+      - name: Verify that a wrong shortcut is explained in a window
+        id: shortcut
+        if: steps.scope.outputs.mode == 'pilot'
+        run: .\tools\ci\windows_shortcut.ps1
       - name: Require selected Windows session checks
         shell: bash
         env:
@@ -181,9 +185,9 @@ jobs:
                 steps.sdl.outcome == 'success' && steps.overlap.outcome == 'success' &&
                 steps.service.outcome == 'success' && steps.controls.outcome == 'success' &&
                 steps.linked.outcome == 'success' && 'passed' || 'incomplete' }}
-          PILOT: ${{ steps.pilot.outcome }}:${{ steps.archive.outcome }}
+          PILOT: ${{ steps.pilot.outcome }}:${{ steps.archive.outcome }}:${{ steps.shortcut.outcome }}
         run: |
           case "$GITHUB_EVENT_NAME:$MODE:$SESSION:$PILOT" in
-            pull_request:none:incomplete:skipped:skipped|*:session:passed:skipped:skipped|pull_request:pilot:passed:success:success) ;;
+            pull_request:none:incomplete:skipped:skipped:skipped|*:session:passed:skipped:skipped:skipped|pull_request:pilot:passed:success:success:success) ;;
             *) echo "::error::Missing Windows session verification"; exit 1 ;;
           esac

@@ -415,6 +415,30 @@ it, and exercise a selected compatible integration before building substantial
 code around it. Expand combinations only for a concrete risk or existing gate.
 See [dependency updates](DEPENDENCIES.md#updates-and-verification).
 
+### What each CI result establishes
+
+Use the [CI and merge contract](DEVELOPMENT.md#ci-and-merge-contract)
+and [workflow definitions](../.github/workflows) for exact commands and
+triggers. A focused local check should exercise the changed boundary and
+a failure that could escape it. A binding prose change can still need deep
+review when the native build is unchanged.
+
+| When | Evidence and response |
+| --- | --- |
+| Every PR and combined main CI run | The scope log explains selection. Repository checks cover tooling, generated inputs, hooks, workflows, package helpers, site generation, formatting and dependency policy. The Renovate check follows its own input rule. The delivery owner checks the specific attempt and `Required`. |
+| Full native CI | The lint job checks supported feature combinations and exercises libretro with the native CPU and renderer. Tests exercise the workspace, feature isolation, network rooms, standalone saves and real disk exhaustion. Inspect the actual passing test names, including `a_room_stays_open_if_a_full_disk_is_found_as_it_ends`. Setup and cache hits prove no behavior. |
+| Generated-code checks | Keep the Arm64 CPU and RSP long sweeps blocking, including both exact matches and reach counts. Compare generated execution with stepping and independent instruction, exception, timing, invalidation and restoration expectations. Two paths sharing a faulty helper can agree. |
+| Full rendered CI | Use the rendered job's public fixtures, import and mirror observations, dispatch lifetime, refusal, synchronization, host, desktop and headless sessions and real write failures. Check the actual RDRAM mode. Software Vulkan does not qualify a vendor driver. |
+| Selected platform work | The delivery owner checks Linux Slint controls and X11 guest pixels and SRAM, Windows player semantic controls, save conflicts and installed lifecycle, Windows session execution and storage, and Windows libretro offline rebuild, DLL load and guest boot where applicable. A missing Back action must fail `desktop_controls_on_the_semantic_backend`. Opening Home cannot prove gameplay or audible output. |
+| A superseded main push | The delivery owner follows a successful covering push and proves containment for every squash. A canceled push supplies no baseline. Inspect failed attempts immediately, contain dependent work and verify the repair or revert on combined source. |
+| Weekly and manual CI | Both run in full. The repository maintainer triages an advisory under [dependency policy](DEPENDENCIES.md#triage-and-ownership) or routes a behavioral failure to its affected owner with the attempt and reproducer. Extra seeds, compatible sanitizer or Miri runs and device cells need a specific risk or support claim. They cannot replace an affected blocking check. |
+| Candidate or release | The release owner checks [exact source eligibility](DEVELOPMENT.md#preview-releases), blockers and tags. Keep both core packages, both player builds, PGO, offline source, reproducibility, Linux AppImage and installed checks, artifact identities and receipts. Stop on missing evidence. Inspect the release plan, build logs and final publication checks before retrying. |
+| Asynchronous maintenance | For Pages, the site or release owner checks release routing to main, the generated inventory and the deployed artifact. For Project sync, audit or snapshot failures, the task owner follows [Project reconciliation](DEVELOPMENT.md#project-state-reconciliation) and verifies the live card and receipt before repair. These results do not certify a merge. |
+
+Keep actionable failures with the responsible PR or issue and link the
+attempt. Use a fresh handoff when the owner cannot finish. Keep private
+games, saves, personal machines and privileged credentials out of PR jobs.
+
 ## Agent control and reproduction qualification
 
 Use the [D20 delivery map](AGENT_TESTING.md) and its existing package owners.
@@ -1288,6 +1312,14 @@ guest, so it changes no other part of the report.
 (repeatable) adds the SHA-256 of a guest physical range after the last
 request. It reads RDRAM as the VI, RDP and DMA see it, so dirty CPU data-cache
 lines are not included. The command also prints the machine state digest.
+`--memory-out FILE` writes the bytes that the digest covers to a new file.
+It needs exactly one `--memory`. JSON `memory_written` and the text line
+`Memory file written` say whether it was written; a range that is not
+observable guest memory writes no file and fails the run. Like the digest,
+the file is written however the run ended, so check the exit status too. The file is
+guest memory, so one from a private game is private.
+[`derived_image.py`](../tools/bench/README.md#derive-an-image-from-guest-memory)
+joins such dumps to a cartridge image.
 
 `--code-record FILE` writes the run's observed code as JSON lines, ordered by
 guest ticks: each `load` names a cartridge-to-RDRAM PI DMA (`cartridge`,
@@ -2127,7 +2159,7 @@ them applied, and `written` when export was requested) with `--sd-card`,
 drive with them applied, and `written` when export was requested) with
 `--disk`, `--disk-change` or `--disk-out`, `disk_changes` after a `--disk-change`,
 `disk_drive` (`ipl_sha256`) with a 64DD attached,
-and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, `code_replay_out` after a written `--code-replay-out`, `code_verify` with `--code-verify`, and `retire_record` with `--retire-record`.
+and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, `code_replay_out` after a written `--code-replay-out`, `code_verify` with `--code-verify`, `retire_record` with `--retire-record`, and `memory_written` with `--memory-out`.
 `--state` adds `state` (`before_request`, `bytes`, `sha256`), `--state-out`
 adds `states[]` (`before_request`, `status`, and `bytes` and `sha256` once
 written), `--shots` adds `shots[]` (`request`, `file`, `signature`) and

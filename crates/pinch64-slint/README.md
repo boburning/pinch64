@@ -291,10 +291,14 @@ message and exits with status 3 when you close the window or press the
 bottom face button on a gamepad, even if you play another game first. If
 the player's worker fails, Pinch64 also stays on Home with the message
 and exits with status 3 when you close the window. Status 2 means a
-wrong command line, and 1 that Pinch64 itself could not run, for example
-without a display. A launcher on Windows must wait for the process to
-exit. Without `--exit-after-game`, ending a game returns to Home as
-usual.
+wrong command line, 1 that Pinch64 itself could not run, for example
+without a display, and 101 that it broke off with an internal error, which
+a missing system library can cause. In these cases Pinch64 also says why. On
+Windows it shows a window that has to be closed first. On Linux it sends
+a desktop notification, unless it was started in a terminal, and waits
+for the desktop for up to three seconds. A launcher on Windows must wait
+for the process to exit. Without `--exit-after-game`, ending a game
+returns to Home as usual.
 
 Add `--fullscreen`, which also needs the game, to play it in fullscreen
 from the start. F11, Alt+Enter or **Exit fullscreen** in the pause menu
@@ -357,9 +361,9 @@ on a gamepad, or close the window, to return to ES-DE.
 ## Controls
 
 Choose **Controls…** on Home or in the pause menu to check your current
-keys and shortcuts. Scroll with Up and Down. Press Escape to return. In
-the pause menu you can also use the first gamepad's D-pad, the bottom
-face button to choose and Back to return.
+keys and shortcuts. Scroll with Up and Down. Press Escape to return. You
+can also use the first gamepad's D-pad, the bottom face button to choose
+and Back to return.
 
 These are the defaults.
 
@@ -383,6 +387,7 @@ These are the defaults.
 | Fast forward on or off | Shift+Tab |
 | Slow motion while held | F8 |
 | Slow motion on or off | Shift+F8 |
+| Rewind while held, once turned on | \` |
 | Move between menu controls | Tab or Shift+Tab, or Down or Up on Home and in the pause menu |
 
 On the first gamepad, hold Back during play and then press the right trigger to
@@ -390,15 +395,15 @@ fast-forward, or the left trigger for slow motion. Hold Back and press the
 right bumper to quick save, the left bumper to quick load, the left face button
 (X on Xbox-style pads) for the next state slot, or the top face button (Y) for
 a screenshot. Hold Back, then hold the right face button (B) as the GameShark
-button. While paused, **Gamepads…** › **Controller 1 controls** can move these
-seven shortcuts to other buttons or triggers, but not the right stick; choosing
+button, or left on the D-pad to rewind. While paused, **Gamepads…** › **Controller 1 controls** can move these
+eight shortcuts to other buttons or triggers, but not the right stick; choosing
 one that another shortcut uses swaps them. During play Back pauses when you
 release it, unless a shortcut acted while you held it. A button or trigger you
 were already holding, such as Z, stays in the game, so you can still pause
 while holding Z. A shortcut's button or trigger stays out of the game until you
 release it. Only Shift toggles a speed; Tab or F8 with Ctrl, Alt or another
-modifier does nothing during play. The Keyboard panel can move fast-forward and
-slow motion to other keys, and quick save, quick load, the next state slot,
+modifier does nothing during play. The Keyboard panel can move fast-forward,
+slow motion and rewind to other keys, and quick save, quick load, the next state slot,
 frame advance, screenshot, fullscreen, the GameShark button and the volume keys
 to other function keys. Escape and Alt+Enter stay fixed. Choosing a key another
 control has swaps them, unless that control can't use the other key: a hotkey
@@ -437,9 +442,9 @@ desktop that offers the `org.freedesktop.ScreenSaver` service, or an X11
 session. Some small Wayland desktops have neither. Windows can still start a
 screen saver, if you use one.
 
-If the screen went dark in the pause menu, the first gamepad's directional pad
-or Back turns it back on, if the desktop supports that. Back also resumes the
-game. A locked screen stays locked.
+If the screen went dark on Home or in the pause menu, the first gamepad's
+directional pad or Back turns it back on, if the desktop supports that. In the
+pause menu Back also resumes the game. A locked screen stays locked.
 
 The mouse pointer disappears after two seconds without movement over the
 picture. Move the mouse or pause to see it again.
@@ -468,6 +473,19 @@ the measured speed, such as "Fast forward 3.2×". The picture updates about
 The game itself runs every field, so saves, timers and controls behave as
 in normal play, only sooner.
 
+To go back after a mistake, first set **Rewind** in the pause menu to **Last
+30 seconds**. From then on the player keeps the last 30 seconds of play in
+memory, which takes up to about 400 MB and about 10 milliseconds every second, so it is off by
+default. Hold \` to go
+back: the picture steps back a second at a time, several times a second,
+without sound, and a notice says how many seconds that is. Let go to play on
+from there. Rewind never goes back past the game's last save, or one to a
+Controller Pak or Game Boy cartridge, so no saved progress is lost; the notice
+says when that stops it. A game that saves all the time can hardly go back, and
+one with a Game Boy cartridge that has a clock can not.
+Loading a state and restarting start a new 30 seconds. Rewind wins over
+fast-forward and slow motion.
+
 Hold F8 to play in slow motion, also muted, or press Shift+F8 to turn it
 on until you press Shift+F8 again. In the pause menu, **Fast-forward
 limit** cycles through Unlimited (the default), 150%, 200%, 300%, 400% and
@@ -482,12 +500,12 @@ Pausing, frame advance or switching to another window turns both off;
 press the key again to continue. The picture left on screen when
 fast-forward ends can be a fraction of a second behind the game until the
 next field. None of these keys can be assigned to a game control. To use
-other keys, choose **Fast-forward** or **Slow motion** at the end of the
-**Keyboard** list and press Tab, `, F1 to F12, or a
-punctuation key. Shift with the new key toggles, as with Tab and F8.
+other keys, choose **Fast-forward**, **Slow motion** or **Rewind** near the end of
+the **Keyboard** list and press Tab, `, F1 to F12, or a
+punctuation key. Shift with a new speed key toggles, as with Tab and F8.
 Choosing the key of another speed control or hotkey swaps them, unless
 a hotkey would get Tab, \` or punctuation, and **Reset all keys** restores
-Tab, F8 and the hotkeys as well. A
+Tab, F8, \` and the hotkeys as well. A
 trigger that changes speed stays out of the game until you release it.
 
 More choices in the pause menu change how the window draws the picture.
@@ -541,10 +559,16 @@ read as walking instead of running. It leaves gamepads alone. If you updated
 and your keys already use that key, they stay, and **Half tilt** takes a free
 letter. The Keyboard panel shows which.
 
-Use Back on controller 1 to pause. In the pause menu, use the D-pad to
-move focus and the bottom face button to choose an action. If you scroll
-a focused button out of view, pressing Enter, Space or the bottom face
-button brings it back into view. Release and press again to use it.
+Use Back on controller 1 to pause. On Home and in the pause menu, use the
+D-pad to move focus, the bottom face button to choose an action and Back to
+leave a page. So you can start a recent game or one from your games folder
+without a keyboard. Hold a direction to keep moving. In the folder's list, up
+and down choose a game, and left and right leave the list. On pages with more
+to read, such as **Game setup…**, up and down scroll, and left and right move
+focus. The system's own file windows, such as the one of **Open game**, need a
+keyboard or mouse. If you scroll a focused button out of view, pressing Enter,
+Space or the bottom face button brings it back into view. Release and press
+again to use it.
 
 On Home, **Gamepads…** lets you set **Pause on disconnect**. To identify,
 move or adjust a gamepad, open **Gamepads…** while paused. Tilt the left
@@ -666,8 +690,8 @@ both get a small menu. Either can resume or restart the game for everyone, or
 end it for the players on that computer. A game known to need its Controller
 Pak does not restart while it saves there, and says so. Losing the gamepad of
 controller 1 pauses it too, if it was the only gamepad on that computer and you
-kept that setting on. Save states, frame advance, fast-forward, slow motion and
-the GameShark button do not work here. Screenshots, fullscreen and the volume
+kept that setting on. Save states, frame advance, fast-forward, slow motion,
+rewind and the GameShark button do not work here. Screenshots, fullscreen and the volume
 keys do. If the connection stalls, the game waits for the other computer. If
 its players leave, you can keep playing, and their controllers rest.
 

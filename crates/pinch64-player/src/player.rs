@@ -278,6 +278,41 @@ enum ControllerMenu {
     Home,
 }
 
+/// A direction that the primary gamepad holds in a menu, and when it moves
+/// again.
+#[derive(Clone, Copy)]
+struct MenuRepeat {
+    menu: ControllerMenu,
+    button: Button,
+    due: Instant,
+}
+
+impl MenuRepeat {
+    /// Long enough that a press meant once moves once.
+    const FIRST: Duration = Duration::from_millis(400);
+    const NEXT: Duration = Duration::from_millis(80);
+
+    fn start(menu: ControllerMenu, button: Button, now: Instant) -> Option<Self> {
+        let direction = matches!(
+            button,
+            Button::DPadUp | Button::DPadDown | Button::DPadLeft | Button::DPadRight
+        );
+        direction.then(|| Self {
+            menu,
+            button,
+            due: now + Self::FIRST,
+        })
+    }
+
+    /// The command that is due now. A late poll makes up for nothing.
+    fn poll(&mut self, now: Instant) -> Option<MenuCommand> {
+        (now >= self.due).then(|| {
+            self.due = now + Self::NEXT;
+            menu_command(self.menu, self.button)
+        })
+    }
+}
+
 fn menu_command(menu: ControllerMenu, button: Button) -> MenuCommand {
     match (menu, button) {
         (_, Button::Back) => MenuCommand::TogglePause,
@@ -519,6 +554,8 @@ pub struct Observation {
     pub fast_forward: Option<FastForward>,
     /// Slow motion while playing. See [`Player::set_slow_motion`].
     pub slow_motion: bool,
+    /// Going back while playing. See [`Player::set_rewind`].
+    pub rewind: Option<Rewinding>,
     /// The room with another player that the game is played in, or that is
     /// being set up. See [`Player::open_room`].
     pub room: Option<RoomView>,
@@ -1034,6 +1071,8 @@ struct Output {
     fast_forward: Option<FastForward>,
     /// Slow motion, only meaningful while [`Phase::Playing`].
     slow_motion: bool,
+    /// Going back, only meaningful while [`Phase::Playing`].
+    rewind: Option<Rewinding>,
     /// Play resumed only to reach a Pak change, which ends in its own pause.
     /// Read only while [`Phase::Playing`]. A halt can leave it set until the
     /// next resume.
@@ -1188,6 +1227,8 @@ struct Exchange {
     /// Fast-forward takes precedence.
     fast_forward: AtomicBool,
     slow_motion: AtomicBool,
+    /// Takes precedence over both, if the profile keeps points to go back to.
+    rewind: AtomicBool,
     /// The GameShark button. Every step reads it, timed or not.
     gameshark: AtomicBool,
     /// The profile's fast-forward limit and slow-motion speed.
@@ -1417,6 +1458,7 @@ pub struct Player {
     input_active: bool,
     keyboard_fast: bool,
     keyboard_slow: bool,
+    keyboard_rewind: bool,
     keyboard_gameshark: bool,
     /// Shortcuts held on the primary gamepad at the latest service poll.
     pad_holds: PadHolds,
@@ -1479,6 +1521,7 @@ impl Player {
             input_active: false,
             keyboard_fast: false,
             keyboard_slow: false,
+            keyboard_rewind: false,
             keyboard_gameshark: false,
             pad_holds: PadHolds::default(),
             window_focused: false,
@@ -2259,6 +2302,8 @@ impl Player {
             (Phase::Home, Pending::Choosing) => Some(ControllerMenu::Archive),
             (Phase::Home, Pending::ConfirmingRecovery) => Some(ControllerMenu::Recovery),
             (Phase::Home, Pending::None) if self.home_activate => Some(ControllerMenu::Home),
+            // Home moves like the pause menu.
+            (Phase::Home, Pending::None) => Some(ControllerMenu::Pause),
             _ => None,
         };
         // Edges belong to the same focused menu as the previous service poll.
@@ -2269,6 +2314,8 @@ impl Player {
         let reserve_buttons = self.reserve_menu_buttons
             || away
             || matches!(phase, Phase::Paused | Phase::Interrupted)
+            // The button that starts a game stays out of it until released.
+            || (phase, pending) == (Phase::Home, Pending::None)
             || matches!(pending, Pending::Choosing | Pending::ConfirmingRecovery);
         if matches!(phase, Phase::Playing | Phase::Home) && pending == Pending::None {
             self.reserve_menu_buttons = away;
@@ -2276,8 +2323,29 @@ impl Player {
         (settled.filter(|_| ready), reserve_buttons)
     }
 
-    /// Let the bottom face button activate Home, while the frontend shows
-    /// something there that a gamepad must be able to leave.
+    /// Open the gamepads before the first game, so that they work on Home.
+    /// Opening a game does it otherwise. The caller chooses the moment,
+    /// because it can hold up the event thread.
+    pub fn open_gamepads(&mut self) {
+        if self.sdl.is_none() {
+            self.sdl = DesktopIo::new()
+                .inspect_err(|error| report_error!("desktop input: {error}"))
+                .ok();
+        }
+    }
+
+    /// Whether any port has a gamepad, for the frontend's polling rate.
+    #[must_use]
+    pub fn has_gamepad(&self) -> bool {
+        self.sdl
+            .as_ref()
+            .and_then(|io| io.gamepads.as_ref())
+            .is_some_and(|pads| (0..gamepad::PORTS).any(|port| pads.pad(port).is_some()))
+    }
+
+    /// Let the bottom face button of any gamepad only activate Home, while
+    /// the frontend shows something there that a gamepad must be able to
+    /// leave. Otherwise the primary gamepad moves through Home.
     pub fn set_home_activate(&mut self, on: bool) {
         self.home_activate = on;
     }
@@ -2305,6 +2373,15 @@ impl Player {
     /// Fast-forward takes precedence while both are on.
     pub fn set_slow_motion(&mut self, on: bool) {
         self.keyboard_slow = on;
+        self.publish_holds();
+    }
+
+    /// Go back through the last seconds of timed play while `on`, if the
+    /// profile's rewind setting keeps them. Play goes on from where it is
+    /// let go. Like fast-forward, the event thread turns it off whenever the
+    /// game loses its keys, and a Back shortcut also holds it.
+    pub fn set_rewind(&mut self, on: bool) {
+        self.keyboard_rewind = on;
         self.publish_holds();
     }
 
@@ -2374,6 +2451,9 @@ impl Player {
         self.exchange
             .slow_motion
             .store(self.keyboard_slow || pad.slow, Ordering::Relaxed);
+        self.exchange
+            .rewind
+            .store(self.keyboard_rewind || pad.rewind, Ordering::Relaxed);
         self.exchange
             .gameshark
             .store(self.keyboard_gameshark || pad.gameshark, Ordering::Relaxed);
@@ -2574,6 +2654,7 @@ impl Player {
                         .fast_forward
                         .filter(|_| output.phase == Phase::Playing),
                     slow_motion: output.slow_motion && output.phase == Phase::Playing,
+                    rewind: output.rewind.filter(|_| output.phase == Phase::Playing),
                     room: output.room.clone(),
                 },
                 output.rumble_motors,
@@ -2751,10 +2832,12 @@ const KEY_ORDER: [Scancode; 18] = [
 const HALF_TILT: u32 = 1 << KEY_ORDER.len();
 
 mod reserve;
+mod rewind;
 mod room;
 mod stick_center;
 mod tempo;
 
+pub use rewind::{RewindStop, Rewinding};
 pub use room::{
     Knock as RoomKnock, RoomCopy, RoomInternet, RoomPlan, RoomProblem, RoomProgress, RoomSeat,
     RoomStart, RoomView,
@@ -2778,6 +2861,7 @@ struct DesktopIo {
     /// The primary gamepad's triggers in event order. SDL's live state can
     /// run ahead of the events still queued in one drain.
     primary_triggers: PrimaryTriggers,
+    menu_repeat: Option<MenuRepeat>,
     sdl: Sdl,
 }
 
@@ -2792,8 +2876,8 @@ struct Chords {
 }
 
 impl Chords {
-    /// Act on a shortcut source pressed while Back is held: a speed or
-    /// GameShark shortcut is held, the others give a command. None if no
+    /// Act on a shortcut source pressed while Back is held: a speed,
+    /// GameShark or rewind shortcut is held, the others give a command. None if no
     /// shortcut uses the source.
     fn press(&mut self, source: u8) -> Option<Option<MenuCommand>> {
         let index = self.sources.iter().position(|&used| used == source)?;
@@ -2810,6 +2894,10 @@ impl Chords {
             }
             Shortcut::GameShark => {
                 self.back.holds.gameshark = true;
+                None
+            }
+            Shortcut::Rewind => {
+                self.back.holds.rewind = true;
                 None
             }
             Shortcut::QuickSave => Some(MenuCommand::QuickSave),
@@ -2831,6 +2919,9 @@ impl Chords {
             Some(index) if Shortcut::ALL[index] == Shortcut::GameShark => {
                 self.back.holds.gameshark = false;
             }
+            Some(index) if Shortcut::ALL[index] == Shortcut::Rewind => {
+                self.back.holds.rewind = false;
+            }
             _ => {}
         }
     }
@@ -2848,13 +2939,14 @@ struct BackPress {
 }
 
 /// Held on the primary gamepad: Back with the fast-forward shortcut, the
-/// right trigger by default, the slow-motion one, the left trigger, or the
-/// GameShark button, the right face button.
+/// right trigger by default, the slow-motion one, the left trigger, the
+/// GameShark button, the right face button, or rewind, left on the D-pad.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 struct PadHolds {
     fast: bool,
     slow: bool,
     gameshark: bool,
+    rewind: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -2939,6 +3031,7 @@ impl DesktopIo {
                 hidden: [0; gamepad::PORTS],
             },
             primary_triggers: PrimaryTriggers::default(),
+            menu_repeat: None,
             sdl,
         })
     }
@@ -3207,6 +3300,7 @@ impl DesktopIo {
                             if command != MenuCommand::None {
                                 menu_acted = true;
                                 commands.push(command);
+                                self.menu_repeat = MenuRepeat::start(menu, button, Instant::now());
                             }
                         }
                     }
@@ -3281,6 +3375,17 @@ impl DesktopIo {
                 if *hidden & (1 << source) != 0 && !held(port, source) {
                     *hidden &= !(1 << source);
                 }
+            }
+        }
+        if let Some(repeat) = &mut self.menu_repeat {
+            let held = menu == Some(repeat.menu)
+                && pads
+                    .and_then(|pads| pads.pad(0))
+                    .is_some_and(|pad| pad.button(repeat.button));
+            if held {
+                commands.extend(repeat.poll(Instant::now()));
+            } else {
+                self.menu_repeat = None;
             }
         }
         if self.missing == 0 && !self.unassigned.is_empty() {
@@ -3468,6 +3573,7 @@ struct Active {
     undo_load: UndoLoad,
     /// Where this game ended last, and when, until it goes on from there.
     left_off: Option<(Arc<str>, State)>,
+    rewind: rewind::Rewind,
     state_files: StateFiles,
     pacer: Pacer,
     fast: Option<FastRun>,
@@ -3639,6 +3745,7 @@ impl Active {
                 undo: None,
                 undo_load: UndoLoad::Nothing,
                 left_off,
+                rewind: Default::default(),
                 state_files,
                 pacer: Pacer::new(60.0),
                 fast: None,
@@ -3767,6 +3874,7 @@ impl Active {
     fn restart(&mut self, exchange: &Exchange) {
         self.session.reset();
         self.progress.restarted();
+        self.rewind.clear();
         (self.undo, self.undo_load) = (None, UndoLoad::Nothing);
         #[cfg(feature = "native-cpu")]
         self.native.restart();
@@ -3942,6 +4050,14 @@ impl Active {
         if let Some(refused) = self.refusal(state) {
             return Err(refused);
         }
+        let before = self.point();
+        self.go_to(state)?;
+        self.rewind.clear();
+        Ok(before)
+    }
+
+    /// Continue from a state that [`Self::refusal`] has nothing against.
+    fn go_to(&mut self, state: &State) -> Result<(), StateResult> {
         let State {
             snapshot: state,
             cheats,
@@ -3951,7 +4067,6 @@ impl Active {
         // A state goes back into a session with the cheats it was saved
         // with. Play then goes on with those chosen since, as if they had
         // changed right after the load.
-        let before = self.point();
         let clock = self.session.cartridge_clock().filter(|_| *earlier);
         let chosen = self.session.cheats().cloned();
         self.session.set_cheats(cheats.clone());
@@ -3964,7 +4079,7 @@ impl Active {
                 }
                 #[cfg(feature = "native-cpu")]
                 self.native.restart();
-                Ok(before)
+                Ok(())
             }
             Err(error) => {
                 report_error!("load save state: {error}");
@@ -4046,7 +4161,13 @@ impl Active {
         self.sync_save();
         let batches = self.session.take_audio();
         let halted = matches!(outcome, CartridgeField::Halted(_));
-        let sound = exchange.speed.lock().unwrap().fast_audio;
+        let speed = *exchange.speed.lock().unwrap();
+        if !speed.rewind {
+            self.rewind.clear();
+        } else if timed && !halted {
+            self.keep_point(ticks);
+        }
+        let sound = speed.fast_audio;
         match StepAudio::new(halted, paced, fast, sound) {
             StepAudio::Mute => self.mixer.clear(&exchange.audio),
             StepAudio::Play => {
@@ -4384,7 +4505,18 @@ fn run(
             action
         } else {
             let Some(game) = &mut active else { continue };
-            deadline = game.step(exchange, wake, true);
+            // A run toward a Pak change goes forward whatever is held.
+            let back = pak_wait == 0 && exchange.rewind.load(Ordering::Relaxed);
+            deadline = if back && exchange.speed.lock().unwrap().rewind {
+                game.step_back(exchange, wake)
+            } else {
+                {
+                    let mut output = exchange.output.lock().unwrap();
+                    game.end_rewind(&mut output);
+                    output.rewind = back.then_some(Rewinding::OFF);
+                }
+                game.step(exchange, wake, true)
+            };
             if pak_wait == 0
                 || !pause_for_paks(
                     &mut exchange.output.lock().unwrap(),
@@ -4623,6 +4755,7 @@ fn run(
                     let ticks = active.session.machine().observe_cpu().time.ticks();
                     active.set_fast(false, exchange, Instant::now(), ticks);
                     active.set_slow(false, exchange);
+                    active.end_rewind(&mut exchange.observation());
                     active.session.set_pictures(true);
                     active.mixer.clear(&exchange.audio);
                 }
@@ -4656,6 +4789,7 @@ fn run(
                     // A held game does no timed work, so the 1x run and its
                     // window end here even if no step follows before Pause.
                     output.reset_worker_run();
+                    game.end_rewind(&mut output);
                     // Publish the hold and the end of fast-forward together.
                     if game.fast.is_some() || game.slow {
                         game.end_fast(&mut output);
@@ -4890,6 +5024,7 @@ fn run(
                     }
                     output.hold = None;
                     let game = active.as_mut().unwrap();
+                    game.end_rewind(&mut output);
                     output.left_off = game.continues_from();
                     if game.fast.is_some() || game.slow {
                         output.reset_worker_run();
@@ -5999,7 +6134,7 @@ mod tests {
         // Rebound shortcuts follow their sources: the top face button saves,
         // the right bumper takes a screenshot and the left bumper holds
         // fast-forward until released.
-        io.set_shortcuts([8, 2, 15, 16, 9, 14, 1]);
+        io.set_shortcuts([8, 2, 15, 16, 9, 14, 1, 6]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         pad.set_virtual_button(Y, true).unwrap();
@@ -6024,7 +6159,7 @@ mod tests {
 
         // The GameShark button is held like a speed, here on the top face
         // button, and lets go with its own button or with Back.
-        io.set_shortcuts([16, 2, 9, 8, 14, 15, 1]);
+        io.set_shortcuts([16, 2, 9, 8, 14, 15, 1, 6]);
         let gameshark = PadHolds {
             gameshark: true,
             ..PadHolds::default()
@@ -6044,8 +6179,23 @@ mod tests {
             pad.set_virtual_button(BACK, false).unwrap();
             assert_eq!(play(io), (0, vec![]));
         }
+        // So is rewind, here on the same button.
+        io.set_shortcuts([16, 2, 9, 8, 14, 6, 1, 15]);
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        for held in [true, false] {
+            pad.set_virtual_button(Y, held).unwrap();
+            assert_eq!(play_y(io), (0, vec![]));
+            let rewind = PadHolds {
+                rewind: held,
+                ..PadHolds::default()
+            };
+            assert_eq!(io.pad_holds(), rewind);
+        }
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![]));
         // The state slot shortcut gives its command once for each press.
-        io.set_shortcuts([16, 2, 9, 8, 14, 1, 15]);
+        io.set_shortcuts([16, 2, 9, 8, 14, 1, 15, 6]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         for _ in 0..2 {
@@ -6131,11 +6281,30 @@ mod tests {
         io.pump(None, false, None, false);
         let (second_connection, second) = attach("Second home leave");
         io.pump(None, false, None, false);
-        // Home without a failure to leave ignores the button.
+        // No menu, no command.
         assert_eq!(press(io, &first, None), vec![]);
         let home = Some(ControllerMenu::Home);
         io.pump(home, false, None, false);
         assert_eq!(press(io, &first, home), vec![MenuCommand::Activate]);
+        // The press that starts a game on Home stays out of it, however
+        // fast it opens. The next one is the game's.
+        let button = |io: &mut DesktopIo, down, menu, reserve| {
+            first.set_virtual_button(SOUTH, down).unwrap();
+            let (ports, commands, _) = io.pump(menu, reserve, None, false);
+            (ports[0].unwrap().buttons, commands)
+        };
+        let moves = Some(ControllerMenu::Pause);
+        let game = Some(ControllerMenu::Game);
+        assert_eq!(
+            button(io, true, moves, true),
+            (0, vec![MenuCommand::Activate])
+        );
+        assert_eq!(button(io, true, None, false), (0, vec![]));
+        assert_eq!(button(io, true, game, false), (0, vec![]));
+        assert_eq!(button(io, false, game, false), (0, vec![]));
+        let south = guest_button(Button::South).unwrap();
+        assert_eq!(button(io, true, game, false), (south, vec![]));
+        button(io, false, game, false);
         // The gamepad left on controller 2 can leave too.
         drop(first);
         drop(first_connection);
@@ -6144,6 +6313,63 @@ mod tests {
         drop(second);
         drop(second_connection);
         io.pump(None, false, None, false);
+    }
+
+    fn check_menu_repeat(io: &mut DesktopIo) {
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let joysticks = io.sdl.joystick().unwrap();
+        let connection = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Held direction test")
+                    .joystick_type(JoystickType::Gamepad)
+                    .with_buttons([Button::South, Button::DPadDown]),
+            )
+            .unwrap();
+        let pad = joysticks.open(connection.id()).unwrap();
+        const SOUTH: u32 = 0;
+        const DOWN: u32 = 1;
+        let menu = Some(ControllerMenu::Pause);
+        io.pump(menu, true, None, false);
+        pad.set_virtual_button(DOWN, true).unwrap();
+        let down = vec![MenuCommand::ScrollDown];
+        assert_eq!(io.pump(menu, true, None, false).1, down);
+        // As if the button had been held long enough.
+        let hold = |io: &mut DesktopIo| io.menu_repeat.as_mut().unwrap().due = Instant::now();
+        hold(io);
+        assert_eq!(io.pump(menu, true, None, false).1, down);
+        // Another menu doesn't go on with it.
+        hold(io);
+        assert_eq!(io.pump(None, true, None, false).1, []);
+        assert!(io.menu_repeat.is_none());
+        assert_eq!(io.pump(menu, true, None, false).1, []);
+        // Nor does a released button.
+        pad.set_virtual_button(DOWN, false).unwrap();
+        io.pump(menu, true, None, false);
+        pad.set_virtual_button(DOWN, true).unwrap();
+        assert_eq!(io.pump(menu, true, None, false).1, down);
+        hold(io);
+        pad.set_virtual_button(DOWN, false).unwrap();
+        assert_eq!(io.pump(menu, true, None, false).1, []);
+        assert!(io.menu_repeat.is_none());
+        // Choosing something ends it, also with the direction still held.
+        pad.set_virtual_button(DOWN, true).unwrap();
+        io.pump(menu, true, None, false);
+        pad.set_virtual_button(SOUTH, true).unwrap();
+        let commands = io.pump(menu, true, None, false).1;
+        assert_eq!(commands, [MenuCommand::Activate]);
+        assert!(io.menu_repeat.is_none());
+        // So does unplugging the gamepad.
+        pad.set_virtual_button(DOWN, false).unwrap();
+        io.pump(menu, true, None, false);
+        pad.set_virtual_button(DOWN, true).unwrap();
+        io.pump(menu, true, None, false);
+        hold(io);
+        drop(pad);
+        drop(connection);
+        assert_eq!(io.pump(menu, true, None, false).1, []);
+        assert!(io.menu_repeat.is_none());
     }
 
     fn check_speed_hotkeys(io: &mut DesktopIo) {
@@ -6243,7 +6469,7 @@ mod tests {
         // Rebound to commands and to the other trigger, triggers act once
         // per press: a held trigger that moves does not repeat, and one
         // held before Back, even if it moves, stays a game control.
-        io.set_shortcuts([2, 9, 16, 8, 15, 14, 1]);
+        io.set_shortcuts([2, 9, 16, 8, 15, 14, 1, 6]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();
@@ -6668,32 +6894,51 @@ mod tests {
     }
 
     #[test]
-    fn home_activates_only_when_the_frontend_asks() {
+    fn a_held_direction_moves_on_and_a_held_choice_does_not() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let menu = ControllerMenu::Pause;
+        for button in [Button::South, Button::Back] {
+            assert!(MenuRepeat::start(menu, button, start).is_none());
+        }
+        let mut repeat = MenuRepeat::start(menu, Button::DPadDown, start).unwrap();
+        assert_eq!(repeat.poll(at(399)), None);
+        assert_eq!(repeat.poll(at(400)), Some(MenuCommand::ScrollDown));
+        assert_eq!(repeat.poll(at(479)), None);
+        // One move for a long stall, then the usual pace.
+        assert_eq!(repeat.poll(at(3000)), Some(MenuCommand::ScrollDown));
+        assert_eq!(repeat.poll(at(3079)), None);
+        assert_eq!(repeat.poll(at(3080)), Some(MenuCommand::ScrollDown));
+    }
+
+    #[test]
+    fn a_gamepad_moves_through_home_or_only_leaves_it() {
         let mut player = Player::new(|| {}).unwrap();
         player.set_keys(0, false, true);
-        for _ in 0..2 {
-            assert!(player.sample_menu(Phase::Home, Pending::None).0.is_none());
-        }
+        let home = |player: &mut Player, pending| player.sample_menu(Phase::Home, pending);
+        // The first sample settles each new menu. The buttons stay out of
+        // the game that they start.
+        assert_eq!(home(&mut player, Pending::None), (None, true));
+        let moves = (Some(ControllerMenu::Pause), true);
+        assert_eq!(home(&mut player, Pending::None), moves);
         player.set_home_activate(true);
-        // The first sample settles the new menu.
-        assert!(player.sample_menu(Phase::Home, Pending::None).0.is_none());
-        let menu = player.sample_menu(Phase::Home, Pending::None).0.unwrap();
+        assert_eq!(home(&mut player, Pending::None).0, None);
+        let menu = home(&mut player, Pending::None).0.unwrap();
         assert_eq!(menu_command(menu, Button::South), MenuCommand::Activate);
         assert_eq!(menu_command(menu, Button::DPadDown), MenuCommand::None);
         // Only an idle, focused Home.
-        assert!(
-            player
-                .sample_menu(Phase::Home, Pending::Opening)
-                .0
-                .is_none()
-        );
-        player.set_keys(0, false, false);
-        assert!(player.sample_menu(Phase::Home, Pending::None).0.is_none());
-        player.set_keys(0, false, true);
+        assert_eq!(home(&mut player, Pending::Opening).0, None);
         player.set_home_activate(false);
         for _ in 0..2 {
-            assert!(player.sample_menu(Phase::Home, Pending::None).0.is_none());
+            assert_eq!(home(&mut player, Pending::Opening), (None, false));
         }
+        player.set_keys(0, false, false);
+        for _ in 0..2 {
+            assert_eq!(home(&mut player, Pending::None).0, None);
+        }
+        player.set_keys(0, false, true);
+        home(&mut player, Pending::None);
+        assert_eq!(home(&mut player, Pending::None), moves);
     }
 
     #[test]
@@ -6902,6 +7147,7 @@ mod tests {
         check_gameplay_stick_range(&mut io);
         check_speed_hotkeys(&mut io);
         check_home_activate(&mut io);
+        check_menu_repeat(&mut io);
         check_state_hotkeys(&mut io);
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);

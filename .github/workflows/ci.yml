@@ -51,7 +51,28 @@ jobs:
         # Only an eligible main push looks up its parent's verified CI.
         env:
           GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
-        run: python3 -I tools/ci/select_checks.py
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          selector=tools/ci/select_checks.py
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # A PR cannot authorize omissions with its own selector.
+            selector="$RUNNER_TEMP/select_checks.py"
+            if [[ "$GITHUB_BASE_REF" != main ||
+                  "$(git rev-list -1 --parents HEAD)" != "$GITHUB_SHA $PR_BASE $PR_HEAD" ]] ||
+               ! git cat-file blob "$PR_BASE:tools/ci/select_checks.py" > "$selector"; then
+              echo "Cannot confirm the merge and base selector. Running all native checks."
+              echo "native=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          python3 -I "$selector"
+      - name: "Shadow native checks: ${{ steps.scope.outputs.shadow || 'unknown' }}"
+        if: github.event_name == 'pull_request'
+        env:
+          NATIVE: ${{ steps.scope.outputs.native }}
+        run: echo "Blocking native checks = $NATIVE"
 
   checks:
     name: Repository checks
@@ -240,7 +261,7 @@ jobs:
         run: |
           workspace=(--workspace --exclude pinch64-rdp --exclude pinch64-slint)
           service=(-p pinch64-player --lib)
-          cargo test --locked "${workspace[@]}"
+          PINCH64_PARALLEL_ROOM_TESTS=1 cargo test --locked "${workspace[@]}"
           player_test() {
             cargo test --locked "$@" --no-run --message-format=json-render-diagnostics |
               jq -ser '

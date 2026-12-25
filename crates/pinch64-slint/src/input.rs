@@ -42,6 +42,8 @@ enum Held {
     FastForward,
     /// Holding the slow-motion key while the game has the keys.
     SlowMotion,
+    /// Holding the rewind key while the game has the keys.
+    Rewind,
     /// Holding the GameShark button while the game has the keys.
     GameShark,
     Ui,
@@ -67,7 +69,11 @@ impl Keys {
             if activation(*key)
                 || matches!(
                     held,
-                    Held::Game(_) | Held::FastForward | Held::SlowMotion | Held::GameShark
+                    Held::Game(_)
+                        | Held::FastForward
+                        | Held::SlowMotion
+                        | Held::Rewind
+                        | Held::GameShark
                 )
             {
                 *held = Held::Suppress;
@@ -155,6 +161,14 @@ impl Keys {
             }
             return true;
         }
+        if self.context == Context::Game && player_code(key, logical) == Some(settings.rewind_key) {
+            slot.insert(if repeat || modified {
+                Held::Suppress
+            } else {
+                Held::Rewind
+            });
+            return true;
+        }
         // A modifier pressed in another window can be down in Winit
         // without a press in Slint. Never forward a modified hotkey as
         // a plain quick save, load or other command after regaining focus.
@@ -214,6 +228,7 @@ impl Keys {
                 Held::Game(_)
                 | Held::FastForward
                 | Held::SlowMotion
+                | Held::Rewind
                 | Held::GameShark
                 | Held::Modified
                 | Held::Suppress,
@@ -240,6 +255,12 @@ impl Keys {
                 .down
                 .values()
                 .any(|held| matches!(held, Held::SlowMotion))
+    }
+
+    /// Whether the rewind key was pressed in the current game context and is
+    /// still held.
+    pub fn rewind(&self) -> bool {
+        self.down.values().any(|held| matches!(held, Held::Rewind))
     }
 
     /// Whether the GameShark button was pressed in the current game context
@@ -786,6 +807,8 @@ mod tests {
     fn rebound_speed_keys_replace_the_defaults_and_never_reach_the_game() {
         let mut keys = Keys::default();
         let settings = SpeedSettings::default()
+            .bind(Control::Rewind, b'-')
+            .unwrap()
             .bind(Control::FastForward, 0xFC)
             .unwrap()
             .bind(Control::SlowMotion, b'`')
@@ -873,6 +896,34 @@ mod tests {
         assert_eq!(speed_label(b'\t'), "Tab");
         assert_eq!(speed_label(0xFC), "F12");
         assert_eq!(speed_label(b';'), ";");
+    }
+
+    #[test]
+    fn rewind_lasts_only_while_its_key_stays_down_in_the_game() {
+        use KeyCode::Backquote;
+        let mut keys = Keys::default();
+        keys.context(Context::Game);
+        assert!(keys.press(Backquote, Mods::None, false, false, DEFAULT));
+        assert!(keys.rewind() && !keys.slow_motion() && !keys.fast_forward());
+        assert!(keys.release(Backquote) && !keys.rewind());
+        // Shift does not keep it on, and a repeat is no press.
+        for (mods, repeat) in [(Mods::Shift, false), (Mods::None, true)] {
+            assert!(keys.press(Backquote, mods, repeat, false, DEFAULT));
+            assert!(!keys.rewind());
+            assert!(keys.release(Backquote) && !keys.rewind());
+        }
+        // The pause menu ends it, and the held key does not start it again.
+        assert!(keys.press(Backquote, Mods::None, false, false, DEFAULT));
+        keys.context(Context::Menu);
+        keys.context(Context::Game);
+        assert!(!keys.rewind());
+        assert!(keys.release(Backquote));
+        let moved = SpeedSettings::default()
+            .bind(Control::Rewind, 0xFC)
+            .unwrap();
+        let f12 = (KeyCode::F12, &unremapped(KeyCode::F12));
+        assert!(keys.press_mapped(f12, moved, Mods::None, false, false, DEFAULT));
+        assert!(keys.rewind());
     }
 
     #[test]

@@ -102,7 +102,7 @@ class PlayerArchive(unittest.TestCase):
 class PlayerDisplay(unittest.TestCase):
     def test_one_connection_until_the_last_check_even_on_failure(self):
         binary = Path(__file__).resolve()
-        for failure in (None, "boot", "launch", "portable"):
+        for failure in (None, "boot", "launch", "portable", "failures"):
             events = Mock()
             session = events.display.Display.return_value
             events.boot.return_value = 0.5
@@ -118,6 +118,7 @@ class PlayerDisplay(unittest.TestCase):
                 patch.object(check, "boot", events.boot),
                 patch.object(check, "launch", events.launch),
                 patch.object(check, "portable", events.portable),
+                patch.object(check, "failures", events.failures),
             ):
                 self.assertEqual(check.main(), 1 if failure else 0)
                 expected = [call.display.Display(), call.boot(binary, ANY, session)]
@@ -126,6 +127,8 @@ class PlayerDisplay(unittest.TestCase):
                 if failure not in ("boot", "launch"):
                     expected.append(call.portable(binary, ANY, session))
                 expected.append(call.display.Display().close())
+                if failure in (None, "failures"):
+                    expected.append(call.failures(binary, ANY))
                 self.assertEqual(events.mock_calls, expected)
 
     def test_archive_only_does_not_need_xlib(self):

@@ -30,6 +30,8 @@ jobs:
     name: Build and open the installed Windows x64 player
     runs-on: windows-2025
     timeout-minutes: 90
+    env:
+      CHECK_ROOT: ${{ inputs.commit != '' && inputs.commit != github.sha && '.windows-check' || '.' }}
     steps:
       - name: Check out the tested source and renderer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -103,40 +105,41 @@ jobs:
       # Only the check comes from the caller. Keep the package, archive
       # verifier, receipts and release source on the selected commit.
       - name: Get the installed check for an earlier release source
-        if: inputs.commit != '' && inputs.commit != github.sha
+        if: env.CHECK_ROOT != '.'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
           path: .windows-check
-          sparse-checkout: tools/ci/windows_installed.ps1
+          sparse-checkout: |
+            tools/ci/windows_installed.ps1
+            tools/ci/windows_shortcut.ps1
           sparse-checkout-cone-mode: false
       - name: Verify the archive and open and close Home outside the build tree
         id: installed
         if: steps.scope.outputs.mode != 'none'
-        env:
-          COMMIT: ${{ inputs.commit }}
         run: |
-          if ($env:COMMIT -and $env:COMMIT -cne $env:GITHUB_SHA) {
-            if ((git -C .windows-check rev-parse HEAD) -cne $env:GITHUB_SHA) {
-              throw 'Unexpected installed-check revision'
-            }
-            & .\.windows-check\tools\ci\windows_installed.ps1
-          } else {
-            & .\tools\ci\windows_installed.ps1
+          if ((git -C $env:CHECK_ROOT rev-parse HEAD) -cne $env:GITHUB_SHA) {
+            throw 'Unexpected installed-check revision'
           }
+          & ".\$env:CHECK_ROOT\tools\ci\windows_installed.ps1"
+      - name: Verify that a wrong shortcut is explained in a window
+        id: shortcut
+        if: steps.scope.outputs.mode != 'none'
+        run: |
+          & ".\$env:CHECK_ROOT\tools\ci\windows_shortcut.ps1"
       - name: Require selected Windows checks
         shell: bash
         env:
           MODE: ${{ steps.scope.outputs.mode }}
-          COMMON: ${{ steps.rust.outcome }}:${{ steps.fetch.outcome }}:${{ steps.installed.outcome }}
+          COMMON: ${{ steps.rust.outcome }}:${{ steps.fetch.outcome }}:${{ steps.installed.outcome }}:${{ steps.shortcut.outcome }}
           DEEP: ${{ steps.profile.outcome }}:${{ steps.qualify.outcome }}
           DEVELOPMENT: ${{ steps.development.outcome }}
         run: |
           case "$GITHUB_EVENT_NAME:$MODE:$COMMON:$DEEP:$DEVELOPMENT" in
-            pull_request:none:skipped:skipped:skipped:skipped:skipped:skipped) ;;
-            pull_request:development:success:success:success:skipped:skipped:success) ;;
-            *:qualification:success:success:success:success:success:skipped) ;;
+            pull_request:none:skipped:skipped:skipped:skipped:skipped:skipped:skipped) ;;
+            pull_request:development:success:success:success:success:skipped:skipped:success) ;;
+            *:qualification:success:success:success:success:success:success:skipped) ;;
             *) echo "::error::Missing Windows verification"; exit 1 ;;
           esac
       - name: Keep the Windows player for the release

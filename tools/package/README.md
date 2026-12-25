@@ -167,23 +167,28 @@ and a guest in a folder with spaces and non-ASCII names: ending it from
 the pause menu (with `--fullscreen`, which Xvfb without a window manager
 does not apply) and closing the window during play must each exit with 0
 and keep the save, and a missing game must keep its window until it is
-closed, then exit with 3. Last, a copy with the
+closed, then exit with 3. Next, a copy with the
 [portable marker](../../crates/pinch64-slint/README.md#try-a-profile-beside-the-application)
 plays a guest from its own folder. After that folder is renamed and moved,
 the recent game on Home must play and keep what is in its save, and no
-ordinary profile may exist.
+ordinary profile may exist. Last, a wrong option and a missing display
+must each end the player with its documented status and one connection to
+the desktop's session bus, where it says why. Help, and a wrong option in
+a terminal, must make none.
 
 The Windows player workflow extracts to a path containing a space,
 starts Home from another folder, checks loaded CRT paths and closes the
-window normally. Record actual guest GPU, input, native picker, audio
-device and profile upgrade coverage separately on supported machines.
+window normally. It then starts the player with a wrong option, which must
+show a message window and exit with 2 once that is closed. Record actual
+guest GPU, input, native picker, audio device and profile upgrades
+separately on supported machines.
 
 ### Windows PR checks
 
 Reproduce the development build from the pinned Windows environment above
 with `cargo fetch --locked`, then
 `python -I -B tools/package/player.py --revision HEAD --tests --out NEW_DIRECTORY`.
-Run the archive check and the installed Home check from
+Run the archive, installed Home and shortcut checks from
 [the workflow](../../.github/workflows/windows-player.yml). This builds the
 release player without PGO, checks the trainer feature graph, and runs the
 same named UI, lifecycle and real-file save cases as qualification. A
@@ -199,11 +204,13 @@ trainer and the test fixtures when adding a feature or new shared input.
 A PR changing Windows verification pairs qualification with a run of the
 [same development command](../ci/windows_development.cmd) after the
 [session tests](../../.github/workflows/windows-session.yml). Both builds
-run the [installed check](../ci/windows_installed.ps1) on their own
-archive. Report pilot times separately because the session has already
-downloaded crates. For a preview of an older commit, only that PowerShell
-check comes from the calling workflow revision. The candidate and Python
-archive verifier still come from the selected release source.
+run the [installed check](../ci/windows_installed.ps1) and the
+[shortcut check](../ci/windows_shortcut.ps1) on their own archive.
+Report pilot times separately because the session has already downloaded
+crates. For a preview of an older commit, only those two PowerShell checks
+come from the calling workflow revision. Keep the candidate and Python
+archive verifier on the selected release source. A source that cannot
+pass either installed check cannot qualify.
 
 For qualification add `--pgo --source --verify` to the same command.
 The production binary is staged before inspection is enabled for tests,

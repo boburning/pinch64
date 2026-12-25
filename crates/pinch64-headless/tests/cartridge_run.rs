@@ -768,6 +768,83 @@ fn cpu_drawn_fields_report_the_declared_framebuffer() {
     );
 }
 
+/// `--memory-out` writes the bytes that the `--memory` digest covers. The
+/// guest's own fill says what they are.
+#[test]
+fn memory_out_writes_the_bytes_that_the_memory_digest_covers() {
+    let scratch = Scratch::new("memory-out");
+    let rom = scratch.file("green.z64", &green_image());
+    let out = scratch.0.join("framebuffer.bin");
+    let out_arg = out.to_str().unwrap();
+    let options = [
+        "--fields",
+        "3",
+        "--memory",
+        FRAMEBUFFER,
+        "--memory-out",
+        out_arg,
+    ];
+    let (output, json) = run_json(&rom, &options);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["memory_written"], true);
+    let bytes = std::fs::read(&out).unwrap();
+    assert_eq!(bytes.len(), 307_200);
+    assert_eq!(json["memory"][0]["sha256"], sha256_hex(&bytes));
+    let (_, plain) = run_json(&rom, &["--fields", "3", "--memory", FRAMEBUFFER]);
+    assert_eq!(plain["memory"], json["memory"]);
+    assert!(plain.get("memory_written").is_none());
+    assert_eq!(plain["state_digest"], json["state_digest"]);
+    // The bytes are the fill that the guest's listing stores.
+    assert_eq!(bytes, expected_framebuffer(false));
+
+    // An existing file is kept, and so the run does not start.
+    let (output, _) = run_json(&rom, &options);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(std::fs::read(&out).unwrap(), bytes);
+    // It needs exactly one range, and a range outside guest memory
+    // writes no file and fails the run.
+    let other = scratch.0.join("other.bin");
+    let other_arg = other.to_str().unwrap();
+    for arguments in [
+        &["--fields", "1", "--memory-out", other_arg][..],
+        &[
+            "--fields",
+            "1",
+            "--memory",
+            "0:4",
+            "--memory",
+            "4:4",
+            "--memory-out",
+            other_arg,
+        ],
+    ] {
+        let output = pinch64(
+            &[
+                &["cartridge", "run"][..],
+                arguments,
+                &[rom.to_str().unwrap()],
+            ]
+            .concat(),
+        );
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+    }
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--memory",
+            "0x10000000:4",
+            "--memory-out",
+            other_arg,
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert_eq!(json["memory_written"], false);
+    assert!(json["memory"][0]["sha256"].is_null());
+    assert!(!other.exists());
+}
+
 #[test]
 fn vi_memory_follows_each_field_origin_without_a_renderer() {
     const NEXT_ORIGIN: u32 = FB + 0x15;

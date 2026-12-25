@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, CardRisk, FrameUpdate, MenuCommand, Observation, Pending, Phase, Picture, Player,
-    Problem, RoomProblem, StateResult,
+    Problem, RewindStop, RoomProblem, StateResult,
 };
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -20,7 +20,7 @@ use slint::{
 
 use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
-use crate::{AppWindow, Intent, PictureScope, PictureSize, Question, Screen, video};
+use crate::{AppWindow, Intent, PictureScope, PictureSize, Question, Rewinding, Screen, video};
 
 mod artwork;
 mod away;
@@ -93,6 +93,8 @@ pub struct Desktop {
     focused: bool,
     game_focused: bool,
     awaiting_window: bool,
+    /// The gamepads open once Home has been drawn.
+    gamepads_due: bool,
     picking: bool,
     closing: bool,
     ending: bool,
@@ -214,6 +216,17 @@ impl Desktop {
     }
 
     pub fn connect(ui: &AppWindow, launch: Startup) -> std::io::Result<Rc<RefCell<Self>>> {
+        // Opening a game can initialize SDL and pump events. Keep its
+        // process-wide state on one test thread at a time. A room test
+        // can open both peers on that thread, so lock only once.
+        #[cfg(test)]
+        {
+            static SDL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            thread_local! {
+                static DEVICES: std::sync::MutexGuard<'static, ()> = SDL.lock().unwrap();
+            }
+            DEVICES.with(|_| ());
+        }
         if launch.portable {
             pinch64_player::adopt_portable(&launch.profile);
         }
@@ -246,6 +259,7 @@ impl Desktop {
             focused: false,
             game_focused: false,
             awaiting_window: launch.game.is_some(),
+            gamepads_due: true,
             picking: false,
             closing: false,
             ending: false,
@@ -648,6 +662,7 @@ impl Desktop {
         self.player
             .set_fast_forward(game && self.keys.fast_forward());
         self.player.set_slow_motion(game && self.keys.slow_motion());
+        self.player.set_rewind(game && self.keys.rewind());
         self.player.set_gameshark(game && self.keys.gameshark());
     }
 
@@ -658,6 +673,9 @@ impl Desktop {
 
     fn event(&mut self, ui: &AppWindow, event: &WindowEvent) -> EventResult {
         self.pointer_event(ui, event);
+        if self.gamepads_due && matches!(event, WindowEvent::RedrawRequested) {
+            self.ensure_timer(ui);
+        }
         match event {
             WindowEvent::RedrawRequested if self.awaiting_window => {
                 self.awaiting_window = false;
@@ -864,7 +882,11 @@ impl Desktop {
                 self.keyboard
                     .open(&self.player, &self.view, intent == Intent::Controls)
             }
-            Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio | Intent::Background
+            Intent::FastLimit
+            | Intent::SlowSpeed
+            | Intent::FastAudio
+            | Intent::Rewind
+            | Intent::Background
                 if self.speed_readable && self.row_saving.is_none() =>
             {
                 let speed = self.player.speed();
@@ -872,6 +894,7 @@ impl Desktop {
                     Intent::FastLimit => speed.next_fast_limit(),
                     Intent::SlowSpeed => speed.next_slow_speed(),
                     Intent::FastAudio => speed.toggle_fast_audio(),
+                    Intent::Rewind => speed.toggle_rewind(),
                     _ => speed.toggle_background(),
                 };
                 let accepted = self.player.change_speed(&self.profile, next);
@@ -1033,6 +1056,9 @@ impl Desktop {
     }
 
     fn observe(&mut self, ui: &AppWindow, devices: bool) {
+        if devices && std::mem::take(&mut self.gamepads_due) {
+            self.player.open_gamepads();
+        }
         let mut next = self.player.observe(devices);
         if next.problem == Problem::Worker {
             if self.view.problem != Problem::Worker {
@@ -1225,7 +1251,12 @@ impl Desktop {
         self.updates.observe();
         let home = self.view.phase == Phase::Home && self.view.pending == Pending::None;
         let interval = Duration::from_millis(if home && !self.diagnostics.working() {
-            250
+            // A gamepad moves through Home only while the window has the focus.
+            if self.focused && self.player.has_gamepad() {
+                16
+            } else {
+                250
+            }
         } else {
             8
         });
@@ -1378,6 +1409,17 @@ impl Desktop {
             fast_limit: i32::from(speed.fast_limit),
             slow_speed: i32::from(speed.slow_speed),
             fast_audio: speed.fast_audio,
+            rewind: speed.rewind,
+            rewinding: view
+                .rewind
+                .map_or(Rewinding::No, |rewind| match rewind.stopped {
+                    None => Rewinding::Back,
+                    Some(RewindStop::Off) => Rewinding::Off,
+                    Some(RewindStop::Oldest) => Rewinding::Oldest,
+                    Some(RewindStop::Progress) => Rewinding::Progress,
+                    Some(RewindStop::Failed) => Rewinding::Failed,
+                }),
+            rewound: view.rewind.map_or(0, |rewind| rewind.seconds as i32),
             background: speed.background,
             volume: view.volume.level().into(),
             muted: view.volume.muted(),

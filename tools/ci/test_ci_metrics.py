@@ -1,0 +1,237 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Small independent timelines. No GitHub access, logs or local CI runs."""
+
+import unittest
+from unittest.mock import Mock, patch
+
+import ci_metrics as metrics
+
+
+HEAD, SQUASH, TIP, OTHER = ("1" * 40, "2" * 40, "3" * 40, "4" * 40)
+RUN = dict(id=42, run_attempt=1, event="push", path=".github/workflows/ci.yml",
+           head_branch="main", head_repository={"node_id": "R_1"}, head_sha=TIP, created_at="2026-12-24T00:10:00Z",
+           status="completed", conclusion="success", pull_requests=[])
+PULL = dict(RUN, event="pull_request", head_branch="work")
+MERGE = dict(number=7, createdAt="2026-12-24T00:00:00Z", mergedAt="2026-12-24T00:09:00Z",
+             headRefName="work", headRefOid=HEAD, headRepository={"id": "R_1"}, mergeCommit={"oid": SQUASH})
+CONTRACT = ({"Select": {"Select native checks"}, "Native": {"Compare"}, "Required": {"Require"}},
+            {"Native"}, "Select")
+
+
+def job(number, name, end, step):
+    return dict(id=number, name=name, run_id=42, run_attempt=1, head_sha=TIP,
+                status="completed", conclusion="success", created_at="2026-12-24T00:10:06Z",
+                started_at="2026-12-24T00:10:08Z", completed_at=end,
+                steps=[dict(name=step, conclusion="success", completed_at=end)])
+
+
+SELECT = job(1, "Select", "2026-12-24T00:10:10Z", "Select native checks")
+NATIVE = job(2, "Native", "2026-12-24T00:10:40Z", "Compare")
+REQUIRED = dict(job(3, "Required", "2026-12-24T00:11:00Z", "Require"),
+                created_at="2026-12-24T00:10:40Z", started_at="2026-12-24T00:10:44Z")
+JOBS = [SELECT, NATIVE, REQUIRED]
+
+
+class Metrics(unittest.TestCase):
+    def test_linear_interpolation_and_censored_samples(self):
+        self.assertEqual(metrics.distribution([None]), {"n": 0})
+        self.assertEqual(metrics.distribution([None, 7]), {"n": 1, "p50": 7, "max": 7})
+        self.assertEqual(metrics.distribution(range(20)),
+                         {"n": 20, "p50": 9.5, "p90": 17.1, "p95": 18.05, "max": 19})
+        self.assertNotIn("p95", metrics.distribution(range(19)))
+
+    def test_trusted_workflow_is_readable(self):
+        expected, native, selector = metrics.ci_jobs()
+        self.assertIn("Required", expected.keys() - native)
+        self.assertIn(selector, expected.keys() - native)
+        self.assertTrue(native)
+
+    def test_main_uses_commands_in_force_at_the_time(self):
+        workflow = (metrics.ROOT / metrics.ci.CI).read_text(encoding="utf-8")
+        old = workflow.replace("End a room on a full disk", "Earlier persistence check")
+        with patch.object(metrics.subprocess, "check_output", return_value=old) as read:
+            commands, _, _ = metrics.ci_jobs(TIP)
+        self.assertEqual(read.call_args.args[0][-1], TIP + ":" + metrics.ci.CI)
+        self.assertIn("Earlier persistence check", commands["Tests"])
+        self.assertIn("End a room on a full disk", metrics.ci_jobs()[0]["Tests"])
+
+    def test_separate_queue_work_and_required_completion(self):
+        row = metrics.observe(RUN, JOBS, CONTRACT)
+        report = metrics.summary([row], [MERGE], [TIP, SQUASH])
+        data = report["workflows"]["push .github/workflows/ci.yml"]
+        self.assertEqual(data["queue_seconds"], {"n": 3, "p50": 2, "max": 4})
+        self.assertEqual(data["runner_seconds"], 50)
+        self.assertEqual(data["success_seconds"]["full"]["p50"], 60)
+        self.assertEqual(data["success_runner_seconds"]["full"]["p50"], 50)
+        self.assertEqual(report["merges"][0]["delay"], 120)
+
+    def test_shadow_is_only_a_pr_comparison(self):
+        step = dict(name="Shadow native checks: site", conclusion="success")
+        proposal = dict(SELECT, steps=SELECT["steps"] + [step])
+        row = metrics.observe(PULL, [proposal, NATIVE, REQUIRED], CONTRACT)
+        report = metrics.summary([row], [], [TIP])
+        self.assertEqual(report["shadow"], {"site": 1})
+        self.assertEqual(report["inspect"][0]["jobs"]["Native"], "success")
+        unused = dict(name="Shadow native checks: unknown", conclusion="skipped")
+        main = dict(SELECT, steps=SELECT["steps"] + [unused])
+        row = metrics.observe(RUN, [main, NATIVE, REQUIRED], CONTRACT)
+        self.assertNotIn("shadow", row)
+        self.assertEqual(row["completed_at"], REQUIRED["completed_at"])
+
+    def test_unknown_comparison_links_the_full_attempt_for_inspection(self):
+        marker = dict(name="Shadow native checks: unknown", conclusion="success")
+        scope = dict(SELECT, steps=SELECT["steps"] + [marker])
+        row = metrics.observe(PULL, [scope, NATIVE, REQUIRED], CONTRACT)
+        report = metrics.summary([row], [], [TIP])
+        self.assertEqual(row["completed_at"], REQUIRED["completed_at"])
+        self.assertEqual(report["shadow"], {"unknown": 1})
+        self.assertEqual([r["id"] for r in report["inspect"]], [PULL["id"]])
+
+    def test_absent_marker_can_be_investigated_on_older_workflows(self):
+        row = metrics.observe(PULL, JOBS, CONTRACT)
+        report = metrics.summary([row], [], [TIP])
+        self.assertEqual(report["shadow"], {"absent": 1})
+        self.assertEqual([r["id"] for r in report["inspect"]], [PULL["id"]])
+
+    def test_skipped_marker_is_not_a_tool_proposal(self):
+        marker = dict(name="Shadow native checks: tool", conclusion="skipped")
+        scope = dict(SELECT, steps=SELECT["steps"] + [marker])
+        row = metrics.observe(PULL, [scope, NATIVE, REQUIRED], CONTRACT)
+        self.assertEqual(metrics.summary([row], [], [TIP])["shadow"], {"ambiguous": 1})
+        self.assertIsNone(row["completed_at"])
+
+    def test_only_established_scope_can_skip_native_work(self):
+        skipped = dict(NATIVE, conclusion="skipped", steps=[])
+        for label in ("site", "tool", "unknown", "full", "existing"):
+            marker = dict(name="Shadow native checks: " + label, conclusion="success")
+            row = metrics.observe(PULL, [dict(SELECT, steps=SELECT["steps"] + [marker]), skipped, REQUIRED], CONTRACT)
+            if label == "existing":
+                self.assertEqual(row["scope"], "reduced")
+                self.assertEqual(row["work"], 18)
+            else:
+                self.assertIsNone(row["completed_at"])
+                self.assertIn("limit", row)
+        duplicate = dict(SELECT, steps=[dict(name="Shadow native checks: tool", conclusion="success")] * 2)
+        self.assertIsNone(metrics.observe(PULL, [duplicate, NATIVE, REQUIRED], CONTRACT)["completed_at"])
+
+    def test_partial_or_malformed_observations_never_cover_a_merge(self):
+        for jobs in ([], JOBS[:2], JOBS + [dict(NATIVE, id=4)], [SELECT, REQUIRED],
+                     [SELECT, dict(NATIVE, steps=[]), REQUIRED],
+                     [SELECT, dict(NATIVE, completed_at="2026-12-24T01:00:00Z"), REQUIRED],
+                     [SELECT, NATIVE, dict(REQUIRED, steps=[
+                         dict(name="Set up job", conclusion="success"),
+                         dict(name="Require", conclusion="skipped")])],
+                     [SELECT, dict(NATIVE, conclusion="failure"), REQUIRED],
+                     [SELECT, NATIVE, dict(REQUIRED, status="queued")],
+                     [SELECT, NATIVE, dict(REQUIRED, conclusion="skipped")],
+                     [SELECT, NATIVE, dict(REQUIRED, completed_at=None)]):
+            with self.subTest(jobs=jobs):
+                row = metrics.observe(RUN, jobs, CONTRACT)
+                self.assertIn("limit", row)
+                self.assertEqual(next(metrics.deliveries([row], [MERGE], [TIP, SQUASH]))["coverage"],
+                                 "pending")
+        for wrong in (dict(run_id=43), dict(run_attempt=2), dict(head_sha=OTHER)):
+            with self.assertRaises(ValueError):
+                metrics.observe(RUN, [SELECT, NATIVE, dict(REQUIRED, **wrong)], CONTRACT)
+
+    def test_failed_step_precedes_required_but_cancelled_work_is_distinct(self):
+        # Elapsed times from 51653991056 and 51658357453, shifted to this fixture.
+        for stamp, end, expected, gap in (
+            ("2026-12-24T00:10:35Z", "2026-12-24T00:24:29Z", 35, 834),
+            ("2026-12-24T00:11:14Z", "2026-12-24T00:25:24Z", 74, 850),
+        ):
+            failed = dict(NATIVE, conclusion="failure", completed_at=stamp, steps=[
+                dict(name="Lint", conclusion="failure", completed_at=stamp)])
+            last = dict(REQUIRED, conclusion="failure", completed_at=end)
+            row = metrics.observe(dict(RUN, conclusion="failure"), [SELECT, failed, last], CONTRACT)
+            self.assertEqual(row["first_failure"],
+                             dict(job=2, step="Lint", seconds=expected, to_last_job=gap))
+            self.assertIsNone(row["completed_at"])
+        stopped = metrics.observe(dict(RUN, conclusion="cancelled"), JOBS, CONTRACT)
+        self.assertNotIn("first_failure", stopped)
+        self.assertIsNone(stopped["completed_at"])
+        self.assertEqual(next(metrics.workflows([stopped]))[1]["cancelled_run_seconds"], 50)
+
+    def test_rerun_execution_counts_without_a_misleading_first_attempt_time(self):
+        row = metrics.observe(dict(RUN, run_attempt=2),
+                              JOBS + [dict(REQUIRED, id=4, run_attempt=2)], CONTRACT)
+        self.assertEqual(row["work"], 66)
+        self.assertIsNone(row["completed_at"])
+        self.assertEqual(row["limit"], "rerun")
+
+    def test_windows_candidate_is_not_a_development_or_no_work_sample(self):
+        run = dict(RUN, path=".github/workflows/windows-player.yml", event="pull_request")
+        candidate = job(1, "Stage", REQUIRED["completed_at"],
+                        "Test the controls and rebuild the profile-guided Windows player from offline source")
+        dev = job(2, "Stage", NATIVE["completed_at"], "Build and test the Windows development player")
+        no_work = job(3, "Stage", SELECT["completed_at"], "No Windows player changes")
+        rows = [metrics.observe(run, jobs, CONTRACT)
+                for jobs in ([candidate], [dev], [no_work], [dev, candidate], [NATIVE])]
+        data = next(metrics.workflows(rows))[1]
+        self.assertEqual({k: v["p50"] for k, v in data["success_seconds"].items()},
+                         {"candidate": 60, "development": 40, "no player work": 10})
+        self.assertEqual(data["limits"]["unclear Windows player mode"], 2)
+
+    def test_ancestry_and_first_completion_are_independent_of_queue_order(self):
+        green = metrics.observe(RUN, JOBS, CONTRACT)
+        older = dict(green, head_sha=OTHER, completed_at="2026-12-24T00:10:00Z")
+        exact = dict(green, head_sha=SQUASH, completed_at="2026-12-24T00:12:00Z")
+        for rows in ([older, exact, green], [green, older, exact]):
+            d = next(metrics.deliveries(rows, [MERGE], [TIP, SQUASH, OTHER]))
+            self.assertEqual((d["coverage"], d["tested"], d["delay"]), ("descendant", TIP, 120))
+        d = next(metrics.deliveries([exact], [MERGE], [TIP, SQUASH]))
+        self.assertEqual((d["coverage"], d["delay"]), ("exact", 180))
+        for rows in ([older], [green, green], [dict(green, event="pull_request")],
+                     [dict(green, head_branch="other")], [dict(green, completed_at=None)]):
+            d = next(metrics.deliveries(rows, [MERGE], [TIP, SQUASH]))
+            self.assertEqual(d["coverage"], "pending")
+            self.assertNotIn("delay", d)
+
+    def test_pr_wait_and_residual_require_a_unique_success_before_merge(self):
+        row = dict(metrics.observe(RUN, JOBS, CONTRACT), event="pull_request", head_sha=HEAD,
+                   head_branch="work", created_at="2026-12-24T00:01:00Z",
+                   completed_at="2026-12-24T00:03:00Z")
+        platform = dict(row, path="player.yml", completed_at="2026-12-24T00:08:00Z")
+        d = next(metrics.deliveries([platform, row], [MERGE], [TIP]))
+        self.assertEqual((d["lead"], d["observed"], d["residual"]), (540, 420, 60))
+        self.assertFalse(d["linked"])
+        for rows in ([row, row], [platform], [row, dict(platform, completed_at=None)],
+                     [dict(row, head_repo="R_fork")], [dict(row, head_repo=None)],
+                     [row, dict(platform, completed_at="2026-12-24T00:10:00Z")],
+                     [dict(row, same_head_prs=[(8, "main")])], [dict(row, head_sha=OTHER)]):
+            self.assertNotIn("residual", next(metrics.deliveries(rows, [MERGE], [TIP])))
+
+    def test_changed_or_truncated_pagination_aborts(self):
+        page = dict(total_count=2, workflow_runs=[dict(id=1)])
+        api = Mock()
+        for second in (page, dict(page, total_count=3), dict(page, workflow_runs=[])):
+            api.get.side_effect = [page, second]
+            with self.assertRaises((RuntimeError, ValueError)):
+                metrics.read_runs(api, "pull_request", "range")
+        api.get.side_effect = [dict(page, total_count=1000)]
+        with self.assertRaises(ValueError):
+            metrics.read_runs(api, "pull_request", "range")
+
+    def test_read_only_main_window_uses_the_resolved_tip(self):
+        api = Mock()
+        api.get.side_effect = [
+            {"object": {"sha": TIP}},
+            dict(total_count=1, workflow_runs=[dict(RUN, repository={"full_name": "boburning/pinch64"})]),
+            dict(total_count=len(JOBS), jobs=JOBS),
+        ]
+        with patch.object(metrics, "ci_jobs", return_value=CONTRACT) as contract, patch.object(
+            metrics.subprocess, "check_output", side_effect=[TIP + "\n" + SQUASH + "\n", b"[]"],
+        ) as command:
+            result = metrics.collect(api, "date-range", main_only=True)
+        self.assertEqual(result["main_tip"], TIP)
+        contract.assert_called_with(TIP)
+        self.assertEqual(command.call_args_list[0].args[0][-2:], ["--first-parent", TIP])
+        self.assertIn("merged:date-range", command.call_args_list[1].args[0])
+        self.assertEqual([call.args[0] for call in api.get.call_args_list], [
+            "git/ref/heads/main", "actions/runs?event=push&branch=main&created=date-range&per_page=100&page=1",
+            "actions/runs/42/jobs?filter=all&per_page=100",
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()

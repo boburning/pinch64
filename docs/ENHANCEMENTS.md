@@ -31,7 +31,7 @@ work can proceed without closing every parent or qualifying every future host.
 | Fast-forward and slow motion | [M4-04 / #11](https://github.com/boburning/pinch64/issues/11) and [M4-09 / #370](https://github.com/boburning/pinch64/issues/370), later optional slices | Deliberate host speed controls with hold/toggle/reset, clear effective speed and an explicit audio policy. Their addition does not gate M4 or beta. The Slint player has fast-forward (Tab hold, Shift+Tab toggle, Back with the right trigger) with optional pitch-preserving sound (muted by default), measured speed and a pause-menu limit (unlimited by default), and muted slow motion at a chosen 25–75% speed (F8 hold, Shift+F8 toggle, Back with the left trigger), with both keys rebindable in the Keyboard panel and both pad shortcuts in the Gamepads panel ([player](../crates/pinch64-player/README.md#fast-forward-and-slow-motion)). |
 | Controller conveniences | [M4-02 / #35](https://github.com/boburning/pinch64/issues/35); deeper access in [M6-23 / #423](https://github.com/boburning/pinch64/issues/423) | Existing modern-pad/keyboard defaults, all C-buttons, stick range/deadzones, remapping, rumble, per-port ownership and reconnect; evaluate additional aiming mappings separately. |
 | Save states and resume | [M4-03 / #36](https://github.com/boburning/pinch64/issues/36), presented by M4-09 | Existing safe state/save actions and compatible continuation; optional history, thumbnails or automatic resume follow their own storage and recovery evidence. |
-| Rewind and run-ahead | [M4-07 / #37](https://github.com/boburning/pinch64/issues/37), conditional experiment | Adopt, narrow, defer or reject after actual renderer-backed restore, side-effect containment and useful recovery/latency results. |
+| Rewind and run-ahead | [M4-07 / #37](https://github.com/boburning/pinch64/issues/37), rewind adopted, run-ahead a conditional experiment | Adopt, narrow, defer or reject after actual renderer-backed restore, side-effect containment and useful recovery/latency results. |
 | Frame advance and input movies | [M6-21 / #421](https://github.com/boburning/pinch64/issues/421) | Explicit guest-boundary stepping and deterministic replay with first divergence and isolated effects. |
 | Frame interpolation, HDR and VRR-specific claims | M6-20 later independent evaluations | A bounded experiment for the actual renderer/display path; report visual, pacing, latency and resource results before adoption. |
 
@@ -300,8 +300,11 @@ keeps where each of the last eight games, and each game with cheats, ended, by t
 delaying progress, and the pause menu offers to continue from there.
 Optional thumbnails/history and resuming without being asked need bounded
 retention, interrupted-write/recovery and compatibility evidence; they must not
-turn an incompatible snapshot into loss of ordinary progress. Rewind/run-ahead
-stay conditional under M4-07, with confirmed save/rumble/audio effects and
+turn an incompatible snapshot into loss of ordinary progress. The Slint player
+also offers rewind, off by default: it keeps a snapshot for each of the last 30
+seconds of play in memory and goes back through them while a key is held, never
+past newer progress. Run-ahead
+stays conditional under M4-07, with confirmed save/rumble/audio effects and
 external-read constraints. Frame advance and movies remain M6-21; define the
 guest observation boundary rather than treating a UI redraw as a game frame.
 The Slint player's first frame-advance control holds timed play on F9 and

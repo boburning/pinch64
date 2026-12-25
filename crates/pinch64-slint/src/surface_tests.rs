@@ -1189,7 +1189,7 @@ fn gamepad_shortcuts(ui: &AppWindow) {
     ]
     .into();
     let mut sources = (0..14).collect::<Vec<i32>>();
-    sources.extend([16, 2, 9, 8, 15, 14, 1]);
+    sources.extend([16, 2, 9, 8, 15, 14, 1, 6]);
     let controls = GamepadView {
         showing: true,
         key: key.clone(),
@@ -1217,6 +1217,11 @@ fn gamepad_shortcuts(ui: &AppWindow) {
         ..controls.clone()
     });
     button(ui, "Next state slot · Back + Left face button");
+    ui.set_gamepads(GamepadView {
+        commands: commands(GamepadAction::Choose, &[21]),
+        ..controls.clone()
+    });
+    button(ui, "Rewind · Back + D-pad left");
     let mut used = vec![-1; 17];
     used[16] = 14;
     used[15] = 18;
@@ -2614,7 +2619,7 @@ fn quick_state_keys_and_notice() {
     guide.keys = slint::ModelRc::new(slint::VecModel::from(
         std::iter::repeat_n("", 18)
             .chain([
-                "<", "Tab", "F8", "F2", "F1", "F9", "F10", "F11", "F7", "F3", "F4", "F5", "F6",
+                "<", "Tab", "F8", "F2", "F1", "F9", "F10", "F11", "F7", "F3", "F4", "F5", "F6", "`",
             ])
             .map(slint::SharedString::from)
             .collect::<Vec<_>>(),
@@ -2630,6 +2635,7 @@ fn quick_state_keys_and_notice() {
         "F11 or Alt+Enter switches fullscreen.",
         "Hold Left with the stick keys to tilt the stick only half way, for example to walk.",
         "Hold Tab to fast-forward or F8 for slow motion. Press Shift with either key to toggle it.",
+        "Hold ` to go back through the last 30 seconds. Turn on Rewind in the pause menu first. It uses up to about 400 MB of memory. It never goes back past a save the game has made.",
         "Hold F7 as the GameShark button. Only cheats made for that button use it.",
     ] {
         assert!(shown(&ui, line), "{line}");
