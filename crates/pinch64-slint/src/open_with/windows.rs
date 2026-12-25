@@ -3,9 +3,9 @@
 //! This program under `Applications` in the account's part of the registry,
 //! with the types it supports. Windows then has it under "Open with".
 //!
-//! A name in a type's `OpenWithProgids` would do that too. But then Windows
-//! asks at every double-click which application to use, even where another one
-//! was the default. This way the other one goes on opening its files, and the
+//! A name in a type's `OpenWithProgids` would do that too. But where another
+//! application was the default, Windows then asks at every double-click which
+//! one to use. This way the other one goes on opening its files, and the
 //! default is up to whoever uses the account.
 
 use std::path::Path;
