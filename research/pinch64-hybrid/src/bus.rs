@@ -3,7 +3,7 @@
 //! Bus logs in files. `pinch64_core::flat::BusLog` says what they hold.
 
 use crate::{Hybrid, Options};
-use pinch64_core::flat::{BusLog, Position, Replay};
+use pinch64_core::flat::{BusLog, BusLogSummary, Replay, Replayed};
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::path::Path;
@@ -31,15 +31,42 @@ pub fn log_from_environment() -> Result<Option<BusLog>, String> {
     Ok(Some(BusLog::new(Box::new(sink))))
 }
 
-/// What a replay that matched everywhere went through.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Matched {
-    pub checkpoints: u64,
-    pub at: Position,
+fn hex(digest: [u8; 32]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What identifies a recording, as one line of JSON. Keep it apart from the
+/// log: a replay of a log that was cut or begins again cannot tell by itself.
+pub fn identity(summary: &BusLogSummary) -> String {
+    line(
+        summary.at.retired,
+        summary.at.faults,
+        summary.starts,
+        summary.checkpoints,
+        &hex(summary.sha256),
+    )
+}
+
+/// The same for what a replay went through.
+pub fn replayed(replayed: &Replayed) -> String {
+    line(
+        replayed.at.retired,
+        replayed.at.faults,
+        replayed.starts,
+        replayed.checkpoints,
+        &replayed.sha256.map(hex).unwrap_or_default(),
+    )
+}
+
+fn line(retired: u64, faults: u64, starts: u64, checkpoints: u64, sha256: &str) -> String {
+    format!(
+        "{{\"format\":\"pinch64-bus-log\",\"version\":1,\"retired\":{retired},\"faults\":{faults},\"starts\":{starts},\"checkpoints\":{checkpoints},\"sha256\":\"{sha256}\"}}"
+    )
 }
 
 /// Replay the log at `path` with the engine that the environment asks for.
-pub fn replay(path: &Path) -> Result<Matched, String> {
+/// With the `expected` identity of its recording, anything else fails.
+pub fn replay(path: &Path, expected: Option<&str>) -> Result<Replayed, String> {
     let file = File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let options = Options::from_environment().unwrap_or_default();
     let mut replay = Replay::new(
@@ -47,16 +74,17 @@ pub fn replay(path: &Path) -> Result<Matched, String> {
         Box::new(Hybrid::new(options)),
     )
     .map_err(|why| why.to_string())?;
-    let mut checkpoints = 0;
     while replay
         .next_checkpoint()
         .map_err(|why| why.to_string())?
         .is_some()
-    {
-        checkpoints += 1;
+    {}
+    let found = replay.replayed();
+    match expected {
+        Some(expected) if expected.trim() != replayed(&found) => Err(format!(
+            "every checkpoint matches, but this is not the recording: {}",
+            replayed(&found)
+        )),
+        _ => Ok(found),
     }
-    Ok(Matched {
-        checkpoints,
-        at: replay.position(),
-    })
 }

@@ -2078,7 +2078,18 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
         if let Some(log) = session.detach_bus_log() {
             match log.finish() {
-                Ok(summary) => eprintln!("bus log: {summary:?}"),
+                Ok(summary) => {
+                    eprintln!("bus log: {summary:?}");
+                    let identity = pinch64_hybrid::bus::identity(&summary);
+                    match std::env::var_os("PINCH64_BUS_LOG_IDENTITY") {
+                        None => eprintln!("bus log identity: {identity}"),
+                        Some(path) => {
+                            if let Err(error) = std::fs::write(&path, identity + "\n") {
+                                problems.push(format!("PINCH64_BUS_LOG_IDENTITY: {error}"));
+                            }
+                        }
+                    }
+                }
                 Err(error) => problems.push(format!("PINCH64_BUS_LOG: {error}")),
             }
         }

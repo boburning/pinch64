@@ -730,7 +730,12 @@ impl Machine {
             #[cfg(feature = "flat-runtime")]
             if self.flat_engaged() && self.cop0.as_ref().is_some_and(Cop0::cop1_usable) {
                 let fcsr = self.cop1.registers_and_fcsr().1;
-                *fcsr = flat::without_inexact(instruction, before, *fcsr);
+                let kept = flat::without_inexact(instruction, before, *fcsr);
+                let dropped = kept != *fcsr;
+                *fcsr = kept;
+                if dropped && let Some(flat) = self.flat.as_mut() {
+                    flat.count_inexact();
+                }
             }
             flow
         };

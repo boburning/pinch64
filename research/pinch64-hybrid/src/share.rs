@@ -8,11 +8,16 @@
 //!   `one_at_a_time` ran in the form that checks the time at each instruction.
 //!   A likely branch that is not taken can count twice in that one number;
 //! * `stepped_inside` took the core's reference step at an address that a
-//!   compiled function holds: a device access, a COP0 instruction or a refused
-//!   floating-point case;
+//!   compiled function holds. `stepped_inside_by_cause` splits it by what the
+//!   instruction is: a load or store, which is a device access in all but rare
+//!   cases, a COP0 instruction, a floating-point operation or anything else;
 //! * `stepped_outside` took it elsewhere;
-//! * `interpreted` is the rest.
+//! * `interpreted` is the rest. It includes what ran at the address of a
+//!   function that did not match RDRAM or was entered other than by a transfer.
+//!   Compare with `map_share.py` on a retire record for how much that is.
 //!
+//! `inexact_dropped` counts floating-point reference steps whose Inexact this
+//! contract keeps out of FCSR.
 //! Laps of a branch to itself do not retire, so they are in none of these.
 //! `functions` has a row for each function that ran: its address, its size in
 //! bytes, a digest of its words in the plan, and its `compiled` and
@@ -22,12 +27,29 @@ use crate::{Hybrid, cache::digest};
 use pinch64_core::flat::{FlatStats, Position};
 use std::fmt::Write;
 
+pub(crate) const CAUSES: [&str; 4] = ["load_or_store", "cop0", "floating_point", "other"];
+
+/// The index in [`CAUSES`] of an instruction that took a reference step.
+pub(crate) fn cause(word: u32) -> usize {
+    match word >> 26 {
+        0x1a | 0x1b | 0x20..=0x2e | 0x30..=0x3f => 0,
+        0x10 => 1,
+        0x11 => 2,
+        _ => 3,
+    }
+}
+
 /// The report for `PINCH64_HYBRID_SHARE=FILE`.
 pub fn report(engine: &Hybrid, stats: &FlatStats, at: Position) -> String {
     let (mut functions, mut inside) = (String::new(), 0);
     let mut compiled = 0;
+    let mut causes = [0; CAUSES.len()];
     if let Some(code) = &engine.code {
-        for ((prepared, &ran), &steps) in code.regions.iter().zip(&code.ran).zip(&code.steps) {
+        for ((prepared, &ran), by_cause) in code.regions.iter().zip(&code.ran).zip(&code.steps) {
+            let steps: u64 = by_cause.iter().sum();
+            for (sum, count) in causes.iter_mut().zip(by_cause) {
+                *sum += count;
+            }
             if ran + steps == 0 {
                 continue;
             }
@@ -50,6 +72,7 @@ pub fn report(engine: &Hybrid, stats: &FlatStats, at: Position) -> String {
             "{{\"format\":\"pinch64-native-share\",\"version\":1,",
             "\"retired\":{},\"faults\":{},\"compiled\":{},\"one_at_a_time\":{},",
             "\"stepped_inside\":{},\"stepped_outside\":{},\"interpreted\":{},",
+            "\"stepped_inside_by_cause\":{{{}}},\"inexact_dropped\":{},",
             "\"functions\":[\n{}\n]}}\n"
         ),
         at.retired,
@@ -59,6 +82,13 @@ pub fn report(engine: &Hybrid, stats: &FlatStats, at: Position) -> String {
         inside,
         at.retired - stats.burst_instructions - inside,
         counters.interpreted,
+        CAUSES
+            .iter()
+            .zip(causes)
+            .map(|(name, count)| format!("\"{name}\":{count}"))
+            .collect::<Vec<_>>()
+            .join(","),
+        stats.inexact_dropped,
         functions,
     )
 }

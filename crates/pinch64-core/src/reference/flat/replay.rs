@@ -19,6 +19,20 @@ pub struct Replay {
     machine: Machine,
     /// Nothing ran since the last checkpoint.
     checked: bool,
+    replayed: Replayed,
+}
+
+/// What a replay went through. A log is whole and consistent by itself even
+/// if it is short or begins again where it should not. Compare these with what
+/// the recording said, kept apart from the log.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Replayed {
+    pub at: Position,
+    /// Times that the log gave a new state, the first one included.
+    pub starts: u64,
+    pub checkpoints: u64,
+    /// SHA-256 of the whole log, once its end is reached.
+    pub sha256: Option<[u8; 32]>,
 }
 
 impl Replay {
@@ -59,11 +73,19 @@ impl Replay {
         Ok(Self {
             machine,
             checked: true,
+            replayed: Replayed::default(),
         })
     }
 
     pub fn position(&self) -> Position {
         self.machine.flat_position()
+    }
+
+    pub fn replayed(&self) -> Replayed {
+        Replayed {
+            at: self.position(),
+            ..self.replayed
+        }
     }
 
     /// The CPU as replayed. Its time means nothing.
@@ -104,6 +126,7 @@ impl Replay {
                     return Err(Mismatch::Damaged("a new state with no checkpoint".into()));
                 }
                 self.apply()?;
+                self.replayed.starts += 1;
             } else if at < to && at.retired <= to.retired && at.faults <= to.faults {
                 self.checked = false;
                 self.run_toward(to)?;
@@ -121,6 +144,7 @@ impl Replay {
                 return if !self.checked {
                     Err(Mismatch::Damaged("an end with no checkpoint".into()))
                 } else if checkpoints == machine.feed().checkpoints {
+                    self.replayed.sha256 = Some(machine.feed().finish()?);
                     Ok(None)
                 } else {
                     Err(Mismatch::Damaged(format!("{checkpoints} checkpoints said")))
@@ -128,6 +152,7 @@ impl Replay {
             } else {
                 self.checked = self.apply()?;
                 if self.checked {
+                    self.replayed.checkpoints += 1;
                     return Ok(Some(at));
                 }
             }

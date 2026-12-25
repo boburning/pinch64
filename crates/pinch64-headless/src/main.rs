@@ -238,7 +238,13 @@ enum CartridgeAction {
     /// without devices, and compare the state at each of its checkpoints.
     /// PINCH64_HYBRID and its settings choose the engine, as for a run.
     #[cfg(feature = "hybrid")]
-    BusReplay { log: PathBuf },
+    BusReplay {
+        log: PathBuf,
+        /// Fail unless the log is the recording whose `bus log identity` line
+        /// this file holds, with its restarts, checkpoints and final position.
+        #[arg(long)]
+        identity: Option<PathBuf>,
+    },
     /// Research only: compile the functions of a plan that
     /// research/pinch64-hybrid/tools/native_plan.py made into this directory,
     /// for PINCH64_HYBRID=native and PINCH64_HYBRID_FUNCTIONS=DIRECTORY.
@@ -850,12 +856,17 @@ fn main() -> ExitCode {
                         ExitCode::SUCCESS
                     }),
                 #[cfg(feature = "hybrid")]
-                CartridgeAction::BusReplay { log } => {
-                    pinch64_hybrid::bus::replay(&log).map(|matched| {
-                        println!("{matched:?}");
-                        ExitCode::SUCCESS
+                CartridgeAction::BusReplay { log, identity } => identity
+                    .map(|path| {
+                        std::fs::read_to_string(&path)
+                            .map_err(|error| format!("{}: {error}", path.display()))
                     })
-                }
+                    .transpose()
+                    .and_then(|identity| pinch64_hybrid::bus::replay(&log, identity.as_deref()))
+                    .map(|found| {
+                        println!("{}", pinch64_hybrid::bus::replayed(&found));
+                        ExitCode::SUCCESS
+                    }),
                 CartridgeAction::Inspect { image } => {
                     inspect_cartridge(&image).map(|()| ExitCode::SUCCESS)
                 }

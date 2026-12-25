@@ -60,7 +60,7 @@ use super::*;
 pub(crate) mod bus;
 mod replay;
 pub use bus::{BusLog, BusLogSummary, Divergence, Mismatch, Position};
-pub use replay::Replay;
+pub use replay::{Replay, Replayed};
 
 /// The timing parameters under test, one set of values for every title.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -245,8 +245,9 @@ pub trait FlatEngine: Send {
     fn learned_rsp(&mut self) -> Vec<crate::RspProgram> {
         Vec::new()
     }
-    /// The instruction at `pc` retired in a reference step. Host attribution.
-    fn stepped(&mut self, _pc: u64) {}
+    /// The instruction at `pc`, with this word if it is in RDRAM, retired in a
+    /// reference step. Host attribution.
+    fn stepped(&mut self, _pc: u64, _word: u32) {}
     /// Whether steady DPC_CURRENT poll laps pass without running. Guest
     /// state is the same either way, so refusing is only for comparing.
     fn pass_polls(&self) -> bool {
@@ -268,6 +269,9 @@ pub struct FlatStats {
     pub steps: u64,
     /// Reference steps by primary opcode.
     pub step_opcodes: [u64; 64],
+    /// Reference steps of floating-point operations whose Inexact was kept out
+    /// of FCSR. The engine's own are not counted, since it never finds out.
+    pub inexact_dropped: u64,
     pub idle_ticks: u64,
     pub slices: u64,
     pub rsp_words: u64,
@@ -295,6 +299,7 @@ impl Default for FlatStats {
             stalls: 0,
             steps: 0,
             step_opcodes: [0; 64],
+            inexact_dropped: 0,
             idle_ticks: 0,
             slices: 0,
             rsp_words: 0,
@@ -459,6 +464,10 @@ pub(crate) struct Flat {
 }
 
 impl Flat {
+    pub(super) fn count_inexact(&mut self) {
+        self.stats.inexact_dropped += 1;
+    }
+
     fn direct_map(ram_bytes: usize) -> Box<[u32]> {
         let mut map = vec![UNFILLED | NO_READ | NO_WRITE; PAGES].into_boxed_slice();
         for page in 0..0x20000 {
@@ -1058,7 +1067,7 @@ impl Machine {
     /// that it takes.
     fn step_flat(&mut self) -> Result<Step, ExecutionExit> {
         let pc = self.cpu.pc.0;
-        self.count_flat_step(pc);
+        let word = self.count_flat_step(pc);
         self.begin_logged_step();
         let stepped = self.step::<false, false>(None).map_err(|exit| {
             if let ExecutionExit::AddressError { address, access } = exit
@@ -1077,7 +1086,7 @@ impl Machine {
             Ok(Step::Retired { .. }) => {
                 position.retired += 1;
                 if let Some(engine) = self.flat.as_mut().and_then(|flat| flat.engine.as_mut()) {
-                    engine.stepped(pc);
+                    engine.stepped(pc, word);
                 }
             }
             Err(exit) if delivered(exit) => position.faults += 1,
@@ -1374,12 +1383,14 @@ impl Machine {
         Some(u32::from_be_bytes(*bytes))
     }
 
-    fn count_flat_step(&mut self, pc: u64) {
+    /// Returns the word at `pc`, or 0 if it is not in RDRAM.
+    fn count_flat_step(&mut self, pc: u64) -> u32 {
         let word = self.flat_word(pc).unwrap_or(0);
         if let Some(flat) = self.flat.as_mut() {
             flat.stats.steps += 1;
             flat.stats.step_opcodes[(word >> 26) as usize] += 1;
         }
+        word
     }
 }
 

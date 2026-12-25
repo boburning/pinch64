@@ -276,7 +276,7 @@ struct Code {
     /// Instructions that each region ran, and those in it that took the core's
     /// reference step.
     ran: Vec<u64>,
-    steps: Vec<u64>,
+    steps: Vec<[u64; share::CAUSES.len()]>,
     counters: Counters,
 }
 
@@ -537,7 +537,7 @@ impl Code {
             state: State::Stale,
         });
         self.ran.push(0);
-        self.steps.push(0);
+        self.steps.push(Default::default());
         self.counters.regions_installed += 1;
     }
 
@@ -621,7 +621,7 @@ impl Code {
     }
 
     /// Credit a reference step at `pc` to the region that holds it.
-    fn stepped(&mut self, pc: u64) {
+    fn stepped(&mut self, pc: u64, word: u32) {
         let at = (pc as u32).wrapping_sub(0x8000_0000) as usize / 4;
         let mut node = if pc as i32 as u64 == pc {
             self.entries.get(at).copied().unwrap_or(0)
@@ -631,7 +631,7 @@ impl Code {
         while node != 0 {
             let Node { region, next } = self.nodes[node as usize - 1];
             if self.regions[region as usize].state == State::Matched {
-                self.steps[region as usize] += 1;
+                self.steps[region as usize][share::cause(word)] += 1;
                 return;
             }
             node = next;
@@ -960,11 +960,11 @@ impl FlatEngine for Hybrid {
         }
     }
 
-    fn stepped(&mut self, pc: u64) {
+    fn stepped(&mut self, pc: u64, word: u32) {
         if self.options.functions.is_some()
             && let Some(code) = &mut self.code
         {
-            code.stepped(pc);
+            code.stepped(pc, word);
         }
     }
 

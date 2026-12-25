@@ -248,11 +248,14 @@ pub struct BusLogSummary {
     pub device_bytes: u64,
     pub starts: u64,
     pub checkpoints: u64,
+    /// SHA-256 of all of it.
+    pub sha256: [u8; 32],
 }
 
 /// A log being written. See the module notes.
 pub struct BusLog {
     sink: Box<dyn Write + Send>,
+    whole: Sha256,
     digest: Sha256,
     /// Whether the log has the state that the guest goes on from.
     started: bool,
@@ -267,6 +270,7 @@ impl BusLog {
     pub fn new(sink: Box<dyn Write + Send>) -> Self {
         let mut log = Self {
             sink,
+            whole: Sha256::new(),
             digest: Sha256::new(),
             started: false,
             pages: Pages::default(),
@@ -283,6 +287,7 @@ impl BusLog {
         if self.failed.is_none() {
             self.failed = self.sink.write_all(bytes).err();
             self.summary.bytes += bytes.len() as u64;
+            self.whole.update(bytes);
         }
     }
 
@@ -304,6 +309,7 @@ impl BusLog {
             log: std::mem::take(&mut self.digest).finalize().into(),
         };
         self.write(self.summary.at, &end);
+        self.summary.sha256 = std::mem::take(&mut self.whole).finalize().into();
         match self.failed.take() {
             Some(error) => Err(error),
             None => self.sink.flush().map(|()| self.summary),
@@ -405,6 +411,8 @@ impl std::error::Error for Divergence {}
 /// A log being read.
 pub(crate) struct Feed {
     source: Box<dyn Read + Send>,
+    /// Of every byte read.
+    whole: Sha256,
     digest: Sha256,
     pub(super) head: Option<(Position, Entry)>,
     /// Page hashes that the log gives, and the replay's own.
@@ -429,6 +437,7 @@ impl Feed {
         }
         let mut feed = Self {
             source,
+            whole: Sha256::new_with_prefix(header),
             digest: Sha256::new(),
             head: None,
             logged: Vec::new(),
@@ -472,7 +481,18 @@ impl Feed {
         }
         self.digest.update(length);
         self.digest.update(&payload);
+        self.whole.update(length);
+        self.whole.update(&payload);
         Ok(self.head.replace(entry))
+    }
+
+    /// At the end of the log, make sure of it. Returns the digest of all of it.
+    pub(super) fn finish(&mut self) -> Result<[u8; 32], Mismatch> {
+        match self.source.read(&mut [0]) {
+            Ok(0) => Ok(self.whole.clone().finalize().into()),
+            Ok(_) => Err(Mismatch::Damaged("bytes after the end".into())),
+            Err(error) => Err(Mismatch::Damaged(error.to_string())),
+        }
     }
 
     /// The input that the instruction under way asks for, if the log has one
