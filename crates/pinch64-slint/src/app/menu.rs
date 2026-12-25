@@ -63,6 +63,10 @@ fn press(ui: &AppWindow, key: Key) {
 /// action can synchronously present a different menu. End the batch there.
 pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands: Vec<MenuCommand>) {
     for command in commands {
+        // A room's page stays in use while the room connects.
+        let connecting = (phase, pending) == (Phase::Home, Pending::Opening)
+            && ui.get_room().step != crate::RoomStep::Closed;
+        let pending = if connecting { Pending::None } else { pending };
         // The room menu covers a game that goes on. Home moves the same way.
         let phase = if ui.get_room().menu || (phase, pending) == (Phase::Home, Pending::None) {
             Phase::Paused
@@ -93,9 +97,11 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                 Phase::Playing | Phase::Paused | Phase::Interrupted,
                 MenuCommand::TogglePause,
             )
-            | (Pending::Choosing | Pending::ConfirmingRecovery, _, MenuCommand::TogglePause) => {
-                Key::Escape
-            }
+            | (
+                Pending::Opening | Pending::Choosing | Pending::ConfirmingRecovery,
+                _,
+                MenuCommand::TogglePause,
+            ) => Key::Escape,
             (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::ScrollUp) => Key::UpArrow,
             (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::ScrollDown) => Key::DownArrow,
             (Pending::ConfirmingRecovery, Phase::Home, MenuCommand::Previous) => Key::Backtab,

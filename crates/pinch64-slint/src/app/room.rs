@@ -1159,8 +1159,16 @@ mod tests {
             assert!(desktop.context() == crate::input::Context::Menu);
             desktop.focused = false;
         }
+        // So does the first gamepad, down to the last row and back.
+        let pad = |command| {
+            let commands = vec![command];
+            super::super::menu::navigate(&rig.ui, Phase::Home, Pending::Opening, commands);
+            settle();
+        };
+        pad(MenuCommand::ScrollDown);
+        pad(MenuCommand::ScrollUp);
         // Copying is the next thing to do, and says that it is done.
-        rig.tap(Key::Return);
+        pad(MenuCommand::Activate);
         assert!(rig.find("Invitation copied").is_some());
         room.refused = Some(RoomProblem::Differs);
         opening(Some(room));

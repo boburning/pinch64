@@ -2277,6 +2277,18 @@ fn opening_transfers_focus_to_the_game() {
                 });
                 assert!(seen.take().is_empty());
                 assert_eq!(tap(Key::Escape), [Intent::CancelOpen]);
+                // Only Back on a gamepad cancels too, not the button that
+                // may have opened the game.
+                use pinch64_player::MenuCommand::{Activate, ScrollDown, TogglePause};
+                use pinch64_player::{Pending, Phase};
+                let pad = |command| {
+                    let opening = (Phase::Home, Pending::Opening);
+                    app::menu::navigate(&ui, opening.0, opening.1, vec![command]);
+                    seen.take()
+                };
+                assert_eq!(pad(Activate), []);
+                assert_eq!(pad(ScrollDown), []);
+                assert_eq!(pad(TogglePause), [Intent::CancelOpen]);
             }
             // The game can finish opening before cancellation takes effect.
             ui.set_screen(Screen {
