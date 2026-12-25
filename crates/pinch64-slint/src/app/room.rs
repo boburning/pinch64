@@ -983,6 +983,17 @@ mod tests {
             ElementHandle::find_by_accessible_label(&self.ui, label).next()
         }
 
+        /// How often a screen reader is told this by itself.
+        fn announced(&self, text: &str) -> usize {
+            ElementHandle::find_by_element_type_name(&self.ui, "Announcement")
+                .filter(|it| it.accessible_label().is_some_and(|label| label == text))
+                .count()
+        }
+
+        fn description(&self, label: &str) -> SharedString {
+            self.find(label).unwrap().accessible_description().unwrap()
+        }
+
         fn press(&self, label: &str) {
             self.press_now(label);
             settle();
@@ -1437,7 +1448,6 @@ mod tests {
     #[test]
     fn a_room_that_fails_at_once_leaves_the_focus_on_its_button() {
         let rig = Rig::new();
-        rig.press("Play with another player…");
         let note = "Couldn’t read this game’s save.";
         // The failure can come before the page with Cancel was drawn, after
         // only the interface's own events.
@@ -1446,53 +1456,90 @@ mod tests {
             rig.app.borrow_mut().project(&rig.ui);
             slint::platform::update_timers_and_animations();
         };
-        for (joins, button) in [(false, "Host a game…"), (true, "Join a game…")] {
-            if joins {
-                let field = rig.find("Invitation").unwrap();
-                field.set_accessible_value("pinch64-room/2/half");
+        for (width, height) in [(700, 720), (700, 400), (360, 400), (700, 320)] {
+            rig.press("Play with another player…");
+            for (joins, button) in [(false, "Host a game…"), (true, "Join a game…")] {
+                rig.ui
+                    .window()
+                    .set_size(slint::LogicalSize::new(700., 720.));
                 settle();
-                rig.press(button);
+                if joins {
+                    let field = rig.find("Invitation").unwrap();
+                    field.set_accessible_value("pinch64-room/2/half");
+                    settle();
+                    rig.press(button);
+                    settle();
+                }
+                let size = slint::LogicalSize::new(width as f32, height as f32);
+                rig.ui.window().set_size(size);
                 settle();
+                // The game is chosen, and the button gets the focus back.
+                rig.app.borrow_mut().picking = true;
+                step(RoomStep::Choose);
+                settle();
+                rig.app.borrow_mut().picking = false;
+                step(if joins {
+                    RoomStep::Joining
+                } else {
+                    RoomStep::Hosting
+                });
+                rig.app.borrow_mut().rooms.retry(note.into());
+                step(RoomStep::Choose);
+                settle();
+                // The reason is said once. The button with the focus does not
+                // change its description, which only some screen readers tell.
+                assert_eq!(rig.announced(note), 1, "{button}");
+                assert_eq!(rig.description(button), "", "{button}");
+                // It is in sight right above the button.
+                let list = ElementHandle::find_by_element_id(&rig.ui, "RoomPanel::scroll");
+                let list = list.last().unwrap();
+                let (first, last) = (list.absolute_position().y, list.size().height);
+                let it = rig.find(button).unwrap();
+                let top = it.absolute_position().y;
+                assert!(top + it.size().height <= first + last, "{button}");
+                let reason = ElementHandle::find_by_element_type_name(&rig.ui, "Line")
+                    .find(|line| line.accessible_label().is_some_and(|text| text == note));
+                let reason = reason.unwrap_or_else(|| panic!("{button} {width}x{height}"));
+                let above = reason.absolute_position().y;
+                assert!(above >= first, "{button} {width}x{height}: {above} {first}");
+                let gap = top - above - reason.size().height;
+                assert!((0. ..=20.).contains(&gap), "{button}: {gap}");
+                // Whoever comes back to the button hears it there.
+                rig.tap(Key::Tab);
+                settle();
+                assert_eq!(rig.description(button), note);
+                rig.tap(Key::Backtab);
+                settle();
+                assert_eq!(rig.description(button), note);
+                // The keyboard is on it again: there is no chooser here, or the
+                // invitation is no good. The other page's button would leave.
+                rig.tap(Key::Return);
+                let room = rig.ui.get_room();
+                let text = rig.ui.global::<RoomMessages>();
+                let why = if joins {
+                    text.get_not_an_invitation()
+                } else {
+                    text.get_no_picker()
+                };
+                let chosen = (RoomStep::Choose, why.clone());
+                assert_eq!((room.step, room.note), chosen, "{button}");
+                // Also with the focus there all along, and never an older one.
+                settle();
+                assert_eq!((rig.announced(&why), rig.announced(note)), (1, 0));
+                assert_eq!(rig.description(button), "");
+                // Another press for the same reason is answered too.
+                rig.tap_now(Key::Return);
+                slint::platform::update_timers_and_animations();
+                assert_eq!(rig.announced(&why), 0, "{button}");
+                settle();
+                settle();
+                assert_eq!(rig.announced(&why), 1, "{button}");
             }
-            // The page is there, and its button has the focus.
-            assert!(rig.find(button).is_some());
+            rig.ui
+                .window()
+                .set_size(slint::LogicalSize::new(700., 800.));
             settle();
-            // Then the game is chosen.
-            rig.app.borrow_mut().picking = true;
-            step(RoomStep::Choose);
-            settle();
-            rig.app.borrow_mut().picking = false;
-            step(if joins {
-                RoomStep::Joining
-            } else {
-                RoomStep::Hosting
-            });
-            rig.app.borrow_mut().rooms.retry(note.into());
-            step(RoomStep::Choose);
-            settle();
-            let it = rig.find(button).unwrap();
-            assert_eq!(it.accessible_description().unwrap(), note);
-            let top = it.absolute_position().y;
-            assert!(top >= 0. && top + it.size().height <= 720., "{button}");
-            // The reason is in sight right above it.
-            let reason = rig.find(note).unwrap();
-            let bottom = reason.absolute_position().y + reason.size().height;
-            assert!(reason.absolute_position().y >= 0., "{button}");
-            assert!(
-                (0. ..=20.).contains(&(top - bottom)),
-                "{button}: {bottom} {top}"
-            );
-            // The keyboard is on it again: there is no chooser here, or the
-            // invitation is no good. The other page's button would leave.
-            rig.tap(Key::Return);
-            let room = rig.ui.get_room();
-            let text = rig.ui.global::<RoomMessages>();
-            let why = if joins {
-                text.get_not_an_invitation()
-            } else {
-                text.get_no_picker()
-            };
-            assert_eq!((room.step, room.note), (RoomStep::Choose, why), "{button}");
+            rig.press("Back to Home");
         }
         rig.finish();
     }
@@ -2115,8 +2162,15 @@ mod tests {
             stood.departed = departed;
             let room = Some(stood.clone());
             rig.see(Phase::Paused, Pending::None, Problem::None, room);
+            // The menu is there, and what it says by itself is said.
+            settle();
+            settle();
         }
         assert_eq!(rig.ui.get_screen().told, told);
+        // The menu shows it in other words, and does not say those too.
+        let gone = "The other player is gone. You can keep playing without them.";
+        assert!(rig.find(gone).is_some());
+        assert_eq!((rig.announced(&told), rig.announced(gone)), (1, 0));
         play(&room);
         ask(Intent::Pause);
         settle();
@@ -2370,27 +2424,40 @@ mod tests {
         settle();
         assert!(rig.ui.get_room().menu && rig.find(&told).is_some());
         assert_eq!(rig.ui.get_screen().notice, "");
-        // The button with the focus says it too, a moment after the menu
-        // is there.
+        // Why the game stands still is said once the menu is there, with
+        // this. Resume says it to whoever comes back to it.
         settle();
-        let reminds = || {
-            let resume = rig.find("Resume").unwrap();
-            resume.accessible_description().unwrap().contains(&*told)
+        let reason = "The game is paused for everyone. Anyone can resume it.";
+        let both = format!("{reason} {told}");
+        assert_eq!((rig.announced(&both), rig.announced(reason)), (1, 0));
+        assert_eq!(rig.description("Resume"), "");
+        rig.tap(Key::Tab);
+        settle();
+        rig.tap(Key::Backtab);
+        settle();
+        assert_eq!(rig.description("Resume"), both);
+        assert_eq!(rig.announced(&both), 1);
+        // One that begins there is only said, once, also if it was gone
+        // for a moment or begins right after the menu came.
+        let once = || {
+            // The time only starts once the change is noticed.
+            settle();
+            settle();
+            assert_eq!((rig.announced(&both), rig.announced(reason)), (0, 1));
+            assert_eq!(rig.description("Resume"), "");
         };
-        assert!(reminds());
-        // One that begins there is only said, once.
         see(Phase::Paused, false);
-        settle();
-        assert!(!reminds());
+        once();
+        see(Phase::Paused, true);
+        once();
+        see(Phase::Paused, false);
         rig.press("Resume");
         see(Phase::Playing, false);
         settle();
         see(Phase::Paused, false);
-        assert!(!reminds());
-        settle();
+        assert!(rig.find("Resume").is_some());
         see(Phase::Paused, true);
-        settle();
-        assert!(!reminds());
+        once();
         let screen = rig.ui.get_screen();
         assert_eq!((screen.told, screen.notice), (told, "".into()));
 
