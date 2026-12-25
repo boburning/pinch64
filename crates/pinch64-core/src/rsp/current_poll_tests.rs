@@ -4,7 +4,7 @@
 //! RSP clocked one CPU tick at a time.
 
 use super::{Blocks, CurrentDpc, Rsp, SKIPPED_POLL_LAPS};
-use crate::dp::CurrentView;
+use crate::dp::{CurrentView, Dpc};
 use crate::{GuestTime, PhysicalAddress};
 use sha2::{Digest, Sha256};
 
@@ -39,8 +39,8 @@ fn digest(rsp: &Rsp) -> [u8; 32] {
 /// CURRENT holds 0x100, steps through ten doublewords from tick 200, jumps
 /// to a new transfer at 1000, steps again from 1500, begins a transfer at
 /// the address it already shows at 2000 and steps again from 4000.
-fn view() -> CurrentView {
-    CurrentView::of(
+fn schedule() -> Dpc {
+    Dpc::with_intakes(
         0x100,
         &[
             (200, 0x100, 10),
@@ -55,7 +55,10 @@ fn view() -> CurrentView {
 /// Run windows of `window` ticks to `end` and compare each boundary with
 /// the RSP clocked tick by tick. Return the laps skipped.
 fn compare(name: &str, poll: &[u32], dmem: u32, window: u64, end: u64) -> u64 {
-    let view = view();
+    let dp = schedule();
+    let mut view = CurrentView::default();
+    dp.current_view(&mut view, u64::MAX);
+    let mut local = CurrentView::default();
     let mut control = rsp(poll, dmem);
     let mut candidate = control.clone();
     let mut blocks: Blocks = Default::default();
@@ -66,11 +69,12 @@ fn compare(name: &str, poll: &[u32], dmem: u32, window: u64, end: u64) -> u64 {
     let mut now = 0;
     while now < end {
         let limit = window.min(end - now);
+        dp.current_view(&mut local, now + limit);
         let (elapsed, exit) = candidate.run_local_clocks_with_current(
             GuestTime::from_ticks(now),
             limit,
             &mut blocks,
-            &view,
+            &local,
         );
         assert_eq!((elapsed, exit), (limit, None), "{name} at {now}");
         for tick in now + 1..=now + limit {

@@ -12,7 +12,8 @@ The format is the one `Context::from_symbol_file` reads in N64Recomp's
 `rom`, `vram`, `size`, a `functions` array of `name`, `vram`, `size`, and
 an optional `relocs` array of `type`, `vram`, `target_vram`.
 
-Three rules are interpretations of gate A1 that its owner has yet to accept:
+Three rules are interpretations of gate A1. Its owner accepted them on
+December 25, 2026:
 
 - Content. An instruction (PC, word) lies inside a function only if the
   function's range holds the PC and the image holds that word at
@@ -300,6 +301,7 @@ def measure(record, map_bytes, image, threshold="95", listed=0, derived=False):
         **shares("share", inside, retired),
         # Without the instructions that matched through a relocation.
         **shares("share_exact", inside - masked, retired),
+        "masked_changes_verdict": passes != (Fraction((inside - masked) * 100, retired) >= limit),
         # A lower bound: every idle instruction passed counts as outside.
         **shares("share_with_idle", inside, retired + idle),
         "idle_changes_verdict": passes != (Fraction(inside * 100, retired + idle) >= limit),

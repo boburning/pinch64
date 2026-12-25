@@ -421,11 +421,20 @@ system gives the player. If you updated and one of these keys already had
 another use, that stays, and the volume key took a free one. The Keyboard panel
 shows which.
 
+When you switch to another window, the game pauses, because its controls only
+work while the player has the focus. It goes on when you come back. You get the
+pause menu instead if gamepad 1 went missing meanwhile with **Pause on
+disconnect** on, or if a memory card needs your attention. To let a game run
+beside other work, set **In another window** in the pause menu to **Keep
+playing**. This is saved in the profile and applies to every game. Games over
+the network and frame advance don't pause this way.
+
 While a game plays, the player asks the system to keep the screen on, because
 computers don't count a gamepad as activity. When you pause, hold the game for
 frame advance or go to Home, your usual settings apply again. They also apply
 while a two-player game waits for a lost connection. On Linux this needs a
-desktop that offers the `org.freedesktop.ScreenSaver` service, or an X11 session. Some small Wayland desktops have neither. Windows can still start a
+desktop that offers the `org.freedesktop.ScreenSaver` service, or an X11
+session. Some small Wayland desktops have neither. Windows can still start a
 screen saver, if you use one.
 
 The mouse pointer disappears after two seconds without movement over the

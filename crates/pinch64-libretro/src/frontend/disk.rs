@@ -16,12 +16,12 @@
 //! `<name>.ndd` goes to `<name>.pinch64-disk` in the save directory, in the
 //! format of [`DiskWrites::to_file`]: when the disk is ejected, within
 //! [`SAVE_RUNS`] runs of a change while it is in the drive, and when the
-//! content is unloaded. Each save replaces the file whole through a
-//! temporary file and a rename. Loading the disk again puts the file's
-//! writes back before the console runs. A file that holds writes to another
-//! disk, or that cannot be read, is left as it is, and that disk's writes
-//! are not saved; neither are those of a later list entry whose file an
-//! earlier entry already uses. The player is told on screen.
+//! content is unloaded. Each save replaces the [file](SaveFile) whole.
+//! Loading the disk again puts the file's writes back before the console
+//! runs. A file that holds writes to another disk, or that cannot be read,
+//! is left as it is, and that disk's writes are not saved; neither are those
+//! of a later list entry whose file an earlier entry already uses. The
+//! player is told on screen.
 //!
 //! The callbacks run between entry points, on the frontend's thread, and
 //! take the frontend lock like any entry point. They call no frontend
@@ -38,7 +38,8 @@ use pinch64_core::{
 };
 use pinch64_host::CartridgeSession;
 
-use super::{Content, environment, frontend, notify_warning, warn_text};
+use super::save_file::{SaveFile, Warning};
+use super::{Content, frontend, warn_text};
 use crate::sys;
 
 /// Content extensions of 64DD disk images.
@@ -161,33 +162,12 @@ pub(super) fn read_bounded(path: &Path, limit: usize) -> std::io::Result<Vec<u8>
     Ok(bytes)
 }
 
-/// Replace `path` with `bytes` whole: write a temporary file beside it,
-/// flush it to storage, then rename it over `path`, so a crash leaves the
-/// old file or the new one.
-pub(super) fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".tmp");
-    let temporary = PathBuf::from(temporary);
-    if let Some(directory) = path.parent() {
-        std::fs::create_dir_all(directory)?;
-    }
-    let mut file = std::fs::File::create(&temporary)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&temporary, path)
-}
-
 /// Where a disk's writes are saved, and what was saved there.
 struct Save {
     /// `None` without a save directory or a disk name, or when the file
     /// there must be left as it is.
-    file: Option<PathBuf>,
+    file: Option<SaveFile>,
     saved: DiskWrites,
-    /// Whether the last save failed and was reported, so a failure that
-    /// repeats is reported once.
-    failing: bool,
 }
 
 impl Save {
@@ -198,15 +178,15 @@ impl Save {
         directory: Option<&Path>,
         stem: Option<&OsStr>,
         image: &DiskImage,
-    ) -> (Self, Option<String>) {
+    ) -> (Self, Option<Warning>) {
         let (Some(directory), Some(stem)) = (directory, stem) else {
             return (Self::none(), None);
         };
         let mut name = stem.to_owned();
         name.push(".");
         name.push(SAVE_EXTENSION);
-        let file = directory.join(name);
-        let read = match read_bounded(&file, SAVE_MAX_BYTES) {
+        let file = SaveFile::new(directory.join(name));
+        let read = match read_bounded(file.target(), SAVE_MAX_BYTES) {
             Ok(bytes) => DiskWrites::from_file(image, &bytes).map_err(|error| error.to_string()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(DiskWrites::default()),
             Err(error) => Err(error.to_string()),
@@ -216,16 +196,15 @@ impl Save {
                 Self {
                     file: Some(file),
                     saved,
-                    failing: false,
                 },
                 None,
             ),
             Err(reason) => (
                 Self::none(),
-                Some(format!(
+                Some(Warning::unsaved(format!(
                     "Pinch64: {}: {reason}. The file is left as it is, and this disk's writes will not be saved.\n",
-                    file.display()
-                )),
+                    file.path().display()
+                ))),
             ),
         }
     }
@@ -234,30 +213,21 @@ impl Save {
         Self {
             file: None,
             saved: DiskWrites::default(),
-            failing: false,
         }
     }
 
     /// Save `writes` to `image` if they changed. The warning says why they
-    /// were not saved.
-    fn update(&mut self, image: &DiskImage, writes: &DiskWrites) -> Option<String> {
-        let file = self.file.as_ref()?;
+    /// were not saved, or not for certain.
+    fn update(&mut self, image: &DiskImage, writes: &DiskWrites) -> Option<Warning> {
+        let file = self.file.as_mut()?;
         if *writes == self.saved {
             return None;
         }
-        match replace_file(file, &writes.to_file(image)) {
-            Ok(()) => {
-                self.saved = writes.clone();
-                self.failing = false;
-                None
-            }
-            Err(error) => (!std::mem::replace(&mut self.failing, true)).then(|| {
-                format!(
-                    "Pinch64: the disk's writes were not saved to {}: {error}\n",
-                    file.display()
-                )
-            }),
+        let (saved, warning) = file.write("the disk", &writes.to_file(image));
+        if saved {
+            self.saved = writes.clone();
         }
+        warning
     }
 }
 
@@ -281,7 +251,7 @@ impl Disk {
         path: Option<&CStr>,
         label: Option<&str>,
         saves: Option<&Path>,
-    ) -> Result<(Self, Option<String>), String> {
+    ) -> Result<(Self, Option<Warning>), String> {
         let image = DiskImage::from_dump(bytes).map_err(|error| format!("disk image: {error}"))?;
         let file = path.map(path_of);
         let stem = file.as_deref().and_then(Path::file_stem);
@@ -307,7 +277,7 @@ impl Disk {
         path: &Path,
         label: Option<&str>,
         saves: Option<&Path>,
-    ) -> Result<(Self, Option<String>), String> {
+    ) -> Result<(Self, Option<Warning>), String> {
         let name =
             frontend_path(path).ok_or_else(|| format!("{}: a NUL in the path", path.display()))?;
         let bytes = read_bounded(path, DISK_DUMP_MAX_BYTES)
@@ -330,7 +300,7 @@ impl Disk {
     }
 
     /// Save the writes the disk took out of the drive, if they changed.
-    fn save(&mut self) -> Option<String> {
+    fn save(&mut self) -> Option<Warning> {
         self.save.update(&self.image, &self.writes)
     }
 
@@ -341,27 +311,30 @@ impl Disk {
         &mut self,
         number: usize,
         mut others: impl Iterator<Item = (usize, &'a Disk)>,
-    ) -> Option<String> {
+    ) -> Option<Warning> {
         let file = self.save.file.as_ref()?;
-        let (other, _) = others.find(|(_, other)| other.save.file.as_ref() == Some(file))?;
+        let (other, _) = others.find(|(_, other)| {
+            let other = other.save.file.as_ref();
+            other.is_some_and(|other| other.is_also(file))
+        })?;
         let warning = format!(
             "Pinch64: {} already keeps the writes of disk {} in the list, so those of disk {number} ({}) will not be saved\n",
-            file.display(),
+            file.path().display(),
             other + 1,
             self.label(),
         );
         self.save = Save::none();
-        Some(warning)
+        Some(Warning::unsaved(warning))
     }
 }
 
-/// Log `warning`, which says that a disk's writes are not saved, and tell
-/// the player on screen. Call it without the frontend lock.
-pub(super) fn report(warning: &str) {
-    warn_text(warning);
-    if let Some(environment) = environment() {
-        notify_warning(environment, c"64DD disk progress\nis not being saved.");
-    }
+/// Log `warning` about a disk's writes, and tell the player on screen. Call
+/// it without the frontend lock.
+pub(super) fn report(warning: &Warning) {
+    warning.report(
+        c"64DD disk progress\nis not being saved.",
+        c"64DD disk progress\nmay not survive a power cut.",
+    );
 }
 
 /// The disks a playlist at `path` names: one file per line, relative to the
@@ -402,7 +375,7 @@ pub(super) struct Media {
     disks: Vec<Disk>,
     first: usize,
     /// Save files left as they are, for the player.
-    pub(super) warnings: Vec<String>,
+    pub(super) warnings: Vec<Warning>,
 }
 
 impl Media {
@@ -425,7 +398,8 @@ impl Media {
             for (entry, label) in playlist(bytes, &file)? {
                 let (mut disk, warning) = Disk::read(&entry, label.as_deref(), saves)?;
                 warnings.extend(warning);
-                warnings.extend(disk.share_file(disks.len() + 1, disks.iter().enumerate()));
+                let shared = disk.share_file(disks.len() + 1, disks.iter().enumerate());
+                warnings.extend(shared);
                 disks.push(disk);
             }
             disks
@@ -490,8 +464,8 @@ impl Disks {
     }
 
     /// Save new writes to the disk in the drive. The warning says why they
-    /// were not saved.
-    fn save_inserted(&mut self, session: &CartridgeSession) -> Option<String> {
+    /// were not saved, or not for certain.
+    fn save_inserted(&mut self, session: &CartridgeSession) -> Option<Warning> {
         if self.ejected {
             return None;
         }
@@ -502,22 +476,24 @@ impl Disks {
 
     /// Save new writes to every listed disk, as the content closes: a save
     /// that failed at eject is tried again.
-    pub(super) fn save(&mut self, session: &CartridgeSession) -> Option<String> {
+    pub(super) fn save(&mut self, session: &CartridgeSession) -> Option<Warning> {
         let inserted = (!self.ejected).then_some(self.index);
-        let mut warnings: String = self
+        let listed = self
             .disks
             .iter_mut()
             .enumerate()
             .filter(|&(index, _)| Some(index) != inserted)
             .filter_map(|(_, disk)| disk.as_mut()?.save())
-            .collect();
-        warnings.extend(self.save_inserted(session));
-        (!warnings.is_empty()).then_some(warnings)
+            .reduce(Warning::and);
+        listed
+            .into_iter()
+            .chain(self.save_inserted(session))
+            .reduce(Warning::and)
     }
 
     /// Count a run, and save new writes to the disk in the drive every
     /// [`SAVE_RUNS`] runs.
-    pub(super) fn after_run(&mut self, session: &CartridgeSession) -> Option<String> {
+    pub(super) fn after_run(&mut self, session: &CartridgeSession) -> Option<Warning> {
         self.runs += 1;
         if self.runs < SAVE_RUNS {
             return None;
@@ -543,7 +519,7 @@ impl Disks {
 /// frontend lock is released.
 fn with_disks<T>(
     otherwise: T,
-    action: impl FnOnce(&mut Disks, &mut CartridgeSession) -> (T, Option<String>),
+    action: impl FnOnce(&mut Disks, &mut CartridgeSession) -> (T, Option<Warning>),
 ) -> T {
     let (result, warning) = {
         let mut state = frontend();
@@ -628,7 +604,7 @@ unsafe extern "C" fn get_num_images() -> c_uint {
 unsafe fn disk_from(
     info: &sys::retro_game_info,
     saves: Option<&Path>,
-) -> Result<(Disk, Option<String>), String> {
+) -> Result<(Disk, Option<Warning>), String> {
     // SAFETY: as the caller promises.
     let path = (!info.path.is_null()).then(|| unsafe { CStr::from_ptr(info.path) });
     if !info.data.is_null() {
@@ -679,7 +655,7 @@ unsafe extern "C" fn replace_image_index(index: c_uint, info: *const sys::retro_
                 warning = warning
                     .into_iter()
                     .chain(disk.share_file(index + 1, others))
-                    .reduce(|a, b| a + &b);
+                    .reduce(Warning::and);
                 disks.disks[index] = Some(disk);
             }
             None => {
@@ -775,6 +751,7 @@ pub(super) static DISK_CONTROL: sys::retro_disk_control_ext_callback =
 
 #[cfg(test)]
 mod tests {
+    use super::super::save_file::Kind;
     use super::*;
 
     /// A retail NDD dump of type 0 for `region` (the system area's first
@@ -893,13 +870,64 @@ mod tests {
             let files: Vec<_> = media
                 .disks
                 .iter()
-                .map(|disk| disk.save.file.clone())
+                .map(|disk| disk.save.file.as_ref().map(|file| file.path().to_owned()))
                 .collect();
             assert_eq!(files[0], Some(saves.join("Game.pinch64-disk")));
             assert_eq!(files[1], Some(saves.join("Other.pinch64-disk")));
             assert_eq!(files[shared], None, "{text}");
             assert_eq!(media.warnings.len(), 1);
-            assert!(media.warnings[0].contains("disk 1") && media.warnings[0].contains("disk 3"));
+            assert!(media.warnings[0].text.contains("disk 1"));
+            assert!(media.warnings[0].text.contains("disk 3"));
+        }
+        // A copy of the disk whose save is a link to the first one's.
+        #[cfg(unix)]
+        {
+            let game = disk_bytes(Some(0xe848_d316));
+            std::fs::write(directory.join("Copy.ndd"), &game).unwrap();
+            std::fs::create_dir_all(&saves).unwrap();
+            let image = DiskImage::from_dump(&game).unwrap();
+            let writes = DiskWrites::default().to_file(&image);
+            std::fs::write(saves.join("Game.pinch64-disk"), writes).unwrap();
+            std::os::unix::fs::symlink("Game.pinch64-disk", saves.join("Copy.pinch64-disk"))
+                .unwrap();
+            let path = frontend_path(&playlist).unwrap();
+            let media = Media::read(b"Game.ndd\nCopy.ndd\n", Some(&path), Some(&saves)).unwrap();
+            assert!(media.disks[0].save.file.is_some() && media.disks[1].save.file.is_none());
+            assert_eq!(media.warnings.len(), 1);
+
+            // If the first save doesn't exist yet, each disk gets its own.
+            std::fs::remove_file(saves.join("Game.pinch64-disk")).unwrap();
+            let mut media =
+                Media::read(b"Game.ndd\nCopy.ndd\n", Some(&path), Some(&saves)).unwrap();
+            assert!(media.warnings.is_empty());
+            for (disk, fill) in media.disks.iter_mut().zip([1, 2]) {
+                disk.writes = one_block(&image, fill);
+                assert_eq!(disk.save(), None);
+            }
+            for (name, fill) in [("Game", 1), ("Copy", 2)] {
+                let bytes = std::fs::read(saves.join(format!("{name}.pinch64-disk"))).unwrap();
+                assert_eq!(bytes, one_block(&image, fill).to_file(&image), "{name}");
+            }
+
+            // A disk that is added once the first one's save exists, also in
+            // a save directory that is a link.
+            let linked = directory.join("linked");
+            std::os::unix::fs::symlink(&saves, &linked).unwrap();
+            for saves in [&saves, &linked] {
+                for name in ["Game", "Copy"] {
+                    let _ = std::fs::remove_file(saves.join(format!("{name}.pinch64-disk")));
+                }
+                let open =
+                    |name: &str| Disk::read(&directory.join(name), None, Some(saves)).unwrap();
+                let (mut first, _) = open("Game.ndd");
+                first.writes = one_block(&image, 1);
+                assert_eq!(first.save(), None);
+                std::os::unix::fs::symlink("Game.pinch64-disk", saves.join("Copy.pinch64-disk"))
+                    .unwrap();
+                let (mut added, _) = open("Copy.ndd");
+                assert!(added.share_file(2, [(0, &first)].into_iter()).is_some());
+                assert!(added.save.file.is_none());
+            }
         }
         std::fs::remove_dir_all(&directory).unwrap();
     }
@@ -918,7 +946,15 @@ mod tests {
         let written = one_block(&image, 0x5a);
         assert_eq!(save.update(&image, &written), None);
         assert_eq!(std::fs::read(&file).unwrap(), written.to_file(&image));
-        assert!(!directory.join("Game.pinch64-disk.tmp").exists());
+        // Where a save can't be confirmed, it counts as saved all the same,
+        // so it isn't written again for as long as nothing changes.
+        save.file = save.file.take().map(SaveFile::without_flush);
+        let next = one_block(&image, 0x5b);
+        assert_eq!(save.update(&image, &next).unwrap().kind, Kind::Unconfirmed);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(save.update(&image, &next), None);
+        assert!(!file.exists());
+        assert_eq!(save.update(&image, &written), None);
         let (reopened, warning) = Save::open(Some(&directory), Some(stem), &image);
         assert!(warning.is_none());
         assert_eq!(reopened.saved, written);
@@ -926,7 +962,7 @@ mod tests {
         // Another disk's file is left as it is, and nothing is saved over it.
         let other = disk(None);
         let (mut refused, warning) = Save::open(Some(&directory), Some(stem), &other);
-        let warning = warning.unwrap();
+        let warning = warning.unwrap().text;
         assert!(warning.contains("another disk") && warning.contains("Game.pinch64-disk"));
         assert!(refused.saved.is_empty());
         assert_eq!(refused.update(&other, &one_block(&other, 1)), None);

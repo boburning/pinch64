@@ -6415,6 +6415,25 @@ fn disk_writes_file(disk: &[u8], fill: Option<u8>) -> Vec<u8> {
     file
 }
 
+/// Put `bytes` in the save `file`, on Unix as a link into another folder, as
+/// some players sync their saves. Returns somebody else's file beside it.
+fn place_save(file: &std::path::Path, bytes: &[u8]) -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        let synced = file.with_file_name("synced");
+        std::fs::create_dir_all(&synced).unwrap();
+        let target = synced.join(file.file_name().unwrap());
+        std::fs::write(&target, bytes).unwrap();
+        let _ = std::fs::remove_file(file);
+        std::os::unix::fs::symlink(&target, file).unwrap();
+    }
+    #[cfg(not(unix))]
+    std::fs::write(file, bytes).unwrap();
+    let other = file.with_added_extension("tmp");
+    std::fs::write(&other, b"not a save").unwrap();
+    other
+}
+
 #[test]
 fn disk_writes_are_kept_in_the_save_directory_between_sessions() {
     let n64 = compatibility_rom(vec![0x1000_ffff, 0], false);
@@ -6448,7 +6467,7 @@ fn disk_writes_are_kept_in_the_save_directory_between_sessions() {
     // protection then refuses a state without them, and a session that
     // changes nothing leaves the file as it is.
     let written = disk_writes_file(&disk, Some(0x5a));
-    std::fs::write(&file, &written).unwrap();
+    let other = place_save(&file, &written);
     let core = load(None);
     core.run(RUNS);
     assert!(!core.load_state(&unwritten));
@@ -6464,7 +6483,10 @@ fn disk_writes_are_kept_in_the_save_directory_between_sessions() {
     unsafe { assert!((control.set_eject_state)(true)) };
     let empty = disk_writes_file(&disk, None);
     assert_eq!(std::fs::read(&file).unwrap(), empty);
-    assert!(!saves.join("Saved Disk.pinch64-disk.tmp").exists());
+    assert!(!saves.join("Saved Disk.pinch64-disk.p64").exists());
+    assert_eq!(std::fs::read(&other).unwrap(), b"not a save");
+    #[cfg(unix)]
+    assert!(std::fs::symlink_metadata(&file).unwrap().is_symlink());
     // SAFETY: as above.
     unsafe { assert!((control.set_eject_state)(false)) };
     assert!(core.load_state(&with_writes));
@@ -6853,7 +6875,8 @@ fn sd_card_writes_are_kept_in_the_save_directory_between_sessions() {
     drop(core);
     let written = sd_card_writes_file(&card, Some(b"ONE!"));
     assert_eq!(std::fs::read(&file).unwrap(), written);
-    assert!(!saves.join("Homebrew Card.pinch64-sd.tmp").exists());
+    assert!(!saves.join("Homebrew Card.pinch64-sd.p64").exists());
+    let other = place_save(&file, &written);
 
     // The next session starts with the card as the guest left it, under the
     // same identity: the first session's state loads, a state without the
@@ -6876,6 +6899,9 @@ fn sd_card_writes_are_kept_in_the_save_directory_between_sessions() {
         std::fs::read(&file).unwrap(),
         sd_card_writes_file(&card, Some(b"TWO!"))
     );
+    assert_eq!(std::fs::read(&other).unwrap(), b"not a save");
+    #[cfg(unix)]
+    assert!(std::fs::symlink_metadata(&file).unwrap().is_symlink());
     let core = load(&second, &card, Some(c"allow rollback")).unwrap();
     assert!(core.load_state(&before_two));
     drop(core);

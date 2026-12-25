@@ -573,6 +573,7 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
                 "share_percent": percent(inside, retired),
                 "share_exact": fraction(inside - masked, retired),
                 "share_exact_percent": percent(inside - masked, retired),
+                "masked_changes_verdict": passes != ((inside - masked) * 100 >= retired * 95),
                 "share_with_idle": fraction(inside, retired + idle_skipped),
                 "share_with_idle_percent": percent(inside, retired + idle_skipped),
                 "idle_changes_verdict": passes != with_idle,

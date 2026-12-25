@@ -179,9 +179,9 @@ impl CurrentView {
             .map_or(self.shown, |last| self.intakes[last].current(now))
     }
 
-    /// The last tick from `now` on before CURRENT can next change: the
-    /// next arrival in the intake shown at `now`, or the next intake.
-    /// Only for a known view.
+    /// The last tick before the next arrival or intake in this view.
+    /// Only for a known view. The caller also limits poll laps to the
+    /// window, since the next intake beyond it is absent here.
     pub(crate) fn steady_through(&self, now: u64) -> u64 {
         debug_assert!(self.known);
         let shown = self.intakes.partition_point(|intake| intake.tick <= now);
@@ -203,6 +203,25 @@ impl CurrentView {
 }
 
 impl Dpc {
+    /// A known CURRENT before intakes of `(tick, first, doublewords)` in order.
+    #[cfg(test)]
+    pub(crate) fn with_intakes(shown: u32, intakes: &[(u64, u32, u32)]) -> Self {
+        let mut dp = Self {
+            shown_current: shown,
+            ..Self::default()
+        };
+        for &(tick, first, doublewords) in intakes {
+            dp.intakes.push_back(Intake {
+                tick,
+                first,
+                doublewords,
+            });
+        }
+        dp.cursor.current = dp.intakes.back().map_or(shown, |last| last.end());
+        assert!(dp.valid_intakes(0));
+        dp
+    }
+
     /// The address DPC_CURRENT reports at tick `now`.
     pub(super) fn reported_current(&self, now: u64) -> u32 {
         let shown = self.intakes.partition_point(|intake| intake.tick <= now);
@@ -212,12 +231,19 @@ impl Dpc {
         }
     }
 
-    /// Copy what DPC_CURRENT reports until the next DPC write into `view`.
-    pub(crate) fn current_view(&self, view: &mut CurrentView) {
+    /// Copy what DPC_CURRENT can report through the last tick of this
+    /// lead. Intakes are ordered by first arrival. Keep even a partial
+    /// fetch if its first doubleword can show by then.
+    pub(crate) fn current_view(&self, view: &mut CurrentView, through: u64) {
         view.known = !self.current_unknown();
         view.shown = self.shown_current;
         view.intakes.clear();
-        view.intakes.extend(self.intakes.iter().copied());
+        view.intakes.extend(
+            self.intakes
+                .iter()
+                .take_while(|intake| intake.tick <= through)
+                .copied(),
+        );
     }
 
     /// Plan CURRENT and CMD_BUSY for a write's fetch at `now`. `cursor`
@@ -465,6 +491,38 @@ mod tests {
     use super::*;
     use crate::GuestTime;
     use crate::dp::{RdpOutput, Submitter};
+
+    #[test]
+    fn the_current_view_stops_at_the_last_tick_of_the_lead() {
+        // Put the three-doubleword fetch at the end of the ring, and the
+        // next transfer and a long tail of later starts at the front.
+        let mut dp = Dpc::with_intakes(0x80, &[]);
+        dp.intakes.reserve(1024);
+        dp.intakes.extend((0..1000).map(|i| Intake {
+            tick: 16 + u64::from(i),
+            first: 0x200 + 8 * i,
+            doublewords: 0,
+        }));
+        dp.intakes.push_front(Intake {
+            tick: 10,
+            first: 0x100,
+            doublewords: 3,
+        });
+        dp.cursor.current = 0x200 + 8 * 999;
+        assert!(dp.valid_intakes(0));
+        assert!(!dp.intakes.as_slices().1.is_empty());
+        let mut view = CurrentView::default();
+        // Reuse the same storage through successively shorter limits.
+        let expected = [0x80, 0x108, 0x108, 0x110, 0x110, 0x118, 0x118, 0x200, 0x208];
+        for (through, count) in [(17, 3), (16, 2), (13, 1), (10, 1), (9, 0)] {
+            dp.current_view(&mut view, through);
+            assert!(view.known());
+            assert_eq!(view.intakes.len(), count);
+            for tick in 9..=through {
+                assert_eq!(view.read(tick), expected[(tick - 9) as usize]);
+            }
+        }
+    }
 
     /// Offers `words` at tick 0 and returns DPC_CURRENT at every tick.
     fn currents(words: &[u64], ticks: u64) -> Vec<u32> {

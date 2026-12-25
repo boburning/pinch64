@@ -2,7 +2,7 @@
 
 export enum Intent { open-game, cancel-open, pause, resume, review-card, end-game, fullscreen, retry, quit,
     progress, save-details, back, state-slot, capture, load, undo-load, restart, gamepads, keyboard, controls, setup, paks, cheats,
-    copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed, fast-audio,
+    copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed, fast-audio, background,
     picture-scope, picture-size, picture-crop, picture-scaling,
     quick-save, quick-load, continue-game, next-slot, screenshot,
     mute, quieter, louder, volume }
@@ -130,11 +130,13 @@ export struct Screen {
     slow-speed: int,
     // Whether fast-forward plays sound; muted by default.
     fast-audio: bool,
+    // Whether the game goes on while another window has the focus.
+    background: bool,
     // How loud this computer plays the game, in percent.
     volume: int,
     muted: bool,
-    // A quick save or load is in progress: the pause it may need stays
-    // hidden.
+    // A quick save or load is in progress, or the player is in another
+    // window: the pause it needs stays hidden.
     quick: bool,
     // A short notice over the game, such as "State saved".
     notice: string,

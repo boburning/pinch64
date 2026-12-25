@@ -86,7 +86,7 @@ struct View {
     primary_missing: bool,
 }
 
-fn primary_missing(view: &Observation) -> bool {
+pub(super) fn primary_missing(view: &Observation) -> bool {
     view.pause_on_disconnect && view.missing_gamepads & 1 != 0
 }
 
@@ -335,6 +335,7 @@ impl super::Desktop {
     /// "State saved". Blocked progress and a stopped game come first.
     pub(super) fn warn_unkept(&mut self, ui: &AppWindow) {
         if self.quick.is_some()
+            || self.away.hides_menu()
             || self.view.pending != Pending::None
             || self.view.save_blocked
             || self.view.phase == Phase::Interrupted

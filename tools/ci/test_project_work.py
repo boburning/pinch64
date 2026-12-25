@@ -1,0 +1,553 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Independent lifecycle observations: no network or production mutations."""
+
+import base64
+import copy
+import json
+import unittest
+from unittest.mock import patch
+
+import project_work as work
+
+
+BODY = "## Acceptance\nAnswer the bounded question and retain its evidence.\n"
+HEAD, MERGE, MAIN = "a" * 40, "b" * 40, "c" * 40
+
+
+def packet():
+    return dict(schema=1, issue=1, operation="session-1-finish", session="runner-1",
+                body_sha256=work.digest(BODY), reopened_event_id=None,
+                kind="investigation", outcome="completed", acceptance_confirmed=True,
+                summary="The controlled experiment answered its question; stop this approach.",
+                criteria=[dict(criterion="Answer the question", result="satisfied",
+                               explanation="The negative control and comparison establish the outcome.",
+                               evidence=[work.WEB + "/issues/1#issuecomment-9"])])
+
+
+def issue(number=1, **changes):
+    return dict(id=number + 40, node_id=f"I_{number}", number=number, title="Bounded investigation", body=BODY,
+                state="open", state_reason=None, comments=0, labels=[],
+                html_url=f"{work.WEB}/issues/{number}",
+                updated_at="2026-12-24T10:00:00Z", **changes)
+
+
+def comment(identifier, body, number=1, **changes):
+    return dict(id=identifier, body=body, author_association="OWNER",
+                user={"login": "boburning", "type": "User"},
+                html_url=f"{work.WEB}/issues/{number}#issuecomment-{identifier}",
+                issue_url=f"https://api.github.com/{work.API}/issues/{number}",
+                updated_at="2026-12-24T10:00:00Z", **changes)
+
+
+class API:
+    def __init__(self):
+        self.item = issue()
+        self.comments = []
+        self.events = []
+        self.reads = self.writes = 0
+        self.on_post = self.on_close = None
+        self.on_label = None
+        self.extra = {}
+        self.requests = []
+
+    def rest(self, path, method="GET", payload=None):
+        self.requests.append((method, path, copy.deepcopy(payload)))
+        if method == "GET":
+            self.reads += 1
+        else:
+            self.writes += 1
+        if path == work.issue_path(1):
+            if method == "PATCH":
+                self.item.update(payload)
+                if payload.get("state") == "closed":
+                    self.events.append(dict(id=500, event="closed"))
+                if self.on_close:
+                    self.on_close(self)
+            return copy.deepcopy(dict(self.item, comments=len(self.comments)))
+        if path == work.issue_path(2):
+            return issue(2)
+        if path == work.issue_path(1) + "/labels" and method == "POST":
+            self.item["labels"] = payload["labels"]
+            self.events.append(dict(id=400, event="labeled", label={"name": payload["labels"][0]},
+                                    created_at="2026-12-24T12:00:00Z"))
+            if self.on_label:
+                self.on_label(self)
+            return copy.deepcopy(self.item["labels"])
+        if path == work.issue_path(1) + "/comments" and method == "POST":
+            created = comment(100 + len(self.comments), payload["body"])
+            self.comments.append(created)
+            if self.on_post:
+                self.on_post(self)
+            return copy.deepcopy(created)
+        prefix = work.API + "/issues/comments/"
+        if path.startswith(prefix):
+            identifier = int(path[len(prefix):])
+            for row in self.comments:
+                if row["id"] == identifier:
+                    if method == "PATCH":
+                        row.update(payload)
+                    return copy.deepcopy(row)
+        if path in self.extra:
+            value = self.extra[path]
+            if isinstance(value, Exception):
+                raise value
+            return copy.deepcopy(value)
+        raise AssertionError((method, path, payload))
+
+    def paginate(self, path, **kwargs):
+        self.reads += 1
+        if "/events?" in path or path.endswith("/events"):
+            return [dict(created_at="2026-12-24T10:00:00Z", **copy.deepcopy(row))
+                    if "created_at" not in row else copy.deepcopy(row) for row in self.events]
+        if "/comments?" in path or path.endswith("/comments"):
+            return copy.deepcopy(self.comments)
+        if path in self.extra:
+            value = self.extra[path]
+            if isinstance(value, Exception):
+                raise value
+            return copy.deepcopy(value)
+        raise AssertionError(path)
+
+
+def run(identifier, sha, event):
+    return dict(id=identifier, run_attempt=1, path=work.ci.CI, event=event,
+                head_sha=sha, head_branch="main", status="completed", conclusion="success")
+
+
+def jobs(run_value):
+    return {"total_count": 1, "jobs": [
+        dict(id=run_value["id"] + 20, run_id=run_value["id"], run_attempt=1, name="Required",
+             head_sha=run_value["head_sha"], status="completed", conclusion="success",
+             completed_at="2026-12-24T12:00:00Z")]}
+
+
+def implementation(api):
+    value = packet() | {
+        "kind": "implementation", "main_sha": MAIN,
+        "pull_requests": [dict(number=3, head=HEAD, merge=MERGE, pr_ci_run=10,
+                               review_url=work.WEB + "/pull/3#issuecomment-9",
+                               review_confirmed=True)],
+    }
+    pr_ci = run(10, HEAD, "pull_request")
+    pr_ci["pull_requests"] = [dict(number=3, head={"sha": HEAD}, base={"ref": "main"})]
+    api.extra.update({
+        work.API + "/pulls/3": {
+            "merged": True, "base": {"ref": "main", "repo": {"full_name": work.REPO}},
+            "head": {"sha": HEAD}, "merge_commit_sha": MERGE},
+        work.API + "/issues/comments/9": comment(9, "Independent review approved.", number=3),
+        work.API + "/actions/runs/10": pr_ci,
+        work.API + f"/actions/runs?event=pull_request&head_sha={HEAD}&per_page=100":
+            {"total_count": 1, "workflow_runs": [pr_ci]},
+        work.API + "/actions/runs/10/jobs?filter=latest": jobs(run(10, HEAD, "pull_request")),
+        work.API + "/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=" + MAIN:
+            {"total_count": 1, "workflow_runs": [run(11, MAIN, "push")]},
+        work.API + "/actions/runs/11/jobs?filter=latest": jobs(run(11, MAIN, "push")),
+        work.API + "/git/ref/heads/main": {"object": {"sha": MAIN}},
+        work.API + f"/compare/{MERGE}...{MAIN}?per_page=1":
+            {"status": "ahead", "merge_base_commit": {"sha": MERGE}},
+    })
+    return value
+
+
+def bot_receipt(**changes):
+    value = dict(schema=1, repository=work.REPO, issue=1, project_owner="boburning",
+                 project_number=3, event_id=400, event="labeled", label="status:review",
+                 acknowledged_through=401, observed_status="Review", requested_status="Review",
+                 run_url=work.WEB + "/actions/runs/1", recorded_at="2026-12-24T12:00:00Z",
+                 state="applied", issue_state="open",
+                 expected_item=dict(id="PVTI_1", archived=False, status="In progress"))
+    value.update(changes)
+    row = comment(90, work.status.receipt_body(value))
+    row["user"] = dict(login="github-actions[bot]", type="Bot")
+    return row
+
+
+class Finish(unittest.TestCase):
+    def test_preview_does_not_mutate_and_non_code_needs_no_pr(self):
+        api = API()
+        result = work.finish(api, 1, packet())
+        self.assertEqual(result["result"], "preview")
+        self.assertEqual(result["close"], {"state": "closed", "state_reason": "completed"})
+        self.assertEqual(api.writes, 0)
+        self.assertFalse(any("/actions/" in p for _, p, _ in api.requests))
+
+    def test_explicit_acceptance_precedes_closure_and_retry_is_read_only(self):
+        api = API()
+        result = work.finish(api, 1, packet(), apply=True)
+        self.assertEqual(result["result"], "closed")
+        writes = [(method, path) for method, path, _ in api.requests if method != "GET"]
+        self.assertEqual(writes, [("POST", work.issue_path(1) + "/comments"),
+                                  ("PATCH", work.issue_path(1))])
+        self.assertIn("stop this approach", api.comments[0]["body"])
+        before = api.writes
+        self.assertEqual(work.finish(api, 1, packet(), apply=True)["result"], "already_closed")
+        self.assertEqual(api.writes, before)
+
+    def test_interrupted_disposition_resumes_without_a_second_comment(self):
+        api = API()
+        def stop_after_write(_):
+            raise OSError("Lost response after comment was saved")
+        api.on_post = stop_after_write
+        with self.assertRaises(OSError):
+            work.finish(api, 1, packet(), apply=True)
+        self.assertEqual(api.item["state"], "open")
+        self.assertEqual(len(api.comments), 1)
+        api.on_post = None
+        self.assertEqual(work.finish(api, 1, packet(), apply=True)["result"], "closed")
+        self.assertEqual(len(api.comments), 1)
+
+    def test_lost_closure_response_resumes_without_another_close(self):
+        api = API()
+        api.on_close = lambda _: (_ for _ in ()).throw(OSError("Lost close response"))
+        with self.assertRaises(OSError):
+            work.finish(api, 1, packet(), apply=True)
+        self.assertEqual(api.item["state"], "closed")
+        writes = api.writes
+        api.on_close = None
+        work.finish(api, 1, packet(), apply=True)
+        self.assertEqual(api.writes, writes)
+
+    def test_unmet_or_unassessed_criteria_never_close(self):
+        for change in ("unmet", "unconfirmed", "empty"):
+            api, value = API(), packet()
+            if change == "unmet":
+                value["criteria"][0]["result"] = "unmet"
+            elif change == "empty":
+                value["criteria"] = []
+            else:
+                value["acceptance_confirmed"] = False
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                work.finish(api, 1, value, apply=True)
+            self.assertEqual(api.writes, 0)
+
+    def test_scope_change_and_reopening_invalidate_old_acceptance(self):
+        for change in ("body", "reopened"):
+            api = API()
+            if change == "body":
+                api.item["body"] += "A second required behavior.\n"
+            else:
+                api.events = [dict(id=50, event="reopened")]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                work.finish(api, 1, packet(), apply=True)
+            self.assertEqual(api.writes, 0)
+
+    def test_concurrent_change_after_evidence_stops_before_closing(self):
+        for change in ("scope", "reopen", "second_record"):
+            api = API()
+            def alter(target):
+                if change == "scope":
+                    target.item["body"] += "New acceptance"
+                elif change == "reopen":
+                    target.events.append(dict(id=50, event="reopened"))
+                else:
+                    duplicate = copy.deepcopy(target.comments[0])
+                    duplicate["id"] = 999
+                    target.comments.append(duplicate)
+            api.on_post = alter
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                work.finish(api, 1, packet(), apply=True)
+            self.assertEqual(api.item["state"], "open")
+
+    def test_foreign_or_edited_record_cannot_establish_completion(self):
+        api = API()
+        work.finish(api, 1, packet(), apply=True)
+        api.comments[0]["author_association"] = "NONE"
+        with self.assertRaises(RuntimeError):
+            work.finish(api, 1, packet(), apply=True)
+        api.comments[0]["author_association"] = "OWNER"
+        api.comments[0]["body"] += "Actually unverified\n"
+        with self.assertRaises(ValueError):
+            work.finish(api, 1, packet(), apply=True)
+
+    def test_disposition_metadata_must_match_its_issue_and_input(self):
+        for field, bad in (("issue", 2), ("outcome", "not_planned"), ("session", "another")):
+            api = API()
+            work.finish(api, 1, packet(), apply=True)
+            body = api.comments[0]["body"].splitlines()
+            metadata = json.loads(body[1])
+            metadata[field] = bad
+            body[1] = json.dumps(metadata)
+            api.comments[0]["body"] = "\n".join(body) + "\n"
+            with self.subTest(field=field), self.assertRaises((ValueError, RuntimeError)):
+                work.finish(api, 1, packet(), apply=True)
+
+    def test_closure_projection_requires_exact_applied_closure_acknowledgement(self):
+        for state, event_id, archived, observed, confirmed in (
+                ("pending", 500, False, "Done", False),
+                ("applied", 400, False, "Done", False),
+                ("applied", 500, False, "Done", True),
+                ("applied", 500, True, "Review", True)):
+            api = API()
+            api.item.update(state="closed", state_reason="completed")
+            api.events = [dict(id=400, event="closed"), dict(id=450, event="reopened"),
+                          dict(id=500, event="closed")]
+            api.comments = [bot_receipt(state=state, event="closed", label=None,
+                                       event_id=event_id, acknowledged_through=event_id,
+                                       issue_state="closed", requested_status="Done", observed_status=observed,
+                                       expected_item=dict(id="PVTI_1", archived=archived, status="Review"))]
+            with self.subTest(state=state, event_id=event_id, archived=archived):
+                self.assertEqual(work.closure_projection(api, 1, "completed")["confirmed"], confirmed)
+                self.assertEqual(api.writes, 0)
+
+    def test_later_label_or_explicit_repair_can_confirm_current_closed_episode(self):
+        for event in ("labeled", "repair"):
+            api = API()
+            api.item.update(state="closed", state_reason="completed")
+            api.events = [dict(id=500, event="closed"),
+                          dict(id=300, event="labeled", label={"name": "status:verification"}),
+                          dict(id=301, event="unlabeled", label={"name": "status:verification"})]
+            api.comments = [bot_receipt(event=event, event_id=300 if event == "labeled" else None,
+                                       label="status:verification" if event == "labeled" else None,
+                                       acknowledged_through=300, issue_state="closed",
+                                       requested_status="Done", observed_status="Done")]
+            with self.subTest(event=event):
+                self.assertTrue(work.closure_projection(api, 1, "completed")["confirmed"])
+                api.events.append(dict(id=302, event="reopened"))
+                # A fresh close whose event has not appeared yet cannot use the old acknowledgement.
+                self.assertFalse(work.closure_projection(api, 1, "completed")["confirmed"])
+                api.events.append(dict(id=303, event="closed"))
+                self.assertFalse(work.closure_projection(api, 1, "completed")["confirmed"])
+
+    def test_closure_projection_rejects_contradictory_history_and_changed_reason(self):
+        api = API()
+        api.item.update(state="closed", state_reason="completed")
+        api.events = [dict(id=500, event="closed")]
+        api.comments = [bot_receipt(event="repair", event_id=None, label=None,
+                                   acknowledged_through=999, issue_state="closed",
+                                   requested_status="Done", observed_status="Done")]
+        with self.assertRaises(RuntimeError):
+            work.closure_projection(api, 1, "completed")
+        api.comments = []
+        api.item["state_reason"] = "not_planned"
+        with self.assertRaises(RuntimeError):
+            work.closure_projection(api, 1, "completed")
+
+    def test_stopped_and_duplicate_work_preserve_their_close_reasons(self):
+        for reason in ("not_planned", "duplicate"):
+            api, value = API(), packet()
+            value.update(outcome=reason, acceptance_confirmed=False)
+            value["criteria"][0]["result"] = "unmet"
+            if reason == "duplicate":
+                value["duplicate_of"] = 2
+            work.finish(api, 1, value, apply=True)
+            self.assertEqual(api.item["state_reason"], reason)
+            if reason == "duplicate":
+                self.assertEqual(api.item["duplicate_issue_id"], 42)
+
+    def test_implementation_reuses_exact_pr_and_main_verifiers(self):
+        api = API()
+        value = implementation(api)
+        result = work.finish(api, 1, value)
+        self.assertEqual(result["result"], "preview")
+        self.assertIn(MAIN, result["comment"])
+        self.assertEqual(api.writes, 0)
+
+    def test_partial_pr_or_unrelated_failed_and_stale_ci_cannot_complete(self):
+        for change in ("unmerged", "head", "pr_event", "review", "main_attempt", "ancestry"):
+            api = API()
+            value = implementation(api)
+            if change == "unmerged":
+                api.extra[work.API + "/pulls/3"]["merged"] = False
+            elif change == "head":
+                api.extra[work.API + "/pulls/3"]["head"]["sha"] = MAIN
+            elif change == "pr_event":
+                api.extra[work.API + "/actions/runs/10"]["event"] = "workflow_dispatch"
+            elif change == "review":
+                api.extra[work.API + "/issues/comments/9"]["issue_url"] = "another issue"
+            elif change == "main_attempt":
+                api.extra[work.API + "/actions/runs/11/jobs?filter=latest"]["jobs"][0]["run_attempt"] = 2
+            else:
+                api.extra[work.API + f"/compare/{MERGE}...{MAIN}?per_page=1"]["status"] = "diverged"
+            with self.subTest(change=change), self.assertRaises((ValueError, RuntimeError)):
+                work.finish(api, 1, value, apply=True)
+            self.assertEqual(api.writes, 0)
+
+    def test_pr_ci_requires_current_association_and_the_selected_run(self):
+        for change in ("other_pr", "other_base", "missing", "ambiguous", "wrong_run"):
+            api = API()
+            value = implementation(api)
+            data = api.extra[work.API + f"/actions/runs?event=pull_request&head_sha={HEAD}&per_page=100"]
+            observed = data["workflow_runs"][0]
+            if change == "other_pr":
+                observed["pull_requests"][0]["number"] = 999
+            elif change == "other_base":
+                observed["pull_requests"][0]["base"]["ref"] = "release/other"
+            elif change == "missing":
+                observed["pull_requests"] = []
+            elif change == "ambiguous":
+                data["workflow_runs"].append(dict(copy.deepcopy(observed), id=12))
+                data["total_count"] = 2
+            else:
+                value["pull_requests"][0]["pr_ci_run"] = 12
+            with self.subTest(change=change), self.assertRaises((ValueError, RuntimeError)):
+                work.finish(api, 1, value, apply=True)
+            self.assertEqual(api.writes, 0)
+
+
+class ContextAndClaims(unittest.TestCase):
+    def test_replayed_checkpoint_and_lost_post_response_reuse_one_comment(self):
+        for lost in (False, True):
+            api = API()
+            if lost:
+                api.on_post = lambda _: (_ for _ in ()).throw(OSError("lost POST response"))
+                with self.assertRaises(OSError):
+                    work.checkpoint(api, 1, "runner-repeat", "Only the parser slice.")
+                api.on_post = None
+            else:
+                work.checkpoint(api, 1, "runner-repeat", "Only the parser slice.")
+            writes = api.writes
+            observed = work.checkpoint(api, 1, "runner-repeat", "Only the parser slice.")
+            self.assertEqual(observed["result"], "unchanged")
+            self.assertEqual(len(api.comments), 1)
+            self.assertEqual(api.writes, writes)
+            with self.assertRaises(ValueError):
+                work.checkpoint(api, 1, "runner-repeat", "A changed checkpoint without an edit guard.")
+            self.assertEqual(api.writes, writes)
+
+    def test_concurrent_duplicate_checkpoint_is_visible_and_never_overwritten(self):
+        api = API()
+        api.on_post = lambda target: target.comments.append(dict(copy.deepcopy(target.comments[0]), id=999))
+        with self.assertRaises(RuntimeError):
+            work.checkpoint(api, 1, "runner-repeat", "Only the parser slice.")
+        writes = api.writes
+        with self.assertRaises(RuntimeError):
+            work.checkpoint(api, 1, "runner-repeat", "Only the parser slice.")
+        self.assertEqual(api.writes, writes)
+        self.assertEqual(len(api.comments), 2)
+
+    def test_pending_receipt_is_never_accepted_despite_later_cleanup_watermark(self):
+        api = API()
+        api.on_label = lambda target: target.comments.append(bot_receipt(state="pending"))
+        self.assertEqual(work.request_status(api, 1, "review", wait_seconds=0)["result"], "unconfirmed")
+
+    def test_status_confirmation_identifies_request_and_rechecks_current_intent(self):
+        api = API()
+        api.on_label = lambda target: target.comments.append(bot_receipt())
+        result = work.request_status(api, 1, "review", wait_seconds=0)
+        self.assertEqual(result["result"], "acknowledged")
+        self.assertEqual(result["event_id"], 400)
+        api = API()
+        def superseded(target):
+            target.comments.append(bot_receipt())
+            target.item["state"] = "closed"
+        api.on_label = superseded
+        with self.assertRaises(RuntimeError):
+            work.request_status(api, 1, "review", wait_seconds=0)
+
+    def test_new_checkpoint_has_explicit_scope_and_guarded_updates(self):
+        api = API()
+        result = work.checkpoint(api, 1, "runner-1", "Only the parser slice.")
+        first = result["comment"]
+        work.checkpoint(api, 1, "runner-1", "Paused at candidate abc; next: verify.",
+                        state="paused", next_check="2026-12-25T12:00:00Z",
+                        comment_id=first["id"], expected_comment_sha=first["body_sha256"])
+        self.assertEqual(len(api.comments), 1)
+        with self.assertRaises(ValueError):
+            work.checkpoint(api, 1, "runner-1", "Overwrite a newer checkpoint",
+                            comment_id=first["id"], expected_comment_sha=first["body_sha256"])
+
+    def test_paused_claim_needs_next_check_but_does_not_expire_ownership(self):
+        api = API()
+        with self.assertRaises(ValueError):
+            work.checkpoint(api, 1, "runner-1", "Paused", state="paused")
+        work.checkpoint(api, 1, "runner-1", "Paused; local patch is retained.",
+                        state="paused", next_check="2020-01-01T00:00:00Z")
+        self.assertEqual(work.record(api.comments[0], work.CHECKPOINT)["state"], "paused")
+        self.assertEqual(api.item["state"], "open")
+
+    def test_recent_comment_window_preserves_uncertainty_and_handles_page_boundary(self):
+        api = API()
+        observed = dict(api.item, comments=105)
+        api.extra[work.issue_path(1) + "/comments?per_page=100&page=1"] = [
+            comment(i, "older record") for i in range(1, 101)]
+        api.extra[work.issue_path(1) + "/comments?per_page=100&page=2"] = [
+            comment(i, "newer record") for i in range(101, 106)]
+        rows, omitted = work.recent_comments(api, observed)
+        self.assertEqual([r["id"] for r in rows], list(range(96, 106)))
+        self.assertEqual(omitted, 95)
+        api.extra[work.issue_path(1) + "/comments?per_page=100&page=2"] = []
+        with self.assertRaises(ValueError):
+            work.recent_comments(api, observed)
+
+    def test_snapshot_does_not_claim_freshness_after_known_phase_change(self):
+        snapshot = dict(issues={"1": {"status": "Review"}}, source_sha=HEAD,
+                        read_started_at="2026-12-24T10:00:00Z")
+        events = [dict(event="labeled", created_at="2026-12-24T11:00:00Z",
+                       label={"name": "status:verification"})]
+        result = work.observed_phase(snapshot, issue(), events)
+        self.assertTrue(result["predates_known_change"])
+        self.assertIn("direct board changes", result["limits"])
+
+    def test_failed_optional_relation_is_unknown_not_empty(self):
+        output = {}
+        work.optional_read(output, "parent", lambda: (_ for _ in ()).throw(OSError("403")))
+        self.assertNotIn("parent", output)
+        self.assertEqual(output["unknown"][0]["field"], "parent")
+
+    def test_audit_reports_and_never_mutates(self):
+        api = API()
+        snapshot = dict(schema=1, project="https://github.com/users/boburning/projects/3",
+                        read_started_at="2026-12-24T09:00:00Z",
+                        issues={"1": {"status": "Done"}})
+        api.extra[work.API + "/contents/project.json?ref=project-snapshot"] = {
+            "encoding": "base64", "sha": HEAD,
+            "content": base64.b64encode(json.dumps(snapshot).encode()).decode()}
+        original = api.rest
+        def reads(path, *args, **kwargs):
+            if path.startswith("search/issues?"):
+                rows = [] if "is%3Aclosed" in path else [dict(number=1, repository_url="https://api.github.com/" + work.API)]
+                return dict(total_count=len(rows), incomplete_results=False, items=rows)
+            return original(path, *args, **kwargs)
+        api.rest = reads
+        result = work.audit(api)
+        self.assertEqual(result["checked_issues"], 1)
+        self.assertEqual(result["findings"][0]["kind"], "closure_projection")
+        self.assertEqual(api.writes, 0)
+        self.assertEqual(api.item["state"], "open")
+
+    def test_search_discovery_exposes_incomplete_truncated_and_foreign_results(self):
+        for incomplete, total in ((True, 1), (False, 2)):
+            api = API()
+            api.rest = lambda *args, **kwargs: dict(total_count=total, incomplete_results=incomplete,
+                    items=[dict(number=1, repository_url="https://api.github.com/" + work.API)])
+            result = work.search_candidates(api, "is:open", 1, "2026-12-24T12:00:00Z")
+            self.assertFalse(result["complete"])
+            self.assertEqual(result["numbers"], [1])
+        api.rest = lambda *args, **kwargs: dict(total_count=1, incomplete_results=False,
+                items=[dict(number=1, repository_url="https://api.github.com/repos/elsewhere/repo")])
+        with self.assertRaises(ValueError):
+            work.search_candidates(api, "is:open", 1, "2026-12-24T12:00:00Z")
+
+    def test_audit_time_budget_reports_unread_issues(self):
+        api = API()
+        api.extra[work.API + "/contents/project.json?ref=project-snapshot"] = OSError("offline")
+        found = dict(numbers=[1], complete=True, total_count=1, limits=[])
+        with patch.object(work, "search_candidates", return_value=found):
+            result = work.audit(api, budget_seconds=0)
+        self.assertEqual(result["checked_issues"], 0)
+        self.assertEqual(result["coverage"], "partial")
+        self.assertIn("time budget", json.dumps(result["unknown"]))
+        self.assertEqual(api.writes, 0)
+
+    def test_later_search_failure_preserves_the_observed_sample(self):
+        api = API()
+        def pages(path):
+            if "page=2" in path:
+                raise OSError("rate limit")
+            return dict(total_count=101, incomplete_results=False,
+                        items=[dict(number=n, repository_url="https://api.github.com/" + work.API)
+                               for n in range(1, 101)])
+        api.rest = pages
+        result = work.search_candidates(api, "is:open", 101, "2026-12-24T12:00:00Z")
+        self.assertEqual(len(result["numbers"]), 100)
+        self.assertFalse(result["complete"])
+        self.assertIn("rate limit", " ".join(result["limits"]))
+
+    def test_malformed_metadata_is_not_accepted_as_an_empty_record(self):
+        for body in (work.DISPOSITION + "\n", work.DISPOSITION + "\n{}\n\nEvidence"):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                work.record(comment(1, body), work.DISPOSITION)
+
+
+if __name__ == "__main__":
+    unittest.main()

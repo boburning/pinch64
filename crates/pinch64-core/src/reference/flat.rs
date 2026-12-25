@@ -746,7 +746,7 @@ impl Machine {
         }
         let current = &mut flat.current;
         let (pass, laps) = rsp.flat_poll_pass(read, read_at, target, cost, || {
-            dp.current_view(current);
+            dp.current_view(current, u64::MAX);
             current
         });
         self.flat_mode.rsp_time += pass;

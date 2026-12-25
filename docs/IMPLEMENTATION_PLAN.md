@@ -1020,18 +1020,23 @@ superseded, not as passed, and approved a per-game factory as headless research 
 Neither candidate above is adopted, and the player, its defaults and its timing
 do not change.
 
-- **Next native research result:** [phase A, the factory test](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test),
+- **Authorized factory gate:** [phase A, the factory test](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test),
   owned by #3 for the code map and preparation and by #4 for the native build and
   its runtime. It asks whether agents can derive a game's code map without a
   decompilation, build working native code from it, carry a gain a player sees,
   and do so at a bounded cost per game. Its gate and outcome table are frozen in
   that record.
-- **Alongside it:** the [base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime),
+- **Parallel runtime gate:** the [base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime),
   owned by #4. It replaces the adoption proposal that the speed-test plan named
   as its next step. Using coarse timing in anything the owner plays still needs
   the separate decision that [D33](DECISIONS.md#d33-delivery-boundaries) describes.
-- **Stopped:** further recognizers and compiled CPU units in the ordinary machine
+- **Frozen scope:** further recognizers and compiled CPU units in the ordinary machine
   under #10. The native CPU path stays frozen with its coverage.
+
+Current preparation, claims, evidence and next checks remain on
+[#3](https://github.com/boburning/pinch64/issues/3) and
+[#4](https://github.com/boburning/pinch64/issues/4). Their live dispositions
+do not require a second progress update in this plan.
 
 The [five games and their order](https://github.com/boburning/pinch64/issues/4#issuecomment-7991280994)
 were fixed on December 23. Each game has a scoring route and, by the owner's
@@ -1043,9 +1048,9 @@ and scripts, and any scene routes, to be frozen. Keep scoring routes, coverage
 scripts, scene routes and answer keys out of discovery.
 
 Beyond phase A, the owner confirmed graphics before compiled CPU work after
-the hardware GPU time split. The publishing wait was measured and one setting
-passed the experiment's rule. The owner parked it. [D33](DECISIONS.md#d33-delivery-boundaries)
-authorizes no further graphics work and adopts nothing.
+the hardware GPU time split. [D33](DECISIONS.md#d33-delivery-boundaries) records
+the publishing-wait disposition, authorizes no further graphics work and
+adopts nothing. #4 retains the scoped measurements and follow-up decisions.
 
 The checkpoint table below stays as the record of what E20 asked. It is no longer
 the delivery sequence. Closing the checkpoints does not remove
@@ -1307,8 +1312,11 @@ available capacity justify it; completing an iteration without a submission is
 valid. Preserve current hardware and release acceptance, and follow
 [contribution authority and private security handling](../CONTRIBUTING.md#contributing-upstream).
 This creates no separate work package, contribution quota or recurring scan.
+The linked issues hold each evaluation's current disposition; the Project holds
+execution status. Preserve the scoped order and re-entry conditions below before
+repeating an evaluation.
 
-| Priority and disposition | Existing owner, dependencies and value | Acceptance or re-entry evidence |
+| Investigation scope | Existing owner, dependencies and value | Acceptance or re-entry evidence |
 | --- | --- | --- |
 | **Reuse the executed comparisons** | M5-03 [#40](https://github.com/boburning/pinch64/issues/40) | The [RDPQ placement check](https://github.com/boburning/pinch64/issues/40#issuecomment-7634745472) and [fixed-work comparison](https://github.com/boburning/pinch64/issues/40#issuecomment-7648484397) answer different questions. Reuse each within its scope. Related RSP and renderer implementations cannot independently establish hardware behavior. |
 | **First: qualify delivered performance options at their real product boundary** | M3-07/M3-05 [#10](https://github.com/boburning/pinch64/issues/10)/[#9](https://github.com/boburning/pinch64/issues/9), then M4-04 [#11](https://github.com/boburning/pinch64/issues/11) and the Slint migration owner (#370). Consume the delivered public-training PGO recipe and opt-in #614 host Load Block experiment. Potentially useful beta work; native device time is the main cost. | Preserve the existing headless results and limitations. Before any default/release promotion, qualify the affected executable and sustained paced workload, complete guest outputs, audio underruns/queue behavior, presentation and recovery. Keep stock fallback and disclose actual memory-mode coverage. The audit does not claim these existing deliveries as its own. |
