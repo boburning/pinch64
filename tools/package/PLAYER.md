@@ -147,7 +147,7 @@ Forcing the player to exit can lose pending writes.
 .n64 and .v64 files. Another application that opens them now stays the default,
 unless you chose Pinch64 yourself. On KDE, check that. On Windows, choose Pinch64
 under **Open with** as the app to always use if you want a double-click to open
-it. It may be further down that list. The games open with the profile you use at
+it. Pinch64 may be further down that list. The games open with the profile you use at
 that moment. Choose the same button again to take it back, also before you delete
 Pinch64. After an upgrade or after you move Pinch64, choose it again there. Until
 then the entry looks for the old copy.
