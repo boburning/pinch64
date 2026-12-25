@@ -4490,60 +4490,81 @@ records these candidates and their limits. No expanded title matrix is required.
 ### First PC beta corpus
 
 These public cases are the regression set for the first PC beta. Each row is
-a failure mechanism that beta play depends on. The expectations come from
-the sources named here, not from Pinch64's own output. When a fix changes one
-of these mechanisms, extend its row's targets. Add a row for a mechanism that
-no row covers, not for each game.
+a failure mechanism that beta play depends on. The last column names where
+the expectations come from. Values taken from another emulator are marked,
+because they show agreement with that emulator and not with a console. The
+table names the main ones. Single details elsewhere also follow ares, as the
+comment beside each such case says. When a
+fix changes one of these mechanisms, extend its row's targets. Add a row for a
+mechanism that no row covers, not for each game.
 
 | Mechanism | Test targets | Expectations from |
 | --- | --- | --- |
-| Integer and floating-point arithmetic | core: `generated_integer`, `integer_overflow`, `reference_hi_lo`, `reference_shifts`, `generated_cop1`, `reference_cop1_computation`, `console_cop1_hashes` | NEC VR4300 manual, IEEE 754, recorded console divisions and COP1 hashes |
+| Integer and floating-point arithmetic | core: `generated_integer`, `integer_overflow`, `reference_hi_lo`, `reference_shifts`, `generated_cop1`, `reference_cop1_computation`, `console_cop1_hashes` | NEC VR4300 manual, IEEE 754, recorded console divisions and COP1 hashes. Emulator: ares for some shift and division operands |
 | Address translation, exceptions and interrupts | core: `reference_tlb`, `cop0_tlb_exceptions`, `cop0_address_error`, `cop0_interrupts`, `cop0_timer` | NEC VR4300 manual, nemu64-test cases |
 | Cache visibility and replaced code | core: `reference_dcache`, `reference_icache`, `generated_memory` | NEC VR4300 manual, a separate cache model, nemu64-test cases |
-| DMA order, partial transfers and device interrupts | core: `pi_dma`, `pi_sram`, `sp_dma`, `sp_interrupts`, `cartridge_ai` | N64brew, recorded PI DMA captures, nemu64-test cases |
+| Generated CPU and RSP code | core library tests under `reference::native` and `rsp::blocks` | Stepped execution of the same guest code, which the other rows check |
+| DMA order, partial transfers and device interrupts | core: `pi_dma`, `pi_sram`, `sp_dma`, `sp_interrupts`, `cartridge_ai` | N64brew, recorded PI DMA captures, nemu64-test cases. Emulator: ares for open bus, paired SP interrupt commands and 32 KiB SRAM aliasing |
 | RSP programs and their DMA | core: `rsp_reference`, `rsp_dpc`, and the library tests under `rsp::` | SGI RSP guide, N64brew, nemu64-test cases, Accu64 console timing |
-| RDP color, texture, depth and coverage | every target of `pinch64-rdp` | N64 programming manual, N64brew, hand-computed pixels |
-| Framebuffer feedback and readback | host: `cartridge` with `rdp`. Headless: `cartridge_run` with `rdp` (`scene`, `coverage_restore`) | Scene geometry and the programming manual, the CVR1 console matrix |
-| VI timing and scanout | core: `cartridge_vi`. rdp: `vi_scanout`, `vi_filters` | N64brew, libdragon presets, separately written filter arithmetic |
-| Boot, CIC, region and Expansion Pak | core: `cartridge_ipl3`, `ri_controls`, and the library tests under `boot::` | Published CIC checksums, N64brew, unmodified libdragon boot code |
-| Saves and accessories | core: `cartridge_eeprom`, `cartridge_flashram`, `cartridge_controller_pak`, `cartridge_controller_ports`. host: `sync_failure`, `full_disk` | N64brew, libdragon and libultra drivers, saved bytes after a cold start |
+| RDP color, texture, depth and coverage | every target of `pinch64-rdp` except `device_selection` | N64 programming manual, N64brew, hand-computed pixels. Emulator: angrylion-rdp-plus for 1-cycle LOD, stored coverage and the stored Z layout |
+| Framebuffer feedback and readback | core: `rdp_deferral`, `hidden_rdram_writes`. host: `cartridge` with `rdp`. headless: `cartridge_run` with `rdp` (`scene`, `coverage_restore`) | Scene geometry and the programming manual, the CVR1 console matrix. Emulator: ares for hidden bits, angrylion-rdp-plus for scene coverage. Scanout placement in the two scenes is only a consistency check |
+| VI timing and scanout | core: `cartridge_vi`. rdp: `vi_scanout`, `vi_filters` | N64brew, libdragon presets, Accu64 for field start. Emulator: ares for register widths, the line counter and interlaced interrupts, angrylion-rdp-plus for filter arithmetic, which paraLLEl-RDP was written against |
+| Boot, CIC, region and Expansion Pak | core: `cartridge_ipl3`, `ri_controls`, and the library tests under `boot::` | Published CIC checksums, N64brew, unmodified libdragon boot code. Emulator: ares for board chips, country codes and some RI reads |
+| Saves and accessories | core: `cartridge_eeprom`, `cartridge_flashram`, `cartridge_controller_pak`, `cartridge_controller_ports`. host: `sync_failure`, `full_disk` | N64brew, libdragon and libultra drivers, saved bytes after a cold start. Emulator: ares for some Joybus and unaligned FlashRAM transfers |
 | Homebrew and modified games | headless: `cartridge_run` (`homebrew_`) | Pinned libdragon programs, a patch made by Floating IPS |
 
-**Run it.** One full native CI run executes every row. These commands
-reproduce it on a Linux host with the [renderer inputs](DEVELOPMENT.md#parallel-rdp-fixtures).
-Select a row with `--test TARGET`, which fails if the target is missing.
+**Run it.** One [CI](../.github/workflows/ci.yml) run with every native job
+executed covers every row. A green `Required` whose native jobs were skipped,
+as on a documentation change, doesn't. To repeat the rows on an x86-64 Linux
+host with the [renderer inputs](DEVELOPMENT.md#parallel-rdp-fixtures):
 
 ```sh
 cargo test --locked -p pinch64-core
-cargo test --locked -p pinch64-core --features native-cpu,native-rsp --lib
+cargo test --locked -p pinch64-core --features native-cpu,native-rsp --lib --test cartridge_ipl3
+cargo test --locked --release -p pinch64-core --test console_cop1_hashes -- --ignored
 cargo test --locked -p pinch64-rdp -- --nocapture
 cargo test --locked -p pinch64-host --features rdp,native-cpu -- --nocapture
 cargo test --locked -p pinch64-headless --features rdp,native-cpu --test cartridge_run -- --nocapture
+cargo test --locked -p pinch64-headless --features rdp,native-rsp --test cartridge_run -- --nocapture
 ```
 
-Cargo reports a few tests as ignored. `full_disk` needs the small tmpfs that
-CI mounts, and CI's Arm64 job runs the two long generated-code sweeps. The
-others are helpers or longer forms of tests that do run.
-The rendered commands print the Vulkan device and whether RDRAM was imported
-or mirrored. Repeat them with `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0` for the
-mirrored path.
+CI doesn't run the third command, the only console check of double subnormal
+operands, or the last one with the renderer. `full_disk` is ignored without
+its small tmpfs, so follow the "Fill a small disk" step in the workflow.
+Repeat the rendered commands with `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0` for
+mirrored RDRAM.
 
-Then run the [nemu64-test ROM](#nemu64-test-baseline) from the same source,
-once with `--engine reference` and once with `--engine native`. Build with
-`native-rsp` for the RSP blocks that the player uses by default.
+`--test TARGET` fails when the target is missing. A name filter that matches
+nothing and a target whose tests are all ignored both exit successfully, so
+check that `passed` is not zero.
 
-**A complete run** has every target above present and passing, the actual
-device named, and all nemu64-test entries matching `baseline.json`. A skipped
-ROM test, a missing device or a CPU run without native retirement leaves
-that row open.
+Then run the [nemu64-test ROM](#nemu64-test-baseline) from the same source.
+Build headless with `--features rdp,native-cpu,native-rsp` and walk it with
+`--engine reference` and `--engine native`. The packaged player uses the
+reference CPU with compiled RSP blocks. The walk doesn't record those blocks,
+so also run the walk's ROM once through `cartridge run` with
+`--rsp-block-stats`.
 
-**What it does not settle.** These points rest on another emulator or have no
-console recording:
+**A complete run** has all of these:
 
-- [32-bit VI dither filter](https://github.com/boburning/pinch64/issues/1315)
+- every target above present, with passing tests and no failures
+- the Vulkan device and the RDRAM mode named in the rendered logs
+- every nemu64-test entry equal to `baseline.json`, with no skips
+- nonzero `native_retired` in the native CPU walk
+- `rsp_blocks.enabled` true, with nonzero compiled and executed work, in the
+  RSP block report
+
+Anything missing leaves its row open.
+
+**What it does not settle.** These points have no console recording here:
+
+- The rules marked as coming from an emulator, above all the VI line counter,
+  interlaced interrupts, filter rounding and gamma table.
+  [#1421](https://github.com/boburning/pinch64/issues/1421) lists the console
+  captures that would settle VI filtering and the remaining timing.
+- [The 32-bit VI dither filter](https://github.com/boburning/pinch64/issues/1315)
   and [color and depth in the same memory](https://github.com/boburning/pinch64/issues/1414).
-- PI DMA from unaligned RDRAM to a save chip, which follows ares.
-- Console timing listed in [#1421](https://github.com/boburning/pinch64/issues/1421).
+- PI DMA between unaligned RDRAM and a save chip.
 - [An RSP yield inside a second microcode](https://github.com/boburning/pinch64/issues/1688),
   which freezes one Japanese game here and in ares.
 
