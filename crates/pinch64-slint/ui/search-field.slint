@@ -6,6 +6,7 @@ import { Theme } from "theme.slint";
 // does not tell when an input method is composing.
 export component SearchField inherits Rectangle {
     in property <string> label;
+    in property <string> description;
     in property <bool> enabled;
     in-out property <string> text <=> input.text;
     out property <bool> focused: input.has-focus;
@@ -41,6 +42,7 @@ export component SearchField inherits Rectangle {
     border-radius: 6px;
     accessible-role: text-input;
     accessible-label: root.label;
+    accessible-description: root.description;
     accessible-enabled: root.enabled;
     accessible-value: input.text;
     accessible-placeholder-text: root.label;
