@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -12,36 +13,66 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
-def documentation_only(raw_diff: bytes, *, allow_inventory: bool = True) -> bool:
+def regular_changes(raw_diff: bytes) -> dict:
     """Read Git's NUL-delimited raw diff, including statuses and file modes."""
     if not raw_diff or not raw_diff.endswith(b"\0"):
-        return False
+        return {}
     records = raw_diff[:-1].split(b"\0")
     if len(records) % 2:
-        return False
+        return {}
+    changes = {}
     for header, path in zip(records[::2], records[1::2]):
         fields = header.split()
-        if len(fields) != 5:
-            return False
-        old_mode, new_mode, _, _, status = fields
+        if len(fields) != 5 or not path or path in changes:
+            return {}
+        old_mode, new_mode, before, after, status = fields
+        # Offline hooks may supply abbreviated object names.
+        if not all(re.fullmatch(rb"[0-9a-f]{4,64}", oid) for oid in (before, after)):
+            return {}
         # Deletions, renames, type changes and executable documentation stay
         # on the full path. --no-renames exposes both sides of a rename.
         if (old_mode, new_mode, status) not in (
             (b":100644", b"100644", b"M"),
             (b":000000", b"100644", b"A"),
         ):
-            return False
-        # The site tests always validate and render the checked-out inventory.
-        # Even a prose edit alongside this file requires the full native suite.
-        if path == b"docs/compatibility.json":
-            return allow_inventory and len(records) == 2 and status == b"M"
-        # These files are prose, not compiled/fixture inputs. A new consumer
-        # must remove its input from this allowlist before using it as data.
-        if path not in (b"README.md", b"CONTRIBUTING.md", b"SECURITY.md") and not (
-            path.startswith(b"docs/") and path.endswith(b".md")
-        ):
-            return False
-    return True
+            return {}
+        changes[path] = status
+    return changes
+
+
+def approved(changes: dict, allow_inventory: bool) -> bool:
+    # Site tests always validate and render the checked-out inventory.
+    if allow_inventory and changes == {b"docs/compatibility.json": b"M"}:
+        return True
+    return bool(changes) and all(
+        path in (b"README.md", b"CONTRIBUTING.md", b"SECURITY.md")
+        or (path.startswith(b"docs/") and path.endswith(b".md"))
+        for path in changes
+    )
+
+
+def documentation_only(raw_diff: bytes, *, allow_inventory: bool = True) -> bool:
+    """The offline hooks recommend only the approved lighter path."""
+    return approved(regular_changes(raw_diff), allow_inventory)
+
+
+def shadow(changes: dict) -> str:
+    """Propose only edits within one known family. Never authorizes a skip."""
+    if not changes or any(status != b"M" for status in changes.values()):
+        return "full"
+    paths = changes.keys()
+    # Rendered by tools/site/build.py. The shared catalog also feeds survey.py.
+    site = {b"site/index.html", b"site/app.js", b"site/style.css",
+            b"site/catalog.html", b"site/catalog.js", b"tools/site/build.py"}
+    if paths & site and paths <= site | {b"tools/site/test_build.py", b"tools/site/README.md"}:
+        return "site"
+    # Reads already captured records. Headless tests execute other bench
+    # tools directly, and roms.py supplies training inputs to the packager.
+    if b"tools/bench/code_origin.py" in paths and paths <= {
+        b"tools/bench/code_origin.py", b"tools/bench/test_code_origin.py", b"tools/bench/README.md"
+    }:
+        return "tool"
+    return "full"
 
 
 def verified_parent(head: str, parent: str) -> bool:
@@ -66,9 +97,9 @@ def verified_parent(head: str, parent: str) -> bool:
     return state == "success"
 
 
-def native_checks(event: str) -> bool:
+def selection(event: str) -> tuple[bool, str]:
     if event not in ("pull_request", "push"):
-        return True
+        return True, "full"
     try:
         parents = subprocess.run(
             ["git", "rev-list", "--parents", "--max-count=1", "HEAD"],
@@ -79,24 +110,30 @@ def native_checks(event: str) -> bool:
         # must be one commit on top of the previously verified tip.
         is_pr = event == "pull_request"
         if len(parents) != (3 if is_pr else 2):
-            return True
+            return True, "unknown"
         diff = subprocess.run(
             ["git", "diff", "--raw", "-z", "--no-renames", "--no-ext-diff",
              "--ignore-submodules=none", "HEAD^1", "HEAD", "--"],
             check=True,
             capture_output=True,
         )
-        if not documentation_only(diff.stdout, allow_inventory=is_pr):
-            return True
-        return not (is_pr or verified_parent(parents[0], parents[1]))
+        changes = regular_changes(diff.stdout)
+        if approved(changes, allow_inventory=is_pr) and (
+            is_pr or verified_parent(parents[0], parents[1])
+        ):
+            return False, "existing"
+        return True, shadow(changes) if is_pr else "full"
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError, TypeError):
         print("Could not verify the diff or its baseline; selecting all native checks.")
-        return True
+        return True, "unknown"
 
 
 def main() -> None:
-    selected = native_checks(os.environ.get("GITHUB_EVENT_NAME", ""))
+    event = os.environ.get("GITHUB_EVENT_NAME", "")
+    selected, comparison = selection(event)
     output = f"native={'true' if selected else 'false'}\n"
+    if event == "pull_request":
+        output += f"shadow={comparison}\n"
     print(output, end="")
     if output_path := os.environ.get("GITHUB_OUTPUT"):
         with Path(output_path).open("a", encoding="utf-8") as stream:
