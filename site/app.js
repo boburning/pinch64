@@ -187,11 +187,19 @@
   };
 
   const clearAndFocus = (keepTitle = false) => {
-    const query = search.value;
-    form.reset();
-    if (keepTitle) search.value = query;
+    const changedSelection = status.value || platform.value;
+    if (!keepTitle) search.value = "";
+    if (status.value) status.value = "";
+    if (platform.value) platform.value = "";
     update(true);
-    search.focus();
+    if (!changedSelection) return search.focus();
+
+    // Firefox reports menu resets to Orca at paint. Focusing earlier leaves
+    // Orca on the menu and silences the next result. Respect intervening Tab.
+    const active = document.activeElement;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (document.activeElement === active || document.activeElement === document.body) search.focus();
+    }));
   };
 
   // Explicit navigation takes precedence over any active filter.

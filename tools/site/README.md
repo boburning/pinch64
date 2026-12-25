@@ -223,8 +223,9 @@ local links and unique IDs. For interface changes, exercise these cases.
   Fit two short written verdicts at 390 × 664 and 1440 × 900 before scrolling.
   Read the complete reasons on scroll. Check for movement when filters load
   and for text clipped by a scrollbar.
-  With a screen reader, check the Platform help, result and reset counts,
-  and follow a named link to an expanded observation. Try a long
+  With a screen reader, check the Platform help, result count, Clear after
+  a platform change and the count on the next search. Follow a named link
+  to an expanded observation. Try a long
   query at 320 px and across the wide layout breakpoint.
 - In Downloads, use an approved fixture with both standalone players, the
   Linux archive and both cores. Check the two primary choices, visible
