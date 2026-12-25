@@ -43,6 +43,7 @@
 mod debug_log;
 mod disk;
 mod pacing;
+mod save_file;
 mod sd_card;
 mod voice;
 

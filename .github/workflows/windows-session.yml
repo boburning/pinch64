@@ -39,7 +39,8 @@ jobs:
           cargo test --locked -p pinch64-core -p pinch64-host
           --features pinch64-core/native-cpu,pinch64-host/native-cpu,pinch64-core/native-rsp,pinch64-host/native-rsp
           --lib
-      - name: Replay cartridge inputs and export saves
+      - name: Save disk and card writes for a libretro frontend
+        run: cargo test --locked -p pinch64-libretro --lib frontend::
         run: cargo test --locked -p pinch64-headless --features native-cpu --test cartridge_run
       - name: Exercise SDL control, cartridge replay and save recovery
         env:
