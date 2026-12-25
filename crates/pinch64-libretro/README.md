@@ -329,8 +329,8 @@ save memory.
 The card image is never written. What the guest writes to a card named
 `<name>.img` goes to `<name>.pinch64-sd` in the save directory: the image's
 SHA-256 and each written sector. The core saves it within about ten seconds
-of a change and when the content closes, replacing the file whole through a
-temporary file and a rename. Loading the card again puts the writes back
+of a change and when the content closes, as [described
+below](#disk-and-card-save-files). Loading the card again puts the writes back
 before the console runs, so the card keeps its identity and states saved
 in an earlier session still load. A file that holds writes to another
 image, or that cannot be read, is left as it is, and the card's writes are
@@ -384,8 +384,8 @@ The core never changes a disk image. What a game writes to the disk
 `Name.ndd` goes to `Name.pinch64-disk` in the frontend's save directory,
 which holds the image's SHA-256 and the written blocks. It is saved when the
 disk is ejected, about every ten seconds of play when the game has written
-something new, and when the content is closed, each time by replacing the
-whole file through a temporary file. Loading the disk again puts the writes
+something new, and when the content is closed, as [described
+below](#disk-and-card-save-files). Loading the disk again puts the writes
 back before the game starts. A file for another disk, or one that cannot be
 read, is left as it is: the log names it, and that disk's writes are then not
 saved. Two disks of one list with the same file name share one file name in
@@ -403,6 +403,30 @@ drive's is refused, as for cartridge saves.
 
 So far this has been checked through the core's C entry points with a
 scratch frontend, not in RetroArch itself.
+
+### Disk and card save files
+
+A save of a 64DD disk or an SD card replaces its file whole. The core writes
+the new bytes to `<save>.p64` beside it, flushes them to storage and renames
+that over the save, so a crash leaves the old save or the new one. The save
+keeps its permissions, and a new one gets the system's default.
+
+If the save is a link when the disk or card is loaded, the file it names is
+replaced and the link stays. A link to nothing is replaced by the save. This
+also happens if the linked file is gone later, for example with an unplugged
+drive, and the log says so. A linked file that turned up after loading stays as
+it is. This is about the save itself: a save directory that is a link is
+followed each time.
+
+The temporary file is beside the file that is replaced. A crash can leave it
+behind. The next save removes it if it is empty or starts as that save does,
+with the same image's SHA-256. Any other file or folder with that name stays,
+and the core uses `<save>.p64-1` and so on.
+
+On Linux, macOS and Android the core also flushes the folder, so that a power
+cut can't bring the old save back. If the system refuses that, the new save
+stays and counts as saved. The player is told on screen, once for each disk or
+card in a session, that it may not survive a power cut.
 
 ### When a state fails to load
 
