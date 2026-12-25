@@ -364,7 +364,8 @@ Choose **Controls…** on Home or in the pause menu to check your current
 keys and shortcuts. Scroll with Up and Down. Press Escape to return. You
 can also use the first gamepad's D-pad, the bottom face button to choose
 and Back to return. It also moves through the pages for playing with another
-player, except that typing an invitation takes a keyboard.
+player, but the window that chooses the game file, and any typing, take a
+keyboard or mouse.
 
 These are the defaults.
 

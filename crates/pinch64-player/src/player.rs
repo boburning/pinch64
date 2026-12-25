@@ -276,6 +276,8 @@ enum ControllerMenu {
     Recovery,
     /// Home while a launch failure waits to be read.
     Home,
+    /// A game that opens.
+    Opening,
 }
 
 /// A direction that the primary gamepad holds in a menu, and when it moves
@@ -314,6 +316,12 @@ impl MenuRepeat {
 }
 
 fn menu_command(menu: ControllerMenu, button: Button) -> MenuCommand {
+    // An opening is a menu of its own only so that no press or held direction
+    // carries over into the menu after it.
+    let menu = match menu {
+        ControllerMenu::Opening => ControllerMenu::Pause,
+        menu => menu,
+    };
     match (menu, button) {
         (_, Button::Back) => MenuCommand::TogglePause,
         // A paused confirmation can have scrollable help above the
@@ -2302,10 +2310,11 @@ impl Player {
             (Phase::Home, Pending::Choosing) => Some(ControllerMenu::Archive),
             (Phase::Home, Pending::ConfirmingRecovery) => Some(ControllerMenu::Recovery),
             (Phase::Home, Pending::None) if self.home_activate => Some(ControllerMenu::Home),
-            // Home moves like the pause menu, and so does a room's page while
-            // it connects. The window takes only Back for another game that
-            // opens.
-            (Phase::Home, Pending::None | Pending::Opening) => Some(ControllerMenu::Pause),
+            // Home moves like the pause menu.
+            (Phase::Home, Pending::None) => Some(ControllerMenu::Pause),
+            // So does a room's page while the room connects. The window takes
+            // only Back for another game that opens.
+            (Phase::Home, Pending::Opening) => Some(ControllerMenu::Opening),
             _ => None,
         };
         // Edges belong to the same focused menu as the previous service poll.
@@ -6933,10 +6942,30 @@ mod tests {
         assert_eq!(menu_command(menu, Button::DPadDown), MenuCommand::None);
         // An opening game can be cancelled either way.
         assert_eq!(home(&mut player, Pending::Opening).0, None);
-        assert_eq!(home(&mut player, Pending::Opening), moves);
+        let opening = (Some(ControllerMenu::Opening), true);
+        assert_eq!(home(&mut player, Pending::Opening), opening);
+        assert_eq!(
+            menu_command(ControllerMenu::Opening, Button::Back),
+            MenuCommand::TogglePause
+        );
         player.set_home_activate(false);
-        assert_eq!(home(&mut player, Pending::Opening), moves);
+        assert_eq!(home(&mut player, Pending::Opening), opening);
         assert_eq!(home(&mut player, Pending::Recovering).0, None);
+        // A press just as it ends reaches neither Home, a launch failure
+        // nor a game that starts paused.
+        for (phase, activate) in [
+            (Phase::Home, false),
+            (Phase::Home, true),
+            (Phase::Paused, false),
+        ] {
+            for _ in 0..2 {
+                home(&mut player, Pending::Opening);
+            }
+            player.set_home_activate(activate);
+            assert_eq!(player.sample_menu(phase, Pending::None).0, None);
+            assert!(player.sample_menu(phase, Pending::None).0.is_some());
+        }
+        player.set_home_activate(false);
         player.set_keys(0, false, false);
         for _ in 0..2 {
             assert_eq!(home(&mut player, Pending::None).0, None);
