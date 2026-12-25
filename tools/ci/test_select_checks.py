@@ -67,14 +67,11 @@ class Selection(unittest.TestCase):
             self.git("checkout", "-q", base)
             self.git("merge", "--no-ff", "-qm", "tested merge", branch)
 
-    def selection(self, event="pull_request"):
-        with contextlib.chdir(self.root):
-            return select_checks.selection(event)
-
     def native(self, event="pull_request"):
-        return self.selection(event)[0]
+        with contextlib.chdir(self.root):
+            return select_checks.needs_native(event)
 
-    def test_proposals_keep_the_full_gate(self):
+    def test_site_and_tool_changes_require_native_checks(self):
         for category, files in (
             ("site", ("site/style.css", "tools/site/test_build.py", "tools/site/build.py")),
             ("tool", ("tools/bench/code_origin.py", "tools/bench/test_code_origin.py",
@@ -84,18 +81,18 @@ class Selection(unittest.TestCase):
                 for path in files:
                     self.write(path, "initial")
                 self.commit()
-                self.assertEqual(self.selection(), (True, "full"))  # additions
+                self.assertTrue(self.native())  # additions
                 for path in files:
                     self.write(path, "edited")
                 self.commit()
-                self.assertEqual(self.selection(), (True, category))
+                self.assertTrue(self.native())
                 self.write(files[1], "test only")
                 self.commit()
-                self.assertEqual(self.selection(), (True, "full"))
+                self.assertTrue(self.native())
 
     def test_shared_tools_and_mixed_or_structural_changes_stay_full(self):
         site = b":100644 100644 abc1234 def5678 M\0site/index.html\0"
-        self.assertEqual(select_checks.shadow(select_checks.regular_changes(site)), "site")
+        self.assertFalse(select_checks.documentation_only(site))
         for path in (
             "tools/bench/map_share.py", "tools/bench/route_audio.py", "tools/bench/roms.py",
             "tools/site/catalog.py", "site/catalog/manifest.json", "tools/ci/select_checks.py",
@@ -106,13 +103,11 @@ class Selection(unittest.TestCase):
         ):
             record = b":100644 100644 abc1234 def5678 M\0" + path.encode() + b"\0"
             with self.subTest(path=path):
-                changes = select_checks.regular_changes(site + record)
-                self.assertEqual(select_checks.shadow(changes), "full")
+                self.assertFalse(select_checks.documentation_only(site + record))
         for header in (b":100644 000000 abc1234 0000000 D", b":100644 120000 abc1234 def5678 T",
                        b":100644 100644 abc1234 def5678 R100", b":160000 160000 abc1234 def5678 M"):
             with self.subTest(header=header):
-                changes = select_checks.regular_changes(header + b"\0site/index.html\0")
-                self.assertEqual(select_checks.shadow(changes), "full")
+                self.assertFalse(select_checks.documentation_only(header + b"\0README.md\0"))
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires bash")
     def test_pr_cannot_supply_its_own_selector_or_mismatched_parents(self):
@@ -137,21 +132,21 @@ class Selection(unittest.TestCase):
         self.assertEqual(scope(), ["native=true"])  # no base selector
         self.write("README.md", "prose")
         self.commit()
-        self.assertEqual(scope(), ["native=false", "shadow=existing"])
+        self.assertEqual(scope(), ["native=false"])
         self.assertEqual(scope(GITHUB_BASE_REF="other"), ["native=true"])
         for key in ("GITHUB_SHA", "PR_BASE", "PR_HEAD"):
             with self.subTest(key=key):
                 self.assertEqual(scope(**{key: "a" * 40}), ["native=true"])
         self.write("site/index.html", "edited template")
         self.commit()
-        self.assertEqual(scope(), ["native=true", "shadow=site"])
+        self.assertEqual(scope(), ["native=true"])
         self.write(selector, 'raise AssertionError("candidate ran its own selector")')
         self.commit()
-        self.assertEqual(scope(), ["native=true", "shadow=full"])
+        self.assertEqual(scope(), ["native=true"])
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("bash") and shutil.which("jq"),
                          "requires bash and jq")
-    def test_required_refuses_missing_or_failed_shadow_work(self):
+    def test_required_refuses_missing_or_failed_native_work(self):
         jobs = set(re.findall(r"^  ([\w-]+):$", WORKFLOW.split("\njobs:\n")[1], re.MULTILINE))
         jobs.remove("required")
         results = {job: {"result": "success"} for job in jobs}
@@ -364,7 +359,7 @@ class Selection(unittest.TestCase):
             "GITHUB_EVENT_NAME": "pull_request", "GITHUB_OUTPUT": str(output),
         }), contextlib.redirect_stdout(io.StringIO()) as printed:
             select_checks.main()
-        self.assertEqual(output.read_text(), "native=false\nshadow=existing\n")
+        self.assertEqual(output.read_text(), "native=false\n")
         self.assertEqual(printed.getvalue(), output.read_text())
 
 

@@ -68,11 +68,6 @@ jobs:
             fi
           fi
           python3 -I "$selector"
-      - name: "Shadow native checks: ${{ steps.scope.outputs.shadow || 'unknown' }}"
-        if: github.event_name == 'pull_request'
-        env:
-          NATIVE: ${{ steps.scope.outputs.native }}
-        run: echo "Blocking native checks = $NATIVE"
 
   checks:
     name: Repository checks
