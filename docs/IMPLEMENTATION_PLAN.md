@@ -738,8 +738,8 @@ package/profile route. Reuse [#419](https://github.com/boburning/pinch64/issues/
 for remembered content paths and [#36](https://github.com/boburning/pinch64/issues/36)
 for progress safety; require the relevant behavior, not closure of those packages.
 This adds no preview-announcement or first-PC-beta gate. Qualify portable mode
-before advertising it; the ordinary ZIP/default-profile updater trial can proceed
-independently.
+before offering a download labelled Portable; the ordinary ZIP/default-profile
+updater trial can proceed independently.
 
 The [preview.13 player guide](https://github.com/boburning/pinch64/blob/e30e12660e1003ffa4d5834b2ce6706ae72a1731/tools/package/PLAYER.md)
 describes an install-free Windows ZIP and an explicit `--profile` directory.
@@ -786,7 +786,7 @@ requirements. Removal guidance distinguishes application files from profiles:
 deleting the whole portable tree also deletes its data. A future conventional
 uninstaller preserves user progress by default and offers data deletion separately.
 
-**Acceptance before advertising this route:**
+**Acceptance for a download labelled Portable:**
 
 | Check on the delivered package | Required observation |
 | --- | --- |
@@ -794,7 +794,14 @@ uninstaller preserves user progress by default and offers data deletion separate
 | Relocation and cold return | Rename/move a folder with spaces and Unicode, change a Windows drive letter and launch from an unrelated working directory. Earned cartridge/Pak progress, preferences and in-tree game/patch/cheat references survive a cold restart. Test each advertised ZIP/AppImage route, including the outer AppImage path. |
 | Missing content and write failure | Missing external content, an unwritable profile and insufficient space produce actionable failures without another profile being used or existing progress being damaged. |
 | Adoption, upgrade and recovery | Copy an existing profile deliberately, preserve the original, update a declared real package pair and reuse applicable interruption/recovery checks. Retain mode and newest progress through binary recovery or explicit incompatibility. Verify documented backup and removal behavior with disposable copies. |
-| Clean host and scope | Run as an ordinary user outside development paths, with runtime/driver prerequisites recorded. A start on a clean Windows computer is useful evidence but does not hold back the player guide (owner, December 25, 2026); state it as untested until then. Retain exact package identities, observations and untested limits; documentation or a parsed flag alone does not qualify portability. |
+| Clean host and scope | Run as an ordinary user outside development paths, with runtime/driver prerequisites recorded and Windows runtime deployment checked without relying on a developer installation. Retain exact package identities, observations and untested limits; documentation or a parsed flag alone does not qualify portability. |
+
+**Player guide.** Since December 25, 2026, the guide that ships with the packages
+describes portable mode. The owner dropped the start on a clean Windows computer
+as a condition. Two more Windows package checks are open and don't hold the guide
+back either: insufficient space, and an ordinary profile in use beside a portable
+one. Both passed on Linux. Keep all three listed as untested until they are done.
+A download labelled Portable still needs the whole table.
 
 Use [Windows Terminal's explicit portable mode](https://learn.microsoft.com/en-us/windows/terminal/distributions#windows-terminal-portable),
 [VS Code's profile migration and update guidance](https://code.visualstudio.com/docs/setup/portable)

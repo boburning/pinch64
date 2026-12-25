@@ -70,19 +70,26 @@ empty file named `pinch64-portable.txt` there: beside `pinch64.exe`, beside the
 AppImage, or beside the `bin` folder of the Linux archive. If Windows hides file
 extensions, check that the name isn't `pinch64-portable.txt.txt`. Then start
 Pinch64 without `--profile`. Saves and settings go into `Pinch64-profile` in
-that folder. Pinch64 copies nothing from a profile you already have.
+that folder.
 
-Close Pinch64 before you move the folder or copy it as a backup. Games inside it
-move along. Files outside it have to stay where they are. Moving was tested on
-one computer, also to another Windows drive. Taking the folder to another
-computer, or between Windows and Linux, is untested. Deleting the folder deletes
-your saves too.
+A profile you already have stays where it is, and portable mode starts without
+its saves. To go on with them, close Pinch64 and copy that whole profile folder
+beside the application under the name `Pinch64-profile` before the first start.
+From then on the two don't share progress.
 
-To update, close Pinch64 and copy the whole folder as a backup. Extract the new
-version to a new folder, or put the new AppImage in one. Move `Pinch64-profile`,
-`pinch64-portable.txt` and your games there before you start it. To go back,
-make another backup and move them to the old version the same way. Save in the
-game first, because a save state may not load in another version.
+Close Pinch64 before you move the folder or copy it as a backup. Games, patches
+and cheat files inside it move along. Files outside it have to stay where they
+are. Moving was tested on one computer, also to another Windows drive. Taking
+the folder to another computer, or between Windows and Linux, is untested. So is
+a full disk in portable mode on Windows. Deleting the folder deletes your saves
+too.
+
+To update, save in the game first, because a save state may not load in another
+version. Then close Pinch64 and copy the whole folder as a backup. Extract the
+new version to a new folder, or put the new AppImage in one. Before you start
+it, move `Pinch64-profile`, `pinch64-portable.txt` and your games, patches and
+cheat files to the same places in it. To go back, make another backup and do the
+same with a newly extracted old version.
 
 ## Play and return
 
@@ -139,8 +146,8 @@ Forcing the player to exit can lose pending writes.
 unless you chose Pinch64 yourself. On KDE, check that. On Windows, choose Pinch64
 under **Open with** as the app to always use if you want a double-click to open
 it. The games open with the profile you use at that moment. Choose the same
-button again to take it back, also before you delete Pinch64. After an upgrade,
-choose it in the new version.
+button again to take it back, also before you delete Pinch64. After an upgrade
+or after you move Pinch64, choose it again there.
 
 To see whether a newer version is out, choose **Check for updates** on Home.
 Only then does Pinch64 ask GitHub. It can open the page of the newer release
@@ -171,7 +178,8 @@ $env:SLINT_BACKEND = "winit-software"
 .\pinch64.exe --profile "$HOME\Pinch64 test"
 ```
 
-Close the terminal to return to normal startup.
+In portable mode, leave out `--profile` and the path after it. Close the
+terminal to return to normal startup.
 
 If you report a problem, include the action, symptom and any visible
 error. Include the commit and target from `MANIFEST.json` for an extracted

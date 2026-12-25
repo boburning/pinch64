@@ -54,10 +54,15 @@ folder** shows it in the file manager.
 ### Try a profile beside the application
 
 This is [optional portable mode](../../docs/IMPLEMENTATION_PLAN.md#optional-portable-mode).
-Moving a copy, adopting a profile and updating from Preview 14 to 15 and back
-[were checked](https://github.com/boburning/pinch64/issues/41#issuecomment-8073901049)
-on the Windows and Linux packages. A Windows computer that never had developer
-tools is untested.
+On the published packages, moving a copy and adopting a profile
+([Windows](https://github.com/boburning/pinch64/issues/41#issuecomment-8041258350),
+[Linux](https://github.com/boburning/pinch64/issues/41#issuecomment-8044189796))
+and updating from Preview 14 to 15 and back
+([Windows](https://github.com/boburning/pinch64/issues/41#issuecomment-8073901049),
+[Linux](https://github.com/boburning/pinch64/issues/41#issuecomment-8071443141))
+worked. On Windows a full disk, an ordinary profile in use beside the portable
+one and a computer that never had developer tools are untested, and so is
+moving to another computer.
 
 Start the player with `--portable`, or put a file named `pinch64-portable.txt`
 beside the application to do the same at every start. What is in the file does
@@ -95,7 +100,8 @@ To update, close Pinch64 and copy the application's whole folder as a backup.
 Extract the new version to a new folder, or put the new AppImage in one, and
 start it from there once you have moved `Pinch64-profile`,
 `pinch64-portable.txt` and your own files to the same places in it. To go back,
-move them the same way. Saves and settings stay, but a save state may not load in another
+make another backup and do the same with a newly extracted old version: an older
+one may keep fewer earlier versions of your saves. Saves and settings stay, but a save state may not load in another
 version. If the old version doesn't accept something from the new one, use the
 backup, which has the progress from before the update.
 
