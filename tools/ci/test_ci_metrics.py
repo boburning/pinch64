@@ -14,6 +14,11 @@ RUN = dict(id=42, run_attempt=1, event="push", path=".github/workflows/ci.yml",
 PULL = dict(RUN, event="pull_request", head_branch="work")
 MERGE = dict(number=7, createdAt="2026-12-24T00:00:00Z", mergedAt="2026-12-24T00:09:00Z",
              headRefName="work", headRefOid=HEAD, headRepository={"id": "R_1"}, mergeCommit={"oid": SQUASH})
+CLOSED = dict(number=7, created_at="2026-12-24T00:00:00Z", merged_at="2026-12-24T00:09:00Z",
+              updated_at="2026-12-24T00:09:05Z", merge_commit_sha=SQUASH,
+              head=dict(ref="work", sha=HEAD, repo={"node_id": "R_1"}))
+CLOSED_PAGE = "pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page="
+WINDOW = "2026-12-24T00:00:00Z..2026-12-24T00:59:59Z"
 CONTRACT = ({"Select": {"Select native checks"}, "Native": {"Compare"}, "Required": {"Require"}},
             {"Native"})
 
@@ -251,23 +256,48 @@ class Metrics(unittest.TestCase):
         with self.assertRaises(ValueError):
             metrics.read_runs(api, "pull_request", "range")
 
+    def test_merges_come_from_the_closed_list_within_the_window(self):
+        def closed(number, merged, updated="2026-12-24T02:00:00Z"):
+            return dict(CLOSED, number=number, merged_at=merged, updated_at=updated)
+        first = [closed(1, None), closed(2, "2026-12-23T23:59:59Z"), closed(3, "2026-12-24T01:00:00Z"),
+                 closed(4, "2026-12-24T00:00:00Z"), closed(5, "2026-12-24T00:59:59Z"),
+                 dict(CLOSED, number=6, head=dict(CLOSED["head"], repo=None)),
+                 *(closed(n, None) for n in range(100, 194))]
+        api = Mock()
+        # A full page ending inside the window needs the next one. A full page
+        # ending before it does not.
+        last = [CLOSED, *(closed(n, None, "2026-12-23T00:00:00Z") for n in range(200, 299))]
+        api.get.side_effect = [first, last]
+        merges = metrics.read_merges(api, WINDOW)
+        self.assertEqual([m["number"] for m in merges], [4, 5, 6, 7])
+        self.assertIsNone(merges[2]["headRepository"])
+        self.assertEqual(merges[3], MERGE)
+        self.assertEqual([c.args[0] for c in api.get.call_args_list], [CLOSED_PAGE + "1", CLOSED_PAGE + "2"])
+        # A PR updated between reads pushes one already seen onto the next page.
+        api.get.side_effect = [first, [first[-1], CLOSED]]
+        with self.assertRaisesRegex(ValueError, "changed"):
+            metrics.read_merges(api, WINDOW)
+
     def test_read_only_main_window_uses_the_resolved_tip(self):
         api = Mock()
         api.get.side_effect = [
             {"object": {"sha": TIP}},
+            [CLOSED],
             dict(total_count=1, workflow_runs=[dict(RUN, repository={"full_name": "boburning/pinch64"})]),
             dict(total_count=len(JOBS), jobs=JOBS),
         ]
         with patch.object(metrics, "ci_jobs", return_value=CONTRACT) as contract, patch.object(
-            metrics.subprocess, "check_output", side_effect=[TIP + "\n" + SQUASH + "\n", b"[]"],
+            metrics.subprocess, "check_output", return_value=TIP + "\n" + SQUASH + "\n",
         ) as command:
-            result = metrics.collect(api, "date-range", main_only=True)
+            result = metrics.collect(api, WINDOW, main_only=True)
         self.assertEqual(result["main_tip"], TIP)
         contract.assert_called_with(TIP)
-        self.assertEqual(command.call_args_list[0].args[0][-2:], ["--first-parent", TIP])
-        self.assertIn("merged:date-range", command.call_args_list[1].args[0])
+        command.assert_called_once()
+        self.assertEqual(command.call_args.args[0][-2:], ["--first-parent", TIP])
+        self.assertEqual([(m["pr"], m["squash"], m["lead"]) for m in result["merges"]], [(7, SQUASH, 540)])
         self.assertEqual([call.args[0] for call in api.get.call_args_list], [
-            "git/ref/heads/main", "actions/runs?event=push&branch=main&created=date-range&per_page=100&page=1",
+            "git/ref/heads/main", CLOSED_PAGE + "1",
+            f"actions/runs?event=push&branch=main&created={WINDOW}&per_page=100&page=1",
             "actions/runs/42/jobs?filter=all&per_page=100",
         ])
 
