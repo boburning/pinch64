@@ -1231,8 +1231,8 @@ from retire records alone, before the bus log of that issue exists.
   branch that always goes stay inside when the target is inside. A call
   followed by `addiu sp, sp, -N` ends the function, since such a call does
   not return. A path ends at a reserved word that did not retire, and
-  after 64 bytes of zero words. A word that retired is code whatever its
-  encoding.
+  after 64 bytes of zero words that did not retire. A word that retired
+  is code whatever its encoding.
   - For a function that jumps through a register, three or more words in
     a row, near the section in the image, that are addresses of
     instructions after its start and before the next start that is no
@@ -1264,7 +1264,9 @@ the rules above) and `relocated`, sections, and functions by basis with
 their bytes and smallest and median size. `own_records` is the share of
 the same records inside the map by the reader's rules. It says how much
 of what was seen is mapped. It is no measure of another run.
-`inside_unplaced` is the part of it that no rule above placed: a common
+`inside_masked` is the part that retired through a relocation, which
+this tool listed itself, and `share_exact` is the share without it, as
+the reader prints them. `inside_unplaced` is the part that no rule above placed: a common
 word that the image also holds where a function of the map lies. A large
 value means the map is credited for code it does not describe. `settled`
 is `false` when the build stopped after 200 rounds of sweeping with more

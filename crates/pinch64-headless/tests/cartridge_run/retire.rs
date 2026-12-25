@@ -1138,6 +1138,9 @@ fn the_builder_maps_the_control_from_its_record() {
     assert_eq!(share["functions"]["reached"], 6);
     assert_eq!(share["functions"]["excluded"], 0);
     assert_eq!(summary["own_records"]["inside"], record.retired);
+    // The builder reports what rests on its own relocation, as the reader does.
+    assert_eq!(summary["own_records"]["inside_masked"], 4);
+    assert_eq!(summary["own_records"]["share_exact"], share["share_exact"]);
 
     // A record of another cartridge is refused, and so is an existing map.
     let other = scratch.file("green.z64", &green_image());

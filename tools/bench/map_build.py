@@ -380,7 +380,7 @@ class Section:
                 if kind == INVALID and pc in self.ran_at:
                     # It retired, so this machine runs it.
                     kind = PLAIN
-                zeros = zeros + 4 if word == 0 else 0
+                zeros = zeros + 4 if word == 0 and pc not in self.ran_at else 0
                 if kind == INVALID or zeros > PADDING:
                     # Not code: the path before it stands.
                     ragged = True
@@ -820,8 +820,7 @@ def build(values, data, derived=False):
     merged = {"instructions": [(pc, word, count) for (pc, word), count in sorted(counts.items())],
               "target_addresses": {pc for pc, _ in targets}}
     outside, functions, reasons = share["score"](merged, share["map_of"](text.encode()), data)
-    inside = outside.pop("inside")
-    outside.pop("masked")
+    inside, masked = outside.pop("inside"), outside.pop("masked")
     # What the reader credits though no rule here placed it: a common word
     # that the image also holds where a function of the map lies.
     unplaced = sum(count for (pc, word, count), reason in zip(merged["instructions"], reasons)
@@ -853,8 +852,12 @@ def build(values, data, derived=False):
                       "smallest_bytes": functions["smallest_bytes"],
                       "median_bytes": functions["median_bytes"]},
         # Of the records the map was built from: no measure of another run.
-        "own_records": {"inside": inside, "inside_unplaced": unplaced, "outside": outside,
-                        **share["shares"]("share", inside, retired)},
+        # `inside_masked` retired through a relocation that this tool put
+        # in the map itself, and `share_exact` is the share without them.
+        "own_records": {"inside": inside, "inside_masked": masked,
+                        "inside_unplaced": unplaced, "outside": outside,
+                        **share["shares"]("share", inside, retired),
+                        **share["shares"]("share_exact", inside - masked, retired)},
     }
     return text, summary
 

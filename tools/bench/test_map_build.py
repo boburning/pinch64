@@ -187,6 +187,8 @@ class Build(unittest.TestCase):
                          (15, 5, 1))
         self.assertEqual(summary["image"], "cartridge")
         self.assertEqual(summary["own_records"]["share"], "1/1")
+        self.assertEqual((summary["own_records"]["inside_masked"],
+                          summary["own_records"]["share_exact"]), (0, "1/1"))
         self.assertEqual((summary["own_records"]["inside_unplaced"], summary["settled"]),
                          (0, True))
         # The reader agrees, and a run that takes the other path of f and
@@ -247,6 +249,13 @@ class Build(unittest.TestCase):
         self.assertEqual(summary["sections"], {"mapped": 1, "relocated": 1})
         result = measure(taken, text.encode(), image)
         self.assertEqual((result["share"], result["inside_masked"]), ("1/1", 5))
+        # The builder's own share says the same as the reader: five of the
+        # sixteen retirements rest on relocations that it listed itself.
+        own = summary["own_records"]
+        self.assertEqual((own["inside"], own["inside_masked"]), (16, 5))
+        self.assertEqual((own["share"], own["share_exact"]), ("1/1", "11/16"))
+        self.assertEqual(own["share_exact"], result["share_exact"])
+        self.assertEqual(own["share_exact_percent"], "68.7500")
         # A word that differs outside such a field is not this image's.
         patched = list(linked)
         patched[8] = addiu(T0, V0, 2)
@@ -486,6 +495,20 @@ class Build(unittest.TestCase):
         found, summary, _ = self.built(image, taken)
         self.assertEqual(found[0][2], [(0, 10, "inferred", "retired"),
                                        (10, 17, "observed", "call")])
+        self.assertEqual(summary["own_records"]["share"], "1/1")
+
+    def test_zero_words_end_a_path_only_where_they_did_not_run(self):
+        # Twenty `nop` words in a row that retired are a delay loop's
+        # body, not padding. The same words in a function that did not
+        # run end the sweep's path after sixteen.
+        def function(n):
+            return [addiu(V0, A0, 0x700 + 8 * n + k) for k in range(8)] + [NOP] * 20 + [
+                JR_RA, NOP]
+        words = function(0) + function(1)
+        image = image_of((ROM, words))
+        taken = record(image, ran(words, range(30)), [(BASE, words[0])])
+        found, summary, _ = self.built(image, taken)
+        self.assertEqual(found, [(ROM, BASE, [(0, 30, "observed", "call")])])
         self.assertEqual(summary["own_records"]["share"], "1/1")
 
     def test_a_derived_image_must_be_asked_for(self):
