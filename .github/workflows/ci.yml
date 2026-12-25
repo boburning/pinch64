@@ -234,12 +234,30 @@ jobs:
       - name: Build the headless executable
         run: cargo build --locked -p pinch64-headless
       - name: Run the workspace tests
-        # Keep the same separation here. The enabled UI runs in player.yml.
+        # Keep the player in the workspace graph. Ask Cargo whether selecting
+        # just its library reuses the test executable we ran, without Slint.
+        shell: bash
         run: |
-          cargo test --locked --workspace --exclude pinch64-rdp --exclude pinch64-slint
+          workspace=(--workspace --exclude pinch64-rdp --exclude pinch64-slint)
+          service=(-p pinch64-player --lib)
+          cargo test --locked "${workspace[@]}"
+          player_test() {
+            cargo test --locked "$@" --no-run --message-format=json-render-diagnostics |
+              jq -ser '
+                [.[] | select(.reason == "compiler-artifact" and .profile.test and
+                              .target.name == "pinch64_player" and .target.kind == ["lib"])]
+                | if length != 1 or (.[0].executable | type) != "string" then
+                    error("Expected one player library test executable")
+                  elif .[0].fresh == true then .[0].executable else "" end'
+          }
+          combined="$(player_test "${workspace[@]}")"
+          standalone="$(player_test "${service[@]}")"
+          if [[ -n "$combined" && "$combined" == "$standalone" ]]; then
+            echo "Workspace ran the standalone player tests at $standalone"
+          else
+            cargo test --locked "${service[@]}"
+          fi
           cargo test --locked -p pinch64-slint
-      - name: Run the standalone player service tests without Slint
-        run: cargo test --locked -p pinch64-player --lib
       - name: End a room on a full disk
         # Real ENOSPC in the last write. The test fills a dedicated, empty
         # 1 MiB tmpfs.
