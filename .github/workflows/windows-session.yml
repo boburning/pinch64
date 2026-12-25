@@ -43,6 +43,7 @@ jobs:
         run: >-
           cargo test --locked -p pinch64-libretro
           --lib frontend::
+      - name: Replay cartridge inputs and export saves
         run: cargo test --locked -p pinch64-headless --features native-cpu --test cartridge_run
       - name: Exercise SDL control, cartridge replay and save recovery
         env:
