@@ -5084,6 +5084,9 @@ outside the local prefix.
 The [current poll tests](../crates/pinch64-core/src/rsp/current_poll_tests.rs)
 run DPC_CURRENT poll loops through local windows of several sizes against
 the RSP clocked one tick at a time, while CURRENT steps, jumps and holds.
+Give each local window only the intakes that can begin by its last tick
+and the ticked control the full schedule. Check a read on the last tick
+of a lead and a shorter replay after earlier intakes have retired.
 Compare the state at every window boundary and the issued words. Cover
 both poll shapes, either compare order, a read in a delay slot before
 an ordinary one and reads only in slots, a CURRENT that shows the same

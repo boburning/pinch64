@@ -134,7 +134,7 @@ impl Machine {
         }
         self.rsp_blocks.save_lead_issues();
         match &self.dp {
-            Some(dp) => dp.current_view(&mut lead.current),
+            Some(dp) => dp.current_view(&mut lead.current, origin_time + window),
             None => lead.current = Default::default(),
         }
         let (ticks, exit) = rsp.run_local_clocks_with_current(
