@@ -38,6 +38,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 HERE = Path(__file__).resolve().parent
 # Gate A2's, in percent.
@@ -143,24 +144,28 @@ def main():
         built = tool([binary, "cartridge", "native-build", work / "plan", work / "functions"],
                      "compiling").strip()
 
-        def play(name, **settings):
+        def play(name, limit=None, **settings):
             command = [binary, "cartridge", "run", "--format", "json", *arguments.options,
                        str(arguments.rom)]
             with open(work / f"{name}.json", "wb") as out, \
                     open(work / f"{name}.err", "wb") as errors:
                 status = subprocess.run(command, stdout=out, stderr=errors, check=False,
-                                        env=environment(**settings)).returncode
+                                        timeout=limit, env=environment(**settings)).returncode
             errors = (work / f"{name}.err").read_text(errors="replace")
             try:
                 report = json.loads((work / f"{name}.json").read_bytes())
-            except ValueError:
+            except (ValueError, RecursionError):
                 raise Stop(f"the {name} run gave no report: {errors[-2000:]}") from None
+            if not isinstance(report, dict):
+                raise Stop(f"the {name} run's report is not an object")
             return status, report, thread_seconds(errors, binary)
 
         log, identity = work / "bus.log", work / "identity"
         rsp = {"PINCH64_HYBRID_COMPILER": "cranelift"}
+        began = time.monotonic()
         interpreted = play("interpreted", PINCH64_HYBRID="rsp", PINCH64_BUS_LOG=log,
                            PINCH64_BUS_LOG_IDENTITY=identity, **rsp)
+        took = time.monotonic() - began
         native = {"PINCH64_HYBRID": "native",
                   "PINCH64_HYBRID_FUNCTIONS": work / "functions", **rsp}
         compiled = play("compiled", PINCH64_HYBRID_SHARE=work / "share.json", **native)
@@ -184,9 +189,10 @@ def main():
     conditions = verdict(facts)
     # The verdict is settled. No fault of this run may keep it from being given.
     try:
-        control = play("control", PINCH64_HYBRID="rsp", **rsp)
-    except (Stop, OSError, ValueError) as problem:
-        control = str(problem) or type(problem).__name__
+        # It does less than the logged run, so it hangs if it takes this long.
+        control = play("control", 10 + 4 * took, PINCH64_HYBRID="rsp", **rsp)
+    except Exception as problem:  # pylint: disable=broad-except
+        control = f"{type(problem).__name__}: {problem}"
     control, ratio, control_seconds = comparison(control, interpreted, compiled[2])
     passed = all(conditions.values())
     functions = share.pop("functions")

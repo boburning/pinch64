@@ -88,7 +88,7 @@ class Verdict(unittest.TestCase):
 # Stands in for the emulator. It does what the environment variable STUB says
 # in one of its runs, and otherwise what a good one does.
 STUB = """#!{python}
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 said, mode = os.environ.get("STUB", ""), os.environ.get("PINCH64_HYBRID")
 if "native-build" in sys.argv:
@@ -111,6 +111,11 @@ else:
     print('thread cpu ns by name: {{"stub": 2000000000}}', file=sys.stderr)
     if control and said == "silent control":
         sys.exit(3)
+    if control and said in ("[]", "null", "nested control"):
+        print("[" * 200000 if said == "nested control" else said)
+        sys.exit()
+    if control and said == "hung control":
+        time.sleep(60)
     if control and said == "no control":
         os.kill(os.getpid(), 9)
     print(json.dumps(dict(state_digest="b" if control and said == "other control" else "a")))
@@ -142,7 +147,8 @@ class Command(unittest.TestCase):
         self.assertEqual(report["interpreted_over_compiled"], 1.0)
 
     def test_a_bad_control_changes_no_verdict(self):
-        for said in ("silent control", "no control", "other control"):
+        for said in ("silent control", "no control", "other control", "[]", "null",
+                     "nested control", "hung control"):
             with self.subTest(said):
                 status, report = self.run_tool(said)
                 self.assertEqual((status, report["passed"]), (0, True))
