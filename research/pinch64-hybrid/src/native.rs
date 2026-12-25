@@ -301,13 +301,13 @@ impl Function {
             .iter()
             .map(|word| word.bits)
             .collect();
+        // The most that the words from each on can take beyond an instruction
+        // each, line fills apart.
+        let mut rest: usize = bits.iter().map(|&word| most(word)).sum();
         writeln!(
             out,
-            "  if (UNLIKELY(c->left < {} + {} * c->fill_cost + {} * c->data_fill_cost)) goto X{start};",
-            length + bits.iter().map(|&word| most(word)).sum::<usize>(),
-            (self.pc(start) as usize % LINE / 4 + length).div_ceil(LINE / 4)
-                + bits.iter().filter(|&&word| word >> 26 == CACHE).count(),
-            bits.iter().filter(|&&word| accesses(word)).count(),
+            "  if (UNLIKELY(c->left < {})) goto X{start};",
+            length + rest
         )
         .unwrap();
         writeln!(out, "  c->left -= {length};").unwrap();
@@ -320,12 +320,25 @@ impl Function {
                 length - (at - start)
             )
             .unwrap();
-            if at == start || (pc as usize).is_multiple_of(LINE) || word >> 26 == CACHE {
+            let enters = at == start || (pc as usize).is_multiple_of(LINE) || word >> 26 == CACHE;
+            if enters {
                 writeln!(out, "  {}", self.fetched(at)).unwrap();
             }
             if accesses(word) && pc & 0xffc != 0xffc {
                 let next = self.word(at + 1).expect("checked above").bits;
                 writeln!(out, "  stall(c, waits({word:#010x}u, {next:#010x}u));").unwrap();
+            }
+            // A line that was filled may have left too little for the rest,
+            // which the other form then runs as far as the time goes.
+            rest -= most(word);
+            let owed = length - (at - start) - 1;
+            if (enters || accesses(word)) && owed != 0 {
+                writeln!(
+                    out,
+                    "  if (UNLIKELY(c->left < {rest})) {{ c->left += {owed}; goto X{}; }}",
+                    at + 1
+                )
+                .unwrap();
             }
         }
         if transfer {
@@ -533,6 +546,7 @@ pub fn build(plan: &str, into: &Path, jobs: usize) -> Result<Built, String> {
         }
     }
     built.libraries = batches.len();
+    let into = &into.join(version().trim_end());
     std::fs::create_dir_all(into).map_err(|error| format!("{}: {error}", into.display()))?;
     for (name, text) in HEADERS {
         std::fs::write(into.join(name), text).map_err(|error| format!("{name}: {error}"))?;
@@ -594,6 +608,12 @@ fn compile(into: &Path, version: &str, batch: &[(String, Function)]) -> bool {
 pub(crate) fn load(from: &Path) -> Vec<Installed> {
     let version = version();
     let mut functions = Vec::new();
+    let from = &from.join(version.trim_end());
+    assert!(
+        from.is_dir(),
+        "this build compiled nothing in {}",
+        from.display()
+    );
     for stem in cache::stems(from, EXTENSION) {
         let (manifest, library) = cache::open(&stem, EXTENSION)
             .unwrap_or_else(|| panic!("{} is damaged", stem.display()));

@@ -335,6 +335,23 @@ static int run_burst(Ctx *c, Region (*find)(void *, u32)) {
   if (hybrid_widened_at && c->pc == hybrid_widened_at + 4) hybrid_widened_at = 0; // Stepped.
   for (;;) {
     if (c->left <= 0) return QUANTUM;
+#ifndef OBSERVED
+    const Way *way = &c->ways[(u32)c->pc >> 2 & (WAYS - 1)];
+    if (way->pc == (u32)c->pc && way->generation == *c->generation && sx((u32)c->pc) == c->pc &&
+        !((c->map[way->first_page] | c->map[way->last_page]) & NO_READ)) {
+      const u64 before = completed(c);
+      c->stale = 0;
+      const u32 index = way->region;
+      const int why = way->run(c);
+      const u64 ran = completed(c) - before;
+      c->native += ran;
+      c->native_calls++;
+      c->ran[index] += ran;
+      if (why == NEXT) continue;
+      if (why != INTERPRET) return why;
+      goto interpret;
+    }
+#endif
     const u32 pa = place_of(c, c->pc);
     Region region = 0;
     if (pa < c->ram_bytes && c->entries[pa >> 2]) {
@@ -360,6 +377,9 @@ static int run_burst(Ctx *c, Region (*find)(void *, u32)) {
       if (why == NEXT) continue;
       if (why != INTERPRET) return why;
     }
+#ifndef OBSERVED
+  interpret:;
+#endif
     const u64 at = c->pc, before = completed(c);
     const int why = hybrid_interpret(c);
     if (at == hybrid_widened_at && completed(c) != before) hybrid_widened_at = 0;

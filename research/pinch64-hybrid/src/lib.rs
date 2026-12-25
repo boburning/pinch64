@@ -39,6 +39,21 @@ const POLL_BURSTS: u32 = 256;
 
 type RegionFn = unsafe extern "C" fn(*mut Ctx) -> i32;
 
+/// `Way` in `csrc/sem.h`, field for field.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Way {
+    run: Option<RegionFn>,
+    pc: u32,
+    generation: u32,
+    first_page: u32,
+    last_page: u32,
+    region: u32,
+}
+
+/// `WAYS` in `csrc/sem.h`.
+const WAYS: usize = 8192;
+
 /// `Ctx` in `csrc/sem.h`, field for field.
 #[repr(C)]
 struct Ctx {
@@ -88,6 +103,8 @@ struct Ctx {
     stepped: u64,
     ran: *mut u64,
     found: u32,
+    ways: *mut Way,
+    generation: *const u32,
     observe: unsafe extern "C" fn(*mut c_void, u32, u32, u64),
     observe_with: *mut c_void,
     call: u64,
@@ -273,6 +290,10 @@ struct Code {
     ram_bytes: usize,
     stale: *mut u32,
     found: *mut u32,
+    ways: Vec<Way>,
+    /// Goes up when a region is added or has to be compared again. No way
+    /// has 0.
+    generation: u32,
     /// Instructions that each region ran, and those in it that took the core's
     /// reference step.
     ran: Vec<u64>,
@@ -497,6 +518,18 @@ impl Code {
             ram_bytes,
             stale: std::ptr::null_mut(),
             found: std::ptr::null_mut(),
+            ways: vec![
+                Way {
+                    run: None,
+                    pc: 0,
+                    generation: 0,
+                    first_page: 0,
+                    last_page: 0,
+                    region: 0,
+                };
+                WAYS
+            ],
+            generation: 1,
             ran: Vec::new(),
             steps: Vec::new(),
             counters: Counters::default(),
@@ -539,6 +572,7 @@ impl Code {
         self.ran.push(0);
         self.steps.push(Default::default());
         self.counters.regions_installed += 1;
+        self.generation += 1;
     }
 
     fn matches(&self, region: &Region) -> bool {
@@ -613,11 +647,31 @@ impl Code {
                 if let Some(found) = unsafe { self.found.as_mut() } {
                     *found = region;
                 }
+                self.remember(pc, region);
                 return Some(self.regions[index].run);
             }
             node = next;
         }
         None
+    }
+
+    /// Let the C code find this again by itself.
+    fn remember(&mut self, pc: u32, region: u32) {
+        let prepared = &self.regions[region as usize];
+        let [(start, words)] = &prepared.region.spans[..] else {
+            return;
+        };
+        let (first_page, last_page) = (start >> 12, (start + 4 * words.len() as u32 - 1) >> 12);
+        if last_page - first_page < 2 {
+            self.ways[pc as usize / 4 % WAYS] = Way {
+                run: Some(prepared.run),
+                pc,
+                generation: self.generation,
+                first_page,
+                last_page,
+                region,
+            };
+        }
     }
 
     /// Credit a reference step at `pc` to the region that holds it.
@@ -649,6 +703,7 @@ impl Code {
             });
             if covers {
                 prepared.state = State::Stale;
+                self.generation += 1;
             }
         }
         // Every region here is now compared before use, which marks it again.
@@ -668,7 +723,11 @@ impl Code {
                     return;
                 }
                 for &index in &self.by_page[page] {
-                    self.regions[index as usize].state = State::Stale;
+                    let state = &mut self.regions[index as usize].state;
+                    if *state != State::Stale {
+                        *state = State::Stale;
+                        self.generation += 1;
+                    }
                 }
                 self.heat[page * PAGE / 4..(page + 1) * PAGE / 4].fill(0);
             }
@@ -895,6 +954,10 @@ impl FlatEngine for Hybrid {
             // SAFETY: as above.
             ran: unsafe { (*code).ran.as_mut_ptr() },
             found: 0,
+            // SAFETY: as above.
+            ways: unsafe { (*code).ways.as_mut_ptr() },
+            // SAFETY: as above.
+            generation: unsafe { &raw const (*code).generation },
             observe,
             observe_with: report
                 .as_mut()

@@ -21,6 +21,7 @@ typedef int64_t s64;
 #define AI static inline __attribute__((always_inline))
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
 
+enum { WAYS = 8192 };
 enum { NO_READ = 1, NO_WRITE = 2, UNFILLED = 4 };
 // In a data cache record: the line was written since it was filled.
 enum { CHANGED = 1 << 30 };
@@ -28,6 +29,14 @@ enum { CHANGED = 1 << 30 };
 // for the refusal three bits below, so an exact test can lift it.
 enum { GUARD_READ = NO_READ << 3, GUARD_WRITE = NO_WRITE << 3 };
 enum { INTERPRET = 0, QUANTUM = 1, STEP = 2, IDLE = 3, NEXT = 4, PUBLISH = 5 };
+
+// A region that `find` found for PC, while `generation` is that of all code
+// and the CPU can read its pages.
+struct Ctx;
+typedef struct Way {
+  int (*run)(struct Ctx *);
+  u32 pc, generation, first_page, last_page, region;
+} Way;
 
 typedef struct Ctx {
   u64 *r;
@@ -76,6 +85,9 @@ typedef struct Ctx {
   // Instructions that each region ran, and the one that `find` found.
   u64 *ran;
   u32 found;
+  Way *ways;
+  // Changes with every change to what `find` can find.
+  const u32 *generation;
   // The observed interpreter only. `call` is `CALL` with the target while
   // the word to retire next is a call that it took.
   void (*observe)(void *, u32 pc, u32 word, u64 call);
