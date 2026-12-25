@@ -1177,6 +1177,91 @@ extern "C" int p64_rdp_repeat_scanout(p64_rdp *rdp)
 	return rotate_without_readback(rdp, true);
 }
 
+struct p64_rdp_pending_scanout
+{
+	Vulkan::Device &device;
+	RDP::VIScanoutBuffer scanout;
+};
+
+// Copy a scanout whose fence has signaled.
+static int copy_scanout(Vulkan::Device &device, const RDP::VIScanoutBuffer &scanout, uint8_t *out_rgba, size_t capacity)
+{
+	static_assert(sizeof(RDP::RGBA) == sizeof(uint32_t));
+	if (!out_rgba || size_t(scanout.width) > capacity / sizeof(RDP::RGBA) / scanout.height)
+		return P64_RDP_INVALID_ARGUMENT;
+	const size_t bytes = size_t(scanout.width) * scanout.height * sizeof(RDP::RGBA);
+	if (bytes > scanout.buffer->get_create_info().size)
+		return P64_RDP_INTERNAL_ERROR;
+	const auto *pixels = device.map_host_buffer(
+	    *scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT | Vulkan::MEMORY_ACCESS_FAIL_ON_INVALIDATE_ERROR_BIT);
+	if (!pixels)
+		return P64_RDP_INTERNAL_ERROR;
+	std::memcpy(out_rgba, pixels, bytes);
+	device.unmap_host_buffer(*scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
+	return P64_RDP_OK;
+}
+
+extern "C" int p64_rdp_scanout_pending(p64_rdp *rdp, p64_rdp_pending_scanout **out, unsigned *width, unsigned *height)
+{
+	if (!rdp || !out || !width || !height || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	*out = nullptr;
+	*width = *height = 0;
+	try
+	{
+		if (rdp->processor->mirror_read_failed())
+			return P64_RDP_INTERNAL_ERROR;
+		rdp->processor_work_pending = true;
+		rdp->processor->invalidate_host_block_retirement();
+		std::unique_ptr<p64_rdp_pending_scanout> pending(new p64_rdp_pending_scanout{ rdp->device, {} });
+		auto &scanout = pending->scanout;
+		if (!rdp->processor->scanout_async_buffer(scanout, rdp->scanout_options()))
+			return P64_RDP_ALLOCATION_FAILED;
+		const bool visible = scanout.width && scanout.height;
+		if (visible && (!scanout.buffer || !scanout.fence))
+			return P64_RDP_INTERNAL_ERROR;
+		if (!rdp->rotate_frame_context())
+			return P64_RDP_INTERNAL_ERROR;
+		if (visible)
+		{
+			*width = scanout.width;
+			*height = scanout.height;
+			*out = pending.release();
+		}
+		return P64_RDP_OK;
+	}
+	catch (const std::bad_alloc &)
+	{
+		return P64_RDP_ALLOCATION_FAILED;
+	}
+	catch (...)
+	{
+		rdp->processor->invalidate_host_block_retirement();
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" int p64_rdp_read_pending_scanout(p64_rdp_pending_scanout *pending, uint8_t *out_rgba, size_t capacity)
+{
+	if (!pending)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		if (!pending->scanout.fence->wait_timeout(UINT64_MAX))
+			return P64_RDP_INTERNAL_ERROR;
+		return copy_scanout(pending->device, pending->scanout, out_rgba, capacity);
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" void p64_rdp_free_pending_scanout(p64_rdp_pending_scanout *pending)
+{
+	delete pending;
+}
+
 extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity, unsigned *width, unsigned *height)
 {
 	if (!rdp || !width || !height || rdp->host_access)
@@ -1204,21 +1289,9 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 					return P64_RDP_INTERNAL_ERROR;
 				w = scanout.width;
 				h = scanout.height;
-				static_assert(sizeof(RDP::RGBA) == sizeof(uint32_t));
-				if (!out_rgba || size_t(w) > capacity / sizeof(RDP::RGBA) / h)
-					status = P64_RDP_INVALID_ARGUMENT;
-				else
-				{
-					const size_t bytes = size_t(w) * h * sizeof(RDP::RGBA);
-					if (bytes > scanout.buffer->get_create_info().size)
-						return P64_RDP_INTERNAL_ERROR;
-					const auto *pixels = rdp->device.map_host_buffer(
-					    *scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT | Vulkan::MEMORY_ACCESS_FAIL_ON_INVALIDATE_ERROR_BIT);
-					if (!pixels)
-						return P64_RDP_INTERNAL_ERROR;
-					std::memcpy(out_rgba, pixels, bytes);
-					rdp->device.unmap_host_buffer(*scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
-				}
+				status = copy_scanout(rdp->device, scanout, out_rgba, capacity);
+				if (status == P64_RDP_INTERNAL_ERROR)
+					return status;
 			}
 		}
 		// Recycle the command pools and staging resources used by this field.

@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Scanouts whose pixels are read back after the renderer has moved on.
+
+use crate::{RdpError, Scanout, check, ffi};
+use std::{
+    fmt, mem,
+    ptr::NonNull,
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+};
+
+/// A visible VI scanout that the GPU may still be finishing.
+///
+/// Any thread can [`finish`](Self::finish) it while the renderer continues.
+/// Dropping it unfinished discards the picture without waiting. It can outlive
+/// its renderer, which reads the pixels of every live one before it goes.
+#[derive(Clone)]
+pub struct PendingScanout {
+    width: u32,
+    height: u32,
+    slot: Arc<Mutex<Slot>>,
+}
+
+enum Slot {
+    Submitted(Submitted),
+    // Kept for a repeat of the same picture.
+    Read(Vec<[u8; 4]>),
+    Failed(RdpError),
+}
+
+struct Submitted(NonNull<ffi::PendingScanout>);
+
+// SAFETY: the shim lets any thread read or free a pending scanout while
+// another uses the renderer. The slot's mutex admits one call at a time.
+unsafe impl Send for Submitted {}
+
+impl Drop for Submitted {
+    fn drop(&mut self) {
+        // SAFETY: the pointer came from the shim and is freed once. The
+        // renderer is live, because it settles every slot before it goes.
+        unsafe { ffi::p64_rdp_free_pending_scanout(self.0.as_ptr()) }
+    }
+}
+
+impl PendingScanout {
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Wait for the GPU if needed and return the picture.
+    pub fn finish(self) -> Result<Scanout, RdpError> {
+        let mut slot = lock(&self.slot);
+        slot.read(self.width, self.height);
+        match &*slot {
+            Slot::Read(rgba) => Ok(Scanout {
+                width: self.width,
+                height: self.height,
+                rgba: rgba.clone(),
+            }),
+            Slot::Failed(error) => Err(*error),
+            Slot::Submitted(_) => unreachable!("the slot was just read"),
+        }
+    }
+}
+
+impl From<Scanout> for PendingScanout {
+    /// A picture that is already in host memory.
+    fn from(scanout: Scanout) -> Self {
+        Self {
+            width: scanout.width,
+            height: scanout.height,
+            slot: Arc::new(Mutex::new(Slot::Read(scanout.rgba))),
+        }
+    }
+}
+
+impl fmt::Debug for PendingScanout {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PendingScanout")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Slot {
+    fn read(&mut self, width: u32, height: u32) {
+        let Self::Submitted(submitted) = self else {
+            return;
+        };
+        let mut rgba = vec![[0; 4]; width as usize * height as usize];
+        let bytes = rgba.as_flattened_mut();
+        // SAFETY: the scanout is live, the slot is locked and `bytes` is
+        // writable for its whole length.
+        let result = check(unsafe {
+            ffi::p64_rdp_read_pending_scanout(submitted.0.as_ptr(), bytes.as_mut_ptr(), bytes.len())
+        });
+        *self = match result {
+            Ok(()) => Self::Read(rgba),
+            Err(error) => Self::Failed(error),
+        };
+    }
+}
+
+fn lock(slot: &Mutex<Slot>) -> MutexGuard<'_, Slot> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The scanouts a renderer has handed out and must settle before it goes.
+#[derive(Default)]
+pub(crate) struct Outstanding {
+    // The latest one, for a field that repeats its picture.
+    latest: Option<PendingScanout>,
+    earlier: Vec<(u32, u32, Weak<Mutex<Slot>>)>,
+}
+
+impl Outstanding {
+    /// # Safety
+    ///
+    /// `raw` is a new pending scanout of this size, whose renderer calls
+    /// [`Self::settle`] before it is destroyed.
+    pub(crate) unsafe fn submit(
+        &mut self,
+        raw: NonNull<ffi::PendingScanout>,
+        width: u32,
+        height: u32,
+    ) -> PendingScanout {
+        let pending = PendingScanout {
+            width,
+            height,
+            slot: Arc::new(Mutex::new(Slot::Submitted(Submitted(raw)))),
+        };
+        self.forget_latest();
+        self.earlier.retain(|(_, _, slot)| slot.strong_count() != 0);
+        self.latest = Some(pending.clone());
+        pending
+    }
+
+    pub(crate) fn latest(&self) -> Option<PendingScanout> {
+        self.latest.clone()
+    }
+
+    /// Later fields cannot repeat the latest one.
+    pub(crate) fn forget_latest(&mut self) {
+        if let Some(latest) = self.latest.take() {
+            self.earlier
+                .push((latest.width, latest.height, Arc::downgrade(&latest.slot)));
+        }
+    }
+
+    /// Read every live scanout back, so that none refers to the renderer.
+    pub(crate) fn settle(&mut self) {
+        self.forget_latest();
+        for (width, height, slot) in mem::take(&mut self.earlier) {
+            if let Some(slot) = slot.upgrade() {
+                lock(&slot).read(width, height);
+            }
+        }
+    }
+}

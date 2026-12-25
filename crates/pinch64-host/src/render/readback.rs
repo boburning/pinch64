@@ -4,7 +4,7 @@
 //! Compare the two existing mirror views before the upload. Still synchronize
 //! both planes and send every VI register before publishing either result.
 
-use pinch64_rdp::{Rdp, RdpError, Scanout, ViRegister};
+use pinch64_rdp::{PendingScanout, Rdp, RdpError, Scanout, ViRegister};
 use std::ops::Range;
 
 #[derive(Default)]
@@ -68,10 +68,36 @@ impl Readback {
         } else {
             rdp.scanout()?
         };
-        if !std::mem::take(&mut self.submitted) && !frame.rgba.is_empty() {
+        self.published(settings, !frame.rgba.is_empty());
+        Ok(frame)
+    }
+
+    /// As [`Self::scan`], without waiting for the pixels.
+    pub(super) fn scan_pending(
+        &mut self,
+        rdp: &mut Rdp,
+        settings: [u32; 14],
+        repeat: bool,
+    ) -> Result<Option<PendingScanout>, RdpError> {
+        self.previous = None;
+        let frame = if repeat {
+            let frame = rdp.repeat_scanout_pending()?;
+            #[cfg(test)]
+            {
+                self.repeats += 1;
+            }
+            Some(frame)
+        } else {
+            rdp.scanout_pending()?
+        };
+        self.published(settings, frame.is_some());
+        Ok(frame)
+    }
+
+    fn published(&mut self, settings: [u32; 14], visible: bool) {
+        if !std::mem::take(&mut self.submitted) && visible {
             self.previous = Some(settings);
         }
-        Ok(frame)
     }
 }
 

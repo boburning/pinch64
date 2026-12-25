@@ -546,8 +546,7 @@ inputs and guest clocks. Only host behavior changes:
   its step starts nearest the next due time (with a limit, the first step
   at or after it), and slower hosts picture every
   field. Other fields use `CartridgeSession::set_pictures(false)`, so they
-  skip the scanout wait and readback, and the previous picture stays on
-  screen.
+  skip the readback, and the previous picture stays on screen.
 - `Observation::fast_forward` reports it while playing, with the guest time
   over host time of the latest 250 ms window.
 - Leaving it, by release, pause, frame advance, a return that leaves the

@@ -18,6 +18,11 @@ pub(crate) struct Rdp {
 }
 
 #[repr(C)]
+pub(crate) struct PendingScanout {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
 pub(crate) struct RetainedImage {
     _opaque: [u8; 0],
 }
@@ -339,4 +344,16 @@ unsafe extern "C" {
         width: *mut u32,
         height: *mut u32,
     ) -> i32;
+    pub(crate) fn p64_rdp_scanout_pending(
+        rdp: *mut Rdp,
+        out: *mut *mut PendingScanout,
+        width: *mut u32,
+        height: *mut u32,
+    ) -> i32;
+    pub(crate) fn p64_rdp_read_pending_scanout(
+        pending: *mut PendingScanout,
+        out_rgba: *mut u8,
+        capacity: usize,
+    ) -> i32;
+    pub(crate) fn p64_rdp_free_pending_scanout(pending: *mut PendingScanout);
 }
