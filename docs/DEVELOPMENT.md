@@ -1822,9 +1822,16 @@ with interpolated P90 from ten observations and P95 from twenty.
   job creation to start. Runner time sums valid start-to-finish intervals across
   attempts. Canceled-run time is the subset in runs currently marked canceled.
   Neither measures billing. Inspect untimed jobs and unfinished runs.
-- Compare first failed steps with last jobs. The report separates successful
-  first attempts by observed job scope and Windows player step. Check `inspect`
-  for failures, reruns, incomplete results, missing or unknown comparisons and proposals.
+- Compare the first timed failed step with the last job on first attempts.
+  `first_failed_step_seconds` covers failed workflows. A run can fail lint
+  before being superseded. Its time goes in `cancelled_first_failed_step_seconds`
+  if the run ends canceled. A canceled step alone supplies no failure time.
+  The canceled series excludes CI's aggregate `Required` job, which fails
+  on cancellation alone. Use `inspect` to check the job and step. A failed
+  step does not establish the cause of cancellation.
+- The report separates successful first attempts by observed job scope and
+  Windows player step. Check `inspect` for failures, reruns, incomplete results,
+  missing or unknown comparisons and proposals.
   For integrated pushes, the report reads expected CI jobs and unconditional
   commands from the workflow at that main revision. PRs use the trusted
   checkout, so inspect differences across workflow changes. Job metadata
