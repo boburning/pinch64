@@ -42,7 +42,7 @@ Exit status: 0 when a map was written, 2 for usage or an input that cannot
 be read.
 """
 from array import array
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left, bisect_right, insort
 from collections import Counter
 import hashlib
 import json
@@ -361,6 +361,8 @@ class Section:
         # Starts that a jump table took from the sweep, and gaps that a
         # sweep found nothing in: neither is tried again.
         self.taken, self.swept = set(), set()
+        # Whether the compiler leaves a second return, once it is seen.
+        self.twice = False
 
     def code(self, pc):
         word = self.ran.get(pc)
@@ -663,7 +665,7 @@ Section.ends, Section.adopt = ends, adopt
 
 def sweep(sections):
     """Cut unmapped code beside mapped functions into functions."""
-    added = False
+    added = reset = False
     for section in sections:
         found = section.ends()
         ordered = sorted(found)
@@ -682,7 +684,20 @@ def sweep(sections):
         last = min(ends[-1] + REACH, 1 << 32)
         if ends[-1] + delta <= BOOT_END:
             last = min(last, BOOT_END - delta)
-        doubled, spans = section.doubled(found), sorted(found.items())
+        if not section.twice and section.doubled(found):
+            # The second returns show only now. What the sweep gave
+            # before did not know of them: it is swept again.
+            section.twice = True
+            for start in [start for start, basis in section.starts.items()
+                          if basis[2] == "after_function"]:
+                del section.starts[start]
+                section.functions.pop(start, None)
+                section.done.pop(start, None)
+                section.roots.pop(start, None)
+            section.swept.clear()
+            reset = True
+            continue
+        doubled, spans = section.twice, sorted(found.items())
         gaps = [(back, ordered[0], LEAD, None)]
         gaps += [(ends[n], ordered[n + 1], BETWEEN, ordered[n])
                  for n in range(len(ordered) - 1)]
@@ -742,18 +757,19 @@ def sweep(sections):
                     # function before it, which a compiler put after
                     # that function's return, joins it.
                     if where == LEAD:
-                        after_return, chain = True, []
+                        chain, at = [], found[0]
                         continue
                     if entered == {before}:
                         if at not in section.roots.get(before, ()):
                             section.roots.setdefault(before, set()).add(at)
-                            section.done.pop(before, None)
                             added = True
                     else:
                         before = None
                     at = found[0]
                     continue
                 chain.append(at)
+                # A later block of this sweep may jump into this one.
+                insort(spans, (at, found[0]))
                 before, at = at, found[0]
                 if where != LEAD:
                     section.starts[chain.pop()] = (False, False, "after_function")
@@ -764,7 +780,7 @@ def sweep(sections):
             if not added:
                 section.swept.add(gap)
             added = added or grew
-    return added
+    return added or reset
 
 
 def split(sections, addresses):
@@ -773,8 +789,10 @@ def split(sections, addresses):
     The reader excludes a function by the address of a call target,
     whatever ran there, so code that another section ran at the same
     address splits this one's functions too. Such a start is in the
-    middle of a function. A function that no record ran loses nothing
-    known when the reader excludes it, so it is not split.
+    middle of a function, so only a function that holds a retired word
+    which a rule placed in this section is split. Excluding another
+    costs only the credit for common words that ran elsewhere at its
+    addresses, which the map does not describe: `inside_unplaced`.
     """
     added = False
     for section in sections:

@@ -318,12 +318,33 @@ class Build(unittest.TestCase):
             (0x3000, run, [(0, 10, "observed", "call"), (10, 14, "observed", "call")])])
         self.assertEqual(summary["functions"]["call_elsewhere"], 0)
 
-    def doubled(self, dead):
-        """Twenty called functions, `dead` of them with a second return
+    def test_a_common_word_that_ran_elsewhere_splits_no_function(self):
+        # As above, but a common word retired at word 12 of the first
+        # overlay's second function. No rule places it there, so that
+        # function did not run and is not split. The reader excludes it,
+        # and the one retirement that it credited there is outside.
+        common = addiu(V0, V0, 0x7777)
+        first = ([addiu(V0, A0, 0x100 + n) for n in range(6)] + [JR_RA, NOP]
+                 + [addiu(V0, A0, 0x180 + n) for n in range(4)]
+                 + [common, addiu(V0, A0, 0x190), JR_RA, NOP])
+        _, second, _ = self.overlays()
+        image = image_of((0x2000, first), (0x3000, second), (0x4000, [common, NOP] * 12))
+        run = 0x8010_0000
+        taken = record(image, ran(first, [*range(8), 12], run) + ran(second, range(14), run),
+                       [(run, first[0]), (run, second[0]), (at(10, run), second[10])])
+        found, summary, text = self.built(image, taken)
+        self.assertEqual(found[0], (0x2000, run, [
+            (0, 8, "observed", "call"), (8, 16, "inferred", "after_function")]))
+        result = measure(taken, text.encode(), image)
+        self.assertEqual((result["share"], result["outside"]["excluded"]), ("22/23", 1))
+        self.assertEqual(summary["own_records"]["share"], "22/23")
+
+    def doubled(self, dead, called=20):
+        """`called` called functions, `dead` of them with a second return
         that nothing reaches, then two functions that did not run: the
         first with a second return."""
         code, starts = [], []
-        for n in range(20):
+        for n in range(called):
             starts.append(len(code))
             code += [addiu(V0, A0, 0x400 + n), JR_RA, NOP] + [JR_RA, NOP] * (n < dead)
         after = len(code)
@@ -349,6 +370,37 @@ class Build(unittest.TestCase):
         after, swept = self.doubled(0)
         self.assertEqual(swept, [(after, after + 3), (after + 3, after + 5),
                                  (after + 5, after + 8)])
+        # One in twenty is enough, and nineteen functions are too few to
+        # say: each bare return is then a function.
+        after, swept = self.doubled(1)
+        self.assertEqual(swept, [(after, after + 3), (after + 5, after + 8)])
+        after, swept = self.doubled(19, called=19)
+        self.assertEqual(len(swept), 19 + 3)
+        self.assertEqual(swept[-3:], [(after, after + 3), (after + 3, after + 5),
+                                      (after + 5, after + 8)])
+
+    def test_second_returns_that_show_late_undo_the_sweep_before_them(self):
+        # Nineteen called functions with a second return, and a function
+        # that did not run and calls a twentieth past a row of zeros. The
+        # first sweep finds the caller, and takes each second return for
+        # a function. The call then shows the twentieth, and with it the
+        # compiler's habit: the sweep is done again.
+        code, starts = [], []
+        for n in range(19):
+            starts.append(len(code))
+            code += [addiu(V0, A0, 0x400 + n), JR_RA, NOP, JR_RA, NOP]
+        caller = len(code)
+        last = caller + 5 + 20
+        code += [addiu(SP, SP, -24), jal(at(last)), NOP, JR_RA, addiu(SP, SP, 24)]
+        code += [NOP] * 20 + [addiu(V0, A0, 0x500), JR_RA, NOP, JR_RA, NOP]
+        image = image_of((ROM, code))
+        taken = record(image, ran(code, [start + n for start in starts for n in range(3)]),
+                       [(at(start), code[start]) for start in starts])
+        (_, _, mapped), = self.built(image, taken)[0]
+        self.assertEqual([(first, last_, basis) for first, last_, _, basis in mapped
+                          if basis != "call"],
+                         [(caller, caller + 5, "after_function"),
+                          (last, last + 3, "call_in_code")])
 
     def test_a_block_that_jumps_into_a_function_begins_none(self):
         code = [
@@ -382,6 +434,40 @@ class Build(unittest.TestCase):
         self.assertEqual(found, [(ROM, BASE, [
             (0, 12, "observed", "call"), (12, 15, "inferred", "after_function"),
             (18, 21, "inferred", "after_function")])])
+        # A branch does as a jump does. A jump to the first word of f is
+        # a call of it, and a `jal` into f is a call too: each of those
+        # blocks is a function.
+        for word, joins in ((beq(ZERO, V0, 3 - 11), True), (jal(at(0)) ^ 1 << 26, False),
+                            (jal(at(3)), False)):
+            other = list(code)
+            other[10] = word
+            if word >> 26 != 2:
+                other[11:12] = [NOP, JR_RA, NOP]
+            image = image_of((ROM, other))
+            mapped = self.built(image, record(image, ran(other, range(9)),
+                                              [(BASE, other[0])]))[0][0][2]
+            self.assertEqual(mapped[0][:2], (0, 14) if joins else (0, 9), hex(word))
+            self.assertEqual((9 in [first for first, *_ in mapped]), not joins, hex(word))
+
+    def test_a_block_before_the_first_function_breaks_the_row_and_no_more(self):
+        def small(n):
+            return [addiu(V0, ZERO, 0x600 + n), JR_RA, NOP]
+        called = [addiu(V0, A0, 0x700 + n) for n in range(8)] + [JR_RA, NOP]
+        # A return, two functions, a block that jumps into the called
+        # function, one more function, and the called function.
+        lead = [JR_RA, NOP] + small(1) + small(2)
+        block = [addiu(V0, V0, 7), 0, NOP]
+        code = lead + block + small(3) + called
+        first = len(code) - len(called)
+        code[len(lead) + 1] = jal(at(first + 3)) ^ 1 << 26
+        image = image_of((ROM, code))
+        taken = record(image, ran(code, range(first, len(code))), [(at(first), code[first])])
+        (_, start, mapped), = self.built(image, taken)[0]
+        # Only the unbroken row up to the called function stands: the
+        # section begins at the function after the block.
+        self.assertEqual(start, at(first - 3))
+        self.assertEqual([(a, b, basis) for a, b, _, basis in mapped],
+                         [(0, 3, "after_function"), (3, 13, "call")])
 
     def switch(self, rows):
         """A function that jumps through a table of `rows` case addresses."""

@@ -1223,8 +1223,9 @@ from retire records alone, before the bus log of that issue exists.
   - `call_elsewhere`: the address of a recorded call target, in a section
     that ran other code at that address. The reader excludes a function
     by a call target's address, whatever ran there. Only a function that
-    retired code on a record is split so. One that never ran loses
-    nothing known when the reader excludes it.
+    holds a retired word which a rule above placed in its section is
+    split so. Excluding another costs only what `inside_unplaced`
+    counts there: common words that ran elsewhere at its addresses.
   - `retired`: the first word of retired code that no function holds. It
     goes when a function with another basis comes to hold it.
   - `after_function`: found by the sweep below.
@@ -1252,18 +1253,22 @@ from retire records alone, before the bus log of that issue exists.
   keeps only an unbroken row of functions up to it. After the last it
   looks at most 0x40000 bytes ahead. No sweep crosses image offset
   0x1000, where a cartridge's program begins.
-  - A block with a jump or branch into the middle of a mapped function
-    starts no function, since a function is entered at its first word.
-    When that function is the one that ends where the block begins, the
-    block joins it: a compiler may put a block of a function after its
-    return. Otherwise the block is in no function.
+  - A block with a jump or branch into the middle of a function of the
+    section starts no function, since a function is entered at its first
+    word. When that function is the one before the block in its gap,
+    with only zero words between them, the block joins it: a compiler
+    may put a block of a function after its return. Otherwise the block
+    is in no function. Before the first function such a block also ends
+    the row: only the functions after it stand.
   - Some compilers leave a second `jr ra` and `nop` after a function's
-    own, which nothing reaches. A section shows it when, of its
-    functions that a call gave, that do more than return and that end
-    in `jr ra` and `nop`, at least 1 in 20 and at least 20 are followed
-    by a `jr ra` and `nop` that no call goes to. There, a `jr ra` and
-    `nop` right after a `jr ra` and `nop` starts no function. The one
-    after it may.
+    own, which nothing reaches. Take the functions of a section that a
+    call gave, that do more than return and that end in `jr ra` and
+    `nop`. The section shows the habit when there are at least 20 of
+    them and at least 1 in 20 is followed by a `jr ra` and `nop` that
+    no call gave as a start. From then on, a `jr ra` and `nop` right
+    after a `jr ra` and `nop` starts no function, and the one after it
+    may. When the habit shows only after a sweep, that section's swept
+    starts are dropped and it is swept again. Once seen it stays.
 
 `provenance` is `observed` for `call` and `inferred` for the rest. The
 tool marks no function `validated`: it has no check for that. Both keys
