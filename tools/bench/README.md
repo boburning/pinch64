@@ -1313,6 +1313,44 @@ interprets none of it. In the key's range of addresses at most 5% of the
 reported starts may be absent from the key, as in gate A1, and at least
 90% of its functions must be found. Starts outside that range, at the
 vectors and the assembly entry code, are not compared.
+### Derive an image from guest memory
+
+A code map gives each function an offset in an image. A game that holds
+its code compressed, or relocates it when it loads it, runs words that the
+cartridge image lacks. Guest memory holds them once the game has loaded
+them. `cartridge run --memory-out` writes a range of guest memory after a
+run's last request ([TESTING.md](../../docs/TESTING.md)), and
+`derived_image.py` joins such dumps to the cartridge image.
+
+```sh
+target/release/pinch64 cartridge run --render --fields 3000 --input "$work/a.script" \
+  --memory 0:0x400000 --memory-out "$work/ram-a.bin" IMAGE.z64
+python3 -I tools/bench/derived_image.py --out "$work/DERIVED.z64" IMAGE.z64 "$work/ram-a.bin"
+```
+
+The derived image is the cartridge image's bytes as given, then each dump
+in the order given, with no padding. For a dump of RDRAM from address 0,
+the word at KSEG0 address `A` is at `offset + A - 0x80000000`. Use
+`0:0x800000` with `--expansion-pak`.
+
+The output is one JSON object, `pinch64-derived-image` version 1: the
+offset, byte count and SHA-256 of the cartridge and of each part, and the
+byte count and SHA-256 of the whole. It names no path.
+
+- **The recipe is the evidence.** The same build, image, launch options,
+  input and request count give the same dump. A second party rebuilds the
+  image from those and compares the digests. This tool checks nothing:
+  [`map_share.py`](#measure-the-share-of-a-run-inside-a-code-map) still
+  marks such an image `derived, unverified`.
+- **A dump holds what was loaded at its moment.** Code that a later scene
+  loads is in another dump or in none. Several dumps of one game overlap
+  where code stays in place.
+- **Dirty data-cache lines are not in a dump**, as with `--memory`. Code
+  that a game has just stored and not yet written back is missing, and
+  an instruction-cache line may still hold words that RDRAM has lost.
+- The whole may not exceed 64 MiB, the readers' limit.
+
+A dump and a derived image of a private game are private.
 
 ### Recover capacity after instruction changes
 
