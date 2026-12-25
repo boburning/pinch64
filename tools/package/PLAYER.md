@@ -70,7 +70,7 @@ empty file named `pinch64-portable.txt` there: beside `pinch64.exe`, beside the
 AppImage, or beside the `bin` folder of the Linux archive. If Windows hides file
 extensions, check that the name isn't `pinch64-portable.txt.txt`. Then start
 Pinch64 without `--profile`. Saves and settings go into `Pinch64-profile` in
-that folder.
+that folder. **Game setup…** shows which profile is in use.
 
 A profile you already have stays where it is, and portable mode starts without
 its saves. To go on with them, close Pinch64 and copy that whole profile folder
@@ -79,10 +79,12 @@ From then on the two don't share progress.
 
 Close Pinch64 before you move the folder or copy it as a backup. Games, patches
 and cheat files inside it move along. Files outside it have to stay where they
-are. Moving was tested on one computer, also to another Windows drive. Taking
-the folder to another computer, or between Windows and Linux, is untested. So is
-a full disk in portable mode on Windows. Deleting the folder deletes your saves
-too.
+are. Deleting the folder deletes your saves too.
+
+Moving was tested on one computer, also to another Windows drive. Taking the
+folder to another computer, or between Windows and Linux, is untested. On
+Windows so are a full disk, playing with an ordinary profile beside the portable
+one, and a computer without developer tools.
 
 To update, save in the game first, because a save state may not load in another
 version. Then close Pinch64 and copy the whole folder as a backup. Extract the
@@ -147,7 +149,8 @@ unless you chose Pinch64 yourself. On KDE, check that. On Windows, choose Pinch6
 under **Open with** as the app to always use if you want a double-click to open
 it. The games open with the profile you use at that moment. Choose the same
 button again to take it back, also before you delete Pinch64. After an upgrade
-or after you move Pinch64, choose it again there.
+or after you move Pinch64, choose it again there. Until then the entry looks for
+the old copy.
 
 To see whether a newer version is out, choose **Check for updates** on Home.
 Only then does Pinch64 ask GitHub. It can open the page of the newer release

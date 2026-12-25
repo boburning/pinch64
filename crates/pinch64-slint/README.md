@@ -101,9 +101,10 @@ Extract the new version to a new folder, or put the new AppImage in one, and
 start it from there once you have moved `Pinch64-profile`,
 `pinch64-portable.txt` and your own files to the same places in it. To go back,
 make another backup and do the same with a newly extracted old version: an older
-one may keep fewer earlier versions of your saves. Saves and settings stay, but a save state may not load in another
-version. If the old version doesn't accept something from the new one, use the
-backup, which has the progress from before the update.
+one may keep fewer earlier versions of your saves. Saves and settings stay, but
+a save state may not load in another version. If the old version doesn't accept
+something from the new one, use the backup, which has the progress from before
+the update.
 
 To back up, copy the application's whole folder while Pinch64 is closed. To
 remove only the application, delete everything but `Pinch64-profile` and your

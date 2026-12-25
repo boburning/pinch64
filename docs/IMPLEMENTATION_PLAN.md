@@ -800,7 +800,11 @@ uninstaller preserves user progress by default and offers data deletion separate
 describes portable mode. The owner dropped the start on a clean Windows computer
 as a condition. Two more Windows package checks are open and don't hold the guide
 back either: insufficient space, and an ordinary profile in use beside a portable
-one. Both passed on Linux. Keep all three listed as untested until they are done.
+one. Leaving these two out was proposed and reviewed in
+[#2041](https://github.com/boburning/pinch64/pull/2041), not decided by the owner.
+On Linux both passed ([full disk](https://github.com/boburning/pinch64/issues/41#issuecomment-8041096512),
+[ordinary profile](https://github.com/boburning/pinch64/issues/41#issuecomment-8044189796)).
+Keep all three listed as untested in the guide until they are done.
 A download labelled Portable still needs the whole table.
 
 Use [Windows Terminal's explicit portable mode](https://learn.microsoft.com/en-us/windows/terminal/distributions#windows-terminal-portable),
