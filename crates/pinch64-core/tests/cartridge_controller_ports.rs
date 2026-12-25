@@ -341,49 +341,42 @@ fn reset_latches_each_ports_origin_separately() {
 }
 
 #[test]
-fn an_unqualified_displacement_in_port_2_stops_before_any_port_samples() {
-    // Channels run from 4 down to 0, so ports 3 and 4 would sample first
-    // if the check ran per channel.
-    let mut machine = machine(2);
-    for port in [2, 3] {
-        assert!(machine.set_extra_controller(port, Some(ControllerState::default())));
-    }
-    assert!(machine.set_extra_controller(
-        1,
-        Some(ControllerState {
-            buttons: 0,
-            x: -120,
-            y: 0
-        })
-    ));
-    transfer(&mut machine, every_port(&RESET, 3));
-    assert!(machine.set_extra_controller(
-        1,
-        Some(ControllerState {
-            buttons: 0,
-            x: 120,
-            y: 0
-        })
-    ));
-    install(&mut machine, every_port(&POLL, 4));
-    run(&mut machine, READ_ISSUE);
-    let before = machine.state_digest();
-    assert_eq!(
-        machine.run(RunRequest {
-            instruction_budget: 1,
-            stop_at: None,
-            event_at: None,
-        }),
-        RunReport {
-            exit: ExecutionExit::UnsupportedAddress {
-                address: VirtualAddress(0xffff_ffff_a480_0004),
-                access: Access::Store,
-            },
-            retired: 0,
+fn a_displacement_beyond_the_byte_goes_around() {
+    // The controller sends the low byte of the count since Reset. Each value
+    // is worked out by hand from the two positions.
+    let mut machine = machine(3);
+    let hold = |machine: &mut Machine, positions: [(i8, i8); 4]| {
+        for (port, (x, y)) in positions.into_iter().enumerate() {
+            let state = ControllerState { buttons: 0, x, y };
+            assert!(match port {
+                0 => machine.set_controller(state),
+                _ => machine.set_extra_controller(port, Some(state)),
+            });
         }
+    };
+    let axes = |reply: [u8; 64]| {
+        [0, 1, 2, 3].map(|port| [reply[rx(port, 3, 4) + 2], reply[rx(port, 3, 4) + 3]])
+    };
+    let origins = [(57, 57), (-120, 0), (127, -128), (80, -80)];
+    hold(&mut machine, origins);
+    transfer(&mut machine, every_port(&RESET, 3));
+
+    hold(&mut machine, [(0, -80), (120, 0), (-128, 127), (-80, 80)]);
+    assert_eq!(
+        axes(transfer(&mut machine, every_port(&POLL, 4))),
+        [
+            [0xc7, 0x77], // -57 and -137, which is 119 - 256
+            [0xf0, 0x00], // 240
+            [0x01, 0xff], // -255, which is 1 - 256, and 255
+            [0x60, 0xa0], // -160, which is 96 - 256, and 160
+        ]
     );
-    assert_eq!(machine.state_digest(), before);
-    assert_eq!(machine.last_controller_sample(), None);
+    // No pulse is lost on the way back.
+    hold(&mut machine, origins);
+    assert_eq!(
+        axes(transfer(&mut machine, every_port(&POLL, 4))),
+        [[0, 0]; 4]
+    );
 }
 
 #[test]

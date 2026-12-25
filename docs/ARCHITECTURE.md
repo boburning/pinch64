@@ -5148,8 +5148,15 @@ bit 7 instead. See [the standard controller reply](https://n64brew.dev/wiki/Joyb
 [PIF receive timeout](https://n64brew.dev/wiki/PIF-NUS?oldid=5759#Joybus_frame_(controller_and_EEPROM_communication))
 and the SM5 [byte receive loop](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L683-L703)
 and [error handling](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L445-L460).
-A requested displacement outside the signed wire byte takes a precise
-unsupported exit before executing the frame. A nonzero origin adds `JORI`, a zero
+A displacement outside the signed wire byte goes around, so 137 below the
+origin reads as `77`. Nintendo's patents
+[US 6,264,558](https://patents.google.com/patent/US6264558B1/en) and
+[US 6,001,015](https://patents.google.com/patent/US6001015A/en) say that the
+controller sends eight bits from each of its X and Y counters, which count
+the stick's pulses up and down since Reset. They describe no limit. That it
+goes around is an inference from this, not a measurement
+([#2030](https://github.com/boburning/pinch64/issues/2030)).
+A nonzero origin adds `JORI`, a zero
 byte, and the signed X and Y bytes after the Controller Pak fields in
 the cartridge fingerprint. `Machine::set_cartridge_controller` connects,
 updates or removes a standard controller in any of the four ports at
