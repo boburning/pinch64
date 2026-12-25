@@ -4,13 +4,14 @@ use std::cell::{Cell, RefCell};
 use std::future::poll_fn;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
+use std::time::Duration;
 
 use x11rb::connection::RequestConnection;
 use x11rb::protocol::dpms::{self, ConnectionExt as _, DPMSMode};
 use x11rb::protocol::screensaver::ConnectionExt as _;
 use x11rb::protocol::xproto::{ConnectionExt as _, ScreenSaver};
 use x11rb::rust_connection::RustConnection;
-use zbus::{Connection, Proxy};
+use zbus::{Connection, Proxy, connection::Builder};
 
 /// Ask the desktop through its session bus. Without a desktop, a plain X
 /// server blanks the screen by itself, so ask that too. Both forget the
@@ -79,12 +80,17 @@ async fn desktop(bus: &Connection) -> zbus::Result<Proxy<'_>> {
     .await
 }
 
-/// Not every desktop answers this, and then nothing changes.
+/// A stuck service must not collect requests.
+const ANSWER: Duration = Duration::from_secs(5);
+
+/// Not every desktop knows this call, and then nothing changes.
 pub fn wake() {
     let _ = slint::spawn_local(async move {
-        if let Ok(bus) = Connection::session().await {
-            let _ = report_use(&bus).await;
+        let _ = async {
+            let bus = Builder::session()?.method_timeout(ANSWER).build().await?;
+            report_use(&bus).await
         }
+        .await;
     });
     let _ = light();
 }
@@ -153,7 +159,7 @@ mod tests {
 
     use async_io::block_on;
     use futures_lite::future::{or, yield_now, zip};
-    use zbus::{Guid, connection::Builder, interface};
+    use zbus::{Guid, interface};
 
     use super::*;
 
@@ -217,7 +223,7 @@ mod tests {
                     yield_now().await;
                 }
                 // The request lasts as long as the game.
-                async_io::Timer::after(std::time::Duration::from_millis(50)).await;
+                async_io::Timer::after(Duration::from_millis(50)).await;
                 assert_eq!(*calls.lock().unwrap(), [asked()]);
                 end.set();
             };
@@ -234,7 +240,7 @@ mod tests {
             let end = End::default();
             end.set();
             or(async { hold(&player, &end).await.unwrap() }, async {
-                async_io::Timer::after(std::time::Duration::from_secs(20)).await;
+                async_io::Timer::after(Duration::from_secs(20)).await;
                 panic!("The request was never taken back.");
             })
             .await;

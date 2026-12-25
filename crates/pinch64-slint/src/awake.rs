@@ -30,7 +30,7 @@ impl Request {
 #[cfg(not(any(target_os = "linux", windows)))]
 fn wake() {}
 
-/// Holding a direction moves through a menu many times a second.
+/// Quick presses are one use.
 const ENOUGH: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
@@ -50,13 +50,37 @@ impl Awake {
     /// Report a gamepad's use in a menu, as the system does for a keyboard.
     /// A screen that it finds dark comes back, unless it is locked.
     pub fn gamepad_used(&mut self) {
-        let now = Instant::now();
-        if self
-            .woken
-            .is_none_or(|last| now.duration_since(last) >= ENOUGH)
-        {
-            self.woken = Some(now);
+        if self.wakes(Instant::now()) {
             wake();
         }
+    }
+
+    /// Whether a use matters: the screen is on anyway while a request holds.
+    fn wakes(&mut self, now: Instant) -> bool {
+        let wakes = self.request.is_none()
+            && self
+                .woken
+                .is_none_or(|last| now.duration_since(last) >= ENOUGH);
+        if wakes {
+            self.woken = Some(now);
+        }
+        wakes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_presses_wake_the_screen_once_a_second() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut awake = Awake::default();
+        assert!(awake.wakes(at(0)));
+        assert!(!awake.wakes(at(500)));
+        assert!(!awake.wakes(at(999)));
+        assert!(awake.wakes(at(1000)));
+        assert!(!awake.wakes(at(1001)));
     }
 }
