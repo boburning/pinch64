@@ -200,12 +200,14 @@ export component SessionPanel inherits FocusScope {
                 if !root.asking && !root.progress.showing && root.screen.no-audio : Explanation {
                     text: @tr("Audio unavailable");
                 }
-                if !root.asking && root.progress.showing && root.screen.paused && root.progress.status != PointStatus.restart-pak-busy : Explanation {
-                    text: @tr("Each state slot keeps one point in this game, also after you end it. Save in the game too: another version of Pinch64 can’t load a state.");
-                }
+                // Put the result before general help so returning to Back
+                // reveals the instruction even with large text.
                 if !root.asking && root.progress.showing && root.progress.status != PointStatus.idle : Explanation {
                     text: root.point;
                     color: Theme.text;
+                }
+                if !root.asking && root.progress.showing && root.screen.paused : Explanation {
+                    text: @tr("Each state slot keeps one point in this game, also after you end it. Save in the game too: another version of Pinch64 can’t load a state.");
                 }
                 if !root.asking && !root.progress.showing && root.save-hint != "" : Explanation {
                     text: root.save-hint;
@@ -521,8 +523,7 @@ export component SessionPanel inherits FocusScope {
                 enabled: root.idle;
                 preferred: root.progress.focus == Intent.back;
                 init => { if (self.preferred) { scroll.content-y = 0px; } }
-                description: root.feedback != "" && root.progress.status != PointStatus.restart-pak-busy
-                    ? root.feedback : root.point;
+                description: root.feedback != "" ? root.feedback : root.point;
                 clicked => { root.request(Intent.back); }
             }
         }

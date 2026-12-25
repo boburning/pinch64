@@ -297,12 +297,15 @@ impl Progress {
             Intent::Resume if view.card_risk != CardRisk::None && card_warning(view).is_none() => {
                 Intent::Progress
             }
-            // Restart can't finish a Pak save. Keep the instruction at the
-            // top in view and put the way back to Resume within one press.
+            // Both results direct the player to Resume. Focusing Restart
+            // would scroll the instruction out of view in a small window.
             Intent::Restart
                 if view.phase != Phase::Paused
                     || view.save_blocked
-                    || view.state_result == StateResult::RestartPakBusy =>
+                    || matches!(
+                        view.state_result,
+                        StateResult::RestartPakBusy | StateResult::Restarted
+                    ) =>
             {
                 Intent::Back
             }
@@ -483,6 +486,12 @@ mod tests {
         assert_eq!(
             (saving.status, saving.focus),
             (PointStatus::RestartPakBusy, Intent::Back)
+        );
+        view.state_result = StateResult::Restarted;
+        let restarted = progress.project(&view);
+        assert_eq!(
+            (restarted.status, restarted.focus),
+            (PointStatus::Restarted, Intent::Back)
         );
         view.state_result = StateResult::RestartFailed;
         view.problem = pinch64_player::Problem::GameCardUnavailable;
