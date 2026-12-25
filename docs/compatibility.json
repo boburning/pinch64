@@ -656,7 +656,7 @@
       "id": "driving-strikers-64",
       "title": "Driving Strikers 64",
       "kind": "homebrew",
-      "summary": "One full match finished on Linux. Only buffered save writes kept the new Duration setting after restart.",
+      "summary": "A full match finished on Linux, but the new Duration setting survived restart only with buffered writes.",
       "answer": "One player reached the final whistle on Linux. After a restart, Duration went back to two minutes with default save timing. It stayed at three minutes when saved with buffered writes.",
       "sources": [
         "strikers-castle-match",

@@ -244,7 +244,7 @@ class PlayerView(unittest.TestCase):
         data["games"][0]["platforms"][0]["sources"].append("also-passed")
         source = build.render_compatibility(build.validate_inventory(data))
         for key in ("case-after", "also-passed"):
-            self.assertIn(f'>Linux (PAL, v1.0) · Title/menu · passed · {key}</a>', source)
+            self.assertIn(f'>Linux (PAL, v1.0) · Title/menu · Scenario passed · {key}</a>', source)
 
     def test_records_without_player_fields_still_build(self):
         data = inventory()
@@ -322,6 +322,11 @@ class PlayerView(unittest.TestCase):
 
     def test_failed_objectives_do_not_diagnose_startup(self):
         data = build.read_json(build.ROOT / "docs/compatibility.json")
+        source = build.render_compatibility(build.validate_inventory(copy.deepcopy(data)))
+        # The game started and drew the HUD. The enemy visibility scenario failed.
+        label = "Linux · Reached boot · Scenario failed"
+        key = "blob-enemy-visibility-8m"
+        self.assertIn(f'<a href="#observation-{key}" aria-label="{label} · {key}">{label}', source)
         known = {item["id"]: item for revision in data["revisions"] for item in revision["observations"]}
         # These reached game code, then failed checksum and visibility checks.
         for identifier in ("juicin-ntsc-initialize", "blob-enemy-visibility-8m"):

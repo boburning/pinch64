@@ -791,9 +791,10 @@ def evidence_links(entry):
             key = check["id"]
             day = tested_on(check["tested_at"]) if check.get("tested_at") else None
             scope = "Automated survey" if key.startswith("survey-") else places.get(key)
-            level = {"Gameplay demonstrated": "Gameplay check", "Boots": "Boot check"}.get(check["level"], check["level"] or "Test")
-            when = f'{day.day} {day.strftime("%b %Y")}' if day else check["outcome"]
-            labels[key] = " · ".join(filter(None, (scope, level, when)))
+            # A later objective can fail after a successful boot.
+            level = "Reached boot" if check["level"] == "Boots" else check["level"] or "No level established"
+            detail = f'{day.day} {day.strftime("%b %Y")}' if day else f'Scenario {check["outcome"]}'
+            labels[key] = " · ".join(filter(None, (scope, level, detail)))
     counts = Counter(labels.values())
     links = {}
     for key, label in labels.items():
