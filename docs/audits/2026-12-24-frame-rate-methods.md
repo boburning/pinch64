@@ -77,7 +77,7 @@ Ordered by how little they need to know about the game.
 | --- | --- | --- | --- | --- | --- |
 | M1 | Lower CPU, RSP and drawing time; leave the counter and VI alone | Nothing | Only where the game draws as fast as it can | Inferred to hold if logic follows time | Candidate. It is also A3's first way |
 | M2 | Change the counter rate or the VI rate | Nothing | Possible | Expected to fail | A probe for sorting only |
-| M3 | Replay a published code | The exact revision | Possible | Fails in at least 10 of 38 by their authors' notes | Evidence only. See below |
+| M3 | Replay a published code | The exact revision | Possible | Fails in 10 of 38 by their authors' notes, one with a question mark | Evidence only. See below |
 | M4 | Shorten the frame wait where logic follows time | One site | Inferred, with M1. No margin from 30 | Inferred to hold | The main candidate |
 | M5 | Shorten the wait and lower the tick count | Two or more sites | Inferred: exactly 2.0 | Inferred to hold | Candidate without margin |
 | M6 | Shorten the wait and correct each frame-counted constant | Every such site | Possible | Fails until complete | Dead end without source |
@@ -174,8 +174,8 @@ by entry name and code form, with nothing run:
   titles. One of the ten says so with a question mark. No file ships a speed fix for them. Other notes say "May freeze"
   and "physics can get wonky".
 
-So at least 10 of 38 published changes do not keep speed. Whether the
-other 28 do is unknown. Nothing was run.
+So 10 of 38 published changes are noted as too fast, one with a question
+mark. Whether the other 28 keep speed is unknown. Nothing was run.
 
 ## What breaks
 
