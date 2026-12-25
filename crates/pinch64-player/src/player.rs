@@ -278,6 +278,41 @@ enum ControllerMenu {
     Home,
 }
 
+/// A direction that the primary gamepad holds in a menu, and when it moves
+/// again.
+#[derive(Clone, Copy)]
+struct MenuRepeat {
+    menu: ControllerMenu,
+    button: Button,
+    due: Instant,
+}
+
+impl MenuRepeat {
+    /// Long enough that a press meant once moves once.
+    const FIRST: Duration = Duration::from_millis(400);
+    const NEXT: Duration = Duration::from_millis(80);
+
+    fn start(menu: ControllerMenu, button: Button, now: Instant) -> Option<Self> {
+        let direction = matches!(
+            button,
+            Button::DPadUp | Button::DPadDown | Button::DPadLeft | Button::DPadRight
+        );
+        direction.then(|| Self {
+            menu,
+            button,
+            due: now + Self::FIRST,
+        })
+    }
+
+    /// The command that is due now. A late poll makes up for nothing.
+    fn poll(&mut self, now: Instant) -> Option<MenuCommand> {
+        (now >= self.due).then(|| {
+            self.due = now + Self::NEXT;
+            menu_command(self.menu, self.button)
+        })
+    }
+}
+
 fn menu_command(menu: ControllerMenu, button: Button) -> MenuCommand {
     match (menu, button) {
         (_, Button::Back) => MenuCommand::TogglePause,
@@ -2803,6 +2838,7 @@ struct DesktopIo {
     /// The primary gamepad's triggers in event order. SDL's live state can
     /// run ahead of the events still queued in one drain.
     primary_triggers: PrimaryTriggers,
+    menu_repeat: Option<MenuRepeat>,
     sdl: Sdl,
 }
 
@@ -2964,6 +3000,7 @@ impl DesktopIo {
                 hidden: [0; gamepad::PORTS],
             },
             primary_triggers: PrimaryTriggers::default(),
+            menu_repeat: None,
             sdl,
         })
     }
@@ -3232,6 +3269,7 @@ impl DesktopIo {
                             if command != MenuCommand::None {
                                 menu_acted = true;
                                 commands.push(command);
+                                self.menu_repeat = MenuRepeat::start(menu, button, Instant::now());
                             }
                         }
                     }
@@ -3306,6 +3344,17 @@ impl DesktopIo {
                 if *hidden & (1 << source) != 0 && !held(port, source) {
                     *hidden &= !(1 << source);
                 }
+            }
+        }
+        if let Some(repeat) = &mut self.menu_repeat {
+            let held = menu == Some(repeat.menu)
+                && pads
+                    .and_then(|pads| pads.pad(0))
+                    .is_some_and(|pad| pad.button(repeat.button));
+            if held {
+                commands.extend(repeat.poll(Instant::now()));
+            } else {
+                self.menu_repeat = None;
             }
         }
         if self.missing == 0 && !self.unassigned.is_empty() {
@@ -6190,6 +6239,63 @@ mod tests {
         io.pump(None, false, None, false);
     }
 
+    fn check_menu_repeat(io: &mut DesktopIo) {
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let joysticks = io.sdl.joystick().unwrap();
+        let connection = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Held direction test")
+                    .joystick_type(JoystickType::Gamepad)
+                    .with_buttons([Button::South, Button::DPadDown]),
+            )
+            .unwrap();
+        let pad = joysticks.open(connection.id()).unwrap();
+        const SOUTH: u32 = 0;
+        const DOWN: u32 = 1;
+        let menu = Some(ControllerMenu::Pause);
+        io.pump(menu, true, None, false);
+        pad.set_virtual_button(DOWN, true).unwrap();
+        let down = vec![MenuCommand::ScrollDown];
+        assert_eq!(io.pump(menu, true, None, false).1, down);
+        // As if the button had been held long enough.
+        let hold = |io: &mut DesktopIo| io.menu_repeat.as_mut().unwrap().due = Instant::now();
+        hold(io);
+        assert_eq!(io.pump(menu, true, None, false).1, down);
+        // Another menu doesn't go on with it.
+        hold(io);
+        assert_eq!(io.pump(None, true, None, false).1, []);
+        assert!(io.menu_repeat.is_none());
+        assert_eq!(io.pump(menu, true, None, false).1, []);
+        // Nor does a released button.
+        pad.set_virtual_button(DOWN, false).unwrap();
+        io.pump(menu, true, None, false);
+        pad.set_virtual_button(DOWN, true).unwrap();
+        assert_eq!(io.pump(menu, true, None, false).1, down);
+        hold(io);
+        pad.set_virtual_button(DOWN, false).unwrap();
+        assert_eq!(io.pump(menu, true, None, false).1, []);
+        assert!(io.menu_repeat.is_none());
+        // Choosing something ends it, also with the direction still held.
+        pad.set_virtual_button(DOWN, true).unwrap();
+        io.pump(menu, true, None, false);
+        pad.set_virtual_button(SOUTH, true).unwrap();
+        let commands = io.pump(menu, true, None, false).1;
+        assert_eq!(commands, [MenuCommand::Activate]);
+        assert!(io.menu_repeat.is_none());
+        // So does unplugging the gamepad.
+        pad.set_virtual_button(DOWN, false).unwrap();
+        io.pump(menu, true, None, false);
+        pad.set_virtual_button(DOWN, true).unwrap();
+        io.pump(menu, true, None, false);
+        hold(io);
+        drop(pad);
+        drop(connection);
+        assert_eq!(io.pump(menu, true, None, false).1, []);
+        assert!(io.menu_repeat.is_none());
+    }
+
     fn check_speed_hotkeys(io: &mut DesktopIo) {
         use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
 
@@ -6712,6 +6818,24 @@ mod tests {
     }
 
     #[test]
+    fn a_held_direction_moves_on_and_a_held_choice_does_not() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let menu = ControllerMenu::Pause;
+        for button in [Button::South, Button::Back] {
+            assert!(MenuRepeat::start(menu, button, start).is_none());
+        }
+        let mut repeat = MenuRepeat::start(menu, Button::DPadDown, start).unwrap();
+        assert_eq!(repeat.poll(at(399)), None);
+        assert_eq!(repeat.poll(at(400)), Some(MenuCommand::ScrollDown));
+        assert_eq!(repeat.poll(at(479)), None);
+        // One move for a long stall, then the usual pace.
+        assert_eq!(repeat.poll(at(3000)), Some(MenuCommand::ScrollDown));
+        assert_eq!(repeat.poll(at(3079)), None);
+        assert_eq!(repeat.poll(at(3080)), Some(MenuCommand::ScrollDown));
+    }
+
+    #[test]
     fn a_gamepad_moves_through_home_or_only_leaves_it() {
         let mut player = Player::new(|| {}).unwrap();
         player.set_keys(0, false, true);
@@ -6947,6 +7071,7 @@ mod tests {
         check_gameplay_stick_range(&mut io);
         check_speed_hotkeys(&mut io);
         check_home_activate(&mut io);
+        check_menu_repeat(&mut io);
         check_state_hotkeys(&mut io);
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);
