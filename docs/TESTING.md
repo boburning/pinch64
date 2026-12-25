@@ -4857,6 +4857,14 @@ other input on one side, in a menu and in play, were noticed within three
 requests of the first, and both sides stopped at the same one. Real-time play with rendering at full speed and
 audible sound have not been observed.
 
+For [room progress](../crates/pinch64-player/src/progress/together.rs),
+check the span of a Pak save when both allocation tables agree but the
+game has yet to add the new note. A first save and a replacement must
+both hold off a restart. Check a change just before the quiet period
+ends, immediate restart with the finished note, and a deletion left
+alone for the whole period. The [Free64Doom route](HARDWARE_RESEARCH.md#free64doom-v023)
+also exercises the actual guest write sequence.
+
 The [Slint player's room tests](../crates/pinch64-slint/src/app/room.rs)
 drive the panel and the menu over a room with observations made for the
 test. One of them, on Linux with a Vulkan device, has two whole players

@@ -9,10 +9,10 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use pinch64_host::Accessory;
 use pinch64_host::movie::{Cartridge, Render};
 use pinch64_host::script::{Pak, Start as Boot};
 use pinch64_host::session::{Contract, ContractParts, Timeline, host_build, renderer_build};
+use pinch64_host::{Accessory, PakActivity};
 use pinch64_room::{
     Arrival, Asked, Code, Door, Error, Guest, Host, Invite, KNOCKS, Offer, Reason, Room, Saves,
 };
@@ -738,6 +738,11 @@ fn play_in(
     }
     wake();
     let mut run = Run {
+        // Only now has the guest taken over the host's card.
+        pak: machine
+            .session
+            .controller_pak()
+            .and_then(|card| PakActivity::start(machine.session.cartridge_sha256(), card)),
         pacer: Pacer::new(60.0),
         mixer: Mixer::default(),
         repaying: false,
@@ -958,6 +963,9 @@ enum Stand {
 }
 
 struct Run {
+    /// Both players follow the live card, independent of what the host
+    /// has confirmed or written to disk.
+    pak: Option<PakActivity>,
     pacer: Pacer,
     mixer: Mixer,
     /// See `Active::repaying`.
@@ -1124,7 +1132,7 @@ impl Run {
         asked: Asked,
         next: Step,
     ) -> Step {
-        let writes = !together::can_restart(&machine.session);
+        let writes = !together::can_restart(&machine.session, self.pak.as_ref());
         #[cfg(test)]
         let writes = writes || exchange.writes_pak.load(Ordering::Relaxed);
         // The two machines are the same, so the other player's also goes on.
@@ -1220,6 +1228,9 @@ impl Run {
         let start = Instant::now();
         let before = machine.session.machine().observe_cpu().time.ticks();
         let outcome = machine.run(ports, room.agreed());
+        if let Some(pak) = &mut self.pak {
+            pak.follow(machine.session.controller_pak().expect("same room card"));
+        }
         let ticks = machine.session.machine().observe_cpu().time.ticks();
         let batches = machine.session.take_audio();
         room.ran(&machine.session.machine().observe_cpu(), &batches);
@@ -1445,6 +1456,7 @@ mod tests {
         let wake: &Wake = &|| {};
         let (sender, requests) = mpsc::channel();
         let mut run = Run {
+            pak: None,
             pacer: Pacer::new(60.0),
             mixer: Mixer::default(),
             repaying: false,

@@ -733,8 +733,14 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   are the same on both sides. Asked for twice before it comes, it comes once.
   The requests keep counting, so entries on the way apply after the reset,
   and the checks go on from those before. While a game known to need its
-  Controller Pak writes to it, as the bytes of the Pak say, neither resets
-  and both go on.
+  Controller Pak writes to it, neither resets and both go on. Both check
+  the card after that request. [Free64Doom v0.23](HARDWARE_RESEARCH.md#free64doom-v023)
+  can leave a valid but empty directory while writing a save. From the
+  first change to its card, wait for the game's note or for 300 requests
+  with no further change, the same quiet period as for writing a Pak to
+  disk. An unchanged starting card needs no wait. Both count guest requests
+  from the same starting card, even though only the host writes to disk.
+  The card must still pass the game's structural checks.
 - **Check.** Every entry also carries 32 bits that stand for what its
   player's machine did before it: the CPU's general registers, program
   counter and clock after each request, and all the sound it made. Two
