@@ -168,8 +168,11 @@ def observe(run, jobs, contract):
         return row
     # Cancellation can supersede a run after a job has already failed.
     if state in ("failure", "cancelled"):
+        # Required fails by design when a dependency is canceled.
+        ignore_gate = state == "cancelled" and run["path"] == ci.CI
         failed = [(s["completed_at"], j["id"], s["name"]) for j, s in steps
-                  if s["conclusion"] == "failure" and s["completed_at"]]
+                  if s["conclusion"] == "failure" and s["completed_at"]
+                  and not (ignore_gate and j["name"] == "Required")]
         if failed:
             stamp, job, step = min(failed)
             ends = [j["completed_at"] for j in active]

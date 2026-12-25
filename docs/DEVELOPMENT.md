@@ -1826,8 +1826,9 @@ with interpolated P90 from ten observations and P95 from twenty.
   `first_failed_step_seconds` covers failed workflows. A run can fail lint
   before being superseded. Its time goes in `cancelled_first_failed_step_seconds`
   if the run ends canceled. A canceled step alone supplies no failure time.
-  Use `inspect` to check the job and step, including failures in the aggregate
-  gate. A failed step does not establish the cause of cancellation.
+  The canceled series excludes CI's aggregate `Required` job, which fails
+  on cancellation alone. Use `inspect` to check the job and step. A failed
+  step does not establish the cause of cancellation.
 - The report separates successful first attempts by observed job scope and
   Windows player step. Check `inspect` for failures, reruns, incomplete results,
   missing or unknown comparisons and proposals.

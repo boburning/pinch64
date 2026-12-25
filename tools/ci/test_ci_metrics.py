@@ -186,6 +186,21 @@ class Metrics(unittest.TestCase):
             self.assertNotIn("first_failure", row)
             self.assertIsNone(row["completed_at"])
 
+    def test_cancellation_alone_makes_the_aggregate_gate_fail(self):
+        run = dict(RUN, conclusion="cancelled")
+        stopped = dict(NATIVE, conclusion="cancelled", steps=[])
+        gate = dict(REQUIRED, conclusion="failure", steps=[
+            dict(REQUIRED["steps"][0], conclusion="failure")])
+        jobs = [SELECT, stopped, gate]
+        row = metrics.observe(run, jobs, CONTRACT)
+        self.assertNotIn("first_failure", row)
+        self.assertEqual(next(metrics.workflows([row]))[1]["cancelled_first_failed_step_seconds"], {"n": 0})
+        # The same job name need not be an aggregate in another workflow.
+        platform = metrics.observe(dict(run, path=".github/workflows/player.yml"), jobs, CONTRACT)
+        self.assertEqual(platform["first_failure"]["job"], gate["id"])
+        red = metrics.observe(dict(run, conclusion="failure"), jobs, CONTRACT)
+        self.assertEqual(red["first_failure"]["job"], gate["id"])
+
     def test_rerun_execution_counts_without_a_misleading_first_attempt_time(self):
         row = metrics.observe(dict(RUN, run_attempt=2),
                               JOBS + [dict(REQUIRED, id=4, run_attempt=2)], CONTRACT)
