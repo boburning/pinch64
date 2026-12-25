@@ -45,8 +45,16 @@ programming in progress on the cartridge. Ending or restarting can lose
 that unfinished write. A save state can carry pending operations.
 A load that would change protected save data, an accepted write or the
 mounted Pak configuration can be refused. Keep both the live game and
-the state available after a refusal. Restart and a successful load start
+the state available after a refusal. A successful restart or load starts
 a new execution timeline inside the open session.
+
+On its dedicated Controller Pak, [Free64Doom v0.23](../../docs/HARDWARE_RESEARCH.md#free64doom-v023)
+can leave a valid empty directory during a save. After a change without
+the expected note, Restart returns `RestartPakBusy` and stays paused.
+Resume to let the game finish. The note can be used as soon as the card
+passes the restart checks. A deletion can settle after 300 unchanged
+guest requests with that card mounted. This guard leaves numbered cards,
+storage retries, history and ending the game unchanged.
 
 `Action::CaptureState` is also accepted during play without a frame
 advance hold, for a quick save. The worker captures between steps and

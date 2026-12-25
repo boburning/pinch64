@@ -424,6 +424,17 @@ fn an_unverified_card_owner_remains_a_blocking_conflict_in_the_report() {
 }
 
 #[test]
+fn waiting_for_a_pak_save_to_finish_is_not_a_storage_failure() {
+    let mut view = home();
+    view.phase = Phase::Paused;
+    view.state_result = StateResult::RestartPakBusy;
+    let report = capture(&view);
+    assert_eq!(report["session"]["temporary_state"], "RestartPakBusy");
+    assert_eq!(report["failure_category"], "none");
+    assert_eq!(report["outcome"], "observed");
+}
+
+#[test]
 fn state_failures_and_save_conflicts_keep_their_priority_and_each_medium() {
     let mut view = home();
     view.phase = Phase::Interrupted;

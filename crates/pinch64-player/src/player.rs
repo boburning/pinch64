@@ -158,6 +158,8 @@ pub enum StateResult {
     /// The kept state's file can't be read, or is damaged.
     Unreadable,
     Restarted,
+    /// Still paused so the game can finish writing its Controller Pak on resume.
+    RestartPakBusy,
     RestartFailed,
 }
 
@@ -4226,6 +4228,7 @@ impl Active {
         #[cfg(not(feature = "native-cpu"))]
         let outcome = self.session.run_field_with_ports(ports);
         let ticks = self.session.machine().observe_cpu().time.ticks();
+        self.progress.follow_game_card(&self.session);
         self.sync_save();
         let batches = self.session.take_audio();
         let halted = matches!(outcome, CartridgeField::Halted(_));
@@ -4991,11 +4994,15 @@ fn run(
                 // Keep the mounted image, progress locks and protected temporary
                 // slot. The worker is paused and no guest input runs until Resume.
                 let active = active.as_mut().expect("restart requires a paused game");
-                if !active.progress.can_restart(&active.session) {
+                if let Some(refusal) = active.progress.restart_refusal(&active.session) {
                     let mut output = exchange.output.lock().unwrap();
                     output.vulkan = VulkanDevice::attached(&active.session);
-                    output.problem = Problem::GameCardUnavailable;
-                    output.state_result = StateResult::RestartFailed;
+                    output.problem = if refusal == StateResult::RestartPakBusy {
+                        Problem::None
+                    } else {
+                        Problem::GameCardUnavailable
+                    };
+                    output.state_result = refusal;
                     output.pending = Pending::None;
                     continue;
                 }

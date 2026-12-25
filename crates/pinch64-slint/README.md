@@ -990,6 +990,11 @@ slot. F3 does that during play and on the pause menu's first page, and a
 notice names the slot. Saving and loading use the current slot. If a state
 couldn't be written, the row says that it lasts only until you end the game.
 
+If **Restart game…** says to let a Controller Pak save finish, choose
+**Back to pause menu** and **Resume**. Give the game time to finish saving
+before you try again. Waiting on the pause menu won't advance the save.
+Ending the game or closing the window can still interrupt it.
+
 A game opens at the slot saved last, going by the dates of the files.
 If an update leaves you unable to load that state, the slot stays selected.
 To keep the old state, choose **State slot** until you find an **Empty**
