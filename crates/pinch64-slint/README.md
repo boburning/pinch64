@@ -293,7 +293,8 @@ The game opens with the profile that this window uses, also a portable one, so
 it finds the same saves. If you move or replace the application, do it again
 from its new place. Until then your file manager skips the old entry. If
 another copy of Pinch64 is listed, **Open N64 files with this Pinch64** takes its
-place.
+place. If you had made Pinch64 the default in your file manager yourself, the new
+copy is the default too.
 
 While Pinch64 is open, a double-click opens a second window. If the same game is
 already open and saves to its cartridge, the second window says so and doesn't
@@ -303,9 +304,14 @@ open it.
 the application. The change is for your account only and needs no administrator
 rights. It is one file, `io.github.boburning.pinch64.desktop`, in
 `~/.local/share/applications` and an icon in `~/.local/share/icons`. If another
-application was the default, Pinch64 also has your desktop write that down in
-`~/.config/mimeapps.list`, where it stays. It uses the desktop's own tools from
-the packages `xdg-utils` and `desktop-file-utils`.
+application was the default without a choice of yours, Pinch64 also has your
+desktop write that down in `~/.config/mimeapps.list`, where it stays. It uses the
+desktop's own tools `gio`, from GLib, and `update-desktop-database`, from
+`desktop-file-utils`. Without them it changes nothing and says so.
+
+It asks GLib what opens N64 files now, like the file managers of GNOME, Xfce, MATE
+and Cinnamon. KDE decides in its own way: if several other applications open N64
+files there and you never chose one, check afterwards which one is the default.
 
 Windows has no such button yet. There, use **Open with** in Explorer and choose
 `pinch64.exe`.

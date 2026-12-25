@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { Announcement } from "announcement.slint";
-import { ActionList, Activation, Button, WrappedButton } from "button.slint";
+import { ActionList, ActionViewport, Activation, Button, WrappedButton } from "button.slint";
 import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, RecoveryText, RecoveryView } from "recovery-panel.slint";
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
@@ -168,6 +168,7 @@ component Answer inherits Text {
     in property <bool> failed;
     /// It has just come. The row can be the last one in sight.
     in-out property <bool> fresh;
+    in property <ActionViewport> viewport;
     callback reveal(length, length);
     horizontal-alignment: Theme.reading;
     color: root.failed ? Theme.error : Theme.secondary;
@@ -180,7 +181,11 @@ component Answer inherits Text {
         running: root.fresh;
         triggered => {
             root.fresh = false;
-            root.reveal(root.absolute-position.y, root.height);
+            // Only from its row, not from elsewhere on a long page.
+            let row = root.absolute-position.y - root.viewport.top - 20px;
+            if (row > 0px && row < root.viewport.height) {
+                root.reveal(root.absolute-position.y, root.height);
+            }
         }
     }
 }
@@ -291,8 +296,8 @@ export component AppWindow inherits Window {
         : root.open-with.step == OpenWithStep.offered
             ? @tr("Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). Another application still opens them by default.")
         : root.open-with.step == OpenWithStep.removed ? @tr("Your file manager no longer lists Pinch64 for N64 files.")
-        : root.open-with.step == OpenWithStep.no-tools ? @tr("Nothing was changed, because system tools are missing. Install xdg-utils and desktop-file-utils, then try again.")
-        : root.open-with.step == OpenWithStep.default-not-kept ? @tr("Nothing was changed, because the application that opens N64 files now might not have stayed the default.")
+        : root.open-with.step == OpenWithStep.no-tools ? @tr("Nothing was changed, because system tools are missing. Install desktop-file-utils and GLib’s gio command, then try again.")
+        : root.open-with.step == OpenWithStep.default-not-kept ? @tr("Nothing was changed, because the application that opens N64 files now wouldn’t have stayed the default.")
         : root.open-with.step == OpenWithStep.failed ? @tr("Couldn’t change which applications open N64 files. Check the folder {}", root.open-with.folder)
         : "";
     in property <image> game-image;
@@ -1130,6 +1135,7 @@ export component AppWindow inherits Window {
                                 if root.screen.home && !root.screen.waiting && !root.screen.failed && root.open-with-text != "" : Answer {
                                     text: root.open-with-text;
                                     failed: root.open-with-failed;
+                                    viewport: home.bounds;
                                     fresh <=> root.open-with-fresh;
                                     reveal(position, size) => { home.reveal(position, size); }
                                 }
@@ -1152,6 +1158,7 @@ export component AppWindow inherits Window {
                                 if root.screen.home && !root.screen.waiting && !root.screen.failed && root.update-text != "" : Answer {
                                     text: root.update-text;
                                     failed: root.page-unopened || root.updates.step == UpdateStep.failed;
+                                    viewport: home.bounds;
                                     fresh <=> root.update-fresh;
                                     reveal(position, size) => { home.reveal(position, size); }
                                 }

@@ -2,6 +2,11 @@
 
 //! A desktop entry in this account's data folder. The system's shared types
 //! already know .z64, .n64 and .v64 as `application/x-n64-rom`.
+//!
+//! What opens them is asked and set with GLib's `gio`, because most file
+//! managers use GLib. `xdg-mime` reads the same files in its own way: it
+//! still names an entry whose program is gone, skips one whose program is
+//! in quotes, and reports success when it could not write.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -21,30 +26,44 @@ const MARK: &str = "X-Pinch64-OpenWith=true";
 pub struct Registration {
     applications: PathBuf,
     icons: PathBuf,
+    /// Where this account's choices are.
+    choices: PathBuf,
     entry: String,
+}
+
+/// What the desktop does with N64 files.
+struct Handlers {
+    default: Option<String>,
+    /// This player is one of them.
+    listed: bool,
 }
 
 impl Registration {
     /// For this program and the profile it uses now, so that a game opens
     /// with the same progress. None where a desktop entry can't name them.
     pub fn new(profile: &Path, portable: bool) -> Option<Self> {
-        let data = dirs::data_dir()?;
-        let usual = dirs::data_local_dir()?.join("Pinch64");
         let program = crate::startup::application()?;
-        Self::at(&data, &program, profile, portable, &usual)
+        Self::at(
+            &dirs::data_dir()?,
+            &dirs::config_dir()?,
+            &program,
+            profile,
+            portable,
+        )
     }
 
     fn at(
         data: &Path,
+        config: &Path,
         program: &Path,
         profile: &Path,
         portable: bool,
-        usual: &Path,
     ) -> Option<Self> {
         Some(Self {
             applications: data.join("applications"),
             icons: data.join("icons/hicolor/scalable/apps"),
-            entry: entry(program, profile, portable, usual)?,
+            choices: config.join("mimeapps.list"),
+            entry: entry(program, profile, portable)?,
         })
     }
 
@@ -77,40 +96,68 @@ impl Registration {
     }
 
     fn add(&self, before: Option<String>, tool: &Tool) -> Result<Done, Failure> {
-        let query = || tool("xdg-mime", &["query", "default", TYPE]);
-        let default = match query() {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(Failure::Tools),
-            // Some desktops' answer to there being none.
-            answer => answer.unwrap_or_default(),
+        let missing = |error: io::Error| match error.kind() {
+            io::ErrorKind::NotFound => Failure::Tools,
+            _ => Failure::Storage,
         };
-        // An entry of this account comes before those of the system, so it
-        // would take the double-click from an application that has it only
-        // because nobody chose.
-        if !default.is_empty() && default != ENTRY {
-            tool("xdg-mime", &["default", &default, TYPE]).map_err(|_| Failure::Default)?;
-        }
-        let made = write(&self.icons, ICON, DRAWING)
-            .and_then(|()| write(&self.applications, ENTRY, &self.entry))
-            .map_err(|_| Failure::Storage)
-            .and_then(|()| {
-                self.index(tool).map_err(|error| match error.kind() {
-                    io::ErrorKind::NotFound => Failure::Tools,
-                    _ => Failure::Storage,
-                })
-            });
-        if let Err(failure) = made {
+        // Both tools prove themselves before anything changes.
+        fs::create_dir_all(&self.applications).map_err(|_| Failure::Storage)?;
+        self.index(tool).map_err(missing)?;
+        let default = handlers(tool).map_err(missing)?.default;
+        // Whoever chose an earlier copy of this player keeps that choice.
+        let keep = default.filter(|it| it != ENTRY && !self.chosen());
+        let done = self.place(keep.as_deref(), tool);
+        if done.is_err() {
             // As it was before.
             let _ = match &before {
                 Some(text) => write(&self.applications, ENTRY, text),
                 None => self.delete(),
             };
             let _ = self.index(tool);
-            return Err(failure);
         }
-        Ok(match query() {
-            Ok(default) if default == ENTRY => Done::Opens,
-            _ => Done::Offered,
+        done
+    }
+
+    fn place(&self, keep: Option<&str>, tool: &Tool) -> Result<Done, Failure> {
+        write(&self.icons, ICON, DRAWING)
+            .and_then(|()| write(&self.applications, ENTRY, &self.entry))
+            .and_then(|()| self.index(tool))
+            .map_err(|_| Failure::Storage)?;
+        let ask = || handlers(tool).map_err(|_| Failure::Storage);
+        let mut now = ask()?;
+        // An entry of this account comes before those of the system, so it
+        // takes the double-click from an application that had it only
+        // because nobody chose. Then that has to be written down.
+        if let Some(keep) = keep
+            && now.default.as_deref() != Some(keep)
+        {
+            tool("gio", &["mime", TYPE, keep]).map_err(|_| Failure::Default)?;
+            now = ask()?;
+            if now.default.as_deref() != Some(keep) {
+                return Err(Failure::Default);
+            }
+        }
+        if !now.listed {
+            return Err(Failure::Storage);
+        }
+        Ok(if now.default.as_deref() == Some(ENTRY) {
+            Done::Opens
+        } else {
+            Done::Offered
         })
+    }
+
+    /// This player is the default because somebody chose it.
+    fn chosen(&self) -> bool {
+        let text = fs::read_to_string(&self.choices).unwrap_or_default();
+        text.lines()
+            .skip_while(|line| line.trim() != "[Default Applications]")
+            .skip(1)
+            .take_while(|line| !line.starts_with('['))
+            .filter_map(|line| line.split_once('='))
+            .any(|(kind, entries)| {
+                kind.trim() == TYPE && entries.split(';').next().map(str::trim) == Some(ENTRY)
+            })
     }
 
     fn remove(&self, present: bool, tool: &Tool) -> io::Result<Done> {
@@ -176,12 +223,30 @@ fn write(folder: &Path, name: &str, text: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn handlers(tool: &Tool) -> io::Result<Handlers> {
+    let text = tool("gio", &["mime", TYPE])?;
+    // "Default application for “…”: other.desktop", then the lists.
+    let default = text
+        .lines()
+        .next()
+        .filter(|it| it.starts_with("Default application"))
+        .and_then(|it| it.rsplit_once(": "))
+        .map(|(_, name)| name.trim().to_owned());
+    let listed = text
+        .lines()
+        .any(|it| it.starts_with(char::is_whitespace) && it.trim() == ENTRY);
+    Ok(Handlers { default, listed })
+}
+
 /// Runs one of the desktop's own tools and gives back what it printed.
 type Tool<'a> = dyn Fn(&str, &[&str]) -> io::Result<String> + 'a;
 
 fn tool(name: &str, arguments: &[&str]) -> io::Result<String> {
     let output = Command::new(name)
         .args(arguments)
+        // To read the answer.
+        .env("LC_ALL", "C.UTF-8")
+        .env_remove("LANGUAGE")
         // Not the folder of the player, which may be on a drive to remove.
         .current_dir(env::temp_dir())
         .stdin(Stdio::null())
@@ -190,21 +255,24 @@ fn tool(name: &str, arguments: &[&str]) -> io::Result<String> {
     if !output.status.success() {
         return Err(io::Error::other(name.to_owned()));
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    Ok(text.lines().next().unwrap_or_default().trim().to_owned())
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn entry(program: &Path, profile: &Path, portable: bool, usual: &Path) -> Option<String> {
+fn entry(program: &Path, profile: &Path, portable: bool) -> Option<String> {
     let mut command = argument(program)?;
     // GLib looks for the program before it makes one percent sign of two,
     // and drops an entry whose program it can't find.
     if command.contains('%') {
+        if command.contains('=') {
+            // A variable to `env`.
+            return None;
+        }
         command.insert_str(0, "env ");
     }
+    // Always said, so that nothing beside the program changes it later.
     if portable {
-        // Beside the program, also if the marker file is taken away.
         command += " --portable";
-    } else if profile != usual {
+    } else {
         command += " --profile ";
         command += &argument(profile)?;
     }

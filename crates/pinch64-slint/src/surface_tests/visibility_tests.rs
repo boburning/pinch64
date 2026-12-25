@@ -2123,16 +2123,38 @@ fn an_answer_below_the_last_visible_row_comes_into_sight_once() {
             draw(&ui);
         }
     };
-    let tools = "Nothing was changed, because system tools are missing. Install xdg-utils and desktop-file-utils, then try again.";
+    let opens = "Your file manager now opens N64 files (.z64, .n64 and .v64) with Pinch64.";
     let offline =
         "Couldn’t get an answer from GitHub. Check your internet connection, or try again later.";
-    ui.set_open_with(OpenWithView {
-        state: OpenWithState::Nowhere,
-        step: OpenWithStep::NoTools,
+    // From elsewhere on Home, nothing moves.
+    ui.set_updates(UpdateView {
+        step: UpdateStep::Failed,
         ..Default::default()
     });
     settle();
-    assert!(visible(tools));
+    assert!(!visible(offline));
+    let top = button(&ui, "Open game").absolute_position().y;
+    assert!(top >= list.absolute_position().y);
+    ui.set_updates(UpdateView::default());
+    settle();
+
+    // From the last row in sight, the answer below it comes into sight.
+    // A row that is scrolled away isn't found, so come from the end.
+    wheel(&ui, &list, false, -100_000.);
+    let row = button(&ui, "Open N64 files with Pinch64");
+    let below = list.absolute_position().y + list.size().height
+        - row.absolute_position().y
+        - row.size().height;
+    assert!(below > 20.);
+    wheel(&ui, &list, false, below);
+    ui.set_open_with(OpenWithView {
+        state: OpenWithState::This,
+        step: OpenWithStep::Opens,
+        ..Default::default()
+    });
+    settle();
+    assert!(visible(opens));
+    wheel(&ui, &list, false, -100_000.);
     ui.set_updates(UpdateView {
         step: UpdateStep::Failed,
         ..Default::default()
@@ -2144,6 +2166,6 @@ fn an_answer_below_the_last_visible_row_comes_into_sight_once() {
     settle();
     ui.set_screen(home(true));
     settle();
-    assert!(!visible(tools) && !visible(offline));
+    assert!(!visible(opens) && !visible(offline));
     ui.hide().unwrap();
 }

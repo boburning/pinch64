@@ -4495,13 +4495,13 @@ fn open_with_row_on_home() {
             OpenWithState::Nowhere,
             OpenWithStep::NoTools,
             open,
-            "Nothing was changed, because system tools are missing. Install xdg-utils and desktop-file-utils, then try again.",
+            "Nothing was changed, because system tools are missing. Install desktop-file-utils and GLib’s gio command, then try again.",
         ),
         (
             OpenWithState::Nowhere,
             OpenWithStep::DefaultNotKept,
             open,
-            "Nothing was changed, because the application that opens N64 files now might not have stayed the default.",
+            "Nothing was changed, because the application that opens N64 files now wouldn’t have stayed the default.",
         ),
         (
             OpenWithState::Other,
