@@ -106,6 +106,30 @@ struct CodeRecordArgs {
     /// rejected; execution never depends on it.
     #[arg(long, value_name = "FILE", requires = "code_record")]
     code_verify: Option<PathBuf>,
+    /// Count how often each CPU instruction retired, by virtual PC and
+    /// word, and record the instructions that calls went to, from request
+    /// --retire-from to the end of the run. Write them as JSON to this new
+    /// file. It holds guest code words, so keep one made from a private
+    /// game private. Idle-loop laps that the machine passes at once are
+    /// not counted; their number is reported apart. All other code runs
+    /// on the stepped CPU path, so the run is slower. Excludes
+    /// --code-stores, which steps idle laps too, and --snap-station.
+    #[cfg_attr(
+        feature = "native-cpu",
+        arg(conflicts_with = "require_native_retirement")
+    )]
+    #[arg(long, value_name = "FILE", conflicts_with = "code_stores")]
+    retire_record: Option<PathBuf>,
+    /// With --retire-record, the first request counted, from 0 like
+    /// script fields. It must be less than the request count and a
+    /// request this run performs.
+    #[arg(
+        long,
+        value_name = "REQUEST",
+        default_value_t = 0,
+        requires = "retire_record"
+    )]
+    retire_from: u32,
 }
 
 /// RSP plan preparation options of `cartridge run`.
@@ -1105,6 +1129,8 @@ fn main() -> ExitCode {
                     code_replay: code.code_replay.clone(),
                     code_replay_out: code.code_replay_out.as_deref(),
                     code_verify: code.code_verify.as_deref(),
+                    retire_record: code.retire_record.as_deref(),
+                    retire_from: code.retire_from,
                     format,
                 }),
             };

@@ -29,6 +29,7 @@ owns any later Discussions adoption.
 
 | Task | Start here |
 | --- | --- |
+| Add, prioritize or refine roadmap work | [Issue-first roadmap updates](DEVELOPMENT.md#roadmap-updates), [Issues](https://github.com/boburning/pinch64/issues), [Project #3](https://github.com/users/boburning/projects/3) |
 | Select and claim an available slice | [Ready work in Project #3](https://github.com/users/boburning/projects/3), [claim and handoff](DEVELOPMENT.md#claim-and-hand-off-a-slice), [status requests](DEVELOPMENT.md#project-status-labels) |
 | Resume or hand off a slice | [Startup checkpoint](DEVELOPMENT.md#start-or-resume), [interruption recovery](DEVELOPMENT.md#recover-interruption) |
 | Review or deliver a change | [Accepted policy and instruction trust](DEVELOPMENT.md#instruction-trust-and-policy-changes), [independent review](DEVELOPMENT.md#independent-review), [CI and guarded merge](DEVELOPMENT.md#ci-and-merge-contract), [post-merge verification](DEVELOPMENT.md#complete-a-merged-pr) |
@@ -82,6 +83,8 @@ owns any later Discussions adoption.
 | Apply the December 15 audit dispositions | [Speed, preview and compatibility follow-through](IMPLEMENTATION_PLAN.md#december-15-audit-follow-through), [audit record and proposals not adopted](audits/2026-12-15-roadmap.md) |
 | Review the December 22 native-builds proposal and what D33 accepted of it | [Proposed outcome, phases, gates and owner decisions](audits/2026-12-22-native-builds-proposal.md), [what the repository reuses, extends, freezes and removes](audits/2026-12-22-reuse-audit.md), [what D33 accepted](DECISIONS.md#d33-delivery-boundaries), [current D29/D30 direction](DECISIONS.md#d29-delivery-boundaries), [hybrid evidence](EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel) |
 | Review the December 23 execution architecture direction | [Design direction and how its inputs differed](audits/2026-12-23-execution-architecture.md), [accepted contracts](ARCHITECTURE.md#memory-code-and-execution), [what D33 authorizes](DECISIONS.md#d33-delivery-boundaries) |
+| Find a way to raise a game's frame rate without generated frames | [Methods, evidence and what is untried](audits/2026-12-24-frame-rate-methods.md), [the gate it serves](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) |
+| Review the December 24 comparison with an idealized architecture | [Verdict, ranked changes and next slice](audits/2026-12-24-architecture-assessment.md), [the original proposal](audits/2026-12-24-architecture-proposal.md), [its Gherkin behavior snapshot](spec/README.md), which may differ from current behavior; the guides own the contracts |
 
 ## Find an implementation
 
@@ -97,6 +100,7 @@ the linked guides and tests own verification details.
 | Interpret a player report or inspect a profile | [Service, local files and timing](../crates/pinch64-player/README.md), [report producer](../crates/pinch64-slint/src/report.rs) | [Producer checks](../crates/pinch64-slint/src/report/tests.rs), [comparison tests](../tools/bench/test_player.py) |
 | Trace a desktop action through Slint | [Window](../crates/pinch64-slint/ui/app-window.slint), [desktop events](../crates/pinch64-slint/src/app.rs), [player service](../crates/pinch64-player/src/player.rs) | [Slint acceptance](SLINT_MIGRATION.md#6-final-acceptance-matrix), [UI tests](../crates/pinch64-slint/src/surface_tests.rs) |
 | Inspect or replay observed code | [Code records](../crates/pinch64-core/src/code_record.rs) and [diagnostic replay](../crates/pinch64-core/src/code_replay.rs) belong to core; [code_origin.py](../tools/bench/code_origin.py) analyzes fetched-code provenance | [Source and trace workflow](TESTING.md#decompilation-assisted-diagnostics), [code-origin tool](../tools/bench/README.md#classify-where-fetched-code-came-from) |
+| Measure how much of a run a code map covers | The [retire record](../crates/pinch64-core/src/retire_record.rs) belongs to core; [map_share.py](../tools/bench/map_share.py) scores a map against it | [Reader rules](../tools/bench/README.md#measure-the-share-of-a-run-inside-a-code-map), [authored control](../crates/pinch64-headless/tests/cartridge_run/retire.rs) |
 | Reproduce gameplay with an archived TAS | [Inspect and replay a pinned M64](../tools/bench/m64.py) or check the [SM64 opening and castle approach](../tools/bench/sm64_m64.py). [Poll input](../crates/pinch64-headless/src/run/poll_input.rs) verifies replies per request | [Find a recording, run a control and compare builds](../tools/bench/README.md#test-gameplay-with-a-tas-recording), [offline tests](../tools/bench/test_m64.py) |
 
 [AGENTS.md](../AGENTS.md) is the shared agent entry point.

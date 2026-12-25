@@ -1,0 +1,188 @@
+# Sources: crates/pinch64-slint/README.md ("Controls"), crates/pinch64-player/README.md ("Fast-forward and slow motion"),
+#          docs/ENHANCEMENTS.md, docs/DECISIONS.md (D32)
+@desktop @presentation
+Feature: Change speed, picture and capture without changing the game
+  As a player
+  I want to skip slow parts, study fast ones and fit the picture to my screen
+  So that the game suits me while its own behavior stays the same
+
+  Background:
+    Given a game is running at normal speed
+
+  Rule: Speed controls change host time only
+
+    @implemented
+    Scenario: Hold fast-forward
+      When I hold Tab
+      Then the game runs as fast as this computer allows
+      And a notice shows the measured speed, such as "Fast forward 3.2×"
+      And releasing Tab returns to normal speed at once without a catch-up burst
+
+    @implemented @nfr
+    Scenario: The game can't tell that time runs faster
+      Given the same game, state and inputs for each video field
+      When it runs once at normal speed and once in fast-forward
+      Then every field, timer and save is the same in both runs
+
+    @implemented
+    Scenario Outline: Choose the speeds
+      When I step through "<setting>" in the pause menu
+      Then it offers <choices>
+      And the default is <default>
+      And the choice is saved at once for every game
+
+      Examples:
+        | setting            | choices                                | default   |
+        | Fast-forward limit | Unlimited, 150, 200, 300, 400 and 500% | Unlimited |
+        | Slow-motion speed  | 25, 50 and 75%                         | 50%       |
+        | Fast-forward sound | Muted and On                           | Muted     |
+
+    @implemented @edge
+    Scenario: A limit is not a promise
+      Given the fast-forward limit is 500%
+      And this computer can run the game at twice its speed
+      When I fast-forward
+      Then the game runs at about twice its speed
+
+    @implemented
+    Scenario: Hear the game in fast-forward
+      Given "Fast-forward sound" is on
+      When I fast-forward up to about five times normal speed
+      Then the sound is shortened at its usual pitch
+      But beyond that speed it plays in short pieces
+
+    @implemented @edge
+    Scenario: Both speeds are on
+      Given slow motion is on
+      When I hold fast-forward
+      Then fast-forward wins
+
+    @implemented @edge
+    Scenario Outline: Leaving play ends both speeds
+      Given fast-forward is on
+      When <event>
+      Then the game is no longer in fast-forward
+      And it starts again only when I press the key again
+
+      Examples:
+        | event                      |
+        | I pause                    |
+        | I start frame advance      |
+        | I switch to another window |
+
+    @implemented @edge
+    Scenario: Another modifier does nothing
+      When I press Ctrl+Tab during play
+      Then the speed does not change
+
+  Rule: Frame advance moves one video field at a time
+
+    @implemented
+    Scenario: Step through the game
+      When I press F9
+      Then the game holds and its picture stays without a menu
+      When I hold Right and press F9 again
+      Then the game runs one N64 video field with the stick to the right and holds again
+      And the header counts the fields
+
+    @implemented
+    Scenario: Stepping is quiet but real
+      Given frame advance is holding the game
+      When I step over a field in which the game saves
+      Then there is no sound and no rumble
+      But the save is written as in play
+
+    @implemented @edge
+    Scenario: A step reaches no field
+      Given the game has its video off
+      When I press F9
+      Then the step ends at its limit
+      And the notice says that it reached no field
+
+    @implemented
+    Scenario: Leave frame advance
+      Given frame advance is holding the game
+      When I press Escape and choose "Resume"
+      Then the game plays normally
+
+  Rule: Picture choices never change the game
+
+    @implemented
+    Scenario Outline: Choose a picture size
+      When I set "Picture size" to "<size>"
+      Then the window shows <picture>
+
+      Examples:
+        | size           | picture                                                                |
+        | Fit            | the largest 4:3 picture that fits                                      |
+        | Whole multiple | the largest 4:3 picture whose height is a multiple of the game's lines |
+        | Stretch        | a picture that fills the window with changed proportions               |
+
+    @implemented @edge
+    Scenario: The window is too small for one whole multiple
+      Given "Picture size" is "Whole multiple"
+      When the window is lower than the game's lines
+      Then the picture uses "Fit"
+
+    @implemented
+    Scenario: Crop unfinished edges
+      Given "Crop edges" is "Off" by default
+      When I choose 4%
+      Then 4% is left out at every edge and the rest is enlarged in the same proportions
+
+    @implemented
+    Scenario Outline: Choose how pixels are scaled
+      When I set "Picture scaling" to "<scaling>"
+      Then neighboring pixels are <result>
+
+      Examples:
+        | scaling | result               |
+        | Smooth  | blended              |
+        | Sharp   | kept with hard edges |
+
+    @implemented
+    Scenario: Keep picture choices for one game
+      Given I set "Picture settings" to "This game"
+      When I choose "Stretch"
+      Then only this game is stretched
+      And choosing "Every game" returns it to the shared choices
+
+    @implemented @edge
+    Scenario: This game's picture settings can't be read
+      Given the "display-….bin" file of this game is damaged
+      When I open the pause menu
+      Then "Picture settings" says that it couldn't read this game's settings
+      And the rows below it change every game
+
+    @implemented @nfr
+    Scenario: Render at the console's resolution
+      When I change size, crop or scaling
+      Then the game still renders at fixed native resolution
+      And its guest-visible memory, timing and screenshots are unchanged
+
+  Rule: Screenshots keep the game picture
+
+    @implemented
+    Scenario: Take a screenshot
+      Given the game shows a 640×240 picture
+      When I press F10
+      Then "Screenshot saved" appears
+      And the profile's "screenshots" folder has a 640×480 PNG named after the game and the local time
+      And it shows neither the window nor a menu
+
+    @implemented @edge
+    Scenario: Two screenshots in the same second
+      When I take two screenshots within one second
+      Then the second gets a number
+      And no file is replaced
+
+    @implemented @edge
+    Scenario Outline: A screenshot isn't possible
+      Given <condition>
+      When I press F10
+      Then the player says "<message>"
+
+      Examples:
+        | condition                               | message                      |
+        | the game has not shown a picture yet    | No picture to save yet       |
+        | the screenshots folder can't be written | Couldn’t save the screenshot |

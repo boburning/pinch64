@@ -684,6 +684,26 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   each way on loopback, a host at a fixed delay of 2 waited at every request,
   and with 50 ms both ran 49 requests a second. At the fitted 5 and 8 neither
   waited in 369 requests.
+- **Reserve.** What the delay has beyond the way there and back is a reserve
+  against late entries. Who has it depends on when each player's requests
+  begin, and that stays as the start left it, so one player could wait at
+  every late entry while the other had time to spare. Every datagram now also
+  says how early the receiver's entries lately arrived. The player that has
+  less of it makes its requests up to 0.25% longer until both have the same.
+  Right after a start or a cut link it stands still once instead, as far as it
+  isn't late itself. Jitter can make both fall back in turn, by far less than
+  0.25% on average.
+
+  Two players in network namespaces of one computer, joined by a virtual Ethernet
+  with 70 ms each way, jitter with a deviation of 20 ms and 3% loss, ran about
+  2,050 requests of an authored guest, at a delay of 13 before and 12 after:
+
+  | | Waits over 16 ms, host and guest | Sound breaks, host and guest |
+  | --- | --- | --- |
+  | Before | 343 and 0 | 114 and 5 |
+  | Shared | 37 and 7 | 12 and 5 |
+
+  The guest's own sound breaks about 5 times in that time without a network.
 - **Speed.** The games run in step, so the slower side sets the speed of
   both. Every datagram says in a byte how much of the time that the game has
   the sender's computer needed to run it, over the last two seconds of play:
@@ -755,9 +775,14 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   Only what both machines agree on is written: a request counts once the
   other player's entry with a matching check arrived, which is up to the
   input delay and one request later. Without the other player, the machine
-  that is left decides alone. A save is written once it stood still for half
-  a second or after 10 seconds, and in a wait for the other player, a pause,
-  a stop and the end, because a write to the disk delays both players. What
+  that is left decides alone. A cartridge save is written once it stood still
+  for half a second or after 10 seconds. A Controller Pak is written after
+  5 seconds or 20, because a game can pause for longer between the pieces of
+  one save. Hexen did so for 3.5 seconds, and it rejects a Pak with only some of
+  them. If the host's player crashes before that, the file still has the save
+  before. Both are also written in a wait for the other player, a pause,
+  a stop and the end, even in the middle of a save. In play a change is not
+  written at once, because a write to the disk delays both players. What
   was not yet agreed on when the host ends the game or the machines are
   found to differ is dropped. The guest keeps nothing: the next room together
   goes on only where the same computer hosts. A BPS patch is applied on each computer from its
@@ -767,7 +792,13 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   10 seconds in play, and every 2 seconds in a pause, in a longer wait for the
   other player or after a stop.
   `RoomView::unkept` tells the host's player, who is asked before the end of the
-  game loses that progress.
+  game loses that progress. The end writes first. If that fails, the room stays
+  open and paused for both players, also when no write had failed before, and
+  the host's player can try again or end the game without that progress. A
+  write that fails leaves the last file as it is. What becomes agreed on only
+  after that first write, as over a slow link, is written as the room closes.
+  If just that second write fails, the other player is gone and the game can't
+  go on, but it stays, stopped, and the host's player is asked in the same way.
 
   The host's player can export the progress that both machines agree on to a
   new folder that they choose, with the receipt of **Copy saves…**. It

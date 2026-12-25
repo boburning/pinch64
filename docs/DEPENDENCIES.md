@@ -219,10 +219,10 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 | `slint` 1.19.1 | `pinch64-slint` | Desktop window, accessibility and presentation | No defaults. `std`, `compat-1-18`, `accessibility`, `backend-winit`, `renderer-femtovg-wgpu`, `renderer-software`, `raw-window-handle-06`, `unstable-winit-030`, `unstable-wgpu-30` | GPL-3.0-only selected | [slint-ui/slint](https://github.com/slint-ui/slint/tree/v1.19.1/api/rs/slint) |
 | `slint-build` 1.19.1, `i-slint-backend-testing` 1.19.1 (exact) | `pinch64-slint` | Build-time UI compiler and test-only backend | Default build features and test-only `renderer-software` | GPL-3.0-only selected | [Slint build](https://docs.rs/slint-build/1.19.1/slint_build/), [testing](https://github.com/slint-ui/slint/tree/v1.19.1/internal/backends/testing) |
 | `rfd` 0.18.0 | `pinch64-slint` | Native file and folder choosers | `xdg-portal` only | MIT | [rfd](https://docs.rs/rfd/0.18.0/rfd/) |
-| `zbus` 5.19.0 | `pinch64-slint` | Linux desktop contrast preference and change notifications | No defaults. `async-io` | MIT | [zbus](https://docs.rs/zbus/5.19.0/zbus/) |
+| `zbus` 5.19.0 | `pinch64-slint` | Linux desktop contrast preference and change notifications, and [idle inhibition](https://specifications.freedesktop.org/idle-inhibit/latest) during play | No defaults. `async-io`, and test-only `p2p` | MIT | [zbus](https://docs.rs/zbus/5.19.0/zbus/) |
 | `futures-lite` 2.7.0 | `pinch64-slint` | Read Linux settings signals asynchronously | Default | Apache-2.0 OR MIT | [futures-lite](https://docs.rs/futures-lite/2.7.0/futures_lite/) |
-| `async-io` 2.7.0, `x11rb` 0.13.2, `url` 2.5.9 | `pinch64-slint` | Receive [XDND](https://www.freedesktop.org/specifications/xdnd/) offers on X11 and decode a single local file URI | Default | MIT OR Apache-2.0 | [async-io](https://docs.rs/async-io/2.7.0/async_io/), [x11rb](https://docs.rs/x11rb/0.13.2/x11rb/), [url](https://docs.rs/url/2.5.9/url/) |
-| `windows` and `windows-core` 0.62.2 | `pinch64-slint` | Windows contrast mode, system colors, change notifications and [copy-only drops](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-drop) | Default, `Foundation`, `UI_ViewManagement`, `Win32_Graphics_Gdi`, `Win32_System_Com_StructuredStorage`, `Win32_System_Ole`, `Win32_System_SystemServices`, `Win32_UI_Shell` | MIT OR Apache-2.0 | [windows](https://docs.rs/windows/0.62.2/windows/), [windows-core](https://docs.rs/windows-core/0.62.2/windows_core/) |
+| `async-io` 2.7.0, `x11rb` 0.13.2, `url` 2.5.9 | `pinch64-slint` | Receive [XDND](https://www.freedesktop.org/specifications/xdnd/) offers on X11 and decode a single local file URI. `x11rb` also suspends the X server's screen saver during play | Default, and `screensaver` for `x11rb` | MIT OR Apache-2.0 | [async-io](https://docs.rs/async-io/2.7.0/async_io/), [x11rb](https://docs.rs/x11rb/0.13.2/x11rb/), [url](https://docs.rs/url/2.5.9/url/) |
+| `windows` and `windows-core` 0.62.2 | `pinch64-slint` | Windows contrast mode, system colors, change notifications, [copy-only drops](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-drop) and [keeping the display on](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate) during play | Default, `Foundation`, `UI_ViewManagement`, `Win32_Graphics_Gdi`, `Win32_System_Com_StructuredStorage`, `Win32_System_Ole`, `Win32_System_Power`, `Win32_System_SystemServices`, `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging` | MIT OR Apache-2.0 | [windows](https://docs.rs/windows/0.62.2/windows/), [windows-core](https://docs.rs/windows-core/0.62.2/windows_core/) |
 | `dirs` 6.0.0 | `pinch64-slint` | Local data directory for unchanged profile location | Default | MIT OR Apache-2.0 | [dirs](https://docs.rs/dirs/6.0.0/dirs/) |
 | `getrandom` 0.4.4 | `pinch64-player` | Nonzero Controller Pak serials from the OS | Default | MIT OR Apache-2.0 | [getrandom](https://docs.rs/getrandom/0.4.4/getrandom/) |
 | `png` 0.18.1 | `pinch64-player` | Encode player screenshots (`screenshot::save`); the version Slint's build already resolves | None (the crate has no defaults) | MIT OR Apache-2.0 | [image-rs/image-png](https://github.com/image-rs/image-png) |
@@ -239,6 +239,7 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 | `quinn` 0.11.12, `rustls` 0.23.49, `rcgen` 0.14.12 | `pinch64-room` | Encrypted link between two players, the host's certificate check, and that certificate | No defaults. `quinn`: `runtime-tokio`, `rustls-aws-lc-rs`; `rustls`: `aws_lc_rs`, `std`; `rcgen`: `aws_lc_rs`, `crypto` | MIT OR Apache-2.0 (`rustls` also ISC) | [quinn](https://github.com/quinn-rs/quinn), [rustls](https://github.com/rustls/rustls), [rcgen](https://github.com/rustls/rcgen) |
 | `if-addrs` 0.15.0 | `pinch64-room` | List the addresses of this computer for an invitation; `mdns-sd` already used it | Default | MIT OR BSD-3-Clause | [if-addrs](https://github.com/messense/if-addrs) |
 | `mdns-sd` 0.23.1 | `pinch64-room` | Announce and find rooms on the local network, by multicast DNS | None (no async API, no logging) | MIT OR Apache-2.0 | [mdns-sd](https://github.com/keepsimple1/mdns-sd) |
+| `ureq` 3.6.0, `rustls` 0.23.49 | `pinch64-slint` | Ask GitHub for newer releases when the player chooses **Check for updates** | No defaults. `ureq`: `platform-verifier`, `rustls-no-provider`, `socks-proxy`, `win-system-proxy`; `rustls`: `aws_lc_rs`, `std` | MIT OR Apache-2.0 (`rustls` also ISC) | [ureq](https://github.com/algesten/ureq), [rustls](https://github.com/rustls/rustls) |
 | `tokio` 1.54.2 | `pinch64-room` | The one thread that runs a room's link | No defaults. `macros`, `rt`, `sync`, `time` | MIT | [tokio](https://github.com/tokio-rs/tokio) |
 | `sdl3-src` 3.4.22 (build) | `pinch64-sdl` | Pinned SDL source for Linux | Default | Zlib | [SDL](https://github.com/libsdl-org/SDL/tree/release-3.4.22) |
 | `cmake` 0.1.58 (build) | `pinch64-sdl` | Build the staged SDL source on Linux | Default | MIT OR Apache-2.0 | [cmake-rs](https://github.com/rust-lang/cmake-rs) |
@@ -311,6 +312,19 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   includes the crate must keep these notices. `Cargo.lock` also records
   `ring`, which `quinn-proto` names for browser targets only, and optional
   `rcgen` crates that nothing builds.
+- **Update check.** The Slint player sends one or two HTTPS requests to
+  GitHub's public API when the player asks for updates, and none otherwise.
+  `ureq` blocks one background thread. It follows the proxy variables and a
+  single proxy address in the Windows settings, and without `socks-proxy` it
+  would go past a SOCKS proxy without a word. It uses the `rustls` and
+  `aws-lc-rs` that rooms already bring and turns on `tls12` and `logging` of
+  `rustls`. Rooms still name TLS 1.3, and nothing collects a log. The
+  operating system decides which certificates it trusts: its verifier on
+  Windows, the certificate files of the distribution on Linux. New crates in
+  the player are `ureq`, `ureq-proto`, `utf8-zero`, `http`, `httparse`,
+  `rustls-platform-verifier`, on Linux `rustls-native-certs` and
+  `openssl-probe`, and on Windows `winreg`, all MIT or Apache-2.0.
+  `Cargo.lock` also records crates for Apple, Android and browser targets.
 - **CPU and RSP compilation.** RSP blocks (`native-rsp`) are built by default
   into the desktop, libretro and standalone player and run by default on x86-64; CPU
   compilation stays opt-in.

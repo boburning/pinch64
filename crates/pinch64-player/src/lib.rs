@@ -44,11 +44,12 @@ pub use pinch64_room::{
 pub use pinch64_sdl::display::{Settings as DisplaySettings, Size as PictureSize};
 pub use pinch64_sdl::favorites::Favorites;
 pub use pinch64_sdl::gamepad::PORTS;
-pub use pinch64_sdl::keyboard::Layout as KeyLayout;
+pub use pinch64_sdl::keyboard::{KEY_COUNT, Layout as KeyLayout};
 pub use pinch64_sdl::library::{load_folder, save_folder};
 pub use pinch64_sdl::pad_bindings::ACTION_BUTTONS;
 pub use pinch64_sdl::recent::{self, AddOn, Played, Recent};
 pub use pinch64_sdl::speed::{self, Settings as SpeedSettings};
+pub use pinch64_sdl::volume::Volume;
 pub use pinch64_sdl::window::Settings as WindowSettings;
 pub use pinch64_sdl::{PORTABLE_PROFILE, adopt as adopt_portable, settle};
 pub use player::{

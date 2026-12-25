@@ -192,6 +192,14 @@ class Evidence(unittest.TestCase):
         self.assertNotIn("Highest level", source)
         self.assertIn("Scenario passed", source)
 
+    def test_misspelled_or_invented_levels_refuse_publication(self):
+        for level in ("Playble", "title/menu", "Untested"):
+            with self.subTest(level=level):
+                data = inventory()
+                data["revisions"][0]["observations"][0]["level"] = level
+                with self.assertRaisesRegex(ValueError, r"case-before\.level.*recognized evidence level"):
+                    build.validate_inventory(data)
+
     def test_bad_evidence_and_broken_ids_refuse_publication(self):
         for url in ("javascript:alert(1)", "http://example.com/evidence", "https://user:secret@example.com/", "https://example.com/\nother"):
             with self.subTest(url=url):
@@ -462,6 +470,18 @@ class PlayerView(unittest.TestCase):
         data["games"][0]["saving"]["sources"] = ["case-before", "case-after"]
         data["games"][0]["saving"]["state"] = "not-checked"
         with self.assertRaisesRegex(ValueError, "must cite case-after for a working save"):
+            build.validate_inventory(data)
+
+    def test_a_game_with_nothing_to_save_can_be_playable(self):
+        data = summarized("playable")
+        data["games"][0]["saving"]["state"] = "not-applicable"
+        for revision in data["revisions"]:
+            with self.assertRaisesRegex(ValueError, "an edition with a save_board"):
+                build.validate_inventory(copy.deepcopy(data))
+            revision["save_board"] = None
+        self.assertEqual(build.validate_inventory(copy.deepcopy(data))["games"][0]["label"], "playable")
+        data["games"][0]["saving"]["sources"] = ["case-before"]
+        with self.assertRaisesRegex(ValueError, "must cite case-after for a working save, or for nothing to save"):
             build.validate_inventory(data)
 
     def test_headline_prefers_a_good_result_then_a_problem(self):

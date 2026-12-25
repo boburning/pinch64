@@ -133,6 +133,8 @@ export global PlayerMessages {
     out property <string> screenshot-saved: @tr("Screenshot saved");
     out property <string> screenshot-failed: @tr("Couldn’t save the screenshot");
     out property <string> no-picture: @tr("No picture to save yet");
+    pure public function volume(level: int, muted: bool) -> string { return muted ? @tr("Muted") : @tr("Volume {}%", level); }
+    out property <string> volume-not-saved: @tr("Couldn’t save the volume, so it lasts until you close Pinch64. Check the profile folder.");
 }
 
 component PlayNotice inherits Text {
@@ -142,14 +144,24 @@ component PlayNotice inherits Text {
     accessible-role: text;
 }
 
+// `unpublished` is a build that no release has.
+export enum UpdateStep { idle, asking, newest, newer, unpublished, failed }
+export struct UpdateView {
+    step: UpdateStep,
+    newest: string,
+    own: string,
+    // The newest release's page, if it is worth a visit.
+    page: string,
+}
+
 export component AppWindow inherits Window {
     in property <length> text-size <=> root.default-font-size;
     in property <Screen> screen;
     // Bound player hotkeys: quick save, quick load, frame advance,
     // screenshot, fullscreen, the GameShark button, which the app reads
-    // itself, and the next state slot. The Keyboard panel changes them. The
-    // defaults match `speed::Hotkey::DEFAULTS`.
-    in property <[string]> hotkeys: [Key.F2, Key.F1, Key.F9, Key.F10, Key.F11, Key.F7, Key.F3];
+    // itself, the next state slot, mute, quieter and louder. The Keyboard
+    // panel changes them. The defaults match `speed::Hotkey::DEFAULTS`.
+    in property <[string]> hotkeys: [Key.F2, Key.F1, Key.F9, Key.F10, Key.F11, Key.F7, Key.F3, Key.F4, Key.F5, Key.F6];
     // How the bound frame-advance key reads in notices.
     in property <string> advance-key: "F9";
     in property <ProgressView> progress;
@@ -190,6 +202,29 @@ export component AppWindow inherits Window {
     in property <RecoveryView> recovery;
     callback review-recovery(string, bool);
     in property <string> settings-warning;
+    in property <UpdateView> updates;
+    callback check-updates();
+    // In the browser. False if that failed.
+    callback open-page(string) -> bool;
+    open-page(page) => { return Platform.open-url(page); }
+    // The browser didn't open for the page of a release, on this visit.
+    private property <bool> page-unopened;
+    private property <bool> at-home: root.screen.home;
+    // What a screen reader says of it: each answer when it comes, wherever
+    // focus is, but not over a game or again after it. A description of the button would
+    // make Orca say it twice and is silent in NVDA when it changes.
+    private property <string> update-news;
+    changed update-text => { root.update-news = root.at-home ? root.update-text : ""; }
+    changed at-home => {
+        root.page-unopened = false;
+        root.update-news = "";
+    }
+    private property <string> update-text: root.page-unopened ? @tr("Couldn’t open your browser. The page is {}", root.updates.page)
+        : root.updates.step == UpdateStep.newest ? @tr("You have the newest release, {}.", root.updates.newest)
+        : root.updates.step == UpdateStep.newer ? @tr("{} is out. You have {}.", root.updates.newest, root.updates.own)
+        : root.updates.step == UpdateStep.unpublished ? @tr("The newest release is {}. This Pinch64 isn’t one of the published builds.", root.updates.newest)
+        : root.updates.step == UpdateStep.failed ? @tr("Couldn’t get an answer from GitHub. Check your internet connection, or try again later.")
+        : "";
     in property <image> game-image;
     in property <image> app-icon: @image-url("brand/pinch64-256.png");
     in property <image> light-wordmark: @image-url("brand/pinch64-flat.svg");
@@ -213,6 +248,8 @@ export component AppWindow inherits Window {
     callback forget-recent(int);
     in property <string> archive-key;
     out property <bool> game-focused: game-scope.has-focus;
+    // Below the header, which fullscreen hides.
+    out property <length> picture-top: stage.absolute-position.y;
     callback game-focus-changed(bool);
     public function cancel-activation() { Activation.generation += 1; }
     public function focus-game() { game-scope.focus(); }
@@ -281,7 +318,8 @@ export component AppWindow inherits Window {
                 root.move-focus(event.text == Key.DownArrow);
                 return accept;
             }
-            if (root.screen.modal || event.repeat) {
+            // Holding a key goes on turning the volume up or down.
+            if (root.screen.modal || (event.repeat && event.text != root.hotkeys[8] && event.text != root.hotkeys[9])) {
                 return reject;
             }
             if (root.configuring) {
@@ -368,6 +406,11 @@ export component AppWindow inherits Window {
             // Save the game picture, as in DuckStation.
             if (event.text == root.hotkeys[3] && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
                 root.request(Intent.screenshot);
+                return accept;
+            }
+            if ((event.text == root.hotkeys[7] || event.text == root.hotkeys[8] || event.text == root.hotkeys[9]) && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
+                root.request(event.text == root.hotkeys[7] ? Intent.mute
+                    : event.text == root.hotkeys[8] ? Intent.quieter : Intent.louder);
                 return accept;
             }
             // Alt+Enter also toggles fullscreen. The window filter sends it.
@@ -716,6 +759,8 @@ export component AppWindow inherits Window {
                         notice: root.screen.paused ? root.screen.notice : "";
                         reconnect: root.screen.paused && root.screen.pad-missing ? root.reconnect-hint : "";
                         enabled: !root.busy;
+                        volume: root.screen.volume;
+                        muted: root.screen.muted;
                         action(kind, text) => { root.room-action(kind, text); }
                     }
                 }
@@ -966,6 +1011,30 @@ export component AppWindow inherits Window {
                                     init => { if (root.report.return-focus) { self.focus(); } }
                                     clicked => { root.report-action(ReportAction.show, ""); }
                                 }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
+                                    viewport: home.bounds;
+                                    reveal(position, size) => { home.reveal(position, size); }
+                                    caption: root.updates.step == UpdateStep.asking ? @tr("Checking for updates…")
+                                        : root.updates.page != "" ? @tr("Open the page of {}…", root.updates.newest)
+                                        : @tr("Check for updates");
+                                    enabled: !root.busy;
+                                    clicked => {
+                                        // The app ignores a press while it asks.
+                                        if (root.updates.page == "") {
+                                            root.check-updates();
+                                        } else {
+                                            root.page-unopened = !root.open-page(root.updates.page);
+                                        }
+                                    }
+                                }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed && root.update-text != "" : Text {
+                                    horizontal-alignment: Theme.reading;
+                                    text: root.update-text;
+                                    color: root.page-unopened || root.updates.step == UpdateStep.failed ? Theme.error : Theme.secondary;
+                                    wrap: word-wrap;
+                                    accessible-role: text;
+                                    accessible-label: self.text;
+                                }
                                 if root.screen.failed : WrappedButton {
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
@@ -987,6 +1056,8 @@ export component AppWindow inherits Window {
             }
         }
     }
+
+    Announcement { text: root.update-news; }
 
     // A hotkey result such as "State saved" is shown over the game or on
     // the pause menu, away from focus. A new announcer speaks it, so each

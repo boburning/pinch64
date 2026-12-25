@@ -116,8 +116,13 @@ chooses what the game starts from: the last room, a copy of the save of play
 alone, or the beginning. A Pak comes from the last room or is new, never from
 play alone. No other controller has a Pak, and without a `RoomProgress` none
 does. `RoomView::save` says whether that was any progress, and
-`RoomView::unkept` that some can't be written. A room never writes the
-progress of play alone, and a guest keeps nothing.
+`RoomView::unkept` that some can't be written. A `Return` first writes what is
+agreed on. If that fails, the room stays open and paused, and
+`RoomView::refused_ends` counts it. If only the write as the room closes fails,
+the phase is `Interrupted` instead of paused, without a problem. With
+`discard_programming`, which here means that this player gives that progress
+up, it ends anyway. A room never writes the progress of play alone, and a guest
+keeps nothing.
 
 Where `RoomView::keeps` is set, which is only on the host,
 `Action::CopyTogether` copies the progress that both machines agree on into a
@@ -191,6 +196,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `toggles.bin` | Buttons that toggle on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys and the gamepad Back shortcuts. |
+| `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
 | `display.bin` | How the window draws the picture: fit, whole multiple or stretch, how much to crop at the edges, and smooth or sharp scaling. |
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
 | `internet.txt` | The address and port that this player last hosted with over the internet: `<address>:<port outside> <port here>`. Neither is used until the player turns it on for a game. |
@@ -233,7 +239,12 @@ saved accessory, and a game's port choices cannot select it.
 - [Keyboard](../pinch64-sdl/src/keyboard.rs),
   [gamepad buttons](../pinch64-sdl/src/pad_bindings.rs) and
   [stick settings](../pinch64-sdl/src/stick_settings.rs) use `P64KEY`,
-  `P64PAD` and `P64STK` with version 1. The stick record stores four
+  `P64PAD` and `P64STK` with a version: 2 for the keyboard and 1 for the
+  others. Keyboard version 2 adds the half tilt key after the 18 keys of
+  version 1. A version 1 file still loads: its keys stay, and half tilt takes
+  the key of the layout with the same stick keys, D for any other, or the
+  first free letter if that one is taken. An older build can't read version 2,
+  uses its defaults and leaves the file. The stick record stores four
   dead zone and full travel byte pairs. [Center and travel
   measurements](src/player/stick_center.rs) follow a connected device
   until disconnection, SDL remapping or game exit.
@@ -255,7 +266,9 @@ By default the [shared input code](../pinch64-host/src/input.rs) treats
 a radius of up to 12 signed stick units as rest, about 9% of full travel. Beyond
 that radius, input scales linearly to a guest radius of 85. Full diagonal
 travel gives about 60 per axis. A keyboard direction overrides its axis
-at full travel. Combining both axes still respects the circular limit.
+at full travel, or at a radius of 40 while the half tilt key is held.
+Combining both axes still respects the circular limit, or the smaller
+circle if both are half tilted keys.
 
 The player can change the dead zone and full travel per port. Libretro
 [applies its choice of dead zone](../pinch64-libretro/README.md#left-stick-dead-zone)
@@ -281,8 +294,16 @@ For cartridge saves and cards, compare the active file with the last
 known bytes before publishing changed progress. Closing also rechecks
 previously published data. An external replacement can block closing even
 when the guest has made no further change. Report the affected medium,
-keep the session for retry and let independent media save. A failed
-write to the clock alone still allows the game to end. Clock control and
+keep the session for retry and let independent media save.
+
+If storage fills before replacement during solo play, keep the warning
+and wait one second of host time before automatically retrying that file.
+Other files can still save. Use the latest guest bytes at each attempt.
+Ending the session or choosing **Retry save and end** rechecks immediately.
+A conflict or a failed directory sync after replacement keeps its usual
+checks without that delay.
+
+A failed write to the clock alone still allows the game to end. Clock control and
 block 1 are protected progress. Clock time follows the loaded state.
 During play the service retries the initial write and changes to the
 clock settings. Ordinary close also tries to save the resulting time.
@@ -291,8 +312,9 @@ and end…** leaves the clock out and skips that last attempt. A wrong-length
 `.rtc` stays untouched and unused. In that case the clock starts at
 local time and runs without saving.
 
-A Game Boy save follows the cartridge rules. A RAM change is written at
-the next field. A timer change alone is written as the session ends, and
+A Game Boy save follows the cartridge rules. The service tries to write
+a RAM change at the next field unless the file is waiting for space.
+A timer change alone is written as the session ends, and
 the footer's write time is never compared, so a session that changed
 nothing rewrites nothing. A cartridge without a file gets one at the
 guest's first RAM change, or as the session ends if a timer is all it
@@ -333,12 +355,25 @@ the source, active files, owner records and history.
 
 - **History.** Look beside each save or card for `<filename>.previous`.
   A retained generation is `pinch64-<sha256>.raw` named for its bytes.
-  During play the two most recent distinct outgoing versions and the
-  version at open or insertion can overlap. Rotation can temporarily need
-  room for four generations plus active and staged files. After reopening,
-  modification time helps select a verified older copy. It cannot prove
-  which version the user wants. An interrupted replacement may leave
-  extra files or a generation identical to the active file.
+  During play this keeps the two most recent distinct outgoing versions,
+  the version at open or insertion and the last whole save that went out.
+  These can overlap. A game can write one save in many parts, each in the
+  file at once, and can reject the file if play ends between them. A save
+  counts as whole when the game leaves it alone for 600 requests, about ten
+  seconds. That is an estimate: Hexen paused for up to 211 inside one save
+  on a Controller Pak. The files of a room have no such estimate. A room
+  [waits before it writes](../../docs/MULTIPLAYER.md) instead. A
+  cartridge clock keeps only the two outgoing versions.
+  Restarting the game during such a save can leave part of it standing, so
+  the whole save before it then stays too, until another such restart.
+  The latest four generations from before open or insertion also stay
+  until a later one, since the version at open can itself be incomplete.
+  Together these are up to nine generations. Rotation can temporarily need
+  room for ten plus active and staged files. The latest four can miss the
+  last whole save in rare cases, such as an end soon after such a restart.
+  After reopening, modification time helps select a verified older copy. It
+  cannot prove which version the user wants. An interrupted replacement may
+  leave extra files or a generation identical to the active file.
 - **Missing media.** A remaining history directory can reserve a slot.
   Refuse an implicit blank start in place of that history. Check the
   selected file against the slot and digest before recovery. A dedicated
@@ -518,29 +553,29 @@ skipped.
 percent), whether fast-forward plays sound (off by default) and the
 fast-forward and slow-motion keys (Tab and F8 by default), then the hotkeys in
 `speed::Hotkey` order: quick save, quick load, frame advance, screenshot,
-fullscreen, the GameShark button and the next state slot (F2, F1, F9, F10,
-F11, F7 and F3 by default), then the first gamepad's Back shortcuts in
-`speed::Shortcut` order: fast-forward, slow motion, quick save, quick load,
-screenshot, the GameShark button and the next state slot (the right trigger,
-left trigger, right bumper, left bumper and the top, right and left face
-buttons by default), as `pad_bindings` sources. A shortcut is a button or
-trigger, not a right-stick direction, the seven differ, and
-`Settings::bind_shortcut` swaps them. A speed key is Tab, Backquote, F1 to F12
-or a punctuation key, a hotkey is F1 to F12, none of them can be a game
-control, and all nine keys differ. `Settings::bind` swaps keys between
-controls only when the other control can use the key it receives. Version 1
-files, without sound or keys, and version 2 and 3 files, without hotkeys or
-shortcuts, still load with the defaults they lack. So do version 4 files,
-without the GameShark button, and version 5 files, without the next state
-slot. If a default of those two is taken, that control gets the first free
-function key or gamepad source instead, so no older control moves. A version 2
-speed key saved as F1, F2 or F10, which became default hotkeys, loads as that
-control's default, or the other default if that one is taken, until the next
-speed save writes it. A version 6 file is unreadable to older builds, which
-then use their defaults and leave it in place. With a limit, each fast-forward
-step waits its guest period divided by the limit on a schedule that restarts
-on entry; those waits, like slow motion's, stay out of `requested_wait_ns` and
-`elapsed_wait_ns`.
+fullscreen, the GameShark button, the next state slot, mute, quieter and
+louder (F2, F1, F9, F10, F11, F7, F3, F4, F5 and F6 by default), then the
+first gamepad's Back shortcuts in `speed::Shortcut` order: fast-forward, slow
+motion, quick save, quick load, screenshot, the GameShark button and the next
+state slot (the right trigger, left trigger, right bumper, left bumper and the
+top, right and left face buttons by default), as `pad_bindings` sources. A
+shortcut is a button or trigger, not a right-stick direction, the seven
+differ, and `Settings::bind_shortcut` swaps them. A speed key is Tab,
+Backquote, F1 to F12 or a punctuation key, a hotkey is F1 to F12, none of them
+can be a game control, and all twelve keys differ. `Settings::bind` swaps keys
+between controls only when the other control can use the key it receives.
+Version 1 files, without sound or keys, and version 2 and 3 files, without
+hotkeys or shortcuts, still load with the defaults they lack. So do version 4
+files, without the GameShark button, version 5 files, without the next state
+slot, and version 6 files, without the volume keys. If a default of those is
+taken, that control gets the first free function key or gamepad source
+instead, so no older control moves. A version 2 speed key saved as F1, F2 or
+F10, which became default hotkeys, loads as that control's default, or the
+other default if that one is taken, until the next speed save writes it. A
+version 7 file is unreadable to older builds, which then use their defaults
+and leave it in place. With a limit, each fast-forward step waits its guest
+period divided by the limit on a schedule that restarts on entry; those waits,
+like slow motion's, stay out of `requested_wait_ns` and `elapsed_wait_ns`.
 
 `Player::set_slow_motion` asks for slower timed play, at the profile's
 slow-motion speed, under the same
@@ -692,6 +727,10 @@ batches, a state load or device reset starts a fresh interval on the next
 delivery and cancels a pending refill. The silence counters exclude
 quiet guest PCM and unmet demand. Some queued silence may be cleared
 before any device receives it.
+
+`volume` in the report is the player's own, in percent, and whether it is
+muted. The callback applies it to what it hands to SDL, so no count depends
+on it, and the volume that the system gives the player is not in it.
 
 For `audio_callback`, positive demand measurement begins with the first
 queued batch, including startup silence. An interval break disarms it

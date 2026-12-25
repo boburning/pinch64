@@ -125,9 +125,9 @@ def test_date(value, where):
 
 # Player-facing labels, in the order the page presents them. A finished game
 # that is also Playable shows as Playable, so Played to the end follows it. Each label is a
-# promise to a player; the evidence levels in docs/TESTING.md stay unchanged.
+# promise to a player; docs/TESTING.md defines what Playable takes.
 LABELS = {
-    "playable": ("Playable", "A full session on default settings ran at full speed with sound, and progress saved and resumed.", "check", "good"),
+    "playable": ("Playable", "A full session on default settings ran at full speed with sound, and any saved progress was still there after closing and reopening Pinch64.", "check", "good"),
     "playable-with-setting": ("Playable with a setting", "Like Playable, once you change the setting listed under Before you start.", "sliders", "tune"),
     "played-to-end": ("Played to the end", "Someone finished the game in Pinch64 on the platform shown.", "flag", "good"),
     "early-test": ("Early test only", "Only limited checks are recorded. Open a title for the result.", "flask", "early"),
@@ -163,6 +163,9 @@ def sources(value, where, known):
 
 
 QUALIFYING_LEVELS = ("Playable", "Verified through completion")
+# docs/TESTING.md#compatibility-evidence-levels defines this vocabulary.
+# An observation with no established level uses null, not a new label.
+EVIDENCE_LEVELS = ("Boots", "Title/menu", "Gameplay demonstrated", *QUALIFYING_LEVELS)
 
 
 def qualifying_label(item, name):
@@ -246,9 +249,9 @@ def derive_platform_label(game, platform, known):
         defaults = observation["default_settings"]
         if identifier not in game.get("players", {}).get("sources", []):
             fail(f"{game['id']} must cite {identifier} for players")
-        if (identifier not in game["saving"]["sources"]
-                or game["saving"]["state"] not in (("works",) if defaults else ("works", "with-setting"))):
-            fail(f"{game['id']} must cite {identifier} for a working save")
+        saved = ("works", "not-applicable") if defaults else ("works", "with-setting", "not-applicable")
+        if identifier not in game["saving"]["sources"] or game["saving"]["state"] not in saved:
+            fail(f"{game['id']} must cite {identifier} for a working save, or for nothing to save")
         if not defaults and not any(item["kind"] == "setting" and identifier in item["sources"]
                                     for item in game.get("before_you_start", [])):
             fail(f"{game['id']} must cite {identifier} for the setting under before_you_start")
@@ -372,6 +375,9 @@ def validate_games(value, revisions):
         if game["saving"]["state"] == "with-setting" and not any(
                 item["kind"] == "setting" for item in game.get("before_you_start", [])):
             fail(f"{where}.saving needs the setting under before_you_start")
+        if game["saving"]["state"] == "not-applicable" and any(
+                revision.get("game") == identifier and revision.get("save_board") for revision in revisions):
+            fail(f"{where} has an edition with a save_board, so saving can't be not-applicable")
         scopes = set()
         platform_of = {key: item["platform"] for key, item in known.items() if "platform" in item}
         for platform in sequence(game.get("platforms"), f"{where}.platforms"):
@@ -461,6 +467,8 @@ def validate_inventory(value):
             if build is not None and (not isinstance(build, str) or not SHA.fullmatch(build)):
                 fail(f"{identifier}.build must be an exact commit SHA or null")
             text(observation["level"], f"{identifier}.level", nullable=True)
+            if observation["level"] is not None and observation["level"] not in EVIDENCE_LEVELS:
+                fail(f"{identifier}.level must be a recognized evidence level or null")
             text(observation.get("outcome"), f"{identifier}.outcome")
             if observation["level"] in QUALIFYING_LEVELS and observation["outcome"] == "passed":
                 if identifier.startswith("survey-"):
@@ -1156,9 +1164,9 @@ def render_compatibility_summary(inventory, not_tried=()):
         '<details class="label-guide" id="label-guide"><summary>'
         f'{icon("chevron", "icon chevron")}<span>What each label promises</span></summary><div class="guide-body">'
         f'<dl class="label-list">{terms}</dl>'
-        '<p><strong>Playable</strong> means default settings, full speed with sound, and progress that saves and resumes, '
-        'in a representative session on the platform and edition named. It covers one player unless more are listed, '
-        'and it does not promise the ending.</p>'
+        '<p><strong>Playable</strong> means default settings and full speed with sound, in a representative session on the '
+        'platform and edition named. If the game saves, its progress is still there after you close and reopen '
+        'Pinch64. It covers one player unless more are listed, and it does not promise the ending.</p>'
         '<p>Every result belongs to the platform and edition it was checked on. Where results differ, the label says '
         'where it holds and the other result is listed beside it.</p>'
         '<p>Survey-only entries describe the automated check. Contributors review player judgments. Each answer '

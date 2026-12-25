@@ -160,6 +160,35 @@ fn ram_is_written_as_it_changes_and_a_timer_as_the_session_ends() {
 }
 
 #[test]
+fn a_save_that_stood_still_keeps_its_recovery_copy() {
+    let scratch = scratch("game-boy-whole");
+    let game = counter_game(&scratch, 0);
+    let rom = game_boy_rom(&scratch, "timer.gb", 0x10, 2);
+    let profile = scratch.0.join("profile");
+    let save = save_of(&profile, &rom);
+    let roms = [Some(rom.as_path()), None, None, None];
+    let (mut session, mut owner) = boot_transfer(&game, &profile, roms).unwrap();
+    run_until(&mut session, |session| first_byte(session, 0) == 1);
+    owner.sync(&session).unwrap();
+    let whole = fs::read(&save).unwrap();
+    for _ in 0..600 {
+        owner.sync(&session).unwrap();
+    }
+    // The timer makes each of these another version.
+    let neutral = pinch64_core::ControllerState::default();
+    for _ in 0..4 {
+        for _ in 0..70 {
+            session.run_field_with_controllers(neutral, [Some(neutral); 3]);
+        }
+        owner.sync_closing(&session).unwrap();
+    }
+    let history = save.with_added_extension("previous");
+    assert_eq!(fs::read_dir(&history).unwrap().count(), 3);
+    let copy = history.join(pinch64_host::previous_save_name(&whole));
+    assert_eq!(fs::read(copy).unwrap(), whole);
+}
+
+#[test]
 fn each_controller_keeps_its_cartridge_and_a_file_from_another_emulator() {
     let scratch = scratch("game-boy-ports");
     let game = counter_game(&scratch, 2);
@@ -405,6 +434,32 @@ fn a_failed_write_blocks_and_is_retried() {
     owner.sync(&session).unwrap();
     assert_eq!(fs::read(&save).unwrap()[0], 1);
     assert!(!owner.game_boy_unsaved(&session));
+}
+
+#[test]
+fn one_full_transfer_pak_does_not_delay_another_and_copy_rechecks_both() {
+    let scratch = scratch("game-boy-full");
+    let game = counter_game(&scratch, 2);
+    let battery = game_boy_rom(&scratch, "battery.gb", 0x03, 2);
+    let timer = game_boy_rom(&scratch, "timer.gb", 0x10, 2);
+    let profile = scratch.0.join("profile");
+    let roms = [Some(battery.as_path()), None, Some(timer.as_path()), None];
+    let (mut session, mut owner) = boot_transfer(&game, &profile, roms).unwrap();
+    run_until(&mut session, |session| first_byte(session, 2) == 1);
+
+    // The failed first save reverted to its original bytes before retry.
+    // Its status stays pending while the other port publishes changed RAM.
+    let busy = &mut owner.game_boys[0].as_mut().unwrap().file;
+    busy.retry_sync = true;
+    busy.retry_at = Some(Instant::now() + Duration::from_secs(3600));
+    let failure = owner.sync(&session).unwrap_err();
+    assert!(failure.blocks());
+    assert_eq!(failure.status.full, 1 << GAME_BOY_SLOT);
+    assert!(!save_of(&profile, &battery).exists());
+    assert_eq!(fs::read(save_of(&profile, &timer)).unwrap()[0], 1);
+
+    owner.close_game_boys(&session).unwrap();
+    assert_eq!(fs::read(save_of(&profile, &battery)).unwrap(), vec![0; RAM]);
 }
 
 #[test]

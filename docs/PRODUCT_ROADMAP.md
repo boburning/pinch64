@@ -16,6 +16,13 @@ the [same candidate and representative sessions](IMPLEMENTATION_PLAN.md#near-ter
 while development continues. All [beta criteria](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
 still apply, including accessible controls, local multiplayer and recovery.
 
+This is the combined PC beta target. The [beta contract](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
+defines the explicit scope decision for a narrower platform-specific beta; such
+a release does not complete the combined milestone. Agents may perform all
+qualification procedures under the [validation operator rule](TESTING.md#validation-operators),
+including checks previously described as manual. Keep each required observation
+and its evidence limits explicit.
+
 | When work competes | What should change the next decision |
 | --- | --- |
 | Verify the desktop player | Follow the [Slint acceptance checks](SLINT_MIGRATION.md#6-final-acceptance-matrix) under #370. Resolve failures in ordinary play on the integrated candidate. Shared services and libretro continue independently. |
@@ -55,21 +62,22 @@ only when they can inform a specific decision.
 ## Shared execution direction — December 10, 2026
 
 D29/D30 make emulation, program analysis, recompilation and native technology one
-long-term objective. The December 20 revision makes reusable preparation and
-native gameplay the next research priority under existing M6-01/#3 and M6-02/#4
-owners. Ordinary Windows/Linux player delivery continues alongside it. Preserve
+long-term objective. Current research follows [D33](DECISIONS.md#d33-delivery-boundaries)
+and the [December 23 sequence](IMPLEMENTATION_PLAN.md#december-23-status) under
+existing M6-01/#3 and M6-02/#4 owners. Ordinary Windows/Linux player delivery
+continues alongside it. Preserve
 ordinary cartridge execution, arbitrary covered RSP microcode, suitable shared
 host services and the existing M0–M6 IDs.
 
 E20's [prepared-gameplay checkpoints](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
-select a bounded runtime integration, demonstrate useful gameplay and fallback,
-freeze the shared implementation for a different workload, then decide whether to
-adopt it. Established translator and runtime components may be reused where they
+closed as superseded, not passed. They remain a historical record rather than
+the current delivery sequence. [D30's adoption conditions](DECISIONS.md#d30-delivery-boundaries)
+still apply to a runtime proposed for production. Established translator and runtime components may be reused where they
 fit. A separate contract can use different live state, memory access and scheduling
 while sharing content identity, knowledge, diagnostics, tests and qualified product
 services. The target remains one original-ROM application. Prototype the candidate
 through a coarse headless session adapter, then extract the shared player interfaces
-its proof actually needs. This research decision does not adopt a second production
+its proof actually needs. D33 authorizes headless research only; it does not adopt a second production
 engine or commit to a general rewrite.
 
 Optional cache and known-code preparation remain M3-08/09 within their current
@@ -92,19 +100,21 @@ symbols or a prepared port. The Windows/Linux beta scope stays unchanged.
 The [execution experiments](IMPLEMENTATION_PLAN.md#execution-research-priorities)
 ask whether a new scene can start smoothly while the player keeps control.
 Measure stalls and sound interruptions on first visit and replay against
-the current player defaults. Test native CPU execution separately from
-RSP improvements. Background compilation and learned hints remain optional.
+the current player defaults. Preserve the frozen native CPU path and its coverage
+under D33; new execution work follows the authorized research gate.
+RSP improvements remain distinct. Background compilation and learned hints remain optional.
 Keep ordinary execution available for unknown or changed code and when
 the host refuses compilation.
 
 E17's equivalent routine and E18's authored service results remain scoped evidence;
-their completion is not a prerequisite for E20. A shared-machine substitution
+they do not establish a new research prerequisite or authorization. A shared-machine substitution
 must still prove ordinary reference/IR continuation at every exposed boundary
 with substitutions disabled. A separate runtime qualifies its own behavior and
 exercises interpreted fallback within that contract; transfer into an ordinary
 running machine needs its own proof.
 
-The [qualification](TESTING.md#prepared-native-gameplay-and-transfer) measures real
+For a production adoption request, the retained
+[qualification](TESTING.md#prepared-native-gameplay-and-transfer) measures real
 game progression, input, audio, ordinary save/reload, first preparation, repeat
 launch, sustained headroom and resources against the current default player.
 Longer preparation is allowed when its measured benefit earns the cost. Freeze
@@ -113,7 +123,7 @@ reusable continuation machinery before the second game; account separately for
 manual facts, reconstruction adaptations and behavioral patches. Retain negative
 results and distinguish runtime reuse from automated preparation.
 
-Between first gameplay and the frozen transfer trial, require the
+Under D30's retained adoption conditions, require the
 [bounded continuation demonstration](TESTING.md#native-continuation-before-adoption)
 before substantial production commitment:
 capture, destroy/recreate and resume with pending work and the unprepared-code
@@ -275,7 +285,7 @@ paths. Measure each pillar independently.
 | --- | --- |
 | Dependable defaults | Time clean-profile Open to usable output and first control response. Count required choices, restarts and workarounds. The declared default cohort needs zero technical per-title changes. Verify applicable memory, save hardware and per-port accessory defaults, with an intelligible recovery path when media or capabilities are missing. |
 | Intelligent performance | For the first beta, qualify fixed native 1× under actual pacing ([D32](DECISIONS.md#d32-delivery-boundaries)). Once a release enables Auto, compare it with qualified fixed native settings under actual pacing. Report 1× guest progression, deadline and audio misses, latency, effective quality, transition costs and recovery. Admit a smaller set of controls when a transition cannot preserve the guest contract. |
-| Modern execution | Compare exact observations for shared-machine claims and equivalent game outcomes for declared separate runtimes. Attribute preparation, actual native/service work, fallback, tail stalls, memory and sustained benefit against the current default player. Keep M3-09's local-before-metadata comparison within its scope. E20 demonstrates useful native gameplay and frozen transfer, accounting separately for inferred/learned facts, imported knowledge, manual work and behavioral patches. |
+| Modern execution | Compare exact observations for shared-machine claims and equivalent game outcomes for declared separate runtimes. Attribute preparation, actual native/service work, fallback, tail stalls, memory and sustained benefit against the current default player. Keep M3-09's local-before-metadata comparison within its scope. Use [D33's current research boundary](DECISIONS.md#d33-delivery-boundaries); E20's superseded checkpoints are not demonstrated outcomes. Account separately for inferred/learned facts, imported knowledge, manual work and behavioral patches. |
 | Preservation and player progress | Interrupt ordinary save commits and verify the last durable or complete new save. Restore unfinished guest work and compare continuation. For each claimed import, show progress on the exact revision after cold reload, byte-level reversibility where claimed, and original preservation. |
 | Connected N64 ecosystem | Reproduce a hardware or homebrew issue with redistributable inputs and trace the first expected difference. Launch a supported content profile from an external frontend with the same identity/save owner. Count publicly reproducible compatibility observations by scenario and build. |
 | Accessible, consistent usability | Observe a fresh evaluator completing Open, Play, Pause, Return and recovery with supported input and assistive technology. Record task completion, interventions and unusable focus or status transitions. Qualify per platform and frontend. |
@@ -290,10 +300,9 @@ of canonical guest state. Apply file and execution trust boundaries when their
 owning paths are introduced. Existing M2/M3 and M4 packages can advance
 independently wherever their consumed contracts already hold.
 
-**Shared execution research.** Prioritize E20's [prepared-gameplay and transfer proof](IMPLEMENTATION_PLAN.md#prepared-native-gameplay-and-transfer)
-through #3/#4, consuming the completed diagnostic, compiler and service evidence.
-From December 23 that priority is the factory test and the base runtime's gate
-under [D33](DECISIONS.md#d33-delivery-boundaries).
+**Shared execution research.** Follow the [current sequence](IMPLEMENTATION_PLAN.md#december-23-status)
+through #3/#4 under [D33](DECISIONS.md#d33-delivery-boundaries).
+E20's checkpoints remain historical, closed as superseded rather than passed.
 Whole-M5 closure, optional persistence, a production-JIT speedup and completion of
 E17/E18 are not prerequisites. Keep measured default-player improvements active
 and preserve the prior CPU campaign's stop decision within its scope. Product
@@ -397,6 +406,34 @@ replay and its first divergence. Label any realignment or changed inputs as
 a new comparison. Never move a snapshot across editions. Keep private games,
 recordings and saves local.
 
+### Checking progress and personalizing play
+
+The player features are optional after beta. Only the [E23 fixture](https://github.com/boburning/pinch64/issues/1956)
+starts as a near-term experiment. Preserve ordinary offline launch without
+preparation. Keep private inputs local and use no new service.
+
+- **Check progress before switching.** If E23 earns the extra work,
+  [M6-31](https://github.com/boburning/pinch64/issues/1958) lets a player
+  check a disposable copy before importing a save or updating. Show which
+  slot, objective and recovery steps worked. Never adopt the test's writes.
+  Compare with the existing backup and preview workflow.
+- **Teach a prompt by example.** In [M6-30](https://github.com/boburning/pinch64/issues/1957),
+  mark a prompt to annotate and the same icon to leave alone. Seek scenes
+  where possible rules disagree. Show the current binding beside the original
+  only when the context is clear. Try HUD placement or texture replacement
+  only after this transfers to an unrelated engine.
+- **Follow local seats.** Start offline. Compare a manual crop with a
+  [view that follows local players](https://github.com/boburning/pinch64/issues/420)
+  during split-screen play. Restore the full picture for shared menus,
+  results or uncertain assignments. Preserve critical cues, shared audio
+  and guest behavior. Test in rooms only after ordinary rooms qualify.
+  Choose the view before joining and respect the room rules.
+- **Reproduce a mod conflict.** [M6-25](https://github.com/boburning/pinch64/issues/499)
+  defines the promised effect. [M6-29](https://github.com/boburning/pinch64/issues/1947)
+  can compare the original, each change alone and a supported combination
+  from independent starts. Refuse invalid patch orders. Show a reproducible
+  failure without promising general compatibility or automatic merging.
+
 ## Public presence and release delivery
 
 The [generated public site](https://boburning.github.io/pinch64/) presents the
@@ -489,9 +526,10 @@ beta; no extra platform updater or distribution framework is scheduled now.
 ### Catalog maintenance and modified games
 
 Keep evidence updates automatic through Pages. Refresh the DAT and check
-project releases by hand when a report, test or release review needs it.
-Only consider an update check if repeated manual work warrants one. Keep
-the offline build and human review of changed identities.
+project releases on demand when a report, test or release review needs it.
+Only consider an update check if repeated work warrants one. Keep the offline
+build and independent review of changed identities; a qualified agent may
+perform that review under the [validation operator rule](TESTING.md#validation-operators).
 
 - **Identity gaps (#34, #39).** Use [local identification](../tools/bench/README.md#check-one-cartridge-against-no-intro)
   or the survey's optional `--matches` when an authorized image is available.
@@ -551,7 +589,11 @@ declared PC desktop/libretro path and the existing milestone scope.
 | Evaluate later | HDR, VRR certification, encoder/streaming suite and interpolation | M6-20 qualifies native cadence, display recovery and capture first; prefer existing capture tools. Evaluate advanced presentation by visual, latency and guest-behavior evidence. Scoped game-specific widescreen/FPS pilots are planned in M6-25, separate from interpolation. |
 | Defer | Universal movies, cross-version deterministic guarantees, arbitrary remote scripting, TAS editor and hardware playback | Confirm deterministic observation and restore, establish a small movie scope and validate input-poll correspondence on actual hardware. Revisit after verified community use and agreed integrity rules. |
 | Evaluate later | Automatic camera and object tracking | Reconsider for M6-20 if tracking across cuts, occlusion and reused addresses beats simple viewport and address rules on unseen scenes without changing guest state. |
-| Evaluate later | Formally verified optimization and instruction synthesis | Reconsider for a measured hotspot on an authorized path when an independent check covers effects, faults, timing and continuation, and a candidate can beat hand tuning end to end. Respect [D33](DECISIONS.md#d33-delivery-boundaries). |
+| Evaluate later | Finding a route out of a possible softlock | Once scoped M6-01 rules and isolated replay work, try a small authored puzzle against a static hint. Require a concrete replay from the declared start. A search timeout cannot prove the player is trapped. |
+| Evaluate later | Scheduling around controller reads | After sustained full speed, compare M4-04 host scheduling with simple late polling. Keep guest timing fixed. Require a measured latency win without worse tail latency or sound. Separate host timestamps from physical response. |
+| Evaluate later | Profile-guided native code layout | After a native path proves useful and instruction fetch limits it, compare layout by call frequency with compiler defaults on held-out scenes. Include preparation, startup and fallback costs. |
+| Evaluate later | Local models for game analysis | When independent checks are practical, try suggesting counterexamples to a rule on authored cases. Beat manual and deterministic search on total review cost and missed errors. Keep private data local. A suggestion cannot validate itself. |
+| Evaluate later | Formally verified optimization and instruction synthesis | Start with a measured hotspot on an authorized path, such as one RSP vector sequence. Independently verify effects, faults, timing and continuation. Require an end-to-end gain over hand tuning. Respect [D33](DECISIONS.md#d33-delivery-boundaries). |
 | Evaluate later | Automatically generated enhancements | First show M6-25 can detect unintended gameplay and timing changes on unseen routes, refuse incompatible revisions and restore the original behavior. |
 | Evaluate later | Whole-game semantic reconstruction | Reconsider only if narrow M6-01 rules transfer between engines and stay cheaper to validate and maintain than direct checks. |
 | Evaluate later | Automated coaching | First show that verified hints improve unaided performance beyond M6-28 retry and ghost controls, with no false explanations on held-out cases. |

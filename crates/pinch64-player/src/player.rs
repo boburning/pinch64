@@ -30,6 +30,7 @@ use pinch64_sdl::setup::Setup;
 use pinch64_sdl::speed::{SHORTCUTS, Settings as SpeedSettings, Shortcut};
 use pinch64_sdl::stick_settings::Settings as StickSettings;
 use pinch64_sdl::toggles::Settings as Toggles;
+use pinch64_sdl::volume::Volume;
 use pinch64_sdl::{gamepad, input, pad_bindings::Bindings as PadBindings};
 use sdl3::event::Event;
 use sdl3::gamepad::{Axis, Button, Gamepad};
@@ -429,6 +430,8 @@ pub struct Observation {
     /// Whether the open game has display settings of its own. None without a
     /// game, or if its file can't be read, so it uses the shared ones.
     pub own_display: Option<bool>,
+    /// How loud the sound is, as set by [`Player::set_volume`].
+    pub volume: Volume,
     pub audio_unavailable: bool,
     pub audio_health: AudioHealth,
     pub pacing_health: PacingHealth,
@@ -641,6 +644,9 @@ pub enum Action {
         parent: PathBuf,
     },
     Return {
+        /// Also with a write that the game has not finished. In a room, also
+        /// with progress that can't be written; without it, the room stays
+        /// open then, and [`RoomView::refused_ends`] counts that.
         discard_programming: bool,
     },
     CopySaves {
@@ -1192,6 +1198,12 @@ struct Exchange {
     /// The game writes to its Controller Pak in a room.
     #[cfg(test)]
     writes_pak: AtomicBool,
+    /// Milliseconds from a failed last write until the room stays open.
+    #[cfg(test)]
+    refuses_late: std::sync::atomic::AtomicU64,
+    /// The first write at the end of a room is done, and it closes.
+    #[cfg(test)]
+    closes: AtomicBool,
     /// Milliseconds that each request of a room takes longer. Unless it is 0
     /// the machine is not hashed, which would slow the room down too.
     #[cfg(test)]
@@ -1381,6 +1393,7 @@ impl InputSample {
 pub struct Player {
     pub(crate) pad_bindings: PadBindings,
     pub(crate) display: DisplaySettings,
+    pub(crate) volume: Volume,
     pub(crate) key_bindings: pinch64_sdl::keyboard::Bindings,
     session: u64,
     request: u64,
@@ -1444,6 +1457,7 @@ impl Player {
             exchange,
             pad_bindings: PadBindings::default(),
             display: DisplaySettings::default(),
+            volume: Volume::default(),
             key_bindings: Default::default(),
             session: 0,
             request: 0,
@@ -2044,6 +2058,11 @@ impl Player {
                 Pending::None,
             ) if output.save_programming => Pending::Returning,
             (
+                Action::Return { .. },
+                Phase::Playing | Phase::Paused | Phase::Interrupted,
+                Pending::None,
+            ) if output.room.is_some() => Pending::Returning,
+            (
                 Action::CopySaves {
                     end_after_copy,
                     export,
@@ -2205,12 +2224,17 @@ impl Player {
         // The key event already arrived on the GUI thread. Publish it at
         // once, then combine it with SDL's latest sample at the guest step.
         let keyboard = if active {
-            input::controller(|key| {
+            let mut state = input::controller(|key| {
                 KEY_ORDER
                     .iter()
                     .position(|&candidate| candidate == key)
                     .is_some_and(|index| keys & (1 << index) != 0)
-            })
+            });
+            if keys & HALF_TILT != 0 {
+                state.x = state.x.signum() * input::HALF_STICK;
+                state.y = state.y.signum() * input::HALF_STICK;
+            }
+            state
         } else {
             ControllerState::default()
         };
@@ -2355,6 +2379,10 @@ impl Player {
             .store(self.keyboard_gameshark || pad.gameshark, Ordering::Relaxed);
     }
 
+    pub(crate) fn audio(&self) -> &AudioBuffer {
+        &self.exchange.audio
+    }
+
     pub fn audio_queue(&self) -> QueueHealth {
         self.exchange.audio.snapshot()
     }
@@ -2468,6 +2496,7 @@ impl Player {
                     save_digest: output.save_digest,
                     source_digest: output.source_digest,
                     cheats: output.cheats.clone(),
+                    volume: self.volume,
                     display: output.game_display.own.unwrap_or(self.display),
                     own_display: output
                         .game_display
@@ -2718,6 +2747,10 @@ const KEY_ORDER: [Scancode; 18] = [
     Scancode::Return,
 ];
 
+/// The key after those, which holds the stick keys to half their tilt.
+const HALF_TILT: u32 = 1 << KEY_ORDER.len();
+
+mod reserve;
 mod room;
 mod stick_center;
 mod tempo;
@@ -3747,6 +3780,7 @@ impl Active {
 
     fn restart(&mut self, exchange: &Exchange) {
         self.session.reset();
+        self.progress.restarted();
         (self.undo, self.undo_load) = (None, UndoLoad::Nothing);
         #[cfg(feature = "native-cpu")]
         self.native.restart();
@@ -6599,6 +6633,33 @@ mod tests {
         player.set_keys(1, true, true);
         player.set_keys(0, false, false);
         assert!(pickup().1.is_none());
+    }
+
+    #[test]
+    fn half_tilt_holds_the_stick_keys_back_and_nothing_else() {
+        let mut player = Player::new(|| {}).unwrap();
+        let mut read = |keys| {
+            player.set_keys(keys, true, true);
+            let input = *player.exchange.input.lock().unwrap();
+            let state = input.gameplay([Presence::Auto; 4])[0].unwrap();
+            (state.buttons, state.x, state.y)
+        };
+        const HALF: u32 = 1 << 18;
+        assert_eq!(read(0b0001), (0, -85, 0));
+        assert_eq!(read(HALF | 0b0001), (0, -40, 0));
+        assert_eq!(read(HALF | 0b1010), (0, 28, 28));
+        assert_eq!(read(HALF | 0b1011), (0, 0, 40));
+        assert_eq!(read(HALF | 1 << 8), (0x8000, 0, 0));
+        assert_eq!(read(HALF), (0, 0, 0));
+        // Gamepads keep their own tilt.
+        player.exchange.input.lock().unwrap().gamepads[0] = Some(ControllerState {
+            buttons: 0,
+            x: 127,
+            y: 0,
+        });
+        player.set_keys(HALF, true, true);
+        let input = *player.exchange.input.lock().unwrap();
+        assert_eq!(input.gameplay([Presence::Auto; 4])[0].unwrap().x, 85);
     }
 
     #[test]

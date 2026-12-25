@@ -76,15 +76,25 @@ where it is. The profile's folder has to keep its name and stay in that folder:
 a copy of the profile alone finds none of the files beside the original.
 
 To go on with an existing profile, look up its folder in **Game setup…** before
-you add the file above, and close Pinch64. If there is no `Pinch64-profile`
-beside the application yet, copy that whole folder there under this name. The
-original stays as it is, and the two don't share progress from then on. Start
-the portable copy once before you move it. A game or games folder that the old
-profile knew through a link has to be chosen again.
+you add the file above, and close Pinch64. Copy that whole folder beside the
+application under the name `Pinch64-profile`. If there is one already, rename
+that first to keep it. The original stays as it is, and the two don't share
+progress from then on. Start the portable copy once before you move it. If the
+old profile knew a file or the games folder below the application's folder
+through a link, choose it again after the move.
 
 Everything below the application's folder counts as part of it. If an AppImage
-is in a folder with other things, such as Downloads, first give it one of its
-own.
+is in a folder with other things, such as Downloads, move it to a folder of its
+own before you use this mode. Otherwise Pinch64 looks for games from Downloads beside the AppImage
+once you move it.
+
+To update, close Pinch64 and copy the application's whole folder as a backup.
+Extract the new version to a new folder, or put the new AppImage in one, and
+start it from there once you have moved `Pinch64-profile`,
+`pinch64-portable.txt` and your own files to the same places in it. To go back,
+move them the same way. Saves and settings stay, but a save state may not load in another
+version. If the old version doesn't accept something from the new one, use the
+backup, which has the progress from before the update.
 
 To back up, copy the application's whole folder while Pinch64 is closed. To
 remove only the application, delete everything but `Pinch64-profile` and your
@@ -116,13 +126,23 @@ where available and uses a square focus outline.
    The file manager must allow Copy. Pinch64 leaves the file in place.
    Native Wayland windows do not support file drops.
 2. If a ZIP or 7z archive contains several games, use Up or Down to
-   highlight one. Press Enter to open it. Escape cancels. An archive
-   containing a single game opens directly. While **Opening game…** is
-   visible, press Escape or choose **Cancel** to stop loading.
-3. Use the controls below. Press Escape to pause and choose **Resume** to
+   highlight one. Press Enter to open it or Escape to leave the list.
+   An archive containing a single game opens directly.
+3. To cancel a normal launch, press Escape or choose **Cancel** on the
+   **Opening game…** screen. Check that Home returns. Play can start
+   before the screen changes, so Escape may pause the game instead.
+   Choose **End game** from the pause menu to stop. This won't undo
+   changes to the cartridge save or a shared Controller Pak.
+4. Use the controls below. Press Escape to pause and choose **Resume** to
    continue. F11 or Alt+Enter toggles fullscreen during a session.
-4. Save inside the game. Wait for any pending writes. Choose **End game**
+5. Save inside the game. Wait for any pending writes. Choose **End game**
    from the pause menu and open the game again with the same profile.
+
+To check a game before it runs, choose **Game setup…** on Home, then
+use **Open paused…** to select the file. A cancelled load or archive
+choice here takes you back to Game setup. To leave without playing, wait
+for **Paused** and choose **End game**. Pressing Escape at the pause
+menu can start play.
 
 Home lists up to eight **Recent games**, newest first. A game joins the
 list once its session starts, whether it plays or opens paused to show a
@@ -226,6 +246,28 @@ Down or Up to read it before the selection moves on. On controller 1, use
 the D-pad, the bottom face button to open the selection and Back to cancel.
 Release the button before using it in the game.
 
+## Check for updates
+
+Pinch64 doesn't look for updates by itself. Choose **Check for updates** on
+Home to ask GitHub which release is the newest. Home then says whether you have
+it. If a newer one is out, press the same button again to open its page in your
+browser, with its notes and downloads. Nothing is downloaded or installed, so
+follow the steps in the guide of the new version.
+
+The question goes to `api.github.com`. GitHub sees your internet address, as it
+does when you visit the release page, and the name Pinch64. Nothing about your
+games, your profile or your version is sent. A build that you made from source, or
+a package that was never published, is told the newest release only.
+
+The requests use a proxy from your environment variables, or the one address in
+the Windows proxy settings. They don't follow a setup script or a list with a
+proxy for each protocol. If you use one of those, visit the release page in your
+browser instead. Your system checks GitHub's certificate, and Windows may ask the authority that issued
+it whether it still counts.
+
+If there is no answer within about 15 seconds, Home says so. Playing never waits
+for it and needs no connection.
+
 ## Launch from another program
 
 A game launcher can start Pinch64 with one game and get control back when
@@ -324,6 +366,7 @@ These are the defaults.
 | Action | Keyboard on controller 1 |
 | --- | --- |
 | Analog stick | Arrow keys |
+| Half tilt while held, for example to walk | D |
 | A, B, Z | X, C, Z |
 | Start | Enter |
 | Pause | Escape |
@@ -334,38 +377,59 @@ These are the defaults.
 | Fullscreen | F11 or Alt+Enter |
 | Frame advance | F9 |
 | GameShark button while held | F7 |
+| Mute on or off | F4 |
+| Quieter or louder | F5 or F6 |
 | Fast forward while held | Tab |
 | Fast forward on or off | Shift+Tab |
 | Slow motion while held | F8 |
 | Slow motion on or off | Shift+F8 |
 | Move between menu controls | Tab or Shift+Tab, or Down or Up on Home and in the pause menu |
 
-On the first gamepad, hold Back during play and then press the right trigger
-to fast-forward, or the left trigger for slow motion. Hold Back and press the
-right bumper to quick save, the left bumper to quick load, the left face
-button (X on Xbox-style pads) for the next state slot, or the top face button
-(Y) for a screenshot. Hold Back, then hold the right face button (B) as the
-GameShark button. While paused, **Gamepads…** › **Controller 1 controls** can
-move these seven shortcuts to other buttons or triggers, but not the right
-stick; choosing one that another shortcut uses swaps them. During play Back
-pauses when you release it, unless a shortcut acted while you held it. A
-button or trigger you were already holding, such as Z, stays in the game, so
-you can still pause while holding Z. A shortcut's button or trigger stays out
-of the game until you release it. Only Shift toggles a speed; Tab or F8 with
-Ctrl, Alt or another modifier does nothing during play. The Keyboard panel can
-move fast-forward and slow motion to other keys, and quick save, quick load,
-the next state slot, frame advance, screenshot, fullscreen and the GameShark
-button to other function keys. Escape and Alt+Enter stay fixed. Choosing a key
-another control has swaps them, unless that control can't use the other key: a
-hotkey can only be F1 to F12, because the pause menu uses Tab, \` and
-punctuation for navigation or typing. The keys named in this guide are the
-defaults.
+On the first gamepad, hold Back during play and then press the right trigger to
+fast-forward, or the left trigger for slow motion. Hold Back and press the
+right bumper to quick save, the left bumper to quick load, the left face button
+(X on Xbox-style pads) for the next state slot, or the top face button (Y) for
+a screenshot. Hold Back, then hold the right face button (B) as the GameShark
+button. While paused, **Gamepads…** › **Controller 1 controls** can move these
+seven shortcuts to other buttons or triggers, but not the right stick; choosing
+one that another shortcut uses swaps them. During play Back pauses when you
+release it, unless a shortcut acted while you held it. A button or trigger you
+were already holding, such as Z, stays in the game, so you can still pause
+while holding Z. A shortcut's button or trigger stays out of the game until you
+release it. Only Shift toggles a speed; Tab or F8 with Ctrl, Alt or another
+modifier does nothing during play. The Keyboard panel can move fast-forward and
+slow motion to other keys, and quick save, quick load, the next state slot,
+frame advance, screenshot, fullscreen, the GameShark button and the volume keys
+to other function keys. Escape and Alt+Enter stay fixed. Choosing a key another
+control has swaps them, unless that control can't use the other key: a hotkey
+can only be F1 to F12, because the pause menu uses Tab, \` and punctuation for
+navigation or typing. The keys named in this guide are the defaults.
 
 Press F10 during play or on the pause menu's first page to save the game
 picture as a PNG in the profile's `screenshots` folder, named after the
 game and the local time. "Screenshot saved" confirms it. The file has the
 game's own resolution, with lines or columns repeated to the 4:3 shape the
 player shows (640x240 saves as 640x480), without the window or menus.
+
+Press F5 or F6 during play or on the pause menu's first page to make the game
+quieter or louder in steps of 10%. Hold the key to go on. F4 mutes the game, and
+F4 again or a change of the volume ends that. **Volume** in the pause menu turns
+it down in steps of 20%, and after 0% back to 100%. The volume applies to every
+game and is kept for the next start; a mute is not. Together with another player
+it changes only your own computer. It comes on top of the volume that your
+system gives the player. If you updated and one of these keys already had
+another use, that stays, and the volume key took a free one. The Keyboard panel
+shows which.
+
+While a game plays, the player asks the system to keep the screen on, because
+computers don't count a gamepad as activity. When you pause, hold the game for
+frame advance or go to Home, your usual settings apply again. They also apply
+while a two-player game waits for a lost connection. On Linux this needs a
+desktop that offers the `org.freedesktop.ScreenSaver` service, or an X11 session. Some small Wayland desktops have neither. Windows can still start a
+screen saver, if you use one.
+
+The mouse pointer disappears after two seconds without movement over the
+picture. Move the mouse or pause to see it again.
 
 Press F9 during play to hold the game for frame advance. The picture
 stays and no menu opens. Each later F9 runs the game to its next video
@@ -457,6 +521,12 @@ controls. Changes save immediately. **Reset all keys** restores the defaults.
 **Left-hand keys** and **Right-hand keys** move every game control within
 reach of one hand: the stick on W A S D with Start on R, or on I J K L with
 Start on Enter, and A on Space in both. Change any key afterwards as usual.
+
+Keys tilt the stick all the way. Hold **Half tilt** (D, or C and P in the
+left-hand and right-hand keys) with them to tilt it half way, which many games
+read as walking instead of running. It leaves gamepads alone. If you updated
+and your keys already use that key, they stay, and **Half tilt** takes a free
+letter. The Keyboard panel shows which.
 
 Use Back on controller 1 to pause. In the pause menu, use the D-pad to
 move focus and the bottom face button to choose an action. If you scroll
@@ -580,14 +650,13 @@ are on. They can't be changed during the game.
 
 **Esc**, **Menu** or Back on the gamepad pauses the game on both computers, and
 both get a small menu. Either can resume or restart the game for everyone, or
-end it for the players on that computer. A game known to
-need its Controller Pak does not restart while it saves there, and says so. Losing the gamepad of controller 1
-pauses it too, if it was the only gamepad on that computer and you kept that
-setting on. Save states, frame advance, fast-forward,
-slow motion and the GameShark button do not work here. Screenshots and
-fullscreen do. If the connection stalls, the game waits for the other
-computer. If its players leave, you can keep playing, and their controllers
-rest.
+end it for the players on that computer. A game known to need its Controller
+Pak does not restart while it saves there, and says so. Losing the gamepad of
+controller 1 pauses it too, if it was the only gamepad on that computer and you
+kept that setting on. Save states, frame advance, fast-forward, slow motion and
+the GameShark button do not work here. Screenshots, fullscreen and the volume
+keys do. If the connection stalls, the game waits for the other computer. If
+its players leave, you can keep playing, and their controllers rest.
 
 If the connection is lost for more than five seconds, **Connection lost**
 comes up on both computers. The game stands still and goes on by itself, where
@@ -847,9 +916,14 @@ are at, and **Load state** returns to it, also after you ended the game or
 closed Pinch64. Each game has five slots for states. **State slot** shows the
 current one and when its state was saved, and choosing it goes on to the next
 slot. F3 does that during play and on the pause menu's first page, and a
-notice names the slot. Saving and loading use the current slot. A game opens
-at the slot saved last, going by the dates of the files. If a state couldn't
-be written, the row says that it lasts only until you end the game.
+notice names the slot. Saving and loading use the current slot. If a state
+couldn't be written, the row says that it lasts only until you end the game.
+
+A game opens at the slot saved last, going by the dates of the files.
+If an update leaves you unable to load that state, the slot stays selected.
+To keep the old state, choose **State slot** until you find an **Empty**
+slot, then choose **Save state**. If all five are full, save in the game
+until you're ready to replace a state.
 
 Press F2 to quick save during play or on the pause menu's first page, and F1
 to quick load, as in DuckStation. A quick save replaces the state in the
@@ -872,12 +946,18 @@ keeps that speed.
 you ended this game last, or closed the window, and plays on from there. A
 notice at the start says when there is one. Pinch64 keeps that point by itself,
 apart from the slots, for the eight games you ended last, and for each game you
-opened with a cheat file. A game that ended in
-its first minute keeps the earlier point. The row is there only while the point
-can load, by the same rules as a state below: not after an update that changed
-the emulation core, after newer saves, or with other Paks or cards. Nothing new
-is kept if the game stopped by itself, ended during a save, or ended with
-saves that couldn't be written. **Undo load state** also takes a continue back.
+opened with a cheat file.
+
+If you quit in the first minute of emulated time, Pinch64 keeps the earlier
+point. Continuing or loading a state restores the elapsed time in the game.
+If the game has already run for a minute, even a short visit can replace
+the point when you quit.
+
+**Continue where you left off** appears only when the point can load. An
+update that changes the emulation core, newer saves or different Paks or
+cards can prevent this. Pinch64 keeps no new point if the game stopped by
+itself, ended during a save, or ended with saves that couldn't be written.
+**Undo load state** also takes a continue back.
 
 Loaded a state by mistake? **Undo load state** in **Game progress…** returns
 to where you were just before the last load, and **Redo load state** then
@@ -909,6 +989,11 @@ If the pause menu says **Check saves**, choose **Review save problem…**.
 Read the file names and advice for each problem. Use Up and Down to
 scroll. Choose **Back** to return to the pause menu. Keep a separate
 copy of any files changed by another program.
+
+If the drive filled before Pinch64 could replace a save, free space on
+that drive. During solo play Pinch64 waits a second before trying that
+file again. **Retry save and end** tries immediately with your latest
+progress.
 
 If the game is still saving, you’ll see **End session…**. Confirming
 discards the unfinished write. To let it finish, choose **Resume** if

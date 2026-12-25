@@ -19,6 +19,7 @@ player = [
     "dep:async-io", "dep:futures-lite", "dep:url", "dep:x11rb", "dep:zbus",
     "dep:windows", "dep:windows-core",
     "dep:serde_json", "dep:sha2", "dep:slint", "dep:slint-build", "dep:tempfile", "dep:toml",
+    "dep:rustls", "dep:ureq",
 ]
 native-cpu = ["player", "pinch64-player/native-cpu"]
 # Research only: a test player that must be given its own --profile.
@@ -42,20 +43,24 @@ slint = { version = "~1.19.1", optional = true, default-features = false, featur
     # Identify the graphics API of Slint's own device in local reports.
     "unstable-wgpu-30",
 ] }
+# Ask GitHub for newer releases, only when the player says so. The system
+# decides which certificates it trusts, and `pinch64-room` has the same TLS.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"], optional = true }
+ureq = { version = "3.6.0", default-features = false, features = ["platform-verifier", "rustls-no-provider", "socks-proxy", "win-system-proxy"], optional = true }
 
-# Use facilities already built for the Slint player to read system contrast
-# and negotiate copy-only drops with the source before opening a game.
+# Use facilities already built for the Slint player to read system contrast,
+# keep the screen on during play and negotiate copy-only drops with the source before opening a game.
 [target.'cfg(target_os = "linux")'.dependencies]
 async-io = { version = "2.7.0", optional = true }
 futures-lite = { version = "2.7.0", optional = true }
 url = { version = "2.5.9", optional = true }
-x11rb = { version = "0.13.2", optional = true }
+x11rb = { version = "0.13.2", optional = true, features = ["screensaver"] }
 zbus = { version = "5.19.0", default-features = false, features = ["async-io"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", optional = true, features = [
     "Foundation", "UI_ViewManagement", "Win32_Graphics_Gdi",
-    "Win32_System_Com_StructuredStorage", "Win32_System_Ole",
+    "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Power",
     "Win32_System_SystemServices", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = { version = "0.62.2", optional = true }
@@ -70,3 +75,7 @@ slint-build = { version = "~1.19.1", optional = true }
 [dev-dependencies]
 i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }
 zip = { version = "=9.9.0", default-features = false }
+
+# Stand in for the desktop's own services in tests.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "p2p"] }

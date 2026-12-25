@@ -244,6 +244,10 @@ fn active_session(session: &mut Value, view: &Observation) {
 }
 
 fn audio(session: &mut Value, view: &Observation, queue: QueueHealth) {
+    session["volume"] = json!({
+        "percent": view.volume.level(),
+        "muted": view.volume.muted(),
+    });
     let audio = view.audio_health;
     session["audio_producer"] = json!({
         "batches": audio.batches,

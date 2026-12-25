@@ -2047,6 +2047,19 @@ impl CartridgeSession {
         self.machine.take_code_record()
     }
 
+    /// Count each retirement by PC and word, and the targets of calls,
+    /// from now on (see `pinch64_core::RetireRecord`). Idle laps that the
+    /// machine passes at once are counted apart. Other code stays on the
+    /// stepped path until the record is taken.
+    pub fn enable_retire_record(&mut self) {
+        self.machine.enable_retire_record();
+    }
+
+    /// Stop the count started by [`Self::enable_retire_record`] and return it.
+    pub fn take_retire_record(&mut self) -> Option<pinch64_core::RetireRecord> {
+        self.machine.take_retire_record()
+    }
+
     pub fn machine(&self) -> &Machine {
         &self.machine
     }

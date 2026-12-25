@@ -139,8 +139,8 @@ fn home_controls(ui: &AppWindow) {
     inside(ui, "Back");
     let guide = ui.get_keyboard();
     assert!(ui.get_showing_controls());
-    assert_eq!(guide.keys.row_data(18).unwrap(), "Tab");
-    assert_eq!(guide.keys.row_data(19).unwrap(), "F8");
+    assert_eq!(guide.keys.row_data(19).unwrap(), "Tab");
+    assert_eq!(guide.keys.row_data(20).unwrap(), "F8");
     assert!(
         ElementHandle::find_by_accessible_label(ui, "Reset all keys")
             .next()
@@ -196,7 +196,7 @@ fn keyboard_controls(ui: &AppWindow) {
         showing: true,
         readable: true,
         keys: ModelRc::new(VecModel::from(
-            "<>v^TGFHXCASZIKJL\r"
+            "<>v^TGFHXCASZIKJL\rD"
                 .chars()
                 .map(|k| k.to_string())
                 .chain(["Tab", "F8", "F2", "F1", "F9", "F10", "F11", "F7", "F3"].map(String::from))
@@ -279,14 +279,17 @@ fn keyboard_controls(ui: &AppWindow) {
     within_scroll(ui, "KeyboardPanel", "Start · Enter");
     route(vec![Activate]);
     assert_eq!(last.take(), Some((KeyboardAction::Choose, 17)));
+    route(vec![Next]);
+    settle();
+    within_scroll(ui, "KeyboardPanel", "Half tilt · D");
     // The speed keys follow the game controls and take other keys.
     route(vec![Next]);
     settle();
     within_scroll(ui, "KeyboardPanel", "Fast-forward · Tab");
     inside(ui, "Slow motion · F8");
     route(vec![Activate]);
-    assert_eq!(last.take(), Some((KeyboardAction::Choose, 18)));
-    editor.capture = 19;
+    assert_eq!(last.take(), Some((KeyboardAction::Choose, 19)));
+    editor.capture = 20;
     ui.set_keyboard(editor.clone());
     inside(ui, "Cancel");
     let prompt = button(ui, "Cancel").accessible_description().unwrap();
@@ -2522,6 +2525,7 @@ fn quick_state_keys_and_notice() {
     assert_eq!(tap(Key::F2), [], "a busy game takes no quick keys");
     assert_eq!(tap(Key::F10), [], "a busy game takes no screenshot key");
     assert_eq!(tap(Key::F3), [], "a busy game keeps its state slot");
+    assert_eq!(tap(Key::F5), [], "a busy game keeps its volume");
     ui.set_screen(playing.clone());
     ui.invoke_focus_game();
     settle();
@@ -2537,6 +2541,24 @@ fn quick_state_keys_and_notice() {
     ] {
         app::menu::navigate(&ui, Phase::Playing, Pending::None, vec![command]);
         assert_eq!(seen.take(), [intent]);
+    }
+    // The volume follows a held key. A held mute key mutes once.
+    let volume = [
+        (Key::F4, Intent::Mute, 1),
+        (Key::F5, Intent::Quieter, 3),
+        (Key::F6, Intent::Louder, 3),
+    ];
+    for (key, intent, times) in volume {
+        let text = slint::SharedString::from(key);
+        for event in [
+            WindowEvent::KeyPressed { text: text.clone() },
+            WindowEvent::KeyPressRepeated { text: text.clone() },
+            WindowEvent::KeyPressRepeated { text: text.clone() },
+            WindowEvent::KeyReleased { text },
+        ] {
+            ui.window().dispatch_event(event);
+        }
+        assert_eq!(seen.take(), vec![intent; times]);
     }
     // A notice reads over the game.
     ui.set_screen(Screen {
@@ -2555,6 +2577,23 @@ fn quick_state_keys_and_notice() {
     assert_eq!(tap(Key::F2), [Intent::QuickSave]);
     assert_eq!(tap(Key::F10), [Intent::Screenshot]);
     assert_eq!(tap(Key::F3), [Intent::NextSlot]);
+    for (key, intent, _) in volume {
+        assert_eq!(tap(key), [intent]);
+    }
+    for (level, muted, caption) in [
+        (100, false, "Volume · 100%"),
+        (0, false, "Volume · 0%"),
+        (30, true, "Volume · Muted"),
+    ] {
+        ui.set_screen(Screen {
+            volume: level,
+            muted,
+            ..paused.clone()
+        });
+        settle();
+        button(&ui, caption).invoke_accessible_default_action();
+        assert_eq!(seen.take(), [Intent::Volume]);
+    }
     // The pause before a quick load shows no menu.
     ui.set_screen(Screen {
         quick: true,
@@ -2573,8 +2612,10 @@ fn quick_state_keys_and_notice() {
     guide.showing = true;
     guide.controls = true;
     guide.keys = slint::ModelRc::new(slint::VecModel::from(
-        std::iter::repeat_n("", 20)
-            .chain(["F2", "F1", "F9", "F10", "F11", "F7", "F3"])
+        std::iter::repeat_n("", 18)
+            .chain([
+                "<", "Tab", "F8", "F2", "F1", "F9", "F10", "F11", "F7", "F3", "F4", "F5", "F6",
+            ])
             .map(slint::SharedString::from)
             .collect::<Vec<_>>(),
     ));
@@ -2585,6 +2626,14 @@ fn quick_state_keys_and_notice() {
         &ui,
         "Press F2 to quick save or F1 to quick load. A quick save replaces the state in the current slot without asking. F3 changes the slot."
     ));
+    for line in [
+        "F11 or Alt+Enter switches fullscreen.",
+        "Hold Left with the stick keys to tilt the stick only half way, for example to walk.",
+        "Hold Tab to fast-forward or F8 for slow motion. Press Shift with either key to toggle it.",
+        "Hold F7 as the GameShark button. Only cheats made for that button use it.",
+    ] {
+        assert!(shown(&ui, line), "{line}");
+    }
     assert!(shown(
         &ui,
         "To quick save or load during frame advance or while running until a Pak change, pause first."
@@ -2593,9 +2642,14 @@ fn quick_state_keys_and_notice() {
         &ui,
         "Press F9 to hold the game, then F9 for each video field. Saves still apply. Pause and choose Resume to play normally. Frame advance is unavailable while running until a Pak change."
     ));
+    assert!(shown(
+        &ui,
+        "Press F5 for quieter, F6 for louder or F4 to mute. Only this computer’s sound changes."
+    ));
     assert_eq!(tap(Key::F2), []);
     assert_eq!(tap(Key::F1), []);
     assert_eq!(tap(Key::F10), []);
+    assert_eq!(tap(Key::F4), []);
     app::menu::navigate(
         &ui,
         Phase::Paused,
@@ -4203,5 +4257,128 @@ fn recent_games_on_home() {
     assert_eq!(
         std::fs::read(profile.join("recent.bin")).unwrap(),
         b"damaged"
+    );
+}
+
+#[test]
+fn update_row_on_home() {
+    i_slint_backend_testing::init_no_event_loop();
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = asked.clone();
+    ui.on_check_updates(move || count.set(count.get() + 1));
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let pages = opened.clone();
+    ui.on_open_page(move |page| {
+        pages.borrow_mut().push(page.to_string());
+        true
+    });
+    ui.show().unwrap();
+    settle();
+    button(&ui, "Check for updates").invoke_accessible_default_action();
+    assert_eq!(asked.get(), 1);
+
+    let view = |step, page: &str| UpdateView {
+        step,
+        newest: "0.1.0-preview.15".into(),
+        own: "0.1.0-preview.14".into(),
+        page: page.into(),
+    };
+    let page = "https://github.com/boburning/pinch64/releases/tag/v0.1.0-preview.15";
+    let open = "Open the page of 0.1.0-preview.15…";
+    for (step, page, caption, text) in [
+        (UpdateStep::Asking, "", "Checking for updates…", ""),
+        (
+            UpdateStep::Newer,
+            page,
+            open,
+            "0.1.0-preview.15 is out. You have 0.1.0-preview.14.",
+        ),
+        (
+            UpdateStep::Unpublished,
+            page,
+            open,
+            "The newest release is 0.1.0-preview.15. This Pinch64 isn’t one of the published builds.",
+        ),
+        (
+            UpdateStep::Newest,
+            "",
+            "Check for updates",
+            "You have the newest release, 0.1.0-preview.15.",
+        ),
+        (
+            UpdateStep::Failed,
+            "",
+            "Check for updates",
+            "Couldn’t get an answer from GitHub. Check your internet connection, or try again later.",
+        ),
+    ] {
+        ui.set_updates(view(step, page));
+        settle();
+        let row = button(&ui, caption);
+        // A second voice beside the announcement.
+        assert_eq!(row.accessible_description().unwrap(), "");
+        if !text.is_empty() {
+            let shown = ElementHandle::find_by_accessible_label(&ui, text).count();
+            assert_eq!(shown, 2, "{text}");
+        }
+        // Only a release worth a visit is opened, and it isn't asked for.
+        asked.set(0);
+        row.invoke_accessible_default_action();
+        assert_eq!(asked.get(), i32::from(page.is_empty()), "{caption}");
+        let expected: &[&str] = if page.is_empty() { &[] } else { &[page] };
+        assert_eq!(opened.take(), expected, "{caption}");
+    }
+
+    // Home still shows the answer after a game, but doesn't say it again.
+    let count = |text: &str| ElementHandle::find_by_accessible_label(&ui, text).count();
+    let failed =
+        "Couldn’t get an answer from GitHub. Check your internet connection, or try again later.";
+    let screen = |home| Screen {
+        home,
+        playing: !home,
+        ..Default::default()
+    };
+    ui.set_updates(view(UpdateStep::Failed, ""));
+    for (home, shown) in [(false, 0), (true, 1)] {
+        ui.set_screen(screen(home));
+        settle();
+        assert_eq!(count(failed), shown);
+    }
+
+    // An answer that comes during a game isn't said over it.
+    ui.set_updates(view(UpdateStep::Asking, ""));
+    ui.set_screen(screen(false));
+    settle();
+    ui.set_updates(view(UpdateStep::Failed, ""));
+    settle();
+    assert_eq!(count(failed), 0);
+    ui.set_screen(screen(true));
+    settle();
+    assert_eq!(count(failed), 1);
+
+    // Without a browser, the page's address is there until Home is left.
+    ui.on_open_page(|_| false);
+    ui.set_updates(view(UpdateStep::Newer, page));
+    settle();
+    button(&ui, open).invoke_accessible_default_action();
+    settle();
+    let unopened = format!("Couldn’t open your browser. The page is {page}");
+    assert_eq!(count(&unopened), 2);
+    ui.set_screen(screen(false));
+    settle();
+    ui.set_screen(screen(true));
+    settle();
+    assert_eq!(count(&unopened), 0);
+    assert_eq!(
+        count("0.1.0-preview.15 is out. You have 0.1.0-preview.14."),
+        1
     );
 }

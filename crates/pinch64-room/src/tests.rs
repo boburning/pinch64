@@ -910,7 +910,7 @@ fn a_datagram_no_player_sends_ends_the_link() {
             let mut answers = vec![0; 4 + 1 + text.len() + 4 + 1];
             receive.read_exact(&mut answers).await.unwrap();
             // A head and one byte more.
-            connection.send_datagram(vec![1; 10].into()).unwrap();
+            connection.send_datagram(vec![1; 12].into()).unwrap();
             connection.closed().await
         })
     });
@@ -1106,14 +1106,20 @@ fn a_guest_who_does_not_hear_the_answer_comes_back_again() {
 fn both_players_know_how_the_other_one_is_doing() {
     let (cable, mut ours, mut theirs) = cabled();
     assert_eq!((ours.their_load(), theirs.their_load()), (None, None));
+    assert_eq!((ours.their_margin(), theirs.their_margin()), (None, None));
     ours.set_load(40);
     theirs.set_load(130);
+    ours.set_margin(Some(-30));
     for request in 0..4 {
         both(&mut ours, &mut theirs, request);
     }
     assert_eq!(
         (ours.their_load(), theirs.their_load()),
         (Some(130), Some(40))
+    );
+    assert_eq!(
+        (ours.their_margin(), theirs.their_margin()),
+        (None, Some(-30))
     );
     let near = ours.take_round_trip().unwrap();
     assert!(near < Duration::from_millis(50), "{near:?}");
@@ -1138,6 +1144,38 @@ fn both_players_know_how_the_other_one_is_doing() {
     ours.submit(pads);
     std::thread::sleep(Duration::from_millis(300));
     assert!(!ours.flushed() && !ours.away());
+}
+
+/// The margin is that of the entry which the taken request needs.
+#[test]
+fn a_player_knows_how_early_the_controllers_were_there() {
+    let (_cable, mut ours, mut theirs) = cabled();
+    ours.submit(Default::default());
+    ours.take(SOON).unwrap();
+    assert_eq!(ours.margin(), None, "the first requests need none");
+    assert_eq!(step(&mut theirs, 0), expected(0, 2));
+    for request in 1..4 {
+        both(&mut ours, &mut theirs, request);
+    }
+    // Requests 4 and 5 need what the other player gave at 2 and 3. It hears
+    // that both are here before the time runs.
+    let begun = Instant::now();
+    while !theirs.flushed() {
+        assert!(begun.elapsed() < SOON);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(60));
+    for _ in 4..6 {
+        ours.submit(Default::default());
+        ours.take(SOON).unwrap();
+        let early = ours.margin().unwrap();
+        assert!((60.0..1e4).contains(&early), "{early}");
+    }
+    ours.submit(Default::default());
+    assert_eq!(ours.take(Duration::from_millis(60)), None);
+    theirs.submit(Default::default());
+    ours.take(SOON).unwrap();
+    assert!(ours.margin().unwrap() <= -60.);
 }
 
 /// Either player can go on alone. The other one's program can have ended

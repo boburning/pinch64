@@ -16,9 +16,17 @@ The AppImage needs host FUSE support and `fusermount3`. If those are unavailable
 choose the Linux tar archive; it contains the same player. Source archives and
 debug symbols are separate downloads for developers and are not needed to play.
 
-Use an x64 desktop and a graphics driver with Vulkan support. On Linux,
-install the system Vulkan loader, fonts and Fontconfig. Use X11 or XWayland
-and a working desktop file portal for the game picker.
+Use an x64 desktop and a graphics driver with Vulkan support. On Linux use a
+system with glibc 2.38 or newer, such as Ubuntu 24.04, Debian 13 or Fedora 39.
+On an older one the player ends at once, and only a terminal shows a message
+about `GLIBC_2.38`. Use X11 or XWayland and a working desktop file portal for
+the game picker. A desktop system usually has the other libraries. On a small
+one, install these and your graphics card's Vulkan driver:
+
+- Debian and Ubuntu: `libvulkan1 fontconfig fonts-dejavu-core libx11-6 libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0`
+- Fedora: `vulkan-loader fontconfig dejavu-sans-fonts libX11 libX11-xcb libXcursor libXi libxkbcommon-x11`
+
+Mesa's drivers for AMD, Intel and others are in `mesa-vulkan-drivers`.
 
 For the first run, choose a **new** writable profile folder. Run the
 command for your download from its folder. You can append the
@@ -64,6 +72,18 @@ or Deflate, or a 7z file with LZMA2, LZMA or Copy, without a password. If it
 contains several games, choose the entry you want. Check
 its row, revision and digest if names repeat. Escape cancels the choice.
 
+To cancel a normal launch, press Escape or choose **Cancel** on the
+**Opening game…** screen. Check that Home returns. Play can start
+before the screen changes, so Escape may pause the game instead.
+Choose **End game** from the pause menu to stop. This won't undo
+changes to the cartridge save or a shared Controller Pak.
+
+To check a game before it runs, choose **Game setup…** on Home, then
+use **Open paused…** to select the file. A cancelled load or archive
+choice here takes you back to Game setup. To leave without playing, wait
+for **Paused** and choose **End game**. Pressing Escape at the pause
+menu can start play.
+
 Controller 1 starts with the keyboard. Use the arrows for the stick and
 X, C, Z and Enter for A, B, Z and Start. Press Escape to pause. Choose
 **Resume** to continue or **End game** to return Home.
@@ -78,9 +98,23 @@ To try an upgrade with existing progress, close the player and work with
 a separate copy of the whole profile. Keep `saves`, `paks`, settings and
 history together. A shared Controller Pak may hold saves for several games.
 
+Save in the game before you upgrade. If the new version refuses an old
+state or stops offering **Continue where you left off**, use the game's
+own saves to pick up where you last saved.
+
+**Quick save** (F2 by default) replaces the selected state without asking,
+even if it couldn't load. To keep your old states, pause and open
+**Game progress…**. Choose **State slot** to cycle through the five slots.
+Use **Save state** in an **Empty** slot. If all five are full, save in the
+game until you're ready to replace a state.
+
 If a write fails, pause and check the message. Check free space and close
 any other window using that profile. Keep both copies if the data differs.
 Forcing the player to exit can lose pending writes.
+
+To see whether a newer version is out, choose **Check for updates** on Home.
+Only then does Pinch64 ask GitHub. It can open the page of the newer release
+in your browser, and downloads or installs nothing itself.
 
 ## If the player won't start
 
@@ -89,8 +123,7 @@ Forcing the player to exit can lose pending writes.
   DLLs. Previews are unsigned. If your system blocks one, leave the
   protection in place.
 - On Linux, start the player in a terminal on the graphical desktop. If a
-  library is missing, use your distribution's package manager. X11 needs
-  the xkbcommon X11 library. If the picker is unavailable, check the
+  library is missing, install it from the list above. If the picker is unavailable, check the
   session's desktop portal and its file chooser or pass a game on the
   command line.
 

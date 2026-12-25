@@ -143,6 +143,11 @@ impl Machine {
             .code_observer
             .as_ref()
             .is_some_and(|observer| observer.tracks_stores());
+        // The retire record counts at the step (see `retire_record`).
+        let counting_retired = self
+            .code_observer
+            .as_ref()
+            .is_some_and(|observer| observer.retire.is_some());
         let mut idle_probes = poll::Probes::default();
         let mut retired = 0;
         let mut ir_retired = 0;
@@ -267,6 +272,9 @@ impl Machine {
                 !INTEGER_IR && !deferred && !displaced && !watch_pending && !tracking_stores;
             #[cfg(feature = "flat-runtime")]
             let may_batch = may_batch && !self.awaits_flat();
+            // Idle windows still pass at once. Everything that runs code
+            // in a batch stays off, so each instruction passes the step.
+            let may_run = may_batch && !counting_retired;
             // Evaluating every RCP source is costly; skip it when COP0 would
             // ignore the line anyway.
             let rcp_interrupt = self
@@ -290,7 +298,12 @@ impl Machine {
                 break ExecutionExit::InterruptDelivered;
             }
             #[cfg(feature = "flat-runtime")]
-            if self.flat.is_some() && !INTEGER_IR && !NATIVE && !tracking_stores {
+            if self.flat.is_some()
+                && !INTEGER_IR
+                && !NATIVE
+                && !tracking_stores
+                && !counting_retired
+            {
                 if self.try_engage_flat() {
                     let (exit, retired) = self.run_flat(&request, retired, true);
                     return self.finish_cpu_request(exit, retired, ir_retired);
@@ -300,7 +313,7 @@ impl Machine {
                 }
             }
             #[cfg(feature = "native-cpu")]
-            let try_block = NATIVE && std::mem::take(&mut block_start) && may_batch;
+            let try_block = NATIVE && std::mem::take(&mut block_start) && may_run;
             if may_batch && idle_probes.take_hint(self) {
                 // A leading RSP has already clocked a bounded window for
                 // a status poll. Self-branches keep their projection path.
@@ -309,6 +322,7 @@ impl Machine {
                 {
                     let (count, exit) = self.retire_active_rsp_idle(&request, retired);
                     retired += count;
+                    self.observe_idle_skip(count);
                     if let Some(exit) = exit {
                         break exit;
                     }
@@ -322,6 +336,7 @@ impl Machine {
                     let skipped = idle_probes.try_skip(self, &request, retired);
                     if skipped != 0 {
                         retired += skipped;
+                        self.observe_idle_skip(skipped);
                         // A NOP prefix may end at a stop or inside the loop.
                         // The observed backedge then no longer describes entry.
                         observed_edge = None;
@@ -331,7 +346,7 @@ impl Machine {
             }
             // Consume the edge even when its target must step. A DMEM
             // wait can retire that target later, outside the step below.
-            let batch_edge = observed_edge.take().filter(|_| may_batch);
+            let batch_edge = observed_edge.take().filter(|_| may_run);
             #[cfg(feature = "native-cpu")]
             if NATIVE
                 && let Some(edge) = batch_edge
@@ -381,8 +396,7 @@ impl Machine {
             };
             #[cfg(not(feature = "native-cpu"))]
             let miss = |_| false;
-            if may_batch
-                && let Some(run) = self.run_resident_until::<NATIVE>(&request, retired, miss)
+            if may_run && let Some(run) = self.run_resident_until::<NATIVE>(&request, retired, miss)
             {
                 retired += run.retired;
                 let completed = match run.completed_slot {
@@ -530,6 +544,15 @@ impl Machine {
         if !DRAW_PENDING && self.code_observer.is_some() {
             self.observe_step();
         }
+        // A pending-draw step has no retire hook. The draw window stays
+        // closed while a retire record is on (`can_extend_pending_draw`).
+        debug_assert!(
+            !DRAW_PENDING
+                || self
+                    .code_observer
+                    .as_ref()
+                    .is_none_or(|observer| observer.retire.is_none())
+        );
         self.stall_accrued = 0;
         let time = self
             .cpu
@@ -743,6 +766,15 @@ impl Machine {
         }
         if !DRAW_PENDING && let Some(observer) = &mut self.code_observer {
             observer.retired(pc.0, instruction);
+            if let Some(retire) = &mut observer.retire {
+                let call = crate::retire_record::call_target(
+                    pc.0,
+                    instruction,
+                    &self.cpu,
+                    retire.link_before,
+                );
+                retire.retired(pc.0 as u32, instruction, call);
+            }
         }
         Ok(Step::Retired { used_ir })
     }
@@ -4312,11 +4344,13 @@ impl Machine {
 
     /// The stepped CPU is about to run the instruction at its PC.
     fn observe_step(&mut self) {
-        if let Some(capture) = self
-            .code_observer
-            .as_mut()
-            .and_then(|observer| observer.capture.as_mut())
-        {
+        let Some(observer) = self.code_observer.as_mut() else {
+            return;
+        };
+        if let Some(retire) = observer.retire.as_mut() {
+            retire.link_before = self.cpu.gpr[31];
+        }
+        if let Some(capture) = observer.capture.as_mut() {
             let pc = self.cpu.pc.0;
             capture.before_step(
                 self.cpu.time,

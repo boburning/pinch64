@@ -3,8 +3,8 @@
 //! Physical gameplay input. Menu shortcuts and text stay with Slint.
 use std::collections::HashMap;
 
-use pinch64_player::SpeedSettings;
 use pinch64_player::speed::{Control, Hotkey};
+use pinch64_player::{KEY_COUNT, SpeedSettings};
 use slint::winit_030::winit::keyboard::{Key, KeyCode, NamedKey};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -106,7 +106,7 @@ impl Keys {
         mods: Mods,
         repeat: bool,
         synthetic: bool,
-        bindings: &[u8; 18],
+        bindings: &[u8; KEY_COUNT],
     ) -> bool {
         use std::collections::hash_map::Entry;
 
@@ -358,7 +358,7 @@ mod tests {
 
     const FAST_FORWARD: KeyCode = Tab;
     const SLOW_MOTION: KeyCode = F8;
-    const DEFAULT: &[u8; 18] = b"<>v^TGFHXCASZIKJL\r";
+    const DEFAULT: &[u8; KEY_COUNT] = b"<>v^TGFHXCASZIKJL\rD";
 
     const FUNCTIONS: [(KeyCode, NamedKey); 12] = [
         (F1, NamedKey::F1),
@@ -389,7 +389,7 @@ mod tests {
             mods: Mods,
             repeat: bool,
             synthetic: bool,
-            bindings: &[u8; 18],
+            bindings: &[u8; KEY_COUNT],
         ) -> bool {
             self.press_mapped(
                 (key, &unremapped(key)),
@@ -786,7 +786,7 @@ mod tests {
     fn rebound_speed_keys_replace_the_defaults_and_never_reach_the_game() {
         let mut keys = Keys::default();
         let settings = SpeedSettings::default()
-            .bind(Control::FastForward, 0xF4)
+            .bind(Control::FastForward, 0xFC)
             .unwrap()
             .bind(Control::SlowMotion, b'`')
             .unwrap();
@@ -812,7 +812,7 @@ mod tests {
             }
         }
         assert!(keys.press_mapped(
-            (F4, &unremapped(F4)),
+            (F12, &unremapped(F12)),
             settings,
             Mods::None,
             false,
@@ -821,7 +821,7 @@ mod tests {
         ));
         assert!(keys.fast_forward());
         assert_eq!(keys.mask(), 0);
-        assert!(keys.release(F4));
+        assert!(keys.release(F12));
         assert!(keys.press_mapped(
             (Backquote, &unremapped(Backquote)),
             settings,

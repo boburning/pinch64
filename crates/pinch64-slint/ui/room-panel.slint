@@ -3,9 +3,10 @@
 import { Announcement } from "announcement.slint";
 import { ActionList, WrappedButton } from "button.slint";
 import { SearchField } from "search-field.slint";
+import { VolumeText } from "screen.slint";
 import { Theme } from "theme.slint";
 
-export enum RoomAction { show, back, host, here, there, cheats, start, internet, use-internet, no-internet, find, knock, join, let-in, turn-away, resume, alone, restart, gamepads, copy, end, stay }
+export enum RoomAction { show, back, host, here, there, cheats, start, internet, use-internet, no-internet, find, knock, join, let-in, turn-away, resume, alone, restart, gamepads, volume, copy, end, stay }
 export enum RoomBegin { together, save, beginning }
 // What slows a game with another player down.
 export enum RoomSlow { here, there, both, link, unknown }
@@ -626,6 +627,9 @@ export component RoomMenu inherits Frame {
     // How to get a lost gamepad back.
     in property <string> reconnect;
     in property <bool> enabled;
+    // Only for this computer.
+    in property <int> volume;
+    in property <bool> muted;
     callback action(RoomAction, string);
     out property <length> content-height: rows.preferred-height;
 
@@ -683,7 +687,9 @@ export component RoomMenu inherits Frame {
             reason := Line {
                 text: root.losing ? RoomMessages.losing
                     : root.status != "" ? root.status
-                    : root.stopped ? ""
+                    // Only the last write kept it.
+                    : root.stopped && root.room.unkept ? @tr("The room is closed, so the game can’t go on.")
+                    : root.stopped ? @tr("The room is closed, and the progress of your game is saved.")
                     : root.asking && root.room.departed ? @tr("The game starts again from the beginning.")
                     : root.asking ? @tr("The game starts again from the beginning for everyone.")
                     : root.room.departed ? @tr("The other player is gone. You can keep playing without them.")
@@ -793,6 +799,14 @@ export component RoomMenu inherits Frame {
                 enabled: root.enabled && root.room.paused;
                 init => { if (root.return-to-gamepads) { self.focus(); } }
                 clicked => { root.action(RoomAction.gamepads, ""); }
+            }
+            if !root.stopped && !root.question && !root.away : Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                caption: VolumeText.row(root.volume, root.muted);
+                description: @tr("Only on this computer.");
+                enabled: root.enabled;
+                clicked => { root.action(RoomAction.volume, ""); }
             }
             if root.room.keeps && root.room.copied != "" && !root.question : Line {
                 text: root.room.copied;

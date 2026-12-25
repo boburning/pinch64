@@ -32,6 +32,9 @@ concurrency:
 jobs:
   scope:
     name: Select native checks
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -45,8 +48,9 @@ jobs:
           fetch-depth: 2
       - name: Select native checks
         id: scope
-        # A failed or missing decision cannot opt out. Main, scheduled and
-        # manual runs always exercise the full integration baseline.
+        # Only an eligible main push looks up its parent's verified CI.
+        env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: python3 -I tools/ci/select_checks.py
 
   checks:
@@ -236,6 +240,19 @@ jobs:
           cargo test --locked -p pinch64-slint
       - name: Run the standalone player service tests without Slint
         run: cargo test --locked -p pinch64-player --lib
+      - name: End a room on a full disk
+        # Real ENOSPC in the last write. The test fills a dedicated, empty
+        # 1 MiB tmpfs.
+        shell: bash
+        run: |
+          small="$RUNNER_TEMP/small-room"
+          mkdir "$small"
+          sudo mount -t tmpfs -o "size=1m,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs "$small"
+          trap 'sudo umount "$small"' EXIT
+          name=player::room_tests::a_room_stays_open_if_a_full_disk_is_found_as_it_ends
+          PINCH64_SMALL_TMPFS="$small" cargo test --locked -p pinch64-player --lib "$name" -- --ignored --exact \
+            | tee "$RUNNER_TEMP/small-room.log"
+          grep -Fx "test $name ... ok" "$RUNNER_TEMP/small-room.log"
       - name: Show the effective SDL configuration
         shell: bash
         run: |

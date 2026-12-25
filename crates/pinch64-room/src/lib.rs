@@ -535,6 +535,8 @@ impl Guest {
 pub struct Room {
     link: Link,
     witness: Witness,
+    /// When this player submitted last.
+    submitted: Option<Instant>,
 }
 
 impl Room {
@@ -542,6 +544,7 @@ impl Room {
         Self {
             link,
             witness: Witness::default(),
+            submitted: None,
         }
     }
 
@@ -553,6 +556,7 @@ impl Room {
     /// Before the last request's controllers were taken.
     pub fn submit(&mut self, ports: [ControllerState; 4]) {
         let check = self.witness.check();
+        self.submitted = Some(Instant::now());
         self.link.with(|ledger| ledger.submit(ports, check));
         self.link.wake();
     }
@@ -652,6 +656,27 @@ impl Room {
             .with(|ledger| (ledger.their_load != 0).then_some(ledger.their_load))
     }
 
+    /// How many milliseconds before this player's last [`submit`](Self::submit)
+    /// the other's controllers for the request taken since then were here, or
+    /// less than 0 if they came later. The first `delay` requests need none.
+    pub fn margin(&self) -> Option<f64> {
+        let needed = self.submitted?;
+        let arrival = self.link.with(|ledger| ledger.arrival)?;
+        let late = arrival.saturating_duration_since(needed);
+        Some((needed.saturating_duration_since(arrival).as_secs_f64() - late.as_secs_f64()) * 1e3)
+    }
+
+    /// Tell the other player what [`margin`](Self::margin) lately was in
+    /// whole milliseconds, if that is known.
+    pub fn set_margin(&mut self, margin: Option<i16>) {
+        self.link.with(|ledger| ledger.margin = margin);
+    }
+
+    /// The same of the other player, once it said so.
+    pub fn their_margin(&self) -> Option<i16> {
+        self.link.with(|ledger| ledger.their_margin)
+    }
+
     /// Whether the other player has every controller of this one's. If this
     /// player still waits for it, its computer is behind and not the link.
     pub fn flushed(&self) -> bool {
@@ -679,13 +704,19 @@ impl Room {
         self.link.go_on();
     }
 
-    /// Leave once the other player holds every entry of this one's, its
-    /// link is cut, or after two seconds. Returns what [`agreed`](Self::agreed) is by then.
-    pub fn leave(self) -> u32 {
+    /// Stand still until the other player holds every entry of this one's, its
+    /// link is cut, or for two seconds. Returns what [`agreed`](Self::agreed) is by then.
+    /// The room stays open.
+    pub fn settle(&self) -> u32 {
         self.link
             .wait_for(Instant::now() + Duration::from_secs(2), |ledger| {
                 (ledger.away || ledger.flushed()).then_some(())
             });
         self.agreed()
+    }
+
+    /// Leave once it [settled](Self::settle), and return the same.
+    pub fn leave(self) -> u32 {
+        self.settle()
     }
 }

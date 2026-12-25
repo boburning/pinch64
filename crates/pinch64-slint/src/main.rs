@@ -3,6 +3,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod app;
+mod awake;
 mod contrast;
 #[cfg(all(test, slint_inspection))]
 mod contrast_tests;
@@ -14,6 +15,7 @@ mod report;
 mod startup;
 #[cfg(all(test, slint_inspection))]
 mod surface_tests;
+mod updates;
 mod video;
 
 use std::process::ExitCode;

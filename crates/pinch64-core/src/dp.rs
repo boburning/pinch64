@@ -1359,11 +1359,12 @@ impl crate::Machine {
         if self.flat_engaged() {
             return false;
         }
-        // Store tracking and code capture observe only the run loop's steps.
+        // Store tracking, code capture and the retire record observe only
+        // the run loop's steps.
         if self
             .code_observer
             .as_ref()
-            .is_some_and(|observer| observer.tracks_stores())
+            .is_some_and(|observer| observer.tracks_stores() || observer.retire.is_some())
         {
             return false;
         }

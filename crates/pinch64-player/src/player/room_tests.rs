@@ -1020,6 +1020,13 @@ fn the_host_keeps_the_progress_for_the_next_room() {
     assert_eq!(ours.len() - first, 16);
     let unkept = |view: &Observation| view.room.as_ref().unwrap().unkept;
     until(&mut host, unkept);
+    // Nor does the end lose it then.
+    assert!(host.request(Action::Return {
+        discard_programming: false
+    }));
+    let view = until(&mut host, |view| view.pending == Pending::None);
+    assert_eq!(view.phase, Phase::Interrupted);
+    assert_eq!(view.room.unwrap().refused_ends, 1);
     std::fs::remove_dir(&file).unwrap();
     std::fs::rename(&aside, &file).unwrap();
     until(&mut host, |view| !unkept(view));
@@ -1068,6 +1075,11 @@ fn pak_game() -> Vec<u8> {
 
 /// Controller 1's Controller Pak once exactly these requests ran.
 fn plain_pak(game: &Path, trace: &[(Ports, Option<[u8; 32]>)], pak: &[u8]) -> Vec<u8> {
+    plain_paks(game, trace, pak).pop().unwrap()
+}
+
+/// The same after each of these requests, from before the first.
+fn plain_paks(game: &Path, trace: &[(Ports, Option<[u8; 32]>)], pak: &[u8]) -> Vec<Vec<u8>> {
     let hardware = LaunchHardware {
         expansion_pak: true,
         ..LaunchHardware::default()
@@ -1076,13 +1088,15 @@ fn plain_pak(game: &Path, trace: &[(Ports, Option<[u8; 32]>)], pak: &[u8]) -> Ve
     let bytes = std::fs::read(game).unwrap();
     let mut plain =
         CartridgeSession::boot_with_accessory(bytes, None, hardware, Some(pak)).unwrap();
+    let mut paks = vec![plain.controller_pak().unwrap().to_vec()];
     for (ports, state) in trace {
         plain.run_field_with_ports(*ports);
         if let Some(state) = state {
             assert_eq!(plain.machine().state_digest(), *state);
         }
+        paks.push(plain.controller_pak().unwrap().to_vec());
     }
-    plain.controller_pak().unwrap().to_vec()
+    paks
 }
 
 #[test]
@@ -1252,11 +1266,345 @@ fn a_room_replaces_only_the_progress_it_adds_to() {
     assert!(!unkept(&guest.observe(false)));
     end(&mut guest);
     assert!(host.request(Action::Return {
-        discard_programming: false
+        discard_programming: true
     }));
     let view = until(&mut host, |view| view.pending == Pending::None);
     assert_eq!(view.problem, Problem::Room(RoomProblem::NotKept));
     assert_eq!(std::fs::read(&kept).unwrap(), b"somebody else's");
+}
+
+/// Where a room in `profile` keeps the Controller Pak of [`pak_game`].
+fn pak_file(profile: &Path) -> PathBuf {
+    let digest = CartridgeImage::from_bytes(pak_game()).unwrap().sha256();
+    let name = digest.map(|byte| format!("{byte:02x}")).concat();
+    profile.join(format!("together/{name}-pak.mpk"))
+}
+
+/// End rooms whose Controller Pak can't be written while `blocked` holds, and
+/// where no write failed before. `last` is where the last good file is then.
+fn end_rooms_that_cannot_save(profile: &Path, last: &Path, blocked: &dyn Fn(bool)) {
+    let folder = tempfile::tempdir().unwrap();
+    let game = folder.path().join("pak.z64");
+    std::fs::write(&game, pak_game()).unwrap();
+    let file = pak_file(profile);
+    let mut good = None;
+    let give_up = |player: &mut Player, gives_up| {
+        assert!(player.request(Action::Return {
+            discard_programming: gives_up
+        }));
+        until(player, |view| view.pending == Pending::None)
+    };
+    for how in ["saved", "together", "left", "cut", "given up"] {
+        let plan = RoomPlan::Host {
+            addresses: vec![Ipv4Addr::LOCALHOST.into()],
+            ports: ONE_EACH,
+            delay: 2,
+            fit_delay: false,
+            nearby: false,
+            internet: None,
+            progress: Some(RoomProgress {
+                profile: profile.to_owned(),
+                start: RoomStart::Together,
+            }),
+        };
+        let mut host = open(&game, plan);
+        let (invite, cut) = behind_a_switch(&invitation(&mut host));
+        let mut guest = open(&game, RoomPlan::Join(invite));
+        until_ran(&host, 30);
+        let Some(start) = good.clone() else {
+            // Nothing is in the way, and the end writes what is new.
+            assert!(!file.exists());
+            end(&mut host);
+            end(&mut guest);
+            good = Some(std::fs::read(&file).unwrap());
+            continue;
+        };
+        let room = |view: &Observation| view.room.clone().unwrap();
+        if how == "left" {
+            end(&mut guest);
+            until(&mut host, |view| room(view).departed.is_some());
+            let ran = requests(&host);
+            until_ran(&host, ran + 10);
+        }
+        // Whatever a wait wrote until now is good.
+        let before = std::fs::read(&file).unwrap();
+        // The game writes in every request, so some of it is not there yet.
+        blocked(true);
+        if how == "cut" {
+            cut.both.store(true, Ordering::Relaxed);
+        } else {
+            assert!(!room(&host.observe(false)).unkept, "{how}: told early");
+        }
+        if how == "given up" {
+            let view = give_up(&mut host, true);
+            let lost = Problem::Room(RoomProblem::NotKept);
+            assert_eq!((view.phase, view.problem), (Phase::Home, lost));
+            assert_eq!(std::fs::read(last).unwrap(), before);
+            blocked(false);
+            end(&mut guest);
+            assert_eq!(std::fs::read(&file).unwrap(), before);
+            continue;
+        }
+        for times in 1..=2 {
+            let view = give_up(&mut host, false);
+            assert_ne!(view.phase, Phase::Home, "{how}");
+            assert_eq!(view.problem, Problem::None);
+            assert!(room(&view).unkept);
+            assert_eq!(room(&view).refused_ends, times);
+            assert_eq!(std::fs::read(last).unwrap(), before);
+        }
+        // The game stands for whoever is left, so that this player can choose.
+        if how == "cut" {
+            until(&mut host, |view| room(view).away);
+        } else {
+            until(&mut host, |view| view.phase == Phase::Paused);
+        }
+        let ours = trace(&host);
+        let theirs = requests(&guest);
+        blocked(false);
+        end(&mut host);
+        let now = std::fs::read(&file).unwrap();
+        assert_ne!(now, before, "{how}");
+        // It is what the game had saved after a request that both ran, or
+        // that this one ran alone.
+        let both = match how {
+            "left" => ours.len(),
+            _ => theirs.min(ours.len()),
+        };
+        let paks = plain_paks(&game, &ours[..both], &start);
+        assert!(paks[both - 4..].contains(&now), "{how}");
+        if how != "left" {
+            end(&mut guest);
+        }
+        good = Some(now);
+    }
+}
+
+#[test]
+fn a_room_stays_open_if_its_first_write_fails_as_it_ends() {
+    let table = Table::new();
+    let profile = table.folder.path().join("profile");
+    let file = pak_file(&profile);
+    let aside = file.with_extension("aside");
+    end_rooms_that_cannot_save(&profile, &aside, &|block| {
+        if block {
+            std::fs::rename(&file, &aside).unwrap();
+            std::fs::create_dir(&file).unwrap();
+        } else {
+            std::fs::remove_dir(&file).unwrap();
+            std::fs::rename(&aside, &file).unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_resume_while_an_end_fails_does_not_undo_its_pause() {
+    let table = Table::new();
+    let profile = table.folder.path().join("profile");
+    let game = table.folder.path().join("pak.z64");
+    std::fs::write(&game, pak_game()).unwrap();
+    let plan = RoomPlan::Host {
+        addresses: vec![Ipv4Addr::LOCALHOST.into()],
+        ports: ONE_EACH,
+        delay: 2,
+        fit_delay: false,
+        nearby: false,
+        internet: None,
+        progress: Some(RoomProgress {
+            profile: profile.clone(),
+            start: RoomStart::Together,
+        }),
+    };
+    let mut host = open(&game, plan);
+    let invite = invitation(&mut host);
+    // Something else is in its place.
+    let file = pak_file(&profile);
+    std::fs::create_dir(&file).unwrap();
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    until_ran(&host, 20);
+    assert!(guest.request(Action::Pause));
+    for player in [&mut host, &mut guest] {
+        until(player, |view| view.phase == Phase::Paused);
+    }
+    host.exchange.refuses_late.store(300, Ordering::Relaxed);
+    assert!(host.request(Action::Return {
+        discard_programming: false
+    }));
+    assert!(guest.request(Action::Resume));
+    let view = until(&mut host, |view| view.pending == Pending::None);
+    assert_eq!(view.room.unwrap().refused_ends, 1);
+    // The resume counts, and then both stand again until somebody goes on.
+    for player in [&mut host, &mut guest] {
+        until(player, |view| {
+            let room = view.room.as_ref().unwrap();
+            view.phase == Phase::Paused && room.pauses == 1 && room.paused.is_some()
+        });
+    }
+    let stands = requests(&host);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(requests(&host), stands);
+    assert!(host.request(Action::Resume));
+    until_ran(&host, stands + 5);
+    std::fs::remove_dir(&file).unwrap();
+    end(&mut host);
+    end(&mut guest);
+    assert!(file.is_file());
+}
+
+/// What the other player confirms only after the first write at the end is
+/// written as the room closes. The game is still there if that fails.
+#[test]
+fn a_game_stays_if_its_last_write_fails_as_the_room_closes() {
+    let table = Table::new();
+    let profile = table.folder.path().join("profile");
+    let game = table.folder.path().join("pak.z64");
+    std::fs::write(&game, pak_game()).unwrap();
+    let file = pak_file(&profile);
+    let aside = file.with_extension("aside");
+    let give_up = |player: &mut Player, gives_up| {
+        assert!(player.request(Action::Return {
+            discard_programming: gives_up
+        }));
+        until(player, |view| view.pending == Pending::None)
+    };
+    for then in ["silent", "saved", "given up", "stopped"] {
+        let plan = RoomPlan::Host {
+            addresses: vec![Ipv4Addr::LOCALHOST.into()],
+            ports: ONE_EACH,
+            delay: 4,
+            fit_delay: false,
+            nearby: false,
+            internet: None,
+            progress: Some(RoomProgress {
+                profile: profile.clone(),
+                start: RoomStart::Beginning,
+            }),
+        };
+        let mut host = open(&game, plan);
+        let (invite, cut) = behind_a_switch(&invitation(&mut host));
+        let mut guest = open(&game, RoomPlan::Join(invite));
+        until_ran(&host, 20);
+        // The host runs what it has the controllers for, and hears no more.
+        loop {
+            cut.to_host.store(true, Ordering::Relaxed);
+            let view = until(&mut host, |view| view.room.as_ref().unwrap().waiting);
+            if !view.room.unwrap().behind {
+                break;
+            }
+            // It heard already that the guest has everything, as on a busy
+            // computer. Then nothing is left to confirm.
+            cut.to_host.store(false, Ordering::Relaxed);
+            let ran = requests(&host);
+            until_ran(&host, ran + 10);
+        }
+        let ours = trace(&host);
+        assert!(host.request(Action::Return {
+            discard_programming: false
+        }));
+        let begun = Instant::now();
+        while !host.exchange.closes.load(Ordering::Relaxed) {
+            assert!(begun.elapsed() < Duration::from_secs(20), "it stays open");
+            thread::sleep(Duration::from_millis(2));
+        }
+        let first = std::fs::read(&file).unwrap();
+        if then == "silent" {
+            // Only this machine is known to have run the rest.
+            let view = until(&mut host, |view| view.pending == Pending::None);
+            assert_eq!((view.phase, view.problem), (Phase::Home, Problem::None));
+            assert_eq!(std::fs::read(&file).unwrap(), first);
+            let paks = plain_paks(&game, &ours, &first_pak(&first));
+            assert_ne!(*paks.last().unwrap(), first);
+            cut.to_host.store(false, Ordering::Relaxed);
+            end(&mut guest);
+            continue;
+        }
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        cut.to_host.store(false, Ordering::Relaxed);
+
+        let view = until(&mut host, |view| view.pending == Pending::None);
+        assert_eq!(
+            (view.phase, view.problem),
+            (Phase::Interrupted, Problem::None)
+        );
+        let room = view.room.unwrap();
+        assert!(room.unkept && !room.waiting && room.refused_ends == 1);
+        assert_eq!(std::fs::read(&aside).unwrap(), first);
+        until(&mut guest, |view| {
+            view.room.as_ref().unwrap().departed.is_some()
+        });
+        end(&mut guest);
+        let unblock = || {
+            std::fs::remove_dir(&file).unwrap();
+            std::fs::rename(&aside, &file).unwrap();
+        };
+        match then {
+            "saved" => {
+                let view = give_up(&mut host, false);
+                assert_eq!(view.phase, Phase::Interrupted);
+                assert_eq!(view.room.unwrap().refused_ends, 2);
+                unblock();
+                // It is also tried again meanwhile.
+                until(&mut host, |view| !view.room.as_ref().unwrap().unkept);
+                let last = std::fs::read(&file).unwrap();
+                assert_ne!(last, first);
+                end(&mut host);
+                assert_eq!(std::fs::read(&file).unwrap(), last);
+                // What was confirmed late is in it.
+                let paks = plain_paks(&game, &ours, &first_pak(&first));
+                let at = |pak: &[u8]| paks.iter().rposition(|it| it == pak).unwrap();
+                assert!(at(&first) < at(&last), "{} {}", at(&first), at(&last));
+            }
+            "given up" => {
+                let view = give_up(&mut host, true);
+                let lost = Problem::Room(RoomProblem::NotKept);
+                assert_eq!((view.phase, view.problem), (Phase::Home, lost));
+                unblock();
+                assert_eq!(std::fs::read(&file).unwrap(), first);
+            }
+            _ => {
+                // The app goes away, and does not wait for an answer.
+                let begun = Instant::now();
+                drop(host);
+                assert!(begun.elapsed() < Duration::from_secs(5));
+                unblock();
+                assert_eq!(std::fs::read(&file).unwrap(), first);
+            }
+        }
+    }
+}
+
+/// The Controller Pak that a new game with `pak` of [`pak_game`] started from.
+fn first_pak(pak: &[u8]) -> Vec<u8> {
+    let mut from = pak.to_vec();
+    from[0x7fe0] = 0;
+    from
+}
+
+/// The same on a disk that is really full.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs PINCH64_SMALL_TMPFS, an empty tmpfs of 1 MiB"]
+fn a_room_stays_open_if_a_full_disk_is_found_as_it_ends() {
+    use std::io::Write;
+    let _table = Table::new();
+    let root = std::env::var_os("PINCH64_SMALL_TMPFS").map(PathBuf::from);
+    let root = root.expect("PINCH64_SMALL_TMPFS names an empty tmpfs of 1 MiB");
+    // It is filled, so nothing else can be there.
+    assert!(std::fs::read_dir(&root).unwrap().next().is_none());
+    let filler = root.join("filler");
+    let profile = root.join("profile");
+    let file = pak_file(&profile);
+    end_rooms_that_cannot_save(&profile, &file, &|block| {
+        if !block {
+            return std::fs::remove_file(&filler).unwrap();
+        }
+        let mut filler = std::fs::File::create(&filler).unwrap();
+        let full = (0..512).find_map(|_| filler.write_all(&[0; 4096]).err());
+        let full = full.expect("a tmpfs of 1 MiB");
+        assert_eq!(full.kind(), std::io::ErrorKind::StorageFull);
+    });
+    std::fs::remove_dir_all(&profile).unwrap();
 }
 
 #[test]
@@ -1721,6 +2069,7 @@ fn detour(invite: &Invite) -> (UdpSocket, SocketAddr, Invite) {
 struct Cut {
     both: AtomicBool,
     to_guest: AtomicBool,
+    to_host: AtomicBool,
 }
 
 /// The invitation over a link that can be cut.
@@ -1746,7 +2095,8 @@ fn behind_a_switch(invite: &Invite) -> (Invite, Arc<Cut>) {
                 Some(inside)
             };
             let is_cut = switch.both.load(Ordering::Relaxed)
-                || from == inside && switch.to_guest.load(Ordering::Relaxed);
+                || from == inside && switch.to_guest.load(Ordering::Relaxed)
+                || from != inside && switch.to_host.load(Ordering::Relaxed);
             if let Some(to) = to.filter(|_| !is_cut) {
                 let _ = relay.send_to(&bytes[..length], to);
             }
