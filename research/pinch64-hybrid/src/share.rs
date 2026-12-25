@@ -3,7 +3,8 @@
 //! How much of a run was inside functions compiled ahead of time.
 //!
 //! The file is one JSON object. `retired` counts every instruction that the
-//! coarse runtime retired, from where it took over. These parts add up to it:
+//! coarse runtime retired, from where it took over. The parts are
+//! counted apart from it and must add up to it, or there is no report:
 //! * `compiled` ran in the code of a compiled function. Of these,
 //!   `one_at_a_time` ran in the form that checks the time at each instruction.
 //!   A likely branch that is not taken can count twice in that one number;
@@ -18,6 +19,8 @@
 //!
 //! `inexact_dropped` counts floating-point reference steps whose Inexact this
 //! contract keeps out of FCSR.
+//! `plan` is a digest of the plan that was compiled.
+//!
 //! Laps of a branch to itself do not retire, so they are in none of these.
 //! `functions` has a row for each function that ran: its address, its size in
 //! bytes, a digest of its words in the plan, and its `compiled` and
@@ -39,8 +42,9 @@ pub(crate) fn cause(word: u32) -> usize {
     }
 }
 
-/// The report for `PINCH64_HYBRID_SHARE=FILE`.
-pub fn report(engine: &Hybrid, stats: &FlatStats, at: Position) -> String {
+/// The report for `PINCH64_HYBRID_SHARE=FILE`. Fails if the engine did not see
+/// all of the run, as after a restore of an earlier state.
+pub fn report(engine: &Hybrid, stats: &FlatStats, at: Position) -> Result<String, String> {
     let (mut functions, mut inside) = (String::new(), 0);
     let mut compiled = 0;
     let mut causes = [0; CAUSES.len()];
@@ -67,20 +71,29 @@ pub fn report(engine: &Hybrid, stats: &FlatStats, at: Position) -> String {
         }
     }
     let counters = engine.counters();
-    format!(
+    let parts = [compiled, inside, engine.steps_outside, counters.interpreted];
+    if parts.iter().sum::<u64>() != at.retired {
+        return Err(format!(
+            "{parts:?} instructions counted, but {} retired",
+            at.retired
+        ));
+    }
+    let plan = engine.code.as_ref().map_or("", |code| &code.plan);
+    Ok(format!(
         concat!(
-            "{{\"format\":\"pinch64-native-share\",\"version\":1,",
+            "{{\"format\":\"pinch64-native-share\",\"version\":1,\"plan\":\"{}\",",
             "\"retired\":{},\"faults\":{},\"compiled\":{},\"one_at_a_time\":{},",
             "\"stepped_inside\":{},\"stepped_outside\":{},\"interpreted\":{},",
             "\"stepped_inside_by_cause\":{{{}}},\"inexact_dropped\":{},",
             "\"functions\":[\n{}\n]}}\n"
         ),
+        plan,
         at.retired,
         at.faults,
         compiled,
         counters.stepped,
         inside,
-        at.retired - stats.burst_instructions - inside,
+        engine.steps_outside,
         counters.interpreted,
         CAUSES
             .iter()
@@ -90,5 +103,5 @@ pub fn report(engine: &Hybrid, stats: &FlatStats, at: Position) -> String {
             .join(","),
         stats.inexact_dropped,
         functions,
-    )
+    ))
 }

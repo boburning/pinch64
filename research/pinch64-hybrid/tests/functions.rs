@@ -107,7 +107,7 @@ fn number(report: &str, name: &str) -> u64 {
 fn report(machine: &mut Machine) -> String {
     let at = machine.flat_position();
     let (engine, stats) = machine.flat_engine().unwrap();
-    share::report(engine.as_any().downcast_ref().unwrap(), &stats, at)
+    share::report(engine.as_any().downcast_ref().unwrap(), &stats, at).unwrap()
 }
 
 /// The guest has a timer interrupt, system calls, SP DMA and an RSP task. The

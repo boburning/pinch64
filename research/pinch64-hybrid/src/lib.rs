@@ -294,6 +294,8 @@ struct Code {
     /// Goes up when a region is added or has to be compared again. No way
     /// has 0.
     generation: u32,
+    /// The digest of the plan that the functions are from.
+    plan: String,
     /// Instructions that each region ran, and those in it that took the core's
     /// reference step.
     ran: Vec<u64>,
@@ -309,6 +311,8 @@ pub struct Hybrid {
     preparer: Option<Preparer>,
     rsp_code: Option<Box<RspCode>>,
     rsp_native: u64,
+    /// Reference steps at addresses that no matching region holds.
+    steps_outside: u64,
     options: Options,
     countdown: u32,
 }
@@ -530,6 +534,7 @@ impl Code {
                 WAYS
             ],
             generation: 1,
+            plan: String::new(),
             ran: Vec::new(),
             steps: Vec::new(),
             counters: Counters::default(),
@@ -606,16 +611,22 @@ impl Code {
             .spans
             .iter()
             .all(|(start, words)| {
-                let bytes = 4 * words.len();
                 let first = *start >> 12;
-                let last = (*start + bytes as u32 - 1) >> 12;
+                let last = (*start + 4 * words.len() as u32 - 1) >> 12;
+                // The interpreter also looks at the word after a load or
+                // store if that is on the same page, and at doublewords.
+                let from = *start & !7;
+                let to = (*start + 4 * words.len() as u32 + 4)
+                    .next_multiple_of(8)
+                    .min((last + 1) << 12);
+                let bytes = (to - from) as usize;
                 // SAFETY: `map` has an entry for each page during a burst.
                 let flags = (first..=last).fold(0, |flags, page| {
                     flags | unsafe { *self.map.add(page as usize) }
                 });
                 flags & flat::NO_READ == 0
                     || flags & flat::GUARD_READ != 0
-                        && self.is_clear(offset(*start) as u32, bytes, false)
+                        && self.is_clear(offset(from) as u32, bytes, false)
             })
     }
 
@@ -674,8 +685,9 @@ impl Code {
         }
     }
 
-    /// Credit a reference step at `pc` to the region that holds it.
-    fn stepped(&mut self, pc: u64, word: u32) {
+    /// Credit a reference step at `pc` to the region that holds it. Returns
+    /// whether there is one.
+    fn stepped(&mut self, pc: u64, word: u32) -> bool {
         let at = (pc as u32).wrapping_sub(0x8000_0000) as usize / 4;
         let mut node = if pc as i32 as u64 == pc {
             self.entries.get(at).copied().unwrap_or(0)
@@ -686,10 +698,11 @@ impl Code {
             let Node { region, next } = self.nodes[node as usize - 1];
             if self.regions[region as usize].state == State::Matched {
                 self.steps[region as usize][share::cause(word)] += 1;
-                return;
+                return true;
             }
             node = next;
         }
+        false
     }
 
     fn code_store(&mut self, physical: usize) {
@@ -782,6 +795,7 @@ impl Hybrid {
             preparer,
             rsp_code,
             rsp_native: 0,
+            steps_outside: 0,
             options,
             countdown: 0,
         }
@@ -864,13 +878,12 @@ impl FlatEngine for Hybrid {
         {
             let code = self.code.get_or_insert_with(|| {
                 let mut code = Box::new(Code::new(ram_bytes));
-                for installed in self
-                    .options
-                    .functions
-                    .iter()
-                    .flat_map(|from| native::load(from))
-                {
-                    code.install(installed);
+                if let Some(from) = &self.options.functions {
+                    let (plan, functions) = native::load(from);
+                    code.plan = plan;
+                    for installed in functions {
+                        code.install(installed);
+                    }
                 }
                 code
             });
@@ -1024,11 +1037,11 @@ impl FlatEngine for Hybrid {
     }
 
     fn stepped(&mut self, pc: u64, word: u32) {
-        if self.options.functions.is_some()
-            && let Some(code) = &mut self.code
-        {
-            code.stepped(pc, word);
-        }
+        let inside = self
+            .code
+            .as_mut()
+            .is_some_and(|code| code.stepped(pc, word));
+        self.steps_outside += u64::from(!inside);
     }
 
     fn pass_polls(&self) -> bool {

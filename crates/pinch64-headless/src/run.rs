@@ -2070,7 +2070,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     Some(pinch64_hybrid::share::report(engine, &stats, at))
                 });
             let written = report
-                .ok_or_else(|| "the runtime did not run".to_owned())
+                .unwrap_or_else(|| Err("the runtime did not run".to_owned()))
                 .and_then(|text| std::fs::write(&path, text).map_err(|error| error.to_string()));
             if let Err(error) = written {
                 problems.push(format!("PINCH64_HYBRID_SHARE: {error}"));

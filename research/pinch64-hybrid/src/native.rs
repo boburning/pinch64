@@ -47,6 +47,9 @@ const BATCH_WORDS: usize = 8000;
 /// dispatcher between them. The compiler's time grows faster than the length.
 const LONGEST: usize = 1024;
 const EXTENSION: &str = "functions";
+/// In the directory of a build: the digest of the plan, then the libraries
+/// that it needs. Others can be there from another plan.
+const INDEX: &str = "index";
 
 const HALF: u32 = 0xffff;
 const TARGET: u32 = 0x03ff_ffff;
@@ -82,6 +85,16 @@ impl Function {
             })
             .collect::<Option<Vec<_>>>()?;
         let start = u32::from_str_radix(start, 16).ok()?;
+        // Only these have the field, so the rest of the word is still known.
+        if !words.iter().all(|word: &Word| match word.free {
+            HALF => {
+                accesses(word.bits) || matches!(word.bits >> 26, 0x09 | 0x0d | 0x0f | 0x2c | 0x2d)
+            }
+            TARGET => matches!(word.bits >> 26, 2 | 3),
+            _ => true,
+        }) {
+            return None;
+        }
         start.is_multiple_of(4).then_some(Self { start, words })
     }
 
@@ -552,8 +565,9 @@ pub fn build(plan: &str, into: &Path, jobs: usize) -> Result<Built, String> {
         std::fs::write(into.join(name), text).map_err(|error| format!("{name}: {error}"))?;
     }
     let version = version();
+    let _ = std::fs::remove_file(into.join(INDEX));
     let waiting = Mutex::new(batches);
-    let failed = Mutex::new(0);
+    let (failed, stems) = (Mutex::new(0), Mutex::new(Vec::new()));
     std::thread::scope(|scope| {
         for _ in 0..jobs.max(1) {
             scope.spawn(|| {
@@ -561,15 +575,22 @@ pub fn build(plan: &str, into: &Path, jobs: usize) -> Result<Built, String> {
                     let Some((_, batch)) = waiting.lock().expect("no panic").pop() else {
                         return;
                     };
-                    if !compile(into, &version, &batch) {
-                        *failed.lock().expect("no panic") += 1;
+                    match compile(into, &version, &batch) {
+                        Some(stem) => stems.lock().expect("no panic").push(stem),
+                        None => *failed.lock().expect("no panic") += 1,
                     }
                 }
             });
         }
     });
     match failed.into_inner().expect("no panic") {
-        0 => Ok(built),
+        0 => {
+            let mut stems = stems.into_inner().expect("no panic");
+            stems.sort_unstable();
+            let index = format!("{:016x}\n{}\n", digest(plan.as_bytes()), stems.join("\n"));
+            std::fs::write(into.join(INDEX), index).map_err(|error| error.to_string())?;
+            Ok(built)
+        }
         failed => Err(format!("{failed} libraries were not compiled")),
     }
 }
@@ -585,7 +606,8 @@ fn version() -> String {
     format!("{:016x}\n", digest(text.as_bytes()))
 }
 
-fn compile(into: &Path, version: &str, batch: &[(String, Function)]) -> bool {
+/// Returns the name of the library.
+fn compile(into: &Path, version: &str, batch: &[(String, Function)]) -> Option<String> {
     let mut manifest = version.to_owned();
     let mut source = String::from("#include \"native.h\"\n");
     for (index, (line, function)) in batch.iter().enumerate() {
@@ -593,9 +615,10 @@ fn compile(into: &Path, version: &str, batch: &[(String, Function)]) -> bool {
         manifest.push('\n');
         function.write_c(&format!("F{index}"), &mut source);
     }
-    let stem = into.join(format!("{:016x}", digest(manifest.as_bytes())));
-    cache::open(&stem, EXTENSION).is_some()
-        || cache::compile(into, &manifest, EXTENSION, &source, "c", &FLAGS).is_some()
+    let name = format!("{:016x}", digest(manifest.as_bytes()));
+    let made = cache::open(&into.join(&name), EXTENSION).is_some()
+        || cache::compile(into, &manifest, EXTENSION, &source, "c", &FLAGS).is_some();
+    made.then_some(name)
 }
 
 /// The functions in the libraries that this build of the crate compiled into
@@ -603,18 +626,18 @@ fn compile(into: &Path, version: &str, batch: &[(String, Function)]) -> bool {
 ///
 /// # Panics
 ///
-/// Panics if there are none or another build made some of them, so that a run
-/// does not pass for compiled when it is not.
-pub(crate) fn load(from: &Path) -> Vec<Installed> {
+/// Panics if there are none, if one is missing or if another build made one,
+/// so that a run does not pass for compiled when it is not.
+pub(crate) fn load(from: &Path) -> (String, Vec<Installed>) {
     let version = version();
     let mut functions = Vec::new();
     let from = &from.join(version.trim_end());
-    assert!(
-        from.is_dir(),
-        "this build compiled nothing in {}",
-        from.display()
-    );
-    for stem in cache::stems(from, EXTENSION) {
+    let index = std::fs::read_to_string(from.join(INDEX)).unwrap_or_else(|error| {
+        panic!("this build compiled nothing in {}: {error}", from.display())
+    });
+    let (plan, stems) = index.split_once('\n').expect("as written");
+    for name in stems.lines() {
+        let stem = from.join(name);
         let (manifest, library) = cache::open(&stem, EXTENSION)
             .unwrap_or_else(|| panic!("{} is damaged", stem.display()));
         let lines = manifest
@@ -636,5 +659,5 @@ pub(crate) fn load(from: &Path) -> Vec<Installed> {
         "{} has no compiled functions",
         from.display()
     );
-    functions
+    (plan.to_owned(), functions)
 }
