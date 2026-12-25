@@ -1041,8 +1041,8 @@ needs Python 3.11 or later for `tomllib`.
 
 The measure serves gate A1 of the
 [native builds proposal](../../docs/audits/2026-12-22-native-builds-proposal.md).
-These three rules are interpretations of that gate. Its owner has yet to
-accept them.
+These three rules are interpretations of that gate. Its owner accepted
+them on December 25, 2026, as [recorded on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8052574491).
 
 - **Content.** A retired instruction is a pair of PC and word. It lies
   inside a function only if the function's range holds the PC and the image

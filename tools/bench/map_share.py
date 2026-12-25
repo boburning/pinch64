@@ -12,7 +12,8 @@ The format is the one `Context::from_symbol_file` reads in N64Recomp's
 `rom`, `vram`, `size`, a `functions` array of `name`, `vram`, `size`, and
 an optional `relocs` array of `type`, `vram`, `target_vram`.
 
-Three rules are interpretations of gate A1 that its owner has yet to accept:
+Three rules are interpretations of gate A1. Its owner accepted them on
+December 25, 2026:
 
 - Content. An instruction (PC, word) lies inside a function only if the
   function's range holds the PC and the image holds that word at
