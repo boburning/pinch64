@@ -18,9 +18,9 @@ features `rdp,native-rsp,hybrid`.
 
 Print one JSON object. `passed` needs all of: both runs succeed, the
 final machine state and the whole report of both runs are equal, every
-checkpoint matches, the log is the recording, and the share of retired
-instructions that ran in compiled functions is at least --threshold
-percent. CPU times are of the emulation thread, once each, and are not part
+checkpoint matches, the replay ran mostly compiled code, the log is the
+recording, and at least 95% of retired instructions ran in compiled
+functions in the live run. CPU times are of the emulation thread, once each, and are not part
 of it.
 
 Everything in DIR is made from the game. Keep that of a private game private.
@@ -38,6 +38,8 @@ import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
+# Gate A2's, in percent.
+THRESHOLD = 95
 
 
 class Stop(Exception):
@@ -58,7 +60,13 @@ def thread_seconds(errors, binary):
     return int(found[1]) / 1e9 if found else None
 
 
-def verdict(facts, threshold):
+def ran_compiled(errors):
+    """The instructions that a replay ran compiled and interpreted."""
+    found = re.search(r"hybrid engine: Counters \{ interpreted: (\d+), native: (\d+),", errors)
+    return (int(found[2]), int(found[1])) if found else (0, 0)
+
+
+def verdict(facts):
     """Which conditions hold, from what the steps gave."""
     share = facts["share"]
     retired = share["retired"]
@@ -73,10 +81,11 @@ def verdict(facts, threshold):
         and facts["identity"]["faults"] == share["faults"],
         "every_checkpoint_matches": facts["replay_status"] == 0
         and facts["identity"]["checkpoints"] > 0,
+        "replay_ran_compiled": facts["replay_ran"][0] > facts["replay_ran"][1],
         "one_start": facts["identity"]["starts"] == 1,
         "parts_add_up": retired > 0 and sum(parts) == retired,
         "share_reached": retired > 0
-        and Fraction(100 * share["compiled"], retired) >= threshold,
+        and Fraction(100 * share["compiled"], retired) >= THRESHOLD,
     }
 
 
@@ -86,7 +95,6 @@ def main():
     parser.add_argument("--map", required=True, type=Path)
     parser.add_argument("--image", required=True, type=Path)
     parser.add_argument("--work", required=True, type=Path)
-    parser.add_argument("--threshold", type=Fraction, default=Fraction(95))
     parser.add_argument("--keep-log", action="store_true")
     parser.add_argument("rom", type=Path)
     parser.add_argument("options", nargs="*")
@@ -142,21 +150,23 @@ def main():
             "interpreted_status": interpreted[0], "interpreted": interpreted[1],
             "compiled_status": compiled[0], "compiled": compiled[1],
             "replay_status": replay.returncode,
+            "replay_ran": ran_compiled(replay.stderr),
             "identity": json.loads(identity.read_bytes()), "share": share,
         }
     except (Stop, OSError, ValueError) as problem:
         print(f"native_trial.py: {problem}", file=sys.stderr)
         return 2
-    conditions = verdict(facts, arguments.threshold)
+    conditions = verdict(facts)
     passed = all(conditions.values())
     functions = share.pop("functions")
     print(json.dumps({
         "format": "pinch64-native-trial", "version": 1, "passed": passed,
-        "conditions": conditions,
+        "conditions": conditions, "threshold_percent": THRESHOLD,
         "compiled_percent": round(100 * share["compiled"] / max(share["retired"], 1), 4),
         "share": share, "functions_run": len(functions), "plan": plan, "built": built,
         "recording": facts["identity"],
-        "replay": None if replay.returncode == 0 else
+        "replay_ran": dict(zip(("compiled", "interpreted"), facts["replay_ran"])),
+        "replay_error": None if replay.returncode == 0 else
         [line for line in replay.stderr.splitlines() if "hybrid engine" not in line][-1:],
         "thread_cpu_seconds": {"interpreted_with_log": interpreted[2], "compiled": compiled[2]},
     }, indent=2))

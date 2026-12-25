@@ -277,9 +277,12 @@ pub struct FlatStats {
     /// of FCSR. The engine's own are not counted, since it never finds out.
     pub inexact_dropped: u64,
     /// Guest reads of FCSR at which it would have shown such an Inexact. None
-    /// means that keeping it out has changed nothing the guest could see. A
-    /// kernel that saves FCSR for a thread switch counts too, and so may a
-    /// read after an operation of the engine cleared the cause.
+    /// means that keeping it out has changed nothing the guest could see. It
+    /// does not mean that FCSR is what hardware has, since Inexact of the
+    /// engine's own operations never was in it. A kernel that saves FCSR for a
+    /// thread switch counts too, and so may a read after an operation of the
+    /// engine cleared the cause, or the first after a restore. Reads by the
+    /// reference machine, once it takes over, do not count.
     pub inexact_reads: u64,
     pub idle_ticks: u64,
     pub slices: u64,
@@ -655,6 +658,10 @@ impl Machine {
     /// A snapshot keeps the contract that it was taken under.
     pub(crate) fn flat_restored(&mut self, mode: FlatMode) {
         self.flat_mode = mode;
+        if let Some(flat) = self.flat.as_mut() {
+            // A snapshot does not say whether one was kept out before it.
+            flat.inexact_missing = true;
+        }
         if self
             .flat
             .as_ref()

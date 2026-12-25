@@ -88,7 +88,11 @@ impl Function {
         // Only these have the field, so the rest of the word is still known.
         if !words.iter().all(|word: &Word| match word.free {
             HALF => {
-                accesses(word.bits) || matches!(word.bits >> 26, 0x09 | 0x0d | 0x0f | 0x2c | 0x2d)
+                accesses(word.bits)
+                    || matches!(
+                        word.bits >> 26,
+                        0x09 | 0x0d | 0x0f | 0x1a | 0x1b | 0x2c | 0x2d
+                    )
             }
             TARGET => matches!(word.bits >> 26, 2 | 3),
             _ => true,

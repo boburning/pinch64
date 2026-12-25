@@ -622,13 +622,18 @@ impl Code {
                     .next_multiple_of(8)
                     .min((last + 1) << 12);
                 let bytes = (to - from) as usize;
-                // SAFETY: `map` has an entry for each page during a burst.
-                let flags = (first..=last).fold(0, |flags, page| {
-                    flags | unsafe { *self.map.add(page as usize) }
-                });
-                flags & flat::NO_READ == 0
-                    || flags & flat::GUARD_READ != 0
-                        && self.is_clear(offset(from) as u32, bytes, false)
+                let mut guarded = false;
+                for page in first..=last {
+                    // SAFETY: `map` has an entry for each page during a burst.
+                    let flags = unsafe { *self.map.add(page as usize) };
+                    if flags & flat::NO_READ != 0 {
+                        if flags & flat::GUARD_READ == 0 {
+                            return false;
+                        }
+                        guarded = true;
+                    }
+                }
+                !guarded || self.is_clear(offset(from) as u32, bytes, false)
             })
     }
 

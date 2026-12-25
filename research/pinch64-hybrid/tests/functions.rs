@@ -366,3 +366,32 @@ fn a_share_counts_what_ran_one_at_a_time() {
     assert_eq!(number(&share, "compiled"), 4 * 100);
     assert_eq!(number(&share, "one_at_a_time"), 3 * 100);
 }
+
+/// A loader can change the offset of LDL and LDR too, though a function leaves
+/// both to the reference step. A branch has no such field.
+#[test]
+fn a_plan_may_leave_open_only_what_a_loader_changes() {
+    let into = Directory(
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("functions-plan-{}", std::process::id())),
+    );
+    let plan = |word: &str| format!("80010000 {word},03e00008,00000000\n");
+    for word in [
+        "68820000h",
+        "6c820000h",
+        "8c820000h",
+        "0c004000j",
+        "10000001x",
+    ] {
+        assert!(build_native(&plan(word), &into.0, 1).is_ok(), "{word}");
+    }
+    for word in [
+        "10000001h",
+        "00000000h",
+        "3c010000j",
+        "8c82000",
+        "8c820000q",
+    ] {
+        assert!(build_native(&plan(word), &into.0, 1).is_err(), "{word}");
+    }
+}
