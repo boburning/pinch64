@@ -2,6 +2,7 @@
 """Exercise the delivery contract without contacting GitHub or sleeping."""
 
 import io
+import json
 import subprocess
 import unittest
 from unittest.mock import MagicMock, Mock, patch
@@ -40,7 +41,7 @@ def delivery_api(responses):
             return jobs()
         if "/jobs?filter=latest&" in path:
             return jobs(dict(JOB, run_id=72, name="Linux x64 Slint player",
-                             steps=[dict(conclusion="success")]))
+                             steps=[dict(name="Test controls", conclusion="success")]))
         return reads(path)
     api.get = get
     return api
@@ -67,6 +68,9 @@ class Delivery(unittest.TestCase):
         # These transport cases exercise CI in isolation. Real trigger discovery
         # has its own cases, including multiple simultaneously selected workflows.
         selected = patch.object(ci.pr_workflows, "selected", return_value={ci.CI: 20})
+        commands = patch.object(ci.pr_workflows, "commands", return_value={"Test controls"})
+        commands.start()
+        self.addCleanup(commands.stop)
         selected.start()
         self.addCleanup(selected.stop)
         log = patch.object(ci.sys, "stderr", io.StringIO())
@@ -299,6 +303,20 @@ class EarlyEvidence(unittest.TestCase):
         err.start()
         self.addCleanup(err.stop)
         self.files = [dict(filename="README.md", status="modified")]
+        # Test transport against a stable synthetic workflow set. The discovery
+        # tests separately exercise the production definitions.
+        def triggers(paths):
+            selected = {ci.CI: 20}
+            if "crates/pinch64-slint/Cargo.toml" in paths:
+                selected[".github/workflows/player.yml"] = 90
+                selected[".github/workflows/windows-player.yml"] = 90
+            return selected
+
+        for name, kwargs in (("selected", {"side_effect": triggers}),
+                             ("commands", {"return_value": {"Test controls"}})):
+            mock = patch.object(ci.pr_workflows, name, **kwargs)
+            mock.start()
+            self.addCleanup(mock.stop)
 
     def test_failed_step_wakes_owner_even_with_unchanged_workflow_and_running_job(self):
         # Failure offsets from 51653991056 and 51658357453. Neither Required
@@ -349,6 +367,43 @@ class EarlyEvidence(unittest.TestCase):
                                          jobs(dict(JOB, run_attempt=3)), PR])
         self.assertIn("71/attempts/3", ci.wait(self.api, 5, [HEAD], 1800))
 
+    def test_completed_failure_superseded_during_inspection_invalidates_whole_snapshot(self):
+        for number, run in ((5, RUN), (None, PUSH)):
+            sha = run["head_sha"]
+            prefix = [PR, self.files] if number else []
+            case = dict(JOB, head_sha=sha)
+            replaced = dict(run, run_attempt=3)
+            self.api.get = Mock(side_effect=[
+                *prefix, runs(dict(run, conclusion="failure")),
+                jobs(dict(case, name="Tests", conclusion="failure")),
+                dict(replaced, status="in_progress", conclusion=None), runs(replaced),
+                *([] if number else [{"object": {"sha": sha}}]),
+                jobs(dict(case, run_attempt=3)), *([PR] if number else []),
+            ])
+            self.assertIn("71/attempts/3", ci.wait(self.api, number, [sha], 1800))
+
+    def test_deadline_includes_pagination_and_final_reads(self):
+        # One second for each real transport call. No new reads or positive
+        # result at the deadline, even if all returned results are successful.
+        responses = [PR, self.files, runs(RUN), jobs(JOB), PR]
+        for budget in (2, 3, 5, 6):
+            self.clock.now = 0
+            self.api.gh = "gh"
+            remaining = iter(responses)
+
+            def fetch(*args, timeout):
+                self.assertEqual(timeout, budget - self.clock.now)
+                self.clock.sleep(1)
+                return subprocess.CompletedProcess(args, 0, "HTTP/2 200 OK\n\n" + json.dumps(next(remaining)))
+
+            self.api.command = fetch
+            if budget <= len(responses):
+                with self.assertRaisesRegex((TimeoutError, RuntimeError), "deadline|Timed out"):
+                    ci.wait(self.api, 5, [HEAD], budget)
+                self.assertEqual(budget, self.clock.now)
+            else:
+                self.assertIn("Required passed", ci.wait(self.api, 5, [HEAD], budget))
+
     def test_expected_or_observed_platform_cannot_be_absent_skipped_or_empty(self):
         # #1826 had a failing Windows control even though Required passed.
         player = dict(RUN, path=".github/workflows/windows-player.yml", id=72)
@@ -363,9 +418,12 @@ class EarlyEvidence(unittest.TestCase):
                                          conclusion=None)), runs(RUN), runs(RUN), PR])
         with self.assertRaisesRegex(RuntimeError, "Missing CI.*windows-player.yml"):
             ci.wait(self.api, 5, [HEAD], 1800)
-        valid = dict(JOB, run_id=72, name="Windows", steps=[dict(conclusion="success")])
+        valid = dict(JOB, run_id=72, name="Windows", steps=[dict(name="Test controls", conclusion="success")])
         for bad in (jobs(), jobs(dict(valid, conclusion="skipped")), jobs(dict(valid, steps=[])),
-                    jobs(dict(valid, run_attempt=1)), jobs(dict(valid, status="in_progress"))):
+                    jobs(dict(valid, run_attempt=1)), jobs(dict(valid, status="in_progress")),
+                    jobs(dict(valid, steps=[dict(name="Set up job", conclusion="success"),
+                                            dict(name="Test controls", conclusion="skipped")])),
+                    jobs(dict(valid, steps=valid["steps"] * 2))):
             self.api.get = Mock(side_effect=[PR, files, runs(RUN, player, linux), jobs(JOB), bad])
             with self.assertRaises(RuntimeError):
                 ci.wait(self.api, 5, [HEAD], 1800)

@@ -37,24 +37,34 @@ class GitHub:
 
     def __init__(self, gh):
         self.gh = gh
+        self.deadline = None
         self.reads = self.unchanged = self.attachments = self.events = self.writes = 0
         # A workflow list can be unchanged while its individual steps finish.
         self.etags = {}
 
-    def command(self, *args):
+    def command(self, *args, timeout=20):
         return subprocess.run(
             [self.gh, "api", "--hostname", "github.com", "--include", *args],
-            capture_output=True, timeout=20, text=True, encoding="utf-8",
+            capture_output=True, timeout=timeout, text=True, encoding="utf-8",
             env=dict(os.environ, GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1"),
         )
 
+    def remaining(self):
+        if self.deadline is None:
+            return 20
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("CI watch deadline reached")
+        return min(20, remaining)
+
     def get(self, path, conditional=False):
+        timeout = self.remaining()
         self.reads += 1
         endpoint = f"repos/{REPO}/{path}"
         tag = self.etags.get(path) if conditional else None
         if self.gh:
             headers = ["-H", f"If-None-Match: {tag}"] if tag else []
-            result = self.command(endpoint, *headers)
+            result = self.command(endpoint, *headers, timeout=timeout)
             head, _, body = result.stdout.partition("\n\n")
             status = head.split("\n")[0]
             # gh exits nonzero for HTTP 304 too.
@@ -68,7 +78,7 @@ class GitHub:
             if tag:
                 request.add_header("If-None-Match", tag)
             try:
-                with urllib.request.urlopen(request, timeout=20) as response:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
                     body = response.read()
                     etag = response.headers.get("ETag")
                 unchanged = False
@@ -89,7 +99,8 @@ class GitHub:
     def listen(self, number, end):
         """Reconcile on attachment, including reconnects without replay."""
         if subprocess.run(
-            [self.gh, "event", "listen", "--help"], capture_output=True, timeout=10,
+            [self.gh, "event", "listen", "--help"], capture_output=True,
+            timeout=min(10, self.remaining()),
         ).returncode:
             return
 
@@ -99,6 +110,7 @@ class GitHub:
         result = self.command(
             "event-subscriptions", "-X", "POST", "-f", f"resource_url={WEB}/pull/{number}",
             *(arg for field in fields for arg in ("-f", field)), "--jq", ".id",
+            timeout=self.remaining(),
         )
         head, _, sub = result.stdout.partition("\n\n")
         sub = sub.strip()
@@ -106,6 +118,8 @@ class GitHub:
             return
         messages = queue.SimpleQueue()
         try:
+            if time.monotonic() >= end:
+                return
             timeout = max(1, int(end - time.monotonic()))
             with subprocess.Popen(
                 [self.gh, "event", "listen", "--subscription", sub, "--follow",
@@ -155,7 +169,7 @@ class GitHub:
 
     def wakeups(self, number, end):
         yield "initial"
-        if number and self.gh:
+        if number and self.gh and time.monotonic() < end:
             try:
                 yield from self.listen(number, end)
             except (OSError, subprocess.SubprocessError):
@@ -254,6 +268,7 @@ class Progress:
         self.last = ""
 
     def observe(self, runs=None):
+        """False invalidates the entire snapshot, including terminal conclusions."""
         if runs is not None:
             self.runs = runs
         for run in self.runs:
@@ -271,8 +286,9 @@ class Progress:
                 keys = ("id", "run_attempt", "path", "event", "head_sha")
                 if (any(current[k] != run[k] for k in keys)
                         or current["conclusion"] in ("cancelled", "success")):
-                    self.api.etags = {}
-                    return
+                    self.api.etags.clear()
+                    self.runs = []
+                    return False
                 if self.number:
                     check_pr(self.api, self.number, run["head_sha"])
                     if not associated(current, self.number, run["head_sha"]):
@@ -284,6 +300,7 @@ class Progress:
                     f"{job['name']!r}, {problem} {WEB}/actions/runs/{run['id']}/job/{job['id']}\n"
                     "Inspect the failed attempt. This watch never cancels other work."
                 )
+        return True
 
     def pending(self, missing):
         waiting = [f"{r['path']} {run_url(r)}" for r in self.runs if r["status"] != "completed"]
@@ -299,10 +316,13 @@ class Progress:
             if run["path"] == CI:
                 continue
             jobs = attempt_jobs(self.api, run)
-            if not jobs or any(j["status"] != "completed" or j["conclusion"] != "success"
-                               or not any(s["conclusion"] == "success" for s in j["steps"])
-                               for j in jobs):
+            if (len(jobs) != 1 or jobs[0]["status"] != "completed"
+                    or jobs[0]["conclusion"] != "success" or failure(jobs[0])):
                 raise RuntimeError(f"Missing or unsuccessful platform jobs {run_url(run)}")
+            passed = [s["name"] for s in jobs[0]["steps"] if s["conclusion"] == "success"]
+            for command in sorted(pr_workflows.commands(run["path"])):
+                if passed.count(command) != 1:
+                    raise RuntimeError(f"Missing or ambiguous passing step {command!r} {run_url(run)}")
             results.append(f"{run['path']} passed {run_url(run)}")
         return results
 
@@ -325,7 +345,8 @@ def pr_run(api, number, sha, elapsed, progress=None):
             raise RuntimeError("Unconfirmed PR workflow association. Check Actions.")
         # Once observed, an attached platform check cannot disappear into a pass.
         progress.expected.update(paths)
-        progress.observe(current)
+        if not progress.observe(current):
+            return None
     complete = [successful(r) for r in current]
     missing = ({CI} | (progress.expected if progress else set())) - paths
     if progress:
@@ -383,8 +404,8 @@ def main_run(api, merges, sha, first, progress=None):
     if (run["event"] != "push" or run["path"] != CI or run["head_branch"] != "main"
             or run["head_sha"] != sha):
         raise RuntimeError("Unexpected main workflow")
-    if progress:
-        progress.observe([run])
+    if progress and not progress.observe([run]):
+        return sha, None
     if run["status"] != "completed":
         if progress:
             progress.pending(set())
@@ -426,6 +447,7 @@ def required(api, run):
 
 def wait(api, number, commits, timeout):
     start = time.monotonic()
+    api.deadline = start + timeout if timeout is not None else None
     expected = {}
     if number:
         pr = check_pr(api, number, commits[0])
@@ -436,7 +458,7 @@ def wait(api, number, commits, timeout):
     if timeout is None:
         timeout = (max(expected.values()) + 10) * 60 if number else 2700
     progress = Progress(api, number, expected)
-    end = start + timeout
+    end = api.deadline = start + timeout
     refresh = start + PR_REFRESH
     target = commits[0] if len(commits) == 1 else main_tip(api)
     first = True
@@ -467,7 +489,9 @@ def wait(api, number, commits, timeout):
                     result += "\n" + "\n".join(platforms)
                 if not number and (len(commits) > 1 or target != commits[0]):
                     result += f"\nCovers main {' '.join(commits)}"
-                return result
+                if time.monotonic() < end:
+                    return result
+                break
 
     raise RuntimeError(f"Timed out after {timeout}s. Pending: {progress.last or target}")
 

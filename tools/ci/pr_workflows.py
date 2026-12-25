@@ -52,7 +52,10 @@ def selected(paths, directory=WORKFLOWS):
         if file.suffix not in (".yml", ".yaml"):
             continue
         text = file.read_text(encoding="utf-8")
-        triggers = re.search(r"^on:\n((?:[ \t].*\n|#.*\n|\n)*)", text, re.M)
+        # Comment indentation has no effect on a YAML list. A shallow comment
+        # must not terminate a paths section and drop all subsequent filters.
+        text = re.sub(r"^[ \t]*(?:#.*)?$", "", text, flags=re.M)
+        triggers = re.search(r"^on:\n((?:[ \t].*\n|\n)*)", text, re.M)
         if not triggers:
             raise RuntimeError(f"Inspect the triggers in {file.name}")
         block = triggers[1]
@@ -75,3 +78,25 @@ def selected(paths, directory=WORKFLOWS):
             raise RuntimeError(f"Inspect the timeouts in {file.name}")
         expected[f".github/workflows/{file.name}"] = max(map(int, limits))
     return expected
+
+
+def commands(path, directory=WORKFLOWS):
+    """Expected run steps in our single-job PR workflows outside CI.
+
+    Derive literal step names from the trusted version, including the Linux
+    player's development branch. Workflow-specific checks own dynamic routes.
+    """
+    if not re.fullmatch(r"\.github/workflows/[a-zA-Z0-9_-]+\.ya?ml", path):
+        raise RuntimeError(f"Unrecognized platform workflow {path!r}")
+    text = (directory / Path(path).name).read_text(encoding="utf-8")
+    required = set()
+    for block in text.split("\n      - name: ")[1:]:
+        name, _, body = block.partition("\n")
+        if "\n        run:" not in "\n" + body:
+            continue
+        condition = re.search(r"^        if: (.*)$", body, re.M)
+        if not condition or condition[1] == "env.CANDIDATE != 'true'":
+            required.add(name)
+    if not required:
+        raise RuntimeError(f"Inspect platform verification in {path}")
+    return required

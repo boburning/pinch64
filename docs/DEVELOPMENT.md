@@ -1343,6 +1343,12 @@ canceled or unsuccessful evidence cannot complete the watch. If a path
 filter missed a change, investigate and obtain the applicable verification.
 A separate manual run never becomes an automatic PR result.
 
+The four platform workflows each have a single job. The waiter requires that
+job and its named, unconditional commands to pass, including the Linux
+player's PR development commands. Each workflow owns verification inside
+conditional routes. A renamed step or a change in job layout needs explicit
+reconciliation against the accepted check before delivery.
+
 The [trigger reader](../tools/ci/pr_workflows.py) handles our literal positive
 paths, single-segment wildcards and final `/**`. Keep it and its tests in
 sync with trigger syntax. An unsupported filter, incomplete comparison or

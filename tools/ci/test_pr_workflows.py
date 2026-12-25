@@ -41,7 +41,9 @@ class Workflows(unittest.TestCase):
   pull_request:
     paths:
       - "tools/package/*.py"
+  # An outdented comment does not end the list.
       - "crates/*/Cargo.toml"
+# Nor does one without indentation.
       - "third_party/**"
       - ".gitmodules"
   workflow_dispatch:
@@ -62,9 +64,38 @@ jobs:
                 with self.assertRaises(RuntimeError):
                     pr.selected([".gitmodules"], folder)
 
+    def test_expected_commands_follow_the_checked_in_workflow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            path = folder / "platform.yml"
+            trigger = """jobs:
+  stage:
+    steps:
+      - name: Exercise the guest
+        run: tests
+      - name: X11 controls
+        if: env.CANDIDATE != 'true'
+        run: controls
+      - name: Compare artifacts
+        if: env.CANDIDATE == 'true'
+        run: compare
+"""
+            path.write_text(trigger)
+            self.assertEqual(pr.commands(".github/workflows/platform.yml", folder),
+                             {"Exercise the guest", "X11 controls"})
+            path.write_text("jobs: {}")
+            with self.assertRaises(RuntimeError):
+                pr.commands(".github/workflows/platform.yml", folder)
+            with self.assertRaises(RuntimeError):
+                pr.commands(".github/workflows/../../platform.yml", folder)
+
     def test_live_player_triggers_include_package_checks(self):
         selected = pr.selected(["tools/package/check_player.py"])
         self.assertIn(".github/workflows/ci.yml", selected)
         self.assertIn(".github/workflows/windows-player.yml", selected)
         self.assertIn(".github/workflows/windows-libretro.yml", selected)
         self.assertIn(".github/workflows/player.yml", selected)
+        for path in pr.selected(["tools/package/check_player.py", ".github/workflows/windows-session.yml"]):
+            if path != ".github/workflows/ci.yml":
+                with self.subTest(path=path):
+                    self.assertTrue(pr.commands(path))
