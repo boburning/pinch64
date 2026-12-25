@@ -124,14 +124,18 @@ not asked and nothing about it is known.
 On such a run another thread compiles the ordinary machine's RSP blocks. A block
 that waits for it is interpreted, which takes the same guest time. RSP code that
 the runtime has learned is compiled there too, before the ordinary machine first
-reaches it. `PINCH64_HYBRID_RSP_WAITS=1` compiles each block when it is reached,
+reaches it: from every word of it, because a clock window can end at any. `PINCH64_HYBRID_RSP_WAITS=1` compiles each block when it is reached,
 as the ordinary machine does by itself.
 
 `PINCH64_HYBRID_SWITCH=auto` moves without being told when. The ordinary machine
 starts the game. Once the game draws steadily, the runtime takes over, and hands
 it back after 90 fields in which it has drawn nothing. Should it then draw again at once,
-the runtime may have been at fault, so the next try waits longer. `src/auto.rs`
-has the numbers. It does not notice a game that goes on drawing something wrong.
+the runtime may have been at fault, or a loading screen just ended. A game is tried
+again soon after the first few such pauses. If they come close together, or soon after
+it moved, the next try waits longer each time, up to a limit, until the game has
+drawn for long enough on the runtime. So a game that the runtime stops only after
+a long time is tried again soon each time. `src/auto.rs` has the numbers. It does
+not notice a game that goes on drawing something wrong.
 Moves are reported on standard error.
 
 ## Retire record

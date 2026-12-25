@@ -13,9 +13,17 @@ const STEADY_TASKS: u64 = 10;
 /// It moves back after this many fields there without one.
 const STALL: u64 = 90;
 /// If it then draws again within this many fields, the runtime may have been
-/// at fault, and the next try waits this long, twice as long each time.
+/// at fault. A loading screen that ends just then looks the same, so one such
+/// pause is only a doubt, and two if the game had not drawn for this long
+/// there. Drawing for `CLEARED` fields takes one doubt away.
 const CURED: u64 = 30;
+const SETTLED: u64 = 300;
+const CLEARED: u64 = 1800;
+/// From this many doubts on, the next try waits this long, twice as long each
+/// time up to the longest wait. The wait starts over once a doubt is gone.
+const DOUBTS: u64 = 4;
 const DISTRUST: u64 = 600;
+const LONGEST: u64 = 9600;
 
 pub struct Auto {
     ordinary: bool,
@@ -24,7 +32,13 @@ pub struct Auto {
     moved: u64,
     wait: u64,
     distrust: u64,
+    doubts: u64,
+    /// The last field with a graphics task before it, and how long the game
+    /// drew on the runtime when it was last there.
     drew: u64,
+    stayed: u64,
+    /// Whether the last move back has been judged.
+    judged: bool,
     /// Graphics tasks by the end of each recent field, the latest last.
     tasks: [u64; STEADY_FIELDS],
 }
@@ -36,7 +50,10 @@ impl Default for Auto {
             moved: 0,
             wait: START,
             distrust: DISTRUST,
+            doubts: 0,
             drew: 0,
+            stayed: 0,
+            judged: false,
             tasks: [0; STEADY_FIELDS],
         }
     }
@@ -50,9 +67,14 @@ impl Auto {
         if tasks != latest {
             self.drew = field;
             let since = field - self.moved;
-            if self.ordinary && self.moved != 0 && since <= CURED && self.wait == AGAIN {
-                self.wait = self.distrust;
-                self.distrust *= 2;
+            if self.ordinary && self.moved != 0 && since <= CURED && !self.judged {
+                self.judged = true;
+                let doubts = if self.stayed < SETTLED { 2 } else { 1 };
+                self.doubts = (self.doubts + doubts).min(DOUBTS);
+                if self.doubts == DOUBTS {
+                    self.wait = self.distrust;
+                    self.distrust = (self.distrust * 2).min(LONGEST);
+                }
             }
         }
         self.tasks.rotate_left(1);
@@ -64,6 +86,15 @@ impl Auto {
         };
         if moves {
             self.ordinary = !self.ordinary;
+            if self.ordinary {
+                self.stayed = self.drew - self.moved;
+                let cleared = self.stayed / CLEARED;
+                if cleared != 0 {
+                    self.doubts = self.doubts.saturating_sub(cleared);
+                    self.distrust = DISTRUST;
+                }
+                self.judged = false;
+            }
             self.moved = field;
             self.drew = field;
             self.wait = AGAIN;
@@ -105,12 +136,60 @@ mod tests {
         // One that ends 36 fields after the move back is still harmless.
         let pause = |field, _| !(1000..1125).contains(&field);
         assert_eq!(moves(10_000, pause), [300, 1089, 1149]);
+        // One that ends at once looks like a fault, and one is forgiven.
+        let pause = |field, _| !(1000..1092).contains(&field);
+        assert_eq!(moves(10_000, pause), [300, 1089, 1149]);
+    }
+
+    /// Pauses of 92 fields, one from each of `starts`.
+    fn pauses(starts: &[u64]) -> impl Fn(u64, bool) -> bool {
+        move |field, _| !starts.iter().any(|&at| (at..at + 92).contains(&field))
+    }
+
+    #[test]
+    fn many_pauses_close_together_look_like_a_fault() {
+        let starts = [1000, 2000, 3000, 4000];
+        let expected = [300, 1089, 1149, 2089, 2149, 3089, 3149, 4089, 4689];
+        assert_eq!(moves(10_000, pauses(&starts)), expected);
+    }
+
+    #[test]
+    fn pauses_far_apart_never_do() {
+        let starts: Vec<u64> = (1..20).map(|n| n * 3000).collect();
+        let moves = moves(60_000, pauses(&starts));
+        assert_eq!(moves.len(), 1 + 2 * starts.len());
+        assert!(moves[1..].chunks(2).all(|pair| pair[1] - pair[0] == 60));
+    }
+
+    #[test]
+    fn a_long_stay_ends_the_growing_waits() {
+        // Four pauses close together, then one every 3,000 fields.
+        let mut starts = vec![1000, 2000, 3000, 4000];
+        starts.extend((3..20).map(|n| n * 3000));
+        let moves = moves(60_000, pauses(&starts));
+        let stays = moves[1..].chunks(2).map(|pair| pair[1] - pair[0]);
+        assert!(stays.max() <= Some(600));
+    }
+
+    /// The price of the test above: a game that the runtime does stop, but
+    /// only after a long time, stops for 90 fields each time.
+    #[test]
+    fn a_game_that_stops_late_is_always_tried_again() {
+        let (mut auto, mut tasks, mut ordinary, mut there) = (Auto::default(), 0, true, 0);
+        let mut back = 0;
+        for field in 0..60_000 {
+            tasks += u64::from(ordinary || there < 1900);
+            there = if ordinary { 0 } else { there + 1 };
+            let was = std::mem::replace(&mut ordinary, auto.ordinary(field, tasks));
+            back += u64::from(ordinary && !was);
+        }
+        assert!(back > 20, "{back} moves back");
     }
 
     #[test]
     fn a_game_that_stops_only_on_the_runtime_is_tried_less_and_less() {
         let stops = |_, ordinary| ordinary;
-        let waits = [300, 600, 1200, 2400, 4800];
+        let waits = [300, 60, 600, 1200, 2400, 4800];
         let mut back = 0;
         let expected = waits.map(|wait| {
             let there = back + wait;

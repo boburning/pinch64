@@ -25,11 +25,16 @@ pub struct RspProgram {
 }
 
 impl RspProgram {
-    /// Where blocks can start and their words. A block that starts elsewhere,
-    /// after a clock window ended inside another, is not among them.
-    pub(super) fn spans(&self) -> Vec<(u16, Vec<u32>)> {
+    /// The words from `start` to where a block would end.
+    fn span(&self, start: u16) -> Span {
         // BREAK stops a block where the program has no word.
-        let read = |pc| self.words.get(&pc).copied().unwrap_or(0x0d);
+        span(|pc| self.words.get(&pc).copied().unwrap_or(0x0d), start)
+    }
+
+    /// Where blocks can start and their words: those that control flow
+    /// reaches, then the others. A clock window can end at any word of a
+    /// block, and the next one then starts there.
+    pub(super) fn spans(&self) -> [Vec<(u16, Vec<u32>)>; 2] {
         let mut seen = self.starts.clone();
         let mut open: Vec<u16> = self.starts.iter().rev().copied().collect();
         let mut spans = Vec::new();
@@ -39,7 +44,7 @@ impl RspProgram {
                 stop_words,
                 exit,
                 after,
-            } = span(read, start);
+            } = self.span(start);
             words.truncate(words.len() - stop_words);
             // A call returns to the word after its slot.
             let returns = words.iter().any(|&word| links(word)).then_some(after);
@@ -56,15 +61,25 @@ impl RspProgram {
                     open.push(next);
                 }
             }
-            if matches!(exit, Exit::Sequential) && words.len() > MIN_WORDS {
-                // The last word may pair with the one that stopped the block.
-                spans.push((start, words[..words.len() - 1].to_vec()));
-            }
-            if words.len() >= MIN_WORDS {
-                spans.push((start, words));
-            }
+            push(&mut spans, start, words, exit);
         }
-        spans
+        let mut inside = Vec::new();
+        for &start in self.words.keys().filter(|pc| !seen.contains(pc)) {
+            let mut found = self.span(start);
+            found.words.truncate(found.words.len() - found.stop_words);
+            push(&mut inside, start, found.words, found.exit);
+        }
+        [spans, inside]
+    }
+}
+
+fn push(spans: &mut Vec<(u16, Vec<u32>)>, start: u16, words: Vec<u32>, exit: Exit) {
+    if matches!(exit, Exit::Sequential) && words.len() > MIN_WORDS {
+        // The last word may pair with the one that stopped the block.
+        spans.push((start, words[..words.len() - 1].to_vec()));
+    }
+    if words.len() >= MIN_WORDS {
+        spans.push((start, words));
     }
 }
 
@@ -120,9 +135,11 @@ pub(super) struct Background {
 
 fn work(shared: &Shared) {
     // Plans made or asked for, so that none is made ahead twice. Once it is
-    // full, no more are made ahead.
+    // full, no more are made ahead. The last quarter is for blocks that
+    // control flow reaches, which later programs have as well.
     let mut made = HashSet::new();
-    let mut ahead = VecDeque::new();
+    let limits = [MAX_ENTRIES, MAX_ENTRIES / 4 * 3];
+    let mut ahead = [VecDeque::new(), VecDeque::new()];
     let mut queue = shared.queue.lock().expect("no panic under the lock");
     loop {
         if queue.closed {
@@ -136,15 +153,17 @@ fn work(shared: &Shared) {
         } else if let Some(program) = queue.programs.pop_front() {
             drop(queue);
             let spans = catch_unwind(AssertUnwindSafe(|| program.spans()));
-            for (pc, words) in spans.unwrap_or_default() {
-                let key = key(pc, &words, false);
-                if made.len() < MAX_ENTRIES && made.insert(key.clone()) {
-                    ahead.push_back(Request { pc, key });
+            for (at, spans) in spans.unwrap_or_default().into_iter().enumerate() {
+                for (pc, words) in spans {
+                    let key = key(pc, &words, false);
+                    if made.len() < limits[at] && made.insert(key.clone()) {
+                        ahead[at].push_back(Request { pc, key });
+                    }
                 }
             }
             queue = shared.queue.lock().expect("no panic under the lock");
             continue;
-        } else if let Some(request) = ahead.pop_front() {
+        } else if let Some(request) = ahead.iter_mut().find_map(VecDeque::pop_front) {
             (request, true)
         } else {
             queue = shared.asked.wait(queue).expect("no panic under the lock");
@@ -152,7 +171,11 @@ fn work(shared: &Shared) {
         };
         drop(queue);
         let (_, words, promote) = &request.key;
-        let compile = || Plan::compile(request.pc, words, *promote);
+        let compile = || match Plan::compile(request.pc, words, *promote || is_ahead) {
+            // There was time for the larger plan, but this block has none.
+            Err(CompileError::Code(_)) if is_ahead => Plan::compile(request.pc, words, false),
+            plan => plan,
+        };
         // Without this plan the interpreter goes on.
         let plan = catch_unwind(AssertUnwindSafe(compile))
             .unwrap_or_else(|_| Err(CompileError::Code("the compiler panicked".into())));

@@ -460,6 +460,9 @@ pub(crate) struct Flat {
     any_guarded: bool,
     /// Scratch for what DPC_CURRENT reports during a poll.
     current: crate::dp::CurrentView,
+    /// The address of the last DPC_CURRENT read and the half tick up to which
+    /// it and its passed repeats ran.
+    last_read: (u16, u64),
     stats: FlatStats,
 }
 
@@ -494,6 +497,7 @@ impl Flat {
             guarded: vec![(0, 0); (ram_bytes / 0x1000).div_ceil(64)],
             any_guarded: false,
             current: crate::dp::CurrentView::default(),
+            last_read: (0, 0),
             stats: FlatStats::default(),
         }
     }
@@ -913,12 +917,21 @@ impl Machine {
         {
             return;
         }
+        // Graphics code reads CURRENT once for each output it writes and
+        // rarely waits, so look for a lap only when the read has come back
+        // as soon as a lap would.
+        let (address, ran) = std::mem::replace(&mut flat.last_read, (read.0, read_at));
+        let longest = crate::rsp::Rsp::LONGEST_IDLE_LAP * cost;
+        if address != read.0 || read_at.wrapping_sub(ran) > longest {
+            return;
+        }
         let current = &mut flat.current;
         let (pass, laps) = rsp.flat_poll_pass(read, read_at, target, cost, || {
             dp.current_view(current, u64::MAX);
             current
         });
         self.flat_mode.rsp_time += pass;
+        flat.last_read.1 += pass;
         flat.stats.rsp_poll_laps += laps;
     }
 
