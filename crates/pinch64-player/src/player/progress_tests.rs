@@ -2544,14 +2544,22 @@ fn rewind_never_goes_back_past_saved_progress() {
     assert_eq!(active.session.machine().state_digest(), before);
     play_on(&mut active, &exchange, 90);
     assert_eq!(hold_rewind(&mut active, &exchange).stopped, None);
-    // A load or a restart starts over.
-    play_on(&mut active, &exchange, 90);
-    active.restart(&exchange);
-    play_on(&mut active, &exchange, 1);
-    assert_eq!(
-        hold_rewind(&mut active, &exchange).stopped,
-        Some(RewindStop::Oldest)
-    );
+    // A load, an undo or a restart starts over.
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    let moves: [fn(&mut Active, &Exchange); 3] = [
+        |active, _| assert_eq!(active.load_state(0), StateResult::Loaded),
+        |active, _| assert_eq!(active.undo_load(), StateResult::Undone),
+        |active, exchange| active.restart(exchange),
+    ];
+    for go in moves {
+        play_on(&mut active, &exchange, 90);
+        go(&mut active, &exchange);
+        play_on(&mut active, &exchange, 1);
+        assert_eq!(
+            hold_rewind(&mut active, &exchange).stopped,
+            Some(RewindStop::Oldest)
+        );
+    }
 }
 
 #[test]
@@ -2587,8 +2595,13 @@ fn a_held_rewind_goes_back_until_release_or_pause() {
     assert_eq!(released.phase, Phase::Playing);
     wait_for(&mut player, &|view| view.guest_ticks > released.guest_ticks);
 
-    // A pause ends it even while the request is still on.
+    // Frame advance and a pause end it even while the request is still on.
     player.set_rewind(true);
+    wait_for(&mut player, &|view| view.rewind.is_some());
+    assert_eq!(advance(&mut player, 0).rewind, None);
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert!(player.request(Action::Resume));
     wait_for(&mut player, &|view| view.rewind.is_some());
     assert!(player.request(Action::Pause));
     let paused = wait_for(&mut player, &|view| view.pending == Pending::None);

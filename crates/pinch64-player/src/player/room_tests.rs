@@ -430,6 +430,7 @@ fn nothing_but_the_controllers_moves_a_room() {
     let rate = (requests(&host) - begun.1) as f64 / begun.0.elapsed().as_secs_f64();
     assert!(rate < 75.0, "{rate} requests per second");
     guest.set_slow_motion(true);
+    guest.set_rewind(true);
     hold(&mut guest, 0, 10);
     let [ours, theirs] = [trace(&host), trace(&guest)];
     let both = ours.len().min(theirs.len());
@@ -447,6 +448,7 @@ fn nothing_but_the_controllers_moves_a_room() {
     assert!(ours.iter().any(|(ports, _)| ports[3] == Some(second)));
     let view = host.observe(false);
     assert!(view.fast_forward.is_none() && !view.slow_motion);
+    assert_eq!(guest.observe(false).rewind, None);
     // Nothing was written beside the game.
     end(&mut guest);
     end(&mut host);

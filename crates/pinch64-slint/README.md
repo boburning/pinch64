@@ -471,13 +471,14 @@ in normal play, only sooner.
 
 To go back after a mistake, first set **Rewind** in the pause menu to **Last
 30 seconds**. From then on the player keeps the last 30 seconds of play in
-memory, which takes up to about 400 MB and a few milliseconds every second, so it is off by
+memory, which takes up to about 400 MB and up to about 10 milliseconds every second, so it is off by
 default. Hold \` to go
 back: the picture steps back a second at a time, several times a second,
 without sound, and a notice says how many seconds that is. Let go to play on
 from there. Rewind never goes back past the game's last save, or one to a
 Controller Pak or Game Boy cartridge, so no saved progress is lost; the notice
-says when that stops it. A game that saves all the time can hardly go back.
+says when that stops it. A game that saves all the time can hardly go back, and
+one with a Game Boy cartridge that has a clock can not.
 Loading a state and restarting start a new 30 seconds. Rewind wins over
 fast-forward and slow motion.
 

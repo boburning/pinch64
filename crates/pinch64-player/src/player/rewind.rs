@@ -163,6 +163,8 @@ impl Active {
         output.rewind = Some(view);
         if self.session.halted().is_some() {
             // The renderer is lost with the point. The pause menu recovers it.
+            output.vulkan = VulkanDevice::attached(&self.session);
+            output.inspect_progress(&self.session, None);
             output.finish_state_action(StateResult::RecoverRenderer, true);
             self.end_rewind(&mut output);
             drop(output);
