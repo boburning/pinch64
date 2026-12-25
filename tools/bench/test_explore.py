@@ -34,7 +34,7 @@ class Depths:
     """
 
     def __init__(self, hidden=()):
-        self.calls, self.hidden = [], hidden
+        self.calls, self.hidden, self.cut = [], hidden, None
 
     def run(self, fields, script, state, extra):
         self.calls.append((fields, Path(script).read_text(), state is not None, tuple(extra)))
@@ -53,7 +53,7 @@ class Depths:
                 if k // 100 + 1 not in self.hidden or k // 100 + 1 != depth:
                     at = BASE - 0x8000_0000 + 4 * k
                     memory[at:at + 4] = k.to_bytes(4, "big")
-            Path(option(extra, "--memory-out")).write_bytes(memory)
+            Path(option(extra, "--memory-out")).write_bytes(memory[:self.cut])
 
 
 def options(**changed):
@@ -236,6 +236,7 @@ class Image(unittest.TestCase):
         self.assertEqual(layout["sha256"], hashlib.sha256(whole).hexdigest())
         # The dump runs went one field past each snapshot, from it.
         dumps = [call for call in runner.calls if "--memory-out" in call[3]]
+        self.assertEqual(manifest["python"], ".".join(map(str, sys.version_info[:3])))
         self.assertEqual([(call[0], call[2]) for call in dumps],
                          [(10, True), (19, True), (28, True), (37, True)])
         self.assertTrue(all(option(call[3], "--memory") == "0:0x400000" for call in dumps))
@@ -247,12 +248,32 @@ class Image(unittest.TestCase):
             runner = Depths()
             manifest = tool["explore"](runner, work, "image", options(last=1, rounds=2), [])
             tool["image"](runner, work, IMAGE, manifest, 0x40_0000, 1, 10)
-            # A dump that was cut short, and a script that was edited.
-            dump = work / "nodes" / "0001" / "memory-400000.bin"
-            dump.write_bytes(dump.read_bytes()[:0x10_0000])
+            whole, layout = tool["image"](runner, work, IMAGE, manifest, 0x40_0000, 1, 10)
+            # A dump of the right length with other bytes, as an earlier
+            # or interrupted call might leave, is not used: every dump is
+            # made again, and the image is the same.
+            dump = work / "nodes" / "0002" / "memory-400000.bin"
+            dump.write_bytes(bytes(0x40_0000))
+            self.assertEqual(tool["image"](runner, work, IMAGE, manifest, 0x40_0000, 1, 10),
+                             (whole, layout))
+            self.assertEqual(hashlib.sha256(dump.read_bytes()).hexdigest(),
+                             layout["parts"][0]["sha256"])
+            # A `pinch64` that writes a short dump is refused.
+            short = Depths()
+            short.cut = 0x10_0000
             with self.assertRaisesRegex(Refusal, "dump in the work directory is not whole"):
+                tool["image"](short, work, IMAGE, manifest, 0x40_0000, 1, 10)
+            # A retire record that is valid but not the kept one: here
+            # with one pair more, which would change what the dumps are
+            # chosen for.
+            record = work / "nodes" / "0001" / "retire.json"
+            kept = record.read_bytes()
+            changed = json.loads(kept)
+            changed["instructions"].append([BASE + 0x8000, 7, 1])
+            record.write_text(json.dumps(changed))
+            with self.assertRaisesRegex(Refusal, "retire record is not the one the manifest"):
                 tool["image"](runner, work, IMAGE, manifest, 0x40_0000, 1, 10)
-            dump.unlink()
+            record.write_bytes(kept)
             script = work / "nodes" / "0002" / "input.script"
             script.write_text(script.read_text() + "999 0x8000 0 0\n")
             with self.assertRaisesRegex(Refusal, "not the one the manifest names"):

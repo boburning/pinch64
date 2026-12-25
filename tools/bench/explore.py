@@ -34,6 +34,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import platform
 import random
 import runpy
 import subprocess
@@ -229,6 +230,9 @@ def explore(runner, work, image_digest, options, start_lines):
                       | {"script_sha256": digest((folder / "input.script").read_bytes()),
                          "record_sha256": digest((folder / "retire.json").read_bytes())})
     return {"format": FORMAT, "version": VERSION, "image_sha256": image_digest,
+            # The draws are pinned by a test on the versions it runs on,
+            # not by a guarantee of Python's: a recipe states this one.
+            "python": platform.python_version(),
             "options": options, "start_script_sha256": digest(script_text(start_lines).encode()),
             "trials": trials, "fields_run": fields_run, "pairs": len(covered), "nodes": listed}
 
@@ -261,7 +265,10 @@ def image(runner, work, data, manifest, size, least, most):
     """Dump memory after each kept segment, choose dumps and join them."""
     pairs = set()
     for node in manifest["nodes"]:
-        pairs |= pairs_of(work / "nodes" / f"{node['id']:04d}" / "retire.json")
+        record = work / "nodes" / f"{node['id']:04d}" / "retire.json"
+        if digest(routes["read_bytes"](record)) != node["record_sha256"]:
+            raise Refusal("a kept retire record is not the one the manifest names")
+        pairs |= pairs_of(record)
     pairs = {pair for pair in pairs if physical(pair[0], size) is not None}
     held, dumps = {}, {}
     for node in manifest["nodes"]:
@@ -269,10 +276,12 @@ def image(runner, work, data, manifest, size, least, most):
         dump = folder / f"memory-{size:x}.bin"
         if digest(routes["read_bytes"](folder / "input.script")) != node["script_sha256"]:
             raise Refusal("a kept script is not the one the manifest names")
-        if not dump.exists():
-            # One field past the snapshot: memory after field `end`.
-            runner.run(node["end"] + 1, folder / "input.script", folder / "state",
-                       ["--memory", f"0:{size:#x}", "--memory-out", str(dump)])
+        # A dump left by an earlier call is not evidence of this run, so
+        # each is made again: memory after field `end`, one field past
+        # the snapshot.
+        dump.unlink(missing_ok=True)
+        runner.run(node["end"] + 1, folder / "input.script", folder / "state",
+                   ["--memory", f"0:{size:#x}", "--memory-out", str(dump)])
         dumps[node["id"]] = routes["read_bytes"](dump)
         if len(dumps[node["id"]]) != size:
             raise Refusal("a memory dump in the work directory is not whole")

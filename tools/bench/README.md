@@ -1496,15 +1496,20 @@ python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "
   script and of its retire record. `image` prints the layout of
   `derived_image.py` with each part's segment and field count. A second
   party who runs the same commands compares those digests. Python's
-  `random` module supplies the draws: its Mersenne Twister and the
-  methods used here give the same values on Python 3.11 to 3.13.
+  `random` module supplies the draws. Python promises the same values
+  across versions only for `random()`, not for `choice` and `choices`,
+  which this tool also uses. The manifest therefore records the Python
+  version in `python`, and a recipe states it. The pinned draws of
+  `test_explore.py` show whether another version draws the same.
 - A kept segment's files are `nodes/NNNN/input.script` (the whole input
   from boot), `retire.json`, `state` and, after `image`,
   `memory-400000.bin` (`memory-800000.bin` with `--expansion-pak`). A
   record from a snapshot equals the one a run from boot writes with the
   same script, `--fields` and `--retire-from`, and so does the memory.
   `image` refuses a work directory whose launch options, scripts or
-  dumps are not the manifest's.
+  retire records are not the manifest's, and makes every dump again
+  from its snapshot, whatever an earlier call left. It cannot check a
+  snapshot: the scorer's own run from boot is the check of a dump.
 - **A change to the draws changes every recipe.** `test_explore.py` pins
   the generator's output for three seeds. An edit that fails it needs a
   new `version`.
