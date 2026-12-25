@@ -37,7 +37,7 @@ owns any later Discussions adoption.
 | Change dependencies, fixtures, or generated inputs | [Selection and reuse](DEPENDENCIES.md#agent-workflow), [update triage](DEPENDENCIES.md#triage-and-ownership), [provenance](DEPENDENCIES.md#versions-provenance-and-patches) |
 | Install or evaluate optional local hooks | [Codex and Git hooks](../tools/hooks/README.md) |
 | Use or maintain specialist agent workflows | [Skill boundaries, discovery and maintenance](SKILLS.md) |
-| Revisit measured development, AI usage and CI costs | [December 13 engineering efficiency](audits/2026-12-13-engineering-efficiency.md), [December 18 runner workflows and remaining checks](audits/2026-12-18-runner-efficiency.md), [December 25 AI usage](audits/2026-12-25-ai-efficiency.md) |
+| Revisit measured development and CI costs | [December 13 engineering efficiency](audits/2026-12-13-engineering-efficiency.md), [December 18 runner workflows and remaining checks](audits/2026-12-18-runner-efficiency.md) |
 
 ## Build and verify
 
