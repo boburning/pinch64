@@ -554,6 +554,8 @@ pub struct Observation {
     pub fast_forward: Option<FastForward>,
     /// Slow motion while playing. See [`Player::set_slow_motion`].
     pub slow_motion: bool,
+    /// Going back while playing. See [`Player::set_rewind`].
+    pub rewind: Option<Rewinding>,
     /// The room with another player that the game is played in, or that is
     /// being set up. See [`Player::open_room`].
     pub room: Option<RoomView>,
@@ -1069,6 +1071,8 @@ struct Output {
     fast_forward: Option<FastForward>,
     /// Slow motion, only meaningful while [`Phase::Playing`].
     slow_motion: bool,
+    /// Going back, only meaningful while [`Phase::Playing`].
+    rewind: Option<Rewinding>,
     /// Play resumed only to reach a Pak change, which ends in its own pause.
     /// Read only while [`Phase::Playing`]. A halt can leave it set until the
     /// next resume.
@@ -1223,6 +1227,8 @@ struct Exchange {
     /// Fast-forward takes precedence.
     fast_forward: AtomicBool,
     slow_motion: AtomicBool,
+    /// Takes precedence over both, if the profile keeps points to go back to.
+    rewind: AtomicBool,
     /// The GameShark button. Every step reads it, timed or not.
     gameshark: AtomicBool,
     /// The profile's fast-forward limit and slow-motion speed.
@@ -1452,6 +1458,7 @@ pub struct Player {
     input_active: bool,
     keyboard_fast: bool,
     keyboard_slow: bool,
+    keyboard_rewind: bool,
     keyboard_gameshark: bool,
     /// Shortcuts held on the primary gamepad at the latest service poll.
     pad_holds: PadHolds,
@@ -1514,6 +1521,7 @@ impl Player {
             input_active: false,
             keyboard_fast: false,
             keyboard_slow: false,
+            keyboard_rewind: false,
             keyboard_gameshark: false,
             pad_holds: PadHolds::default(),
             window_focused: false,
@@ -2368,6 +2376,15 @@ impl Player {
         self.publish_holds();
     }
 
+    /// Go back through the last seconds of timed play while `on`, if the
+    /// profile's rewind setting keeps them. Play goes on from where it is
+    /// let go. Like fast-forward, the event thread turns it off whenever the
+    /// game loses its keys, and a Back shortcut also holds it.
+    pub fn set_rewind(&mut self, on: bool) {
+        self.keyboard_rewind = on;
+        self.publish_holds();
+    }
+
     /// Hold the GameShark button while `on`: some cheats store only then.
     /// Like fast-forward, the event thread lets it go whenever the game
     /// loses its keys, and a Back shortcut also holds it.
@@ -2434,6 +2451,9 @@ impl Player {
         self.exchange
             .slow_motion
             .store(self.keyboard_slow || pad.slow, Ordering::Relaxed);
+        self.exchange
+            .rewind
+            .store(self.keyboard_rewind || pad.rewind, Ordering::Relaxed);
         self.exchange
             .gameshark
             .store(self.keyboard_gameshark || pad.gameshark, Ordering::Relaxed);
@@ -2634,6 +2654,7 @@ impl Player {
                         .fast_forward
                         .filter(|_| output.phase == Phase::Playing),
                     slow_motion: output.slow_motion && output.phase == Phase::Playing,
+                    rewind: output.rewind.filter(|_| output.phase == Phase::Playing),
                     room: output.room.clone(),
                 },
                 output.rumble_motors,
@@ -2811,10 +2832,12 @@ const KEY_ORDER: [Scancode; 18] = [
 const HALF_TILT: u32 = 1 << KEY_ORDER.len();
 
 mod reserve;
+mod rewind;
 mod room;
 mod stick_center;
 mod tempo;
 
+pub use rewind::{RewindStop, Rewinding};
 pub use room::{
     Knock as RoomKnock, RoomCopy, RoomInternet, RoomPlan, RoomProblem, RoomProgress, RoomSeat,
     RoomStart, RoomView,
@@ -2853,8 +2876,8 @@ struct Chords {
 }
 
 impl Chords {
-    /// Act on a shortcut source pressed while Back is held: a speed or
-    /// GameShark shortcut is held, the others give a command. None if no
+    /// Act on a shortcut source pressed while Back is held: a speed,
+    /// GameShark or rewind shortcut is held, the others give a command. None if no
     /// shortcut uses the source.
     fn press(&mut self, source: u8) -> Option<Option<MenuCommand>> {
         let index = self.sources.iter().position(|&used| used == source)?;
@@ -2871,6 +2894,10 @@ impl Chords {
             }
             Shortcut::GameShark => {
                 self.back.holds.gameshark = true;
+                None
+            }
+            Shortcut::Rewind => {
+                self.back.holds.rewind = true;
                 None
             }
             Shortcut::QuickSave => Some(MenuCommand::QuickSave),
@@ -2892,6 +2919,9 @@ impl Chords {
             Some(index) if Shortcut::ALL[index] == Shortcut::GameShark => {
                 self.back.holds.gameshark = false;
             }
+            Some(index) if Shortcut::ALL[index] == Shortcut::Rewind => {
+                self.back.holds.rewind = false;
+            }
             _ => {}
         }
     }
@@ -2909,13 +2939,14 @@ struct BackPress {
 }
 
 /// Held on the primary gamepad: Back with the fast-forward shortcut, the
-/// right trigger by default, the slow-motion one, the left trigger, or the
-/// GameShark button, the right face button.
+/// right trigger by default, the slow-motion one, the left trigger, the
+/// GameShark button, the right face button, or rewind, left on the D-pad.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 struct PadHolds {
     fast: bool,
     slow: bool,
     gameshark: bool,
+    rewind: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -3542,6 +3573,7 @@ struct Active {
     undo_load: UndoLoad,
     /// Where this game ended last, and when, until it goes on from there.
     left_off: Option<(Arc<str>, State)>,
+    rewind: rewind::Rewind,
     state_files: StateFiles,
     pacer: Pacer,
     fast: Option<FastRun>,
@@ -3713,6 +3745,7 @@ impl Active {
                 undo: None,
                 undo_load: UndoLoad::Nothing,
                 left_off,
+                rewind: Default::default(),
                 state_files,
                 pacer: Pacer::new(60.0),
                 fast: None,
@@ -3841,6 +3874,7 @@ impl Active {
     fn restart(&mut self, exchange: &Exchange) {
         self.session.reset();
         self.progress.restarted();
+        self.rewind.clear();
         (self.undo, self.undo_load) = (None, UndoLoad::Nothing);
         #[cfg(feature = "native-cpu")]
         self.native.restart();
@@ -4016,6 +4050,14 @@ impl Active {
         if let Some(refused) = self.refusal(state) {
             return Err(refused);
         }
+        let before = self.point();
+        self.go_to(state)?;
+        self.rewind.clear();
+        Ok(before)
+    }
+
+    /// Continue from a state that [`Self::refusal`] has nothing against.
+    fn go_to(&mut self, state: &State) -> Result<(), StateResult> {
         let State {
             snapshot: state,
             cheats,
@@ -4025,7 +4067,6 @@ impl Active {
         // A state goes back into a session with the cheats it was saved
         // with. Play then goes on with those chosen since, as if they had
         // changed right after the load.
-        let before = self.point();
         let clock = self.session.cartridge_clock().filter(|_| *earlier);
         let chosen = self.session.cheats().cloned();
         self.session.set_cheats(cheats.clone());
@@ -4038,7 +4079,7 @@ impl Active {
                 }
                 #[cfg(feature = "native-cpu")]
                 self.native.restart();
-                Ok(before)
+                Ok(())
             }
             Err(error) => {
                 report_error!("load save state: {error}");
@@ -4120,7 +4161,13 @@ impl Active {
         self.sync_save();
         let batches = self.session.take_audio();
         let halted = matches!(outcome, CartridgeField::Halted(_));
-        let sound = exchange.speed.lock().unwrap().fast_audio;
+        let speed = *exchange.speed.lock().unwrap();
+        if !speed.rewind {
+            self.rewind.clear();
+        } else if timed && !halted {
+            self.keep_point(ticks);
+        }
+        let sound = speed.fast_audio;
         match StepAudio::new(halted, paced, fast, sound) {
             StepAudio::Mute => self.mixer.clear(&exchange.audio),
             StepAudio::Play => {
@@ -4458,7 +4505,18 @@ fn run(
             action
         } else {
             let Some(game) = &mut active else { continue };
-            deadline = game.step(exchange, wake, true);
+            // A run toward a Pak change goes forward whatever is held.
+            let back = pak_wait == 0 && exchange.rewind.load(Ordering::Relaxed);
+            deadline = if back && exchange.speed.lock().unwrap().rewind {
+                game.step_back(exchange, wake)
+            } else {
+                {
+                    let mut output = exchange.output.lock().unwrap();
+                    game.end_rewind(&mut output);
+                    output.rewind = back.then_some(Rewinding::OFF);
+                }
+                game.step(exchange, wake, true)
+            };
             if pak_wait == 0
                 || !pause_for_paks(
                     &mut exchange.output.lock().unwrap(),
@@ -4697,6 +4755,7 @@ fn run(
                     let ticks = active.session.machine().observe_cpu().time.ticks();
                     active.set_fast(false, exchange, Instant::now(), ticks);
                     active.set_slow(false, exchange);
+                    active.end_rewind(&mut exchange.observation());
                     active.session.set_pictures(true);
                     active.mixer.clear(&exchange.audio);
                 }
@@ -4730,6 +4789,7 @@ fn run(
                     // A held game does no timed work, so the 1x run and its
                     // window end here even if no step follows before Pause.
                     output.reset_worker_run();
+                    game.end_rewind(&mut output);
                     // Publish the hold and the end of fast-forward together.
                     if game.fast.is_some() || game.slow {
                         game.end_fast(&mut output);
@@ -4964,6 +5024,7 @@ fn run(
                     }
                     output.hold = None;
                     let game = active.as_mut().unwrap();
+                    game.end_rewind(&mut output);
                     output.left_off = game.continues_from();
                     if game.fast.is_some() || game.slow {
                         output.reset_worker_run();
@@ -6073,7 +6134,7 @@ mod tests {
         // Rebound shortcuts follow their sources: the top face button saves,
         // the right bumper takes a screenshot and the left bumper holds
         // fast-forward until released.
-        io.set_shortcuts([8, 2, 15, 16, 9, 14, 1]);
+        io.set_shortcuts([8, 2, 15, 16, 9, 14, 1, 6]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         pad.set_virtual_button(Y, true).unwrap();
@@ -6098,7 +6159,7 @@ mod tests {
 
         // The GameShark button is held like a speed, here on the top face
         // button, and lets go with its own button or with Back.
-        io.set_shortcuts([16, 2, 9, 8, 14, 15, 1]);
+        io.set_shortcuts([16, 2, 9, 8, 14, 15, 1, 6]);
         let gameshark = PadHolds {
             gameshark: true,
             ..PadHolds::default()
@@ -6118,8 +6179,23 @@ mod tests {
             pad.set_virtual_button(BACK, false).unwrap();
             assert_eq!(play(io), (0, vec![]));
         }
+        // So is rewind, here on the same button.
+        io.set_shortcuts([16, 2, 9, 8, 14, 6, 1, 15]);
+        pad.set_virtual_button(BACK, true).unwrap();
+        play(io);
+        for held in [true, false] {
+            pad.set_virtual_button(Y, held).unwrap();
+            assert_eq!(play_y(io), (0, vec![]));
+            let rewind = PadHolds {
+                rewind: held,
+                ..PadHolds::default()
+            };
+            assert_eq!(io.pad_holds(), rewind);
+        }
+        pad.set_virtual_button(BACK, false).unwrap();
+        assert_eq!(play(io), (0, vec![]));
         // The state slot shortcut gives its command once for each press.
-        io.set_shortcuts([16, 2, 9, 8, 14, 1, 15]);
+        io.set_shortcuts([16, 2, 9, 8, 14, 1, 15, 6]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         for _ in 0..2 {
@@ -6393,7 +6469,7 @@ mod tests {
         // Rebound to commands and to the other trigger, triggers act once
         // per press: a held trigger that moves does not repeat, and one
         // held before Back, even if it moves, stays a game control.
-        io.set_shortcuts([2, 9, 16, 8, 15, 14, 1]);
+        io.set_shortcuts([2, 9, 16, 8, 15, 14, 1, 6]);
         pad.set_virtual_button(BACK, true).unwrap();
         play(io);
         pad.set_virtual_axis(RIGHT, i16::MAX).unwrap();

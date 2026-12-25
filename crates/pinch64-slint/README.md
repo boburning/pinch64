@@ -383,6 +383,7 @@ These are the defaults.
 | Fast forward on or off | Shift+Tab |
 | Slow motion while held | F8 |
 | Slow motion on or off | Shift+F8 |
+| Rewind while held, once turned on | \` |
 | Move between menu controls | Tab or Shift+Tab, or Down or Up on Home and in the pause menu |
 
 On the first gamepad, hold Back during play and then press the right trigger to
@@ -390,15 +391,15 @@ fast-forward, or the left trigger for slow motion. Hold Back and press the
 right bumper to quick save, the left bumper to quick load, the left face button
 (X on Xbox-style pads) for the next state slot, or the top face button (Y) for
 a screenshot. Hold Back, then hold the right face button (B) as the GameShark
-button. While paused, **Gamepads…** › **Controller 1 controls** can move these
-seven shortcuts to other buttons or triggers, but not the right stick; choosing
+button, or left on the D-pad to rewind. While paused, **Gamepads…** › **Controller 1 controls** can move these
+eight shortcuts to other buttons or triggers, but not the right stick; choosing
 one that another shortcut uses swaps them. During play Back pauses when you
 release it, unless a shortcut acted while you held it. A button or trigger you
 were already holding, such as Z, stays in the game, so you can still pause
 while holding Z. A shortcut's button or trigger stays out of the game until you
 release it. Only Shift toggles a speed; Tab or F8 with Ctrl, Alt or another
-modifier does nothing during play. The Keyboard panel can move fast-forward and
-slow motion to other keys, and quick save, quick load, the next state slot,
+modifier does nothing during play. The Keyboard panel can move fast-forward,
+slow motion and rewind to other keys, and quick save, quick load, the next state slot,
 frame advance, screenshot, fullscreen, the GameShark button and the volume keys
 to other function keys. Escape and Alt+Enter stay fixed. Choosing a key another
 control has swaps them, unless that control can't use the other key: a hotkey
@@ -468,6 +469,18 @@ the measured speed, such as "Fast forward 3.2×". The picture updates about
 The game itself runs every field, so saves, timers and controls behave as
 in normal play, only sooner.
 
+To go back after a mistake, first set **Rewind** in the pause menu to **Last
+30 seconds**. From then on the player keeps the last 30 seconds of play in
+memory, which takes up to about 400 MB and a few milliseconds every second, so it is off by
+default. Hold \` to go
+back: the picture steps back a second at a time, several times a second,
+without sound, and a notice says how many seconds that is. Let go to play on
+from there. Rewind never goes back past the game's last save, or one to a
+Controller Pak or Game Boy cartridge, so no saved progress is lost; the notice
+says when that stops it. A game that saves all the time can hardly go back.
+Loading a state and restarting start a new 30 seconds. Rewind wins over
+fast-forward and slow motion.
+
 Hold F8 to play in slow motion, also muted, or press Shift+F8 to turn it
 on until you press Shift+F8 again. In the pause menu, **Fast-forward
 limit** cycles through Unlimited (the default), 150%, 200%, 300%, 400% and
@@ -482,12 +495,12 @@ Pausing, frame advance or switching to another window turns both off;
 press the key again to continue. The picture left on screen when
 fast-forward ends can be a fraction of a second behind the game until the
 next field. None of these keys can be assigned to a game control. To use
-other keys, choose **Fast-forward** or **Slow motion** at the end of the
-**Keyboard** list and press Tab, `, F1 to F12, or a
-punctuation key. Shift with the new key toggles, as with Tab and F8.
+other keys, choose **Fast-forward**, **Slow motion** or **Rewind** near the end of
+the **Keyboard** list and press Tab, `, F1 to F12, or a
+punctuation key. Shift with a new speed key toggles, as with Tab and F8.
 Choosing the key of another speed control or hotkey swaps them, unless
 a hotkey would get Tab, \` or punctuation, and **Reset all keys** restores
-Tab, F8 and the hotkeys as well. A
+Tab, F8, \` and the hotkeys as well. A
 trigger that changes speed stays out of the game until you release it.
 
 More choices in the pause menu change how the window draws the picture.
@@ -672,8 +685,8 @@ both get a small menu. Either can resume or restart the game for everyone, or
 end it for the players on that computer. A game known to need its Controller
 Pak does not restart while it saves there, and says so. Losing the gamepad of
 controller 1 pauses it too, if it was the only gamepad on that computer and you
-kept that setting on. Save states, frame advance, fast-forward, slow motion and
-the GameShark button do not work here. Screenshots, fullscreen and the volume
+kept that setting on. Save states, frame advance, fast-forward, slow motion,
+rewind and the GameShark button do not work here. Screenshots, fullscreen and the volume
 keys do. If the connection stalls, the game waits for the other computer. If
 its players leave, you can keep playing, and their controllers rest.
 

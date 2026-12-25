@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, CardRisk, FrameUpdate, MenuCommand, Observation, Pending, Phase, Picture, Player,
-    Problem, RoomProblem, StateResult,
+    Problem, RewindStop, RoomProblem, StateResult,
 };
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -20,7 +20,7 @@ use slint::{
 
 use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
-use crate::{AppWindow, Intent, PictureScope, PictureSize, Question, Screen, video};
+use crate::{AppWindow, Intent, PictureScope, PictureSize, Question, Rewinding, Screen, video};
 
 mod artwork;
 mod away;
@@ -651,6 +651,7 @@ impl Desktop {
         self.player
             .set_fast_forward(game && self.keys.fast_forward());
         self.player.set_slow_motion(game && self.keys.slow_motion());
+        self.player.set_rewind(game && self.keys.rewind());
         self.player.set_gameshark(game && self.keys.gameshark());
     }
 
@@ -870,7 +871,11 @@ impl Desktop {
                 self.keyboard
                     .open(&self.player, &self.view, intent == Intent::Controls)
             }
-            Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio | Intent::Background
+            Intent::FastLimit
+            | Intent::SlowSpeed
+            | Intent::FastAudio
+            | Intent::Rewind
+            | Intent::Background
                 if self.speed_readable && self.row_saving.is_none() =>
             {
                 let speed = self.player.speed();
@@ -878,6 +883,7 @@ impl Desktop {
                     Intent::FastLimit => speed.next_fast_limit(),
                     Intent::SlowSpeed => speed.next_slow_speed(),
                     Intent::FastAudio => speed.toggle_fast_audio(),
+                    Intent::Rewind => speed.toggle_rewind(),
                     _ => speed.toggle_background(),
                 };
                 let accepted = self.player.change_speed(&self.profile, next);
@@ -1392,6 +1398,17 @@ impl Desktop {
             fast_limit: i32::from(speed.fast_limit),
             slow_speed: i32::from(speed.slow_speed),
             fast_audio: speed.fast_audio,
+            rewind: speed.rewind,
+            rewinding: view
+                .rewind
+                .map_or(Rewinding::No, |rewind| match rewind.stopped {
+                    None => Rewinding::Back,
+                    Some(RewindStop::Off) => Rewinding::Off,
+                    Some(RewindStop::Oldest) => Rewinding::Oldest,
+                    Some(RewindStop::Progress) => Rewinding::Progress,
+                    Some(RewindStop::Failed) => Rewinding::Failed,
+                }),
+            rewound: view.rewind.map_or(0, |rewind| rewind.seconds as i32),
             background: speed.background,
             volume: view.volume.level().into(),
             muted: view.volume.muted(),

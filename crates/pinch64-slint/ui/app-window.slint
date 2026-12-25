@@ -6,7 +6,7 @@ import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, Recover
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
-import { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, StateSlotText } from "screen.slint";
+import { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Rewinding, Screen, StateSlotText } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
@@ -24,7 +24,7 @@ import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.
 export { ReportAction, ReportStep, ReportView }
 import { RoomAction, RoomBegin, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomSlow, RoomStep } from "room-panel.slint";
 export { RoomAction, RoomBegin, RoomMessages, RoomPanelView, RoomSlow, RoomStep }
-export { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, StateSlotText, SystemColors, Theme }
+export { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Rewinding, Screen, StateSlotText, SystemColors, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
@@ -284,6 +284,12 @@ export component AppWindow inherits Window {
         : @tr("Frame advance: {n} field." | "Frame advance: {n} fields." % root.screen.held-fields) + " " + root.advance-steps;
     private property <string> advance-steps: @tr("{} steps, Esc pauses.", root.advance-key);
 
+    private property <string> rewind-text: root.screen.rewinding == Rewinding.off ? @tr("Rewind is off. Turn it on in the pause menu.")
+        : root.screen.rewinding == Rewinding.progress ? root.join(root.rewound-text, @tr("Can’t go back past the last save or Pak change."))
+        : root.screen.rewinding == Rewinding.failed ? root.join(root.rewound-text, @tr("Couldn’t go back further."))
+        : root.screen.rewinding == Rewinding.oldest ? root.join(root.rewound-text, @tr("This is as far back as it goes."))
+        : root.rewound-text;
+    private property <string> rewound-text: @tr("Rewind {} s.", root.screen.rewound);
     private property <string> copied-text: screen.copied-folder == "" ? ""
         : @tr("Session ended. Copied N64 saves to {}. Game Boy saves stay in the profile. Reopening the game uses profile saves.", screen.copied-folder);
     private property <string> launcher-hint: @tr("To return to your launcher, press the bottom face button on a gamepad or close this window.");
@@ -593,7 +599,7 @@ export component AppWindow inherits Window {
                         accessible-label: self.text;
                     }
                 }
-                if (root.screen.playing || root.screen.quick) && (root.screen.fast-forward || root.screen.slow-motion || root.screen.notice != "" || root.room.waiting) : Rectangle {
+                if (root.screen.playing || root.screen.quick) && (root.screen.fast-forward || root.screen.slow-motion || root.screen.rewinding != Rewinding.no || root.screen.notice != "" || root.room.waiting) : Rectangle {
                     x: 8px;
                     y: 8px;
                     width: min(fast.preferred-width + 16px, stage.width - 16px);
@@ -606,6 +612,7 @@ export component AppWindow inherits Window {
                         text: root.room.waiting ? (root.screen.notice != "" ? root.screen.notice + "\n" : "")
                                 + RoomMessages.waiting(root.room.behind)
                             : root.screen.notice != "" ? root.screen.notice
+                            : root.screen.rewinding != Rewinding.no ? root.rewind-text
                             : !root.screen.fast-forward ? @tr("Slow motion {}×", root.screen.slow-speed / 100)
                             : root.screen.speed == "" ? @tr("Fast forward")
                             : @tr("Fast forward {}×", root.screen.speed);

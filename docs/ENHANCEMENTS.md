@@ -300,8 +300,11 @@ keeps where each of the last eight games, and each game with cheats, ended, by t
 delaying progress, and the pause menu offers to continue from there.
 Optional thumbnails/history and resuming without being asked need bounded
 retention, interrupted-write/recovery and compatibility evidence; they must not
-turn an incompatible snapshot into loss of ordinary progress. Rewind/run-ahead
-stay conditional under M4-07, with confirmed save/rumble/audio effects and
+turn an incompatible snapshot into loss of ordinary progress. The Slint player
+also offers rewind, off by default: it keeps a snapshot for each of the last 30
+seconds of play in memory and goes back through them while a key is held, never
+past newer progress. Run-ahead
+stays conditional under M4-07, with confirmed save/rumble/audio effects and
 external-read constraints. Frame advance and movies remain M6-21; define the
 guest observation boundary rather than treating a UI redraw as a game frame.
 The Slint player's first frame-advance control holds timed play on F9 and
