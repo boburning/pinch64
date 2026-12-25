@@ -6,6 +6,7 @@ import contextlib
 from datetime import datetime
 import json
 import os
+from pathlib import Path
 import queue
 import re
 import shutil
@@ -17,11 +18,17 @@ import time
 import urllib.error
 import urllib.request
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import pr_workflows
+
 REPO = "boburning/pinch64"
 WEB = f"https://github.com/{REPO}"
 CI = ".github/workflows/ci.yml"
 EVENTS = ("check_suite.status.changed", "head.changed", "state.changed", "merge_conflict")
 SHA = re.compile("[0-9a-f]{40}")
+JOB_REFRESH = 40  # Allow time for several bounded reads before the next minute.
 PR_REFRESH = 300  # seconds, independent of whether the Actions list changed
 
 
@@ -31,8 +38,8 @@ class GitHub:
     def __init__(self, gh):
         self.gh = gh
         self.reads = self.unchanged = self.attachments = self.events = self.writes = 0
-        # Only the current Actions list is conditional. Reset on replacement.
-        self.etag = None
+        # A workflow list can be unchanged while its individual steps finish.
+        self.etags = {}
 
     def command(self, *args):
         return subprocess.run(
@@ -44,7 +51,7 @@ class GitHub:
     def get(self, path, conditional=False):
         self.reads += 1
         endpoint = f"repos/{REPO}/{path}"
-        tag = self.etag if conditional else None
+        tag = self.etags.get(path) if conditional else None
         if self.gh:
             headers = ["-H", f"If-None-Match: {tag}"] if tag else []
             result = self.command(endpoint, *headers)
@@ -76,7 +83,7 @@ class GitHub:
             self.unchanged += 1
             return None
         if conditional:
-            self.etag = etag
+            self.etags[path] = etag
         return json.loads(body)
 
     def listen(self, number, end):
@@ -132,7 +139,7 @@ class GitHub:
                         yield msg
                         # A completion hint can beat the Actions list update.
                         # Otherwise guard against a lost event on a quiet stream.
-                        delay = 15 if msg == "check" else PR_REFRESH
+                        delay = 15 if msg == "check" else JOB_REFRESH
                 finally:
                     listener.terminate()
                     try:
@@ -156,18 +163,20 @@ class GitHub:
             if self.attachments:
                 yield "disconnected"
         while (remaining := end - time.monotonic()) > 0:
-            time.sleep(min(remaining, 60))
+            time.sleep(min(remaining, JOB_REFRESH))
             yield "timer"
 
 
 def check_pr(api, number, sha):
     pr = api.get(f"pulls/{number}")
-    if pr["head"]["sha"] != sha or pr["base"]["ref"] != "main":
+    if (pr["number"] != number or pr["base"]["repo"]["full_name"] != REPO
+            or pr["head"]["sha"] != sha or pr["base"]["ref"] != "main"):
         raise RuntimeError("PR head or base changed. Reassess the candidate.")
     if pr["merged"]:
         raise RuntimeError(f"Already merged as {pr['merge_commit_sha']}. Resume on main.")
     if pr["state"] != "open" or pr["mergeable"] is False:
         raise RuntimeError("PR closed or conflicting. Inspect before continuing.")
+    return pr
 
 
 def positive_id(value):
@@ -201,29 +210,133 @@ def successful(run):
     return True
 
 
-def pr_run(api, number, sha, elapsed):
+def associated(run, number, sha):
+    return (run["head_sha"] == sha and run["event"] == "pull_request"
+            and any(p["number"] == number and p["head"]["sha"] == sha
+                    and p["base"]["ref"] == "main" for p in run["pull_requests"]))
+
+
+def attempt_jobs(api, run, *, conditional=False):
+    attempt = run_url(run)
+    path = f"actions/runs/{run['id']}"
+    # Re-read the latest platform jobs before success so a retry cannot reuse
+    # a previous attempt's green result.
+    query = (f"/attempts/{run['run_attempt']}/jobs?per_page=100" if conditional
+             else "/jobs?filter=latest&per_page=100")
+    data = api.get(path + query, conditional=conditional)
+    if data is None and conditional:
+        return []
+    items = records(data, "jobs", f"jobs for {attempt}")
+    if any(not positive_id(j.get("run_id")) or not positive_id(j.get("run_attempt"))
+           or j["run_id"] != run["id"] or j["run_attempt"] != run["run_attempt"]
+           or j["head_sha"] != run["head_sha"] for j in items):
+        raise RuntimeError(f"Stale or unrelated job on {attempt}")
+    return items
+
+
+def failure(job):
+    for step in job.get("steps", []):
+        if step["conclusion"] in ("failure", "timed_out"):
+            return f"step {step['number']} {step['name']!r} {step['conclusion']}"
+    if job["conclusion"] in ("failure", "timed_out"):
+        return f"job {job['conclusion']}"
+    return None
+
+
+class Progress:
+    """Early failure can stop the watch. Only the final verifier can return success."""
+
+    def __init__(self, api, number, expected):
+        self.api = api
+        self.number = number
+        self.expected = set(expected)
+        self.runs = []
+        self.last = ""
+
+    def observe(self, runs=None):
+        if runs is not None:
+            self.runs = runs
+        for run in self.runs:
+            if run["status"] in ("queued", "waiting", "pending") or run["conclusion"] in (
+                "success", "cancelled", "skipped",
+            ):
+                continue
+            for job in attempt_jobs(self.api, run, conditional=True):
+                problem = failure(job)
+                if not problem or (job["name"] == "Required" and run["status"] != "completed"):
+                    # Required can fail while GitHub is cancelling a superseded push.
+                    continue
+                # A supersession or rerun can race the attempt-specific read.
+                current = self.api.get(f"actions/runs/{run['id']}")
+                keys = ("id", "run_attempt", "path", "event", "head_sha")
+                if (any(current[k] != run[k] for k in keys)
+                        or current["conclusion"] in ("cancelled", "success")):
+                    self.api.etags = {}
+                    return
+                if self.number:
+                    check_pr(self.api, self.number, run["head_sha"])
+                    if not associated(current, self.number, run["head_sha"]):
+                        raise RuntimeError("PR association changed during failure inspection")
+                elif current["head_branch"] != "main":
+                    raise RuntimeError("Main branch changed during failure inspection")
+                raise RuntimeError(
+                    f"Observed failure on {run['head_sha']} {run['path']} {run_url(run)}\n"
+                    f"{job['name']!r}, {problem} {WEB}/actions/runs/{run['id']}/job/{job['id']}\n"
+                    "Inspect the failed attempt. This watch never cancels other work."
+                )
+
+    def pending(self, missing):
+        waiting = [f"{r['path']} {run_url(r)}" for r in self.runs if r["status"] != "completed"]
+        waiting.extend(f"{name} (not listed)" for name in sorted(missing))
+        message = ", ".join(waiting)
+        if message and message != self.last:
+            print(f"Pending: {message}", file=sys.stderr, flush=True)
+        self.last = message
+
+    def platform_results(self):
+        results = []
+        for run in self.runs:
+            if run["path"] == CI:
+                continue
+            jobs = attempt_jobs(self.api, run)
+            if not jobs or any(j["status"] != "completed" or j["conclusion"] != "success"
+                               or not any(s["conclusion"] == "success" for s in j["steps"])
+                               for j in jobs):
+                raise RuntimeError(f"Missing or unsuccessful platform jobs {run_url(run)}")
+            results.append(f"{run['path']} passed {run_url(run)}")
+        return results
+
+
+def pr_run(api, number, sha, elapsed, progress=None):
     data = api.get(f"actions/runs?event=pull_request&head_sha={sha}&per_page=100",
                    conditional=True)
     if data is None:
+        if progress:
+            progress.observe()
         return None
     runs = records(data, "workflow_runs", "PR workflow list")
-    current = [r for r in runs if r["head_sha"] == sha and r["event"] == "pull_request"
-               and any(p["number"] == number and p["head"]["sha"] == sha
-                       and p["base"]["ref"] == "main" for p in r["pull_requests"])]
-    ci = [r for r in current if r["path"] == CI]
-    if len(ci) > 1:
-        raise RuntimeError("Ambiguous PR CI runs")
-    # Surface other workflow failures even when Required is still running.
+    current = [r for r in runs if associated(r, number, sha)]
+    paths = {r["path"] for r in current}
+    if len(paths) != len(current):
+        raise RuntimeError("Ambiguous PR workflow runs")
+    if progress:
+        if any(r["head_sha"] == sha and not r["pull_requests"] for r in runs):
+            check_pr(api, number, sha)
+            raise RuntimeError("Unconfirmed PR workflow association. Check Actions.")
+        # Once observed, an attached platform check cannot disappear into a pass.
+        progress.expected.update(paths)
+        progress.observe(current)
     complete = [successful(r) for r in current]
-    if not ci:
-        # A fresh push may not be indexed yet. Reconcile missing associations
-        # (including a closed PR) instead of waiting out the whole job budget.
-        api.etag = None
+    missing = ({CI} | (progress.expected if progress else set())) - paths
+    if progress:
+        progress.pending(missing)
+    if missing:
+        api.etags = {}
         if elapsed >= 60:
             check_pr(api, number, sha)
-            raise RuntimeError("Missing CI for this PR and head. Check Actions.")
-    if ci and all(complete):
-        return ci[0]
+            raise RuntimeError(f"Missing CI for this PR and head: {', '.join(sorted(missing))}")
+    elif all(complete):
+        return next(r for r in current if r["path"] == CI)
     return None
 
 
@@ -241,19 +354,24 @@ def require_ancestor(api, older, newer):
             raise RuntimeError(f"Cannot prove {newer} contains {older}")
 
 
-def main_run(api, merges, sha, first):
+def main_run(api, merges, sha, first, progress=None):
     # A push can finish and be overtaken between reads. Keep its result,
     # including failures, even if the next push is already running.
     data = api.get(f"actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={sha}",
                    conditional=True)
     if data is None:
+        if progress:
+            progress.observe()
         return sha, None
     runs = records(data, "workflow_runs", "main workflow list")
     if len(runs) > 1:
         raise RuntimeError("Ambiguous main CI runs")
     if not runs:
+        if progress:
+            progress.runs = []
+            progress.pending({f"main CI for {sha}"})
         # A new push can cancel CI before its own run appears in the list.
-        api.etag = None
+        api.etags = {}
         if first:
             return sha, None
         tip = main_tip(api)
@@ -265,11 +383,15 @@ def main_run(api, merges, sha, first):
     if (run["event"] != "push" or run["path"] != CI or run["head_branch"] != "main"
             or run["head_sha"] != sha):
         raise RuntimeError("Unexpected main workflow")
+    if progress:
+        progress.observe([run])
     if run["status"] != "completed":
+        if progress:
+            progress.pending(set())
         return sha, None
     tip = main_tip(api)
     if run["conclusion"] == "cancelled" and tip != sha:
-        api.etag = None
+        api.etags = {}
         print(f"Main {sha} cancelled {run_url(run)} following {tip}", file=sys.stderr)
         return tip, None
     successful(run)
@@ -304,8 +426,18 @@ def required(api, run):
 
 def wait(api, number, commits, timeout):
     start = time.monotonic()
+    expected = {}
+    if number:
+        pr = check_pr(api, number, commits[0])
+        paths = pr_workflows.changed_paths(api, number, pr["changed_files"])
+        expected = pr_workflows.selected(paths)
+        if CI not in expected:
+            raise RuntimeError("Missing CI trigger in the trusted checkout")
+    if timeout is None:
+        timeout = (max(expected.values()) + 10) * 60 if number else 2700
+    progress = Progress(api, number, expected)
     end = start + timeout
-    refresh = start
+    refresh = start + PR_REFRESH
     target = commits[0] if len(commits) == 1 else main_tip(api)
     first = True
     with contextlib.closing(api.wakeups(number, end)) as wakeups:
@@ -316,25 +448,28 @@ def wait(api, number, commits, timeout):
             if number:
                 # Even a still-associated, unchanged run can belong to a PR
                 # that has since moved, closed or become conflicting.
-                if now >= refresh or reason in ("attach", "pr", "disconnected", "silence"):
+                if now + JOB_REFRESH >= refresh or reason in ("attach", "pr", "disconnected"):
                     check_pr(api, number, commits[0])
                     refresh = now + PR_REFRESH
-                run = pr_run(api, number, commits[0], now - start)
+                run = pr_run(api, number, commits[0], now - start, progress)
             else:
-                watched, run = main_run(api, commits, target, first)
+                watched, run = main_run(api, commits, target, first, progress)
                 first = watched != target
                 target = watched
             if run:
                 job = required(api, run)
+                platforms = progress.platform_results()
                 if number:
                     check_pr(api, number, commits[0])
                 result = (f"Required passed on {run['head_sha']} at {job['completed_at']} {run_url(run)}"
                           f"\n{WEB}/actions/runs/{run['id']}/job/{job['id']}")
+                if platforms:
+                    result += "\n" + "\n".join(platforms)
                 if not number and (len(commits) > 1 or target != commits[0]):
                     result += f"\nCovers main {' '.join(commits)}"
                 return result
 
-    raise RuntimeError("Timed out. Check for missing or superseded CI.")
+    raise RuntimeError(f"Timed out after {timeout}s. Pending: {progress.last or target}")
 
 
 def main():
@@ -344,13 +479,11 @@ def main():
     scope.add_argument("--main", action="store_true", help="cover one or more confirmed squashes")
     parser.add_argument("commits", nargs="+", metavar="SHA")
     parser.add_argument("--public", action="store_true", help="use unauthenticated REST only")
-    parser.add_argument("--timeout", type=int, help="wait budget in seconds (PR 1800, main 2700)")
+    parser.add_argument("--timeout", type=int, help="seconds (default: longest selected PR job + 10 minutes, main 2700)")
     args = parser.parse_args()
     if args.pr is not None and (args.pr <= 0 or len(args.commits) != 1):
         parser.error("supply one positive PR number and one head SHA")
-    if args.timeout is None:
-        args.timeout = 1800 if args.pr else 2700
-    if args.timeout <= 0 or not all(SHA.fullmatch(s) for s in args.commits):
+    if (args.timeout is not None and args.timeout <= 0) or not all(SHA.fullmatch(s) for s in args.commits):
         parser.error("supply a positive timeout and full lowercase commit SHAs")
     api = GitHub(None if args.public else shutil.which("gh") or shutil.which("gh.exe"))
     started = time.monotonic()
@@ -360,8 +493,12 @@ def main():
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError,
             TypeError, KeyboardInterrupt) as error:
         reason = "Interrupted" if isinstance(error, KeyboardInterrupt) else str(error)
-        print(f"Unverified. {reason}\nInspect {target} for {' '.join(args.commits)}",
-              file=sys.stderr)
+        scope = f"--pr {args.pr}" if args.pr else "--main"
+        public = " --public" if args.public else ""
+        budget = f" --timeout {args.timeout}" if args.timeout else ""
+        print(f"Unverified. {reason}\nInspect {target} for {' '.join(args.commits)}\n"
+              f"Resume after reconciling: python3 -I tools/ci/wait_for_ci.py {scope} "
+              f"{' '.join(args.commits)}{public}{budget}", file=sys.stderr)
         return 1
     finally:
         print(f"{api.reads} API reads ({api.unchanged} unchanged), "
