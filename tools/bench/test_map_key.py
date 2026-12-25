@@ -594,16 +594,39 @@ class Modules(unittest.TestCase):
         result = check(module_map() + module_map(vram=0x8030_0000), M_IMAGE, M_KEY)
         self.assertEqual(absent(result), [6, 0, "0/1", "0.0000", "pass"])
         self.assertEqual(counts(result), [3, 3, 3, 0])
-        # The start at the lowest address is the one counted, and a
-        # repeat gives its name to no function.
+        # Every start at the offset gives its name to the function, the
+        # repeat as well, at the lower address or the higher: right,
+        # wrong, unknown and not reported.
         named = keyed([PART_P, part(0x10, Q_HELD[:2], name="secret_q", library=True), PART_R])
-        for low, high, right, wrong in (("secret_q", "secret_other", 1, 0),
-                                        ("secret_other", "secret_q", 0, 1)):
-            first = module_map(names=("private_p", low, "private_r"))
-            second = module_map(vram=0x8030_0000, names=("private_p", high, "private_r"))
-            for text in (first + second, second + first):
-                found = check(text, M_IMAGE, named)["library_names"]
-                self.assertEqual((found["right"], found["wrong"]), (right, wrong))
+        builder = "func_80100010_00000410"
+        for one, other, counts_of_names in (
+                ("secret_q", "secret_q", [1, 0, 0, 0]),
+                ("secret_q", builder, [1, 0, 0, 0]),
+                (builder, builder, [0, 0, 1, 0]),
+                # One start under another name is a wrong name, whatever
+                # the other says.
+                ("secret_other", builder, [0, 1, 0, 0]),
+                ("secret_other", "secret_q", [0, 1, 0, 0]),
+                ("secret_other", "secret_b", [0, 1, 0, 0])):
+            for low, high in ((one, other), (other, one)):
+                first = module_map(names=("private_p", low, "private_r"))
+                second = module_map(vram=0x8030_0000, names=("private_p", high, "private_r"))
+                for text in (first + second, second + first):
+                    with self.subTest(low=low, high=high):
+                        result = check(text, M_IMAGE, named)
+                        found = result["library_names"]
+                        self.assertEqual([found[name] for name in (
+                            "right", "wrong", "unknown", "not_reported")], counts_of_names)
+                        self.assertEqual(result["verdict"],
+                                         "fail" if counts_of_names[1] else "pass")
+                        self.assertEqual((absent(result)[:2], counts(result)),
+                                         ([6, 0], [3, 3, 3, 0]))
+        # A repeat finds no function: q is listed where the module is not
+        # placed, and its name is compared with none.
+        low = section(ROM_M + 0x10, 0, 0x10, (("secret_other", 0, 0x10),)).encode()
+        result = check(low, M_IMAGE, named)
+        self.assertEqual((module_recall(result)[:2], result["library_names"]["not_reported"]),
+                         ([3, 0], 1))
         # 40 starts that the key lacks and the module: 40 of 43 are absent.
         other = [0x2409_0000 + index for index in range(40)]
         image = image_with((ROM_M, M_HELD), (0x800, other))

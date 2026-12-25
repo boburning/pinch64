@@ -1557,11 +1557,18 @@ rules are this tool's too:
   name is taken for a function when it is that function's name, or when
   it is the name of none of them. So a start that one of two equal
   functions names right makes that one `right` and not the other
-  `wrong`. An absent start and a repeat give their names to no function.
+  `wrong`. A repeat gives its name to the functions that the start
+  present at its image offset is present through, so that every start
+  at the offset is compared, as every start that matches an entry of
+  `functions` is: one of them under another name makes the function
+  `wrong`, whatever the others say. A repeat at an offset where an
+  entry of `functions` matched, and an absent start, give their names
+  to no function.
 
 The output is one JSON object, `pinch64-map-key-check` version 2:
 `verdict`, `threshold_percent`, `reported`, `counted`, `absent`,
-`absent_share`, `absent_share_percent`, `by_address_only`, `through_relocation`, `kinds`,
+`absent_share`, `absent_share_percent`, `by_address_only`,
+`through_relocation`, `kinds`,
 `without_call_elsewhere`, `key`, `library_names` and `modules`. A start
 is absent when it is present neither by `functions` nor in a placed
 module. `key` counts the entries of `functions` only, and its `recall`
@@ -1617,8 +1624,9 @@ Known limits:
   repeat is placed at each base where the image holds all of them, also
   where two such bases share bytes. Each start still counts once.
 - **The lowest address decides which start is counted** at an image
-  offset, and so the basis under which the function is counted and the
-  name that is compared. That choice is this tool's.
+  offset, and so the basis under which the function is counted. It does
+  not decide the names: those of every start at the offset are compared.
+  That choice is this tool's.
 - **A function without words is present in every section** that the map
   lists at its address, with any `rom`. The rule of one count for each
   image offset covers modules only. `by_address_only` counts these

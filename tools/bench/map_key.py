@@ -69,7 +69,8 @@ tool's:
   present nor absent and is not among the starts of the share. Of the
   starts at one offset that are in a placed module, the one at the
   lowest address is present, whatever the order of the map, and none is
-  where a function with an address matches a start. A name
+  where a function with an address matches a start. A repeat gives its
+  name to the functions that the present start is present through. A name
   of one of the functions that a start fits is not a wrong name of
   another.
 
@@ -387,7 +388,8 @@ def check(map_bytes, image, key, threshold="5", listed=0):
             # Of the starts at one image offset, the one at the lowest
             # address is present. Two at one address are one place.
             if there and start + delta not in taken:
-                lowest[start + delta] = min(start, lowest.get(start + delta, start))
+                lowest[start + delta] = min((start, there),
+                                            lowest.get(start + delta, (start, there)))
         all_fits.append((fits, there))
 
     in_modules, unsupported, ambiguous, repeated, used = 0, 0, 0, 0, set()
@@ -396,21 +398,27 @@ def check(map_bytes, image, key, threshold="5", listed=0):
     for (start, section, name, kind), hits, (fits, there) in zip(starts, all_hits, all_fits):
         if fits:
             delta = section["delta"]
-            if lowest.get(start + delta) == start:
+            # The start that is present at this image offset through a
+            # module, and the functions it is present through.
+            first, theirs = lowest.get(start + delta, (None, ()))
+            # Every start at the offset gives its name to those functions,
+            # as every start that matches a function with an address does.
+            # A name of one of the functions is not a wrong name of another.
+            names_there = {modules[m][f][3] for m, f in theirs}
+            for m, f in theirs:
+                if name == modules[m][f][3] or name not in names_there:
+                    named.setdefault((m, f), []).append(name)
+            if first == start:
                 in_modules += 1
                 ambiguous += len(there) > 1
-                # A name of one of the functions is not a wrong name of another.
-                theirs = {modules[m][f][3] for m, f in there}
                 for m, f in there:
                     found.add((m, f))
+                    named.setdefault((m, f), [])
                     used.add((m, start - modules[m][f][0], delta))
-                    said = named.setdefault((m, f), [])
-                    if name == modules[m][f][3] or name not in theirs:
-                        said.append(name)
-            elif start + delta in taken or start + delta in lowest:
+            elif start + delta in taken or first is not None:
                 # The same bytes of a module at one more address: the same
                 # function start, which is counted once. It is neither
-                # present nor absent, and gives no name.
+                # present nor absent.
                 repeated += 1
                 reported, counted, missing = kinds[kind or UNSTATED]
                 kinds[kind or UNSTATED] = (reported + 1, counted, missing)
