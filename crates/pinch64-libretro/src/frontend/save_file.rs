@@ -5,9 +5,14 @@
 //!
 //! Each save replaces the file whole: the new bytes go to a temporary file
 //! beside it, which is flushed to storage and renamed over it. So a crash
-//! leaves the old file or the new one. A link is followed, and the file it
-//! names is replaced. The file keeps its permissions, and a new file gets
-//! the system's default, so a frontend or a synced folder can read it.
+//! leaves the old file or the new one. The file keeps its permissions, and a
+//! new file gets the system's default, so a frontend or a synced folder can
+//! read it.
+//!
+//! A link is followed once, before the save is read, and the file it named
+//! then is replaced. A link to nothing makes way for the save instead, also
+//! if its file is gone later, as with a drive that was unplugged. So a file
+//! that turns up behind a link, and that the core never read, is not replaced.
 //!
 //! The temporary file is `<save>.p64`. A crash can leave it behind, and the
 //! next save removes it, but only if it starts as this save does. Anything
@@ -68,6 +73,8 @@ impl Warning {
 /// Where a disk's or a card's writes are saved.
 pub(super) struct SaveFile {
     path: PathBuf,
+    /// The file that is read and replaced: what `path` links to, or `path`.
+    target: PathBuf,
     /// Flushes the directory that the file was renamed in.
     flush: fn(&Path) -> io::Result<()>,
     /// Whether the last save failed and was reported, so a failure that
@@ -80,6 +87,7 @@ pub(super) struct SaveFile {
 impl SaveFile {
     pub(super) fn new(path: PathBuf) -> Self {
         Self {
+            target: fs::canonicalize(&path).unwrap_or_else(|_| path.clone()),
             path,
             flush: flush_directory,
             failing: false,
@@ -91,17 +99,24 @@ impl SaveFile {
         &self.path
     }
 
+    /// The file to read what was saved from.
+    pub(super) fn target(&self) -> &Path {
+        &self.target
+    }
+
     /// Whether both save to one file, by its name or through a link.
     pub(super) fn is_also(&self, other: &Self) -> bool {
-        let resolved = |file: &Self| fs::canonicalize(&file.path).unwrap_or(file.path.clone());
-        self.path == other.path || resolved(self) == resolved(other)
+        self.path == other.path || self.target == other.target
     }
 
     /// Replace the file with `bytes`, which hold the writes of `medium`.
     /// Returns whether the file holds them now, and what to tell the player.
     pub(super) fn write(&mut self, medium: &str, bytes: &[u8]) -> (bool, Option<Warning>) {
+        if self.target != self.path && matches!(self.target.try_exists(), Ok(false)) {
+            self.target.clone_from(&self.path);
+        }
         let path = self.path.display();
-        match replace(&self.path, bytes, self.flush) {
+        match replace(&self.target, bytes, self.flush) {
             Ok(confirmed) => {
                 self.failing = false;
                 let warning = confirmed
@@ -129,33 +144,23 @@ impl SaveFile {
     /// Fail every flush of the directory, as some file systems do.
     #[cfg(test)]
     pub(super) fn without_flush(mut self) -> Self {
-        self.flush = |_| Err(io::Error::other("no flush here"));
+        self.flush = |directory| Err(io::Error::other(format!("no flush: {directory:?}")));
         self
     }
 }
 
-/// Replace `path` with `bytes`. The outer error leaves the old file. The
+/// Replace `target` with `bytes`. The outer error leaves the old file. The
 /// inner one says that the new file is there but its directory could not be
 /// flushed.
 fn replace(
-    path: &Path,
+    target: &Path,
     bytes: &[u8],
     flush: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<io::Result<()>> {
-    fs::create_dir_all(directory(path))?;
-    let target = if fs::symlink_metadata(path).is_ok_and(|entry| entry.is_symlink()) {
-        match fs::canonicalize(path) {
-            Ok(target) => target,
-            // The new file takes the place of a link to nothing.
-            Err(error) if error.kind() == ErrorKind::NotFound => path.to_owned(),
-            Err(error) => return Err(error),
-        }
-    } else {
-        path.to_owned()
-    };
-    let (temporary, mut file) = create_temporary(&target, bytes)?;
+    fs::create_dir_all(directory(target))?;
+    let (temporary, mut file) = create_temporary(target, bytes)?;
     let renamed = (|| {
-        if let Ok(old) = fs::metadata(&target) {
+        if let Ok(old) = fs::metadata(target) {
             // A file system without permissions can refuse this. That is no
             // reason to lose the save.
             let _ = file.set_permissions(old.permissions());
@@ -163,13 +168,13 @@ fn replace(
         file.write_all(bytes)?;
         file.sync_all()?;
         // The file stays open, and so locked, until it has its own name.
-        fs::rename(&temporary, &target)
+        fs::rename(&temporary, target)
     })();
     if let Err(error) = renamed {
         let _ = fs::remove_file(&temporary);
         return Err(error);
     }
-    Ok(flush(directory(&target)))
+    Ok(flush(directory(target)))
 }
 
 fn directory(path: &Path) -> &Path {
@@ -190,14 +195,16 @@ fn flush_directory(directory: &Path) -> io::Result<()> {
 /// Create the temporary file for saving `bytes` to `target`, locked so that
 /// another running core doesn't take it for a leftover.
 fn create_temporary(target: &Path, bytes: &[u8]) -> io::Result<(PathBuf, File)> {
-    for number in 0..TEMPORARY_NAMES {
-        let temporary = target.with_added_extension(match number {
+    let names = (0..TEMPORARY_NAMES).map(|number| {
+        target.with_added_extension(match number {
             0 => "p64".to_owned(),
             number => format!("p64-{number}"),
-        });
-        if is_leftover(&temporary, bytes) {
-            let _ = fs::remove_file(&temporary);
-        }
+        })
+    });
+    for temporary in names.clone() {
+        remove_leftover(&temporary, bytes);
+    }
+    for temporary in names {
         match File::create_new(&temporary) {
             Ok(file) => {
                 // Without locks here, only a second core could mix this up.
@@ -216,20 +223,24 @@ fn create_temporary(target: &Path, bytes: &[u8]) -> io::Result<(PathBuf, File)> 
     ))
 }
 
-/// Whether `temporary` is what a save that was cut off left: an unlocked
+/// Remove `temporary` if it is what a save that was cut off left: an unlocked
 /// file, empty or starting as `bytes` do.
-fn is_leftover(temporary: &Path, bytes: &[u8]) -> bool {
+fn remove_leftover(temporary: &Path, bytes: &[u8]) {
     if !fs::symlink_metadata(temporary).is_ok_and(|entry| entry.is_file()) {
-        return false;
+        return;
     }
     let Ok(file) = File::open(temporary) else {
-        return false;
+        return;
     };
     if matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
-        return false;
+        return;
     }
     let mut start = Vec::new();
-    file.take(HEADER_BYTES).read_to_end(&mut start).is_ok() && bytes.starts_with(&start)
+    let read = (&file).take(HEADER_BYTES).read_to_end(&mut start);
+    if read.is_ok() && bytes.starts_with(&start) {
+        // Still locked, so no other core removes a newer one by this name.
+        let _ = fs::remove_file(temporary);
+    }
 }
 
 #[cfg(test)]
@@ -290,6 +301,10 @@ mod tests {
             assert_eq!(save.write("it", NEW), (true, None));
             assert_eq!(names(&directory), ["Game.sav"]);
         }
+        // Also one that had to use another name, now that the first is free.
+        fs::write(directory.join("Game.sav.p64-1"), OLD).unwrap();
+        assert_eq!(save.write("it", NEW), (true, None));
+        assert_eq!(names(&directory), ["Game.sav"]);
 
         // Another running core is still writing this one.
         fs::write(&temporary, OLD).unwrap();
@@ -319,6 +334,11 @@ mod tests {
         fs::remove_dir_all(&path).unwrap();
         assert_eq!(save.write("the disk", NEW), (true, None));
         assert_eq!(fs::read(&path).unwrap(), NEW);
+
+        // It worked in between, so the next failure is news.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir_all(path.join("kept")).unwrap();
+        assert!(save.write("the disk", OLD).1.is_some());
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -330,7 +350,7 @@ mod tests {
         let (saved, warning) = save.write("the disk", OLD);
         let warning = warning.unwrap();
         assert!(saved && !warning.unsaved);
-        assert!(warning.text.contains("no flush here"));
+        assert!(warning.text.contains("no flush: "));
         assert_eq!(fs::read(&path).unwrap(), OLD);
         assert_eq!(save.write("the disk", NEW), (true, None));
         assert_eq!(fs::read(&path).unwrap(), NEW);
@@ -352,18 +372,56 @@ mod tests {
         fs::write(synced.join("Game.sav"), OLD).unwrap();
         let path = directory.join("Game.sav");
         symlink("synced/Game.sav", &path).unwrap();
-        let mut save = SaveFile::new(path.clone());
-        assert_eq!(save.write("it", NEW), (true, None));
+        // The temporary file and the flush belong in the linked file's folder.
+        fs::write(synced.join("Game.sav.p64"), OLD).unwrap();
+        let mut save = SaveFile::new(path.clone()).without_flush();
+        let (saved, warning) = save.write("it", NEW);
+        assert!(saved && warning.unwrap().text.contains("synced"));
         assert_eq!(fs::read(synced.join("Game.sav")).unwrap(), NEW);
         assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
         assert_eq!(names(&synced), ["Game.sav"]);
         assert!(save.is_also(&SaveFile::new(synced.join("Game.sav"))));
         assert!(!save.is_also(&SaveFile::new(synced.join("Other.sav"))));
 
-        // A link to nothing makes way for the save.
-        fs::remove_file(synced.join("Game.sav")).unwrap();
+        // The linked file is gone, as on a drive that was unplugged. Progress
+        // goes where the link was, and stays there when the file is back.
+        fs::remove_dir_all(&synced).unwrap();
+        assert_eq!(save.write("it", OLD), (true, None));
+        assert!(!synced.exists() && fs::symlink_metadata(&path).unwrap().is_file());
+        fs::create_dir(&synced).unwrap();
+        fs::write(synced.join("Game.sav"), b"P64 from before").unwrap();
         assert_eq!(save.write("it", NEW), (true, None));
+        assert_eq!(fs::read(&path).unwrap(), NEW);
+        let kept = fs::read(synced.join("Game.sav")).unwrap();
+        assert_eq!(kept, b"P64 from before");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_turns_up_behind_a_link_is_not_replaced() {
+        let directory = scratch("late");
+        let path = directory.join("Game.sav");
+        std::os::unix::fs::symlink("drive/Game.sav", &path).unwrap();
+        let mut save = SaveFile::new(path.clone());
+        assert_eq!(save.target(), path);
+        // The drive is mounted after the game started without a save.
+        let late = directory.join("drive/Game.sav");
+        fs::create_dir(directory.join("drive")).unwrap();
+        fs::write(&late, b"P64 hours of progress").unwrap();
+        assert_eq!(save.write("it", NEW), (true, None));
+        assert_eq!(fs::read(&late).unwrap(), b"P64 hours of progress");
         assert!(fs::symlink_metadata(&path).unwrap().is_file());
+        assert_eq!(fs::read(&path).unwrap(), NEW);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_that_cannot_be_flushed_is_noticed() {
+        let directory = scratch("flush");
+        assert!(flush_directory(&directory).is_ok());
+        assert!(flush_directory(&directory.join("missing")).is_err());
         fs::remove_dir_all(directory).unwrap();
     }
 

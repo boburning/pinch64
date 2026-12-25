@@ -78,13 +78,18 @@ impl SdCard {
     /// Save the session's writes if they changed. The warning says why
     /// they were not saved, or not for certain.
     pub(super) fn save(&mut self, session: &CartridgeSession) -> Option<Warning> {
-        let file = self.file.as_mut()?;
+        self.file.as_ref()?;
         // Compare in place: copying a large card's writes on every check
         // would stall the run.
         if self.saved.matches(session.machine()) {
             return None;
         }
-        let writes = session.machine().sd_card_writes()?;
+        self.keep(session.machine().sd_card_writes()?)
+    }
+
+    /// Put `writes` in the file, and remember them once they are there.
+    fn keep(&mut self, writes: SdCardWrites) -> Option<Warning> {
+        let file = self.file.as_mut()?;
         let (saved, warning) = file.write("the SD card", &writes.to_file(&self.image));
         if saved {
             self.saved = writes;
@@ -117,20 +122,20 @@ fn open(
     let mut name = stem.to_owned();
     name.push(".");
     name.push(SAVE_EXTENSION);
-    let file = directory.join(name);
-    let read = match read_bounded(&file, SdCardWrites::max_file_bytes(image)) {
+    let file = SaveFile::new(directory.join(name));
+    let read = match read_bounded(file.target(), SdCardWrites::max_file_bytes(image)) {
         Ok(bytes) => SdCardWrites::from_file(image, &bytes).map_err(|error| error.to_string()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(SdCardWrites::default()),
         Err(error) => Err(error.to_string()),
     };
     match read {
-        Ok(saved) => (Some(SaveFile::new(file)), saved, None),
+        Ok(saved) => (Some(file), saved, None),
         Err(reason) => (
             None,
             SdCardWrites::default(),
             Some(Warning::unsaved(format!(
                 "Pinch64: {}: {reason}. The file is left as it is, and the SD card's writes will not be saved.\n",
-                file.display()
+                file.path().display()
             ))),
         ),
     }
@@ -151,6 +156,36 @@ mod tests {
 
     fn image() -> SdCardImage {
         SdCardImage::new(Arc::from(vec![7; 4 * 512])).unwrap()
+    }
+
+    #[test]
+    fn writes_count_as_saved_once_they_are_in_the_file() {
+        let directory = std::env::temp_dir().join(format!("p64-sd-keep-{}", std::process::id()));
+        let blocked = directory.join("card.pinch64-sd/kept");
+        std::fs::create_dir_all(&blocked).unwrap();
+        let image = image();
+        let mut card = SdCard {
+            file: Some(SaveFile::new(directory.join("card.pinch64-sd"))),
+            image: image.clone(),
+            saved: SdCardWrites::default(),
+            runs: 0,
+        };
+        // Sector 1, as the file format lays it out.
+        let mut file = SdCardWrites::default().to_file(&image);
+        file[40..44].copy_from_slice(&1u32.to_be_bytes());
+        file.extend(1u32.to_be_bytes());
+        file.extend([9; 512]);
+        let writes = SdCardWrites::from_file(&image, &file).unwrap();
+        assert!(card.keep(writes.clone()).unwrap().unsaved);
+        assert!(card.saved.is_empty());
+        std::fs::remove_dir_all(directory.join("card.pinch64-sd")).unwrap();
+        assert_eq!(card.keep(writes.clone()), None);
+        assert_eq!(card.saved.to_file(&image), writes.to_file(&image));
+        assert_eq!(
+            std::fs::read(directory.join("card.pinch64-sd")).unwrap(),
+            file
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]

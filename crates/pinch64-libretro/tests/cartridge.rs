@@ -6485,6 +6485,8 @@ fn disk_writes_are_kept_in_the_save_directory_between_sessions() {
     assert_eq!(std::fs::read(&file).unwrap(), empty);
     assert!(!saves.join("Saved Disk.pinch64-disk.p64").exists());
     assert_eq!(std::fs::read(&other).unwrap(), b"not a save");
+    #[cfg(unix)]
+    assert!(std::fs::symlink_metadata(&file).unwrap().is_symlink());
     // SAFETY: as above.
     unsafe { assert!((control.set_eject_state)(false)) };
     assert!(core.load_state(&with_writes));

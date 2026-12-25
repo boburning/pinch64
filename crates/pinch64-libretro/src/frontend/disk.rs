@@ -17,10 +17,11 @@
 //! format of [`DiskWrites::to_file`]: when the disk is ejected, within
 //! [`SAVE_RUNS`] runs of a change while it is in the drive, and when the
 //! content is unloaded. Each save replaces the [file](SaveFile) whole.
-//! Loading the disk again puts the file's writes back before the console runs. A file that holds writes to another
-//! disk, or that cannot be read, is left as it is, and that disk's writes
-//! are not saved; neither are those of a later list entry whose file an
-//! earlier entry already uses. The player is told on screen.
+//! Loading the disk again puts the file's writes back before the console
+//! runs. A file that holds writes to another disk, or that cannot be read,
+//! is left as it is, and that disk's writes are not saved; neither are those
+//! of a later list entry whose file an earlier entry already uses. The
+//! player is told on screen.
 //!
 //! The callbacks run between entry points, on the frontend's thread, and
 //! take the frontend lock like any entry point. They call no frontend
@@ -184,8 +185,8 @@ impl Save {
         let mut name = stem.to_owned();
         name.push(".");
         name.push(SAVE_EXTENSION);
-        let file = directory.join(name);
-        let read = match read_bounded(&file, SAVE_MAX_BYTES) {
+        let file = SaveFile::new(directory.join(name));
+        let read = match read_bounded(file.target(), SAVE_MAX_BYTES) {
             Ok(bytes) => DiskWrites::from_file(image, &bytes).map_err(|error| error.to_string()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(DiskWrites::default()),
             Err(error) => Err(error.to_string()),
@@ -193,7 +194,7 @@ impl Save {
         match read {
             Ok(saved) => (
                 Self {
-                    file: Some(SaveFile::new(file)),
+                    file: Some(file),
                     saved,
                 },
                 None,
@@ -202,7 +203,7 @@ impl Save {
                 Self::none(),
                 Some(Warning::unsaved(format!(
                     "Pinch64: {}: {reason}. The file is left as it is, and this disk's writes will not be saved.\n",
-                    file.display()
+                    file.path().display()
                 ))),
             ),
         }
@@ -892,6 +893,20 @@ mod tests {
             let media = Media::read(b"Game.ndd\nCopy.ndd\n", Some(&path), Some(&saves)).unwrap();
             assert!(media.disks[0].save.file.is_some() && media.disks[1].save.file.is_none());
             assert_eq!(media.warnings.len(), 1);
+
+            // If the first save doesn't exist yet, each disk gets its own.
+            std::fs::remove_file(saves.join("Game.pinch64-disk")).unwrap();
+            let mut media =
+                Media::read(b"Game.ndd\nCopy.ndd\n", Some(&path), Some(&saves)).unwrap();
+            assert!(media.warnings.is_empty());
+            for (disk, fill) in media.disks.iter_mut().zip([1, 2]) {
+                disk.writes = one_block(&image, fill);
+                assert_eq!(disk.save(), None);
+            }
+            for (name, fill) in [("Game", 1), ("Copy", 2)] {
+                let bytes = std::fs::read(saves.join(format!("{name}.pinch64-disk"))).unwrap();
+                assert_eq!(bytes, one_block(&image, fill).to_file(&image), "{name}");
+            }
         }
         std::fs::remove_dir_all(&directory).unwrap();
     }

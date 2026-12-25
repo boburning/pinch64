@@ -408,18 +408,23 @@ scratch frontend, not in RetroArch itself.
 
 A save of a 64DD disk or an SD card replaces its file whole. The core writes
 the new bytes to `<save>.p64` beside it, flushes them to storage and renames
-that over the save, so a crash leaves the old save or the new one. If the save
-is a link, the file it names is replaced and the link stays. The save keeps its
-permissions, and a new one gets the system's default.
+that over the save, so a crash leaves the old save or the new one. The save
+keeps its permissions, and a new one gets the system's default.
 
-A crash can leave `<save>.p64` behind. The next save removes it if it is empty
-or starts as that save does, with the same image's SHA-256. Any other file or
-folder with that name stays, and the core uses `<save>.p64-1` and so on.
+If the save is a link when the disk or card is loaded, the file it names is
+replaced and the link stays. A link to nothing is replaced by the save. This
+also happens if the linked file is gone later, for example with an unplugged
+drive. The core never replaces a linked file that turned up after loading.
+
+The temporary file is beside the file that is replaced. A crash can leave it
+behind. The next save removes it if it is empty or starts as that save does,
+with the same image's SHA-256. Any other file or folder with that name stays,
+and the core uses `<save>.p64-1` and so on.
 
 On Linux, macOS and Android the core also flushes the folder, so that a power
 cut can't bring the old save back. If the system refuses that, the new save
-stays and counts as saved, and the player is told once on screen that it may
-not survive a power cut.
+stays and counts as saved. The player is told on screen, once for each disk or
+card in a session, that it may not survive a power cut.
 
 ### When a state fails to load
 
