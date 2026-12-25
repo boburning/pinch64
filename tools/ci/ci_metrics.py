@@ -118,9 +118,15 @@ def classify(row, jobs, steps, contract):
         elif row["state"] == "success":
             row["limit"] = "unclear Windows player mode"
     elif row["path"] == ".github/workflows/windows-session.yml":
-        # Keep any development comparison separate from ordinary sessions.
+        # Separate the launch check from older sessions and the paired build.
+        launch = [s["conclusion"] for _, s in steps
+                  if s["name"] == "Open and close the Windows development player and reject a bad shortcut"]
         labels = {s["name"] for _, s in steps if s["conclusion"] == "success"}
-        if "Exercise the Windows development player alongside qualification" in labels:
+        if launch == ["success"]:
+            row["scope"] = "development session"
+        elif launch:
+            row["limit"] = "incomplete or ambiguous Windows launch"
+        elif "Exercise the Windows development player alongside qualification" in labels:
             row["scope"] = "session with development comparison"
         elif "No Windows session changes" in labels:
             row["scope"] = "no session work"
