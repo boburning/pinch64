@@ -4,6 +4,7 @@ fn main() {
     println!("cargo:rerun-if-changed=csrc");
     cc::Build::new()
         .file("csrc/interp.c")
+        .file("csrc/observed.c")
         .file("csrc/rsp_interp.c")
         .compiler("clang")
         .opt_level(2)

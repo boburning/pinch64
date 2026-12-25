@@ -134,6 +134,14 @@ the runtime may have been at fault, so the next try waits longer. `src/auto.rs`
 has the numbers. It does not notice a game that goes on drawing something wrong.
 Moves are reported on standard error.
 
+## Retire record
+
+`cartridge run --retire-record FILE` counts what this runtime retires, with
+the call targets (`retire_record.rs` in the core says what counts).
+`csrc/observed.c` compiles the interpreter a second time to report each
+instruction, so the plain interpreter does no work for it. While counting, no
+prepared CPU code runs. Guest state is the same with and without the record.
+
 ## Bus log and replay
 
 `PINCH64_BUS_LOG=FILE` writes what the CPU gets from outside it to a new file or
@@ -197,6 +205,9 @@ test. It also stops after every few instructions, in delay slots as well.
 Logs with one input changed, removed, repeated or moved, and with correct
 digests, must fail where the change matters. Damaged and cut logs must fail
 too.
+`tests/retire.rs` checks the retire record against counts written by hand:
+loops, calls of every kind, a slot left to the reference step, an annulled
+slot, a system call, the idle loop and prepared code that must not run.
 `tests/polls.rs` compares waits with laps passed against the same words run
 one at a time, for several word costs and slice lengths. Its programs
 include laps that only look idle: ones that count, store, use a vector or

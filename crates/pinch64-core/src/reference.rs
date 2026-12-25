@@ -301,12 +301,7 @@ impl Machine {
                 break ExecutionExit::InterruptDelivered;
             }
             #[cfg(feature = "flat-runtime")]
-            if self.flat.is_some()
-                && !INTEGER_IR
-                && !NATIVE
-                && !tracking_stores
-                && !counting_retired
-            {
+            if self.flat.is_some() && !INTEGER_IR && !NATIVE && !tracking_stores {
                 if self.try_engage_flat() {
                     let exit;
                     (exit, retired) = self.run_flat(&request, retired, true);
