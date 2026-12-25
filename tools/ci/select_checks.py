@@ -40,7 +40,9 @@ def regular_changes(raw_diff: bytes) -> dict:
     return changes
 
 
-def approved(changes: dict, allow_inventory: bool) -> bool:
+def documentation_only(raw_diff: bytes, *, allow_inventory: bool = True) -> bool:
+    """Share the approved lighter path with the offline hooks."""
+    changes = regular_changes(raw_diff)
     # Site tests always validate and render the checked-out inventory.
     if allow_inventory and changes == {b"docs/compatibility.json": b"M"}:
         return True
@@ -49,30 +51,6 @@ def approved(changes: dict, allow_inventory: bool) -> bool:
         or (path.startswith(b"docs/") and path.endswith(b".md"))
         for path in changes
     )
-
-
-def documentation_only(raw_diff: bytes, *, allow_inventory: bool = True) -> bool:
-    """The offline hooks recommend only the approved lighter path."""
-    return approved(regular_changes(raw_diff), allow_inventory)
-
-
-def shadow(changes: dict) -> str:
-    """Propose only edits within one known family. Never authorizes a skip."""
-    if not changes or any(status != b"M" for status in changes.values()):
-        return "full"
-    paths = changes.keys()
-    # Rendered by tools/site/build.py. The shared catalog also feeds survey.py.
-    site = {b"site/index.html", b"site/app.js", b"site/style.css",
-            b"site/catalog.html", b"site/catalog.js", b"tools/site/build.py"}
-    if paths & site and paths <= site | {b"tools/site/test_build.py", b"tools/site/README.md"}:
-        return "site"
-    # Reads already captured records. Headless tests execute other bench
-    # tools directly, and roms.py supplies training inputs to the packager.
-    if b"tools/bench/code_origin.py" in paths and paths <= {
-        b"tools/bench/code_origin.py", b"tools/bench/test_code_origin.py", b"tools/bench/README.md"
-    }:
-        return "tool"
-    return "full"
 
 
 def verified_parent(head: str, parent: str) -> bool:
@@ -97,9 +75,9 @@ def verified_parent(head: str, parent: str) -> bool:
     return state == "success"
 
 
-def selection(event: str) -> tuple[bool, str]:
+def needs_native(event: str) -> bool:
     if event not in ("pull_request", "push"):
-        return True, "full"
+        return True
     try:
         parents = subprocess.run(
             ["git", "rev-list", "--parents", "--max-count=1", "HEAD"],
@@ -110,30 +88,24 @@ def selection(event: str) -> tuple[bool, str]:
         # must be one commit on top of the previously verified tip.
         is_pr = event == "pull_request"
         if len(parents) != (3 if is_pr else 2):
-            return True, "unknown"
+            return True
         diff = subprocess.run(
             ["git", "diff", "--raw", "-z", "--no-renames", "--no-ext-diff",
              "--ignore-submodules=none", "HEAD^1", "HEAD", "--"],
             check=True,
             capture_output=True,
         )
-        changes = regular_changes(diff.stdout)
-        if approved(changes, allow_inventory=is_pr) and (
-            is_pr or verified_parent(parents[0], parents[1])
-        ):
-            return False, "existing"
-        return True, shadow(changes) if is_pr else "full"
+        if not documentation_only(diff.stdout, allow_inventory=is_pr):
+            return True
+        return not (is_pr or verified_parent(parents[0], parents[1]))
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError, TypeError):
         print("Could not verify the diff or its baseline; selecting all native checks.")
-        return True, "unknown"
+        return True
 
 
 def main() -> None:
-    event = os.environ.get("GITHUB_EVENT_NAME", "")
-    selected, comparison = selection(event)
+    selected = needs_native(os.environ.get("GITHUB_EVENT_NAME", ""))
     output = f"native={'true' if selected else 'false'}\n"
-    if event == "pull_request":
-        output += f"shadow={comparison}\n"
     print(output, end="")
     if output_path := os.environ.get("GITHUB_OUTPUT"):
         with Path(output_path).open("a", encoding="utf-8") as stream:

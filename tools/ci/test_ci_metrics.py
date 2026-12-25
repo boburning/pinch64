@@ -15,7 +15,7 @@ PULL = dict(RUN, event="pull_request", head_branch="work")
 MERGE = dict(number=7, createdAt="2026-12-24T00:00:00Z", mergedAt="2026-12-24T00:09:00Z",
              headRefName="work", headRefOid=HEAD, headRepository={"id": "R_1"}, mergeCommit={"oid": SQUASH})
 CONTRACT = ({"Select": {"Select native checks"}, "Native": {"Compare"}, "Required": {"Require"}},
-            {"Native"}, "Select")
+            {"Native"})
 
 
 def job(number, name, end, step):
@@ -41,16 +41,16 @@ class Metrics(unittest.TestCase):
         self.assertNotIn("p95", metrics.distribution(range(19)))
 
     def test_trusted_workflow_is_readable(self):
-        expected, native, selector = metrics.ci_jobs()
+        expected, native = metrics.ci_jobs()
         self.assertIn("Required", expected.keys() - native)
-        self.assertIn(selector, expected.keys() - native)
+        self.assertIn("Select native checks", expected.keys() - native)
         self.assertTrue(native)
 
     def test_main_uses_commands_in_force_at_the_time(self):
         workflow = (metrics.ROOT / metrics.ci.CI).read_text(encoding="utf-8")
         old = workflow.replace("End a room on a full disk", "Earlier persistence check")
         with patch.object(metrics.subprocess, "check_output", return_value=old) as read:
-            commands, _, _ = metrics.ci_jobs(TIP)
+            commands, _ = metrics.ci_jobs(TIP)
         self.assertEqual(read.call_args.args[0][-1], TIP + ":" + metrics.ci.CI)
         self.assertIn("Earlier persistence check", commands["Tests"])
         self.assertIn("End a room on a full disk", metrics.ci_jobs()[0]["Tests"])
@@ -65,54 +65,31 @@ class Metrics(unittest.TestCase):
         self.assertEqual(data["success_runner_seconds"]["full"]["p50"], 50)
         self.assertEqual(report["merges"][0]["delay"], 120)
 
-    def test_shadow_is_only_a_pr_comparison(self):
-        step = dict(name="Shadow native checks: site", conclusion="success")
-        proposal = dict(SELECT, steps=SELECT["steps"] + [step])
-        row = metrics.observe(PULL, [proposal, NATIVE, REQUIRED], CONTRACT)
-        report = metrics.summary([row], [], [TIP])
-        self.assertEqual(report["shadow"], {"site": 1})
-        self.assertEqual(report["inspect"][0]["jobs"]["Native"], "success")
-        unused = dict(name="Shadow native checks: unknown", conclusion="skipped")
-        main = dict(SELECT, steps=SELECT["steps"] + [unused])
-        row = metrics.observe(RUN, [main, NATIVE, REQUIRED], CONTRACT)
-        self.assertNotIn("shadow", row)
-        self.assertEqual(row["completed_at"], REQUIRED["completed_at"])
-
-    def test_unknown_comparison_links_the_full_attempt_for_inspection(self):
-        marker = dict(name="Shadow native checks: unknown", conclusion="success")
-        scope = dict(SELECT, steps=SELECT["steps"] + [marker])
-        row = metrics.observe(PULL, [scope, NATIVE, REQUIRED], CONTRACT)
-        report = metrics.summary([row], [], [TIP])
-        self.assertEqual(row["completed_at"], REQUIRED["completed_at"])
-        self.assertEqual(report["shadow"], {"unknown": 1})
-        self.assertEqual([r["id"] for r in report["inspect"]], [PULL["id"]])
-
-    def test_absent_marker_can_be_investigated_on_older_workflows(self):
-        row = metrics.observe(PULL, JOBS, CONTRACT)
-        report = metrics.summary([row], [], [TIP])
-        self.assertEqual(report["shadow"], {"absent": 1})
-        self.assertEqual([r["id"] for r in report["inspect"]], [PULL["id"]])
-
-    def test_skipped_marker_is_not_a_tool_proposal(self):
-        marker = dict(name="Shadow native checks: tool", conclusion="skipped")
-        scope = dict(SELECT, steps=SELECT["steps"] + [marker])
-        row = metrics.observe(PULL, [scope, NATIVE, REQUIRED], CONTRACT)
-        self.assertEqual(metrics.summary([row], [], [TIP])["shadow"], {"ambiguous": 1})
-        self.assertIsNone(row["completed_at"])
-
-    def test_only_established_scope_can_skip_native_work(self):
+    def test_only_reduced_successes_need_scope_inspection(self):
+        full = metrics.observe(PULL, JOBS, CONTRACT)
+        self.assertEqual(full["scope"], "full")
+        self.assertEqual(metrics.summary([full], [], [TIP])["inspect"], [])
         skipped = dict(NATIVE, conclusion="skipped", steps=[])
-        for label in ("site", "tool", "unknown", "full", "existing"):
-            marker = dict(name="Shadow native checks: " + label, conclusion="success")
-            row = metrics.observe(PULL, [dict(SELECT, steps=SELECT["steps"] + [marker]), skipped, REQUIRED], CONTRACT)
-            if label == "existing":
-                self.assertEqual(row["scope"], "reduced")
-                self.assertEqual(row["work"], 18)
-            else:
-                self.assertIsNone(row["completed_at"])
-                self.assertIn("limit", row)
-        duplicate = dict(SELECT, steps=[dict(name="Shadow native checks: tool", conclusion="success")] * 2)
-        self.assertIsNone(metrics.observe(PULL, [duplicate, NATIVE, REQUIRED], CONTRACT)["completed_at"])
+        for run in (RUN, PULL):
+            row = metrics.observe(run, [SELECT, skipped, REQUIRED], CONTRACT)
+            self.assertEqual(row["scope"], "reduced")
+            self.assertEqual(row["completed_at"], REQUIRED["completed_at"])
+            self.assertEqual(row["work"], 18)
+            record, = metrics.summary([row], [], [TIP])["inspect"]
+            self.assertEqual(record["jobs"]["Native"], "skipped")
+
+    def test_partial_skips_or_missing_selection_cannot_count_as_success(self):
+        commands, native = CONTRACT
+        contract = (dict(commands, Render={"Draw"}), native | {"Render"})
+        render = job(4, "Render", NATIVE["completed_at"], "Draw")
+        skipped = dict(NATIVE, conclusion="skipped", steps=[])
+        for jobs in ([SELECT, skipped, render, REQUIRED],
+                     [dict(SELECT, conclusion="skipped", steps=[]), NATIVE, render, REQUIRED],
+                     [dict(SELECT, steps=[]), skipped, dict(render, conclusion="skipped", steps=[]), REQUIRED]):
+            row = metrics.observe(PULL, jobs, contract)
+            self.assertIn("limit", row)
+            self.assertIsNone(row["completed_at"])
+            self.assertFalse(next(metrics.workflows([row]))[1]["success_seconds"])
 
     def test_partial_or_malformed_observations_never_cover_a_merge(self):
         for jobs in ([], JOBS[:2], JOBS + [dict(NATIVE, id=4)], [SELECT, REQUIRED],

@@ -18,7 +18,6 @@ import wait_for_ci as ci
 
 ROOT = Path(__file__).resolve().parents[2]
 UTC = "%Y-%m-%dT%H:%M:%SZ"
-SHADOW = "Shadow native checks: "
 # Timing labels only. A mode or step rename needs a new comparison, never a
 # presumption that the faster job exercised the same package.
 WINDOWS_STEPS = {
@@ -67,8 +66,8 @@ def ci_jobs(sha=None):
     for key, body in zip(blocks[1::2], blocks[2::2]):
         name, = re.findall(r"^    name: ([\w -]+)$", body, re.M)
         names[key] = name
-        # Step names travel in the jobs API. Ignore conditionals (including
-        # Renovate and shadow markers), require the unconditional commands.
+        # The jobs API reports step names. Require unconditional commands
+        # but allow conditional steps such as the Renovate validator to skip.
         commands[name] = set()
         for step in body.split("\n      - name: ")[1:]:
             label = step.splitlines()[0]
@@ -80,24 +79,16 @@ def ci_jobs(sha=None):
             native.add(name)
     needs, = re.findall(r"^    needs: \[([\w, -]+)\]$", source, re.M)
     if (not native or names.get("required") != "Required"
+            or "scope" not in names or names["scope"] in native
             or set(needs.split(", ")) != set(names) - {"required"}
             or len(set(names.values())) != len(names)):
         raise ValueError("Unexpected ci.yml layout; inspect the trusted workflow")
-    return commands, native, names["scope"]
+    return commands, native
 
 
 def classify(row, jobs, steps, contract):
-    """Separate observed scope from outcome, even for a failed proposal."""
-    expected, native, selector = contract
-    # The PR-only shadow step can also be listed (skipped) on main.
-    shadow = []
-    if row["path"] == ci.CI and row["event"] == "pull_request":
-        shadow = [s for j, s in steps if j["name"] == selector and s["name"].startswith(SHADOW)]
-        row["shadow"] = "ambiguous" if shadow else "absent"
-        if len(shadow) == 1 and shadow[0]["conclusion"] == "success":
-            label = shadow[0]["name"][len(SHADOW):]
-            if label in ("site", "tool", "full", "existing", "unknown"):
-                row["shadow"] = label
+    """Report what ran. Only the workflow can authorize a reduced run."""
+    expected, native = contract
     if row["run_attempt"] != 1:
         row["limit"] = "rerun"
         return
@@ -107,8 +98,6 @@ def classify(row, jobs, steps, contract):
     if row["path"] == ci.CI:
         if names != expected.keys() or skipped not in (set(), native) or len(jobs) != len(names):
             row["limit"] = "unexpected job set"
-        elif shadow and (row["shadow"] == "ambiguous" or (row["shadow"] == "existing") != bool(skipped)):
-            row["limit"] = "shadow and executed scope differ"
         else:
             row["scope"] = "reduced" if skipped else "full"
             if row["state"] == "success":
@@ -119,7 +108,7 @@ def classify(row, jobs, steps, contract):
                                      if s["conclusion"] == "success")
                     if any(passed[name] != 1 for name in expected[job["name"]]):
                         row["limit"] = "missing or ambiguous CI command"
-        if shadow or "limit" in row:
+        if skipped or "limit" in row:
             row["jobs"] = {j["name"]: j["conclusion"] for j in jobs}
     elif row["path"] == ".github/workflows/windows-player.yml":
         modes = [WINDOWS_STEPS[s["name"]] for _, s in steps
@@ -278,9 +267,8 @@ def summary(rows, merges, history):
     return {
         "main_tip": history[0],
         "workflows": dict(workflows(rows)),
-        "shadow": Counter(r["shadow"] for r in rows if "shadow" in r),
         "inspect": [{k: v for k, v in r.items() if k != "queue"} for r in rows
-                    if r.get("shadow") in ("site", "tool", "ambiguous", "unknown", "absent") or
+                    if r["scope"] == "reduced" or
                     r["state"] not in ("success", "cancelled") or "first_failure" in r or "limit" in r],
         "main_coverage": Counter(d["coverage"] for d in deliveries_seen),
         "merge_seconds": {key: distribution(d.get(key) for d in deliveries_seen)

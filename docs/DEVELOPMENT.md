@@ -361,17 +361,32 @@ upgrade/compatibility contracts before durable external releases.
 
 ### Task context and updates
 
+For an issue body or state alone, select the needed fields in the connector
+or use one read for a known issue. For example,
+
+```sh
+gh api repos/boburning/pinch64/issues/1988 --jq '{number,html_url,title,body,state,state_reason,updated_at}'
+```
+
+Go straight to task context for work selection, claims, handoff or acceptance.
+
 Use [project_work.py](../tools/ci/project_work.py) with the runner's existing
-GitHub CLI access for a focused issue view and bounded lifecycle operations.
-For example, `python3 -I tools/ci/project_work.py context 1986` starts with
-the owning issue. Use `--comment ID` or `--pr NUMBER` to select evidence;
-these replace the corresponding automatic pointer or PR discovery, while recent
-issue comments remain included. Run the command with `--help` for its options.
-Start with the
-selected issue, its acceptance, current claims, relevant relationships and
-linked PRs. Read the matching contract section when the work
-needs it. Expand on an incomplete read, conflict or changed scope; routine work
-does not require loading the whole roadmap or every historical comment.
+GitHub CLI access. For example, `python3 -I tools/ci/project_work.py context 1986`
+starts with the owning issue. Check acceptance, current claims, relationships
+and relevant PRs. Expand on uncertainty, conflict or changed scope. Read the
+affected contract, without routinely loading the whole roadmap or every comment.
+
+- Repeat `--comment ID` or `--pr NUMBER` to replace the corresponding automatic
+  discovery. Recent comments remain included. Above 20 distinct comment pointers
+  the command stops before reading history. Inspect the linked issue and select
+  the evidence you need. Check current claims and open PRs separately when
+  narrowing the selection.
+- `older_comments_before_expansion` counts comments outside the recent window.
+  `older_comments_omitted` counts those still absent after pointer reads against
+  the observed total. A zero does not prove stable history or ownership.
+- For triage, `--defer-closed-ci` keeps closed PR identities and replaces each
+  closed PR's `ci` field with `ci_deferred: true`. Open PR checks are still read.
+  Inspect deferred checks when relevant. Neither view qualifies a delivery.
 
 The helper reads or updates existing GitHub records. Its output is an observation,
 not another authority or a completion verdict. Preserve source links, observation
@@ -1050,17 +1065,8 @@ against the event, then runs the base commit's selector. If it cannot confirm th
 inputs, or for a different base, it requests all native checks. CI changes need
 independent review against the accepted base contract.
 
-The **Shadow native checks** step records a comparison only. On a PR,
-`site` and `tool` propose keeping all repository checks while omitting native
-jobs for isolated edits to the site's presentation or the offline
-`code_origin.py` report. The [selector](../tools/ci/select_checks.py)
-names the allowed files and companions. The site and benchmark suites still
-exercise these consumers. Mixed changes, the shared catalog, tools called
-by Rust tests, training inputs and unknown paths stay full. `existing` marks
-an approved reduction, `full` retains broad coverage and `unknown` supplies
-no comparison. Only the existing `native` output controls the jobs. Compare
-the proposal with actual job outcomes on the same attempt. It grants no
-exemption from review, testing or the [site checks](../tools/site/README.md#local-verification).
+Site presentation and tooling changes run full CI. Keep the
+[site checks](../tools/site/README.md#local-verification) for affected edits.
 
 On a `main` push only the Markdown case qualifies. The checked-out commit
 must match the push and have the previous tip as its only parent. The
@@ -1842,8 +1848,9 @@ with interpolated P90 from ten observations and P95 from twenty.
   on cancellation alone. Use `inspect` to check the job and step. A failed
   step does not establish the cause of cancellation.
 - The report separates successful first attempts by observed job scope and
-  Windows player step. Check `inspect` for failures, reruns, incomplete results,
-  missing or unknown comparisons and proposals.
+  Windows player step. Check `inspect` for reduced runs, failures, reruns
+  and incomplete results. A reduced run shows which jobs skipped. Verify
+  the actual selection against the tested diff before relying on that scope.
   For integrated pushes, the report reads expected CI jobs and unconditional
   commands from the workflow at that main revision. PRs use the trusted
   checkout, so inspect differences across workflow changes. Job metadata
@@ -1859,30 +1866,6 @@ with interpolated P90 from ten observations and P95 from twenty.
   actual source and attempt with the [waiter](#wait-for-ci) for delivery.
   No timing report grants merge or release authority.
 
-### Native selection comparison
-
-Keep the comparison nonblocking for at least fourteen days after deployment.
-At the first review on **2027-01-08 UTC**, or later if deployment moves,
-the implementation owner or acknowledged successor uses the existing PR
-and the on-demand report above. No new schedule or per-PR record is needed.
-
-- Separate `site` and `tool`. For each proposal, inspect the complete tested
-  merge, all consumers, the attempt's job outcomes and actual test names.
-  A native failure omitted by a proposal needs investigation even if the
-  smaller set passed. Missing observations, cancellations, reruns and unknown
-  scope cannot support adoption.
-- Exercise at least one clean and one adverse case per proposed class. For
-  example, leave an unknown token in an otherwise complete template or let a
-  later code load explain an earlier fetch. Require the relevant suite to
-  detect it. Check that mixed, shared, fixture, feature and selector edits
-  still demand the full suite. Inspect the graph again if a consumer changes.
-- Keep full checks for sparse or conflicting evidence. Stop on a missed
-  consumer, unexpected skip, lost failure or unexplained identity change.
-  Remove the implicated proposal or the comparison step and leave the base
-  guard in place. Any actual omission needs a separate owner decision,
-  independent review and a guarded change. Compare latency and total work
-  on like scopes before setting a target.
-
 ### Project-state pilot and expansion gates
 
 Use [#1988](https://github.com/boburning/pinch64/issues/1988) for the bounded
@@ -1892,8 +1875,12 @@ coverage. Compare the same kinds of delivery under the previous route and the
 task helper. Collect administration time separately from CI or review waits,
 API reads and writes, returned bytes, unchanged operations, request-to-observation
 latency, overdue claims, conflicting updates, duplicate work and interrupted
-update recovery. Use attributable native token records when available; never
-convert elapsed time or text size into a claim of measured token savings.
+update recovery. Link the existing PR or issue evidence once. When comparable
+native usage is available, count each attempt, repair, delegated task and
+independent review once, including unsuccessful work. Compare the total per
+independently verified outcome alongside coverage, unfinished work and defects.
+Leave totals unknown if counters overlap or are missing. Elapsed time and text
+size cannot establish token savings.
 
 Keep the pilot in ordinary work. Routine issue refinement must need no
 administrative PR or whole-roadmap read. Repeating an unchanged operation must

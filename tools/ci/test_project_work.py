@@ -608,6 +608,100 @@ class HistoricalFinish(unittest.TestCase):
                     self.assertEqual(api.writes, 0)
 
 
+class TaskContext(unittest.TestCase):
+    def reader(self, count=0):
+        api = API()
+        root = work.issue_path(1)
+        api.comments = [comment(i, f"Evidence {i}") for i in range(1, count + 1)]
+        api.extra.update({
+            root + "/parent": OSError("unavailable"),
+            root + "/sub_issues?per_page=100": [],
+            root + "/dependencies/blocked_by?per_page=100": [],
+            root + "/dependencies/blocking?per_page=100": [],
+            root + "/comments?per_page=100&page=1": api.comments,
+            work.API + "/contents/project.json?ref=project-snapshot": OSError("unavailable"),
+            work.API + "/pulls?state=open&per_page=100": [],
+        })
+        return api
+
+    def test_overflow_stops_on_issue_read_and_selection_keeps_recent_comments(self):
+        api = self.reader(21)
+        api.item["body"] = "\n".join(c["html_url"] for c in api.comments)
+        for selection in ((), list(range(1, 22))):
+            before = api.reads
+            with self.assertRaisesRegex(ValueError, r"21 .*--comment ID") as error:
+                work.context(api, 1, selection)
+            self.assertIn(api.item["html_url"], str(error.exception))
+            self.assertEqual(api.reads - before, 1)
+        result = work.context(api, 1, [1, 1])
+        self.assertEqual({c["id"] for c in result["comments"]}, {1, *range(12, 22)})
+        self.assertEqual(result["older_comments_before_expansion"], 11)
+        self.assertEqual(result["older_comments_omitted"], 10)
+        self.assertIn("explicit", result["comment_discovery"])
+        self.assertIn("historical_ownership", {x["field"] for x in result["unknown"]})
+        self.assertEqual(api.writes, 0)
+
+    def test_at_limit_count_only_distinct_same_issue_comments_and_retain_warning(self):
+        api = self.reader(20)
+        links = [c["html_url"] for c in api.comments]
+        api.item["body"] = "\n".join(links + [links[0], comment(21, "", number=2)["html_url"]])
+        result = work.context(api, 1)
+        self.assertEqual(len(result["comments"]), 20)
+        self.assertEqual(result["older_comments_before_expansion"], 10)
+        self.assertEqual(result["older_comments_omitted"], 0)
+        self.assertIn("historical_ownership", {x["field"] for x in result["unknown"]})
+
+    def test_recent_page_must_belong_to_this_issue_before_expansion(self):
+        for invalid in (comment(11, "foreign", 2), {"id": 11}, None):
+            api = self.reader(11)
+            api.extra[work.issue_path(1) + "/comments?per_page=100&page=1"] = [
+                *api.comments[:-1], invalid]
+            with self.subTest(row=invalid), self.assertRaises(ValueError):
+                work.context(api, 1, comments=[1])
+            self.assertEqual(api.writes, 0)
+
+    def test_bad_expansion_never_implies_complete_coverage(self):
+        for row in (comment(22, "wrong ID"), comment(21, "foreign", 2), comment(21, "new")):
+            api = self.reader(1)
+            api.extra[work.API + "/issues/comments/21"] = row
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                work.context(api, 1, [21])
+            self.assertEqual(api.writes, 0)
+
+    def test_triage_rejects_incomplete_or_unrelated_pr_identity(self):
+        for number, state in [(99, "closed"), (3, None)]:
+            api = self.reader()
+            api.extra[work.API + "/pulls/3"] = dict(number=number, state=state, head={"sha": HEAD})
+            with self.subTest(number=number, state=state), self.assertRaises(ValueError):
+                work.context(api, 1, prs=[3], defer_closed_ci=True)
+            self.assertEqual(api.writes, 0)
+
+    def test_only_explicit_triage_defers_closed_pr_checks(self):
+        api = self.reader()
+        api.item["body"] = work.WEB + "/pull/3"
+        api.extra[work.API + "/pulls?state=open&per_page=100"] = [{"number": 4, "body": "Refs #1"}]
+        for number, sha, state in [(3, HEAD, "closed"), (4, MAIN, "open")]:
+            api.extra[f"{work.API}/pulls/{number}"] = dict(
+                number=number, state=state, html_url=f"{work.WEB}/pull/{number}", head={"sha": sha},
+                draft=False, merged=state == "closed", merge_commit_sha=MERGE)
+            failed = dict(run(number, sha, "pull_request"), conclusion="failure")
+            api.extra[f"{work.API}/actions/runs?event=pull_request&head_sha={sha}&per_page=100"] = {
+                "total_count": 1, "workflow_runs": [failed]}
+        full = work.context(api, 1)
+        reads = api.reads
+        triage = work.context(api, 1, defer_closed_ci=True)
+        self.assertEqual(api.reads - reads, reads - 1)
+        closed, current = triage["pull_requests"]
+        self.assertTrue(closed["ci_deferred"])
+        self.assertNotIn("ci", closed)
+        self.assertEqual((closed["head"], closed["merge"]), (HEAD, MERGE))
+        self.assertEqual(full["pull_requests"][0]["ci"][0]["conclusion"], "failure")
+        self.assertEqual(current, full["pull_requests"][1])
+        self.assertEqual(current["ci"][0]["conclusion"], "failure")
+        self.assertEqual(triage["unknown"], full["unknown"])
+        self.assertEqual(api.writes, 0)
+
+
 class ContextAndClaims(unittest.TestCase):
     def test_replayed_checkpoint_and_lost_post_response_reuse_one_comment(self):
         for lost in (False, True):
