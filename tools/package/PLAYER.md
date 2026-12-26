@@ -97,6 +97,10 @@ in one. Before you start it, move `Pinch64-profile`, `pinch64-portable.txt` and
 your games, patches and cheat files to the same places in it. To go back, make
 another backup and do the same with a newly extracted old version.
 
+If you go back, an old version can say that some settings couldn't be read and
+show no recent games. Your saves aren't affected, and the list is there again
+in the new version.
+
 ## Play and return
 
 Choose **Open game** on Home. On Windows and X11 (including XWayland),

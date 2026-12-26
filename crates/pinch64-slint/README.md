@@ -1260,7 +1260,7 @@ changed in between, so if the game goes wrong, choose **Undo load state** and go
 on from the game's own save. If a version stores the console differently, it
 refuses the state and your current game stays as it is. No version promises to
 load older states, so before you update, save in the game too. Versions up to
-Preview 15 load only states of the same emulation core, and later ones don't
+Preview 16 load only states of the same emulation core, and later ones don't
 load theirs.
 
 ### Save problems

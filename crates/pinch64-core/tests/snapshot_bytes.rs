@@ -160,7 +160,12 @@ fn another_build_with_the_same_layout_is_accepted_only_on_request() {
     target.restore(&snapshot);
     assert_eq!(target.state_digest(), machine.state_digest());
 
-    for refused in [sealed(bytes.clone(), 52), sealed(other_build.clone(), 52)] {
+    // Another layout, or the format before this one.
+    for refused in [
+        sealed(bytes.clone(), 52),
+        sealed(other_build.clone(), 52),
+        sealed(bytes.clone(), 18),
+    ] {
         assert_eq!(
             Snapshot::from_any_build(&refused, &target).err(),
             Some(SnapshotError::Incompatible)
