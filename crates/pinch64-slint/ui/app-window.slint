@@ -156,6 +156,7 @@ export global PlayerMessages {
     out property <string> left-off-memory: @tr("Where you left off needs the console memory it was played with. Resume to play from your save, or end the game and check Game setup.");
     out property <string> left-off-other-game: @tr("This file has another game now, so it can’t continue where you left off. Resume to play it from its save.");
     out property <string> left-off-went-wrong: @tr("The game or Pinch64 stopped soon after the game last continued where you left off, so it waits here. Resume to play from your save, or choose Continue where you left off to try again.");
+    out property <string> left-off-unnoted: @tr("Pinch64 couldn’t write to your profile folder, so the game didn’t go back by itself. Resume to play from your save, or choose Continue where you left off.");
     out property <string> left-off-unusable: @tr("Where you left off couldn’t be used. Resume to play from your save.");
     pure public function continued(other-version: bool) -> string {
         return other-version

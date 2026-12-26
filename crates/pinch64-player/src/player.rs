@@ -172,6 +172,9 @@ pub enum StateResult {
     /// The game or the player stopped soon after it last went on from there
     /// by itself. [`Action::Continue`] tries again.
     WentWrong,
+    /// The game didn't go on by itself, because it couldn't be noted that it
+    /// did. [`Action::Continue`] goes on without that.
+    Unnoted,
     /// The file has another game than the one to go on in.
     OtherGame,
     /// The slot has the state again that its newest one replaced.
@@ -3864,6 +3867,14 @@ impl Opened {
         })
     }
 
+    /// Drop a game that the player gave up on before it ran. A point that it
+    /// went on from by itself was not tried then.
+    fn cancel(mut self, start: &Start) {
+        if matches!(start, Start::Resume(_)) {
+            self.active.settled();
+        }
+    }
+
     fn publish(self, output: &mut Output) -> Active {
         output.game_ports = self.game_ports;
         output.game_ports_problem = self.game_ports_problem;
@@ -4299,6 +4310,7 @@ impl Active {
 
     fn restart(&mut self, exchange: &Exchange) {
         self.session.reset();
+        self.settled();
         self.progress.restarted();
         self.rewind.clear();
         (self.undo, self.undo_load) = (None, UndoLoad::Nothing);
@@ -4448,11 +4460,17 @@ impl Active {
     /// Go on from where this game ended last without being asked, unless that
     /// went wrong the last time.
     fn resume(&mut self) -> StateResult {
-        if !self.state_files.try_end() {
-            return StateResult::WentWrong;
+        // A point that can't be used now was not tried.
+        let left_off = self.left_off.as_ref();
+        if let Some(refused) = left_off.and_then(|(_, state, _)| self.refusal(state)) {
+            return refused;
+        }
+        if let Err(refused) = self.state_files.try_end() {
+            return refused;
         }
         let result = self.go_on(self.session.cartridge_sha256());
-        if !result.moved() {
+        // Losing the graphics card could happen each time too.
+        if !result.moved() && result != StateResult::RecoverRenderer {
             self.state_files.end_works();
         }
         result
@@ -4461,7 +4479,14 @@ impl Active {
     /// See whether going on from where the game ended last has worked.
     fn settle(&mut self, ticks: u64) {
         if self.settles_at.is_some_and(|at| ticks >= at) {
-            self.settles_at = None;
+            self.settled();
+        }
+    }
+
+    /// Going on from where the game ended last didn't bring it down, if it
+    /// did that.
+    fn settled(&mut self) {
+        if self.settles_at.take().is_some() {
             self.state_files.end_works();
         }
     }
@@ -4488,11 +4513,11 @@ impl Active {
     }
 
     /// Keep where the game ends, once its progress is written.
-    fn keep_left_off(&self) {
+    fn keep_left_off(&mut self) {
         let time = self.session.machine().observe_cpu().time;
         // The player could end it, so it didn't go wrong.
-        if self.settles_at.is_some() && self.session.halted().is_none() {
-            self.state_files.end_works();
+        if self.session.halted().is_none() {
+            self.settled();
         }
         // A game opened for a moment has nothing to come back to.
         if time.ticks() >= 60 * pinch64_host::GUEST_TICKS_PER_SECOND {
@@ -4561,6 +4586,7 @@ impl Active {
             (before, self.picture_now())
         });
         self.go_to(state)?;
+        self.settled();
         self.went_on_from = state.build;
         self.rewind.clear();
         self.seen = None;
@@ -5256,6 +5282,9 @@ fn run(
                 let mut output = exchange.output.lock().unwrap();
                 *output = Output::default();
                 if exchange.cancel_open.load(Ordering::Relaxed) {
+                    if let Ok((opened, _, start)) = result {
+                        opened.cancel(&start);
+                    }
                     continue;
                 }
                 output.source_digest = source;
@@ -5571,7 +5600,7 @@ fn run(
                     active.prepare_return(discard_programming)
                 });
                 if finished {
-                    if let Some(active) = &active {
+                    if let Some(active) = &mut active {
                         active.keep_left_off();
                     }
                     let state_unkept = Active::end(active.take());

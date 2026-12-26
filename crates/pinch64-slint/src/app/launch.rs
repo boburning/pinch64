@@ -123,6 +123,16 @@ impl GameOpen {
             Self::Picker(mode) => (mode, false),
         }
     }
+
+    /// Whether the game goes on where it ended last, if the player set that
+    /// for games that open.
+    fn may_resume(&self) -> bool {
+        match self {
+            Self::CommandLine | Self::Drop | Self::Listed => true,
+            Self::LeftOff(_) | Self::Beginning => false,
+            Self::Picker(mode) => mode.ordinary(),
+        }
+    }
 }
 
 // Hold paths only until the one picker transaction ends. Import never asks
@@ -475,12 +485,8 @@ impl Desktop {
             GameOpen::LeftOff(played) => Some(played),
             _ => None,
         };
-        let beginning = matches!(source, GameOpen::Beginning);
+        let resumes = source.may_resume() && self.player.launch_settings().resume;
         let (launch, wait) = source.plan(self.awaiting_window);
-        let resumes = played.is_none()
-            && !beginning
-            && launch.ordinary()
-            && self.player.launch_settings().resume;
         let accepted = if resumes {
             self.player
                 .open_resuming(path, add_on, self.profile.clone(), wait)
@@ -795,6 +801,109 @@ fn a_retry_before_the_first_redraw_does_not_inherit_the_startup_wait() {
         GameOpen::CommandLine.plan(false),
         (Launch::Play, false)
     ));
+}
+
+#[test]
+fn only_an_ordinary_launch_may_go_on_where_the_game_ended() {
+    for source in [GameOpen::CommandLine, GameOpen::Drop, GameOpen::Listed] {
+        assert!(source.may_resume());
+    }
+    for source in [GameOpen::LeftOff([0; 32]), GameOpen::Beginning] {
+        assert!(!source.may_resume());
+    }
+    for (mode, may) in [
+        (Launch::Play, true),
+        (Launch::Patched, true),
+        (Launch::Cheats, true),
+        (Launch::CheatGame, true),
+        (Launch::Paused, false),
+        (Launch::Buffered, false),
+        (Launch::HostRoom, false),
+        (Launch::JoinRoom, false),
+    ] {
+        assert_eq!(GameOpen::Picker(mode).may_resume(), may);
+    }
+}
+
+// The Windows package runner has no Vulkan device.
+#[cfg(slint_inspection)]
+#[cfg_attr(windows, ignore = "requires a Windows Vulkan device")]
+#[test]
+fn games_go_on_where_they_ended_once_the_player_sets_that() {
+    use super::setup::folder::tests::connect;
+    use crate::guest;
+    use pinch64_player::{Action, Problem, StateResult};
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = tempfile::tempdir().unwrap();
+    let (profile, game) = (folder.path().join("profile"), folder.path().join("a.z64"));
+    let mut code = guest::vi_ntsc(0x10_0000);
+    code.extend([0x1000_ffff, 0]);
+    std::fs::write(&game, guest::rom(code)).unwrap();
+    let (ui, app) = connect(&profile, false, None);
+    let until = |done: &dyn Fn(&super::Desktop) -> bool| {
+        let begun = std::time::Instant::now();
+        while !done(&app.borrow()) {
+            assert!(begun.elapsed().as_secs() < 60, "{:?}", ui.get_screen());
+            app.borrow_mut().observe(&ui, false);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let open = |source| {
+        assert!(app.borrow_mut().open(&ui, game.clone(), None, source));
+        until(&|app| app.view.phase != Phase::Home || app.view.problem != Problem::None);
+        app.borrow().view.state_result
+    };
+    let end = || {
+        until(&|app| app.view.pending == Pending::None);
+        if app.borrow().view.phase == Phase::Playing {
+            assert!(app.borrow_mut().player.request(Action::Pause));
+            until(&|app| app.view.phase == Phase::Paused);
+        }
+        let end = Action::Return {
+            discard_programming: false,
+        };
+        assert!(app.borrow_mut().player.request(end));
+        until(&|app| app.view.phase == Phase::Home);
+    };
+
+    open(GameOpen::Listed);
+    if app.borrow().view.problem == Problem::Renderer && std::env::var_os("CI").is_none() {
+        eprintln!("skipped: no Vulkan device");
+        app.borrow_mut().closing = true;
+        drop(super::Desktop::finish(app));
+        return;
+    }
+    assert_eq!(app.borrow().view.problem, Problem::None);
+    assert!(app.borrow_mut().player.request(Action::Pause));
+    until(&|app| app.view.phase == Phase::Paused);
+    assert!(app.borrow_mut().player.request(Action::CaptureState));
+    until(&|app| app.view.state_result == StateResult::Captured);
+    end();
+    // A game that played for a minute keeps this itself.
+    let state = std::fs::read_dir(profile.join("states"))
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .find(|path| path.extension().is_some_and(|end| end == "state"))
+        .unwrap();
+    let name = format!("{}-end.state", state.file_stem().unwrap().display());
+    std::fs::copy(&state, state.with_file_name(name)).unwrap();
+
+    // Off, as it is for everyone at first.
+    assert_eq!(open(GameOpen::Listed), StateResult::Idle);
+    assert!(app.borrow_mut().player.request(Action::Pause));
+    until(&|app| app.view.phase == Phase::Paused);
+    // The pause menu's own test presses this row.
+    ui.invoke_request(crate::Intent::ResumeGames);
+    until(&|app| app.row_saving.is_none());
+    assert!(ui.get_screen().resumes);
+    end();
+
+    assert_eq!(open(GameOpen::Listed), StateResult::Loaded);
+    end();
+    assert_eq!(open(GameOpen::Beginning), StateResult::Idle);
+    end();
+    app.borrow_mut().closing = true;
+    drop(super::Desktop::finish(app));
 }
 
 #[test]

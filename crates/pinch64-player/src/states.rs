@@ -450,15 +450,17 @@ impl StateFiles {
         self.end.is_file()
     }
 
-    /// Note that the game goes on from its end by itself. False if it did
+    /// Note that the game goes on from its end by itself. Refused if it did
     /// that before and nothing said since that it worked.
-    pub(crate) fn try_end(&self) -> bool {
+    pub(crate) fn try_end(&self) -> Result<(), StateResult> {
         match fs::File::create_new(self.end_mark()) {
-            Ok(_) => true,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                Err(StateResult::WentWrong)
+            }
             Err(error) => {
                 report_error!("note that a game goes on: {error}");
-                true
+                Err(StateResult::Unnoted)
             }
         }
     }

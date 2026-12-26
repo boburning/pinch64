@@ -3851,7 +3851,7 @@ fn a_game_goes_on_by_itself_unless_that_went_wrong_the_last_time() {
     // each time, until the player's own Continue works.
     drop(open(&resume));
     for _ in 0..2 {
-        let (active, result, output) = open(&resume);
+        let (mut active, result, output) = open(&resume);
         assert_eq!(result, Some(StateResult::WentWrong));
         assert_eq!((output.phase, ticks(&active)), (Phase::Paused, beginning));
         assert_eq!(output.state_result, StateResult::WentWrong);
@@ -3874,7 +3874,7 @@ fn a_game_goes_on_by_itself_unless_that_went_wrong_the_last_time() {
     active.keep_end();
     assert!(!trying(&active));
     drop(active);
-    let (active, result, _) = open(&resume);
+    let (mut active, result, _) = open(&resume);
     assert_eq!(result, Some(StateResult::Loaded));
     active.keep_left_off();
     drop(active);
@@ -3898,6 +3898,87 @@ fn a_game_goes_on_by_itself_unless_that_went_wrong_the_last_time() {
     assert_eq!((output.phase, ticks(&active)), (Phase::Paused, beginning));
     assert!(!trying(&active));
     assert_eq!(fs::read(&end).unwrap(), b"damaged");
+}
+
+#[test]
+fn only_a_point_that_was_tried_can_go_wrong() {
+    let scratch = Scratch::new("resume-tried");
+    let resume = Start::Resume(None);
+    let open = || {
+        let mut game = opened(waiting_game(&scratch.0));
+        let result = game.go_on(&resume).unwrap().result;
+        (game, result)
+    };
+    let mut active = waiting_game(&scratch.0);
+    step(&mut active);
+    active.keep_end();
+    let mark = active.state_files.end_mark();
+    drop(active);
+
+    // The player gave up before the game ran.
+    let (game, result) = open();
+    assert_eq!(result, StateResult::Loaded);
+    assert!(mark.exists());
+    game.cancel(&resume);
+    assert!(!mark.exists());
+
+    // The player went elsewhere in the game, which may be hours earlier.
+    let elsewhere: [fn(&mut Active); 2] = [
+        |active| active.restart(&Exchange::default()),
+        |active| assert_eq!(active.undo_load(), StateResult::Undone),
+    ];
+    for go in elsewhere {
+        let (mut game, result) = open();
+        assert_eq!(result, StateResult::Loaded);
+        go(&mut game.active);
+        assert!(!mark.exists());
+    }
+
+    // Giving up says nothing about an attempt before that.
+    drop(open());
+    let (game, result) = open();
+    assert_eq!(result, StateResult::WentWrong);
+    game.cancel(&resume);
+    assert!(mark.exists());
+
+    // A point that is older than the save says so instead.
+    let mut game = opened(waiting_game(&scratch.0));
+    let capacity = game.active.session.save().unwrap().len();
+    let save = vec![1; capacity].into_boxed_slice();
+    game.active.session.reset_with_save(save).unwrap();
+    let result = game.go_on(&resume).unwrap().result;
+    assert_eq!(result, StateResult::ProtectProgress);
+    drop(game);
+    fs::remove_file(&mark).unwrap();
+
+    // Playing on is what shows that it worked.
+    let mut player = play(&scratch.0, |profile| {
+        let mut active = waiting_game(profile);
+        assert_eq!(active.resume(), StateResult::Loaded);
+        assert!(active.state_files.end_mark().exists());
+        active.settles_at = Some(0);
+        active
+    });
+    wait_for(&mut player, &|_| !mark.exists());
+    player.finish().unwrap();
+}
+
+/// Root writes in any folder, so this takes the folder away instead.
+#[test]
+fn a_game_does_not_go_on_by_itself_if_that_can_not_be_noted() {
+    let scratch = Scratch::new("resume-unnoted");
+    let mut active = waiting_game(&scratch.0);
+    step(&mut active);
+    active.keep_end();
+    drop(active);
+    let mut game = opened(waiting_game(&scratch.0));
+    let beginning = game.active.session.machine().state_digest();
+    let mark = game.active.state_files.end_mark();
+    fs::remove_dir_all(mark.parent().unwrap()).unwrap();
+    assert_eq!(game.active.resume(), StateResult::Unnoted);
+    assert_eq!(game.active.session.machine().state_digest(), beginning);
+    // The player can still ask for it.
+    assert_eq!(game.active.continue_game(), StateResult::Loaded);
 }
 
 #[test]

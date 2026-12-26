@@ -475,6 +475,7 @@ impl Progress {
                     StateResult::OtherVersion => PointStatus::OtherVersion,
                     StateResult::OtherMemory => PointStatus::OtherMemory,
                     StateResult::WentWrong => PointStatus::WentWrong,
+                    StateResult::Unnoted => PointStatus::Unnoted,
                     StateResult::Unreadable => PointStatus::Unreadable,
                     StateResult::SaveUndone => PointStatus::SaveUndone,
                     StateResult::SaveRedone => PointStatus::SaveRedone,

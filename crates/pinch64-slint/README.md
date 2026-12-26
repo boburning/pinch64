@@ -218,14 +218,16 @@ return from a game or from the games folder.
 left off, as **Continue where you left off** does on the [pause
 menu](#manage-progress). The game doesn't start from its beginning first, so
 nothing that it saves as it starts can get in the way. Choose the game's name to
-start it as usual. **Continue** shows only if Pinch64 kept that point, can still
-read it, and nothing was saved since in the game or on the cards it used. It
-doesn't show for a point with a Game Boy cartridge in a Transfer Pak, or one
-from **Open buffered…**. It can still show if you changed a Pak during play. Home
-looks again when you return from a game, and opening the game checks
-everything once more. If the point can't be used after all, the game waits at
-its beginning on the pause menu, which says why. **Resume** then plays it from
-your save. The kept point stays until you play for a minute and end the game.
+start it as usual. If games [continue by themselves](#manage-progress), the name
+does that, and the button says **Start over**. **Continue** shows only if
+Pinch64 kept that point, can still read it, and nothing was saved since in the
+game or on the cards it used. It doesn't show for a point with a Game Boy
+cartridge in a Transfer Pak, or one from **Open buffered…**. It can still show
+if you changed a Pak during play. Home looks again when you return from a game,
+and opening the game checks everything once more. If the point can't be used
+after all, the game waits at its beginning on the pause menu, which says why.
+**Resume** then plays it from your save. The kept point stays until you play for
+a minute and end the game.
 
 When a recent game is missing, Home looks for it in your games folder by
 content, in the background. If you renamed the file or moved it within
@@ -1308,8 +1310,10 @@ another player always start as before.
   it from its beginning with your save. **Restart game…** in **Game progress…**
   does the same for an open game.
 - If the game or Pinch64 stops within ten seconds of emulated time after it went
-  on this way, the game waits at its beginning the next time. Choose **Resume**
-  to play from your save, or **Continue where you left off** to try again.
+  on this way, the game waits at its beginning the next time. It also waits there
+  if Pinch64 can't write to the profile folder to keep track of that. Choose
+  **Resume** to play from your save, or **Continue where you left off** to go
+  back there.
 
 Loaded a state by mistake? **Undo load state** in **Game progress…** returns
 to where you were just before the last load, and **Redo load state** then

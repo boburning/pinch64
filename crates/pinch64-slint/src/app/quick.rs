@@ -242,6 +242,7 @@ fn not_continued(text: &PlayerMessages, result: StateResult) -> SharedString {
         StateResult::OtherMemory => text.get_left_off_memory(),
         StateResult::OtherGame => text.get_left_off_other_game(),
         StateResult::WentWrong => text.get_left_off_went_wrong(),
+        StateResult::Unnoted => text.get_left_off_unnoted(),
         _ => text.get_left_off_unusable(),
     }
 }
@@ -667,6 +668,7 @@ mod tests {
                 (StateResult::OtherGame, "another game"),
                 (StateResult::Unreadable, "couldn’t be used"),
                 (StateResult::WentWrong, "stopped soon after"),
+                (StateResult::Unnoted, "couldn’t write"),
             ] {
                 desktop.message = SharedString::default();
                 desktop.going_on = true;

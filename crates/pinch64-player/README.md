@@ -423,12 +423,14 @@ the game is at its beginning instead, and then nothing in the profile changed.
 `Player::open_resuming` does this for a game whose digest isn't known yet, for a
 player who turned on `LaunchSettings::resume` (`launch.bin`). Without a file for
 the point it plays from its beginning. Before it restores the point, it creates
-an empty file with the same name that ends in `-end.trying`. That goes away once
-the game went on for ten seconds of its own time, ended without having stopped,
-or has a new point. If it is there the next time, the session starts paused at
-its beginning with `StateResult::WentWrong`, so a game that brings the player
-down does so only once. `Action::Continue` tries again and clears it the same
-way.
+an empty file with the same name that ends in `-end.trying`. If it can't, it
+leaves the game at its beginning with `StateResult::Unnoted`. The file goes away
+once the game went on for ten seconds of its own time, restarted, went to
+another state, ended without having stopped or has a new point, and also if the
+player cancelled the launch. If it is there the next time, the session starts
+paused at its beginning with `StateResult::WentWrong`, so a game that brings the
+player down does so only once. `Action::Continue` tries again and clears it the
+same way.
 
 [Host storage](../pinch64-host/src/storage.rs) coordinates participating
 local writers. Linux locks the existing destination or uses a directory
