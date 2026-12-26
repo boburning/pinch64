@@ -385,6 +385,7 @@ impl Machine {
                         report_error!("start renderer: {error}");
                         Problem::Renderer
                     })?;
+            session.prepare_pipelines();
             if !session.attach_renderer(renderer) {
                 return Err(Problem::Renderer);
             }

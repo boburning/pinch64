@@ -150,3 +150,28 @@ fn a_rebuilt_processor_draws_what_a_fresh_one_draws_with_the_retired_buffers() {
         }
     }
 }
+
+#[test]
+fn a_renderer_with_prepared_pipelines_draws_the_same() {
+    let scene = Scene {
+        seed: 0x0f0f,
+        origin: (17, 21),
+        depth: 0x3000,
+        color: 0x00f8_80ff,
+    };
+    for scale in [RenderScale::Native, RenderScale::Double] {
+        let create = || Rdp::scaled(RDRAM_BASE_BYTES, &RdpDevice::Own, scale).unwrap();
+        let expected = draw(&mut create(), &scene);
+        let mut prepared = create();
+        prepared.prepare_pipelines().unwrap();
+        assert!(draw(&mut prepared, &scene) == expected, "{scale:?}");
+        // A rebuilt processor has its own compiler worker.
+        let mut rebuilt = prepared.rebuild().unwrap();
+        rebuilt.prepare_pipelines().unwrap();
+        assert!(draw(&mut rebuilt, &scene) == expected, "{scale:?}");
+        // A game can end before the worker is done, or before it starts.
+        let mut unused = create();
+        unused.prepare_pipelines().unwrap();
+        drop(unused);
+    }
+}

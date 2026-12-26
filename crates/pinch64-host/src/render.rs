@@ -210,6 +210,12 @@ impl Renderer {
         }
     }
 
+    /// See [`CartridgeSession::prepare_pipelines`](crate::CartridgeSession::prepare_pipelines).
+    pub(crate) fn prepare_pipelines(&mut self) {
+        // The renderer compiles whatever is missing when it needs it.
+        let _ = self.rdp.prepare_pipelines();
+    }
+
     /// Start a fresh submitted-draw count for this renderer. Rebuilding
     /// the renderer discards diagnostics along with the old instance.
     pub fn enable_draw_counts(&mut self) {

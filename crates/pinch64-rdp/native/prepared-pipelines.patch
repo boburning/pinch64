@@ -1,0 +1,161 @@
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -201,6 +201,12 @@
+ 	renderer.reset_passes_in_frame_context();
+ }
+ 
++void CommandProcessor::prepare_pipelines()
++{
++	drain_command_ring();
++	renderer.prepare_pipelines();
++}
++
+ void CommandProcessor::init_renderer()
+ {
+ 	if (!rdram)
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -156,6 +156,9 @@
+ 	void idle();
+ 	void begin_frame_context();
+ 
++	// Build the usual pipelines on the compiler worker, before the first command.
++	void prepare_pipelines();
++
+ 	// Positions used by the RDP and VI noise shaders and VI blank transitions.
+ 	// Read after effect publication or replace on a newly rebuilt processor.
+ 	struct Continuation
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -51,6 +51,105 @@
+ 
+ Renderer::~Renderer()
+ {
++	// A rebuilt renderer queues again what it still needs.
++	if (pipeline_worker)
++		pipeline_worker->discard_pending();
++}
++
++// Pinch64: queue the pipelines that every native render pass needs, so that
++// the first one doesn't wait for them. Upscaled passes still build their own.
++// The bindings don't take part in a pipeline, but its program and constants
++// must be those of the dispatch. A difference costs only the head start.
++void Renderer::prepare_pipelines()
++{
++#ifndef PARALLEL_RDP_SHADER_DIR
++	if (!pipeline_worker)
++		return;
++
++	// Allocate before the command buffer, which must be given back.
++	std::vector<Vulkan::DeferredPipelineCompile> compiles;
++	compiles.reserve(7);
++	auto cmd = device->request_command_buffer();
++	const auto queue = [&]() {
++		compiles.emplace_back();
++		cmd->extract_pipeline_state(compiles.back());
++	};
++
++	// submit_depth_blend, also with depth and color at one address, as in a depth clear
++	cmd->set_program(caps.ubershader ? shader_bank->ubershader : shader_bank->depth_blend);
++	cmd->set_specialization_constant_mask(0xff);
++	cmd->set_specialization_constant(0, uint32_t(rdram_size));
++	cmd->set_specialization_constant(1, uint32_t(FBFormat::RGBA5551));
++	cmd->set_specialization_constant(3, ImplementationConstants::TileWidth);
++	cmd->set_specialization_constant(4, ImplementationConstants::TileHeight);
++	cmd->set_specialization_constant(5, Limits::MaxPrimitives);
++	cmd->set_specialization_constant(6, Limits::MaxWidth);
++	cmd->set_specialization_constant(7, uint32_t(!is_host_coherent));
++	for (int depth_clear = 0; depth_clear < 2; depth_clear++)
++	{
++		cmd->set_specialization_constant(2, depth_clear);
++		queue();
++	}
++
++	// submit_tile_binning_combined
++	uint32_t subgroup_size = 32;
++	cmd->set_program(shader_bank->tile_binning_combined);
++	if (caps.subgroup_tile_binning)
++	{
++		subgroup_size = device->get_device_features().vk11_props.subgroupSize;
++		if (supports_subgroup_size_control(32, subgroup_size))
++		{
++			cmd->enable_subgroup_size_control(true);
++			cmd->set_subgroup_size_log2(true, 5, Util::trailing_zeroes(subgroup_size));
++		}
++	}
++	cmd->set_specialization_constant_mask(0x7f);
++	cmd->set_specialization_constant(0, subgroup_size);
++	cmd->set_specialization_constant(1, ImplementationConstants::TileWidth);
++	cmd->set_specialization_constant(2, ImplementationConstants::TileHeight);
++	cmd->set_specialization_constant(3, Limits::MaxPrimitives);
++	cmd->set_specialization_constant(4, Limits::MaxWidth);
++	cmd->set_specialization_constant(5, caps.max_num_tile_instances);
++	cmd->set_specialization_constant(6, 1u);
++	queue();
++	cmd->enable_subgroup_size_control(false);
++
++	// submit_span_setup_jobs
++	cmd->set_program(shader_bank->span_setup);
++	cmd->set_specialization_constant_mask(3);
++	cmd->set_specialization_constant(0, ImplementationConstants::DefaultWorkgroupSize);
++	cmd->set_specialization_constant(1, 0u);
++	queue();
++
++	// update_tmem_instances and clear_indirect_buffer
++	cmd->set_specialization_constant_mask(1);
++	cmd->set_program(shader_bank->tmem_update);
++	queue();
++	if (!caps.ubershader)
++	{
++		cmd->set_program(shader_bank->clear_indirect_buffer);
++		queue();
++	}
++
++	// submit_rasterization's fallback, which can take the longest
++	if (!caps.ubershader && !caps.force_sync)
++	{
++		cmd->set_program(shader_bank->rasterizer);
++		cmd->set_specialization_constant_mask(7);
++		cmd->set_specialization_constant(0, ImplementationConstants::TileWidth);
++		cmd->set_specialization_constant(1, ImplementationConstants::TileHeight);
++		cmd->set_specialization_constant(2, 0u);
++		queue();
++	}
++
++	device->submit_discard(cmd);
++
++	// The programs keep their pipelines when a command processor is rebuilt.
++	for (auto &compile : compiles)
++		if (compile.program->get_pipeline(compile.hash).pipeline == VK_NULL_HANDLE &&
++		    pending_async_pipelines.insert(compile.hash).second)
++			pipeline_worker->push(std::move(compile));
++#endif
+ }
+ 
+ void Renderer::set_shader_bank(const ShaderBank *bank)
+--- a/rdp_renderer.hpp
++++ b/rdp_renderer.hpp
+@@ -103,6 +103,7 @@
+ 	                  bool host_tile_enabled = false, bool count_host_tiles = false);
+ 	~Renderer();
+ 	void set_device(Vulkan::Device *device);
++	void prepare_pipelines();
+ 
+ 	void set_validation_interface(ValidationInterface *iface);
+ 
+--- a/worker_thread.hpp
++++ b/worker_thread.hpp
+@@ -75,6 +75,13 @@
+ 
+ 	bool has_worker() const { return thr.joinable(); }
+ 
++	// Drop what hasn't started. The current work still finishes.
++	void discard_pending()
++	{
++		std::lock_guard<std::mutex> holder{to_thread_mutex};
++		work_queue = {};
++	}
++
+ 	void push(T &&t)
+ 	{
+ 		if (!has_worker())
