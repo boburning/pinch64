@@ -419,6 +419,7 @@ fn failure_category(view: &Observation) -> &'static str {
         Problem::UnreadableCardBinding => "unreadable_card_binding",
         Problem::BufferedEepromUnavailable => "buffered_eeprom_unavailable",
         Problem::GameCardUnavailable => "game_card_unavailable",
+        Problem::GameCardDriveFull => "game_card_drive_full",
         Problem::MissingSaveWithHistory => "missing_save_with_history",
         Problem::MissingCardWithHistory => "missing_card_with_history",
         Problem::ReadGameBoy => "read_game_boy",

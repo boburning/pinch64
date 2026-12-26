@@ -1050,6 +1050,9 @@ to move between cheats.
   Controller Pak on controller 1, so it can save without any setup. Any other
   game gets a Rumble Pak there if it is known to use one. Every other slot
   stays empty. **Controller Pak** uses the card matching the port number.
+  If Pinch64 says there isn't enough space for this game's Controller Pak,
+  free space on the profile drive and open the game again. Leave any card
+  files in place. Pinch64 can finish setting up a new card on the next try.
 - To feel vibration in a game that has its own Controller Pak, choose
   **Rumble Pak** for controller 1 in Game setup. It then can't save. To
   use both, load your progress first, then [swap the Paks during

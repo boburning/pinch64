@@ -194,6 +194,7 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
         Problem::UnreadableCardBinding => text.get_unreadable_card_binding(),
         Problem::BufferedEepromUnavailable => text.get_buffered_eeprom_unavailable(),
         Problem::GameCardUnavailable => text.get_game_card_unavailable(),
+        Problem::GameCardDriveFull => text.get_game_card_drive_full(),
         Problem::MissingSaveWithHistory => text.get_missing_save_with_history(),
         Problem::MissingCardWithHistory => text.get_missing_card_with_history(),
         Problem::ReadGameBoy => text.get_read_game_boy(),

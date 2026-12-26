@@ -9,7 +9,8 @@ use super::{
 };
 use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage};
 use pinch64_host::{
-    AutoPak, PakActivity, check_output_paths, create_owned_state, new_controller_pak,
+    AutoPak, PakActivity, WriteStateError, check_output_paths, create_owned_state,
+    new_controller_pak,
 };
 use pinch64_sdl::gamepad::PORTS;
 use std::{
@@ -229,6 +230,24 @@ impl Binding {
     }
 }
 
+fn storage_problem(error: io::Error) -> Problem {
+    if error.kind() == io::ErrorKind::StorageFull {
+        return Problem::GameCardDriveFull;
+    }
+    let unavailable = Problem::GameCardUnavailable;
+    super::open_problem(error, unavailable, unavailable)
+}
+
+fn creation_problem(error: WriteStateError) -> Problem {
+    // A full drive can leave a complete card waiting for its owner record.
+    // Refuse this launch either way. The next open checks both files again.
+    match error {
+        WriteStateError::BeforeReplacement(e) | WriteStateError::DirectorySync(e) => {
+            storage_problem(e)
+        }
+    }
+}
+
 pub(super) fn open(
     paths: SavePaths,
     profile: &Path,
@@ -260,7 +279,7 @@ pub(super) fn open(
     )
     .map_err(|_| unavailable)?;
     let unbound = SavePaths::new(paths.data.clone());
-    let mut file = SaveFile::open_card(paths).map_err(|_| unavailable)?;
+    let mut file = SaveFile::open_media(paths, CONTROLLER_PAK_BYTES, unavailable, storage_problem)?;
     let bound = match fs::symlink_metadata(&owner) {
         Ok(meta) if meta.is_file() => true,
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
@@ -270,10 +289,10 @@ pub(super) fn open(
         (None, false) => {
             let bytes = new_controller_pak(serial.ok_or(unavailable)?);
             #[cfg(unix)]
-            super::sync_media_directory_entry(&file.path).map_err(|_| unavailable)?;
-            create_owned_state(&file.path, bytes.as_slice()).map_err(|_| unavailable)?;
+            super::sync_media_directory_entry(&file.path).map_err(storage_problem)?;
+            create_owned_state(&file.path, bytes.as_slice()).map_err(creation_problem)?;
             create_owned_state(&owner, &binding(digest, bytes.as_slice()))
-                .map_err(|_| unavailable)?;
+                .map_err(creation_problem)?;
             file.history =
                 pinch64_host::SaveHistory::for_mounted_media(&file.path, bytes.as_slice());
             file.committed = Some(bytes);
@@ -289,7 +308,7 @@ pub(super) fn open(
             }
         }
         (Some(bytes), false) if serial.is_some() && unbound_new_card(&unbound, bytes) => {
-            create_owned_state(&owner, &binding(digest, bytes)).map_err(|_| unavailable)?;
+            create_owned_state(&owner, &binding(digest, bytes)).map_err(creation_problem)?;
         }
         _ => return Err(unavailable),
     }
@@ -303,4 +322,29 @@ pub(super) fn open(
         conflict: false,
     };
     Ok((file, identity))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_known_full_drive_suggests_freeing_space_for_the_game_card() {
+        use io::ErrorKind::{AlreadyExists, PermissionDenied, StorageFull, WouldBlock};
+
+        for (kind, expected) in [
+            (StorageFull, Problem::GameCardDriveFull),
+            (WouldBlock, Problem::GameCardUnavailable),
+            (AlreadyExists, Problem::GameCardUnavailable),
+            (PermissionDenied, Problem::GameCardUnavailable),
+        ] {
+            assert_eq!(storage_problem(kind.into()), expected);
+            for failure in [
+                WriteStateError::BeforeReplacement,
+                WriteStateError::DirectorySync,
+            ] {
+                assert_eq!(creation_problem(failure(kind.into())), expected);
+            }
+        }
+    }
 }

@@ -228,6 +228,8 @@ pub enum Problem {
     UnreadableCardBinding,
     BufferedEepromUnavailable,
     GameCardUnavailable,
+    /// The profile drive ran out of space opening the game's own Controller Pak.
+    GameCardDriveFull,
     MissingSaveWithHistory,
     MissingCardWithHistory,
     /// A Transfer Pak's Game Boy ROM or save could not be read, or the
