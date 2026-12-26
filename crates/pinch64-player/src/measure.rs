@@ -194,21 +194,23 @@ impl Measure {
         ports
     }
 
-    /// A cheap sum of the picture, to tell whether it changes, and with
-    /// `PINCH64_STEP_SHOTS=DIRECTORY` one picture in every 1,800 steps. This
-    /// waits for the GPU, which play does not, so a log that is only there to
-    /// measure speed goes without: it needs that or `PINCH64_STEP_STATE`.
+    /// With `PINCH64_STEP_STATE`, a cheap sum of every picture, to tell
+    /// whether it changes. With `PINCH64_STEP_SHOTS=DIRECTORY`, one picture
+    /// in every 1,800 steps. Both wait for the GPU, which play does not, so
+    /// a log that is there to measure speed goes without the sum.
     pub(crate) fn picture(&mut self, frame: PendingScanout) -> Option<PendingScanout> {
-        if self.log.is_none() || (self.shots.is_none() && self.digests.is_none()) {
+        let shot = self
+            .shots
+            .as_ref()
+            .filter(|_| self.step.is_multiple_of(1800));
+        if self.log.is_none() || (shot.is_none() && self.digests.is_none()) {
             return Some(frame);
         }
         let frame = frame.finish().ok()?;
         self.picture_sum = frame.rgba.iter().step_by(61).fold(0, |sum: u32, pixel| {
             sum.rotate_left(5) ^ u32::from_le_bytes(*pixel)
         });
-        if let Some(folder) = &self.shots
-            && self.step.is_multiple_of(1800)
-        {
+        if let Some(folder) = shot {
             let mut bytes = format!("P6 {} {} 255\n", frame.width, frame.height).into_bytes();
             bytes.extend(frame.rgba.iter().flat_map(|pixel| &pixel[..3]));
             let _ = std::fs::write(folder.join(format!("{:06}.ppm", self.step)), bytes);
