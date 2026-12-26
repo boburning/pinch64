@@ -25,6 +25,7 @@ const DOUBTS: u64 = 4;
 const DISTRUST: u64 = 600;
 const LONGEST: u64 = 9600;
 
+#[derive(Clone)]
 pub struct Auto {
     ordinary: bool,
     /// The field of the last move, and how many fields must pass before the
@@ -100,6 +101,71 @@ impl Auto {
             self.wait = AGAIN;
         }
         self.ordinary
+    }
+}
+
+/// Chooses the machine for each field of one session, as
+/// `PINCH64_HYBRID_SWITCH` asks. A copy taken with a save state goes back
+/// with it, so the same moves follow again.
+#[derive(Clone)]
+pub struct Mover {
+    /// `None` moves at the listed fields.
+    auto: Option<Auto>,
+    field: u64,
+    /// Graphics tasks of this session, and of the process when last counted.
+    tasks: u64,
+    counted: u64,
+}
+
+impl Mover {
+    pub fn from_environment() -> Option<Self> {
+        std::env::var_os("PINCH64_HYBRID_SWITCH")?;
+        Some(Self::new(
+            crate::moves_by_itself().then(Auto::default),
+            crate::graphics_tasks(),
+        ))
+    }
+
+    fn new(auto: Option<Auto>, counted: u64) -> Self {
+        Self {
+            auto,
+            field: 0,
+            tasks: 0,
+            counted,
+        }
+    }
+
+    /// Whether the ordinary machine runs the next field.
+    pub fn next_field(&mut self) -> bool {
+        self.after(crate::graphics_tasks())
+    }
+
+    fn after(&mut self, now: u64) -> bool {
+        self.count(now);
+        let field = self.field;
+        self.field += 1;
+        match &mut self.auto {
+            Some(auto) => auto.ordinary(field, self.tasks),
+            None => crate::held_at(field).unwrap_or(false),
+        }
+    }
+
+    fn count(&mut self, now: u64) {
+        self.tasks += now - self.counted;
+        self.counted = now;
+    }
+
+    /// This point, between two fields, to come back to.
+    pub fn point(&self) -> Self {
+        let mut point = self.clone();
+        point.count(crate::graphics_tasks());
+        point
+    }
+
+    /// Go on from an earlier point.
+    pub fn go_back(&mut self, point: &Self) {
+        *self = point.clone();
+        self.counted = crate::graphics_tasks();
     }
 }
 
@@ -184,6 +250,30 @@ mod tests {
             back += u64::from(ordinary && !was);
         }
         assert!(back > 20, "{back} moves back");
+    }
+
+    #[test]
+    fn a_save_state_brings_the_moves_back() {
+        // The process has drawn before, and each field draws once but for a
+        // pause.
+        let task = |field: u64| u64::from(!(700..900).contains(&field));
+        let run = |mover: &mut Mover, now: &mut u64, fields: std::ops::Range<u64>| {
+            let ran = fields.map(|field| {
+                let ordinary = mover.after(*now);
+                *now += task(field);
+                ordinary
+            });
+            ran.collect::<Vec<_>>()
+        };
+        let (mut mover, mut now) = (Mover::new(Some(Auto::default()), 5000), 5000);
+        run(&mut mover, &mut now, 0..750);
+        mover.count(now);
+        let point = mover.clone();
+        let first = run(&mut mover, &mut now, 750..1500);
+        mover = point;
+        mover.counted = now;
+        assert_eq!(run(&mut mover, &mut now, 750..1500), first);
+        assert!(first.contains(&true) && first.contains(&false));
     }
 
     #[test]

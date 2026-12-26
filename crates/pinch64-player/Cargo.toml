@@ -29,3 +29,7 @@ sdl3.workspace = true
 tempfile = "3.27.0"
 # Writes test ZIPs; the same pinned version the host reads them with.
 zip = { version = "=9.9.0", default-features = false }
+
+[[example]]
+name = "play_script"
+required-features = ["measure"]

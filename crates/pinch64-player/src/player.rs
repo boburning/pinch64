@@ -3959,6 +3959,8 @@ impl Active {
         self.session.reset();
         self.progress.restarted();
         self.rewind.clear();
+        #[cfg(feature = "measure")]
+        self.measure.go_back(None);
         (self.undo, self.undo_load) = (None, UndoLoad::Nothing);
         #[cfg(feature = "native-cpu")]
         self.native.restart();
@@ -3980,6 +3982,8 @@ impl Active {
             mounted: Mounted::new(&self.session, &self.progress),
             cheats: self.session.cheats().cloned(),
             earlier: false,
+            #[cfg(feature = "measure")]
+            measure: Some(self.measure.point()),
         })
     }
 
@@ -4146,6 +4150,8 @@ impl Active {
             snapshot: state,
             cheats,
             earlier,
+            #[cfg(feature = "measure")]
+            measure,
             ..
         } = state;
         // A state goes back into a session with the cheats it was saved
@@ -4163,6 +4169,8 @@ impl Active {
                 }
                 #[cfg(feature = "native-cpu")]
                 self.native.restart();
+                #[cfg(feature = "measure")]
+                self.measure.go_back(measure.as_ref());
                 Ok(())
             }
             Err(error) => {
@@ -4237,6 +4245,8 @@ impl Active {
         let gameshark = exchange.gameshark.load(Ordering::Relaxed);
         self.session.set_gameshark_button(gameshark);
         self.session.apply_cheats();
+        #[cfg(feature = "measure")]
+        self.measure.choose_machine(&mut self.session);
         #[cfg(feature = "native-cpu")]
         let outcome = self
             .session
@@ -4414,6 +4424,8 @@ impl Active {
             wake();
         }
         #[cfg(feature = "measure")]
+        let sound = self.measure.sound(&batches);
+        #[cfg(feature = "measure")]
         self.measure.record(&crate::measure::Step {
             start,
             end,
@@ -4424,6 +4436,8 @@ impl Active {
             audio: self.mixer.health,
             queue: exchange.audio.snapshot(),
             engine: crate::measure::Engine::of(&mut self.session),
+            sound,
+            state: self.measure.state(&self.session),
         });
         end + decision.delay
     }

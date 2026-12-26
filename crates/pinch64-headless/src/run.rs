@@ -1237,7 +1237,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     // A run from --state goes on at the request its state was taken before.
     // Earlier requests are neither run nor reported.
     #[cfg(feature = "hybrid")]
-    let mut auto = pinch64_hybrid::moves_by_itself().then(pinch64_hybrid::auto::Auto::default);
+    let mut mover = pinch64_hybrid::auto::Mover::from_environment();
     // Whether the ordinary machine was to run the last field, and whether the
     // machines changed places for it.
     #[cfg(feature = "hybrid")]
@@ -1263,10 +1263,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
         }
         #[cfg(feature = "hybrid")]
-        if let Some(held) = match &mut auto {
-            Some(auto) => Some(auto.ordinary(index.into(), pinch64_hybrid::graphics_tasks())),
-            None => pinch64_hybrid::held_at(index.into()),
-        } {
+        if let Some(mover) = &mut mover {
+            let held = mover.next_field();
             session.hold_flat(held);
             if switched && let Some(stats) = session.flat_stats() {
                 eprintln!(
@@ -1278,7 +1276,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 );
             }
             switched = held_last.is_some_and(|was| was != held);
-            if switched && auto.is_some() {
+            if switched && pinch64_hybrid::moves_by_itself() {
                 eprintln!("auto {index} ordinary {held}");
             }
             held_last = Some(held);
