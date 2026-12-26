@@ -259,7 +259,8 @@ python3 -I tools/bench/map_build.py --no-sweep --derived-image \
 ```
 
 The builder refuses an output file that exists, so the second map has its
-own name. For a game that uses the Expansion Pak, give `--expansion-pak` to
+own name. For such a game, `MAP.toml` in 4.4 and 4.6 means
+`MAP.derived.toml`. For a game that uses the Expansion Pak, give `--expansion-pak` to
 both `explore.py run` and `explore.py image`: the image step refuses a run
 made with other launch options. Details:
 [derived images](../../tools/bench/README.md#derive-an-image-from-guest-memory).
@@ -295,15 +296,16 @@ minus the `play` request, minus 1). One more and the reader refuses.
 
 The [save check](../../tools/bench/README.md#check-a-save-made-in-play):
 
-1. Base run of the route with `--route-script-out play.script` gives
+1. Base run of the route with `--render --format json --fields N` and
+   `--route-script-out play.script` gives
    `play.json`. Use `--no-vi-gamma-dither` on all five runs if the game
    dithers.
 2. Base runs with `--render --format json --input play.script` through two
    actions that bracket the save: `--fields` is each action's `request` plus
    1, and each has its own `--save-out`. They give `before.json` and
    `after.json` and the two saves that step 3 boots.
-3. Exact cold boots of `return.route` (one mark, no wait) with each save and
-   `--input-digest` give `control.json` and `reload.json`. The control is
+3. Exact cold boots of `return.route` (one mark, no wait) with each save,
+   `--render --format json --fields N` and `--input-digest` give `control.json` and `reload.json`. The control is
    **meant** to exit 1 with `mark_missed`. The reload exits 0.
 
 ```sh

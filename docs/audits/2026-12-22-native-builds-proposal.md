@@ -360,7 +360,7 @@ These are decisions, not gates: each is a yes or no on an issue, and none needs 
 
 ### Owner's answers so far
 
-The owner gave these answers in the planning session on 2026-12-22 and 2026-12-23 and in the scoring session on 2026-12-24, 2026-12-25 and 2026-12-26. They take effect when they are recorded on the issues, which the owner asked for once this proposal merges. Merging this file alone changes no decision. [D33](../DECISIONS.md#d33-delivery-boundaries) now records them in the decision register. Rows not listed here are still open.
+The owner gave these answers in the planning session on 2026-12-22 and 2026-12-23 and in the scoring session on 2026-12-24, 2026-12-25 and 2026-12-26. They take effect when they are recorded on the issues, which the owner asked for once this proposal merges. Merging this file alone changes no decision. [D33](../DECISIONS.md#d33-delivery-boundaries) records those through December 24 in the decision register. Rows not listed here are still open.
 
 | Decision | Answer |
 |---|---|
