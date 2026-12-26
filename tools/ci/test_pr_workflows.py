@@ -2,6 +2,7 @@
 """PR workflow discovery must not silently lose a path or a platform gate."""
 
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import Mock
@@ -91,13 +92,20 @@ jobs:
 
     def test_windows_session_is_additive_and_keeps_candidate_qualification(self):
         session = ".github/workflows/windows-session.yml"
+        service = ".github/workflows/windows-service.yml"
         player = ".github/workflows/windows-player.yml"
-        for name in (session, "crates/pinch64-slint/src/app/drop_site/ole.rs",
+        for name in ("crates/pinch64-slint/src/app/drop_site/ole.rs",
                      "crates/pinch64-slint/src/startup.rs", "crates/pinch64-host/src/storage.rs",
                      "crates/pinch64-player/src/progress.rs", "crates/pinch64-slint/ui/keyboard-panel.slint"):
             with self.subTest(name=name):
                 selected = pr.selected([name])
                 self.assertEqual(selected[session], 30)
+                self.assertEqual(selected[service], 30)
+                self.assertNotIn(player, selected)
+        for name in (session, service):
+            with self.subTest(name=name):
+                selected = pr.selected([name])
+                self.assertEqual(selected[name], 30)
                 self.assertNotIn(player, selected)
         self.assertNotIn(session, pr.selected(["site/style.css", "crates/pinch64-slint/ui/gamepad-panel.slint"]))
         # The library control and manifest from #1826 exercise both routes.
@@ -106,6 +114,16 @@ jobs:
         self.assertIn("Test the generated Slint UI and real control callbacks", pr.commands(session))
         self.assertIn("Open and close the Windows development player and reject a bad shortcut",
                       pr.commands(session))
+        self.assertIn("Check standalone controllers, saves and recovery without Slint", pr.commands(service))
+
+    def test_windows_service_runs_whenever_the_session_does(self):
+        paths = []
+        for name in ("windows-session.yml", "windows-service.yml"):
+            listed = re.findall(r'^      - "(.*)"$', (pr.WORKFLOWS / name).read_text(), re.M)
+            listed.remove(f".github/workflows/{name}")
+            paths.append(listed)
+        self.assertTrue(paths[0])
+        self.assertEqual(*paths)
 
     def test_live_player_triggers_include_package_checks(self):
         selected = pr.selected(["tools/package/check_player.py"])

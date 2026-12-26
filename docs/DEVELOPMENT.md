@@ -1147,9 +1147,13 @@ The [Windows session workflow](../.github/workflows/windows-session.yml)
 lists the PR paths for a native Windows x64 MSVC development check. They
 cover the launcher and Windows adapters, compact controls and selected
 save writers and recovery cases. The workflow itself also triggers the job.
-Require a successful session on each matching PR. Mixed changes still need
+The [Windows service workflow](../.github/workflows/windows-service.yml) runs
+on the same paths beside it, because the two no longer fit one 30-minute job
+on a slow runner. Keep their paths equal.
+Require both to succeed on each matching PR. Mixed changes still need
 every matching package workflow. For a separate diagnostic on main use
-`gh workflow run windows-session.yml --ref main`.
+`gh workflow run windows-session.yml --ref main`, and the same for
+`windows-service.yml`.
 
 The session tests the generated Slint UI first. The semantic control test
 uses fixed text metrics without rendering. Separate cases check compact
@@ -1163,8 +1167,8 @@ needs its own profile-guided build, offline rebuild and installed checks.
 The same session exercises generated core code, headless cartridge replay,
 libretro writes and offscreen SDL control with virtual pads, including stick
 center, disconnect pause and seat reconnect. It checks Windows file sharing
-and overlapping writes. The standalone service tests
-without Slint cover profile conflicts and numbered card recovery.
+and overlapping writes. The service workflow tests the player without
+Slint, with profile conflicts and numbered card recovery.
 Verify the run's SHA, toolchain, named passes and outcome. Rendered
 native CPU sessions, physical controls and audio need separate evidence.
 
@@ -1410,13 +1414,14 @@ target. For a PR, the waiter expects CI and the workflows selected by that
 checkout's [PR triggers](../.github/workflows). It reads the PR files,
 including old names, across all pages. It also waits for **every** additional
 pull-request workflow attached to this PR, head and main base. The Linux
-player, Windows player, Windows session and Windows libretro results count
-when applicable, even if `Required` has already passed. Missing, ambiguous,
-canceled or unsuccessful evidence cannot complete the watch. If a path
+player, Windows player, Windows session, Windows service and Windows
+libretro results count when applicable, even if `Required` has already
+passed. Missing, ambiguous, canceled or unsuccessful evidence cannot
+complete the watch. If a path
 filter missed a change, investigate and obtain the applicable verification.
 A separate manual run never becomes an automatic PR result.
 
-The four platform workflows each have a single job. The waiter requires that
+The five platform workflows each have a single job. The waiter requires that
 job and its named, unconditional commands to pass, including the Linux
 player's PR development commands. Each workflow owns verification inside
 conditional routes. A renamed step or a change in job layout needs explicit
