@@ -388,30 +388,32 @@ impl super::Desktop {
         }
     }
 
-    /// Say that a game that just opened is not drawn at double resolution,
-    /// although the player chose that. A memory card that a paused game could
-    /// damage comes first.
-    pub(super) fn warn_refused_resolution(&mut self, ui: &AppWindow, before: Phase) {
-        let opened = before == Phase::Home
+    /// Whether a game just opened, and a message about it has its turn. A
+    /// memory card that a paused game could damage comes first.
+    fn may_warn_of_opened(&self, before: Phase) -> bool {
+        before == Phase::Home
             && match self.view.phase {
                 Phase::Playing => true,
                 Phase::Paused => self.view.card_risk == CardRisk::None,
                 _ => false,
-            };
-        if opened && self.view.double_refused {
+            }
+    }
+
+    /// Say that a game that just opened is not drawn at double resolution,
+    /// although the player chose that.
+    pub(super) fn warn_refused_resolution(&mut self, ui: &AppWindow, before: Phase) {
+        if self.may_warn_of_opened(before) && self.view.double_refused {
             self.tell_for(ui.global::<PlayerMessages>().get_double_refused(), OFFER);
         }
     }
 
-    /// Say that the boot code of a game that just opened was changed, since
-    /// that can be why it goes wrong. Not once the player has a point to
-    /// continue from: the game has worked here before.
+    /// Say that no console knows the boot code of a game that just opened,
+    /// since that can be why it goes wrong. Not once it has a point to
+    /// continue from: it has run for a while here before. A game that stops
+    /// says it again.
     pub(super) fn warn_changed_boot_code(&mut self, ui: &AppWindow, before: Phase) {
-        let opened = before == Phase::Home
-            && self.view.phase == Phase::Playing
-            && self.view.room.is_none()
-            && self.view.left_off.is_none();
-        if opened && self.view.changed_boot_code {
+        let warned = self.view.left_off.is_some();
+        if self.may_warn_of_opened(before) && self.view.changed_boot_code && !warned {
             self.tell_for(ui.global::<PlayerMessages>().get_changed_boot(), OFFER);
         }
     }

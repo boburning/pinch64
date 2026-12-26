@@ -262,10 +262,10 @@ pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
 /// it finds no game, this takes images whose boot code was changed, so that
 /// no supported CIC accepts it.
 pub fn open_to_play(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
-    match open(path, cancel) {
-        Err(Error::Boot(_) | Error::NoGame) => {
-            open_with(path, Control::new(cancel).with(BootCode::Any))
-        }
+    // Both looks share one time limit.
+    let control = Control::new(cancel);
+    match open_with(path, control) {
+        Err(Error::Boot(_) | Error::NoGame) => open_with(path, control.with(BootCode::Any)),
         opened => opened,
     }
 }

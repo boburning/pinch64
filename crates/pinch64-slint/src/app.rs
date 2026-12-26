@@ -1534,6 +1534,8 @@ impl Desktop {
         {
             // The panel that set the room up says it.
             SharedString::default()
+        } else if view.problem == Problem::GameStopped && view.changed_boot_code {
+            text.get_changed_game_stopped()
         } else if view.problem != Problem::None {
             problem_message(ui, view.problem)
         } else {
@@ -1914,7 +1916,8 @@ fn a_game_that_opens_says_where_it_can_go_on() {
     for (before, phase, changed, point, told) in [
         (Phase::Home, Phase::Playing, true, false, true),
         (Phase::Home, Phase::Playing, false, false, false),
-        // It has worked here before.
+        (Phase::Home, Phase::Paused, true, false, true),
+        // It has run here before.
         (Phase::Home, Phase::Playing, true, true, false),
         (Phase::Paused, Phase::Playing, true, false, false),
     ] {
@@ -1927,9 +1930,25 @@ fn a_game_that_opens_says_where_it_can_go_on() {
         let heard = desktop
             .told
             .0
-            .starts_with("This game’s start-up code was changed");
+            .starts_with("This game’s start-up code is changed or damaged");
         assert_eq!(heard, told, "{before:?} {phase:?} {changed} {point}");
     }
+    for (changed, status) in [
+        (false, "The game stopped unexpectedly."),
+        (
+            true,
+            "The game stopped unexpectedly. Its start-up code is changed or damaged, which can be why.",
+        ),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.message = SharedString::default();
+        desktop.view.phase = Phase::Interrupted;
+        desktop.view.problem = Problem::GameStopped;
+        desktop.view.changed_boot_code = changed;
+        desktop.project(&ui);
+        assert_eq!(ui.get_screen().status, status);
+    }
+    app.borrow_mut().view.problem = Problem::None;
     app.borrow_mut().view.changed_boot_code = false;
     const OFFER: &str = "Pause to continue where you left off";
     for (before, phase, point, notice) in [

@@ -1556,6 +1556,16 @@ mod tests {
         assert_eq!(taken("80001abc 0063"), "80001ABC 0063");
     }
 
+    #[test]
+    fn a_room_takes_a_game_with_changed_boot_code() {
+        let mut bytes = crate::guest::rom(vec![0x1000_ffff, 0]);
+        // After the end of the IPL3's code.
+        bytes[0xf80] ^= 1;
+        let image = CartridgeImage::from_bytes(bytes).unwrap();
+        let machine = Machine::boot((image, None), None, None, false).unwrap();
+        assert!(machine.session.has_changed_boot_code());
+    }
+
     /// A pause that this player took back too late, and asks for again before
     /// the next request, is not over twice.
     #[test]

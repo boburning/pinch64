@@ -167,9 +167,12 @@ a tool that didn't correct the checksum. End the game and try another copy.
 
 Some hacks and translations change that boot code itself, usually to turn the
 check off. A console refuses their cartridge, because its boot chip doesn't
-know the code. Pinch64 plays such a file, and says **This game's start-up code
-was changed** when it opens. The file and its saves are handled like those of
-any other game. It doesn't show in the games folder: use **Open game**.
+know the code. Pinch64 starts such a file. It can't tell a change from damage,
+so it says **This game's start-up code is changed or damaged** when the game
+opens, until there is a point to continue from, and when the game stops
+unexpectedly. The file and its saves are handled like those of any other game.
+It doesn't show in the games folder, which also can't find it again after it
+moves: use **Open game**.
 
 To check a game before it runs, choose **Game setup…** on Home, then
 use **Open paused…** to select the file. A cancelled load or archive

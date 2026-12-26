@@ -1483,7 +1483,8 @@ and the [libdragon fixture provenance](../crates/pinch64-core/tests/fixtures/REA
 This is the M2-02 statement of what normal boot supports. Normal boot
 means the authenticating `start_cartridge_ipl3*` and
 `start_shared_cartridge_ipl3` entries, and `CartridgeSession`, which builds
-on the shared entry. The cartridge's own IPL3 runs after the
+on the shared entry, except for games with
+[changed boot code](#changed-boot-code) in the player. The cartridge's own IPL3 runs after the
 [IPL2 handoff](#cartridge-ipl3-handoff). No console firmware file is
 needed; the boot embeds only the eight owner-approved IPL2 IMEM words.
 The fixed `start_ntsc_6102_ipl3` and `start_pal_7101_ipl3` entries are
@@ -1504,16 +1505,18 @@ never count as retail boot compatibility.
 | Board timing | Modeled PI, SRAM and FlashRAM timing. | 32 KiB SRAM aliasing follows ares, with no board probed. ROM reads past the image end are unprobed ([#384](https://github.com/boburning/pinch64/issues/384)). FlashRAM times are approximate published figures (upper bounds for Matsushita), not measurements. Development boards (IS-Viewer 64, SummerCart64) are separate host choices. |
 
 <a id="changed-boot-code"></a>
-**Changed boot code.** Many hacks and translation patches change the IPL3,
-usually to turn off its check of the game's checksum. No CIC accepts the
-result, and a console stops. The standalone player starts it anyway, with the
+**Changed boot code.** Some hacks and translation patches change the IPL3,
+usually to turn off its check of the game's checksum. No supported CIC accepts
+the result, and a console with one stops. The standalone player starts it
+anyway, as it does an image for an unsupported CIC or a damaged IPL3, with the
 seed and handoff of a 6102 (a 7101 on a PAL console), through
 `CartridgeSession::boot_image_to_play`. This is a deliberate exception to
 console behavior, for games that a supported CIC does not accept and only for
-them. It does not show that a game works on a console, and a game made for
+them. Such a run never counts as normal boot or as evidence that a game works on
+a console, and a game made for
 another family can miss something, such as the 6105 challenge. The bytes, their
 SHA-256 and the saves keyed by it are unchanged, and the player and its report
-say that the boot code was changed. The other core entries, headless, libretro
+say that the boot code is changed or damaged. The other core entries, headless, libretro
 and the games folder scan still refuse these images. An IPL3 that a CIC accepts
 but that stops because the header checksum is wrong still stops
 ([#2117](https://github.com/boburning/pinch64/issues/2117)).
