@@ -4961,7 +4961,10 @@ without an invitation, a host that was asked ten times, a stalled player,
 pauses that either side starts and ends, one who leaves, a link that is cut
 in play and in a pause until it is back or one goes on alone, a game that
 is writing to its Pak when asked to restart, one that is slow for each of the
-reasons that the players can tell apart, and a game that halts. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,
+reasons that the players can tell apart, and a game that halts. One runs four
+players, three of them guests: a guest who gives up before the game, a knock and
+invitations, a pause, a restart, a cut link that comes back and one that the
+host gives up, a guest who leaves and then the host. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,
 release build), two players of the authored guest kept 59.8 requests a
 second at delays 0, 1 and 3, and two of a private commercial game rendered
 on lavapipe matched for 1,107 requests at 24 a second, all that the
@@ -4998,6 +5001,17 @@ again, and once one had gone on alone, the other was told. On December 25, two
 release players on two X11 desktops, each with Orca, hosted, failed to host and
 to join, let in, paused, lost and regained the link, copied progress and ended.
 Each result was spoken once. NVDA, Narrator and VoiceOver were not tried.
+
+On December 26, 2026, four release players ran on one 4-vCPU container, each on
+its own X11 display and in its own network namespace, joined by one invitation
+over a simulated network. The packaged player check's guest kept its speed with
+8 ms of delay each way, 3 ms of jitter and 1% loss. A pause, a cut link that the host
+gave up, and the host's end showed on every screen what the
+[README](../crates/pinch64-slint/README.md#three-or-four-computers) says. In a
+private commercial game, four people's race went on alike on all four screens,
+also after one link was cut for some seconds, with no difference found. It ran at
+about a fifth of its speed, because all four drew it on that CPU. Physical
+computers, Windows, macOS and a screen reader were not tried with more than two.
 
 Both player packages require the semantic UI test for closing a room with
 unsaved progress. It supplies the room's observations and checks a double

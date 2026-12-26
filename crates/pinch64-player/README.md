@@ -98,12 +98,13 @@ in the same second gets a number.
 ### Rooms
 
 `Player::open_room` hosts or joins a
-[two-player room](../../docs/MULTIPLAYER.md#two-player-rooms) and plays the
-game in it, both with the same BPS patch if they name one and with the
+[room](../../docs/MULTIPLAYER.md#rooms-with-more-computers) for two to four
+computers and plays the game in it, all with the same BPS patch if they name one and with the
 host's cheats. The Slint player calls it for
 [Play with another player](../pinch64-slint/README.md#play-with-another-player).
 The open stays in
-`Opening` until both players have the same machine. Meanwhile
+`Opening` until every guest named in the host's plan (`RoomSeat::Guest`) is
+there with the same machine. `RoomView::guests` and `seated` say how many. Meanwhile
 `Observation::room` has the host's invitation, which admits its bearer, so
 keep it out of reports and logs, and the reason why the last guest was
 turned away. `cancel_open` gives up either side.
@@ -187,10 +188,14 @@ differed, and otherwise sees a player who left.
 wait for the other player's controllers is repaid like any other lag.
 `RoomView::waiting` reports a wait of a quarter second or more, with
 `RoomView::behind` if the other player is known to have all it needs, and
-`RoomView::departed` a player who is gone, after which the game goes on with
-that player's controllers at rest. `RoomView::away` reports a cut link.
+`RoomView::departed` that nobody else is left. `RoomView::gone_ports` names the
+ports of players who are gone. The game goes on with their controllers at rest.
+`RoomView::away` reports a cut link of this player's.
 The game stands still until the link is back, however long that takes, or
-until `Action::GoOnAlone` gives the other player up.
+until `Action::GoOnAlone` gives the player at its other end up. In a room with
+several guests, `RoomView::away_ports` tells everybody whose link it is, and
+only that guest and the host can go on. A guest there never sees
+`RoomView::behind`, because its host can itself wait for another one.
 
 ## Local profile
 
