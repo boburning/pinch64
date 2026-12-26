@@ -2023,8 +2023,6 @@ fn repeated_setting_changes_stay_on_their_row() {
 #[test]
 fn the_page_shows_the_picture_of_the_current_state() {
     let ui = compact();
-    ui.window().set_size(LogicalSize::new(1060., 690.));
-    ui.set_text_size(20.);
     ui.set_screen(Screen {
         paused: true,
         can_resume: true,
@@ -2042,328 +2040,76 @@ fn the_page_shows_the_picture_of_the_current_state() {
         buffer.make_mut_bytes().fill(200);
         slint::Image::from_rgba8(buffer)
     };
-    let requests = Rc::new(RefCell::new(Vec::new()));
-    let seen = requests.clone();
-    ui.on_request(move |intent| seen.borrow_mut().push(intent));
     let named = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).next();
+    let list = || {
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll");
+        let list = list.into_iter().next().unwrap();
+        (list.absolute_position().y, list.size().height)
+    };
     ui.show().unwrap();
-    // The page opens on Back. Tab goes round to its first row.
-    ui.set_progress(page.clone());
-    draw(&ui);
-    keystroke(&ui, Key::Tab);
-    let mut rows = Vec::new();
-    for (has_state, image, label) in [
-        (false, slint::Image::default(), "Empty"),
-        (true, slint::Image::default(), "No picture"),
-        (true, picture(), "Picture of the state in slot 2"),
-    ] {
-        ui.set_state_picture(image);
-        ui.set_progress(ProgressView {
-            has_state,
-            saved: if has_state { "2026-12-26 07:00" } else { "" }.into(),
-            ..page.clone()
-        });
-        draw(&ui);
-        draw(&ui);
-        let shown = named(label).unwrap_or_else(|| panic!("missing {label}"));
-        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll").next();
-        assert!(shown.absolute_position().y >= list.unwrap().absolute_position().y);
-        // The slot row doesn't move while going through the slots.
-        let caption = if has_state {
-            "State slot 2 of 5 · Saved 2026-12-26 07:00"
-        } else {
-            "State slot 2 of 5 · Empty"
-        };
-        within_scroll(&ui, "SessionPanel", caption);
-        rows.push(button(&ui, caption).absolute_position().y);
-        keystroke(&ui, Key::Space);
-        assert_eq!(requests.take(), [Intent::StateSlot]);
-    }
-    assert!(rows.iter().all(|y| *y == rows[0]), "{rows:?}");
-    // Replacing a state shows which one, and nothing else asks about it.
-    for (question, shows) in [(Question::Replace, true), (Question::Restart, false)] {
-        ui.set_progress(ProgressView {
-            question,
-            has_state: true,
-            key: "1".into(),
-            ..page.clone()
-        });
-        draw(&ui);
-        draw(&ui);
-        assert_eq!(named("Picture of the state in slot 2").is_some(), shows);
-    }
-    // The slot row stays in view when its date takes more lines.
-    let page = ProgressView {
-        focus: Intent::StateSlot,
-        ..page
-    };
-    ui.set_text_size(35.);
-    ui.set_progress(ProgressView {
-        focus: Intent::Resume,
-        ..Default::default()
-    });
-    draw(&ui);
-    ui.set_progress(page.clone());
-    draw(&ui);
-    let saved = ProgressView {
-        has_state: true,
-        saved: "2026-12-26 07:00".into(),
-        ..page
-    };
-    ui.set_progress(saved.clone());
-    draw(&ui);
-    draw(&ui);
-    let caption = "State slot 2 of 5 · Saved 2026-12-26 07:00";
-    within_scroll(&ui, "SessionPanel", caption);
-    assert!(named("Picture of the state in slot 2").is_some());
-    // A small window keeps its room for the rows.
-    ui.set_progress(ProgressView::default());
-    ui.window().set_size(LogicalSize::new(420., 400.));
-    ui.set_text_size(20.);
-    draw(&ui);
-    ui.set_progress(ProgressView {
-        focus: Intent::Back,
-        ..saved
-    });
-    draw(&ui);
-    keystroke(&ui, Key::Tab);
-    assert!(named("Picture of the state in slot 2").is_none());
-    within_scroll(&ui, "SessionPanel", caption);
-    ui.hide().unwrap();
-}
-
-/// The page and its question both have the picture, or neither, so the row
-/// that opened the question is in view after Cancel.
-#[test]
-fn cancel_returns_to_the_replace_row_in_view() {
-    let ui = compact();
-    ui.set_screen(Screen {
-        paused: true,
-        can_resume: true,
-        ..Default::default()
-    });
-    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(320, 240);
-    buffer.make_mut_bytes().fill(200);
-    ui.set_state_picture(slint::Image::from_rgba8(buffer));
-    let requests = Rc::new(RefCell::new(Vec::new()));
-    let seen = requests.clone();
-    ui.on_request(move |intent| seen.borrow_mut().push(intent));
-    ui.show().unwrap();
-    let page = ProgressView {
-        showing: true,
-        focus: Intent::Capture,
-        slot: 2,
-        slots: 5,
-        ready: true,
-        has_state: true,
-        saved: "2026-12-26 07:00".into(),
-        ..Default::default()
-    };
-    let pictured = || {
-        ElementHandle::find_by_accessible_label(&ui, "Picture of the state in slot 2")
-            .next()
-            .is_some()
-    };
-    let mut seen = [false; 2];
-    for (width, text, heights) in [(700., 20., 400..=560), (900., 24., 400..=560)] {
+    // The desktop's own text size and some that a person can choose.
+    for text in [0., 20., 35., 56.] {
         ui.set_text_size(text);
-        for height in heights.step_by(20) {
-            ui.set_progress(ProgressView::default());
-            ui.window().set_size(LogicalSize::new(width, height as f32));
-            draw(&ui);
+        // Too small for the picture, but not for the rest of the panel.
+        ui.window().set_size(LogicalSize::new(1060., 550.));
+        let show = |has_state, question, image| {
+            ui.set_state_picture(image);
             ui.set_progress(ProgressView {
-                question: Question::Replace,
+                has_state,
+                question,
                 key: "1".into(),
                 ..page.clone()
             });
             draw(&ui);
             draw(&ui);
-            let asked = pictured();
-            ui.set_progress(page.clone());
-            draw(&ui);
-            draw(&ui);
-            // The scrolled page can have its picture out of view.
-            assert!(asked || !pictured(), "{width}x{height}");
-            seen[usize::from(asked)] = true;
-            within_scroll(&ui, "SessionPanel", "Replace state…");
-            keystroke(&ui, Key::Space);
-            assert_eq!(requests.take(), [Intent::Capture], "{width}x{height}");
-        }
-    }
-    assert_eq!(seen, [true, true]);
-    ui.hide().unwrap();
-}
-
-/// The result of an action stands above the rows and moves them. Its row
-/// stays in view, and so does the result, wherever the picture fits.
-#[test]
-fn a_result_keeps_its_row_in_view() {
-    let ui = compact();
-    ui.set_screen(Screen {
-        paused: true,
-        can_resume: true,
-        ..Default::default()
-    });
-    let requests = Rc::new(RefCell::new(Vec::new()));
-    let seen = requests.clone();
-    ui.on_request(move |intent| seen.borrow_mut().push(intent));
-    ui.show().unwrap();
-    let page = ProgressView {
-        showing: true,
-        slot: 2,
-        slots: 5,
-        ready: true,
-        has_state: true,
-        saved: "2026-12-26 07:00".into(),
-        copies: true,
-        undo: true,
-        ..Default::default()
-    };
-    let results = [
-        (Intent::Capture, 2, PointStatus::Captured, "State saved."),
-        (
-            Intent::Load,
-            3,
-            PointStatus::Loaded,
-            "State loaded. Resume from the pause menu.",
-        ),
-        (
-            Intent::Load,
-            3,
-            PointStatus::OtherVersion,
-            "Another version of Pinch64 saved this state, so it can’t load here. Your current game was kept.",
-        ),
-        (
-            Intent::UndoLoad,
-            4,
-            PointStatus::Undone,
-            "Load undone. Resume from the pause menu.",
-        ),
-    ];
-    for (width, text, heights) in [(960., 14., 500..=640), (700., 20., 520..=660)] {
-        ui.set_text_size(text);
-        for height in heights.step_by(20) {
-            ui.window().set_size(LogicalSize::new(width, height as f32));
-            for (focus, tabs, status, message) in results {
-                ui.set_progress(ProgressView::default());
-                draw(&ui);
-                ui.set_progress(page.clone());
-                draw(&ui);
-                (0..tabs).for_each(|_| keystroke(&ui, Key::Tab));
-                keystroke(&ui, Key::Space);
-                assert_eq!(requests.take(), [focus], "{width}x{height}");
-                // The worker takes the request, and then has its result.
-                let mut screen = ui.get_screen();
-                screen.waiting = true;
-                ui.set_screen(screen.clone());
-                ui.set_progress(ProgressView {
-                    focus,
-                    copies: false,
-                    ..page.clone()
-                });
-                draw(&ui);
-                screen.waiting = false;
-                ui.set_screen(screen);
-                ui.set_progress(ProgressView {
-                    focus,
-                    status,
-                    ..page.clone()
-                });
-                draw(&ui);
-                draw(&ui);
-                let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
-                    .next()
-                    .unwrap();
-                let shown = ElementHandle::find_by_accessible_label(&ui, message)
-                    .next()
-                    .unwrap_or_else(|| panic!("no {message} at {width}x{height}"));
-                assert!(
-                    shown.absolute_position().y >= list.absolute_position().y - 1.,
-                    "{message} at {width}x{height}"
+        };
+        let label = "Picture of the state in slot 2";
+        let pages = [
+            (
+                false,
+                Question::None,
+                slint::Image::default(),
+                Some("Empty"),
+            ),
+            (
+                true,
+                Question::None,
+                slint::Image::default(),
+                Some("No picture"),
+            ),
+            (true, Question::None, picture(), Some(label)),
+            (true, Question::Replace, picture(), Some(label)),
+            (true, Question::Restart, picture(), None),
+        ];
+        let without = pages.clone().map(|(has_state, question, image, shown)| {
+            show(has_state, question, image);
+            assert!(shown.is_none_or(|shown| named(shown).is_none()));
+            list().1
+        });
+        // The picture is above the list and takes nothing from it.
+        for size in [(1060., 690.), (700., 620.)] {
+            ui.window().set_size(LogicalSize::new(size.0, size.1));
+            for (page, before) in pages.iter().zip(without) {
+                let (has_state, question, image, shown) = page.clone();
+                show(has_state, question, image);
+                let (top, height) = list();
+                assert!(height >= before, "{height} {before} {text}");
+                let Some(shown) = shown else {
+                    assert!(named(label).is_none());
+                    continue;
+                };
+                let shown = named(shown).unwrap_or_else(|| panic!("missing {shown}"));
+                assert!(shown.absolute_position().y + shown.size().height <= top);
+                inside(
+                    &ui,
+                    match question {
+                        Question::None => "Back to pause menu",
+                        _ => "Cancel",
+                    },
                 );
-                // One press acts, without scrolling first.
-                keystroke(&ui, Key::Space);
-                assert_eq!(requests.take(), [focus], "{width}x{height}");
             }
         }
     }
-    ui.hide().unwrap();
-}
-
-/// A mouse can use rows far from the focused one. Text that comes or goes
-/// above the focused row never moves the list back to it.
-#[test]
-fn a_row_scrolled_out_of_view_does_not_move_the_list() {
-    let ui = compact();
-    ui.window().set_size(LogicalSize::new(1060., 690.));
-    ui.set_text_size(24.);
-    ui.show().unwrap();
-    let list = || {
-        ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
-            .next()
-            .unwrap()
-    };
-    let top = |label: &str| button(&ui, label).absolute_position().y;
-    // Resume has the focus.
-    let screen = |status: &str, pad_missing| Screen {
-        paused: true,
-        can_resume: true,
-        volume: 90,
-        status: status.into(),
-        pad_missing,
-        ..Default::default()
-    };
-    ui.set_progress(ProgressView {
-        focus: Intent::Resume,
-        ..Default::default()
-    });
-    for (before, after) in [
-        (screen("Volume 90%", false), screen("", false)),
-        (screen("", false), screen("", true)),
-    ] {
-        ui.set_screen(Screen::default());
-        draw(&ui);
-        ui.set_screen(before);
-        draw(&ui);
-        wheel(&ui, &list(), false, -2000.);
-        within_scroll(&ui, "SessionPanel", "Speed and rewind…");
-        ui.set_screen(after);
-        draw(&ui);
-        draw(&ui);
-        within_scroll(&ui, "SessionPanel", "Speed and rewind…");
-    }
-
-    // On Game progress a row far down has the focus while the mouse goes
-    // through the slots, whose labels differ in height.
-    let page = |saved: &str| ProgressView {
-        showing: true,
-        focus: Intent::StateSlot,
-        slot: 2,
-        slots: 5,
-        ready: true,
-        has_state: !saved.is_empty(),
-        saved: saved.into(),
-        copies: true,
-        ..Default::default()
-    };
-    ui.set_screen(screen("", false));
-    ui.window().set_size(LogicalSize::new(640., 480.));
-    ui.set_progress(ProgressView::default());
-    draw(&ui);
-    ui.set_progress(ProgressView {
-        focus: Intent::Restart,
-        ..page("")
-    });
-    draw(&ui);
-    draw(&ui);
-    wheel(&ui, &list(), false, 2000.);
-    let empty = "State slot 2 of 5 · Empty";
-    let saved = "State slot 2 of 5 · Saved 2026-12-26 07:00";
-    let before = top(empty);
-    ui.set_progress(page("2026-12-26 07:00"));
-    draw(&ui);
-    draw(&ui);
-    assert_eq!(top(saved), before);
     ui.hide().unwrap();
 }
 

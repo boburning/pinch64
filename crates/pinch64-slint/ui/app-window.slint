@@ -919,15 +919,11 @@ export component AppWindow inherits Window {
                     }
                     if root.progress.details == "" : SessionPanel {
                         width: min(stage.width - 32px, 500px);
-                        // Game progress also has a picture of the state.
-                        height: min(stage.height - 24px, root.progress.showing ? 574px : 440px);
+                        height: min(stage.height - 24px, 440px) + self.picture-room;
                         screen: root.screen;
                         progress: root.progress;
                         state-picture: root.state-picture;
-                        // A small window or large text keeps the room for
-                        // the rows. The same on the page and its questions,
-                        // so that a return finds every row in its place.
-                        picture-fits: self.height >= 320px + 5 * root.text-size;
+                        room: stage.height - 24px;
                         return-to-report: root.report.return-focus;
                         return-to-gamepads: root.gamepads.return-focus;
                         return-to-keyboard: root.keyboard.return-focus && !root.keyboard.controls;

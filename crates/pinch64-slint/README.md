@@ -1084,11 +1084,12 @@ slot. F3 does that during play and on the pause menu's first page, and a
 notice names the slot. Saving and loading use the current slot. If a state
 couldn't be written, the row says that it lasts only until you end the game.
 
-Above **State slot** is a picture of the game as the window showed it when the
+Beside the page's title is a picture of the game as the window showed it when the
 state was saved, and **Replace state…** shows the one you'd lose. A state has
 no picture if an older version of Pinch64 saved it, or if the window showed no
 picture of the game, as right after **Restart game…** or **Continue where you
-left off**. A small window or very large text leaves no room for pictures.
+left off**. The picture is smaller in a low window, and one of less than about 600
+pixels, or more with large text, has no room for it.
 
 If **Restart game…** says to let a Controller Pak save finish, choose
 **Back to pause menu** and **Resume**. Give the game time to finish saving
