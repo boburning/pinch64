@@ -96,16 +96,16 @@ export component ControlsPanel inherits FocusScope {
                     private property <bool> pairs: guide.width >= 24rem;
                     flex-direction: self.pairs ? Theme.row : FlexboxLayoutDirection.column;
                     flex-wrap: no-wrap;
-                    spacing: self.pairs ? 0px : 10px;
+                    spacing: 10px;
                     for place in min(2, Bindings.guide.length - line * 2) : GuideText {
                         property <int> index: Bindings.guide[line * 2 + place];
-                        width: pairs ? guide.width / 2 : guide.width;
+                        width: pairs ? (guide.width - 10px) / 2 : guide.width;
                         text: Bindings.row(Bindings.names[self.index], root.keyboard.keys[self.index]);
                     }
                 }
                 GuideText { text: @tr("Focus the picture to play. Game keys, Tab and punctuation use physical US keyboard positions. Use function keys by name. Change bindings in Keyboard while paused."); }
                 GuideText { text: @tr("Gamepad"); font-weight: 700; }
-                GuideText { text: @tr("By default, the left stick is the N64 stick and the right stick presses the C buttons. The bottom face button is A, the left face button is B, the left trigger is Z, and the shoulder buttons are L and R. Change them under Gamepads… while paused."); }
+                GuideText { text: @tr("By default, the left stick is the N64 stick and the right stick presses the C buttons. The bottom face button is A, the left face button is B, the left trigger is Z, and the bumpers are L and R. The Start button, called Menu or + on some gamepads, is Start, and the D-pad is the D-pad. Change them under Gamepads… while paused."); }
                 GuideText { text: @tr("During play or on the first page of the pause menu"); font-weight: 700; }
                 GuideText { text: @tr("{} or Alt+Enter switches fullscreen.", root.keyboard.keys[25]); }
                 GuideText { text: @tr("Press {} to quick save or {} to quick load. A quick save replaces the state in the current slot without asking. {} goes to the next slot, and to the previous one with Shift.", root.keyboard.keys[21], root.keyboard.keys[22], root.keyboard.keys[27]); }
