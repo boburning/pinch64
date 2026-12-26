@@ -1282,6 +1282,23 @@ impl CartridgeSession {
         self.machine.hold_flat(held);
     }
 
+    /// Research only: log what enters the CPU, see `pinch64_core::flat::BusLog`.
+    #[cfg(feature = "flat-runtime")]
+    pub fn attach_bus_log(&mut self, log: pinch64_core::flat::BusLog) {
+        self.machine.attach_bus_log(log);
+    }
+
+    /// Put a checkpoint in the attached log.
+    #[cfg(feature = "flat-runtime")]
+    pub fn checkpoint_bus_log(&mut self) {
+        self.machine.checkpoint_bus_log();
+    }
+
+    #[cfg(feature = "flat-runtime")]
+    pub fn detach_bus_log(&mut self) -> Option<pinch64_core::flat::BusLog> {
+        self.machine.detach_bus_log()
+    }
+
     #[cfg(feature = "flat-runtime")]
     pub fn flat_stats(&mut self) -> Option<pinch64_core::flat::FlatStats> {
         self.machine.flat_engine().map(|(_, stats)| stats)

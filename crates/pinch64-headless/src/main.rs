@@ -234,6 +234,26 @@ struct InputArgs {
 
 #[derive(Subcommand)]
 enum CartridgeAction {
+    /// Research only: replay a log made with PINCH64_BUS_LOG on a machine
+    /// without devices, and compare the state at each of its checkpoints.
+    /// PINCH64_HYBRID and its settings choose the engine, as for a run.
+    #[cfg(feature = "hybrid")]
+    BusReplay {
+        log: PathBuf,
+        /// Fail unless the log is the recording whose `bus log identity` line
+        /// this file holds, with its restarts, checkpoints and final position.
+        #[arg(long, required_unless_present = "any_recording")]
+        identity: Option<PathBuf>,
+        /// Take any log that is whole. One that was cut and ended again, or
+        /// that begins again, then passes too.
+        #[arg(long, conflicts_with = "identity")]
+        any_recording: bool,
+    },
+    /// Research only: compile the functions of a plan that
+    /// research/pinch64-hybrid/tools/native_plan.py made into this directory,
+    /// for PINCH64_HYBRID=native and PINCH64_HYBRID_FUNCTIONS=DIRECTORY.
+    #[cfg(feature = "hybrid")]
+    NativeBuild { plan: PathBuf, directory: PathBuf },
     /// Report normalized identity, header fields and player hardware choices without booting.
     ///
     /// Automatic byte-order detection supports the standard PI timing signature.
@@ -828,6 +848,29 @@ fn main() -> ExitCode {
         }
         Some(Command::Cartridge { action }) => {
             let result = match *action {
+                #[cfg(feature = "hybrid")]
+                CartridgeAction::NativeBuild { plan, directory } => std::fs::read_to_string(&plan)
+                    .map_err(|error| format!("{}: {error}", plan.display()))
+                    .and_then(|plan| {
+                        let jobs = std::thread::available_parallelism().map_or(1, Into::into);
+                        pinch64_hybrid::build_native(&plan, &directory, jobs)
+                    })
+                    .map(|built| {
+                        println!("{built:?}");
+                        ExitCode::SUCCESS
+                    }),
+                #[cfg(feature = "hybrid")]
+                CartridgeAction::BusReplay { log, identity, .. } => identity
+                    .map(|path| {
+                        std::fs::read_to_string(&path)
+                            .map_err(|error| format!("{}: {error}", path.display()))
+                    })
+                    .transpose()
+                    .and_then(|identity| pinch64_hybrid::bus::replay(&log, identity.as_deref()))
+                    .map(|found| {
+                        println!("{}", pinch64_hybrid::bus::replayed(&found));
+                        ExitCode::SUCCESS
+                    }),
                 CartridgeAction::Inspect { image } => {
                     inspect_cartridge(&image).map(|()| ExitCode::SUCCESS)
                 }

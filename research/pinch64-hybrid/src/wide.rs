@@ -118,6 +118,7 @@ pub fn look(field: u64, read: impl FnOnce() -> Option<Vec<u8>>) {
             );
             FOUND.lock().expect("one engine").push(Installed {
                 region: Region {
+                    loose: Vec::new(),
                     entry,
                     leaders: vec![entry],
                     spans: vec![(entry, words.to_vec())],

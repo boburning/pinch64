@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 /// Bytes in an instruction cache line.
-const LINE: usize = pinch64_core::flat::FETCH_LINE;
+pub(crate) const LINE: usize = pinch64_core::flat::FETCH_LINE;
 
 /// The C statement for a completed instruction in KSEG0.
 fn fetched(pc: u32) -> String {
@@ -14,7 +14,7 @@ fn fetched(pc: u32) -> String {
 }
 
 /// Whether a word is a load or store that `sem.h` can complete.
-fn accesses(word: u32) -> bool {
+pub(crate) fn accesses(word: u32) -> bool {
     matches!(
         word >> 26,
         0x20..=0x2b | 0x2e | 0x31 | 0x35 | 0x37 | 0x39 | 0x3d | 0x3f
@@ -22,10 +22,10 @@ fn accesses(word: u32) -> bool {
 }
 
 /// CACHE can drop the line that it is in from the record.
-const CACHE: u32 = 0x2f;
+pub(crate) const CACHE: u32 = 0x2f;
 
 /// The most that `stall` in `sem.h` can take for a word.
-fn most(word: u32) -> usize {
+pub(crate) fn most(word: u32) -> usize {
     let (op, rs, function) = (word >> 26, word >> 21 & 31, word & 63);
     match op {
         0 => match function {
@@ -53,7 +53,7 @@ fn most(word: u32) -> usize {
 }
 
 const MAX_WORDS: usize = 2048;
-const MAX_BLOCK: usize = 64;
+pub(crate) const MAX_BLOCK: usize = 64;
 const JUMP_REACH: u32 = 0x2000;
 
 /// Code reachable from `entry` by direct control flow, and its words.
@@ -64,10 +64,12 @@ pub struct Region {
     pub leaders: Vec<u32>,
     /// Contiguous spans of words, by KSEG0 address.
     pub spans: Vec<(u32, Vec<u32>)>,
+    /// Words of which the bits in a mask may differ, by KSEG0 address.
+    pub loose: Vec<(u32, u32)>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Plain,
     /// Always taken by the reference step or the interpreter. Whether
     /// execution can continue at the next word.
@@ -85,7 +87,7 @@ enum Kind {
 }
 
 // Must accept no more than `branch_kind` in `sem.h`.
-fn kind(word: u32) -> Kind {
+pub(crate) fn kind(word: u32) -> Kind {
     let (op, rs, rt) = (word >> 26, word >> 21 & 31, word >> 16 & 31);
     match op {
         0 => match word & 63 {
@@ -128,21 +130,26 @@ fn kind(word: u32) -> Kind {
     }
 }
 
-fn branch_target(pc: u32, word: u32) -> u32 {
+pub(crate) fn branch_target(pc: u32, word: u32) -> u32 {
     pc.wrapping_add(4)
         .wrapping_add((i32::from(word as i16) << 2) as u32)
 }
 
-fn jump_target(pc: u32, word: u32) -> u32 {
+pub(crate) fn jump_target(pc: u32, word: u32) -> u32 {
     (pc.wrapping_add(4) & 0xf000_0000) | ((word & 0x03ff_ffff) << 2)
 }
 
-fn idles(pc: u32, word: u32, slot: Option<u32>) -> bool {
+pub(crate) fn idles(pc: u32, word: u32, slot: Option<u32>) -> bool {
     slot == Some(0) && (word == 0x1000_ffff || (word >> 26 == 2 && jump_target(pc, word) == pc))
 }
 
 /// The `sem.h` call for a word without control flow.
 fn call(word: u32, interpreter: u32) -> String {
+    call_on(word, &format!("{word:#010x}u"), interpreter)
+}
+
+/// The same with `text` for the word, of which only an immediate may differ.
+pub(crate) fn call_on(word: u32, text: &str, interpreter: u32) -> String {
     let (op, rs, function) = (word >> 26, word >> 21 & 31, word & 63);
     let name = match op {
         0 if SPECIAL.contains(&function) => format!("sp_{function:02x}"),
@@ -150,12 +157,12 @@ fn call(word: u32, interpreter: u32) -> String {
         0x11 if matches!(rs, 16 | 17) => {
             let kind = if rs == 16 { 's' } else { 'd' };
             return match function {
-                0..=3 => format!("fp_{kind}_binary(c, {word:#010x}u)"),
-                0x30.. => format!("fp_{kind}_compare(c, {word:#010x}u)"),
-                _ => format!("fp_other(c, {word:#010x}u)"),
+                0..=3 => format!("fp_{kind}_binary(c, {text})"),
+                0x30.. => format!("fp_{kind}_compare(c, {text})"),
+                _ => format!("fp_other(c, {text})"),
             };
         }
-        0x11 => return format!("fp_other(c, {word:#010x}u)"),
+        0x11 => return format!("fp_other(c, {text})"),
         0x25 | 0x27 => format!("op_{:02x}", op - 4),
         0x08..=0x0f
         | 0x19
@@ -172,7 +179,7 @@ fn call(word: u32, interpreter: u32) -> String {
         | 0x3f => format!("op_{op:02x}"),
         _ => return "0".to_owned(),
     };
-    format!("{name}(c, r, {word:#010x}u, {interpreter})")
+    format!("{name}(c, r, {text}, {interpreter})")
 }
 
 /// SPECIAL functions with a fast path in `sem.h`.
@@ -251,6 +258,7 @@ impl Region {
             entry,
             leaders: leaders.into_iter().collect(),
             spans,
+            loose: Vec::new(),
         })
     }
 
@@ -258,6 +266,15 @@ impl Region {
         let index = self.spans.partition_point(|(start, _)| *start <= pc);
         let (start, span) = &self.spans[index.checked_sub(1)?];
         span.get(((pc - start) / 4) as usize).copied()
+    }
+
+    /// Whether `live` may stand at `pc` in place of `word`.
+    pub(crate) fn accepts(&self, pc: u32, word: u32, live: u32) -> bool {
+        live == word
+            || self
+                .loose
+                .binary_search_by_key(&pc, |&(at, _)| at)
+                .is_ok_and(|index| (live ^ word) & !self.loose[index].1 == 0)
     }
 
     /// Whether entering `other` could enter this region instead.
@@ -478,6 +495,7 @@ impl Region {
             entry,
             leaders,
             spans,
+            loose: Vec::new(),
         })
     }
 }

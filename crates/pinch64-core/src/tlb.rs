@@ -166,6 +166,47 @@ impl Tlb {
         self.random = 31u8.wrapping_sub(position as u8) & 63;
     }
 
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn random(&self) -> u8 {
+        self.random
+    }
+
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn set_random(&mut self, random: u8) {
+        self.random = random;
+    }
+
+    /// Each named value of guest state, for comparing a replay.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn replayed_values(&self, add: &mut impl FnMut(&str, u64)) {
+        add("Index", self.index.into());
+        add("Random", self.random.into());
+        add("Wired", self.wired.into());
+        add("Wired to come", self.pending_wired.map_or(!0, u64::from));
+        add(
+            "Wired written",
+            self.current_wired_write.map_or(!0, u64::from),
+        );
+        let mut entry = |name: &str, entry: Entry| {
+            add(&format!("{name} hi"), entry.hi);
+            add(
+                &format!("{name} lo"),
+                u64::from(entry.lo[0]) << 32 | u64::from(entry.lo[1]),
+            );
+            add(&format!("{name} mask"), entry.page_mask.into());
+        };
+        entry("staged entry", self.staging);
+        for (index, held) in self.entries.iter().enumerate() {
+            // No guest entry has these bits, so they say that none was written.
+            let none = Entry {
+                hi: !0,
+                lo: [!0; 2],
+                page_mask: !0,
+            };
+            entry(&format!("entry {index}"), held.unwrap_or(none));
+        }
+    }
+
     pub(crate) fn entry_hi(&self) -> u64 {
         self.staging.hi
     }

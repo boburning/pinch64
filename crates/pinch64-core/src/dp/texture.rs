@@ -133,6 +133,23 @@ pub(super) struct Transfer {
 }
 
 impl Dpc {
+    /// [`raster::extra_ticks`], or the part of it, to the nearest tick, that
+    /// the research runtime's contract charges.
+    fn drawing_ticks(
+        &self,
+        edges: &[[u32; 2]; 4],
+        color: [u32; 2],
+        modes: [u32; 2],
+        scissor: [u32; 2],
+    ) -> u64 {
+        let ticks = raster::extra_ticks(edges, color, modes, scissor);
+        #[cfg(feature = "flat-runtime")]
+        if let Some(percent) = self.drawing_percent {
+            return (ticks * u64::from(percent) + 50) / 100;
+        }
+        ticks
+    }
+
     /// Times `data`'s commands from `time`. With `scanout`, uploads take the
     /// [`scanout_ticks`] contention too.
     pub(super) fn plan(
@@ -175,7 +192,7 @@ impl Dpc {
                     for (edge, word) in edges.iter_mut().zip(command) {
                         *edge = *word;
                     }
-                    let cost = raster::extra_ticks(&edges, color, modes, scissor);
+                    let cost = self.drawing_ticks(&edges, color, modes, scissor);
                     plan.through = plan.through.checked_add(cost)?;
                 }
                 0x2d => scissor = header,
@@ -184,12 +201,7 @@ impl Dpc {
                     let cost = if modes[0] >> 20 & 3 == 3 {
                         fill::extra_ticks(header, color, modes, scissor)
                     } else {
-                        raster::extra_ticks(
-                            &[header, [0; 2], [0; 2], [0; 2]],
-                            color,
-                            modes,
-                            scissor,
-                        )
+                        self.drawing_ticks(&[header, [0; 2], [0; 2], [0; 2]], color, modes, scissor)
                     };
                     plan.through = plan.through.checked_add(cost)?;
                 }

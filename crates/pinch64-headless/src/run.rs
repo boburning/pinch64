@@ -927,6 +927,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         );
         session.set_flat_request(pinch64_hybrid::request_size());
         session.set_flat_waits_for_rsp(std::env::var_os("PINCH64_HYBRID_RSP_WAITS").is_some());
+        if let Some(log) = pinch64_hybrid::bus::log_from_environment()? {
+            if options.paks.has_snap_station() {
+                return Err("PINCH64_BUS_LOG cannot follow a kiosk reset".into());
+            }
+            session.attach_bus_log(log);
+        }
     }
     // A movie's presses replace the options, which clap refuses with it.
     let mut presses = if movie_presses.is_empty() {
@@ -1430,6 +1436,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         };
         #[cfg(not(feature = "native-cpu"))]
         let outcome = session.run_field_observing_exceptions(ports, observe);
+        #[cfg(feature = "hybrid")]
+        pinch64_hybrid::unmeasured(|| session.checkpoint_bus_log());
         let ai_activity = session.take_ai_activity().map(Box::new);
         // Drain the capture every request so it never fills and drops frames.
         let batches = session.take_audio();
@@ -2049,9 +2057,48 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         if let Some(stats) = session.flat_stats() {
             eprintln!("hybrid machine: {stats:?}");
         }
+        if let Some(path) = std::env::var_os("PINCH64_HYBRID_SHARE") {
+            let at = session.machine().flat_position();
+            let stats = session.flat_stats();
+            let report = session
+                .flat_engine()
+                .zip(stats)
+                .and_then(|(engine, stats)| {
+                    let engine = engine.as_any().downcast_mut()?;
+                    Some(pinch64_hybrid::share::report(engine, &stats, at))
+                });
+            let written = report
+                .unwrap_or_else(|| Err("the runtime did not run".to_owned()))
+                .and_then(|text| std::fs::write(&path, text).map_err(|error| error.to_string()));
+            if let Err(error) = written {
+                problems.push(format!("PINCH64_HYBRID_SHARE: {error}"));
+            }
+        }
+        if let Some(log) = session.detach_bus_log() {
+            match log.finish() {
+                Ok(summary) => {
+                    eprintln!("bus log: {summary:?}");
+                    let identity = pinch64_hybrid::bus::identity(&summary);
+                    match std::env::var_os("PINCH64_BUS_LOG_IDENTITY") {
+                        None => eprintln!("bus log identity: {identity}"),
+                        Some(path) => {
+                            if let Err(error) = std::fs::write(&path, identity + "\n") {
+                                problems.push(format!("PINCH64_BUS_LOG_IDENTITY: {error}"));
+                            }
+                        }
+                    }
+                }
+                Err(error) => problems.push(format!("PINCH64_BUS_LOG: {error}")),
+            }
+        }
         pinch64_hybrid::report_thread_cpu();
     }
     let state_digest = lower_hex(&session.machine().state_digest());
+    // Reported only when it is not the runtime's own, so that a run under a
+    // setting shows it and other reports stay as they were.
+    #[cfg(feature = "hybrid")]
+    let flat_contract =
+        Some(session.machine().flat_contract()).filter(|contract| *contract != Default::default());
     // A halted session runs no further, so the machine is where it stopped.
     let cpu = session.machine().observe_cpu();
     let halt = halt.as_ref().map(|halt| {
@@ -2316,6 +2363,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 );
             }
             println!("State digest {state_digest}");
+            #[cfg(feature = "hybrid")]
+            if let Some(contract) = &flat_contract {
+                println!("Flat contract {contract:?}");
+            }
             #[cfg(feature = "native-rsp")]
             if let Some(stats) = rsp_blocks {
                 println!("RSP blocks {stats}");
@@ -2505,6 +2556,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             // Present only when switched off, so other reports stay as they were.
             if !options.vi_gamma_dither {
                 json["vi_gamma_dither"] = false.into();
+            }
+            #[cfg(feature = "hybrid")]
+            if let Some(contract) = &flat_contract {
+                json["flat_contract"] = serde_json::json!(contract);
             }
             if let Some(report) = checkpoint_report {
                 json["roundtrip"] = report;

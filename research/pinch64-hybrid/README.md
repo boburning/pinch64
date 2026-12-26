@@ -66,8 +66,9 @@ runs on the unchanged core. From then on:
 | CPU time | For every title: one CPU tick per instruction that this crate runs (`PINCH64_HYBRID_CPU`, in quarter ticks, at least 4), the time of 44 instructions for each instruction cache line filled (`PINCH64_HYBRID_FILL`) and for each data cache line (`PINCH64_HYBRID_DATA_FILL`), and the clocks beyond the first that the core charges for these: an integer multiply or divide, a floating-point operation, with its short cases for zero and powers of two, a load whose register the next word names, a store before another load or store, and CACHE operations by whether a store changed the line. None of this is fitted to a game. Accu64 measures 44 ticks for an instruction fill. For a data fill the core charges about 34 to 48, by the memory row and whether a changed line is written back, and 43 on average over the first fields of 57 games. The line records are 16 KiB in lines of 32 bytes and 8 KiB in lines of 16 bytes, direct mapped, indexed by virtual address and tagged by physical address. They hold no contents, only whether a store changed a data line. CACHE takes the lines that it invalidates out of them, and puts in the one that it creates. Simpler than the core: uncached code and data count as cached, and a changed line that a fill replaces costs nothing more. Index Writeback Invalidate of a changed line takes 17 clocks, what each of a row of them does, where one alone takes 10. Fill I takes one tick and fills nothing. No wait is counted between floating-point instructions that depend on each other, for a floating-point register just loaded, in a delay slot or at the end of a page. A load or store waits for the next word even if that word's line is not held yet. The write buffer never fills. Parts of a tick are carried to the next instruction. An instruction that takes the reference step pays the core's own cost, without cache fills or a wait for the next word. That covers devices, COP0, LL, SC and refused floating-point cases. A CPU that only waits for an interrupt goes on to the next edge, which can be past the slice's end, and uses up its request at an instruction a tick. |
 | Interleaving | The CPU runs a slice of up to 3,072 ticks (`PINCH64_HYBRID_SLICE`), ending early at a timer, video line, interrupt, transfer completion or audio buffer end. Then the RSP runs to the same time, then the devices due by then act. An instruction that needs the reference step first brings the RSP and the devices to the CPU's time, and ends the slice. One that only the CPU can see does neither, unless it lets a waiting interrupt in: a read of Count, a word move of Index, EntryLo0, EntryLo1, PageMask, EntryHi, Status or EPC, TLBR, TLBWI, TLBP, ERET, a refused COP1 operation, and a load or store of MI_INTR_MASK. |
 | RSP | 1.5 ticks for each word (`PINCH64_HYBRID_RSP`, in half ticks), with no pipeline or stalls. SP DMA copies at once and is never busy. |
+| Drawing time | What the core charges. `PINCH64_HYBRID_DRAWING=PERCENT`, 0 to 100, keeps only that part of the RDP's time after issue for triangles and for rectangles outside fill cycle, to the nearest tick for each. Fills, uploads, syncs and each command's own time stay. The core charges the whole while it runs the guest, before the takeover and when it has the guest back. |
 | Memory | Coherent. Neither cache holds data, so CACHE only checks its address and changes the line records. |
-| FPU | Bit-exact results and exceptions, except that Inexact is not maintained. |
+| FPU | Bit-exact results and exceptions, except for Inexact. While its exception is off, no operation sets its cause or flag, whether this crate or a reference step runs it. FCSR then does not depend on which of them did. |
 | Drawing | Deferred RDP output never changes guest time. An access that needs it pauses the burst, the host draws, and the same slice goes on. |
 | Interrupts | Sampled between slices and before an instruction that brings the devices to the CPU's time, so at most one slice late. One that a write to Status or MI_INTR_MASK lets in ends the slice there. |
 | Snapshots | All guest state is in the machine, including whether the runtime has taken over. A snapshot carries no prepared code and resumes without it. A build with the feature refuses snapshots from one without it. |
@@ -152,6 +153,97 @@ machine that was to run it, the sound, and every `PINCH64_STEP_STATE` steps the
 machine's digest. The player's `play_script` example plays from a schedule
 without a window.
 
+## Retire record
+
+`cartridge run --retire-record FILE` counts what this runtime retires, with
+the call targets (`retire_record.rs` in the core says what counts).
+`csrc/observed.c` compiles the interpreter a second time to report each
+instruction, so the plain interpreter does no work for it. While counting, no
+prepared CPU code runs. Guest state is the same with and without the record.
+
+## Bus log and replay
+
+`PINCH64_BUS_LOG=FILE` writes what the CPU gets from outside it to a new file or
+a named pipe, from where the runtime takes over, with a checkpoint after every
+field. `reference/flat/bus.rs` in the core says what is in it. The log orders
+everything by retired instructions, not by guest time. It holds the game's
+memory, so keep that of a private game private. It cannot follow a kiosk reset.
+
+```sh
+PINCH64_BUS_LOG=FILE PINCH64_BUS_LOG_IDENTITY=IDENTITY PINCH64_HYBRID=interpret \
+  pinch64 cartridge run --render ROM --fields N
+PINCH64_HYBRID=interpret pinch64 cartridge bus-replay FILE --identity IDENTITY
+```
+
+The replay has a CPU and RDRAM and no devices. It must reach every checkpoint
+with the same registers, COP0, TLB and RDRAM. It stops at the first that
+differs, or at an instruction that asks the outside for something else, and
+names the position, the PC and what differs. Only the build that wrote a log
+reads it. A checkpoint leaves out hidden RDRAM, which the CPU cannot read,
+guest time, and the interrupt lines in Cause, which are inputs. A difference
+that the guest undoes before the next checkpoint is not seen.
+
+A recording's identity is its digest, restarts, checkpoints and final position,
+written apart from the log. With it, a replay refuses a log that was cut and
+ended again, that begins again or that is another one, even if everything in it
+matches. `--any-recording` goes without.
+
+## Functions compiled ahead of time
+
+A code map in N64Recomp's symbol-file format, as `tools/bench/map_build.py`
+writes it, and the image that it refers to give a plan. The plan is compiled
+before the run, and the interpreter runs everything else.
+
+```sh
+python3 -I research/pinch64-hybrid/tools/native_plan.py MAP.toml IMAGE PLAN
+pinch64 cartridge native-build PLAN DIR
+PINCH64_HYBRID=native PINCH64_HYBRID_FUNCTIONS=DIR pinch64 cartridge run --render ROM --fields N
+```
+
+Each function becomes one C function that can be entered at every word. All
+guest state is in the machine whenever it leaves. It leaves for a call, a
+return, a reference step, an exception and the end of a slice, and the guest's
+PC says where to go on. So an interrupt or a thread switch in the middle of a
+function needs nothing special. A word has two forms. One is in a block that
+runs if the slice has time for the longest that the block can take. The other
+checks the time after each instruction. Both charge what the interpreter
+charges, so guest state is the same at every point.
+
+A function runs only while RDRAM holds its words. A relocation in the map
+leaves open the bits that a loader changes, and the code reads those from
+RDRAM. Functions outside KSEG0 are not compiled. A run stops if the directory
+is empty or another build made it. `PINCH64_HYBRID=native` also prepares RSP
+code, as `rsp` does. It works for `bus-replay` too, which checks compiled code
+against a log that the interpreter made.
+
+`PINCH64_HYBRID_SHARE=FILE` writes how many instructions ran in each function
+and outside. `src/share.rs` says what the numbers mean. Plans, libraries, logs
+and shares of a private game are private.
+
+`tools/native_trial.py` does all of this for one game and gives one verdict:
+
+```sh
+cargo build --release -p pinch64-headless --features rdp,native-rsp,hybrid
+python3 -I research/pinch64-hybrid/tools/native_trial.py --binary target/release/pinch64 \
+  --map MAP.toml --image IMAGE --work DIR ROM -- --render --route FILE --fields N
+```
+
+`--drawing-percent N`, `--rsp-half-ticks N`, `--fill-instructions N`,
+`--data-fill-instructions N` and `--cpu-quarter-ticks N` set
+`PINCH64_HYBRID_DRAWING`, `_RSP`, `_FILL`, `_DATA_FILL` and `_CPU` for all of its
+runs. It has no option for the slice. It takes no setting from the
+environment, and gives no verdict if a run reports another contract.
+
+Both reports of `cartridge run` give the contract that the machine had at the
+end, with all its values, unless that is the one described above: as
+`flat_contract` in JSON and `Flat contract` in text. A state file saved while the runtime ran the
+guest keeps the contract that it was saved under, whatever the variables say.
+One saved while the core ran it takes theirs.
+
+A function's words are compared with RDRAM in parts of up to 1,024. One word
+that differs leaves its whole part to the interpreter, so a map whose
+functions take in data gives a lower share than `map_share.py` does.
+
 ## Tests
 
 ```sh
@@ -188,6 +280,19 @@ out separately, and that a machine which never had the runtime goes on from the
 handed-back state the same way. A second guest runs from mapped memory.
 Neither draws, and neither uses the cartridge, controllers or sound while it
 changes machines.
+`tests/replay.rs` logs a guest that uses the RSP, SP DMA, timer interrupts and
+system calls. The replay must compute the answer that is worked out in the
+test. It also stops after every few instructions, in delay slots as well.
+Logs with one input changed, removed, repeated or moved, and with correct
+digests, must fail where the change matters. Damaged and cut logs must fail
+too.
+`tests/retire.rs` checks the retire record against counts written by hand:
+loops, calls of every kind, a slot left to the reference step, an annulled
+slot, a system call, the idle loop and prepared code that must not run.
+`tests/functions.rs` runs a guest with interrupts, system calls and DMA
+compiled and interpreted, and compares the whole machine after every request.
+`tools/test_native_plan.py` checks the plan and `tools/test_native_trial.py`
+the verdict.
 `tests/polls.rs` compares waits with laps passed against the same words run
 one at a time, for several word costs and slice lengths. Its programs
 include laps that only look idle: ones that count, store, use a vector or

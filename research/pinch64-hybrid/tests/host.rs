@@ -1299,3 +1299,232 @@ fn a_wait_for_the_rdp_ends_the_same_around_drawing_pauses() {
         assert_eq!(none, 0);
     }
 }
+
+/// Draws one thing a pass and waits for its Sync Full. S0 sums the Count
+/// that the waits take. The RSP submits the commands with `by_rsp`.
+fn timed_guest(modes: u32, corner: [u32; 2], by_rsp: bool) -> Vec<u32> {
+    let mut words = vec![mtc0(ZERO, STATUS)];
+    let list = [
+        [0x3f10_003f, 0x0020_0000],
+        [0x2d00_0000, ((256 * 4) << 12) | (240 * 4)],
+        [modes, 0],
+        corner,
+        [0x2700_0000, 0],
+        [0x2700_0000, 0],
+        [0x2700_0000, 0],
+        [0x2900_0000, 0],
+    ];
+    // Uncached, so that the reference machine's RDP reads it too.
+    put(&mut words, 0xa010, 0, list.as_flattened());
+    words.extend((S0..=S4).map(|register| immediate(ADDIU, 0, register, 0)));
+    words.push(immediate(LUI, 0, T4, 0xa430));
+    let rsp = [
+        immediate(LUI, 0, 1, 0x10),
+        immediate(ORI, 1, 2, 64),
+        mtc0(1, 8),
+        mtc0(2, 9),
+        0x0d, // break
+        0,
+    ];
+    put(&mut words, 0xa400, 0x1000, &rsp);
+    let pass = words.len();
+    let submit = if by_rsp {
+        words.extend([
+            immediate(LUI, 0, T1, 0xa408),
+            immediate(SW, T1, 0, 0),
+            immediate(LUI, 0, T1, 0xa404),
+            immediate(ADDIU, 0, T2, 5),
+        ]);
+        immediate(SW, T1, T2, 0x10) // clear halt and broke
+    } else {
+        words.extend(&SUBMIT_FILL[..4]);
+        SUBMIT_FILL[4]
+    };
+    words.extend([
+        mfc0(S2, COUNT),
+        submit,
+        // Until MI_INTR has the RDP's bit.
+        immediate(LW, T4, T3, 8),
+        immediate(ANDI, T3, T3, 0x20),
+        immediate(BEQ, T3, 0, 0xfffd),
+        0,
+        mfc0(S3, COUNT),
+        immediate(ADDIU, 0, T3, 0x800),
+        immediate(SW, T4, T3, 0),
+        S3 << 21 | S2 << 16 | T3 << 11 | 0x23, // subu t3, s3, s2
+        addu(S0, S0, T3),
+        immediate(ADDIU, S1, S1, 1),
+    ]);
+    again(&mut words, pass);
+    words
+}
+
+const TIMED_RECTANGLE: [u32; 2] = [0x3600_0000 | (256 * 4) << 12 | (64 * 4), 0];
+
+/// 256 by 64 pixels. In one-cycle mode the rows take (322 + 256 * 24) / 16
+/// ticks each, 25,864 in all.
+fn timed_rectangle() -> Vec<u32> {
+    timed_guest(0x2f00_0000, TIMED_RECTANGLE, false)
+}
+
+fn timed_by_rsp() -> Vec<u32> {
+    timed_guest(0x2f00_0000, TIMED_RECTANGLE, true)
+}
+
+fn timed_fill() -> Vec<u32> {
+    timed_guest(
+        0x2f30_0000,
+        [0x3600_0000 | (255 * 4) << 12 | (63 * 4), 0],
+        false,
+    )
+}
+
+/// A run of `guest` that takes `percent` of the reference's drawing time.
+fn timed(guest: fn() -> Vec<u32>, drawing_percent: u32) -> Run {
+    Run::new(Host {
+        guest,
+        options: Options {
+            contract: Contract {
+                drawing_percent,
+                ..Contract::default()
+            },
+            ..Options::default()
+        },
+        ..Host::default()
+    })
+}
+
+/// The mean time of the next passes in CPU ticks, two for each Count.
+fn pass_ticks(run: &mut Run) -> u64 {
+    let at = |run: &mut Run, ticks| {
+        let now = run.machine.observe_cpu().time.ticks();
+        run.run_until(GuestTime::from_ticks(now + ticks));
+        (run.register(S0), run.register(S1))
+    };
+    let start = at(run, 100_000);
+    let end = at(run, 2_000_000);
+    assert!(end.1 > start.1 + 20, "{} passes", end.1 - start.1);
+    2 * (end.0 - start.0) / (end.1 - start.1)
+}
+
+fn started(mut run: Run) -> Run {
+    run.run_until(GuestTime::from_ticks(4_000_000));
+    assert!(run.machine.flat_engine().unwrap().1.engaged_at.is_some());
+    run
+}
+
+/// Each read of MI_INTR ends a slice, so a wait is seen to within a few laps.
+fn near(ticks: u64, expected: u64) {
+    assert!(ticks.abs_diff(expected) < 60, "{ticks}, not {expected}");
+}
+
+#[test]
+fn a_contract_scales_the_drawing_time_the_guest_sees() {
+    for guest in [timed_rectangle, timed_by_rsp] {
+        let mut whole = started(timed(guest, 100));
+        let whole = pass_ticks(&mut whole);
+        let mut half = started(timed(guest, 50));
+        near(whole - pass_ticks(&mut half), 25_864 / 2);
+        let mut none = started(timed(guest, 0));
+        near(whole - pass_ticks(&mut none), 25_864);
+    }
+
+    let mut filled = started(timed(timed_fill, 100));
+    let filled = pass_ticks(&mut filled);
+    let mut unscaled = started(timed(timed_fill, 0));
+    assert_eq!(pass_ticks(&mut unscaled), filled);
+}
+
+/// The reference machine charges the whole time, before the runtime takes
+/// over and after it gives the guest back.
+#[test]
+fn the_reference_machine_never_takes_the_contracts_drawing_time() {
+    let mut plain = timed(timed_rectangle, 100);
+    let mut scaled = timed(timed_rectangle, 0);
+    for run in [&mut plain, &mut scaled] {
+        run.machine.hold_flat(true);
+    }
+    assert_eq!(plain.digests(), scaled.digests());
+    assert!(scaled.register(S1) > 20, "{} passes", scaled.register(S1));
+    assert!(scaled.machine.flat_engine().unwrap().1.engaged_at.is_none());
+    let reference = pass_ticks(&mut scaled);
+
+    scaled.machine.hold_flat(false);
+    near(reference - pass_ticks(&mut scaled), 25_864);
+    assert!(scaled.machine.flat_engine().unwrap().1.engaged_at.is_some());
+
+    scaled.machine.hold_flat(true);
+    near(pass_ticks(&mut scaled), reference);
+    assert!(
+        scaled
+            .machine
+            .flat_engine()
+            .unwrap()
+            .1
+            .released_at
+            .is_some()
+    );
+}
+
+/// A snapshot keeps the drawing time it was taken under, also in a machine
+/// whose own contract is another.
+#[test]
+fn a_snapshot_keeps_its_drawing_time() {
+    for (taken, own) in [(50, 100), (100, 50), (50, 50)] {
+        let mut run = started(timed(timed_rectangle, taken));
+        let mut other = timed(timed_rectangle, own);
+        let bytes = run.machine.snapshot_bytes();
+        let snapshot = Snapshot::from_bytes(&bytes, &other.machine).unwrap();
+        other.machine.restore(&snapshot);
+        assert_eq!(other.machine.flat_contract().drawing_percent, taken);
+        assert_eq!(other.digests(), run.digests());
+    }
+}
+
+/// No command comes before the takeover, so just after it two
+/// machines differ in their contracts alone.
+#[test]
+fn a_digest_tells_drawing_times_apart() {
+    let mut before = None;
+    for percent in [100, 50, 49] {
+        let mut run = timed(timed_rectangle, percent);
+        while run.machine.flat_engine().unwrap().1.engaged_at.is_none() {
+            let now = run.machine.observe_cpu().time.ticks();
+            run.run_until(GuestTime::from_ticks(now + 100));
+        }
+        assert_eq!(run.pauses, 0);
+        let state = (run.machine.observe_cpu(), run.machine.state_digest());
+        if let Some((cpu, digest)) = before.replace(state) {
+            assert_eq!(cpu, state.0);
+            assert_ne!(digest, state.1);
+        }
+    }
+}
+
+#[test]
+fn host_choices_change_nothing_under_another_drawing_time() {
+    let digests = |defer, request, restore_every, prepare| {
+        let mut host = timed(timed_rectangle, 50).host;
+        host.options.contract.rsp_half_ticks = 1;
+        host.options.prepare = prepare;
+        let mut run = Run::new(Host {
+            defer,
+            request,
+            restore_every,
+            ..host
+        });
+        let digests = run.digests();
+        assert!(run.pauses > 20, "{} drawing pauses", run.pauses);
+        digests
+    };
+    let expected = digests(false, None, None, false);
+    assert_eq!(digests(true, None, None, false), expected);
+    assert_eq!(digests(true, Some(13), Some(3), false), expected);
+    assert_eq!(digests(true, None, None, true), expected);
+}
+
+#[test]
+#[should_panic(expected = "drawing_percent: 101")]
+fn drawing_takes_at_most_the_reference_time() {
+    timed(timed_rectangle, 101);
+}

@@ -465,6 +465,61 @@ impl Cop0 {
         self.tlb.advance_by(ticks);
     }
 
+    /// Each named value of guest state, for comparing a replay. `inputs` are
+    /// the bits of Cause that come from outside.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn replayed_values(&self, inputs: u32, add: &mut impl FnMut(&str, u64)) {
+        let Self {
+            bad_vaddr,
+            status,
+            cause,
+            epc,
+            error_epc,
+            count_offset,
+            count_origin,
+            compare,
+            config,
+            ll_addr,
+            ll_bit,
+            tag_lo,
+            watch_lo,
+            watch_hi,
+            watch_pending,
+            parity_error,
+            write_latch,
+            tlb,
+            context,
+            xcontext,
+        } = self;
+        for (name, value) in [
+            ("BadVAddr", bad_vaddr.0),
+            ("Status", (*status).into()),
+            ("Cause", (cause & !inputs).into()),
+            ("EPC", epc.0),
+            ("ErrorEPC", error_epc.0),
+            ("Count offset", (*count_offset).into()),
+            ("Count origin", *count_origin),
+            ("Compare", (*compare).into()),
+            ("Config", (*config).into()),
+            ("LLAddr", (*ll_addr).into()),
+            ("LLbit", (*ll_bit).into()),
+            ("TagLo", (*tag_lo).into()),
+            ("WatchLo", (*watch_lo).into()),
+            ("WatchHi", (*watch_hi).into()),
+            (
+                "watch to come",
+                watch_pending.map_or(!0, |watch| watch.address.0),
+            ),
+            ("PErr", (*parity_error).into()),
+            ("write latch", *write_latch),
+            ("Context", *context),
+            ("XContext", *xcontext),
+        ] {
+            add(name, value);
+        }
+        tlb.replayed_values(add);
+    }
+
     /// Moves guest time from `now` to `to` and notes a timer match on the way.
     #[cfg(feature = "flat-runtime")]
     pub(crate) fn pass(&mut self, now: GuestTime, to: u64) {

@@ -2,6 +2,10 @@
 //
 // The general fallback: an interpreter over live RDRAM words. It knows
 // nothing about any title, library or prepared region.
+//
+// `observed.c` compiles this a second time with OBSERVED, which reports each
+// retired instruction. That copy runs no prepared code. The plain copy does
+// no work for the report.
 #include "sem.h"
 
 typedef int (*Region)(Ctx *);
@@ -70,6 +74,58 @@ EACH(SLOT)
 static const Slot slots[128] = {EACH(NAME)};
 #undef NAME
 
+// W at PC completed, from P in RAM.
+AI void retire(Ctx *c, u32 pc, u32 w, const u8 *p) {
+  fetched(c, pc, (u32)(p - c->ram));
+#ifdef OBSERVED
+  c->observe(c->observe_with, pc, w, c->call);
+  c->call = 0;
+#else
+  (void)w;
+#endif
+}
+
+// Give W, a transfer of KIND at PC, its effects and TARGET. Returns whether
+// its slot runs.
+AI int transfer(Ctx *c, u64 *r, u32 w, int kind, u64 pc, u64 *target) {
+  *target = pc + 8;
+  switch (kind) {
+    case COND:
+    case LIKELY:
+      if (!taken(c, r, w, pc)) return kind == COND;
+      *target = pc + 4 + ((u64)(s64)(int16_t)w << 2);
+#ifdef OBSERVED
+      // A linking REGIMM branch that is taken.
+      if (w >> 26 == 1 && (w >> 16 & 0x10)) c->call = CALL | (u32)*target;
+#endif
+      return 1;
+    case JUMP:
+    case JUMP_LINK:
+      *target = ((pc + 4) & ~0x0fffffffull) | ((w & 0x03ffffff) << 2);
+      if (kind == JUMP_LINK) r[31] = pc + 8;
+#ifdef OBSERVED
+      if (kind == JUMP_LINK) c->call = CALL | (u32)*target;
+#endif
+      return 1;
+    default: {
+      *target = r[(w >> 21) & 31];
+      const u32 rd = (w >> 11) & 31;
+      if (kind == JUMP_REG_LINK) SETR(rd, pc + 8);
+#ifdef OBSERVED
+      if (kind == JUMP_REG_LINK && rd) c->call = CALL | (u32)*target;
+#endif
+      return 1;
+    }
+  }
+}
+
+// Whether W, a transfer of KIND at PC to TARGET with its slot at Q, only waits
+// for an interrupt.
+AI int idles(u32 w, int kind, u64 pc, u64 target, const u8 *q) {
+  return target == pc && kind != LIKELY && q && be32(q) == 0 &&
+         (w == 0x1000ffff || kind == JUMP);
+}
+
 // Run W, the word at PC and at P in RAM, with its delay slot. OPEN: nothing
 // guards its page.
 AI int step(Ctx *c, u64 *r, u64 *at, u32 w, const u8 *p, s64 *spent, int open) {
@@ -90,7 +146,7 @@ AI int step(Ctx *c, u64 *r, u64 *at, u32 w, const u8 *p, s64 *spent, int open) {
     if (is_in(LOADS, w) && !ends_page(pc)) wait = waits(w, be32(p + 4));
     *spent += 1 + wait;
     c->stalls += wait;
-    fetched(c, (u32)pc, (u32)(p - c->ram));
+    retire(c, (u32)pc, w, p);
     *at = pc + 4;
     return NEXT_WORD;
   }
@@ -102,32 +158,12 @@ AI int step(Ctx *c, u64 *r, u64 *at, u32 w, const u8 *p, s64 *spent, int open) {
     next = fetch(c, pc + 4);
     if (UNLIKELY(c->publish)) return STEP;
   }
-  u64 target = pc + 8;
-  int run_slot = 1;
-  switch (kind) {
-    case COND:
-    case LIKELY:
-      if (taken(c, r, w, pc)) target = pc + 4 + ((u64)(s64)(int16_t)w << 2);
-      else run_slot = kind == COND;
-      break;
-    case JUMP:
-    case JUMP_LINK:
-      target = ((pc + 4) & ~0x0fffffffull) | ((w & 0x03ffffff) << 2);
-      if (kind == JUMP_LINK) r[31] = pc + 8;
-      break;
-    default: {
-      target = r[(w >> 21) & 31];
-      const u32 rd = (w >> 11) & 31;
-      if (kind == JUMP_REG_LINK) SETR(rd, pc + 8);
-    }
-  }
+  u64 target;
+  const int run_slot = transfer(c, r, w, kind, pc, &target);
   const u8 *q = run_slot ? next : 0;
-  if (target == pc && kind != LIKELY && q && be32(q) == 0 &&
-      (w == 0x1000ffff || kind == JUMP)) {
-    return IDLE;
-  }
+  if (idles(w, kind, pc, target, q)) return IDLE;
   ++*spent;
-  fetched(c, (u32)pc, (u32)(p - c->ram));
+  retire(c, (u32)pc, w, p);
   if (run_slot) {
     const u32 s = q ? be32(q) : 0;
     if (UNLIKELY(!q) || (s && UNLIKELY(!slots[entry(s)](c, r, s)))) {
@@ -138,7 +174,7 @@ AI int step(Ctx *c, u64 *r, u64 *at, u32 w, const u8 *p, s64 *spent, int open) {
       return STEP;
     }
     ++*spent;
-    fetched(c, (u32)pc + 4, (u32)(q - c->ram));
+    retire(c, (u32)pc + 4, s, q);
   }
   *at = target;
   return arrive(c, target) ? NEXT : JUMPED;
@@ -206,15 +242,20 @@ int hybrid_interpret(Ctx *c) {
 // a2. Scale them by 4/3 and leave the routine itself to the interpreter. The
 // guest's memory and time stay as they are. When the first word needs the
 // reference step, or its exception returns to it, control comes here again
-// before it is done. `widened` is that word's address until then, so that one
+// before it is done. `hybrid_widened_at` is that word's address until then, so that one
 // call is not scaled twice.
-static _Thread_local u64 widened;
+#ifdef OBSERVED
+extern _Thread_local u64 hybrid_widened_at;
+int hybrid_widen_ratio(Ctx *c);
+int hybrid_widen_edges(Ctx *c);
+#else
+_Thread_local u64 hybrid_widened_at;
 u64 hybrid_widened; // Times that a view was widened.
 
 static int widen(Ctx *c, u32 first, u32 last) {
   static _Thread_local u64 stack, caller;
   static _Thread_local u32 result[2];
-  if (widened == c->pc && stack == c->r[29] && caller == c->r[31] &&
+  if (hybrid_widened_at == c->pc && stack == c->r[29] && caller == c->r[31] &&
       result[0] == (u32)c->r[first] && result[1] == (u32)c->r[last]) return INTERPRET;
   for (u32 n = first; n <= last; n++) {
     const u32 bits = (u32)c->r[n];
@@ -225,7 +266,7 @@ static int widen(Ctx *c, u32 first, u32 last) {
     memcpy(&scaled, &value, 4);
     c->r[n] = sx(scaled);
   }
-  widened = c->pc;
+  hybrid_widened_at = c->pc;
   __atomic_fetch_add(&hybrid_widened, 1, __ATOMIC_RELAXED);
   stack = c->r[29];
   caller = c->r[31];
@@ -235,23 +276,82 @@ static int widen(Ctx *c, u32 first, u32 last) {
 }
 int hybrid_widen_ratio(Ctx *c) { return widen(c, 7, 7); }
 int hybrid_widen_edges(Ctx *c) { return widen(c, 5, 6); }
+#endif
+
+// The instruction in a live delay slot. Returns 0 to refuse.
+static int run_slot_alone(Ctx *c) {
+  const u8 *p = fetch(c, c->pc);
+  const u32 w = p ? be32(p) : 0;
+  if (!p || branch_kind(w) != NOT_BRANCH || !op(c, c->r, w, 1)) return 0;
+  c->slot = 0;
+  c->left--;
+  retire(c, (u32)c->pc, w, p);
+  c->pc = c->resume_pc;
+  c->interpreted++;
+  return 1;
+}
+
+static int run_single(Ctx *c) {
+  if (c->slot) return run_slot_alone(c) ? QUANTUM : STEP;
+  const u64 pc = c->pc;
+  const u8 *p = fetch(c, pc);
+  if (!p) return STEP;
+  const u32 w = be32(p);
+  const int kind = branch_kind(w);
+  if (kind == NOT_BRANCH) {
+    if (!op(c, c->r, w, 1)) return STEP;
+    c->pc = pc + 4;
+  } else {
+    if (kind == REFUSED || ((w >> 26) == 0x11 && !c->cop1)) return STEP;
+    u64 target;
+    if (transfer(c, c->r, w, kind, pc, &target)) {
+      if (target == pc && idles(w, kind, pc, target, fetch(c, pc + 4))) return IDLE;
+      if (c->publish) return STEP;
+      c->slot = 1;
+      c->branch_pc = pc;
+      c->resume_pc = target;
+      c->pc = pc + 4;
+    } else {
+      c->pc = target;
+    }
+  }
+  c->left--;
+  retire(c, (u32)pc, w, p);
+  c->interpreted++;
+  return QUANTUM;
+}
+
+// Run one instruction, for a caller that must stop after it. The slot of a
+// branch is the next instruction. No wait for a next word is counted.
+int hybrid_single(Ctx *c) {
+  const int why = run_single(c);
+  return c->publish ? PUBLISH : why;
+}
 
 // `find` returns a region whose words match RDRAM now, or null.
 static int run_burst(Ctx *c, Region (*find)(void *, u32)) {
-  if (c->slot) {
-    const u8 *p = fetch(c, c->pc);
-    const u32 w = p ? be32(p) : 0;
-    if (!p || branch_kind(w) != NOT_BRANCH || !op(c, c->r, w, 1)) return STEP;
-    c->slot = 0;
-    c->left--;
-    fetched(c, (u32)c->pc, (u32)(p - c->ram));
-    c->pc = c->resume_pc;
-    c->interpreted++;
-  }
+  if (c->slot && !run_slot_alone(c)) return STEP;
   arrive(c, c->pc);
-  if (widened && c->pc == widened + 4) widened = 0; // The reference stepped it.
+  if (hybrid_widened_at && c->pc == hybrid_widened_at + 4) hybrid_widened_at = 0; // Stepped.
   for (;;) {
     if (c->left <= 0) return QUANTUM;
+#ifndef OBSERVED
+    const Way *way = &c->ways[(u32)c->pc >> 2 & (WAYS - 1)];
+    if (way->pc == (u32)c->pc && way->generation == *c->generation && sx((u32)c->pc) == c->pc &&
+        !((c->map[way->first_page] | c->map[way->last_page]) & NO_READ)) {
+      const u64 before = completed(c);
+      c->stale = 0;
+      const u32 index = way->region;
+      const int why = way->run(c);
+      const u64 ran = completed(c) - before;
+      c->native += ran;
+      c->native_calls++;
+      c->ran[index] += ran;
+      if (why == NEXT) continue;
+      if (why != INTERPRET) return why;
+      goto interpret;
+    }
+#endif
     const u32 pa = place_of(c, c->pc);
     Region region = 0;
     if (pa < c->ram_bytes && c->entries[pa >> 2]) {
@@ -260,19 +360,29 @@ static int run_burst(Ctx *c, Region (*find)(void *, u32)) {
       if (!region && direct) visit(c, c->pc);
       // Generated code knows its addresses, so it runs only where it was made.
       if (!direct && region != hybrid_widen_ratio && region != hybrid_widen_edges) region = 0;
+#ifdef OBSERVED
+      // Prepared code does not report what it retires. A wider view retires
+      // nothing, and changes what the guest computes, so it stays.
+      if (region != hybrid_widen_ratio && region != hybrid_widen_edges) region = 0;
+#endif
     }
     if (region) {
       const u64 before = completed(c);
       c->stale = 0;
       const int why = region(c);
-      c->native += completed(c) - before;
+      const u64 ran = completed(c) - before;
+      c->native += ran;
       c->native_calls++;
-      if (why == STEP) return STEP;
+      c->ran[c->found] += ran;
       if (why == NEXT) continue;
+      if (why != INTERPRET) return why;
     }
+#ifndef OBSERVED
+  interpret:;
+#endif
     const u64 at = c->pc, before = completed(c);
     const int why = hybrid_interpret(c);
-    if (at == widened && completed(c) != before) widened = 0;
+    if (at == hybrid_widened_at && completed(c) != before) hybrid_widened_at = 0;
     if (why != NEXT) return why;
   }
 }

@@ -26,7 +26,9 @@
 //!   whose register the next word names and a store before another load or
 //!   store take the clocks that the core charges for them. The crate's README
 //!   lists what is simpler;
-//! * the FPU Inexact flag is not maintained by the engine;
+//! * no operation sets the FPU Inexact cause or flag while its exception is
+//!   off, whether the engine or a reference step runs it, so FCSR does not
+//!   depend on which of them did;
 //! * the CPU runs a slice of up to [`Contract::slice`] ticks, then the RSP
 //!   runs to the same time, then the devices due by then act. A slice ends
 //!   early at a timer, video line, interrupt or transfer completion;
@@ -55,6 +57,11 @@
 
 use super::*;
 
+pub(crate) mod bus;
+mod replay;
+pub use bus::{BusLog, BusLogSummary, Divergence, Mismatch, Position};
+pub use replay::{Replay, Replayed};
+
 /// The timing parameters under test, one set of values for every title.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Contract {
@@ -71,6 +78,10 @@ pub struct Contract {
     pub data_fill_instructions: u32,
     /// Cost of an RSP word in half CPU ticks. At least 1.
     pub rsp_half_ticks: u32,
+    /// How much of the RDP's time after issue a triangle, or a rectangle
+    /// outside fill cycle, takes, in percent. At most 100, which is what the
+    /// reference machine charges.
+    pub drawing_percent: u32,
 }
 
 impl Contract {
@@ -80,6 +91,7 @@ impl Contract {
             && self.fill_instructions <= 1 << 16
             && self.data_fill_instructions <= 1 << 16
             && self.rsp_half_ticks != 0
+            && self.drawing_percent <= 100
     }
 }
 
@@ -91,6 +103,7 @@ impl Default for Contract {
             fill_instructions: 44,
             data_fill_instructions: 44,
             rsp_half_ticks: 3,
+            drawing_percent: 100,
         }
     }
 }
@@ -135,6 +148,10 @@ pub struct FlatBurst<'a> {
     pub hi: &'a mut u64,
     pub lo: &'a mut u64,
     pub fcsr: &'a mut u32,
+    /// Whether a read of FCSR now would miss an Inexact that was kept out of
+    /// it, and how many reads the engine ran.
+    pub inexact_missing: bool,
+    pub inexact_reads: u64,
     pub ram: &'a mut [u8],
     /// Hidden RDRAM values and the written-page bitmap, kept as
     /// `hidden_rdram::transfer` does for each store.
@@ -171,6 +188,14 @@ pub struct FlatBurst<'a> {
     /// Nearest rounding with Inexact not enabled.
     pub fast_fp: bool,
     pub full_fpr: bool,
+    /// Run exactly one instruction and leave the slot of a branch to come.
+    /// Otherwise a branch and its slot run together, one past `left` if need
+    /// be.
+    pub single: bool,
+    /// While set, call it once for each instruction that the engine retires,
+    /// in order, with the low 32 bits of its PC, the word that ran and, for
+    /// a call, the target (see the `retire_record` module notes).
+    pub observe: Option<&'a mut dyn FnMut(u32, u32, Option<u32>)>,
 }
 
 /// Why a burst ended.
@@ -230,6 +255,9 @@ pub trait FlatEngine: Send {
     fn learned_rsp(&mut self) -> Vec<crate::RspProgram> {
         Vec::new()
     }
+    /// The instruction at `pc`, with this word if it is in RDRAM, retired in a
+    /// reference step. Host attribution.
+    fn stepped(&mut self, _pc: u64, _word: u32) {}
     /// Whether steady DPC_CURRENT poll laps pass without running. Guest
     /// state is the same either way, so refusing is only for comparing.
     fn pass_polls(&self) -> bool {
@@ -251,6 +279,18 @@ pub struct FlatStats {
     pub steps: u64,
     /// Reference steps by primary opcode.
     pub step_opcodes: [u64; 64],
+    /// Reference steps of floating-point operations whose Inexact was kept out
+    /// of FCSR. The engine's own are not counted, since it never finds out.
+    pub inexact_dropped: u64,
+    /// Guest reads of FCSR at which it would have shown such an Inexact. None
+    /// means that keeping it out has changed nothing the guest could see. It
+    /// does not mean that FCSR is what hardware has, since Inexact of the
+    /// engine's own operations never was in it. A kernel that saves FCSR for a
+    /// thread switch counts too, and so may a read after an operation of the
+    /// engine cleared the cause, and every read between a restore and the next
+    /// write of FCSR. Reads by the reference machine, once it takes over, do
+    /// not count.
+    pub inexact_reads: u64,
     pub idle_ticks: u64,
     pub slices: u64,
     pub rsp_words: u64,
@@ -278,6 +318,8 @@ impl Default for FlatStats {
             stalls: 0,
             steps: 0,
             step_opcodes: [0; 64],
+            inexact_dropped: 0,
+            inexact_reads: 0,
             idle_ticks: 0,
             slices: 0,
             rsp_words: 0,
@@ -308,11 +350,21 @@ pub(crate) struct FlatMode {
     fetched: Vec<u32>,
     /// [`FlatBurst::data`], likewise.
     data: Vec<u32>,
+    /// What has run under this runtime. Digests leave it out: a machine that
+    /// took over later can otherwise be in the same state.
+    position: Position,
 }
 
 impl FlatMode {
     pub(crate) fn engaged(&self) -> bool {
         self.engaged
+    }
+
+    /// Whether an Inexact may have been kept out of FCSR before a state that
+    /// came from elsewhere, which does not say so. It may once the runtime has
+    /// run anything, also if the reference machine has the guest back.
+    fn may_miss_inexact(&self) -> bool {
+        self.position != Position::default()
     }
 
     /// Whether a restored contract, carry and line records are in range.
@@ -343,6 +395,11 @@ impl FlatMode {
             hash.update(self.contract.fill_instructions.to_be_bytes());
             hash.update(self.contract.data_fill_instructions.to_be_bytes());
             hash.update(self.contract.rsp_half_ticks.to_be_bytes());
+            // Absent at the reference cost, so earlier digests still hold.
+            if self.contract.drawing_percent != 100 {
+                hash.update(b"DRAW\0");
+                hash.update(self.contract.drawing_percent.to_be_bytes());
+            }
             // Where a slice that is over ended does not matter, and a drawing
             // pause can move it.
             let rest = self.slice_end.saturating_sub(now.ticks());
@@ -378,6 +435,47 @@ fn cpu_local(word: u32, gpr: &[u64; 32]) -> bool {
     }
 }
 
+/// Whether an instruction ended in an exception that the guest now handles.
+fn delivered(exit: ExecutionExit) -> bool {
+    matches!(
+        exit,
+        ExecutionExit::AddressErrorDelivered { .. }
+            | ExecutionExit::WatchpointDelivered { .. }
+            | ExecutionExit::ArithmeticOverflowDelivered
+            | ExecutionExit::Cop0UnusableDelivered
+            | ExecutionExit::Cop1UnusableDelivered
+            | ExecutionExit::Cop2UnusableDelivered
+            | ExecutionExit::FloatingPointExceptionDelivered
+            | ExecutionExit::SoftwareExceptionDelivered { .. }
+            | ExecutionExit::ReservedInstructionDelivered { .. }
+            | ExecutionExit::TlbFaultDelivered { .. }
+    )
+}
+
+/// FCSR after a reference step, without the Inexact that the operation set.
+/// `before` is its value before the step.
+pub(super) fn without_inexact(word: u32, before: u32, after: u32) -> u32 {
+    const CAUSE: u32 = 1 << 12;
+    const ENABLE: u32 = 1 << 7;
+    const FLAG: u32 = 1 << 2;
+    let operation = word >> 26 == 0x11 && word >> 25 & 1 != 0;
+    // MOV leaves the causes as they are.
+    let moves = word & 0x3f == 6;
+    if !operation || moves || after & ENABLE != 0 {
+        return after;
+    }
+    after & !(CAUSE | FLAG) | before & FLAG
+}
+
+/// What an engine did in one burst.
+struct Burst {
+    exit: FlatExit,
+    /// Instructions retired.
+    count: u64,
+    /// Time taken, in instructions.
+    time: u64,
+}
+
 pub(crate) struct Flat {
     engine: Option<Box<dyn FlatEngine>>,
     /// The host wants the reference machine to run the guest.
@@ -397,10 +495,25 @@ pub(crate) struct Flat {
     /// The address of the last DPC_CURRENT read and the half tick up to which
     /// it and its passed repeats ran.
     last_read: (u16, u64),
+    /// See [`FlatStats::inexact_reads`].
+    inexact_missing: bool,
     stats: FlatStats,
 }
 
 impl Flat {
+    /// Follow the Inexact kept out of FCSR through a reference step of `word`,
+    /// which `dropped` one or not.
+    pub(super) fn follow_inexact(&mut self, word: u32, dropped: bool) {
+        self.stats.inexact_dropped += u64::from(dropped);
+        self.inexact_missing |= dropped;
+        match word & 0xffe0_ffff {
+            // CFC1 and CTC1 of FCSR.
+            0x4440_f800 => self.stats.inexact_reads += u64::from(self.inexact_missing),
+            0x44c0_f800 => self.inexact_missing = false,
+            _ => {}
+        }
+    }
+
     fn direct_map(ram_bytes: usize) -> Box<[u32]> {
         let mut map = vec![UNFILLED | NO_READ | NO_WRITE; PAGES].into_boxed_slice();
         for page in 0..0x20000 {
@@ -427,6 +540,7 @@ impl Flat {
             guarded: vec![(0, 0); (ram_bytes / 0x1000).div_ceil(64)],
             any_guarded: false,
             current: crate::dp::CurrentView::default(),
+            inexact_missing: false,
             last_read: (0, 0),
             stats: FlatStats::default(),
         }
@@ -531,7 +645,9 @@ impl Machine {
     /// Panics if a field of `contract` is out of the range it documents.
     pub fn set_flat_engine(&mut self, engine: Box<dyn FlatEngine>, contract: Contract) {
         assert!(contract.valid(), "{contract:?}");
-        self.flat = Some(Box::new(Flat::new(engine, self.ram.len())));
+        let mut flat = Flat::new(engine, self.ram.len());
+        flat.inexact_missing = self.flat_mode.may_miss_inexact();
+        self.flat = Some(Box::new(flat));
         if !self.flat_mode.engaged {
             self.flat_mode.contract = contract;
         }
@@ -559,10 +675,33 @@ impl Machine {
         self.flat_mode.engaged
     }
 
+    /// The timing contract that the runtime has, or will take over with. A
+    /// restore brings the snapshot's. [`Machine::set_flat_engine`] replaces it
+    /// unless the runtime already runs the guest.
+    pub fn flat_contract(&self) -> Contract {
+        self.flat_mode.contract
+    }
+
+    /// Give the RDP the contract's drawing time while the runtime runs the
+    /// guest, and the reference one otherwise. Due when either changes.
+    fn set_drawing_time(&mut self) {
+        let percent = self
+            .flat_mode
+            .engaged
+            .then_some(self.flat_mode.contract.drawing_percent);
+        if let Some(dp) = &mut self.dp {
+            dp.set_drawing_percent(percent);
+        }
+    }
+
     /// Restore replaced the machine state.
     /// A snapshot keeps the contract that it was taken under.
     pub(crate) fn flat_restored(&mut self, mode: FlatMode) {
         self.flat_mode = mode;
+        self.set_drawing_time();
+        if let Some(flat) = self.flat.as_mut() {
+            flat.inexact_missing = self.flat_mode.may_miss_inexact();
+        }
         if self
             .flat
             .as_ref()
@@ -611,7 +750,9 @@ impl Machine {
             cpu_carry: 0,
             fetched: vec![0; FETCH_LINES],
             data: vec![0; DATA_LINES],
+            position: self.flat_mode.position,
         };
+        self.set_drawing_time();
         if let Some(flat) = self.flat.as_mut() {
             flat.stats.engaged_at = Some(now);
         }
@@ -646,6 +787,7 @@ impl Machine {
             return false;
         }
         debug_assert!(self.icache.is_none() && self.dcache.is_none());
+        self.end_logged_state();
         self.count_flat_change();
         if let Some(rsp) = self.rsp.as_mut() {
             rsp.empty_pipeline();
@@ -655,8 +797,10 @@ impl Machine {
         }
         self.flat_mode = FlatMode {
             contract: self.flat_mode.contract,
+            position: self.flat_mode.position,
             ..FlatMode::default()
         };
+        self.set_drawing_time();
         self.reschedule_devices();
         self.idle_hint = false;
         let now = self.cpu.time.ticks();
@@ -896,6 +1040,7 @@ impl Machine {
             event_at: None,
             ..*request
         };
+        self.start_bus_log();
         let exit = loop {
             if self.rdp_output_pending() {
                 break ExecutionExit::RdpOutputPending;
@@ -967,8 +1112,7 @@ impl Machine {
                     break exit;
                 }
             }
-            self.count_flat_step(self.cpu.pc.0);
-            let stepped = self.step::<false, false>(None);
+            let stepped = self.step_flat();
             let goes_on = local
                 && stepped.is_ok()
                 && !self
@@ -984,19 +1128,10 @@ impl Machine {
                 Ok(Step::Waiting) => {}
                 Ok(Step::Retired { .. }) => retired += 1,
                 Err(exit) => {
-                    let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
-                        (exit, self.cop0.as_mut())
-                    else {
-                        if exit != ExecutionExit::RdpOutputPending {
-                            self.pay_flat_stall();
-                        }
-                        break exit;
-                    };
-                    cop0.enter_address_error(&self.cpu, address, access);
-                    self.cpu.pc = cop0.general_vector();
-                    self.flush_cpu_pipeline();
-                    self.pay_flat_stall();
-                    break ExecutionExit::AddressErrorDelivered { address, access };
+                    if exit != ExecutionExit::RdpOutputPending {
+                        self.pay_flat_stall();
+                    }
+                    break exit;
                 }
             }
             if self.rdp_output_pending()
@@ -1010,6 +1145,38 @@ impl Machine {
             self.pay_flat_stall();
         };
         (Some(exit), retired)
+    }
+
+    /// The core's own step of the instruction at the PC, with an exception
+    /// that it takes.
+    fn step_flat(&mut self) -> Result<Step, ExecutionExit> {
+        let pc = self.cpu.pc.0;
+        let word = self.count_flat_step(pc);
+        self.begin_logged_step();
+        let stepped = self.step::<false, false>(None).map_err(|exit| {
+            if let ExecutionExit::AddressError { address, access } = exit
+                && let Some(cop0) = self.cop0.as_mut()
+            {
+                cop0.enter_address_error(&self.cpu, address, access);
+                self.cpu.pc = cop0.general_vector();
+                self.flush_cpu_pipeline();
+                return ExecutionExit::AddressErrorDelivered { address, access };
+            }
+            exit
+        });
+        self.end_logged_step(!matches!(stepped, Err(ExecutionExit::RdpOutputPending)));
+        let position = &mut self.flat_mode.position;
+        match stepped {
+            Ok(Step::Retired { .. }) => {
+                position.retired += 1;
+                if let Some(engine) = self.flat.as_mut().and_then(|flat| flat.engine.as_mut()) {
+                    engine.stepped(pc, word);
+                }
+            }
+            Err(exit) if delivered(exit) => position.faults += 1,
+            _ => {}
+        }
+        stepped
     }
 
     /// Pass the time that a reference step owes, at once.
@@ -1033,36 +1200,48 @@ impl Machine {
         if cop0.tlb_shut_down() {
             return Some(ExecutionExit::TlbShutdown);
         }
-        if !cop0.exception_level()
-            && !displaced
-            && let Some(watch) = cop0.watch_pending.take()
-        {
-            cop0.enter_general_exception(&self.cpu, 23);
-            self.cpu.pc = cop0.general_vector();
-            self.flush_cpu_pipeline();
-            return Some(ExecutionExit::WatchpointDelivered {
-                address: watch.address,
-                access: if watch.store {
-                    Access::Store
-                } else {
-                    Access::Load
-                },
-            });
+        if !cop0.exception_level() && !displaced && cop0.watch_pending.is_some() {
+            self.log_event(&bus::Entry::Watch);
+            return self.enter_flat_watch();
         }
         if !deferred && !displaced && cop0.interrupt_ready(requested) {
-            cop0.set_coprocessor_error(0);
-            cop0.enter_general_exception(&self.cpu, 0);
-            self.cpu.pc = cop0.general_vector();
-            self.flush_cpu_pipeline();
+            let lines = cop0.cause(requested) & bus::LINES;
+            self.log_event(&bus::Entry::Interrupt { lines });
+            self.enter_flat_interrupt();
             return Some(ExecutionExit::InterruptDelivered);
         }
         None
     }
 
-    /// Run the engine toward the slice's end. Returns how much of the
-    /// request's budget that used: the retired instructions, or the ticks
-    /// that the CPU waited. Or `None` when the word at the PC needs a reference step.
-    fn burst_flat(&mut self, request: &RunRequest, retired: u64) -> Option<u64> {
+    /// Take the watch exception that waited for the end of a slice, if any.
+    fn enter_flat_watch(&mut self) -> Option<ExecutionExit> {
+        let cop0 = self.cop0.as_mut()?;
+        let watch = cop0.watch_pending.take()?;
+        cop0.enter_general_exception(&self.cpu, 23);
+        self.cpu.pc = cop0.general_vector();
+        self.flush_cpu_pipeline();
+        Some(ExecutionExit::WatchpointDelivered {
+            address: watch.address,
+            access: if watch.store {
+                Access::Store
+            } else {
+                Access::Load
+            },
+        })
+    }
+
+    fn enter_flat_interrupt(&mut self) {
+        let cop0 = self.cop0.as_mut().expect("the full console profile");
+        cop0.set_coprocessor_error(0);
+        cop0.enter_general_exception(&self.cpu, 0);
+        self.cpu.pc = cop0.general_vector();
+        self.flush_cpu_pipeline();
+    }
+
+    /// Give the engine `left` instructions of time at the PC, or a `single`
+    /// instruction. Returns `None` if the machine is in a state that only
+    /// reference steps handle.
+    fn enter_engine(&mut self, left: i64, single: bool) -> Option<Burst> {
         let pc = self.cpu.pc.0;
         self.flat.as_ref()?;
         let displaced = self.displaced_slot();
@@ -1082,17 +1261,7 @@ impl Machine {
         {
             return None;
         }
-        let now = self.cpu.time.ticks();
-        let cost = u64::from(self.flat_mode.contract.cpu_quarter_ticks);
-        let slice =
-            (4 * (self.flat_mode.slice_end - now) - self.flat_mode.cpu_carry).div_ceil(cost);
-        // A burst can end one instruction late, after a delay slot.
-        let budget = request.instruction_budget - retired;
-        let left = if request.stop_at.is_some() {
-            1
-        } else {
-            slice.min(budget).cast_signed()
-        };
+        self.log_device_writes();
         let mut flat = self.flat.take().expect("checked");
         if std::mem::take(&mut flat.tlb_dirty) {
             flat.forget_mapped();
@@ -1114,6 +1283,11 @@ impl Machine {
         let guarded = &flat.guarded;
         let dp = self.dp.as_ref();
         let mapped = &mut flat.mapped;
+        let mut observe = self
+            .code_observer
+            .as_mut()
+            .and_then(|observer| observer.retire.as_deref_mut())
+            .map(|retire| move |pc, word, call| retire.retired(pc, word, call));
         let mut burst = FlatBurst {
             gpr: &mut self.cpu.gpr,
             fpr,
@@ -1159,10 +1333,16 @@ impl Machine {
             data_fill_instructions: self.flat_mode.contract.data_fill_instructions,
             data_fills: 0,
             stalls: 0,
+            inexact_missing: flat.inexact_missing,
+            inexact_reads: 0,
             cop1,
             fast_fp: cop1 && *fcsr & (3 | 1 << 7) == 0,
             full_fpr: cop0.full_fpr_width(),
             fcsr,
+            single,
+            observe: observe
+                .as_mut()
+                .map(|observe| observe as &mut dyn FnMut(u32, u32, Option<u32>)),
         };
         let exit = engine.burst(&mut burst);
         let (fills, data_fills, stalls) = (burst.fills, burst.data_fills, burst.stalls);
@@ -1177,6 +1357,7 @@ impl Machine {
             branch_pc: VirtualAddress(branch),
             resume_pc: VirtualAddress(resume),
         });
+        flat.stats.inexact_reads += burst.inexact_reads;
         flat.stats.bursts += 1;
         flat.stats.burst_instructions += count;
         flat.stats.fills += fills;
@@ -1187,6 +1368,28 @@ impl Machine {
         if count != 0 {
             self.cop0.as_mut().expect("checked").tlb.advance_by(count);
             self.cpu_stall.as_mut().expect("checked").cop1_result = None;
+            self.flat_mode.position.retired += count;
+        }
+        Some(Burst { exit, count, time })
+    }
+
+    /// Run the engine toward the slice's end. Returns how much of the
+    /// request's budget that used: the retired instructions, or the ticks
+    /// that the CPU waited. Or `None` when the word at the PC needs a reference step.
+    fn burst_flat(&mut self, request: &RunRequest, retired: u64) -> Option<u64> {
+        let now = self.cpu.time.ticks();
+        let cost = u64::from(self.flat_mode.contract.cpu_quarter_ticks);
+        let slice =
+            (4 * (self.flat_mode.slice_end - now) - self.flat_mode.cpu_carry).div_ceil(cost);
+        // A burst can end one instruction late, after a delay slot.
+        let budget = request.instruction_budget - retired;
+        let left = if request.stop_at.is_some() {
+            1
+        } else {
+            slice.min(budget).cast_signed()
+        };
+        let Burst { exit, count, time } = self.enter_engine(left, false)?;
+        if count != 0 {
             let quarters = self.flat_mode.cpu_carry + time * cost;
             self.flat_mode.cpu_carry = quarters % 4;
             self.pass_flat_time(now + quarters / 4);
@@ -1231,6 +1434,9 @@ impl Machine {
                     .max(self.flat_mode.slice_end)
                     .max(now + 1);
                 self.flat.as_mut().expect("restored").stats.idle_ticks += end - now;
+                // The retirements passed, at an instruction a tick. The
+                // request is charged the same number.
+                self.observe_idle_skip(self.cpu.pc.0, (end - now).min(budget));
                 self.pass_flat_time(end);
                 // Waiting uses up the request as it does in the reference
                 // loop, at an instruction a tick, or a request for a field
@@ -1264,13 +1470,14 @@ impl Machine {
         Some(u32::from_be_bytes(*bytes))
     }
 
-    fn count_flat_step(&mut self, pc: u64) {
+    /// Returns the word at `pc`, or 0 if it is not in RDRAM.
+    fn count_flat_step(&mut self, pc: u64) -> u32 {
         let word = self.flat_word(pc).unwrap_or(0);
-        let Some(flat) = self.flat.as_mut() else {
-            return;
-        };
-        flat.stats.steps += 1;
-        flat.stats.step_opcodes[(word >> 26) as usize] += 1;
+        if let Some(flat) = self.flat.as_mut() {
+            flat.stats.steps += 1;
+            flat.stats.step_opcodes[(word >> 26) as usize] += 1;
+        }
+        word
     }
 }
 

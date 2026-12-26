@@ -10,6 +10,10 @@
 //! `pinch64_core::flat` for the execution contract.
 
 pub mod auto;
+pub mod bus;
+mod native;
+pub mod share;
+pub use native::build as build_native;
 mod cache;
 mod prepare;
 pub mod region;
@@ -34,6 +38,21 @@ const LEARN_AFTER: u32 = 32;
 const POLL_BURSTS: u32 = 256;
 
 type RegionFn = unsafe extern "C" fn(*mut Ctx) -> i32;
+
+/// `Way` in `csrc/sem.h`, field for field.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Way {
+    run: Option<RegionFn>,
+    pc: u32,
+    generation: u32,
+    first_page: u32,
+    last_page: u32,
+    region: u32,
+}
+
+/// `WAYS` in `csrc/sem.h`.
+const WAYS: usize = 8192;
 
 /// `Ctx` in `csrc/sem.h`, field for field.
 #[repr(C)]
@@ -81,11 +100,27 @@ struct Ctx {
     interpreted: u64,
     native: u64,
     native_calls: u64,
+    stepped: u64,
+    ran: *mut u64,
+    found: u32,
+    ways: *mut Way,
+    generation: *const u32,
+    inexact_missing: u32,
+    inexact_reads: u64,
+    observe: unsafe extern "C" fn(*mut c_void, u32, u32, u64),
+    observe_with: *mut c_void,
+    call: u64,
 }
 
 unsafe extern "C" {
     fn hybrid_widen_ratio(context: *mut Ctx) -> i32;
     fn hybrid_widen_edges(context: *mut Ctx) -> i32;
+    fn hybrid_single(context: *mut Ctx) -> i32;
+    fn hybrid_single_observed(context: *mut Ctx) -> i32;
+    fn hybrid_burst_observed(
+        context: *mut Ctx,
+        find: unsafe extern "C" fn(*mut c_void, u32) -> Option<RegionFn>,
+    ) -> i32;
     fn hybrid_burst(
         context: *mut Ctx,
         find: unsafe extern "C" fn(*mut c_void, u32) -> Option<RegionFn>,
@@ -120,25 +155,29 @@ pub struct Options {
     pub withhold: Option<u64>,
     /// Timing parameters, for choosing the frozen ones.
     pub contract: Contract,
+    /// Functions that [`build_native`] compiled here.
+    pub functions: Option<PathBuf>,
     /// Run every lap of an RSP loop that waits for DPC_CURRENT, to compare
     /// with passing the steady ones.
     pub every_lap: bool,
 }
 
 impl Options {
-    /// `PINCH64_HYBRID=interpret|rsp|prepare`, `PINCH64_HYBRID_CACHE=DIR`,
+    /// `PINCH64_HYBRID=interpret|rsp|prepare|native`,
+    /// `PINCH64_HYBRID_FUNCTIONS=DIR` for `native`, `PINCH64_HYBRID_CACHE=DIR`,
     /// `PINCH64_HYBRID_FIXED=1`, `PINCH64_HYBRID_COMPILER=clang|cranelift`,
     /// `PINCH64_HYBRID_WITHHOLD=N`, `PINCH64_HYBRID_SLICE=TICKS`,
     /// `PINCH64_HYBRID_CPU=QUARTER_TICKS` (4 or more),
     /// `PINCH64_HYBRID_FILL=INSTRUCTIONS`,
     /// `PINCH64_HYBRID_DATA_FILL=INSTRUCTIONS`, `PINCH64_HYBRID_RSP=HALF_TICKS`
-    /// and `PINCH64_HYBRID_EVERY_LAP=1`.
+    /// (1 or more), `PINCH64_HYBRID_DRAWING=PERCENT` (0 to 100) and
+    /// `PINCH64_HYBRID_EVERY_LAP=1`.
     /// `None` when the runtime is not requested.
     pub fn from_environment() -> Option<Self> {
         let mode = std::env::var("PINCH64_HYBRID").ok()?;
         assert!(
-            matches!(mode.as_str(), "interpret" | "rsp" | "prepare"),
-            "PINCH64_HYBRID must be interpret, rsp or prepare"
+            matches!(mode.as_str(), "interpret" | "rsp" | "prepare" | "native"),
+            "PINCH64_HYBRID must be interpret, rsp, prepare or native"
         );
         let prepare = mode != "interpret";
         let number = |name| {
@@ -162,9 +201,17 @@ impl Options {
         if let Some(cost) = number("PINCH64_HYBRID_RSP") {
             contract.rsp_half_ticks = cost;
         }
+        if let Some(percent) = number("PINCH64_HYBRID_DRAWING") {
+            contract.drawing_percent = percent;
+        }
         Some(Self {
             prepare,
-            rsp_only: mode == "rsp",
+            rsp_only: matches!(mode.as_str(), "rsp" | "native"),
+            functions: (mode == "native").then(|| {
+                std::env::var_os("PINCH64_HYBRID_FUNCTIONS")
+                    .expect("PINCH64_HYBRID_FUNCTIONS names what was compiled")
+                    .into()
+            }),
             fixed: setting("PINCH64_HYBRID_FIXED").is_some_and(|value| value != 0),
             compiler: match std::env::var("PINCH64_HYBRID_COMPILER").as_deref() {
                 Err(_) | Ok("clang") => Compiler::Clang,
@@ -189,6 +236,10 @@ pub struct Counters {
     pub interpreted: u64,
     pub native: u64,
     pub native_calls: u64,
+    /// Of `native`, instructions that ran one at a time near a slice's end or
+    /// from a place that no block begins at. A likely branch that is not taken
+    /// there counts as two.
+    pub stepped: u64,
     pub rsp_native: u64,
     pub rsp_modules: u64,
     pub rsp_from_cache: u64,
@@ -244,6 +295,17 @@ struct Code {
     clear: *const c_void,
     ram_bytes: usize,
     stale: *mut u32,
+    found: *mut u32,
+    ways: Vec<Way>,
+    /// Goes up when a region is added or has to be compared again. No way
+    /// has 0.
+    generation: u32,
+    /// The digest of the plan that the functions are from.
+    plan: String,
+    /// Instructions that each region ran, and those in it that took the core's
+    /// reference step.
+    ran: Vec<u64>,
+    steps: Vec<[u64; share::CAUSES.len()]>,
     counters: Counters,
 }
 
@@ -255,6 +317,8 @@ pub struct Hybrid {
     preparer: Option<Preparer>,
     rsp_code: Option<Box<RspCode>>,
     rsp_native: u64,
+    /// Reference steps at addresses that no matching region holds.
+    steps_outside: u64,
     options: Options,
     countdown: u32,
 }
@@ -463,6 +527,22 @@ impl Code {
             clear: std::ptr::null(),
             ram_bytes,
             stale: std::ptr::null_mut(),
+            found: std::ptr::null_mut(),
+            ways: vec![
+                Way {
+                    run: None,
+                    pc: 0,
+                    generation: 0,
+                    first_page: 0,
+                    last_page: 0,
+                    region: 0,
+                };
+                WAYS
+            ],
+            generation: 1,
+            plan: String::new(),
+            ran: Vec::new(),
+            steps: Vec::new(),
             counters: Counters::default(),
         }
     }
@@ -500,7 +580,10 @@ impl Code {
             run,
             state: State::Stale,
         });
+        self.ran.push(0);
+        self.steps.push(Default::default());
         self.counters.regions_installed += 1;
+        self.generation += 1;
     }
 
     fn matches(&self, region: &Region) -> bool {
@@ -514,7 +597,8 @@ impl Code {
                 .0
                 .iter()
                 .zip(words)
-                .all(|(bytes, word)| *bytes == word.to_be_bytes())
+                .zip((*start..).step_by(4))
+                .all(|((bytes, word), pc)| region.accepts(pc, *word, u32::from_be_bytes(*bytes)))
         })
     }
 
@@ -533,16 +617,27 @@ impl Code {
             .spans
             .iter()
             .all(|(start, words)| {
-                let bytes = 4 * words.len();
                 let first = *start >> 12;
-                let last = (*start + bytes as u32 - 1) >> 12;
-                // SAFETY: `map` has an entry for each page during a burst.
-                let flags = (first..=last).fold(0, |flags, page| {
-                    flags | unsafe { *self.map.add(page as usize) }
-                });
-                flags & flat::NO_READ == 0
-                    || flags & flat::GUARD_READ != 0
-                        && self.is_clear(offset(*start) as u32, bytes, false)
+                let last = (*start + 4 * words.len() as u32 - 1) >> 12;
+                // The interpreter also looks at the word after a load or
+                // store if that is on the same page, and at doublewords.
+                let from = *start & !7;
+                let to = (*start + 4 * words.len() as u32 + 4)
+                    .next_multiple_of(8)
+                    .min((last + 1) << 12);
+                let bytes = (to - from) as usize;
+                let mut guarded = false;
+                for page in first..=last {
+                    // SAFETY: `map` has an entry for each page during a burst.
+                    let flags = unsafe { *self.map.add(page as usize) };
+                    if flags & flat::NO_READ != 0 {
+                        if flags & flat::GUARD_READ == 0 {
+                            return false;
+                        }
+                        guarded = true;
+                    }
+                }
+                !guarded || self.is_clear(offset(from) as u32, bytes, false)
             })
     }
 
@@ -570,11 +665,55 @@ impl Code {
                 }
             }
             if self.regions[index].state == State::Matched && self.readable(index) {
+                // SAFETY: set for the burst that makes this call.
+                if let Some(found) = unsafe { self.found.as_mut() } {
+                    *found = region;
+                }
+                self.remember(pc, region);
                 return Some(self.regions[index].run);
             }
             node = next;
         }
         None
+    }
+
+    /// Let the C code find this again by itself.
+    fn remember(&mut self, pc: u32, region: u32) {
+        let prepared = &self.regions[region as usize];
+        let [(start, words)] = &prepared.region.spans[..] else {
+            return;
+        };
+        let (first_page, last_page) = (start >> 12, (start + 4 * words.len() as u32 - 1) >> 12);
+        if last_page - first_page < 2 {
+            self.ways[pc as usize / 4 % WAYS] = Way {
+                run: Some(prepared.run),
+                pc,
+                generation: self.generation,
+                first_page,
+                last_page,
+                region,
+            };
+        }
+    }
+
+    /// Credit a reference step at `pc` to the region that holds it. Returns
+    /// whether there is one.
+    fn stepped(&mut self, pc: u64, word: u32) -> bool {
+        let at = (pc as u32).wrapping_sub(0x8000_0000) as usize / 4;
+        let mut node = if pc as i32 as u64 == pc {
+            self.entries.get(at).copied().unwrap_or(0)
+        } else {
+            0
+        };
+        while node != 0 {
+            let Node { region, next } = self.nodes[node as usize - 1];
+            if self.regions[region as usize].state == State::Matched {
+                self.steps[region as usize][share::cause(word)] += 1;
+                return true;
+            }
+            node = next;
+        }
+        false
     }
 
     fn code_store(&mut self, physical: usize) {
@@ -588,6 +727,7 @@ impl Code {
             });
             if covers {
                 prepared.state = State::Stale;
+                self.generation += 1;
             }
         }
         // Every region here is now compared before use, which marks it again.
@@ -607,7 +747,11 @@ impl Code {
                     return;
                 }
                 for &index in &self.by_page[page] {
-                    self.regions[index as usize].state = State::Stale;
+                    let state = &mut self.regions[index as usize].state;
+                    if *state != State::Stale {
+                        *state = State::Stale;
+                        self.generation += 1;
+                    }
                 }
                 self.heat[page * PAGE / 4..(page + 1) * PAGE / 4].fill(0);
             }
@@ -638,6 +782,13 @@ unsafe extern "C" fn hot(code: *mut c_void, pc: u32) {
     unsafe { &mut *code.cast::<Code>() }.hot.push(pc);
 }
 
+unsafe extern "C" fn observe(with: *mut c_void, pc: u32, word: u32, call: u64) {
+    // SAFETY: the observed interpreter runs only with a pointer to the
+    // burst's own callback reference.
+    let observe = unsafe { &mut *with.cast::<&mut dyn FnMut(u32, u32, Option<u32>)>() };
+    observe(pc, word, (call != 0).then_some(call as u32));
+}
+
 unsafe extern "C" fn fill(with: *mut c_void, address: u32) -> u32 {
     // SAFETY: `burst` passes a pointer to the burst's own closure reference.
     let fill = unsafe { &mut *with.cast::<&mut dyn FnMut(u32) -> u32>() };
@@ -655,6 +806,7 @@ impl Hybrid {
             preparer,
             rsp_code,
             rsp_native: 0,
+            steps_outside: 0,
             options,
             countdown: 0,
         }
@@ -735,9 +887,17 @@ impl FlatEngine for Hybrid {
     fn burst(&mut self, burst: &mut FlatBurst<'_>) -> FlatExit {
         let ram_bytes = burst.ram.len();
         {
-            let code = self
-                .code
-                .get_or_insert_with(|| Box::new(Code::new(ram_bytes)));
+            let code = self.code.get_or_insert_with(|| {
+                let mut code = Box::new(Code::new(ram_bytes));
+                if let Some(from) = &self.options.functions {
+                    let (plan, functions) = native::load(from);
+                    code.plan = plan;
+                    for installed in functions {
+                        code.install(installed);
+                    }
+                }
+                code
+            });
             assert_eq!(code.ram_bytes, ram_bytes);
             code.ram = burst.ram.as_ptr();
             code.map = burst.map.as_ptr();
@@ -763,6 +923,8 @@ impl FlatEngine for Hybrid {
                 (*code).lines.as_ptr(),
             )
         };
+        let mut report = burst.observe.as_deref_mut();
+        let observed = report.is_some();
         let mut context = Ctx {
             r: burst.gpr.as_mut_ptr(),
             f: burst.fpr.as_mut_ptr(),
@@ -799,7 +961,8 @@ impl FlatEngine for Hybrid {
             entries,
             heat,
             ram_bytes: ram_bytes as u32,
-            learn: if self.preparer.is_some() && !self.options.rsp_only {
+            // Prepared code does not run while observed.
+            learn: if self.preparer.is_some() && !self.options.rsp_only && !observed {
                 LEARN_AFTER
             } else {
                 0
@@ -811,20 +974,49 @@ impl FlatEngine for Hybrid {
             interpreted: 0,
             native: 0,
             native_calls: 0,
+            stepped: 0,
+            // SAFETY: as above.
+            ran: unsafe { (*code).ran.as_mut_ptr() },
+            found: 0,
+            // SAFETY: as above.
+            ways: unsafe { (*code).ways.as_mut_ptr() },
+            // SAFETY: as above.
+            generation: unsafe { &raw const (*code).generation },
+            inexact_missing: burst.inexact_missing.into(),
+            inexact_reads: 0,
+            observe,
+            observe_with: report
+                .as_mut()
+                .map_or(std::ptr::null_mut(), |report| (&raw mut *report).cast()),
+            call: 0,
         };
         // The flag that generated code tests lives in the context.
         // SAFETY: `code` is live and `context` outlives the call below.
-        unsafe { (*code).stale = &raw mut context.stale };
+        unsafe {
+            (*code).stale = &raw mut context.stale;
+            (*code).found = &raw mut context.found;
+        }
         // SAFETY: every pointer above covers the ranges `sem.h` indexes: RDRAM
         // addresses come from map entries, which name only installed pages.
-        let exit = unsafe { hybrid_burst(&raw mut context, find) };
+        let exit = unsafe {
+            match (observed, burst.single) {
+                (false, false) => hybrid_burst(&raw mut context, find),
+                (false, true) => hybrid_single(&raw mut context),
+                (true, false) => hybrid_burst_observed(&raw mut context, find),
+                (true, true) => hybrid_single_observed(&raw mut context),
+            }
+        };
         burst.pc = context.pc;
         burst.left = context.left;
         burst.fills = context.fills;
         burst.data_fills = context.data_fills;
         burst.stalls = context.stalls;
+        burst.inexact_reads = context.inexact_reads;
         burst.slot = (context.slot != 0).then_some((context.branch_pc, context.resume_pc));
-        let counters = &mut self.code.as_mut().expect("created above").counters;
+        let code = self.code.as_mut().expect("created above");
+        code.found = std::ptr::null_mut();
+        let counters = &mut code.counters;
+        counters.stepped += context.stepped;
         counters.interpreted += context.interpreted;
         counters.native += context.native;
         counters.native_calls += context.native_calls;
@@ -856,6 +1048,14 @@ impl FlatEngine for Hybrid {
         if let Some(code) = &mut self.code {
             code.pages_written(pages);
         }
+    }
+
+    fn stepped(&mut self, pc: u64, word: u32) {
+        let inside = self
+            .code
+            .as_mut()
+            .is_some_and(|code| code.stepped(pc, word));
+        self.steps_outside += u64::from(!inside);
     }
 
     fn pass_polls(&self) -> bool {

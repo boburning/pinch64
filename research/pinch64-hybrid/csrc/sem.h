@@ -21,6 +21,7 @@ typedef int64_t s64;
 #define AI static inline __attribute__((always_inline))
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
 
+enum { WAYS = 8192 };
 enum { NO_READ = 1, NO_WRITE = 2, UNFILLED = 4 };
 // In a data cache record: the line was written since it was filled.
 enum { CHANGED = 1 << 30 };
@@ -28,6 +29,14 @@ enum { CHANGED = 1 << 30 };
 // for the refusal three bits below, so an exact test can lift it.
 enum { GUARD_READ = NO_READ << 3, GUARD_WRITE = NO_WRITE << 3 };
 enum { INTERPRET = 0, QUANTUM = 1, STEP = 2, IDLE = 3, NEXT = 4, PUBLISH = 5 };
+
+// A region that `find` found for PC, while `generation` is that of all code
+// and the CPU can read its pages.
+struct Ctx;
+typedef struct Way {
+  int (*run)(struct Ctx *);
+  u32 pc, generation, first_page, last_page, region;
+} Way;
 
 typedef struct Ctx {
   u64 *r;
@@ -71,7 +80,24 @@ typedef struct Ctx {
   // Set when an access must wait for deferred RDP output at `publish_at`.
   u32 publish, publish_at, publish_store;
   u64 interpreted, native, native_calls;
+  // Of `native`, what ran one instruction at a time.
+  u64 stepped;
+  // Instructions that each region ran, and the one that `find` found.
+  u64 *ran;
+  u32 found;
+  Way *ways;
+  // Changes with every change to what `find` can find.
+  const u32 *generation;
+  // Reads of FCSR while an Inexact that was kept out of it is missing.
+  u32 inexact_missing;
+  u64 inexact_reads;
+  // The observed interpreter only. `call` is `CALL` with the target while
+  // the word to retire next is a call that it took.
+  void (*observe)(void *, u32 pc, u32 word, u64 call);
+  void *observe_with;
+  u64 call;
 } Ctx;
+#define CALL (1ull << 32)
 
 AI u64 sx(u32 v) { return (u64)(s64)(s32)v; }
 AI u32 be32(const u8 *p) {
@@ -729,7 +755,11 @@ AI int fp_move(FIELDS) {
   switch (rs) {
     case 0: SETR(rt, sx(*fpr_word(c, rd))); return 1;
     case 1: SETR(rt, c->f[c->full ? rd : rd & ~1u]); return 1;
-    case 2: if (rd != 31) return 0; SETR(rt, sx(*c->fcsr)); return 1;
+    case 2:
+      if (rd != 31) return 0;
+      c->inexact_reads += c->inexact_missing;
+      SETR(rt, sx(*c->fcsr));
+      return 1;
     case 4: *fpr_word(c, rd) = (u32)b; return 1;
     case 5: c->f[c->full ? rd : rd & ~1u] = b; return 1;
     default: return 0;

@@ -186,10 +186,11 @@ mod tests {
     /// When `list` ends if its transfer is extended at each of `cuts`,
     /// less the time those extensions wait.
     fn finish(list: &[[u32; 2]], cuts: &[usize]) -> u64 {
-        let mut dp = Dpc {
-            output: RdpOutput::Host,
-            ..Dpc::default()
-        };
+        finish_on(Dpc::default(), list, cuts)
+    }
+
+    fn finish_on(mut dp: Dpc, list: &[[u32; 2]], cuts: &[usize]) -> u64 {
+        dp.output = RdpOutput::Host;
         let mut write = |register, value, tick| {
             let fetch = |at: u32, _| {
                 let [high, low] = list[at as usize / 8];
@@ -206,6 +207,57 @@ mod tests {
             write(4, cut as u32 * 8, 1 + 1_000 * i as u64);
         }
         dp.next_due().unwrap() - 1_000 * cuts.len() as u64
+    }
+
+    /// 16-bit one-cycle rows cost 322 sixteenths and 24 for each pixel, and
+    /// copy ones 320 and 13. So 32 rows of 32 pixels take 34,880 / 16 =
+    /// 2,180 ticks and 23,552 / 16 = 1,472. The triangle's row `n` is
+    /// `n + 1/2` pixels wide at its middle and draws each one it touches, so
+    /// 1 + 2 + ... + 32 = 528: 22,976 / 16 = 1,436.
+    #[cfg(feature = "flat-runtime")]
+    #[test]
+    fn a_contract_scales_drawing_outside_fill_cycle_only() {
+        const FILL: [u32; 2] = [0xef30_0000, 0];
+        const SYNC_FULL: [u32; 2] = [0xe900_0000, 0];
+        let square = &rectangle([0, 32], [0, 32])[..1];
+        let copied = &rectangle([0, 31], [0, 31])[..1];
+        let triangle = right_triangle(32);
+        let time = |percent, modes, shape: &[[u32; 2]]| {
+            let dp = || Dpc {
+                drawing_percent: percent,
+                ..Dpc::default()
+            };
+            let mut list = vec![RGBA16, SCREEN, modes];
+            list.extend(shape);
+            list.push(SYNC_FULL);
+            let full = finish_on(dp(), &list, &[]);
+            // The same commands, none of which draws.
+            let empty: Vec<_> = list
+                .iter()
+                .map(|&word| {
+                    if word == SCREEN {
+                        [0xed00_0000, 0]
+                    } else {
+                        word
+                    }
+                })
+                .collect();
+            full - finish_on(dp(), &empty, &[])
+        };
+        for (modes, shape, whole, half, third) in [
+            (OPAQUE, square, 2_180, 1_090, 719),
+            (COPY, copied, 1_472, 736, 486),
+            (OPAQUE, &triangle[..], 1_436, 718, 474),
+        ] {
+            assert_eq!(time(None, modes, shape), whole);
+            assert_eq!(time(Some(100), modes, shape), whole);
+            assert_eq!(time(Some(50), modes, shape), half);
+            assert_eq!(time(Some(33), modes, shape), third);
+            assert_eq!(time(Some(0), modes, shape), 0);
+        }
+        let filled = time(None, FILL, copied);
+        assert!(filled > 100, "{filled}");
+        assert_eq!(time(Some(0), FILL, copied), filled);
     }
 
     #[test]
