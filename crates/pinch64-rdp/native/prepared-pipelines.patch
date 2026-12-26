@@ -36,7 +36,7 @@
 +		pipeline_worker->discard_pending();
 +}
 +
-+// Pinch64: queue the pipelines that every native render pass needs, so that
++// Pinch64: queue the pipelines of an ordinary native render pass, so that
 +// the first one doesn't wait for them. Upscaled passes still build their own.
 +// The bindings don't take part in a pipeline, but its program and constants
 +// must be those of the dispatch. A difference costs only the head start.

@@ -950,11 +950,15 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   dispatches. A stale copy changes no picture and fails no test, but loses
   its head start. On pin updates, compare each copy with its dispatch. Then
   play one game at 1x in the headless runner, which prepares nothing, and in
-  the player, each with an empty driver cache and the same memory size.
-  Hashes of the `Stalled compile (compute, …)` lines before the headless
-  runner's first picture should be missing from the player's log, first of
-  all the slowest, which is the generic rasterizer. Remove the patch when
-  upstream can prepare these pipelines itself.
+  the player, each with an empty driver cache and the same memory size, on a
+  device that imports RDRAM and compiles specialized rasterizers in the
+  background. Compare the hashes of their `Stalled compile (compute, …)`
+  lines (5 ms or more) up to the first picture. The slowest, the generic
+  rasterizer, should be in the headless log only, and so should depth blend
+  and tile binning if they are slow enough to be logged. The VI's own
+  `extract_vram`, on the line before the first `graphics` one, stays in both.
+  A game that draws before the worker is done also logs prepared pipelines.
+  Remove the patch when upstream can prepare these pipelines itself.
 - **Host readback invalidation.** The pinned Granite allocator ignores the
   result of `vkInvalidateMappedMemoryRanges`. The
   [checked readback patch](../crates/pinch64-rdp/native/checked-readback.patch)
