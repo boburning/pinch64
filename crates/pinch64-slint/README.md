@@ -60,11 +60,16 @@ On the published packages, moving a copy and adopting a profile
 and updating from Preview 14 to 15 and back
 ([Windows](https://github.com/boburning/pinch64/issues/41#issuecomment-8073901049),
 [Linux](https://github.com/boburning/pinch64/issues/41#issuecomment-8071443141))
-worked. On [Windows Preview 15](https://github.com/boburning/pinch64/issues/41#issuecomment-8087213524)
+worked.
+
+On [Windows Preview 16](https://github.com/boburning/pinch64/issues/41#issuecomment-8104192951)
 an ordinary copy and a portable copy kept separate saves and Controller Paks
-while both were open. On that version, pause before switching windows. If
-the keyboard stops controlling the game on return, press Escape to pause
-and Escape again to resume.
+while both were open. In both launch orders, the game that resumed when the
+other window closed responded to the first fresh key. A game paused by
+the player stayed paused. On
+[Preview 15](https://github.com/boburning/pinch64/issues/41#issuecomment-8087213524),
+pause before switching windows. If the keyboard stops controlling the game
+on return, press Escape to pause and Escape again to resume.
 
 On a [full Windows memory drive](https://github.com/boburning/pinch64/issues/41#issuecomment-8092753205),
 the portable copy kept the previous saves and let us copy the latest

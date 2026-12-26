@@ -81,10 +81,13 @@ Close Pinch64 before you move the folder or copy it as a backup. Games, patches
 and cheat files inside it move along. Files outside it have to stay where they
 are. Deleting the folder deletes your saves too.
 
-On Windows we tested an ordinary copy and a portable copy open at the same
-time. Each kept its own saves. Pause before switching windows. In Preview 15
-the keyboard sometimes stopped controlling the game on return. If that
-happens during play, press Escape to pause, then Escape again to resume.
+On Windows with Preview 16, we ran an ordinary copy and a portable copy
+side by side. Each kept its own saves. When we closed either window, the
+keyboard worked in the other. A game we had paused stayed paused.
+
+If you use Preview 15, pause before switching windows. If the keyboard
+stops controlling the game when you return, press Escape to pause, then
+Escape again to resume.
 
 Moving was tested on one computer, including to another Windows drive.
 Moving between computers or between Windows and Linux is untested.

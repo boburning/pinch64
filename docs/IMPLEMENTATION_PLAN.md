@@ -798,11 +798,13 @@ uninstaller preserves user progress by default and offers data deletion separate
 
 **Player guide.** [#2041](https://github.com/boburning/pinch64/pull/2041)
 added portable mode to the guide. The owner dropped the clean Windows start
-as a condition for the guide. The PR proposed and reviewed publishing the
-instructions while two more Windows checks were open.
-[Ordinary and portable profiles](https://github.com/boburning/pinch64/issues/41#issuecomment-8086884248)
-kept separate progress on Windows Preview 15. Use deliberate pause and resume
-when switching windows until keyboard control on automatic return is verified.
+as a condition for the guide.
+
+[Windows Preview 16](https://github.com/boburning/pinch64/issues/41#issuecomment-8104192951)
+kept ordinary and portable progress separate. In both launch orders the
+returning game accepted fresh keys without a click or manual resume.
+A deliberate pause survived the switch. Keep the pause and resume
+workaround for [Preview 15](https://github.com/boburning/pinch64/issues/41#issuecomment-8087213524).
 On a [full Windows memory drive](https://github.com/boburning/pinch64/issues/41#issuecomment-8092753205),
 the Preview 15 ZIP protected both cartridge and Controller Pak saves,
 copied current progress to another drive and recovered after space was
