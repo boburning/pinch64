@@ -6138,6 +6138,14 @@ and returns a new owned copy of the pixels in the synchronous staging buffer.
 Frontend Vulkan images always use ordinary scanout. No reuse state enters
 the session snapshot.
 
+The standalone player instead submits the scanout and leaves the wait and
+copy to its event thread (`CartridgeSession::set_pending_pictures`). The
+session frame then stays empty and `take_pending_frame` hands the picture
+over. The scanout still reads the renderer's RDRAM after the call returns,
+so the next host access, rotation or scanout waits for its fence first. That
+wait also reports a lost device and halts the session. A renderer reads back
+every picture still in use before it is rebuilt or destroyed.
+
 After drawing, the host reads potentially written spans of the bound color and
 depth images, including the corresponding hidden RDRAM. Rectangle readback
 includes both edge rows after clipping to the scissor, including the lower

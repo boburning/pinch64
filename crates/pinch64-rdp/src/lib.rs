@@ -18,6 +18,7 @@ use std::{
 };
 
 mod ffi;
+mod pending;
 mod profile;
 
 pub use profile::{
@@ -25,6 +26,7 @@ pub use profile::{
 };
 
 pub use ffi::FrontendDevice;
+pub use pending::PendingScanout;
 
 /// SHA-256 of the native sources the renderer was compiled from, after the
 /// pinned patches: paraLLEl-RDP, Granite, Volk, the headers they include and
@@ -616,6 +618,7 @@ pub struct Rdp {
     // Allocated only for synchronous scanout. Each result owns its visible pixels.
     scanout_bytes: Vec<u8>,
     scanout_size: Option<(u32, u32)>,
+    outstanding: pending::Outstanding,
     scale: RenderScale,
     // Mirrors the native setting, which a rebuild keeps.
     vi_gamma_dither: bool,
@@ -864,6 +867,7 @@ impl Rdp {
             undelivered: false,
             scanout_bytes: Vec::new(),
             scanout_size: None,
+            outstanding: pending::Outstanding::default(),
             scale,
             vi_gamma_dither: true,
         })
@@ -876,6 +880,7 @@ impl Rdp {
     /// with an undelivered scanout. After an error the renderer is destroyed
     /// and only images taken with [`Self::retain_delivered_image`] remain.
     pub fn rebuild(mut self) -> Result<Self, RdpError> {
+        self.outstanding.settle();
         let owned = self.frontend.is_none();
         // Retained frontend images share the allocation, which stays put.
         if owned && (self.undelivered || Rc::strong_count(&self.rdram) != 1) {
@@ -904,7 +909,7 @@ impl Rdp {
         self.device = info.into();
         self.device.refused = refused;
         self.undelivered = false;
-        self.scanout_size = None;
+        self.forget_picture();
         Ok(self)
     }
 
@@ -1170,7 +1175,7 @@ impl Rdp {
     /// commands first and orders the scanout after their rendering on the GPU; the
     /// call returns the finished image.
     pub fn scanout(&mut self) -> Result<Scanout, RdpError> {
-        self.scanout_size = None;
+        self.forget_picture();
         let bytes = &mut self.scanout_bytes;
         let factor = self.scale.factor() as usize;
         bytes.resize(SCANOUT_CAPACITY * factor * factor, 0);
@@ -1186,6 +1191,42 @@ impl Rdp {
             )
         })?;
         Ok(self.copy_scanout(width, height))
+    }
+
+    /// Scans out as [`Self::scanout`] does and returns before the GPU finishes.
+    /// `None` when VI shows nothing. The next host access, scanout or frame
+    /// rotation waits for it, because it still reads RDRAM, and reports a
+    /// device that was lost under it.
+    pub fn scanout_pending(&mut self) -> Result<Option<PendingScanout>, RdpError> {
+        self.forget_picture();
+        let mut raw = std::ptr::null_mut();
+        let (mut width, mut height) = (0, 0);
+        // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
+        check(unsafe {
+            ffi::p64_rdp_scanout_pending(self.raw.as_ptr(), &mut raw, &mut width, &mut height)
+        })?;
+        // SAFETY: the shim returned this new scanout with its size, and `Drop`
+        // settles it before the renderer goes.
+        Ok(NonNull::new(raw).map(|raw| unsafe { self.outstanding.submit(raw, width, height) }))
+    }
+
+    /// Repeat the last visible [`Self::scanout_pending`] under the conditions
+    /// of [`Self::repeat_scanout`].
+    pub fn repeat_scanout_pending(&mut self) -> Result<PendingScanout, RdpError> {
+        let latest = self.outstanding.latest().ok_or(RdpError::InvalidArgument)?;
+        if let Some(error) = latest.failure() {
+            return Err(error);
+        }
+        // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
+        let status = unsafe { ffi::p64_rdp_repeat_scanout(self.raw.as_ptr()) };
+        check(status).inspect_err(|_| self.outstanding.forget_latest())?;
+        Ok(latest)
+    }
+
+    /// No later field can repeat the last picture.
+    fn forget_picture(&mut self) {
+        self.scanout_size = None;
+        self.outstanding.forget_latest();
     }
 
     fn copy_scanout(&mut self, width: u32, height: u32) -> Scanout {
@@ -1205,7 +1246,7 @@ impl Rdp {
     /// instead of host memory, and submits the work to the queue. `None` when
     /// VI shows nothing. The image replaces an undelivered previous one.
     pub fn scanout_image(&mut self) -> Result<Option<ScanoutImage>, RdpError> {
-        self.scanout_size = None;
+        self.forget_picture();
         let mut image = ffi::Image::default();
         self.undelivered = false;
         // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
@@ -1220,7 +1261,7 @@ impl Rdp {
     /// scanouts continue exactly as if this one had been shown. Discards an
     /// undelivered image.
     pub fn skip_scanout(&mut self) -> Result<(), RdpError> {
-        self.scanout_size = None;
+        self.forget_picture();
         self.undelivered = false;
         // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
         check(unsafe { ffi::p64_rdp_skip_scanout(self.raw.as_ptr()) })
@@ -1256,6 +1297,7 @@ impl Rdp {
 
 impl Drop for Rdp {
     fn drop(&mut self) {
+        self.outstanding.settle();
         // SAFETY: `raw` came from `p64_rdp_create` and is destroyed once. Destruction
         // waits for all GPU and coherency work before `rdram` is freed.
         unsafe { ffi::p64_rdp_destroy(self.raw.as_ptr()) }
@@ -1786,6 +1828,91 @@ mod frontend_device_tests {
             picture(&mut rdp) == fresh,
             "a rebuilt processor draws differently"
         );
+    }
+
+    #[test]
+    fn a_pending_scanout_matches_a_waited_one_from_any_thread() {
+        let mut waited = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+        let mut pending = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+        let mut expected = Vec::new();
+        let mut pictures = Vec::new();
+        // VI history remembers a blank field, so only the second shows nothing.
+        let mut blank = 0;
+        for color in [0x07c1, 0xf801, 0, 0, 0xf801, 0x003f] {
+            for rdp in [&mut waited, &mut pending] {
+                draw_and_show(rdp);
+                rdp.command(&[0x3700_0000, color << 16 | color]).unwrap();
+                rdp.command(&[0x364f_c3bc, 0]).unwrap();
+                rdp.command(&[0x2900_0000, 0]).unwrap();
+                if color == 0 {
+                    rdp.set_vi_register(ViRegister::Control, 0).unwrap();
+                }
+            }
+            let picture = waited.scanout().unwrap();
+            let submitted = pending.scanout_pending().unwrap();
+            assert_eq!(submitted.is_none(), picture.rgba.is_empty());
+            blank += u32::from(submitted.is_none());
+            if let Some(submitted) = submitted {
+                assert_eq!(
+                    (submitted.width(), submitted.height()),
+                    (picture.width, picture.height)
+                );
+                expected.push(picture);
+                pictures.push(submitted);
+            }
+            assert_eq!(
+                pending.continuation().unwrap().to_words(),
+                waited.continuation().unwrap().to_words()
+            );
+        }
+        assert_eq!(blank, 1);
+        // An unfinished picture can be discarded, and only the latest visible
+        // one repeats.
+        drop(pending.scanout_pending().unwrap().unwrap());
+        expected.push(waited.scanout().unwrap());
+        pictures.push(pending.repeat_scanout_pending().unwrap());
+        assert_eq!(pending.repeat_scanout(), Err(RdpError::InvalidArgument));
+        pending.skip_scanout().unwrap();
+        assert_eq!(
+            pending.repeat_scanout_pending().err(),
+            Some(RdpError::InvalidArgument)
+        );
+
+        // One thread reads while this one keeps drawing and then drops the
+        // renderer with pictures unread.
+        let reader = std::thread::spawn(move || {
+            pictures
+                .into_iter()
+                .map(|picture| picture.finish().unwrap())
+                .collect::<Vec<_>>()
+        });
+        for _ in 0..4 {
+            draw_and_show(&mut pending);
+            pending.skip_scanout().unwrap();
+        }
+        let last = pending.scanout_pending().unwrap().unwrap();
+        drop(pending);
+        draw_and_show(&mut waited);
+        assert!(last.finish().unwrap() == waited.scanout().unwrap());
+        assert!(reader.join().unwrap() == expected);
+    }
+
+    #[test]
+    fn a_device_lost_under_a_pending_scanout_stops_the_renderer() {
+        let mut rdp = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+        draw_and_show(&mut rdp);
+        rdp.scanout_pending().unwrap().unwrap();
+        // SAFETY: `raw` is live.
+        unsafe { ffi::p64_rdp_fail_pending_scanout(rdp.raw.as_ptr()) };
+        assert!(rdp.rdram().is_err());
+        assert!(rdp.hidden_rdram().is_err());
+        assert!(rdp.rotate_frame_context().is_err());
+        assert!(rdp.repeat_scanout_pending().is_err());
+        assert!(rdp.scanout_pending().is_err());
+        assert!(rdp.scanout().is_err());
+        assert!(rdp.scanout_image().is_err());
+        assert!(rdp.skip_scanout().is_err());
+        assert!(rdp.tmem().is_err());
     }
 
     #[test]

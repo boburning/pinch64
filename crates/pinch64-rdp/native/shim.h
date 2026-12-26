@@ -304,6 +304,22 @@ int p64_rdp_pass_budget_stats(const p64_rdp *rdp, uint64_t *passes, uint64_t *ro
 // width * height RGBA8 pixels when `capacity` bytes suffice.
 int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity, unsigned *width, unsigned *height);
 
+// A submitted scanout whose pixels the GPU may still be writing.
+typedef struct p64_rdp_pending_scanout p64_rdp_pending_scanout;
+// Submits the scanout of p64_rdp_scanout and returns without waiting for it.
+// `out` is null and the size zero when VI shows nothing. The next host access,
+// scanout or frame rotation on this renderer waits for it first and fails if
+// the device was lost. The caller frees every pending scanout before it
+// destroys the renderer.
+int p64_rdp_scanout_pending(p64_rdp *rdp, p64_rdp_pending_scanout **out, unsigned *width, unsigned *height);
+// Waits for a pending scanout and copies its pixels, as p64_rdp_scanout does.
+// This and the free may run on any thread, one call at a time per scanout,
+// while another thread uses the renderer.
+int p64_rdp_read_pending_scanout(p64_rdp_pending_scanout *pending, uint8_t *out_rgba, size_t capacity);
+void p64_rdp_free_pending_scanout(p64_rdp_pending_scanout *pending);
+// Test hook. The next wait for the latest pending scanout fails.
+void p64_rdp_fail_pending_scanout(p64_rdp *rdp);
+
 // A scanout image the renderer owns, in VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
 // on the renderer's queue family. Handles are Vulkan non-dispatchable handles.
 struct p64_rdp_image

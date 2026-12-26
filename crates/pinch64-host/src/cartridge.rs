@@ -69,7 +69,7 @@ use crate::render::{RenderError, Renderer};
 #[cfg(feature = "rdp")]
 use pinch64_core::RdpStateRecord;
 #[cfg(feature = "rdp")]
-use pinch64_rdp::{Continuation, RdpDevice, Scanout, ScanoutImage};
+use pinch64_rdp::{Continuation, PendingScanout, RdpDevice, Scanout, ScanoutImage};
 
 #[cfg(all(test, feature = "rdp"))]
 mod frontend_tests;
@@ -1005,6 +1005,8 @@ pub struct CartridgeSession {
     /// Host policy: whether field starts produce pictures.
     #[cfg(feature = "rdp")]
     pictures: bool,
+    #[cfg(feature = "rdp")]
+    pending_pictures: bool,
     /// The player's active cheats, never empty.
     cheats: Option<Cheats>,
     /// Whether codes have started in this boot: whether a request boundary
@@ -1142,6 +1144,8 @@ impl CartridgeSession {
             native_rsp: native_rsp_default(),
             #[cfg(feature = "rdp")]
             pictures: true,
+            #[cfg(feature = "rdp")]
+            pending_pictures: false,
             cheats: None,
             cheats_started: false,
             gameshark_button: false,
@@ -2536,7 +2540,7 @@ impl CartridgeSession {
     /// wait for its RDRAM effects, and each field start is scanned out. Returns
     /// `false`, dropping the renderer, if one is attached, the RDP is in use, or
     /// its RDRAM size does not match the session's Expansion Pak choice.
-    pub fn attach_renderer(&mut self, renderer: Renderer) -> bool {
+    pub fn attach_renderer(&mut self, mut renderer: Renderer) -> bool {
         if self.renderer_attached()
             || renderer.rdram_bytes() != self.renderer_rdram_bytes()
             || !self.machine.set_rdp_output(pinch64_core::RdpOutput::Host)
@@ -2546,6 +2550,7 @@ impl CartridgeSession {
         self.render_device = Some(renderer.device().clone());
         self.render_scale = renderer.rdp().scale();
         self.vi_gamma_dither = renderer.rdp().vi_gamma_dither();
+        renderer.set_pending_pictures(self.pending_pictures);
         self.renderer = Some(renderer);
         true
     }
@@ -2554,7 +2559,21 @@ impl CartridgeSession {
     /// policy the attached one had.
     fn install_renderer(&mut self, mut renderer: Renderer) {
         renderer.set_vi_gamma_dither(self.vi_gamma_dither);
+        renderer.set_pending_pictures(self.pending_pictures);
         self.renderer = Some(renderer);
+    }
+
+    /// Whether later field starts return before the GPU has finished their
+    /// picture. Off by default. [`Self::take_pending_frame`] then hands the
+    /// picture to a thread that can wait for it, [`Self::take_frame`] waits
+    /// for it, and [`Self::frame`] stays empty. The guest and the pixels are
+    /// the same either way. A frontend's device never waits, so there this
+    /// changes nothing.
+    pub fn set_pending_pictures(&mut self, on: bool) {
+        self.pending_pictures = on;
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_pending_pictures(on);
+        }
     }
 
     /// The renderer's image of the latest field start, if any.
@@ -2573,6 +2592,16 @@ impl CartridgeSession {
             renderer.take_frame()
         } else {
             self.renderer_recovery.as_mut()?.frame.take()
+        }
+    }
+
+    /// Move out the latest scanout without waiting for its pixels.
+    pub fn take_pending_frame(&mut self) -> Option<PendingScanout> {
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.take_pending_frame()
+        } else {
+            let frame = self.renderer_recovery.as_mut()?.frame.take()?;
+            Some(frame.into())
         }
     }
 }

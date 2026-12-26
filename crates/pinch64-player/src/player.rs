@@ -19,8 +19,8 @@ use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::save_migration::Profile;
 use pinch64_host::{
     ButtonLatch, CapabilityFailure, CartridgeField, CartridgeSession, DeviceProfile,
-    LaunchHardware, LaunchPlan, PaceDecision, Pacer, PakNote, PakSpace, RdpDevice, RdpError,
-    RenderScale, Renderer, WorkBudget, pace_for, pak_directory,
+    LaunchHardware, LaunchPlan, PaceDecision, Pacer, PakNote, PakSpace, PendingScanout, RdpDevice,
+    RdpError, RenderScale, Renderer, WorkBudget, pace_for, pak_directory,
 };
 use pinch64_room::Code as RoomCode;
 use pinch64_sdl::display::Settings as DisplaySettings;
@@ -877,15 +877,30 @@ pub struct Frame {
 
 impl Frame {
     /// The picture of the field that `session` ran last, if it has one.
-    fn take(session: &mut CartridgeSession) -> Option<Self> {
+    fn take(session: &mut CartridgeSession) -> Option<PendingScanout> {
         session
-            .take_frame()
-            .filter(|frame| frame.width > 0 && frame.height > 0)
-            .map(|frame| Self {
+            .take_pending_frame()
+            .filter(|frame| frame.width() > 0 && frame.height() > 0)
+    }
+}
+
+impl FrameUpdate {
+    /// Wait for the GPU to finish `frame` if it is still at work.
+    fn finish(frame: Option<PendingScanout>) -> Self {
+        match frame.map(PendingScanout::finish) {
+            None => Self::Clear,
+            Some(Ok(frame)) => Self::Replace(Frame {
                 width: frame.width,
                 height: frame.height,
                 pixels: frame.rgba,
-            })
+            }),
+            Some(Err(error)) => {
+                // The worker waits for the same scanout before its next one
+                // and halts the session if the device was lost.
+                report_error!("read a picture: {error}");
+                Self::Unchanged
+            }
+        }
     }
 }
 
@@ -1079,7 +1094,7 @@ struct Output {
     run_ticks: u64,
     /// Whether a VI field has started since `run_ticks`.
     pictured: bool,
-    frame: Option<Frame>,
+    frame: Option<PendingScanout>,
     frame_changed: bool,
     archive_labels: Arc<[String]>,
     /// Frame advance, only meaningful while [`Phase::Playing`].
@@ -2505,10 +2520,11 @@ impl Player {
         self.exchange.audio.snapshot()
     }
 
-    /// Consume at most one frame. Only the event thread services SDL, on a
+    /// Consume at most one frame, waiting here instead of on the worker if
+    /// the GPU is still finishing it. Only the event thread services SDL, on a
     /// device tick. Worker wakeups can pull without waiting for that tick.
     pub fn observe(&mut self, service_io: bool) -> Observation {
-        let (mut view, rumble_motors) = {
+        let (mut view, rumble_motors, frame) = {
             let mut output = self.exchange.observation();
             if self.worker.as_ref().is_some_and(JoinHandle::is_finished)
                 && output.problem != Problem::Worker
@@ -2579,14 +2595,7 @@ impl Player {
                 (None, None)
             };
             let (guest, work) = output.work_budget.last_window().unwrap_or_default();
-            let frame = if std::mem::take(&mut output.frame_changed) {
-                output
-                    .frame
-                    .take()
-                    .map_or(FrameUpdate::Clear, FrameUpdate::Replace)
-            } else {
-                FrameUpdate::Unchanged
-            };
+            let frame = std::mem::take(&mut output.frame_changed).then(|| output.frame.take());
             (
                 Observation {
                     revision: Revision {
@@ -2690,7 +2699,7 @@ impl Player {
                     copy_target: output.copy_target,
                     guest_ticks: output.guest_ticks,
                     picture: output.picture(),
-                    frame,
+                    frame: FrameUpdate::Unchanged,
                     hold: output.hold.filter(|_| output.phase == Phase::Playing),
                     pak_run: output.pak_run && output.phase == Phase::Playing,
                     fast_forward: output
@@ -2701,8 +2710,13 @@ impl Player {
                     room: output.room.clone(),
                 },
                 output.rumble_motors,
+                frame,
             )
         };
+        // Wait outside the lock, so that the worker can go on.
+        if let Some(frame) = frame {
+            view.frame = FrameUpdate::finish(frame);
+        }
         let (phase, pending, presence) = (view.phase, view.pending, view.presence);
         if phase == Phase::Home
             && pending != Pending::Opening
@@ -3798,6 +3812,7 @@ impl Active {
                 _ => failure,
             }
         })?;
+        session.set_pending_pictures(true);
         if !session.attach_renderer(renderer) {
             return Err(failure);
         }
@@ -7338,11 +7353,14 @@ mod tests {
     fn renderer_halt_clears_worker_pressure_without_retiring_the_frame() {
         let mut output = Output {
             phase: Phase::Paused,
-            frame: Some(Frame {
-                width: 1,
-                height: 1,
-                pixels: vec![[0; 4]],
-            }),
+            frame: Some(
+                pinch64_host::Scanout {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![[0; 4]],
+                }
+                .into(),
+            ),
             ..Output::default()
         };
         for _ in 0..3 {
