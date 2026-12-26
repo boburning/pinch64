@@ -143,22 +143,27 @@ even if it couldn't load. To keep your old states, pause and open
 Use **Save state** in an **Empty** slot. If all five are full, save in the
 game until you're ready to replace a state.
 
-If a save fails, pause and keep the game open. Forcing it to exit can
-lose pending writes. Under **Check saves**, choose **Review save problem…**
-to see which files need attention. If another window is using the profile,
-close it normally. Keep both copies if the data differs.
+If saving needs attention, pause and keep the game open. Forcing it to
+exit can lose pending writes. If the pause menu says **Check saves**,
+choose **Review save problem…** to see which files need attention. If
+another window is using the profile, close it normally. Keep both copies
+if the data differs.
 
 If the profile drive is full, choose **Back**. To keep a separate copy
 on another drive, open **Game progress…** and choose **Copy saves…** if
-offered. Check that the copy succeeded. It keeps completed N64 cartridge
-saves and installed Controller Paks. Game Boy saves and cartridge clocks
-are excluded. Your profile stays unchanged.
+offered. Check that the copy succeeded. The copy includes only completed
+writes to the N64 cartridge and installed Controller Paks. A game can save
+in several parts, so even a successful copy can hold an incomplete save.
+Game Boy saves and cartridge clocks are excluded. Your profile stays
+unchanged.
 
 Free space on the profile drive without moving or renaming profile files.
-Return to the pause menu and choose **Retry save and end**. If you see
-**End session…** instead, the cartridge is still saving. Resume and let
-it finish before ending the game. During solo play, Pinch64 retries
-automatically.
+If the game was saving or you're unsure, choose **Resume** if available,
+let the game finish and pause again. Do this even if **Retry save and end**
+is already offered. Confirming **End session…** during a cartridge write
+loses that unfinished write. During solo play, Pinch64 retries automatically.
+If the save problem remains after the game finishes saving, choose
+**Retry save and end**.
 
 **Open N64 files with Pinch64** on Home adds it to your file manager for .z64,
 .n64 and .v64 files. Another application that opens them now stays the default,
