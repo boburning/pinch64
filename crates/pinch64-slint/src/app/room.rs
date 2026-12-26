@@ -2166,6 +2166,64 @@ mod tests {
     }
 
     #[test]
+    fn every_question_has_its_own_time_to_read_the_code() {
+        let rig = Rig::new();
+        let ask = |code: &str| {
+            rig.ui.set_room(RoomPanelView {
+                step: RoomStep::Hosting,
+                invitation: INVITE.into(),
+                nearby: true,
+                code: code.into(),
+                ..RoomPanelView::default()
+            });
+        };
+        let wait = |time| i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(time));
+        let enabled = || rig.find("Let them in").unwrap().accessible_enabled();
+        rig.ui
+            .window()
+            .set_size(slint::LogicalSize::new(420., 300.));
+        ask("");
+        settle();
+        // The second code comes as the time of the first one ends.
+        ask("123 456");
+        wait(1);
+        wait(690);
+        ask("654 321");
+        wait(16);
+        assert_eq!(enabled(), Some(false));
+        wait(600);
+        assert_eq!(enabled(), Some(false));
+        wait(700);
+        wait(700);
+        assert_eq!(enabled(), Some(true));
+        // The same code after a while is a new question.
+        ask("");
+        wait(16);
+        ask("654 321");
+        wait(16);
+        assert_eq!(enabled(), Some(false));
+        // Scrolling holds it up only once.
+        let scroll = |delta_y| {
+            rig.ui
+                .window()
+                .dispatch_event(WindowEvent::PointerScrolled {
+                    position: slint::LogicalPosition::new(200., 150.),
+                    delta_x: 0.,
+                    delta_y,
+                });
+        };
+        let place = || rig.find("654 321").map(|it| it.absolute_position().y);
+        let top = place();
+        for _ in 0..15 {
+            scroll(-20.);
+            wait(100);
+        }
+        assert_ne!(place(), top);
+        assert_eq!(enabled(), Some(true));
+        rig.finish();
+    }
+
+    #[test]
     fn a_guest_can_try_the_same_invitation_again() {
         let rig = Rig::new();
         rig.press("Play with another player…");

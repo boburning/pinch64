@@ -321,6 +321,8 @@ export component RoomPanel inherits Frame {
     private property <bool> settled;
     changed waiting-code => {
         self.settled = self.waiting-code == "";
+        // The last wait can have ended just now, with this code already here.
+        root.seen = "";
         if (!self.settled) {
             scroll.content-y = 0;
             root.returned = "";
