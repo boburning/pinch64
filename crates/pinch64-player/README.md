@@ -203,7 +203,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
 | `gamepads-<digest>.bin` | The digital input bindings of one game, on every port, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
-| `toggles.bin` | Buttons that toggle on each port. |
+| `toggles.bin` | Buttons that toggle, or repeat while held, on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys, the gamepad Back shortcuts, whether a game goes on in the background, and whether rewind is on and its key. |
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
 | `display.bin` | How the window draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, and television lines. |
@@ -259,8 +259,11 @@ saved accessory, and a game's port choices cannot select it.
   uses them, and the 56 source bytes of `P64PAD`. [Center and travel
   measurements](src/player/stick_center.rs) follow a connected device
   until disconnection, SDL remapping or game exit.
-- [Toggle settings](../pinch64-sdl/src/toggles.rs) use `P64TGL` version 1
-  and a little-endian 16-bit button mask for each of the four ports.
+- [Toggle settings](../pinch64-sdl/src/toggles.rs) use `P64TGL` version 2
+  and a little-endian 16-bit button mask for each of the four ports, first
+  for the buttons that toggle and then for those that repeat. No button is in
+  both. Version 1 had only the toggles and still loads. An older build can't
+  read version 2, uses no toggles and leaves the file.
 - [Window settings](../pinch64-sdl/src/window.rs) use `P64WIN` version 1,
   nonzero little-endian 16-bit client width and height in logical pixels
   and one maximized byte (0 or 1). The desktop fits the size to the

@@ -122,6 +122,20 @@ Feature: Play and navigate with a keyboard or gamepads
       And pausing or leaving the game picture lets go of every toggle
 
     @implemented
+    Scenario: Hold a button instead of tapping it
+      Given I set A as a button that repeats on controller 1
+      When I hold A
+      Then the game sees A pressed again and again
+      And it sees the first press at once
+      And letting go of A ends it
+
+    @implemented @edge
+    Scenario: A button that repeats while playing with another player
+      Given I set A as a button that repeats on controller 1
+      When I hold A in a game with another player
+      Then the game sees A held
+
+    @implemented
     Scenario: Restore the defaults
       Given I changed game keys, speed keys and hotkeys
       When I choose "Reset all keys"

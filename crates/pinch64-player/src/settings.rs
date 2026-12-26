@@ -300,18 +300,31 @@ impl Player {
 
     /// The controller buttons that toggle on `port`, as a button mask.
     pub fn toggle_mask(&self, port: usize) -> Option<u16> {
-        self.toggles().0.get(port).copied()
+        self.toggles().toggles.get(port).copied()
     }
 
-    /// Save which buttons toggle on one port. When the file is replaced,
-    /// every latched button is released, on every port. On acceptance, wait
-    /// for Observation::edit_result before another edit.
-    pub fn change_toggles(&mut self, profile: &Path, port: usize, mask: u16) -> bool {
+    /// The controller buttons that press again and again while held on
+    /// `port`, as a button mask. A room treats them as ordinary buttons.
+    pub fn repeat_mask(&self, port: usize) -> Option<u16> {
+        self.toggles().repeats.get(port).copied()
+    }
+
+    /// Save which buttons toggle and which repeat on one port. No button can
+    /// do both. When the file is replaced, every latched button is released,
+    /// on every port. On acceptance, wait for Observation::edit_result before
+    /// another edit.
+    pub fn change_toggles(
+        &mut self,
+        profile: &Path,
+        port: usize,
+        toggles: u16,
+        repeats: u16,
+    ) -> bool {
         if !self.can_edit_bindings() {
             return false;
         }
         let old = self.toggles();
-        let Some(next) = old.with(port, mask) else {
+        let Some(next) = old.with(port, toggles, repeats) else {
             return false;
         };
         self.queue_settings(profile, Change::Toggles { old, next })

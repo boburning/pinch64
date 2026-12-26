@@ -460,13 +460,13 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
         index,
         key: "3".into(),
     };
-    let mut toggled = vec![false; 14];
-    toggled[7] = true;
-    toggled[13] = true;
+    let mut modes = vec![PressMode::Hold; 14];
+    modes[7] = PressMode::Toggle;
+    modes[13] = PressMode::Repeat;
     pads.moved_count = 0;
     pads.port = 3;
-    pads.toggled = ModelRc::new(VecModel::from(toggled));
-    pads.toggle_count = 2;
+    pads.press_modes = ModelRc::new(VecModel::from(modes));
+    pads.assisted_count = 2;
     pads.page = GamepadPage::Controls;
     pads.commands = ModelRc::new(VecModel::from(vec![command(GamepadAction::OpenToggles, 3)]));
     ui.set_gamepads(pads.clone());

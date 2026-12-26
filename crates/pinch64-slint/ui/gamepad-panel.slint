@@ -16,6 +16,8 @@ export enum GamepadStatus {
     incomplete, canceled, saving, shortcut-saved, toggles-saved, not-together,
     own-buttons, shared-buttons,
 }
+// How a held N64 button reaches the game.
+export enum PressMode { hold, toggle, repeat }
 export struct GamepadCommand {
     key: string,
     action: GamepadAction,
@@ -58,9 +60,10 @@ export struct GamepadView {
     binding: int,
     sources: [int],
     used-by: [int],
-    // Which N64 buttons toggle on this port, in action order.
-    toggled: [bool],
-    toggle-count: int,
+    // How each N64 button works on this port, in action order, and how many
+    // don't work as ordinary buttons.
+    press-modes: [PressMode],
+    assisted-count: int,
     has-stick: bool,
     centered: bool,
     measured: bool,
@@ -242,12 +245,14 @@ export component GamepadPanel inherits Rectangle {
                 : @tr("N64 {} · {}", root.actions[index], root.inputs[root.gamepads.sources[index]]);
         }
         if (action == GamepadAction.toggle) {
-            return root.gamepads.toggled[index] ? @tr("N64 {} · Toggles", root.actions[index])
+            let mode = root.gamepads.press-modes[index];
+            return mode == PressMode.toggle ? @tr("N64 {} · Toggles", root.actions[index])
+                : mode == PressMode.repeat ? @tr("N64 {} · Repeats", root.actions[index])
                 : @tr("N64 {} · Hold", root.actions[index]);
         }
         if (action == GamepadAction.open-toggles) {
-            return root.gamepads.toggle-count == 0 ? @tr("Toggle buttons · None")
-                : @tr("Toggle buttons · {n} button" | "Toggle buttons · {n} buttons" % root.gamepads.toggle-count);
+            return root.gamepads.assisted-count == 0 ? @tr("Toggle and repeat buttons · None")
+                : @tr("Toggle and repeat buttons · {n} button" | "Toggle and repeat buttons · {n} buttons" % root.gamepads.assisted-count);
         }
         if (action == GamepadAction.bind) {
             let owner = root.gamepads.used-by[index];
@@ -278,7 +283,7 @@ export component GamepadPanel inherits Rectangle {
             : action == GamepadAction.clear-travel ? @tr("Clear left stick travel correction")
             : action == GamepadAction.button-scope
                 ? (root.gamepads.own-buttons ? @tr("Buttons · This game") : @tr("Buttons · Every game"))
-            : action == GamepadAction.clear-toggles ? @tr("Hold every button again")
+            : action == GamepadAction.clear-toggles ? @tr("Make every button ordinary again")
             : @tr("Apply measurement");
     }
 
@@ -306,12 +311,12 @@ export component GamepadPanel inherits Rectangle {
             ? (root.gamepads.own-buttons
                 ? @tr("Restore the default buttons for controller {} in this game? Everything else will stay the same, and so will the buttons for every other game.", root.gamepads.port + 1)
                 : root.gamepads.port == 0
-                ? @tr("Restore the default buttons for controller 1? Stick settings, toggle buttons, Back shortcuts and the other controllers will stay the same.")
-                : @tr("Restore the default buttons for controller {}? Stick settings, toggle buttons and the other controllers will stay the same.", root.gamepads.port + 1))
+                ? @tr("Restore the default buttons for controller 1? Stick settings, toggle and repeat buttons, Back shortcuts and the other controllers will stay the same.")
+                : @tr("Restore the default buttons for controller {}? Stick settings, toggle and repeat buttons and the other controllers will stay the same.", root.gamepads.port + 1))
             : root.page == GamepadPage.toggles
             ? (root.gamepads.port == 0
-                ? @tr("A toggle button stays pressed after one press and lets go on the next, so you don’t have to hold it. This applies to the keyboard and gamepad on controller 1. Pausing or leaving the game picture lets go of every toggle.")
-                : @tr("A toggle button stays pressed after one press and lets go on the next, so you don’t have to hold it. This applies to controller {}. Pausing or leaving the game picture lets go of every toggle.", root.gamepads.port + 1))
+                ? @tr("Choose a button to change how it works. This applies to the keyboard and gamepad on controller 1. A button that toggles stays pressed after one press and lets go on the next. A button that repeats is pressed again and again while you hold it, but not while you play with another player. Pausing or leaving the game picture lets go of every toggle.")
+                : @tr("Choose a button to change how it works. This applies to controller {}. A button that toggles stays pressed after one press and lets go on the next. A button that repeats is pressed again and again while you hold it, but not while you play with another player. Pausing or leaving the game picture lets go of every toggle.", root.gamepads.port + 1))
             : root.page == GamepadPage.travel
             ? @tr("Slowly move the left stick in a full circle along the outside edge. Then apply the measurement.")
             : @tr("Buttons, dead zone and full tilt are saved per port. Increase the dead zone for drift. Reduce the travel for full tilt if the stick falls short.");
@@ -346,7 +351,7 @@ export component GamepadPanel inherits Rectangle {
             : result == GamepadStatus.own-buttons ? @tr("This game now has its own buttons, on every controller.")
             : result == GamepadStatus.shared-buttons ? @tr("This game uses the buttons for every game. Its own are kept.")
             : result == GamepadStatus.not-together ? @tr("You can’t edit controls while you play with another player.")
-            : result == GamepadStatus.toggles-saved ? @tr("Toggle buttons saved.")
+            : result == GamepadStatus.toggles-saved ? @tr("Toggle and repeat buttons saved.")
             : result == GamepadStatus.restored ? @tr("Default buttons restored.")
             : result == GamepadStatus.range-saved ? @tr("Stick settings saved.")
             : result == GamepadStatus.centered ? @tr("Left stick center captured.")
@@ -458,7 +463,7 @@ export component GamepadPanel inherits Rectangle {
                         color: Theme.error;
                     }
                     if root.gamepads.toggle-warning && (root.page == GamepadPage.controls || root.page == GamepadPage.toggles) : Explanation {
-                        text: @tr("Using no toggle buttons. Check toggles.bin in the profile folder.");
+                        text: @tr("Using no toggle or repeat buttons. Check toggles.bin in the profile folder.");
                         color: Theme.error;
                     }
                     if root.gamepads.speed-warning && root.page == GamepadPage.controls && root.gamepads.port == 0 : Explanation {
