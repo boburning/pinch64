@@ -1912,6 +1912,7 @@ mod frontend_device_tests {
             std::thread::spawn(move || while busy.strong_count() > 0 {});
         }
         let mut rdp = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+        eprintln!("{}", rdp.device());
         draw_and_show(&mut rdp);
         let draw = |rdp: &mut Rdp, color: u32| {
             rdp.command(&[0x3700_0000, color << 16 | color]).unwrap();

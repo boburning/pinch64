@@ -97,7 +97,7 @@ jobs:
                      "crates/pinch64-player/src/progress.rs", "crates/pinch64-slint/ui/keyboard-panel.slint"):
             with self.subTest(name=name):
                 selected = pr.selected([name])
-                self.assertEqual(selected[session], 30)
+                self.assertEqual(selected[session], 45)
                 self.assertNotIn(player, selected)
         self.assertNotIn(session, pr.selected(["site/style.css", "crates/pinch64-slint/ui/gamepad-panel.slint"]))
         # The library control and manifest from #1826 exercise both routes.
