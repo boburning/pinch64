@@ -918,6 +918,7 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
         let opened = Opened {
             active: flash_guest(profile, 0xff),
             game_ports: None,
+            game_ports_problem: None,
             game_display: GameDisplay::load(profile, digest),
             double_refused: true,
             game_buttons: GameButtons::load(profile, digest),
@@ -1029,6 +1030,105 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
 }
 
 #[test]
+fn a_game_whose_saved_paks_are_unusable_can_follow_the_profile_again() {
+    let scratch = Scratch::new("repair-ports");
+    let profile = &scratch.0;
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
+    let digest = [7; 32];
+    let play = |player: &mut Player| {
+        let (game_ports, game_ports_problem) = load_game_ports(profile, digest);
+        let opened = Opened {
+            active: flash_guest(profile, 0xff),
+            game_ports,
+            game_ports_problem,
+            game_display: GameDisplay::default(),
+            double_refused: false,
+            game_buttons: GameButtons::default(),
+            cheats: None,
+        };
+        let mut output = player.exchange.output.lock().unwrap();
+        opened.publish(&mut output);
+        output.phase = Phase::Paused;
+        output.save_digest = digest;
+        // The card in the game now, which a repair leaves alone.
+        output.cards[0] = 3;
+    };
+    let settle = |player: &mut Player, accepted: bool, expected| {
+        assert!(accepted);
+        wake.recv_timeout(Duration::from_secs(10)).unwrap();
+        let view = player.observe(false);
+        assert_eq!(view.edit_result, Some(expected));
+        view
+    };
+    assert!(!player.repair_game_ports(profile), "no game");
+    play(&mut player);
+    assert!(!player.repair_game_ports(profile), "nothing to repair");
+
+    let rumble = GameChoice::Pak(Some(PakPreference::Manual(PakChoice::Rumble)));
+    let path = profile.join(format!("ports-{}.bin", "07".repeat(32)));
+    // The newest record of this build, cut short, is damaged. It named card 3.
+    let mut cut = b"P64PRT\x04".to_vec();
+    cut.extend(digest);
+    cut.extend([3, 3, 3, 3, 8]);
+    for (bytes, problem, kept) in [
+        (cut, Unusable::Damaged, "unusable"),
+        (
+            b"P64PRT\x05 and more".to_vec(),
+            Unusable::Newer,
+            "unusable-2",
+        ),
+    ] {
+        fs::write(&path, &bytes).unwrap();
+        play(&mut player);
+        let view = player.observe(false);
+        assert_eq!(view.game_settings_problem, Some(problem));
+        assert!(view.game_settings.is_none() && view.next_ports.is_none());
+        assert!(!player.save_game_port(profile, 0, rumble));
+
+        let accepted = player.repair_game_ports(profile);
+        let view = settle(&mut player, accepted, EditResult::Saved);
+        assert_eq!(view.game_settings_problem, None);
+        assert_eq!(view.game_settings, Some(GamePorts::default().into()));
+        assert!(view.next_ports.is_some());
+        assert_eq!(view.cards[0], 3);
+        assert_eq!(fs::read(path.with_extension(kept)).unwrap(), bytes);
+        assert!(!path.exists());
+        assert!(!player.repair_game_ports(profile), "only once");
+
+        // Its own choices can be saved again, and the next launch has them.
+        let accepted = player.save_game_port(profile, 0, rumble);
+        settle(&mut player, accepted, EditResult::Saved);
+        play(&mut player);
+        assert_eq!(player.observe(false).game_settings.unwrap().paks[0], rumble);
+    }
+
+    // Another window repaired it first, and the game has choices again.
+    let good = fs::read(&path).unwrap();
+    fs::write(&path, b"damaged").unwrap();
+    play(&mut player);
+    fs::write(&path, &good).unwrap();
+    let accepted = player.repair_game_ports(profile);
+    let view = settle(&mut player, accepted, EditResult::Failed);
+    assert_eq!(view.game_settings_problem, Some(Unusable::Damaged));
+    assert!(view.game_settings.is_none() && view.next_ports.is_none());
+    assert_eq!(fs::read(&path).unwrap(), good);
+
+    // Nothing says what a file has that can't be read at all.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    play(&mut player);
+    let view = player.observe(false);
+    assert_eq!(view.game_settings_problem, Some(Unusable::Unread));
+    assert!(!player.repair_game_ports(profile));
+    assert!(path.is_dir());
+    player.finish().unwrap();
+}
+
+#[test]
 fn a_game_keeps_its_own_buttons_apart_from_the_shared_ones() {
     let scratch = Scratch::new("game-buttons");
     let profile = &scratch.0;
@@ -1042,6 +1142,7 @@ fn a_game_keeps_its_own_buttons_apart_from_the_shared_ones() {
         let opened = Opened {
             active: flash_guest(profile, 0xff),
             game_ports: None,
+            game_ports_problem: None,
             game_display: GameDisplay::default(),
             double_refused: false,
             game_buttons: GameButtons::load(profile, digest),
@@ -2618,6 +2719,7 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
     let opened = Opened {
         active: boot(&scratch.0, "count.z64", counting_game()),
         game_ports: None,
+        game_ports_problem: None,
         game_display: GameDisplay::default(),
         double_refused: false,
         game_buttons: GameButtons::default(),
@@ -2652,6 +2754,7 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
     let opened = Opened {
         active: boot(&scratch.0, "count.z64", counting_game()),
         game_ports: None,
+        game_ports_problem: None,
         game_display: GameDisplay::default(),
         double_refused: false,
         game_buttons: GameButtons::default(),
@@ -3629,6 +3732,7 @@ fn opened(active: Active) -> Opened {
     Opened {
         active,
         game_ports: None,
+        game_ports_problem: None,
         game_display: GameDisplay::default(),
         double_refused: false,
         game_buttons: GameButtons::default(),

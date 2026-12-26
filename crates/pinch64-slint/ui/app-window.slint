@@ -13,8 +13,8 @@ export { LibraryAction, LibraryStatus, LibraryView, PictureState }
 import { FolderAction, FolderPanel, FolderStatus, FolderView } from "folder-panel.slint";
 export { FolderAction, FolderStatus, FolderView }
 import { PakPanel } from "pak-panel.slint";
-import { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
-export { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
+import { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupFault, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
+export { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupFault, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
 import { SessionPanel } from "session-panel.slint";
 import { SaveDetails, SaveMessages } from "save-details.slint";
 export { SaveMessages }
@@ -102,7 +102,7 @@ export global PlayerMessages {
     out property <string> save-size: @tr("The cartridge save has the wrong size. If it’s short, leave it in place and use Game setup → Import cartridge save… with a verified copy. Keep an oversized file safe outside the profile before importing.");
     out property <string> missing-card: @tr("The saved card is missing. In Game setup, choose Restore previous card… to recover a copy or No accessory to play without it.");
     out property <string> card-conflict: @tr("Two controllers request the same card. Choose No accessory on one port in Game setup, then edit this game’s settings while paused.");
-    out property <string> unreadable-card-binding: @tr("Couldn’t read this game’s controller settings. In Game setup, choose No accessory or select Controller Pak again to use the card matching that port.");
+    out property <string> unreadable-card-binding: @tr("Couldn’t read this game’s controller settings. In Game setup, choose No accessory or select Controller Pak again to use the card matching that port. Then open the game, pause it and look in Game setup for a way to repair the settings.");
     out property <string> buffered-eeprom-unavailable: @tr("Buffered EEPROM requires a game declaring 4 or 16 Kbit EEPROM. Open the game normally to use standard saves.");
     out property <string> game-card-unavailable: @tr("This game’s Controller Pak may be missing, damaged or in use. End other sessions using it. In Game setup, choose Restore previous card… for an earlier copy or No accessory to play without it.");
     out property <string> game-card-drive-full: @tr("There’s not enough space for this game’s Controller Pak. Free space on the profile drive and open the game again.");

@@ -5,19 +5,22 @@ import { SearchField } from "search-field.slint";
 import { Theme } from "theme.slint";
 import { CardMessages, CardReceipt, CardStatus } from "card-receipt.slint";
 
-export enum SetupPage { closed, overview, memory, connection, accessory, cards, cheats, paks, slot }
+export enum SetupPage { closed, overview, memory, connection, accessory, cards, cheats, paks, slot, repair }
 export enum SetupAction {
     back, memory, connection, accessory, choose, pause, defaults, save, clear, cards, create-card, import-cards,
     import-save, restore-card, open-patched, open-cheats, open-paused, open-buffered, game-boy, cheat, cheat-game, cheat-list,
     inspect, next-note, change-pak, remember, wait-idle, open-profile,
+    ask-repair, confirm-repair,
 }
 export enum SetupChoice {
     inherit, auto, standard, expansion, connected, empty, no-pak, controller, rumble, game-card, transfer, numbered
 }
 export enum SetupStatus {
     ready, saving, changed, saved-defaults, saved-game, overridden, failed, unsynced, unavailable, cleared, reset,
-    choosing, picker-failed, changing, pak-result,
+    choosing, picker-failed, changing, pak-result, repaired, repair-unconfirmed, not-repaired,
 }
+/// Why the game's own connections and Paks need a repair.
+export enum SetupFault { none, damaged, newer }
 export struct SetupPort {
     mode: SetupChoice,
     pak: SetupChoice,
@@ -82,7 +85,10 @@ export struct SetupView {
     page: SetupPage,
     game: bool,
     readable: bool,
+    /// The game's own connections and Paks can be used. If they can't and
+    /// there is no fault to repair, their file couldn't be opened at all.
     available: bool,
+    fault: SetupFault,
     uncertain: bool,
     return-focus: bool,
     focus: SetupAction,
@@ -211,6 +217,7 @@ export component SetupPanel inherits FocusScope {
     private property <bool> overview: setup.page == SetupPage.overview;
     private property <bool> defaults-unreadable: root.overview && !root.setup.game && !root.setup.readable;
     private property <bool> memory: setup.page == SetupPage.memory;
+    private property <bool> repair: setup.page == SetupPage.repair;
     private property <bool> connection: setup.page == SetupPage.connection;
     // Only the Game Boy chooser started on this page reports here.
     private property <bool> game-boy-pick: setup.page == SetupPage.accessory
@@ -259,6 +266,9 @@ export component SetupPanel inherits FocusScope {
             : root.setup.uncertain ? @tr("Couldn’t save. Showing earlier settings. Check the profile folder and reopen the game.")
             : status == SetupStatus.failed ? @tr("Couldn’t save. Check the profile folder. If another window changed the defaults, restart the player.")
             : status == SetupStatus.unsynced ? @tr("Settings updated. Storage could not confirm the save. Check your settings next time.")
+            : status == SetupStatus.repaired ? @tr("Repaired. {}", root.repaired-effect)
+            : status == SetupStatus.repair-unconfirmed ? @tr("Repaired, but storage could not confirm it. Check this page next time. {}", root.repaired-effect)
+            : status == SetupStatus.not-repaired ? @tr("Couldn’t repair the settings, so nothing changed. Close other Pinch64 windows, check the profile folder and try again. If that doesn’t help, end the game and open it again.")
             : status == SetupStatus.choosing ? @tr("Choose a file in the picker.")
             : status == SetupStatus.picker-failed ? @tr("Couldn’t open the file chooser. Try again.")
             : status == SetupStatus.unavailable ? @tr("That choice is no longer available.")
@@ -295,10 +305,18 @@ export component SetupPanel inherits FocusScope {
             : @tr("Turn on the cheats you want from {}, then choose the game.", root.setup.cheat-file);
     }
 
+    private property <string> unavailable: root.setup.fault == SetupFault.damaged ? @tr("This game’s saved connections and Paks are damaged. Repair them to change the ones below.")
+        : root.setup.fault == SetupFault.newer ? @tr("A newer version of Pinch64 saved this game’s connections and Paks. Repair them to change the ones below.")
+        : @tr("Couldn’t read the settings for this game. Check the profile folder before editing.");
+    private property <string> repaired-effect: @tr("This game follows the profile, or your choices on Home while this window is open. If it used a Controller Pak, choose that card again: Auto for the game’s own card, Controller Pak for the card with the controller’s number, or insert another one in Paks… and save the choice.");
+    private property <string> repair-effect: @tr("If it used a Controller Pak, choose that card again or it may not find its progress. The file stays in the profile folder under another name. Saves and cards don’t change.");
     private property <bool> can-start: root.setup.unnamed || root.setup.cheats-on > 0;
 
     pure function hint() -> string {
-        return root.memory ? @tr("Auto uses 8 MB unless the game declares it does not use the Expansion Pak.")
+        return root.repair ? (root.setup.fault == SetupFault.newer
+                ? @tr("A newer version of Pinch64 saved this game’s connections and Paks. To keep using them, cancel and update Pinch64. Otherwise the game will follow the profile here and in the newer version. {}", root.repair-effect)
+                : @tr("This game’s saved connections and Paks are damaged. The game will follow the profile, and you can choose its own again. {}", root.repair-effect))
+            : root.memory ? @tr("Auto uses 8 MB unless the game declares it does not use the Expansion Pak.")
             : root.connection ? @tr("Auto uses the keyboard on port 1 and assigned gamepads. Connected keeps the controller present. Empty disconnects the controller and its Pak.")
             : root.setup.game ? @tr("Auto uses a verified accessory. Without one, controller 1 gets the game’s own card if progress can’t go on the cartridge, or else a Rumble Pak if the game is known to use one. Controller Pak uses the matching numbered card. Empty ports use no Pak.")
             : @tr("Auto uses a verified accessory. Without one, controller 1 gets the game’s own card if progress can’t go on the cartridge, or else a Rumble Pak if the game is known to use one. Controller Pak uses the matching numbered card. Empty ports use no Pak. A Transfer Pak lasts for this window; its Game Boy save stays in the profile’s gameboy folder.");
@@ -361,6 +379,7 @@ export component SetupPanel inherits FocusScope {
                 : root.overview ? (root.setup.game ? @tr("Next launch of this game") : @tr("Game setup"))
                 : root.cards ? @tr("Controller Pak files")
                 : root.cheats ? (root.setup.live ? @tr("Cheats") : @tr("Choose cheats"))
+                : root.repair ? @tr("Repair this game’s setup?")
                 : root.memory ? @tr("Console memory")
                 : root.connection ? @tr("Controller {} connection", root.seat + 1)
                 : @tr("Controller {} accessory", root.seat + 1);
@@ -410,7 +429,7 @@ export component SetupPanel inherits FocusScope {
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.import-cards, 0, SetupChoice.auto, token); }
                 }
-                if !root.overview && !root.cards && !root.cheats && root.setup.game : Setting {
+                if !root.overview && !root.cards && !root.cheats && !root.repair && root.setup.game : Setting {
                     enabled: !root.busy;
                     text: @tr("Use profile");
                     viewport: root.viewport;
@@ -418,7 +437,7 @@ export component SetupPanel inherits FocusScope {
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.choose, root.seat, SetupChoice.inherit, token); }
                 }
-                for value in root.overview || root.cards || root.cheats ? [] : root.options : Setting {
+                for value in root.overview || root.cards || root.cheats || root.repair ? [] : root.options : Setting {
                     enabled: !root.busy;
                     text: value == SetupChoice.auto && root.setup.game && !root.connection
                         ? root.automatic(root.setup.ports[root.seat].automatic)
@@ -427,6 +446,15 @@ export component SetupPanel inherits FocusScope {
                     reveal(top, size) => { root.reveal(top, size); }
                     key: root.setup.key;
                     clicked(token) => { root.action(SetupAction.choose, root.seat, value, token); }
+                }
+                if root.repair : Setting {
+                    enabled: !root.busy;
+                    text: @tr("Use the profile’s setup");
+                    viewport: root.viewport;
+                    accessible-description: message.text;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.confirm-repair, 0, SetupChoice.auto, token); }
                 }
                 if root.cheats && !root.setup.live : Setting {
                     enabled: !root.busy && root.can-start;
@@ -515,8 +543,18 @@ export component SetupPanel inherits FocusScope {
                     color: Theme.error;
                 }
                 if root.overview && !root.setup.available : Detail {
-                    text: @tr("Couldn’t read the settings for this game. Check the profile folder before editing.");
+                    text: root.unavailable;
                     color: Theme.error;
+                }
+                if root.overview && root.setup.fault != SetupFault.none : Setting {
+                    enabled: !root.busy;
+                    text: @tr("Repair this game’s setup…");
+                    preferred: root.focus-target == SetupAction.ask-repair;
+                    viewport: root.viewport;
+                    accessible-description: root.unavailable;
+                    reveal(top, size) => { root.reveal(top, size); }
+                    key: root.setup.key;
+                    clicked(token) => { root.action(SetupAction.ask-repair, 0, SetupChoice.auto, token); }
                 }
                 if root.overview && root.setup.conflict > 0 : Detail {
                     text: @tr("Card {} is set for controllers {} and {}. Change one Pak before reopening.", root.setup.conflict, root.setup.first, root.setup.second);
@@ -725,7 +763,7 @@ export component SetupPanel inherits FocusScope {
         }
         bottom := Setting {
             enabled: !root.busy;
-            text: root.overview ? @tr("Done") : @tr("Back");
+            text: root.overview ? @tr("Done") : root.repair ? @tr("Cancel") : @tr("Back");
             accessible-description: message.text;
             preferred: root.focus-target == SetupAction.back;
             key: root.setup.key;
@@ -740,6 +778,9 @@ export component SetupPanel inherits FocusScope {
             || root.setup.status == SetupStatus.saved-defaults
             || root.setup.status == SetupStatus.saved-game
             || root.setup.status == SetupStatus.overridden
+            || root.setup.status == SetupStatus.repaired
+            || root.setup.status == SetupStatus.repair-unconfirmed
+            || root.setup.status == SetupStatus.not-repaired
             || root.setup.status == SetupStatus.unavailable)) ? root.setup.key : "";
     // Re-enabling Save after a worker reply must not take focus
     // back from Done, regardless of callback order.

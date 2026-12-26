@@ -75,7 +75,7 @@ fn run(program: &str, folder: &Path) -> io::Result<()> {
 }
 
 #[cfg(all(test, slint_inspection))]
-mod tests {
+pub(super) mod tests {
     use std::time::{Duration, Instant};
 
     use i_slint_backend_testing::ElementHandle;
@@ -86,7 +86,7 @@ mod tests {
     use crate::startup::Startup;
     use crate::{AppWindow, SetupPage, SetupStatus};
 
-    fn connect(
+    pub fn connect(
         profile: &std::path::Path,
         portable: bool,
         game: Option<std::path::PathBuf>,
@@ -112,7 +112,7 @@ mod tests {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(320));
     }
 
-    fn press(ui: &AppWindow, label: &str) -> String {
+    pub fn press(ui: &AppWindow, label: &str) -> String {
         let mut row = ElementHandle::find_by_accessible_label(ui, label)
             .filter(|row| row.accessible_enabled() == Some(true));
         let row = row.next().unwrap_or_else(|| panic!("no {label}"));
