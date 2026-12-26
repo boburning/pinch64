@@ -2126,6 +2126,7 @@ fn television_lines_darken_the_gaps_of_the_shown_lines() {
         (1, 0, 960., 4),
         (2, 0, 960., 4),
         (1, 4, 880., 4),
+        (1, 0, 480., 2),
         (1, 0, 460., 0),
     ] {
         ui.window().set_size(LogicalSize::new(400., height));
@@ -2163,9 +2164,11 @@ fn television_lines_darken_the_gaps_of_the_shown_lines() {
             continue;
         }
         for line in strong.chunks(tall) {
-            assert_eq!(line, &strong[..tall], "{fields} {crop}%");
+            assert!(
+                line[0] < 140 && line[tall / 2] > 210,
+                "{fields} {crop}% {line:?}"
+            );
         }
-        assert!(strong[0] < 140 && strong[1] > 210, "{:?}", &strong[..tall]);
     }
 }
 

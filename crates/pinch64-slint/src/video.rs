@@ -28,24 +28,31 @@ pub fn convert(frame: Frame) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
 
 /// The dark gaps between the lines of a television picture, to draw over a
 /// picture of `lines` lines that is `height` screen pixels tall. One column
-/// serves the whole width. Empty if a line gets fewer than two pixels, where
-/// gaps would only show as wide bands.
+/// serves the whole width. Empty if a line gets fewer than two and a half
+/// pixels, where the gaps would fade in and out down the picture. Exactly two
+/// are fine too, with every other row dark.
 pub fn line_gaps(height: i32, lines: i32, strength: TelevisionLines) -> Image {
     let darkness = match strength {
         TelevisionLines::Off => return Image::default(),
         TelevisionLines::Light => 0.3,
         TelevisionLines::Strong => 0.6,
     };
-    if lines <= 0 || height / 2 < lines || height > 16_384 {
+    if lines <= 0 || height > 16_384 {
+        return Image::default();
+    }
+    if height != 2 * lines && 2 * height < 5 * lines {
         return Image::default();
     }
     let mut gaps = SharedPixelBuffer::<Rgba8Pixel>::new(1, height as u32);
     // The darkness follows a cosine that peaks between two lines. Each pixel
-    // takes its average, so lines that aren't whole pixels tall stay even.
+    // takes its average, so lines that aren't whole pixels tall stay even. The
+    // first pixel is centered on a peak: two pixels for each line that share a
+    // peak instead would be equally dark.
     let step = f64::from(lines) / f64::from(height);
-    let integral = |pixel: usize| (TAU * step * pixel as f64).sin() / (TAU * step);
+    let integral = |edge: f64| (TAU * step * edge).sin() / (TAU * step);
     for (at, pixel) in gaps.make_mut_slice().iter_mut().enumerate() {
-        let gap = (1. + integral(at + 1) - integral(at)) / 2.;
+        let center = at as f64;
+        let gap = (1. + integral(center + 0.5) - integral(center - 0.5)) / 2.;
         pixel.a = (255. * darkness * gap).round() as u8;
     }
     Image::from_rgba8(gaps)
@@ -67,16 +74,32 @@ mod tests {
             assert!(column.as_slice().iter().all(black));
             column.as_slice().iter().map(|pixel| pixel.a).collect()
         };
-        // Four pixels for each line: the middle two stay brighter.
+        // Four pixels for each line: the third is its middle.
         let strong = gaps(960, 240, Strong);
-        assert!(strong.chunks(4).all(|line| line == &strong[..4]));
-        assert!(strong[0] == strong[3] && strong[1] == strong[2]);
-        assert!(strong[0] > 120 && strong[1] < 40, "{:?}", &strong[..4]);
+        assert!(strong.chunks(4).all(|line| {
+            line[0] > 130
+                && (70..85).contains(&line[1])
+                && line[2] < 20
+                && (70..85).contains(&line[3])
+        }));
         let light = gaps(960, 240, Light);
-        assert!(light[0] > light[1] && light[0] < strong[0]);
-        // Any height darkens every stretch of ten lines by the same amount.
-        for (height, lines) in [(480, 240), (690, 240), (1080, 220), (2160, 288)] {
+        assert!(light[0] > light[2] && light[0] < strong[0]);
+        // Every line shows its gap, and every stretch of ten lines is equally
+        // dark, at any height that has gaps.
+        for (height, lines) in [
+            (480, 240),
+            (576, 288),
+            (600, 240),
+            (623, 240),
+            (720, 240),
+            (1080, 220),
+            (2160, 288),
+        ] {
             let gaps = gaps(height, lines, Strong);
+            for line in gaps.windows((height as usize).div_ceil(lines as usize)) {
+                let (min, max) = (line.iter().min().unwrap(), line.iter().max().unwrap());
+                assert!(max - min > 50, "{height} {lines} {line:?}");
+            }
             let part = height as usize * 10 / lines as usize;
             for part in gaps.chunks_exact(part) {
                 let sum: u32 = part.iter().map(|&a| u32::from(a)).sum();
@@ -87,6 +110,8 @@ mod tests {
         for (height, lines, strength) in [
             (960, 240, Off),
             (479, 240, Strong),
+            (481, 240, Strong),
+            (599, 240, Strong),
             (0, 0, Strong),
             (0, 240, Strong),
             (960, 0, Strong),

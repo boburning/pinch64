@@ -149,8 +149,8 @@ Feature: Change speed, picture and capture without changing the game
     @implemented @edge
     Scenario: The picture is too small for television lines
       Given "Television lines" is "Strong"
-      When a line of the game has fewer than two screen pixels
-      Then the picture has no gaps
+      When a line of the game has fewer than two and a half screen pixels, and not exactly two
+      Then the picture has no gaps and is not darker
 
     @implemented
     Scenario: Keep picture choices for one game

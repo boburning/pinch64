@@ -698,6 +698,7 @@ export component AppWindow inherits Window {
                         height: 100%;
                         source: root.line-gaps(round(self.height / 1phx), picture.source-clip-height / picture.fields, root.screen.lines);
                         image-fit: fill;
+                        accessible-role: none;
                     }
                 }
                 game-scope := FocusScope {

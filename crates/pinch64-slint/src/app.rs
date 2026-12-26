@@ -1355,7 +1355,7 @@ impl Desktop {
         }
     }
 
-    /// Whether the picture size, crop and scaling can change: no row is
+    /// Whether the picture rows other than their scope can change: no row is
     /// being saved, and their file could be read. That is the game's own if
     /// it has one, or else the shared one.
     fn display_editable(&self) -> bool {

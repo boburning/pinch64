@@ -615,9 +615,10 @@ You can see the effect behind the menu.
   the window always draws hard edges and some lines can be a pixel taller.
 - **Television lines.** **Light** or **Strong** darkens the gaps between the
   game's lines, as many televisions did, and the whole picture with them.
-  It is **Off** by default. The gaps are most even with Whole multiple. A
-  picture with fewer than two screen pixels for each line, such as one lower
-  than 480 pixels for a 240-line game, shows none.
+  It is **Off** by default. The gaps are most even with Whole multiple. They
+  need two and a half screen pixels for each line, such as a picture 600
+  pixels tall for a 240-line game, or exactly two. Between and below those
+  sizes the picture shows no gaps and is not darkened.
 
 They are saved in the profile at once and apply to every game. To keep other
 choices for one game, set **Picture settings** to **This game** first. It starts
