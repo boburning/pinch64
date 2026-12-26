@@ -6,6 +6,7 @@
 //! from which it is due, in ticks, and what to do.
 //!
 //! ```text
+//! cargo build --release -p pinch64-player --features hybrid --example play_script
 //! play_script GAME PROFILE SCHEDULE [expansion] [pak] [card=FILE]
 //! ```
 
@@ -133,7 +134,10 @@ fn main() {
                     let seen = act(&mut player, action);
                     // The player keeps newer progress: the rest of the line
                     // has nothing to go on from.
-                    if seen.state_result == StateResult::ProtectProgress {
+                    if matches!(
+                        seen.state_result,
+                        StateResult::ProtectProgress | StateResult::ProtectControllerPak
+                    ) {
                         break;
                     }
                     assert_eq!(seen.state_result, result);
