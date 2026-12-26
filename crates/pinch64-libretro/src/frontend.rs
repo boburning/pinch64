@@ -667,7 +667,8 @@ impl PakRequest {
                     "unverified Controller Pak, leaving slot empty"
                 }
                 PakChoice::Empty => "no recommendation, leaving slot empty",
-                PakChoice::Memory => "Controller Pak for saving",
+                // At load the frontend has not supplied the save file yet.
+                PakChoice::Memory => "Controller Pak recommended for saving",
                 PakChoice::Transfer | PakChoice::EmptyTransfer | PakChoice::Bio(_) => continue,
             };
             let message = std::ffi::CString::new(format!(
@@ -902,10 +903,12 @@ fn auto_card_warning(
     digest: [u8; 32],
     card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES],
 ) -> Option<&'static CStr> {
+    // Put the result first and the precaution beside it. A plain RetroArch
+    // overlay can clip both the right edge and everything below line one.
     if !host::AutoPak::can_mount_card(digest, card) {
-        Some(c"Auto skipped an unverified Controller Pak. Back up your save. The game may erase saves or format the card.")
+        Some(c"Pak slot empty. Back up your save.\nAuto skipped an unverified Controller Pak. The game may erase saves or format the card.")
     } else if host::AutoPak::has_save_note_collision(digest, card) {
-        Some(c"Auto left the controller 1 Pak slot empty. Saving could replace another FREEDOOM note. Back up your save before selecting memory.")
+        Some(c"Pak slot empty. Back up your save.\nAuto skipped controller 1's card. Saving with memory selected could replace another FREEDOOM note.")
     } else {
         None
     }
@@ -945,13 +948,13 @@ fn check_auto_state_card(
     if !usable {
         return Err(StateRefusal {
             detail: "Auto blocked a state with an unverified Controller Pak ID, allocation or game note".into(),
-            notice: c"State not loaded. The game could erase saves or format this Controller Pak. Back up your save before choosing memory and resetting.",
+            notice: c"No load (Pak)\nThe game could erase saves or format this Controller Pak. Back up your save before choosing memory and resetting.",
         });
     }
     if host::AutoPak::has_save_note_collision(digest, card) {
         return Err(StateRefusal {
             detail: "Auto blocked a state whose Controller Pak contains a conflicting FREEDOOM note".into(),
-            notice: c"State not loaded. Saving could replace another FREEDOOM note. Back up your save before choosing memory and resetting.",
+            notice: c"No load (Pak)\nSaving could replace another FREEDOOM note. Back up your save before choosing memory and resetting.",
         });
     }
     Ok(())
@@ -1080,7 +1083,7 @@ impl StateRefusal {
     fn other(detail: impl ToString) -> Self {
         Self {
             detail: detail.to_string(),
-            notice: c"Pinch64: a save state was not loaded.",
+            notice: c"No load (state)\nCheck the log for the reason.",
         }
     }
 }
@@ -1665,7 +1668,7 @@ impl Cartridge {
                 (PakChoice::Empty, None) => return Some(warning),
                 (PakChoice::Memory, _) => {
                     return Some(
-                        c"Controller Pak inserted manually. The game may erase saves on this card.",
+                        c"Saves at risk\nController Pak inserted manually. The game may erase saves on this card.",
                     );
                 }
                 _ => {}
@@ -4600,10 +4603,13 @@ mod tests {
         let warning = |card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES]| {
             auto_card_warning(sha256, card).unwrap().to_str().unwrap()
         };
+        assert!(warning(&card).starts_with("Pak slot empty. Back up your save."));
         assert!(warning(&card).contains("FREEDOOM"));
         assert!(check_auto_state_card([0; 32], &card, false).is_ok());
         let refusal = check_auto_state_card(sha256, &card, false).unwrap_err();
-        assert!(refusal.notice.to_bytes().starts_with(b"State not loaded"));
+        let text = refusal.notice.to_str().unwrap();
+        assert_eq!(text.lines().next(), Some("No load (Pak)"));
+        assert!(text.contains("FREEDOOM") && text.contains("Back up"));
         card[0x318] = 0;
         card[0x300..0x304].copy_from_slice(b"\0\0\0A");
         assert_eq!(auto_card_warning(sha256, &card), None);
@@ -4617,7 +4623,9 @@ mod tests {
         card[0x201] ^= 1;
         assert!(check_auto_state_card([0; 32], &card, false).is_ok());
         let refusal = check_auto_state_card(sha256, &card, false).unwrap_err();
-        assert!(refusal.notice.to_str().unwrap().contains("format"));
+        let text = refusal.notice.to_str().unwrap();
+        assert_eq!(text.lines().next(), Some("No load (Pak)"));
+        assert!(text.contains("format") && text.contains("Back up"));
     }
 
     #[test]
@@ -4640,13 +4648,9 @@ mod tests {
             assert_eq!(cart.pak[0], choice);
             assert!(!cart.auto_cards[0]);
             if choice == Memory {
-                assert!(
-                    notice
-                        .unwrap()
-                        .to_str()
-                        .unwrap()
-                        .contains("inserted manually")
-                );
+                let warning = notice.unwrap().to_str().unwrap();
+                assert_eq!(warning.lines().next(), Some("Saves at risk"));
+                assert!(warning.contains("inserted manually"));
                 assert_eq!(cart.session.controller_pak(), Some(damaged.as_ref()));
             } else {
                 assert_eq!(notice, None);

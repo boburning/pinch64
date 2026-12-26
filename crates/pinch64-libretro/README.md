@@ -446,7 +446,8 @@ which warnings you see.
 Save protection names the affected save (cartridge, Controller Pak,
 Game Boy, 64DD disk or SD card) or the cartridge clock. Pinch64 can
 also flag a cheat mismatch or warn that loading the state's Controller
-Pak could damage saves. Some refusals give only a generic warning.
+Pak could damage saves. **No load (state)** is the general refusal.
+A small RetroArch window may show only the first line of the warning.
 
 Reported runahead, rollback and managed loads neither request nor clear
 this warning.
@@ -460,11 +461,17 @@ Free64Doom v0.23 and Doom 64 (US revision 0) can change a damaged card
 before your first input. Auto checks the actual card supplied by the
 frontend on first use and reset. An unverified card or conflicting note
 leaves the slot empty. These checks also apply if the frontend cannot
-supply a valid Pak option. Keep a backup of the whole save file.
+supply a valid Pak option.
 
 For any other game on Auto, the card needs an intact ID and at least one
 checksummed allocation table, since a game can repair one from the other.
 Otherwise the slot stays empty, because the game could format the card.
+
+**Pak slot empty** means the game cannot save to that card. Back up the
+whole save file before changing the Pak setting. Inserting the card
+manually can put the saves on it at risk. The initial Auto recommendation
+in the log comes before the card check. Look for `Paks 1-4 active` to see
+which slots actually have a card.
 
 * **Free64Doom** can format a damaged card at startup and replace the
   first note whose name starts with FREEDOOM when you save. Auto skips

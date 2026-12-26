@@ -2496,11 +2496,11 @@ fn refused_states_warn_once_on_visible_play() {
         if !extended {
             assert!(notices[1].details.is_none());
         }
-        assert!(
-            notices
-                .iter()
-                .all(|n| n.text.contains("state was not loaded"))
-        );
+        // A small RetroArch window can show only the start of the first line.
+        for notice in notices {
+            assert_eq!(notice.text.lines().next(), Some("No load (state)"));
+            assert!(notice.text.contains("log"));
+        }
         for speculative in 1..=4 {
             *STATE_CONTEXT.lock().unwrap() = Some(speculative);
             assert!(!unserialize(&[0]));
@@ -3435,6 +3435,29 @@ fn auto_gives_a_game_without_a_save_the_first_card() {
         core.0.reset();
         core.0.run(RUNS);
         assert_eq!(core.0.save_ram()[PAK_COUNTER], expected);
+    }
+}
+
+#[test]
+fn auto_warns_that_the_pak_slot_is_empty_before_giving_recovery_advice() {
+    for extended in [true, false] {
+        let mut core = load_with_pak(Some(c"auto"), &pak_counter());
+        capture_state_notices(extended);
+        core.0.save_ram()[PAK].fill(0);
+        let original = core.0.save_ram().to_vec();
+        core.0.run(RUNS);
+        assert_eq!(core.0.save_ram(), original);
+
+        let notices = take_state_notices();
+        assert_eq!(notices.len(), if extended { 1 } else { 2 });
+        assert_eq!(notices[0].details, Some((2, 0, 0)));
+        if !extended {
+            assert!(notices[1].details.is_none());
+        }
+        for Notification { text, .. } in notices {
+            assert!(text.starts_with("Pak slot empty. Back up your save."));
+            assert!(text.contains("format"));
+        }
     }
 }
 
