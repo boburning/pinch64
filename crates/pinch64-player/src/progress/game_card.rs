@@ -81,7 +81,15 @@ pub(super) fn can_recover(paths: &SavePaths, digest: [u8; 32], bytes: &[u8]) -> 
     bound_card(paths, digest, bytes).is_some_and(|card| AutoPak::can_mount_card(digest, card))
 }
 
+/// The caller also checks the selected card with [`can_recover`], which proves
+/// that the owner record names this game. Displaced bytes stay in history, so
+/// for a game that isn't listed, anything it left can make way. The SDK can
+/// leave neither allocation table valid for a moment, and a game can format
+/// its card with a new ID. Restore must be able to answer both.
 pub(super) fn can_displace(paths: &SavePaths, digest: [u8; 32], bytes: &[u8]) -> bool {
+    if AutoPak::for_cartridge(digest)[0] != AutoPak::ControllerSave {
+        return true;
+    }
     bound_card(paths, digest, bytes).is_some_and(|card| AutoPak::can_displace_card(digest, card))
 }
 
@@ -128,9 +136,19 @@ pub(super) fn seed(home: &SaveHome, paths: &SavePaths, digest: [u8; 32]) -> Resu
     })
 }
 
+/// Whether this is the untouched card that [`open`] was about to bind when it
+/// stopped, for example on a full disk.
+fn unbound_new_card(paths: &SavePaths, card: &[u8]) -> bool {
+    let serial = card
+        .get(0x28..0x30)
+        .map(|bytes| u64::from_be_bytes(bytes.try_into().expect("eight bytes")));
+    serial.is_some_and(|serial| *card == new_controller_pak(serial)[..])
+        && super::has_history(&paths.data).is_ok_and(|found| !found)
+}
+
 // Bind the complete normalized image identity and immutable card ID. Only
-// the raw card changes during play. Never adopt a lone file or recreate
-// either half of a damaged or interrupted publication.
+// the raw card changes during play. Never adopt a lone file that holds
+// anything or recreate either half of a damaged publication.
 fn binding(digest: [u8; 32], card: &[u8]) -> Vec<u8> {
     [
         b"Pinch64 game card 1\n".as_slice(),
@@ -241,6 +259,7 @@ pub(super) fn open(
         ],
     )
     .map_err(|_| unavailable)?;
+    let unbound = SavePaths::new(paths.data.clone());
     let mut file = SaveFile::open_card(paths).map_err(|_| unavailable)?;
     let bound = match fs::symlink_metadata(&owner) {
         Ok(meta) if meta.is_file() => true,
@@ -268,6 +287,9 @@ pub(super) fn open(
             {
                 return Err(unavailable);
             }
+        }
+        (Some(bytes), false) if serial.is_some() && unbound_new_card(&unbound, bytes) => {
+            create_owned_state(&owner, &binding(digest, bytes)).map_err(|_| unavailable)?;
         }
         _ => return Err(unavailable),
     }

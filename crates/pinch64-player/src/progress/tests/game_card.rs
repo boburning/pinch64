@@ -136,8 +136,16 @@ fn never_adopt_repair_or_replace_unverified_game_media() {
     refused();
     fs::remove_file(numbered).unwrap();
     fs::remove_file(&owner).unwrap();
+    let mut used = original.clone();
+    used[0x700] = 1;
+    fs::write(&paths.data, &used).unwrap();
     refused();
     assert!(!owner.exists());
+    assert_eq!(fs::read(&paths.data).unwrap(), used);
+    // Only the new card of a first launch that stopped before binding it.
+    fs::write(&paths.data, &original).unwrap();
+    drop(launch().unwrap());
+    assert_eq!(fs::read(&owner).unwrap(), binding);
     assert_eq!(fs::read(&paths.data).unwrap(), original);
 }
 

@@ -83,20 +83,26 @@ Content SHA-256 `2080482d973c0f97e6637e266678dd40470c727f70ff8242fb44fd8bba5e8ed
 
 ## Games with no cartridge save
 
-- **Observation.** On `05f573d` and `bf7113de`, headless, reference CPU, 8 MiB, with a
-  formatted Controller Pak in port 1 and scripted input, 279 of 482 retail
-  images had no cartridge save. 86 of those wrote to the Pak within a few
-  thousand fields. No image halted with the Pak in place. The rest may never use one,
-  or may not have reached a save, so this is no recommendation for any
-  exact image.
+- **Observation.** On `05f573d` and `bf7113de`, headless, reference CPU,
+  8 MiB, with a formatted Controller Pak in port 1 and scripted input, 279 of
+  482 retail images had no cartridge save. 86 of those wrote to the Pak within
+  a few thousand fields. No image halted with the Pak in place. The rest may
+  never use one, or may not have reached a save, so this is no recommendation
+  for any exact image.
 - **Status byte.** In a sample of longer runs, 26 cards held notes. In 10 of
   them the note's status byte was not 2 but `0x82`, `0x3f`, `0x0a` or
   `0xbf`. Bit 1 was set in all of them, and the allocation was consistent.
   Read bit 1 as written and ignore the others.
-- **Mounting.** The card belongs to one game, and the SDK and libdragon can
-  both repair one allocation table from the other. Mount a card with an
-  intact ID and one checksummed table. Refuse it otherwise, because a game
-  can then format it. The listed games keep their stricter checks.
+- **Mounting.** The card belongs to one game, and a game can repair one
+  allocation table from the other. Mount a card with an intact ID and one
+  checksummed table. Refuse it otherwise, because a game can then format it.
+  The listed games keep their stricter checks.
+- **Interrupted writes.** libdragon finishes one table before the other. The
+  SDK alternates between them in 32-byte blocks, and the checksum is in the
+  first. In one retail image on `96a74e9`, the card matched this order after
+  exactly two block writes, for one field, with neither checksum valid. Play
+  that ends there leaves a card that Auto refuses, so restoring an earlier
+  one must accept it as the card to replace.
 
 ## Controller accessory recommendations
 
@@ -107,8 +113,8 @@ save card only on a safely bound storage path. Apply an optional Rumble Pak
 to a present standard controller with an unassigned Auto
 slot. Honor explicit choices and existing media assignments first. For an
 unknown digest, give port 1 a Controller Pak if [the game has no save on a
-cartridge](#games-with-no-cartridge-save) or disk, and leave the other unassigned Auto slots empty. Host
-vibration is a separate output route.
+cartridge](#games-with-no-cartridge-save) or disk, and leave the other
+unassigned Auto slots empty. Host vibration is a separate output route.
 Content SHA-256 `e964d53ff5d4c0d20d6951e402abc4520f4a9ded3da74c9d9e49f7501356784c`.
 
 ### VoidStrider64 v0.6a rumble

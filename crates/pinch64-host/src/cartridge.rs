@@ -423,8 +423,9 @@ impl AutoPak {
     /// must also check ownership and shared-card note collisions.
     ///
     /// The listed games can lose saves on a card that is only partly valid.
-    /// For any other game, accept what the SDK can repair after an
-    /// interrupted write: an intact ID and one intact allocation table.
+    /// For any other game, an intact ID and one checksummed allocation table
+    /// are enough, because a game can repair the other table from it. An
+    /// interrupted write can leave less than that.
     pub fn can_mount_card(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
         match sha256 {
             DOOM_64_US_REV0 => doom_64_card(card, false),
@@ -435,7 +436,8 @@ impl AutoPak {
 
     /// Check the card being displaced during explicit whole-card recovery.
     /// Doom 64 can leave a fully allocated note with its written flag clear.
-    /// Keep that image in history. The selected copy must independently pass
+    /// Keep that image in history. For a game that isn't listed, the adapter
+    /// can displace any card it owns. The selected copy must independently pass
     /// [Self::can_mount_card] and the adapter must verify both bindings.
     pub fn can_displace_card(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
         if sha256 == DOOM_64_US_REV0 {

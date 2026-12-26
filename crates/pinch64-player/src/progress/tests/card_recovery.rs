@@ -394,9 +394,12 @@ fn dedicated_restore_requires_mountable_cards_and_the_surviving_owner() {
     fs::write(&owner, &binding).unwrap();
 
     let mut broken = selected.clone();
-    // One intact allocation table is enough for the game to repair the other.
-    broken[0x101] ^= 1;
-    broken[0x201] ^= 1;
+    // The SDK writes the tables block by block, first the one and then the
+    // other. After the first block of each, both have the new checksum over
+    // old links, as here for a note in the last page.
+    for table in [0x100, 0x200] {
+        broken[table + 1] -= 2;
+    }
     for unusable in [broken, pinch64_host::new_controller_pak(99).to_vec()] {
         let bad = retain(&paths, &unusable);
         assert_eq!(
@@ -404,8 +407,18 @@ fn dedicated_restore_requires_mountable_cards_and_the_surviving_owner() {
             Err(RecoveryError::Invalid)
         );
         fs::write(&paths.data, &unusable).unwrap();
-        assert_eq!(commit(), Err(RecoveryError::Invalid));
+        assert!(matches!(launch(), Err(Problem::GameCardUnavailable)));
+        // Agreeing to replace another version doesn't cover this one.
+        assert_eq!(commit(), Err(RecoveryError::Changed));
         assert_eq!(fs::read(&paths.data).unwrap(), unusable);
+        recover_card(&profile, &source, Some(&prompt(&profile, &source))).unwrap();
+        assert_eq!(fs::read(&paths.data).unwrap(), selected);
+        assert_eq!(
+            fs::read(previous(&paths, &unusable)).unwrap(),
+            unusable,
+            "displaced bytes stay in history"
+        );
+        drop(launch().unwrap());
         fs::write(&paths.data, &stored).unwrap();
     }
 
