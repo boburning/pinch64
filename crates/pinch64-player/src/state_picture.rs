@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use image::imageops::FilterType;
 use image::{ImageFormat, ImageReader, Limits, RgbaImage};
-use pinch64_host::write_owned_state;
+use pinch64_host::{swap_owned_states, write_owned_state};
 
 use crate::states::{DIGEST, STATE_SLOTS};
 
@@ -101,6 +101,25 @@ pub(crate) fn store(
     let mut bytes = bytes.into_inner();
     bytes.extend(digest);
     write_owned_state(&path(state), &bytes).map_err(io::Error::other)
+}
+
+/// Let the picture of a state follow it to its new name.
+pub(crate) fn follow(state: &Path, moved: &Path) -> io::Result<()> {
+    if path(state).is_file() {
+        fs::rename(path(state), path(moved))
+    } else {
+        // The one there is of the state that was there before.
+        remove(moved)
+    }
+}
+
+/// Exchange the pictures of two states that changed places.
+pub(crate) fn swap(state: &Path, other: &Path) -> io::Result<()> {
+    if fs::exists(path(other))? {
+        swap_owned_states(&path(state), &path(other), || Ok(true)).map(|_| ())
+    } else {
+        follow(state, other)
+    }
 }
 
 pub(crate) fn remove(state: &Path) -> io::Result<()> {

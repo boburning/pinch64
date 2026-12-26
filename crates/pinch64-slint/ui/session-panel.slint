@@ -84,6 +84,10 @@ export component SessionPanel inherits FocusScope {
         : progress.status == PointStatus.loaded ? @tr("State loaded. Resume from the pause menu.")
         : progress.status == PointStatus.loaded-other-version ? @tr("State loaded. Another version of Pinch64 saved it, so if the game goes wrong, undo the load.")
         : progress.status == PointStatus.undone ? @tr("Load undone. Resume from the pause menu.")
+        : progress.status == PointStatus.save-undone ? @tr("Slot {} has its earlier state again. Choose Load state to go there.", progress.slot)
+        : progress.status == PointStatus.save-redone ? @tr("Slot {} has its newer state again.", progress.slot)
+        : progress.status == PointStatus.slot-changed ? @tr("Another window saved in slot {}, so nothing was undone yet. Choose Undo save state again to undo that save.", progress.slot)
+        : progress.status == PointStatus.slot-failed ? @tr("Slot {} couldn’t be changed. Its state was kept.", progress.slot)
         : progress.status == PointStatus.unavailable ? @tr("A state couldn’t be saved here. Resume and try again.")
         : progress.status == PointStatus.save-pending ? @tr("Check the pause menu for save recovery steps.")
         : progress.status == PointStatus.protect-progress ? @tr("Loading would replace your cartridge progress. Save a new state to keep your current progress.")
@@ -113,7 +117,7 @@ export component SessionPanel inherits FocusScope {
         progress.question == Question.card ? @tr("{} Stay paused to copy saves from Game progress first.", card-notice)
         : progress.question == Question.copy-end ? @tr("The cartridge is still saving. Copying and ending now loses the unfinished write. The copy keeps previously completed saves. Game Boy saves are written to the profile first and excluded from the copy.")
         : progress.question == Question.end ? @tr("The cartridge is still saving. Ending now will lose the unfinished write. Previously completed saves will be kept.")
-        : progress.question == Question.replace ? @tr("You’ll lose the state saved {} in slot {}. You can’t undo this.", progress.saved, progress.slot)
+        : progress.question == Question.replace ? @tr("This replaces the state saved {} in slot {}. Undo save state can bring it back until you save there again.", progress.saved, progress.slot)
         : progress.programming ? @tr("The cartridge is still saving. Restarting now will lose the unfinished write and unsaved play. Cancel and resume to let saving finish.")
         : @tr("Unsaved play will be lost. Cartridge and Controller Pak saves will be kept.");
 
@@ -527,6 +531,14 @@ export component SessionPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.undo-load); }
+                }
+                if !root.asking && root.progress.showing && root.progress.undo-save : MenuButton {
+                    caption: root.progress.redo-save ? @tr("Redo save state") : @tr("Undo save state");
+                    enabled: root.paused;
+                    preferred: root.progress.focus == Intent.undo-save;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.undo-save); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
                     caption: @tr("Restart game…");

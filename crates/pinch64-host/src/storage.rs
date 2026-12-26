@@ -288,6 +288,102 @@ pub fn write_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateErro
     SaveHistory::default().write(path, bytes, None)
 }
 
+fn owned_permissions(path: &Path) -> io::Result<Option<fs::Permissions>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(Some(metadata.permissions())),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular progress file",
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Publish a state like [`write_owned_state`], and keep the one it replaces
+/// as `replaced`, a name in the same directory. The new state is complete on
+/// disk before either name changes, so a full disk changes nothing. If the
+/// process ends between the two renames, `path` is missing and `replaced`
+/// has the earlier state.
+pub fn replace_owned_state(
+    path: &Path,
+    replaced: &Path,
+    bytes: &[u8],
+) -> Result<(), WriteStateError> {
+    let permissions = owned_permissions(path)?;
+    publish_state_file(path, bytes, permissions, |stage| {
+        let _directory = lock_state_directory(path)?;
+        let moved = rename_if_there(path, replaced)?;
+        fs::rename(stage, path).inspect_err(|_| {
+            if moved {
+                let _ = fs::rename(replaced, path);
+            }
+        })
+    })
+}
+
+/// Exchange a state with the one that [`replace_owned_state`] kept, if
+/// `unchanged` still says so once no other window can replace either. Nothing
+/// is copied, so a full disk doesn't matter. `path` may be missing. If the
+/// process ends before this returns, the kept state has one of the two names.
+pub fn swap_owned_states(
+    path: &Path,
+    replaced: &Path,
+    unchanged: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
+    let _directory = lock_state_directory(path)?;
+    if !unchanged()? {
+        return Ok(false);
+    }
+    let aside = replaced.with_added_extension("aside");
+    let moved = rename_if_there(path, &aside)?;
+    let swapped = fs::rename(replaced, path).and_then(|()| {
+        if moved {
+            fs::rename(&aside, replaced).inspect_err(|_| {
+                let _ = fs::rename(path, replaced);
+            })?;
+        }
+        Ok(())
+    });
+    if let Err(error) = swapped {
+        if moved {
+            let _ = fs::rename(&aside, path);
+        }
+        return Err(error);
+    }
+    // Both states are on disk already. After a power cut, either order will do.
+    #[cfg(unix)]
+    let _ = File::open(parent(path)).and_then(|directory| directory.sync_all());
+    Ok(true)
+}
+
+fn rename_if_there(from: &Path, to: &Path) -> io::Result<bool> {
+    match fs::rename(from, to) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Keep other windows from renaming states in this directory. Each holds it
+/// for a few renames only, so wait for that long.
+fn lock_state_directory(path: &Path) -> io::Result<impl Sized> {
+    let mut tries = 100;
+    loop {
+        #[cfg(not(windows))]
+        let locked = File::open(parent(path)).and_then(SaveLock::acquire);
+        #[cfg(windows)]
+        let locked = lock_save_target(path);
+        match locked {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock && tries > 0 => {
+                tries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            locked => return locked,
+        }
+    }
+}
+
 /// Cleanup hint for one locked profile save. The on-disk contents are
 /// always revalidated before removal, even for a remembered path.
 #[derive(Default)]
@@ -352,18 +448,7 @@ impl SaveHistory {
         bytes: &[u8],
         previous: Option<&[u8]>,
     ) -> Result<(), WriteStateError> {
-        let permissions = match fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "expected a regular progress file",
-                )
-                .into());
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
-        };
+        let permissions = owned_permissions(path)?;
         let previous = previous.filter(|old| *old != bytes);
         let mut retained = None;
         let result = publish_state_file(path, bytes, permissions, |stage| {
@@ -1214,6 +1299,62 @@ mod tests {
         fs::write(&sub, b"a file now").unwrap();
         assert!(!output_aliases(&lost, &dir.join("other")).unwrap());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_replaced_state_and_its_successor_change_places() {
+        let dir = tempfile::tempdir().unwrap();
+        let [slot, replaced] = ["slot", "replaced"].map(|name| dir.path().join(name));
+        let read = |path: &Path| fs::read(path).ok();
+        replace_owned_state(&slot, &replaced, b"first").unwrap();
+        assert_eq!(read(&replaced), None);
+        replace_owned_state(&slot, &replaced, b"second").unwrap();
+        replace_owned_state(&slot, &replaced, b"third").unwrap();
+        let kept = || [read(&slot), read(&replaced)].map(Option::unwrap);
+        assert_eq!(kept(), [&b"third"[..], b"second"]);
+
+        assert!(!swap_owned_states(&slot, &replaced, || Ok(false)).unwrap());
+        assert_eq!(kept(), [&b"third"[..], b"second"]);
+        assert!(swap_owned_states(&slot, &replaced, || Ok(true)).unwrap());
+        assert_eq!(kept(), [&b"second"[..], b"third"]);
+        fs::remove_file(&slot).unwrap();
+        assert!(swap_owned_states(&slot, &replaced, || Ok(true)).unwrap());
+        assert_eq!(
+            [read(&slot), read(&replaced)],
+            [Some(b"third".into()), None]
+        );
+
+        // Nothing to go back to, and nowhere to keep the old one.
+        assert!(swap_owned_states(&slot, &replaced, || Ok(true)).is_err());
+        assert_eq!(read(&slot).unwrap(), b"third");
+        fs::create_dir_all(replaced.join("in the way")).unwrap();
+        assert!(matches!(
+            replace_owned_state(&slot, &replaced, b"fourth"),
+            Err(WriteStateError::BeforeReplacement(_))
+        ));
+        assert_eq!(read(&slot).unwrap(), b"third");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn two_windows_never_lose_a_state_while_they_change_places() {
+        let dir = tempfile::tempdir().unwrap();
+        let [slot, replaced] = ["slot", "replaced"].map(|name| dir.path().join(name));
+        replace_owned_state(&slot, &replaced, b"one").unwrap();
+        replace_owned_state(&slot, &replaced, b"two").unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        assert!(swap_owned_states(&slot, &replaced, || Ok(true)).unwrap());
+                    }
+                });
+            }
+        });
+        let mut kept = [&slot, &replaced].map(|path| fs::read(path).unwrap());
+        kept.sort();
+        assert_eq!(kept, [&b"one"[..], b"two"]);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
     }
 
     #[test]

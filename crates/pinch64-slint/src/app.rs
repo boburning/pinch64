@@ -996,6 +996,7 @@ impl Desktop {
                         | Intent::Capture
                         | Intent::Load
                         | Intent::UndoLoad
+                        | Intent::UndoSave
                         | Intent::Restart
                 )
             || !self.progress.offers_setting(intent)
@@ -1115,6 +1116,10 @@ impl Desktop {
             Intent::UndoLoad if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.focus = Intent::UndoLoad;
                 self.request_shown(Action::UndoLoad)
+            }
+            Intent::UndoSave if stopped && self.progress.page == progress::Page::Progress => {
+                self.progress.focus = Intent::UndoSave;
+                self.player.request(Action::UndoSave)
             }
             Intent::Restart if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.ask(Question::Restart, &self.view)
@@ -1986,6 +1991,8 @@ fn a_page_accepts_only_its_rows() {
         (progress::Page::SaveDetails, Intent::StateSlot, false),
         (progress::Page::Progress, Intent::UndoLoad, true),
         (progress::Page::SaveDetails, Intent::UndoLoad, false),
+        (progress::Page::Progress, Intent::UndoSave, true),
+        (progress::Page::SaveDetails, Intent::UndoSave, false),
         (progress::Page::Speed, Intent::Rewind, true),
         (progress::Page::Speed, Intent::PictureCrop, false),
         (progress::Page::Speed, Intent::EndGame, false),

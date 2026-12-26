@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, CardRisk, EditResult, Observation, PORTS, PakChoice, Pending, Phase, Revision,
-    StateResult, UndoLoad,
+    StateResult, UndoLoad, UndoSave,
 };
 
 use super::copies;
@@ -360,6 +360,11 @@ impl Progress {
             {
                 Intent::Back
             }
+            Intent::UndoSave
+                if view.phase != Phase::Paused || view.undo_save == UndoSave::Nothing =>
+            {
+                Intent::Back
+            }
             Intent::Capture | Intent::StateSlot if view.phase != Phase::Paused => Intent::Back,
             Intent::Load
                 if (view.phase != Phase::Paused || !view.has_state)
@@ -390,6 +395,8 @@ impl Progress {
             left_off: view.left_off.as_deref().unwrap_or_default().into(),
             undo: view.undo_load != UndoLoad::Nothing,
             redo: view.undo_load == UndoLoad::Redo,
+            undo_save: view.undo_save != UndoSave::Nothing,
+            redo_save: view.undo_save == UndoSave::Redo,
             unkept: view.slot_unkept,
             slot: view.state_slot as i32 + 1,
             slots: pinch64_player::STATE_SLOTS as i32,
@@ -428,6 +435,10 @@ impl Progress {
                     StateResult::OtherVersion => PointStatus::OtherVersion,
                     StateResult::OtherMemory => PointStatus::OtherMemory,
                     StateResult::Unreadable => PointStatus::Unreadable,
+                    StateResult::SaveUndone => PointStatus::SaveUndone,
+                    StateResult::SaveRedone => PointStatus::SaveRedone,
+                    StateResult::SlotChanged => PointStatus::SlotChanged,
+                    StateResult::SlotFailed => PointStatus::SlotFailed,
                     StateResult::OtherGame => PointStatus::OtherGame,
                     StateResult::Restarted => PointStatus::Restarted,
                     StateResult::RestartPakBusy => PointStatus::RestartPakBusy,

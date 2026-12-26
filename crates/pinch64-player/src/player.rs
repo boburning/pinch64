@@ -11,7 +11,9 @@ use crate::{
     EditResult,
     settings::{Change, SettingsWrite},
     state_picture::{Pictures, StatePicture},
-    states::{LeftOff, Mounted, STATE_SLOTS, Saved, State, StateFiles, Unkept, saved_at},
+    states::{
+        Kept, LeftOff, Mounted, STATE_SLOTS, Saved, State, StateFiles, UndoSave, Unkept, saved_at,
+    },
 };
 use pinch64_core::{
     CartridgeImage, ControllerState, EepromActivity, EepromMode, GuestTime, SaveBoard,
@@ -169,6 +171,15 @@ pub enum StateResult {
     Unreadable,
     /// The file has another game than the one to go on in.
     OtherGame,
+    /// The slot has the state again that its newest one replaced.
+    SaveUndone,
+    /// The slot has its newest state again.
+    SaveRedone,
+    /// Another window saved in the slot since this one last looked, so
+    /// nothing moved.
+    SlotChanged,
+    /// The slot's files couldn't change places.
+    SlotFailed,
     Restarted,
     /// Still paused so the game can finish writing its Controller Pak on resume.
     RestartPakBusy,
@@ -569,6 +580,8 @@ pub struct Observation {
     /// What the game looked like when the current slot's state was saved.
     pub state_picture: Option<Arc<StatePicture>>,
     pub undo_load: UndoLoad,
+    /// Whether the current slot's last save can be undone or redone.
+    pub undo_save: UndoSave,
     /// When the game ended last, if [`Action::Continue`] can go on from
     /// there. Decided at the open and at each pause.
     pub left_off: Option<Arc<str>>,
@@ -742,6 +755,9 @@ pub enum Action {
     /// Return to where the game was before the last load, or before the
     /// last undo. Only this session has that point.
     UndoLoad,
+    /// Give the current slot back the state that its newest one replaced, or
+    /// the newest one again. The game stays where it is.
+    UndoSave,
     /// Go on from where this game ended last.
     Continue,
     /// While playing, hold timed play, or run one guest request if already
@@ -1094,6 +1110,7 @@ struct Output {
     state_unkept: Arc<Unkept>,
     /// Set by the state writer, too.
     state_pictures: Arc<Pictures>,
+    states_kept: Arc<Kept>,
     /// What the window shows, for the state about to be saved.
     shown: Option<Arc<StatePicture>>,
     undo_load: UndoLoad,
@@ -1222,6 +1239,14 @@ impl Output {
                     .then_some(port as u32 + 1)
             })
             .unwrap_or(0)
+    }
+
+    /// A state that couldn't be written left the slot's files as they were.
+    fn undo_save(&self) -> UndoSave {
+        if self.state_unkept[self.state_slot].load(Ordering::Relaxed) != 0 {
+            return UndoSave::Nothing;
+        }
+        self.states_kept.undo(self.state_slot)
     }
 
     fn finish_state_action(&mut self, result: StateResult, halted: bool) {
@@ -2288,6 +2313,11 @@ impl Player {
             {
                 Pending::LoadingState
             }
+            (Action::UndoSave, Phase::Paused, Pending::None)
+                if output.undo_save() != UndoSave::Nothing =>
+            {
+                Pending::CapturingState
+            }
             (Action::Continue, Phase::Paused, Pending::None) if output.left_off.is_some() => {
                 Pending::LoadingState
             }
@@ -2812,6 +2842,7 @@ impl Player {
                         .unwrap_or(0),
                     slot_unkept: output.state_unkept[output.state_slot].load(Ordering::Relaxed)
                         != 0,
+                    undo_save: output.undo_save(),
                     state_picture: output.state_pictures.get(output.state_slot),
                     state_result: output.state_result,
                     pak_result: output.pak_result,
@@ -3754,6 +3785,7 @@ impl Opened {
         output.state_slot = self.active.state_files.newest;
         output.state_unkept = self.active.state_files.failed();
         output.state_pictures = self.active.state_files.pictures();
+        output.states_kept = self.active.state_files.kept();
         output.left_off = self.active.continues_from();
         self.active
     }
@@ -4257,6 +4289,20 @@ impl Active {
                 refused
             }
         }
+    }
+
+    /// Put back the state that this slot's newest one replaced, or take that
+    /// back. The game stays where it is.
+    fn undo_save(&mut self, slot: usize) -> StateResult {
+        let result = self.state_files.undo_save(slot);
+        if matches!(
+            result,
+            StateResult::SaveUndone | StateResult::SaveRedone | StateResult::SlotChanged
+        ) {
+            // Load what the file has now.
+            self.states[slot] = None;
+        }
+        result
     }
 
     /// When the game ended last, if it can go on from there now or once
@@ -5305,6 +5351,17 @@ fn run(
                     output.state_result = StateResult::Restarted;
                 }
                 output.pending = Pending::None;
+            }
+            Action::UndoSave => {
+                if let Some(active) = &mut active {
+                    // The slot can't change while the request is pending.
+                    let slot = exchange.output.lock().unwrap().state_slot;
+                    let result = active.undo_save(slot);
+                    let mut output = exchange.output.lock().unwrap();
+                    output.states[slot] = active.state_files.saved(slot);
+                    output.finish_state_action(result, false);
+                    output.pending = Pending::None;
+                }
             }
             Action::CaptureState | Action::LoadState | Action::UndoLoad | Action::Continue => {
                 if let Some(active) = &mut active {

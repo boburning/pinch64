@@ -1087,7 +1087,11 @@ fn running_player(label: &str, code: Vec<u32>) -> (Scratch, Player) {
     let mut player = Player::spawn(move |exchange, requests| {
         let mut active = boot(&profile, "idle.z64", guest::rom(code));
         active.presence[0] = Presence::Connected;
-        exchange.output.lock().unwrap().state_unkept = active.state_files.failed();
+        {
+            let mut output = exchange.output.lock().unwrap();
+            output.state_unkept = active.state_files.failed();
+            output.states_kept = active.state_files.kept();
+        }
         held.recv_timeout(ADVANCE_TIMEOUT).unwrap();
         run(exchange, requests, &|| {}, Some(active))
     })
@@ -1823,8 +1827,11 @@ fn counting_game() -> Vec<u8> {
 }
 
 fn kept_state(profile: &Path) -> PathBuf {
-    let mut files = fs::read_dir(profile.join("states")).unwrap();
-    let file = files.next().unwrap().unwrap().path();
+    let files = fs::read_dir(profile.join("states")).unwrap();
+    let mut files = files
+        .map(|file| file.unwrap().path())
+        .filter(|file| !file.to_string_lossy().ends_with("-replaced.state"));
+    let file = files.next().unwrap();
     assert!(files.next().is_none(), "one state for each slot");
     file
 }
@@ -1839,7 +1846,7 @@ fn a_state_outlasts_its_session_and_the_cheats_it_was_saved_with() {
         active.session.set_cheats(codes);
         step(&mut active);
         assert!(active.capture_state(0) == StateResult::Captured);
-        // Only the newest state is kept.
+        // The newest state is the slot's.
         step(&mut active);
         assert!(active.capture_state(0) == StateResult::Captured);
         let saved = active.session.machine().state_digest();
@@ -2679,6 +2686,225 @@ fn a_paused_game_undoes_a_load_until_it_restarts() {
     let restarted = (StateResult::Restarted, UndoLoad::Nothing);
     assert_eq!(act(&mut player, Action::Restart), restarted);
     assert!(!player.request(Action::UndoLoad));
+    player.finish().unwrap();
+}
+
+/// The first slot's file, and the state it replaced.
+fn first_slot(profile: &Path) -> [PathBuf; 2] {
+    let states = profile.join("states");
+    ["", "-replaced"].map(|kind| states.join(format!("{}{kind}.state", kept_digest())))
+}
+
+fn save_at_next_step(active: &mut Active, color: [u8; 4]) -> [u8; 32] {
+    step(active);
+    active.see(shown(color));
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    active.session.machine().state_digest()
+}
+
+fn load_first(active: &mut Active) -> [u8; 32] {
+    assert_eq!(active.load_state(0), StateResult::Loaded);
+    active.session.machine().state_digest()
+}
+
+#[test]
+fn the_state_that_a_save_replaced_comes_back_with_its_picture() {
+    let scratch = Scratch::new("undo-save");
+    let [red, green, blue] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+    let open = || boot(&scratch.0, "count.z64", counting_game());
+    let undo = |active: &Active| active.state_files.kept().undo(0);
+    let color =
+        |active: &Active| active.state_files.pictures().get(0).unwrap().rgba()[..4].to_vec();
+
+    let mut active = open();
+    let first = save_at_next_step(&mut active, red);
+    active.state_files.finish();
+    assert_eq!(undo(&active), UndoSave::Nothing);
+    let second = save_at_next_step(&mut active, blue);
+    active.state_files.finish();
+    assert_eq!(undo(&active), UndoSave::Undo);
+    // File times can be coarser than these saves.
+    let now = SystemTime::now();
+    let [slot, replaced] = first_slot(&scratch.0);
+    let set = |path: &Path, time| {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(time).unwrap();
+    };
+    set(&replaced, now - std::time::Duration::from_secs(3600));
+    set(&slot, now);
+
+    // It outlasts the session, and the game stays where it is.
+    drop(active);
+    let mut active = open();
+    assert_eq!(
+        (undo(&active), color(&active)),
+        (UndoSave::Undo, blue.to_vec())
+    );
+    let here = active.session.machine().state_digest();
+    assert_eq!(active.undo_save(0), StateResult::SaveUndone);
+    assert_eq!(active.session.machine().state_digest(), here);
+    assert_eq!(
+        (undo(&active), color(&active)),
+        (UndoSave::Redo, red.to_vec())
+    );
+    let hour_ago = saved_at(now - std::time::Duration::from_secs(3600));
+    assert_eq!(active.state_files.saved(0), Some(hour_ago));
+    assert_eq!(load_first(&mut active), first);
+    assert_eq!(active.undo_save(0), StateResult::SaveRedone);
+    assert_eq!(
+        (undo(&active), color(&active)),
+        (UndoSave::Undo, blue.to_vec())
+    );
+    assert_eq!(load_first(&mut active), second);
+
+    // A save after an undo replaces the state that came back.
+    assert_eq!(active.undo_save(0), StateResult::SaveUndone);
+    save_at_next_step(&mut active, green);
+    assert_eq!(active.undo_save(0), StateResult::SaveUndone);
+    assert_eq!(
+        (load_first(&mut active), color(&active)),
+        (first, red.to_vec())
+    );
+    let files = fs::read_dir(scratch.0.join("states")).unwrap().count();
+    assert_eq!(files, 4, "two states and their pictures");
+}
+
+#[test]
+fn saving_faster_than_states_are_written_keeps_the_one_before_the_last() {
+    let scratch = Scratch::new("undo-fast-saves");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let mut digests = Vec::new();
+    let states: Vec<_> = (0..5)
+        .map(|_| {
+            digests.push(save_at_next_step(&mut active, [0; 4]));
+            active.states[0].clone().unwrap()
+        })
+        .collect();
+    active.state_files.finish();
+    for state in &states {
+        active.state_files.write(0, state.clone(), None);
+    }
+    // The same point again is no state to go back from.
+    for _ in 0..3 {
+        active.state_files.write(0, states[4].clone(), None);
+        active.state_files.finish();
+    }
+    assert_eq!(active.undo_save(0), StateResult::SaveUndone);
+    assert_eq!(load_first(&mut active), digests[3]);
+}
+
+#[test]
+fn undoing_a_save_never_takes_a_state_that_it_did_not_see() {
+    let scratch = Scratch::new("undo-other-window");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let states = [[1; 4], [2; 4], [3; 4]].map(|color| {
+        let digest = save_at_next_step(&mut active, color);
+        active.state_files.finish();
+        (digest, fs::read(first_slot(&scratch.0)[0].clone()).unwrap())
+    });
+    let [slot, replaced] = first_slot(&scratch.0);
+    // As another window leaves the files after it saved.
+    fs::write(&replaced, &states[2].1).unwrap();
+    fs::write(&slot, &states[0].1).unwrap();
+    assert_eq!(active.undo_save(0), StateResult::SlotChanged);
+    assert_eq!(fs::read(&slot).unwrap(), states[0].1);
+    assert_eq!(fs::read(&replaced).unwrap(), states[2].1);
+    assert_eq!(load_first(&mut active), states[0].0);
+    // The player knows now, so asking again does it.
+    assert_ne!(active.undo_save(0), StateResult::SlotChanged);
+    assert_eq!(fs::read(&slot).unwrap(), states[2].1);
+    assert_eq!(fs::read(&replaced).unwrap(), states[0].1);
+}
+
+#[test]
+fn a_replaced_state_stays_when_it_cannot_come_back_or_load() {
+    let scratch = Scratch::new("undo-refused");
+    let open = || boot(&scratch.0, "count.z64", counting_game());
+    let mut active = open();
+    let first = save_at_next_step(&mut active, [1; 4]);
+    let second = save_at_next_step(&mut active, [2; 4]);
+    drop(active);
+    let [slot, replaced] = first_slot(&scratch.0);
+    let [newer, older] = [&slot, &replaced].map(|path| fs::read(path).unwrap());
+
+    // A damaged file changes nothing.
+    let mut damaged = older.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&replaced, &damaged).unwrap();
+    let mut active = open();
+    assert_eq!(active.undo_save(0), StateResult::Unreadable);
+    assert_eq!(fs::read(&slot).unwrap(), newer);
+    assert_eq!(fs::read(&replaced).unwrap(), damaged);
+    assert_eq!(load_first(&mut active), second);
+    drop(active);
+
+    // One of another version comes back, but only that version loads it.
+    let mut foreign = older.clone();
+    foreign[6] ^= 0x80;
+    fs::write(&replaced, &foreign).unwrap();
+    let mut active = open();
+    active.undo_save(0);
+    assert_eq!(active.load_state(0), StateResult::OtherVersion);
+    assert_eq!(fs::read(&slot).unwrap(), foreign);
+    active.undo_save(0);
+    assert_eq!(load_first(&mut active), second);
+    drop(active);
+
+    // Pinch64 ended after it moved the old state and before the new one had
+    // its name.
+    fs::write(&replaced, &older).unwrap();
+    fs::remove_file(&slot).unwrap();
+    let mut active = open();
+    assert_eq!(active.state_files.kept().undo(0), UndoSave::Undo);
+    assert_eq!(active.undo_save(0), StateResult::SaveUndone);
+    assert_eq!(load_first(&mut active), first);
+    assert_eq!(active.state_files.kept().undo(0), UndoSave::Nothing);
+}
+
+#[test]
+fn a_save_that_cannot_keep_the_old_state_leaves_it_in_its_slot() {
+    let scratch = Scratch::new("undo-no-room");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    save_at_next_step(&mut active, [1; 4]);
+    active.state_files.finish();
+    let [slot, replaced] = first_slot(&scratch.0);
+    let first = fs::read(&slot).unwrap();
+    // Nothing can take the place of a folder.
+    fs::create_dir_all(replaced.join("in the way")).unwrap();
+    let second = save_at_next_step(&mut active, [2; 4]);
+    active.state_files.finish();
+    assert_ne!(active.state_files.failed()[0].load(Ordering::Relaxed), 0);
+    assert_eq!(fs::read(&slot).unwrap(), first);
+    // The new one is only in memory, and undoing must not lose it.
+    assert_eq!(active.undo_save(0), StateResult::SlotFailed);
+    assert_eq!(load_first(&mut active), second);
+}
+
+#[test]
+fn a_paused_game_undoes_a_save_in_the_current_slot() {
+    let (_scratch, mut player) = advancing_player("undo-save-row", true);
+    wait_for(&mut player, &|view| view.revision.field >= 2);
+    let idle = |view: &Observation| view.pending == Pending::None;
+    assert!(player.request(Action::CaptureState));
+    let first = wait_for(&mut player, &idle).revision.field;
+    wait_for(&mut player, &|view| view.revision.field > first);
+    assert!(player.request(Action::CaptureState));
+    wait_for(&mut player, &idle);
+    assert!(!player.request(Action::UndoSave), "not during play");
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &|view| {
+        idle(view) && view.undo_save == UndoSave::Undo
+    });
+    assert!(player.request(Action::UndoSave));
+    let view = wait_for(&mut player, &idle);
+    assert_eq!(
+        (view.phase, view.state_result, view.has_state),
+        (Phase::Paused, StateResult::SaveUndone, true)
+    );
+    // The other slots have nothing to undo.
+    assert!(player.next_state_slot());
+    assert_eq!(player.observe(false).undo_save, UndoSave::Nothing);
+    assert!(!player.request(Action::UndoSave));
     player.finish().unwrap();
 }
 

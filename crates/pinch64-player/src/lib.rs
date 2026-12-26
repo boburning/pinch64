@@ -67,7 +67,7 @@ pub use progress::{
 };
 pub use settings::{EditResult, SettingsStatus};
 pub use state_picture::StatePicture;
-pub use states::{STATE_SLOTS, can_go_on, left_off_picture};
+pub use states::{STATE_SLOTS, UndoSave, can_go_on, left_off_picture};
 
 // Card identifiers identify newly formatted media, independently of the guest.
 fn new_serial() -> Result<u64, ImportError> {
