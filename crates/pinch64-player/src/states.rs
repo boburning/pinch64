@@ -412,8 +412,9 @@ fn forget_ends(folder: &Path) -> io::Result<()> {
     }
     ends.sort_unstable_by(|a, b| b.cmp(a));
     for (_, path) in ends.iter().skip(ENDS) {
-        fs::remove_file(path)?;
+        // A picture left alone would never be found again.
         state_picture::remove(path)?;
+        fs::remove_file(path)?;
     }
     Ok(())
 }

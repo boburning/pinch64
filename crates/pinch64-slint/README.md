@@ -225,11 +225,11 @@ a favorite, a picture follows the game's content, and an archive with several
 games can't have one. Pinch64 downloads and includes no game pictures.
 
 A game without a picture of its own shows **Where you left off** there: the
-game as the window showed it when you ended it last. That is the point that
-**Continue where you left off** goes back to (see
-[Manage progress](#manage-progress)), so it is there for
-the eight games you ended last. Your own picture takes its place, and removing
-that one brings it back. A game opened with a cheat file leaves no picture here.
+game as the window showed it at the last ending that Pinch64 kept for
+**Continue where you left off**. [Manage progress](#manage-progress) says which
+endings those are. The picture can stay when an update or newer saves prevent
+continuing. Your own picture takes its place, and removing that one brings it
+back. A game opened with a cheat file or a patch leaves no picture here.
 
 Pinch64 checks the folder in the background each time you open this
 panel, and stops when you leave it. A search for a missing recent game
@@ -1131,7 +1131,7 @@ you ended this game last, or closed the window, and plays on from there. A
 notice at the start says when there is one. Pinch64 keeps that point by itself,
 apart from the slots, for the eight games you ended last, and for each game you
 opened with a cheat file. The games folder shows a picture of it, except for
-games opened with a cheat file.
+games opened with a cheat file or a patch.
 
 If you quit in the first minute of emulated time, Pinch64 keeps the earlier
 point. Continuing or loading a state restores the elapsed time in the game.

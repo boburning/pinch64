@@ -2660,6 +2660,7 @@ fn only_the_games_that_ended_last_keep_a_point() {
 fn the_pause_menu_offers_where_the_game_ended() {
     let scratch = Scratch::new("left-off-menu");
     let mut first = waiting_game(&scratch.0);
+    let game = first.session.cartridge_sha256();
     play_a_minute(&mut first);
     first.keep_left_off();
     drop(first);
@@ -2680,14 +2681,18 @@ fn the_pause_menu_offers_where_the_game_ended() {
     );
     assert!(view.guest_ticks > paused.guest_ticks);
     assert!(!player.request(Action::Continue));
-    // Ending keeps the new point before Home shows.
+    // Ending keeps the new point and its picture before Home shows.
     let file = kept_state(&scratch.0);
     fs::remove_file(&file).unwrap();
-    assert!(player.request(Action::Return {
-        discard_programming: false
-    }));
+    let red = [255, 0, 0, 255];
+    let end = Action::Return {
+        discard_programming: false,
+    };
+    assert!(player.request_with(end, StatePicture::new(1, 1, red.to_vec())));
     wait_for(&mut player, &|view| view.phase == Phase::Home);
     assert!(file.exists());
+    let picture = crate::left_off_picture(&scratch.0, &game).unwrap();
+    assert_eq!(picture.rgba().first_chunk(), Some(&red));
     player.finish().unwrap();
 
     // So does a player that stops with the game open.
