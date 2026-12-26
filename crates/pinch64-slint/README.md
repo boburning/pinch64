@@ -60,9 +60,12 @@ On the published packages, moving a copy and adopting a profile
 and updating from Preview 14 to 15 and back
 ([Windows](https://github.com/boburning/pinch64/issues/41#issuecomment-8073901049),
 [Linux](https://github.com/boburning/pinch64/issues/41#issuecomment-8071443141))
-worked. On Windows a full disk, an ordinary profile in use beside the portable
-one and a computer that never had developer tools are untested, and so is
-moving to another computer.
+worked. On [Windows Preview 15](https://github.com/boburning/pinch64/issues/41#issuecomment-8087213524)
+an ordinary copy and a portable copy kept separate saves and Controller Paks
+while both were open. On that version, pause before switching windows. If
+the keyboard stops controlling the game on return, press Escape to pause
+and Escape again to resume. A full disk on Windows, a Windows computer
+without developer tools and moving to another computer are still untested.
 
 Start the player with `--portable`, or put a file named `pinch64-portable.txt`
 beside the application to do the same at every start. What is in the file does
@@ -509,12 +512,14 @@ another use, that stays, and the volume key took a free one. The Keyboard panel
 shows which.
 
 When you switch to another window, the game pauses, because its controls only
-work while the player has the focus. It goes on when you come back. You get the
-pause menu instead if gamepad 1 went missing meanwhile with **Pause on
-disconnect** on, or if a memory card needs your attention. To let a game run
-beside other work, set **In another window** in the pause menu to **Keep
-playing**. This is saved in the profile and applies to every game. Games over
-the network and frame advance don't pause this way.
+work while the player has the focus. When you come back, play resumes and
+you can use the keyboard again without clicking the picture. Release any keys
+you held while away and press them again. If you paused before switching,
+the pause menu stays open. You also get the menu if gamepad 1 went missing
+with **Pause on disconnect** on, or if a memory card needs your attention.
+To let a game run beside other work, set **In another window** in the pause
+menu to **Keep playing**. This is saved in the profile and applies to every
+game. Games over the network and frame advance don't pause this way.
 
 While a game plays, the player asks the system to keep the screen on, because
 computers don't count a gamepad as activity. When you pause, hold the game for
