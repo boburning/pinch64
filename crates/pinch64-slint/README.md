@@ -64,8 +64,14 @@ worked. On [Windows Preview 15](https://github.com/boburning/pinch64/issues/41#i
 an ordinary copy and a portable copy kept separate saves and Controller Paks
 while both were open. On that version, pause before switching windows. If
 the keyboard stops controlling the game on return, press Escape to pause
-and Escape again to resume. A full disk on Windows, a Windows computer
-without developer tools and moving to another computer are still untested.
+and Escape again to resume.
+
+On a [full Windows memory drive](https://github.com/boburning/pinch64/issues/41#issuecomment-8092753205),
+the portable copy kept the previous saves and let us copy the latest
+progress to another drive. After we freed space, both automatic retry
+and **Retry save and end** saved the new progress. We haven't tested
+on a Windows computer without developer tools or moved a profile
+between computers.
 
 Start the player with `--portable`, or put a file named `pinch64-portable.txt`
 beside the application to do the same at every start. What is in the file does
@@ -1220,9 +1226,10 @@ that drive. During solo play Pinch64 waits a second before trying that
 file again. **Retry save and end** tries immediately with your latest
 progress.
 
-If the game is still saving, you’ll see **End session…**. Confirming
-discards the unfinished write. To let it finish, choose **Resume** if
-available, wait for the game to finish saving and pause again.
+**End session…** warns about an unfinished cartridge write. Confirming
+discards that write. A game can also pause between parts of one save,
+even when **Retry save and end** is available. If the game was saving or
+you're unsure, choose **Resume** if available, let it finish and pause again.
 If the save problem remains, choose **Retry save and end**. If ending
 still fails, check **Game progress…** for a way to keep a copy.
 
@@ -1233,13 +1240,14 @@ normally also tries to save the time. You may lose clock changes since
 the last successful write. Copies omit the clock.
 **Copy saves and end…** skips the normal attempt to save the time.
 
-**Copy saves…** copies completed cartridge saves and mounted cards to a
-new folder. Check the result before relying on it. If another window
-changed the profile, keep both versions.
+**Copy saves…** copies the current N64 cartridge save and mounted cards to
+a new folder. Only completed writes are included, so a copy made while
+the game is saving may be incomplete. Check the result before relying on
+it. If another window changed the profile, keep both versions.
 
 After a failed attempt to end, **Copy saves and end…** can end the session
 after a successful copy. **Ending while the cartridge is still saving loses
-the unfinished write.** The copy keeps completed saves and leaves the
+the unfinished write.** The copy keeps completed writes and leaves the
 profile files unchanged, except Game Boy saves. Those are not copied: a
 Transfer Pak cartridge's save is written to the profile before the copy,
 and the option is not offered while one of them cannot be written.

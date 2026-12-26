@@ -803,7 +803,10 @@ instructions while two more Windows checks were open.
 [Ordinary and portable profiles](https://github.com/boburning/pinch64/issues/41#issuecomment-8086884248)
 kept separate progress on Windows Preview 15. Use deliberate pause and resume
 when switching windows until keyboard control on automatic return is verified.
-Keep insufficient space on Windows and the clean Windows start listed as untested.
+On a [full Windows memory drive](https://github.com/boburning/pinch64/issues/41#issuecomment-8092753205),
+the Preview 15 ZIP protected both cartridge and Controller Pak saves,
+copied current progress to another drive and recovered after space was
+freed. A clean Windows start and moves between computers remain untested.
 Linux passed the [full disk](https://github.com/boburning/pinch64/issues/41#issuecomment-8041096512)
 and [profile isolation](https://github.com/boburning/pinch64/issues/41#issuecomment-8044189796)
 checks. A download labelled Portable still needs the whole table.
