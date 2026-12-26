@@ -10,7 +10,7 @@ description = "Private rooms: players' controllers over encrypted links"
 pinch64-core = { path = "../pinch64-core" }
 pinch64-host = { path = "../pinch64-host" }
 # The addresses of this computer. `mdns-sd` uses it too.
-if-addrs = "0.15.0"
+if-addrs = "0.16.0"
 # Finds rooms on the local network, by multicast DNS. It logs nothing.
 mdns-sd = { version = "0.23.1", default-features = false }
 # QUIC with TLS 1.3. The TLS provider is chosen in `tls.rs`; every crate here
