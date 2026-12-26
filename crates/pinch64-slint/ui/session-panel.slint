@@ -10,9 +10,17 @@ component MenuButton inherits WrappedButton {
 
     init => { if (preferred && self.enabled) { self.focus(); } }
     changed enabled => { if (preferred && self.enabled) { self.focus(); } }
-    // A message or a longer label above or in a row can move it.
-    changed y => { if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); } }
-    changed height => { if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); } }
+    // The row that was used last stays in view when its result moves it or
+    // its label takes more lines. Any other row can be out of view because
+    // the user scrolled away from it.
+    in property <bool> follow;
+    changed y => { self.keep-in-view(); }
+    changed height => { self.keep-in-view(); }
+    function keep-in-view() {
+        if (self.follow && self.preferred && self.has-focus) {
+            self.reveal(self.absolute-position.y, self.height);
+        }
+    }
 }
 
 component Explanation inherits Text {
@@ -528,6 +536,7 @@ export component SessionPanel inherits FocusScope {
                     caption: StateSlotText.label(root.progress.slot, root.progress.slots, root.progress.saved, root.progress.unkept);
                     enabled: root.paused;
                     preferred: root.progress.focus == Intent.state-slot;
+                    follow: root.picture-fits;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.state-slot); }
@@ -536,6 +545,7 @@ export component SessionPanel inherits FocusScope {
                     caption: root.progress.has-state ? @tr("Replace state…") : @tr("Save state");
                     enabled: root.paused;
                     preferred: root.progress.focus == Intent.capture;
+                    follow: root.picture-fits;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.capture); }
@@ -544,6 +554,7 @@ export component SessionPanel inherits FocusScope {
                     caption: root.screen.can-retry ? @tr("Recover current game") : @tr("Load state");
                     enabled: root.can-load;
                     preferred: root.progress.focus == Intent.load;
+                    follow: root.picture-fits;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.load); }
@@ -552,6 +563,7 @@ export component SessionPanel inherits FocusScope {
                     caption: root.progress.redo ? @tr("Redo load state") : @tr("Undo load state");
                     enabled: root.paused;
                     preferred: root.progress.focus == Intent.undo-load;
+                    follow: root.picture-fits;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.undo-load); }

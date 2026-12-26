@@ -2093,6 +2093,10 @@ fn the_page_shows_the_picture_of_the_current_state() {
         assert_eq!(named("Picture of the state in slot 2").is_some(), shows);
     }
     // The slot row stays in view when its date takes more lines.
+    let page = ProgressView {
+        focus: Intent::StateSlot,
+        ..page
+    };
     ui.set_text_size(35.);
     ui.set_progress(ProgressView {
         focus: Intent::Resume,
@@ -2101,7 +2105,6 @@ fn the_page_shows_the_picture_of_the_current_state() {
     draw(&ui);
     ui.set_progress(page.clone());
     draw(&ui);
-    keystroke(&ui, Key::Tab);
     let saved = ProgressView {
         has_state: true,
         saved: "2026-12-26 07:00".into(),
@@ -2118,7 +2121,10 @@ fn the_page_shows_the_picture_of_the_current_state() {
     ui.window().set_size(LogicalSize::new(420., 400.));
     ui.set_text_size(20.);
     draw(&ui);
-    ui.set_progress(saved);
+    ui.set_progress(ProgressView {
+        focus: Intent::Back,
+        ..saved
+    });
     draw(&ui);
     keystroke(&ui, Key::Tab);
     assert!(named("Picture of the state in slot 2").is_none());
@@ -2281,6 +2287,83 @@ fn a_result_keeps_its_row_in_view() {
             }
         }
     }
+    ui.hide().unwrap();
+}
+
+/// A mouse can use rows far from the focused one. Text that comes or goes
+/// above the focused row never moves the list back to it.
+#[test]
+fn a_row_scrolled_out_of_view_does_not_move_the_list() {
+    let ui = compact();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_text_size(24.);
+    ui.show().unwrap();
+    let list = || {
+        ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+            .next()
+            .unwrap()
+    };
+    let top = |label: &str| button(&ui, label).absolute_position().y;
+    // Resume has the focus.
+    let screen = |status: &str, pad_missing| Screen {
+        paused: true,
+        can_resume: true,
+        volume: 90,
+        status: status.into(),
+        pad_missing,
+        ..Default::default()
+    };
+    ui.set_progress(ProgressView {
+        focus: Intent::Resume,
+        ..Default::default()
+    });
+    for (before, after) in [
+        (screen("Volume 90%", false), screen("", false)),
+        (screen("", false), screen("", true)),
+    ] {
+        ui.set_screen(Screen::default());
+        draw(&ui);
+        ui.set_screen(before);
+        draw(&ui);
+        wheel(&ui, &list(), false, -2000.);
+        within_scroll(&ui, "SessionPanel", "Speed and rewind…");
+        ui.set_screen(after);
+        draw(&ui);
+        draw(&ui);
+        within_scroll(&ui, "SessionPanel", "Speed and rewind…");
+    }
+
+    // On Game progress a row far down has the focus while the mouse goes
+    // through the slots, whose labels differ in height.
+    let page = |saved: &str| ProgressView {
+        showing: true,
+        focus: Intent::StateSlot,
+        slot: 2,
+        slots: 5,
+        ready: true,
+        has_state: !saved.is_empty(),
+        saved: saved.into(),
+        copies: true,
+        ..Default::default()
+    };
+    ui.set_screen(screen("", false));
+    ui.window().set_size(LogicalSize::new(640., 480.));
+    ui.set_progress(ProgressView::default());
+    draw(&ui);
+    ui.set_progress(ProgressView {
+        focus: Intent::Restart,
+        ..page("")
+    });
+    draw(&ui);
+    draw(&ui);
+    wheel(&ui, &list(), false, 2000.);
+    let empty = "State slot 2 of 5 · Empty";
+    let saved = "State slot 2 of 5 · Saved 2026-12-26 07:00";
+    let before = top(empty);
+    ui.set_progress(page("2026-12-26 07:00"));
+    draw(&ui);
+    draw(&ui);
+    assert_eq!(top(saved), before);
     ui.hide().unwrap();
 }
 
