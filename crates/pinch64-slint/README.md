@@ -1088,8 +1088,9 @@ Beside the page's title is a picture of the game as the window showed it when th
 state was saved, and **Replace state…** shows the one you'd lose. A state has
 no picture if an older version of Pinch64 saved it, or if the window showed no
 picture of the game, as right after **Restart game…** or **Continue where you
-left off**. The picture is smaller in a low window, and one of less than about 600
-pixels, or more with large text, has no room for it.
+left off**. The picture is smaller in a low window. A window less than about 600 pixels
+high, or more with large text, has no room for it, and neither does one less
+than about 470 pixels wide.
 
 If **Restart game…** says to let a Controller Pak save finish, choose
 **Back to pause menu** and **Resume**. Give the game time to finish saving

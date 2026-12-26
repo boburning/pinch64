@@ -2046,23 +2046,23 @@ fn the_page_shows_the_picture_of_the_current_state() {
         let list = list.into_iter().next().unwrap();
         (list.absolute_position().y, list.size().height)
     };
+    let show = |has_state, question, image| {
+        ui.set_state_picture(image);
+        ui.set_progress(ProgressView {
+            has_state,
+            question,
+            key: "1".into(),
+            ..page.clone()
+        });
+        draw(&ui);
+        draw(&ui);
+    };
     ui.show().unwrap();
     // The desktop's own text size and some that a person can choose.
     for text in [0., 20., 35., 56.] {
         ui.set_text_size(text);
         // Too small for the picture, but not for the rest of the panel.
         ui.window().set_size(LogicalSize::new(1060., 550.));
-        let show = |has_state, question, image| {
-            ui.set_state_picture(image);
-            ui.set_progress(ProgressView {
-                has_state,
-                question,
-                key: "1".into(),
-                ..page.clone()
-            });
-            draw(&ui);
-            draw(&ui);
-        };
         let label = "Picture of the state in slot 2";
         let pages = [
             (
@@ -2108,6 +2108,21 @@ fn the_page_shows_the_picture_of_the_current_state() {
                     },
                 );
             }
+        }
+    }
+    // A narrow window has no picture, and all of the title's line.
+    ui.set_text_size(0.);
+    for height in [400., 700.] {
+        ui.window().set_size(LogicalSize::new(420., height));
+        for (question, title) in [
+            (Question::None, "Game progress"),
+            (Question::Replace, "Replace state?"),
+        ] {
+            show(true, question, picture());
+            assert!(named("Picture of the state in slot 2").is_none());
+            let title = named(title).unwrap();
+            let bounds = (title.size().width, list().0 - title.absolute_position().y);
+            assert!(bounds.0 >= 350. && bounds.1 <= 40., "{bounds:?}");
         }
     }
     ui.hide().unwrap();

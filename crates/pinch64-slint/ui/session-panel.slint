@@ -32,11 +32,11 @@ export component SessionPanel inherits FocusScope {
     // The picture of the current slot's state, also while asking to replace
     // it, stands beside the title. The panel grows by what it needs over the
     // title's one line, so the list and its rows never give up room for it.
-    // A window with little room to grow has a smaller one, or none. Nothing
-    // in the layout can depend on that, as the room comes from its result.
-    private property <bool> has-picture: root.screen.paused && root.progress.showing
-        && (!root.asking || root.progress.question == Question.replace);
-    private property <bool> pictured: root.has-picture && root.room >= 440px + 48px;
+    // A window with little room to grow has a smaller one, or none. A narrow
+    // one has none either, so the title keeps its line.
+    private property <bool> pictured: root.screen.paused && root.progress.showing
+        && (!root.asking || root.progress.question == Question.replace)
+        && root.room >= 440px + 48px && root.width >= 440px;
     out property <length> picture-room: root.pictured ? min(root.room - 440px, 98px) : 0px;
     in property <bool> return-to-report;
     in property <bool> return-to-gamepads;
@@ -164,6 +164,7 @@ export component SessionPanel inherits FocusScope {
             vertical-alignment: center;
             wrap: word-wrap;
             overflow: elide;
+            font-size: min(1rem, 24px);
             text: root.progress.has-state ? @tr("No picture") : @tr("Empty");
             color: #ffffff;
         }
@@ -174,7 +175,7 @@ export component SessionPanel inherits FocusScope {
         padding: 18px;
         spacing: 12px;
         HorizontalLayout {
-            padding-right: root.has-picture ? 178px : 0px;
+            padding-right: root.pictured ? 178px : 0px;
             Text {
                 horizontal-stretch: 1;
                 min-width: 0px;
