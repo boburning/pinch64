@@ -2,7 +2,9 @@
 
 **Proposal for the owner, accepted in part.** [D33](../DECISIONS.md#d33-delivery-boundaries)
 accepts phase A and work on the base runtime's gate as headless research, and
-records the owner's other answers. Everything else here is still a proposal:
+records the owner's other answers. On December 26 the owner made native builds
+the [committed direction](../DECISIONS.md#december-26-committed-direction) and
+started two pieces of work in `main`. Everything else here is still a proposal:
 this record itself changes no
 [decision](../DECISIONS.md), contract or issue scope. The
 [implementation plan](../IMPLEMENTATION_PLAN.md), the linked subsystem guides,
@@ -265,7 +267,7 @@ Native builds are still tested, because they are the goal and because some hosts
 
 ### Phase B — the factory at scale
 
-Starts when phase A passes, and then continues for as long as the catalogue grows.
+Starts when phase A passes, and then continues for as long as the catalogue grows. The owner's [December 26 decision](../DECISIONS.md#december-26-committed-direction) starts none of it early: a corpus-wide run waits for the second round, because that round decides whether the catalogue is wide or hand-picked.
 
 - Write the agent bring-up guide and the symptom index from the five games. Each new failure adds one line to the index. A [first guide](2026-12-26-bring-up-guide.md) was written after the first round.
 - Define the kit format and its signing. Development builds accept a test key that agents hold; the release key is an owner item.
@@ -318,7 +320,7 @@ Once two games pass a long route with a checked gain that no emulator offers for
 
 ## 7. The base runtime
 
-Every game runs on it, with or without a kit, so it is no longer a side track. Phase A can run on the research branch. Anything that reaches a player needs this gate first.
+Every game runs on it, with or without a kit, so it is no longer a side track. Phase A can run on the research branch. Anything that reaches a player needs this gate first. Since the owner's [December 26 decision](../DECISIONS.md#december-26-committed-direction) the runtime is also being landed in `main` as an opt-in headless mode; that does not replace the gate.
 
 - **Coarse timing with compiled RSP code.** Productise contract C2 from the [speed-test plan](https://github.com/boburning/pinch64/issues/4#issuecomment-7939511874) through the Cranelift RSP compiler that `pinch64-native` already has. This arm has not passed by itself.
   **Gate:** paired runs in one cloud session over six games: the five speed-test games and one that no earlier tuning used. They are measured as the speed-test plan states: seven rounds, one process at a time, the geometric mean of per-round ratios with a 95% t interval, and its equal-work rule, without its Deck term. For each game, the ordinary runtime's emulation-thread CPU per field divided by the base runtime's is at least 1.5, with the lower end of the interval at least 1.3. After the runs are aligned at the first action in play, each later named action happens within 30 fields of the Exact run. Audio in play is within 1%, and a save made in play reloads in the exact machine.
@@ -387,6 +389,7 @@ The owner gave these answers in the planning session on 2026-12-22 and 2026-12-2
 | A steady interval added after a span was measured | Accepted on December 26 for one game of the first round, as [recorded on #1893](https://github.com/boburning/pinch64/issues/1893#issuecomment-8092889399): its scoring route could not show the rate it plays at, so two marks were added in the same clip, chosen from the exact machine's run alone. From the second round on, a steady rate or interval is measured before any kit run, as [recorded on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8093162808) |
 | A4's fifth-against-first clause in the first round | Decided on December 26, as [recorded on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8093162808): treated as missed. It held or failed with what was counted, and the five games were not worked in order. A1, A2, A3 and A4's median stand. A second round on five new games follows, worked in the drawn order one at a time, with a game's cost defined beforehand as every agent session hour spent bringing it up in any role; answer keys and the scoring runs are logged apart beside it, as [clarified on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8094314789) |
 | Review of kit-only changes | Full review for now. Revisit when several kits exist; the number is not set |
+| Native builds on the roadmap | Decided on 2026-12-26, before A4's second round ended: native builds are the committed direction. Landing the research runtime in `main` as an opt-in headless mode and attributing a native build's time start now. The second round continues and decides catalogue scope; work that assumes the whole catalogue waits for it. [D33](../DECISIONS.md#december-26-committed-direction), [recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8105372913) |
 
 The new goal statement, a second renderer, the adopted recompilation stack and enhancements for built games wait for their evidence, as the decisions table says.
 
