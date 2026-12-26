@@ -57,7 +57,7 @@ coverage follows the [peripheral inventory](PERIPHERALS.md).
 
 Under [D33](DECISIONS.md#d33-delivery-boundaries), M6-01/02 own the
 [factory test (E21) and parallel base runtime gate](#december-23-status).
-These are headless research only. The December 20 [E20 checkpoints](#prepared-native-gameplay-and-transfer)
+These are headless research only, apart from the [December 26 amendment](DECISIONS.md#december-26-committed-direction). The December 20 [E20 checkpoints](#prepared-native-gameplay-and-transfer)
 closed as superseded on December 23. The [candidate results](#december-22-status)
 remain evidence within their original scope.
 Ordinary-player delivery continues alongside this bounded research.
@@ -1071,8 +1071,15 @@ The checkpoint table below stays as the record of what E20 asked. It is no longe
 the delivery sequence. Closing the checkpoints does not remove
 [D30's](DECISIONS.md#d30-delivery-boundaries) conditions for adoption; its
 continuation proof and evidence rules still apply to any runtime that asks for
-it. Phases after phase A are not authorized; each needs phase
-A's result and its own decision.
+it. Phases after phase A are not authorized, apart from what the December 26
+amendment below names; each needs phase A's result and its own decision.
+
+**December 26 amendment.** The owner made native builds the committed direction
+([D33](DECISIONS.md#december-26-committed-direction), [recorded on #4](https://github.com/boburning/pinch64/issues/4#issuecomment-8105372913)).
+Two pieces of work start in `main` under #4: landing the research runtime as an
+opt-in headless mode, and attributing a native build's emulation-thread time
+before any speed work is chosen. Phase A's second round continues and decides
+catalogue scope. The player, its defaults and its timing still do not change.
 
 The table below describes the whole E20 progression as it was approved on
 December 20.
