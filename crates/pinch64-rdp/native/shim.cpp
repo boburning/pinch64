@@ -72,8 +72,8 @@ struct p64_rdp
 	unsigned scale = 1;
 	bool host_access = false;
 	bool processor_work_pending = false;
-	// The latest pending scanout reads RDRAM until this signals, and neither
-	// the processor's idle nor a frame rotation waits for it.
+	// The latest scanout that was not waited for reads RDRAM until this
+	// signals. Neither the processor's idle nor a frame rotation waits for it.
 	Vulkan::Fence pending_scanout;
 	// Test hook: the next wait for `pending_scanout` reports a lost device.
 	bool fail_pending_scanout = false;
@@ -129,6 +129,13 @@ struct p64_rdp
 			return false;
 		pending_scanout.reset();
 		return true;
+	}
+
+	// Fence a scanout that hands out no fence of its own. The empty submission
+	// follows the VI's RDRAM read on its queue.
+	void fence_scanout()
+	{
+		device.submit_empty(Vulkan::CommandBuffer::Type::AsyncCompute, &pending_scanout);
 	}
 
 	bool rotate_frame_context()
@@ -1376,6 +1383,7 @@ extern "C" int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out)
 		rdp->device.flush_frame();
 		if (rdp->latest_image)
 		{
+			rdp->fence_scanout();
 			describe_image(*rdp->latest_image, *out);
 			// This submission covers prior shared-queue redraws. A deferred
 			// frontend also holds an independent reference per sync index.
@@ -1414,12 +1422,13 @@ extern "C" int p64_rdp_skip_scanout(p64_rdp *rdp)
 		// continuation and blank-field history advance as they would there,
 		// but wait for none of it. Granite releases the image after the
 		// frame context recycles. An undelivered image is no longer the latest
-		// field's. With mirrored RDRAM nothing waits for the coherency upload
-		// here: rotating marks processor work pending, so the next host access
-		// idles behind it, as after p64_rdp_scanout_image. The VI's previous
+		// field's. The next host access or scanout waits for the VI's read of
+		// RDRAM, which with mirrored RDRAM follows the coherency upload, as
+		// after p64_rdp_scanout_image. The VI's previous
 		// image stays in a sampled layout rather than the transfer layout a
 		// readback leaves; only options off by default ever read it.
-		rdp->processor->scanout(rdp->scanout_options());
+		if (rdp->processor->scanout(rdp->scanout_options()))
+			rdp->fence_scanout();
 		rdp->latest_image.reset();
 		// Resolving VI sources can overlap a failed mirror copy.
 		if (rdp->processor->mirror_read_failed())
