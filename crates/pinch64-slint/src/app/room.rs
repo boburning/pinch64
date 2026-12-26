@@ -2130,8 +2130,11 @@ mod tests {
         settle();
         settle();
         assert_eq!(enabled(), Some(true));
-        // Another one starts over.
+        // Another one starts over, also before the last one had its time.
+        show("654 322", false);
+        settle();
         show("654 321", false);
+        settle();
         assert_eq!(enabled(), Some(false));
         for _ in 0..3 {
             settle();
@@ -2159,6 +2162,64 @@ mod tests {
         rig.tap(Key::Tab);
         rig.tap(Key::Return);
         assert_eq!(answers.take(), [(RoomAction::Back, String::new())]);
+        rig.finish();
+    }
+
+    #[test]
+    fn every_question_has_its_own_time_to_read_the_code() {
+        let rig = Rig::new();
+        let ask = |code: &str| {
+            rig.ui.set_room(RoomPanelView {
+                step: RoomStep::Hosting,
+                invitation: INVITE.into(),
+                nearby: true,
+                code: code.into(),
+                ..RoomPanelView::default()
+            });
+        };
+        let wait = |time| i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(time));
+        let enabled = || rig.find("Let them in").unwrap().accessible_enabled();
+        rig.ui
+            .window()
+            .set_size(slint::LogicalSize::new(420., 300.));
+        ask("");
+        settle();
+        // The second code comes as the time of the first one ends.
+        ask("123 456");
+        wait(1);
+        wait(690);
+        ask("654 321");
+        wait(16);
+        assert_eq!(enabled(), Some(false));
+        wait(600);
+        assert_eq!(enabled(), Some(false));
+        wait(700);
+        wait(700);
+        assert_eq!(enabled(), Some(true));
+        // The same code after a while is a new question.
+        ask("");
+        wait(16);
+        ask("654 321");
+        wait(16);
+        assert_eq!(enabled(), Some(false));
+        // Scrolling holds it up only once.
+        let scroll = |delta_y| {
+            rig.ui
+                .window()
+                .dispatch_event(WindowEvent::PointerScrolled {
+                    position: slint::LogicalPosition::new(200., 150.),
+                    delta_x: 0.,
+                    delta_y,
+                });
+        };
+        let place = || rig.find("654 321").map(|it| it.absolute_position().y);
+        let top = place();
+        for _ in 0..15 {
+            scroll(-20.);
+            wait(100);
+        }
+        assert_ne!(place(), top);
+        assert_eq!(enabled(), Some(true));
         rig.finish();
     }
 
@@ -3250,6 +3311,12 @@ mod tests {
     #[test]
     fn the_host_adds_cheats_from_a_file() {
         let rig = Rig::new();
+        // Every row is in sight, however tall the system's font is. A test
+        // can't find the others.
+        rig.ui
+            .window()
+            .set_size(slint::LogicalSize::new(700., 900.));
+        settle();
         rig.press("Play with another player…");
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("codes.cht");
