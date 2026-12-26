@@ -15,8 +15,10 @@
 //! attribute, or a call in an adapter outside [`CALLS`]. Extend this module
 //! then, or write the code more simply.
 //!
-//! One gap is left: a type of the crate can have a method with a name in
-//! [`CALLS`]. If an adapter calls it, a change to it goes unnoticed.
+//! Two gaps are left, both in adapters. An inherent method of a crate type can
+//! share its name with a method in [`CALLS`] or of a crate trait, and the
+//! compiler can call an implementation by itself, such as `Deref`. A change to
+//! either goes unnoticed.
 
 use quote::{ToTokens, quote};
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,11 +51,16 @@ const KNOWN: &[&str] = &[
     "Serializer",
     "Sized",
     "Some",
+    "String",
     "TryFrom",
     "Vec",
     "VecDeque",
     "Visitor",
     "bool",
+    "char",
+    "f32",
+    "f64",
+    "i128",
     "i16",
     "i32",
     "i64",
@@ -103,13 +110,19 @@ pub struct Definitions {
     imports: BTreeMap<(String, String), Vec<(String, String)>>,
     /// The same for those that others can import again, with the file first.
     exports: BTreeMap<String, Vec<(String, String, String)>>,
-    /// Modules with a condition, or that a macro adds items to, by their
-    /// path without `.rs`.
+    /// The crate's traits by the methods they have.
+    methods: BTreeMap<String, Vec<String>>,
+    /// Modules with a condition, by their path without `.rs`. It covers those
+    /// inside.
     conditional: BTreeSet<String>,
+    /// Files that a macro adds items to.
+    expanded: BTreeSet<String>,
 }
 
 struct Definition {
     file: String,
+    /// The file and the modules inside it.
+    place: String,
     text: String,
     /// It counts wherever its name is used, as an implementation does.
     anywhere: bool,
@@ -123,8 +136,15 @@ struct Names {
     needed: BTreeSet<(String, bool)>,
     /// Those that can also be variables.
     possible: BTreeSet<String>,
-    /// Generic parameters, and functions inside the definition.
+    /// Types that must be the remote form of another.
+    remote: BTreeSet<String>,
+    /// Methods it calls, and those it has.
+    called: BTreeSet<String>,
+    methods: BTreeSet<String>,
+    /// Generic parameters.
     own: BTreeSet<String>,
+    /// Whether these are the names of a stored type.
+    stored: bool,
     /// The first thing that can't be followed.
     problem: Option<String>,
 }
@@ -132,8 +152,10 @@ struct Names {
 impl Definitions {
     /// Add the definitions of one source file, named by its path.
     pub fn add(&mut self, file: &str, source: &str) -> syn::Result<()> {
-        for item in &syn::parse_file(source)?.items {
-            self.item(file, item, false);
+        let source = syn::parse_file(source)?;
+        let conditional = source.attrs.iter().any(is_condition);
+        for item in &source.items {
+            self.item(file, file, item, conditional);
         }
         Ok(())
     }
@@ -151,11 +173,15 @@ impl Definitions {
                 continue;
             }
             let Definition {
-                file, text, names, ..
+                file,
+                place,
+                text,
+                names,
+                ..
             } = &self.all[index];
             let error = |problem: &str| {
                 let start: String = text.chars().take(60).collect();
-                format!("{file}: {problem}, in `{start}…`")
+                format!("{place}: {problem} (see build/layout.rs), in `{start}…`")
             };
             if let Some(problem) = &names.problem {
                 return Err(error(problem));
@@ -163,13 +189,21 @@ impl Definitions {
             let module = file.trim_end_matches(".rs").trim_end_matches("/mod");
             if self.conditional.iter().any(|outer| {
                 let rest = module.strip_prefix(outer.as_str());
-                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                rest.is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with('/') || outer.is_empty()
+                })
             }) {
-                return Err(error("its file has a `cfg` or a macro that defines items"));
+                return Err(error("its module has a `cfg`"));
             }
-            lines.insert(format!("{file}: {text}\n"));
+            if self.expanded.contains(file) {
+                return Err(error("a macro defines items in its file"));
+            }
+            if text.contains("# [cfg") {
+                return Err(error("a `cfg` can't be followed"));
+            }
+            lines.insert(format!("{place}: {text}\n"));
             for (name, by_path) in &names.needed {
-                if names.own.contains(name) {
+                if !by_path && names.own.contains(name) {
                     continue;
                 }
                 let found = self.meaning(file, name, *by_path, &mut lines);
@@ -183,6 +217,27 @@ impl Definitions {
                     next.extend(self.meaning(file, name, false, &mut lines));
                 }
             }
+            for name in &names.remote {
+                let found = self.meaning(file, name, true, &mut lines);
+                let forms = found.iter().map(|&index| &self.all[index].text);
+                if !forms.clone().any(|text| text.contains("remote =")) {
+                    return Err(error(&format!("`{name}` is no remote form")));
+                }
+                next.extend(found);
+            }
+            for name in &names.called {
+                let traits = self.methods.get(name);
+                let known = names.methods.contains(name) || CALLS.contains(&name.as_str());
+                if traits.is_none() && !known {
+                    return Err(error(&format!("the method `{name}` is not known here")));
+                }
+                for name in traits.into_iter().flatten() {
+                    next.extend(self.anywhere(name, &mut lines));
+                }
+            }
+        }
+        if let Some(import) = lines.iter().find(|line| line.contains("use cfg ")) {
+            return Err(format!("a `cfg` can't be followed, on {import}"));
         }
         Ok(lines.into_iter().collect())
     }
@@ -238,21 +293,29 @@ impl Definitions {
         found
     }
 
-    fn define(&mut self, file: &str, name: &Ident, text: String, names: Names, anywhere: bool) {
+    fn define(
+        &mut self,
+        (file, place): (&str, &str),
+        name: &Ident,
+        text: String,
+        names: Names,
+        anywhere: bool,
+    ) {
         let of_name = self.named.entry(name.to_string()).or_default();
         of_name.push(self.all.len());
         self.all.push(Definition {
             file: file.to_owned(),
+            place: place.to_owned(),
             text,
             anywhere,
             names,
         });
     }
 
-    fn item(&mut self, file: &str, item: &Item, conditional: bool) {
+    fn item(&mut self, file: &str, place: &str, item: &Item, outer: bool) {
         let mut names = Names::default();
         let conditional = |names: &mut Names, attributes: &[Attribute]| {
-            if conditional || attributes.iter().any(is_condition) {
+            if outer || attributes.iter().any(is_condition) {
                 names.stop("a `cfg`");
             }
         };
@@ -265,7 +328,7 @@ impl Definitions {
                 names.stored_type(&mut item.attrs);
                 names.fields(&mut item.fields);
                 let text = item.to_token_stream().to_string();
-                self.define(file, &item.ident, text, names, false);
+                self.define((file, place), &item.ident, text, names, false);
             }
             Item::Enum(item) => {
                 let mut item = item.clone();
@@ -274,11 +337,14 @@ impl Definitions {
                 item.vis = Visibility::Inherited;
                 names.stored_type(&mut item.attrs);
                 for variant in &mut item.variants {
+                    // A skipped variant still counts in the numbers of the
+                    // others.
+                    conditional(&mut names, &variant.attrs);
                     names.serde(&mut variant.attrs);
                     names.fields(&mut variant.fields);
                 }
                 let text = item.to_token_stream().to_string();
-                self.define(file, &item.ident, text, names, false);
+                self.define((file, place), &item.ident, text, names, false);
             }
             Item::Type(item) => {
                 conditional(&mut names, &item.attrs);
@@ -286,7 +352,7 @@ impl Definitions {
                 names.visit_type(&item.ty);
                 let (name, generics, ty) = (&item.ident, &item.generics, &item.ty);
                 let text = quote!(type #name #generics = #ty;).to_string();
-                self.define(file, name, text, names, false);
+                self.define((file, place), name, text, names, false);
             }
             Item::Const(item) if item.ident != "_" && !test_only(&item.attrs) => {
                 conditional(&mut names, &item.attrs);
@@ -294,20 +360,24 @@ impl Definitions {
                 names.visit_expr(&item.expr);
                 let (name, ty, value) = (&item.ident, &item.ty, &item.expr);
                 let text = quote!(const #name: #ty = #value;).to_string();
-                self.define(file, name, text, names, false);
+                self.define((file, place), name, text, names, false);
             }
             Item::Fn(item) if !test_only(&item.attrs) => {
                 conditional(&mut names, &item.attrs);
                 names.visit_item_fn(item);
                 let (signature, block) = (&item.sig, &item.block);
                 let text = quote!(#signature #block).to_string();
-                self.define(file, &item.sig.ident, text, names, false);
+                self.define((file, place), &item.sig.ident, text, names, false);
             }
             Item::Trait(item) => {
                 conditional(&mut names, &item.attrs);
                 names.visit_item_trait(item);
+                for method in &names.methods {
+                    let traits = self.methods.entry(method.clone()).or_default();
+                    traits.push(item.ident.to_string());
+                }
                 let text = item.to_token_stream().to_string();
-                self.define(file, &item.ident, text, names, false);
+                self.define((file, place), &item.ident, text, names, false);
             }
             // An implementation of a known trait belongs to its type, and one
             // of the crate's own traits to that trait.
@@ -334,12 +404,16 @@ impl Definitions {
                 conditional(&mut names, &item.attrs);
                 names.visit_item_impl(item);
                 let text = item.to_token_stream().to_string();
-                self.define(file, of, text, names, true);
+                self.define((file, place), of, text, names, true);
             }
             Item::Mod(item) if !test_only(&item.attrs) => {
-                let condition = item.attrs.iter().any(is_condition);
+                let condition = outer || item.attrs.iter().any(is_condition);
                 let Some((_, items)) = &item.content else {
-                    if condition {
+                    let elsewhere = item.attrs.iter().any(|a| a.path().is_ident("path"));
+                    if condition && elsewhere {
+                        // Its file is not known, so nothing is.
+                        self.conditional.insert(String::new());
+                    } else if condition {
                         let (folder, _) = file.rsplit_once('/').unwrap_or(("", file));
                         let own = file.trim_end_matches(".rs");
                         for folder in [folder, own] {
@@ -349,24 +423,28 @@ impl Definitions {
                     return;
                 };
                 conditional(&mut names, &item.attrs);
+                let inside = format!("{place} {}", item.ident);
                 for inner in items {
-                    self.item(file, inner, condition);
+                    self.item(file, &inside, inner, condition);
                 }
                 names.visit_item_mod(item);
                 let name = &item.ident;
                 let text = quote!(mod #name { #(#items)* }).to_string();
-                self.define(file, name, text, names, false);
+                self.define((file, place), name, text, names, false);
             }
             Item::Use(item) => {
-                let condition = item.attrs.iter().any(is_condition);
+                let condition = outer || item.attrs.iter().any(is_condition);
                 let start = if condition { "cfg " } else { "" };
                 let public = !matches!(item.vis, Visibility::Inherited);
                 self.imports(file, public, start.to_owned(), &item.tree);
             }
             // A macro can define anything. Its rules alone define nothing.
-            Item::Macro(item) if item.ident.is_none() && !test_only(&item.attrs) => {
-                self.conditional
-                    .insert(file.trim_end_matches(".rs").to_owned());
+            Item::Macro(item)
+                if item.ident.is_none()
+                    && !item.mac.path.is_ident("thread_local")
+                    && !test_only(&item.attrs) =>
+            {
+                self.expanded.insert(file.to_owned());
             }
             _ => {}
         }
@@ -462,16 +540,21 @@ impl Names {
                     ("skip", _) => skipped = true,
                     // `default` alone only matters for a skipped field.
                     ("bound" | "transparent" | "default", _) => {}
-                    ("with" | "remote", Some(path)) => {
+                    ("remote", Some(path)) => {
                         let last = path.segments.last().expect("a path has a segment");
                         self.needed.insert((last.ident.to_string(), true));
                     }
+                    ("with", Some(path)) => {
+                        let last = path.segments.last().expect("a path has a segment");
+                        let name = last.ident.to_string();
+                        if is_type(&name) {
+                            self.remote.insert(name);
+                        } else {
+                            self.needed.insert((name, true));
+                        }
+                    }
                     ("deserialize_with" | "serialize_with", Some(path)) => {
-                        // The function's module, or a function by itself
-                        let mut names = path.segments.iter().rev();
-                        let function = names.next().expect("a path has a segment");
-                        let module = names.next().unwrap_or(function);
-                        self.needed.insert((module.ident.to_string(), true));
+                        self.path(&path, true);
                     }
                     _ => self.other_serde(attribute),
                 }
@@ -499,7 +582,9 @@ impl Names {
                 continue;
             }
             field.vis = Visibility::Inherited;
+            self.stored = true;
             self.visit_type(&field.ty);
+            self.stored = false;
             list.push(field);
         }
     }
@@ -509,7 +594,6 @@ impl Names {
         for segment in &path.segments {
             self.visit_path_arguments(&segment.arguments);
         }
-        let is_type = |name: &str| name.starts_with(char::is_uppercase) || KNOWN.contains(&name);
         let names: Vec<_> = path.segments.iter().map(|s| s.ident.to_string()).collect();
         let first = names.iter().position(|name| is_type(name));
         let last = names.len() - 1;
@@ -522,11 +606,17 @@ impl Names {
                 self.possible.insert(name.clone());
             }
         }
-        for name in &names[first + 1..] {
+        // Only the remote form of a type has functions that Serde wrote. The
+        // others would need the type's implementation.
+        let known = KNOWN.contains(&name.as_str()) || self.own.contains(name) || name == "Self";
+        let remote = !known && is_type(name);
+        for call in &names[first + 1..] {
             // A variant is part of its type's text. A constant isn't.
-            let variant = name.starts_with(char::is_uppercase)
-                && name.contains(|letter: char| letter.is_lowercase());
-            if !variant && !CALLS.contains(&name.as_str()) {
+            let variant = call.starts_with(char::is_uppercase)
+                && call.contains(|letter: char| letter.is_lowercase());
+            if remote && (call == "serialize" || call == "deserialize") {
+                self.remote.insert(name.clone());
+            } else if self.stored || !variant && (remote || !CALLS.contains(&call.as_str())) {
                 self.stop(&format!("`{}`", names.join("::")));
             }
         }
@@ -588,16 +678,12 @@ impl<'ast> Visit<'ast> for Names {
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        let name = call.method.to_string();
-        if !CALLS.contains(&name.as_str()) {
-            // A function inside the same definition can be the method.
-            self.needed.insert((name, false));
-        }
+        self.called.insert(call.method.to_string());
         visit::visit_expr_method_call(self, call);
     }
 
     fn visit_signature(&mut self, signature: &'ast syn::Signature) {
-        self.own.insert(signature.ident.to_string());
+        self.methods.insert(signature.ident.to_string());
         visit::visit_signature(self, signature);
     }
 
@@ -621,6 +707,14 @@ impl<'ast> Visit<'ast> for Names {
 
     fn visit_visibility(&mut self, _: &'ast Visibility) {}
 
+    // An import inside a function would hide what a name means there.
+    fn visit_stmt(&mut self, statement: &'ast syn::Stmt) {
+        if let syn::Stmt::Item(_) = statement {
+            self.stop("an item in a function");
+        }
+        visit::visit_stmt(self, statement);
+    }
+
     // Imports are looked up by name, and an inner type has its own entry.
     fn visit_item_use(&mut self, _: &'ast syn::ItemUse) {}
 
@@ -631,6 +725,12 @@ impl<'ast> Visit<'ast> for Names {
     fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
         self.needed.insert((item.ident.to_string(), false));
     }
+}
+
+/// Whether this names a type, trait or constant rather than a function,
+/// module or variable.
+fn is_type(name: &str) -> bool {
+    name.starts_with(char::is_uppercase) || KNOWN.contains(&name)
 }
 
 fn is_condition(attribute: &Attribute) -> bool {

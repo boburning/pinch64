@@ -157,6 +157,48 @@ fn a_change_to_anything_stored_changes_the_layout() {
     assert_ne!(layout(&files).unwrap(), before);
 }
 
+/// Names that a definition also has itself, and places in one file.
+#[test]
+fn definitions_with_the_same_name_stay_apart() {
+    let layout = |source: String| layout(&[("src/root.rs", source)]);
+    for source in [
+        // An adapter that passes on to another
+        "#[derive(Serialize)] struct Root(#[serde(with = \"outer\")] u8);
+        mod outer { fn serialize(value: &u8) { super::inner::serialize(value) } }
+        mod inner { fn serialize(value: &u8) { value.to_be_bytes() } }",
+        // A trait's method with the name of the method that calls it
+        "#[derive(Serialize)] struct Root(#[serde(with = \"outer\")] Part);
+        struct Part(u8);
+        mod outer { fn store(value: &Part) { value.store() } }
+        trait Store { fn store(&self); }
+        impl Store for Part { fn store(&self) { self.0.to_be_bytes() } }",
+    ] {
+        let before = layout(source.to_owned()).unwrap();
+        let after = layout(source.replace("to_be_bytes", "to_vec")).unwrap();
+        assert_ne!(before, after, "{source}");
+    }
+    // The same definitions, exchanged between two modules
+    let modules = |a, b| {
+        format!(
+            "#[derive(Serialize)] struct Root(#[serde(with = \"a\")] u8, #[serde(with = \"b\")] u8);
+            mod a {{ fn serialize(value: &u8) {{ value.{a}() }} }}
+            mod b {{ fn serialize(value: &u8) {{ value.{b}() }} }}"
+        )
+    };
+    let before = layout(modules("to_be_bytes", "to_vec")).unwrap();
+    let after = layout(modules("to_vec", "to_be_bytes")).unwrap();
+    assert_ne!(before, after);
+    let parts = |a, b| {
+        format!(
+            "#[derive(Serialize)] struct Root(a::Part);
+            mod a {{ #[derive(Serialize)] pub struct Part({a}); }}
+            mod b {{ #[derive(Serialize)] pub struct Part({b}); }}"
+        )
+    };
+    let before = layout(parts("u8", "u16")).unwrap();
+    assert_ne!(before, layout(parts("u16", "u8")).unwrap());
+}
+
 #[test]
 fn other_changes_keep_the_layout() {
     let before = layout(&files()).unwrap();
@@ -167,6 +209,10 @@ fn other_changes_keep_the_layout() {
         ("struct Unrelated { field: u8 }", "struct Unrelated;"),
         ("struct Rom;", "struct Rom(u8);"),
         ("{ work!() }", "{ other!() }"),
+        (
+            "struct Rom;",
+            "thread_local! { static A: u8 = 0; } struct Rom;",
+        ),
         // Defined elsewhere, and not what the files that need it mean
         ("struct Part(u16)", "struct Part(u32)"),
         ("HALF: usize = 8", "HALF: usize = 1"),
@@ -205,17 +251,63 @@ fn what_cannot_be_followed_is_an_error() {
         ("enum Kind", "#[cfg(unix)] enum Kind", "`cfg`"),
         ("mod adapters", "#[cfg(unix)] mod adapters", "`cfg`"),
         ("struct Rom;", "#[cfg(unix)] mod parts;", "`cfg`"),
-        // A macro that could define a type
         (
-            "pub struct Inner",
-            "define!(); pub struct Inner",
-            "`cfg` or",
+            "struct Rom;",
+            "#[cfg(unix)] #[path = \"p.rs\"] mod p;",
+            "`cfg`",
         ),
+        ("pub mod bytes", "#[cfg(unix)] pub mod bytes", "`cfg`"),
+        (
+            "\n    use crate::parts::Inner",
+            "#![cfg(unix)] use crate::parts::Inner",
+            "`cfg`",
+        ),
+        (
+            "use crate::parts::Inner as Renamed",
+            "#[cfg(unix)] use crate::parts::Inner as Renamed",
+            "`cfg`",
+        ),
+        (
+            "pub use crate::parts::DEPTH",
+            "#[cfg(unix)] pub use crate::parts::DEPTH",
+            "`cfg`",
+        ),
+        (
+            "First, ",
+            "#[cfg(unix)] #[serde(skip)] Zeroth, First, ",
+            "`cfg`",
+        ),
+        (
+            "to.serialize_bytes(swap(value))",
+            "#[cfg(unix)] swap(value); to.serialize_bytes(value)",
+            "`cfg`",
+        ),
+        // A macro that could define a type
+        ("pub struct Inner", "define!(); pub struct Inner", "a macro"),
         // Serde
-        ("remote = \"Plain\"", "from = \"Plain\"", "from"),
+        ("enum Kind", "#[serde(from = \"Plain\")] enum Kind", "from"),
+        ("remote = \"Plain\"", "transparent", "`Persisted`"),
         ("skip, default", "rename = \"r\", default", "rename"),
         ("adapters::bytes", "adapters::missing", "`missing`"),
+        (
+            "with = \"adapters::bytes\"",
+            "serialize_with = \"Plain::store\"",
+            "`Plain::store`",
+        ),
+        ("adapters::bytes", "Plain", "`Plain`"),
+        ("Option<Kind>", "Option<Ram::Kind>", "`Ram::Kind`"),
         // Calls in an adapter
+        (
+            "swap(value)",
+            "Plain::to_be_bytes(value)",
+            "`Plain::to_be_bytes`",
+        ),
+        ("Persisted::serialize", "Manual::serialize", "`Manual`"),
+        (
+            "to.serialize_bytes(swap(value))",
+            "use crate::other::swap; to.serialize_bytes(value)",
+            "function",
+        ),
         ("swap(value)", "value.raw()", "`raw`"),
         ("swap(value)", "Plain::raw(value)", "`Plain::raw`"),
         ("swap(value)", "missing(value)", "`missing`"),

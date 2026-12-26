@@ -4701,7 +4701,7 @@ several definitions all of them count, so an unrelated one can change the
 digest. The build fails when the snapshot reaches something the script can't
 follow, such as a macro, a `cfg`, an associated constant, another Serde
 attribute or an unknown call in an adapter; the module documentation names the
-one gap that is left. The digest can't see what a stored value means or its
+gaps that are left. The digest can't see what a stored value means or its
 valid range, nor Postcard's own format and how the payload is framed. Raise the
 version in the tag when one of those changes. Decoding requires a machine with the same image, PIF
 ROM, mounted Game Boy ROMs, RDRAM size, EEPROM mode and the same machine parts, buffer

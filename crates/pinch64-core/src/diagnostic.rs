@@ -94,7 +94,7 @@ pub struct Snapshot {
 
 // Owned checkpoints and immediate encoding share the same field list.
 // Only the two large RAM buffers differ. Keep the serde type private so
-// decoding must go through Snapshot::from_bytes and its validation.
+// decoding must go through Snapshot::from_any_build and its validation.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(bound(
     serialize = "Ram: crate::snapshot::bytes::Bytes",
