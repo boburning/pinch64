@@ -707,13 +707,21 @@ You can see the effect of all but **Game resolution** behind the menu.
   resolution.
 
 They are saved in the profile at once and apply to every game. To keep other
-choices for one game, set **Picture settings** to **This game** first. It starts
-from what you see, and the rows below it then change only that game. A changed
-or patched copy counts as another game. **Every game** discards the game's own
-choices and returns to the shared ones. If the row says it couldn't read this
-game's settings, the rows below change every game. To repair that, delete the
-game's `display-….bin` in the profile, which is named by its SHA-256,
-and open the game again.
+choices for one game, set **Picture settings** to **This game** first. It
+starts from what you see, and the rows below it then change only that game. A
+changed or patched copy counts as another game. **Every game** discards the
+game's own choices and returns to the shared ones. If this game's own settings
+are damaged, or a newer version of Pinch64 saved them, the game has the shared
+ones and the row says **Repair this game's…**. The rows below then change
+nothing, so a change you meant for this game can't reach every other one.
+Choosing the row asks first. The game then uses the shared settings, and you
+can give it its own again. The old file stays in the profile under a name that
+ends in `unusable`, with a number if there is an earlier one. A newer version
+doesn't look for it there, so update Pinch64 instead if you want to keep those
+settings. While you play with another player, the row only says what is wrong:
+repair the settings when you play by yourself. If the file can't be opened at
+all, there is nothing to repair. Check the profile folder and open the game
+again.
 
 None of these change what the game does or its own filtering. Screenshots have
 the resolution that the game is drawn at, and nothing else from this page.
@@ -768,10 +776,10 @@ They start as the ones you use now, and what you change from then on stays with
 this game, on all four controllers and also when you play it with another
 player. **Every game** returns to the shared buttons and keeps the game's own
 for later. A changed or patched copy counts as another game. The stick, toggle
-and repeat buttons, Back shortcuts and keyboard keys are the same in every game. If the
-page says it couldn't read this game's own buttons, delete the game's
-`gamepads-….bin` in the profile, which is named by its SHA-256, and open the
-game again.
+and repeat buttons, Back shortcuts and keyboard keys are the same in every
+game. If this game's own buttons are damaged, or a newer version of Pinch64
+saved them, the page says so and offers **Repair this game's own buttons…**. It
+works as for the picture settings above, and until then no button can change.
 
 Button bindings, dead zone and the full tilt setting stay with the port.
 If the stick drifts, let it rest before capturing its center. Increase

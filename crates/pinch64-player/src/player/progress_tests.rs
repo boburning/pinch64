@@ -970,16 +970,61 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
     settle(&mut player, accepted);
     assert_eq!(shown(&mut player), (Some(false), shared));
 
-    // An unreadable file is kept, and the game uses the shared settings.
+    // With an unusable file the game has the shared settings. A change was
+    // meant for the game, so it must not reach every other one instead.
     let path = profile.join(format!("display-{}.bin", "07".repeat(32)));
+    for (bytes, problem, kept) in [
+        (&b"damaged"[..], Unusable::Damaged, "unusable"),
+        (b"P64DSG\xff and more", Unusable::Newer, "unusable-2"),
+    ] {
+        fs::write(&path, bytes).unwrap();
+        play(&mut player);
+        assert_eq!(shown(&mut player), (None, shared));
+        assert_eq!(player.observe(false).display_problem, Some(problem));
+        assert!(!player.toggle_own_display(profile));
+        assert!(!player.change_display(profile, own));
+
+        // The repair keeps the file and lets the game have its own again.
+        assert!(!player.repair_own_buttons(profile), "nothing to repair");
+        let accepted = player.repair_own_display(profile);
+        settle(&mut player, accepted);
+        assert_eq!(shown(&mut player), (Some(false), shared));
+        assert_eq!(player.observe(false).display_problem, None);
+        assert_eq!(crate::DisplaySettings::load(profile).unwrap(), shared);
+        assert_eq!(fs::read(path.with_extension(kept)).unwrap(), bytes);
+        assert!(!player.repair_own_display(profile), "only once");
+        play(&mut player);
+        assert_eq!(shown(&mut player), (Some(false), shared));
+        let accepted = player.toggle_own_display(profile);
+        settle(&mut player, accepted);
+        let accepted = player.change_display(profile, own);
+        settle(&mut player, accepted);
+        assert_eq!(shown(&mut player), (Some(true), own));
+    }
+
+    // Another window repaired it first, and the game has settings again.
+    let good = fs::read(&path).unwrap();
     fs::write(&path, b"damaged").unwrap();
     play(&mut player);
-    assert_eq!(shown(&mut player), (None, shared));
-    assert!(!player.toggle_own_display(profile));
-    let accepted = player.change_display(profile, own);
-    settle(&mut player, accepted);
-    assert_eq!(crate::DisplaySettings::load(profile).unwrap(), own);
-    assert_eq!(fs::read(&path).unwrap(), b"damaged");
+    fs::write(&path, &good).unwrap();
+    assert!(player.repair_own_display(profile));
+    wake.recv_timeout(Duration::from_secs(10)).unwrap();
+    let view = player.observe(false);
+    assert_eq!(view.edit_result, Some(EditResult::Failed));
+    assert_eq!(view.display_problem, Some(Unusable::Damaged));
+    assert_eq!(fs::read(&path).unwrap(), good);
+
+    // Nothing says what a file has that can't be read at all.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    play(&mut player);
+    assert_eq!(
+        player.observe(false).display_problem,
+        Some(Unusable::Unread)
+    );
+    assert!(!player.repair_own_display(profile));
+    assert!(!player.change_display(profile, own));
+    assert!(path.is_dir());
     player.finish().unwrap();
 }
 
@@ -1054,16 +1099,36 @@ fn a_game_keeps_its_own_buttons_apart_from_the_shared_ones() {
     settle(&mut player, accepted);
     assert_eq!(shown(&mut player), (Some(true), [0, 15]));
 
-    // An unreadable file is kept, and the game uses the shared buttons.
+    // With an unusable file the game has the shared buttons, and a change
+    // must not reach every other game instead.
     let path = profile.join(format!("gamepads-{}.bin", "07".repeat(32)));
     fs::write(&path, b"damaged").unwrap();
     play(&mut player);
     assert_eq!(shown(&mut player), (None, [16, 0]));
+    assert_eq!(
+        player.observe(false).buttons_problem,
+        Some(Unusable::Damaged)
+    );
     assert!(!player.toggle_own_buttons(profile));
+    assert!(!player.change_pad(profile, 3, Some((0, 14))));
+    assert!(!player.change_pad(profile, 3, None));
+    let shared = PadBindings::load(profile).unwrap();
+
+    let accepted = player.repair_own_buttons(profile);
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(false), [16, 0]));
+    assert_eq!(player.observe(false).buttons_problem, None);
+    assert_eq!(PadBindings::load(profile).unwrap(), shared);
+    let kept = path.with_extension("unusable");
+    assert_eq!(fs::read(&kept).unwrap(), b"damaged");
+    // Editing goes on as before, with the shared ones and the game's own.
     let accepted = player.change_pad(profile, 3, Some((0, 14)));
     settle(&mut player, accepted);
-    assert_eq!(shown(&mut player), (None, [16, 14]));
-    assert_eq!(fs::read(&path).unwrap(), b"damaged");
+    let accepted = player.toggle_own_buttons(profile);
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(true), [16, 14]));
+    play(&mut player);
+    assert_eq!(shown(&mut player), (Some(true), [16, 14]));
     player.finish().unwrap();
 }
 

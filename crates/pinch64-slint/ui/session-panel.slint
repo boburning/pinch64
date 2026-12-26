@@ -120,6 +120,8 @@ export component SessionPanel inherits FocusScope {
         : progress.question == Question.end ? @tr("The cartridge is still saving. Ending now will lose the unfinished write. Previously completed saves will be kept.")
         : progress.question == Question.replace && progress.unkept ? @tr("You’ll lose the state saved {} in slot {}, because it couldn’t be written. You can’t undo this. Choose another state slot to keep it.", progress.saved, progress.slot)
         : progress.question == Question.replace ? @tr("This replaces the state saved {} in slot {}. Undo save state can bring it back until you save there again.", progress.saved, progress.slot)
+        : progress.question == Question.picture-damaged ? @tr("The game will have the picture settings for every game, and you can give it its own again. The damaged file stays in the profile folder under another name. Saves and other games don’t change.")
+        : progress.question == Question.picture-newer ? @tr("A newer version of Pinch64 saved this game’s own picture settings. To keep using them, cancel and update Pinch64. Otherwise the game will have the settings for every game here and in the newer version. The file stays in the profile folder under another name. Saves and other games don’t change.")
         : progress.programming ? @tr("The cartridge is still saving. Restarting now will lose the unfinished write and unsaved play. Cancel and resume to let saving finish.")
         : @tr("Unsaved play will be lost. Cartridge and Controller Pak saves will be kept.");
 
@@ -187,6 +189,8 @@ export component SessionPanel inherits FocusScope {
                     : root.progress.question == Question.end ? @tr("End during a save?")
                     : root.progress.question == Question.replace ? @tr("Replace state?")
                     : root.progress.question == Question.restart ? @tr("Restart game?")
+                    : root.progress.question == Question.picture-damaged || root.progress.question == Question.picture-newer
+                        ? @tr("Repair this game’s picture settings?")
                     : root.progress.showing ? @tr("Game progress")
                     : root.picture-page ? @tr("Picture")
                     : root.speed-page ? @tr("Speed and rewind")
@@ -614,6 +618,8 @@ export component SessionPanel inherits FocusScope {
                 : root.progress.question == Question.copy-end ? @tr("Copy saves and end")
                 : root.progress.question == Question.end ? @tr("End session")
                 : root.progress.question == Question.replace ? @tr("Replace state")
+                : root.progress.question == Question.picture-damaged || root.progress.question == Question.picture-newer
+                    ? @tr("Use the settings for every game")
                 : @tr("Restart game");
             enabled: root.idle && root.progress.ready;
             description: root.warning;

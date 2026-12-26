@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use pinch64_host::WriteStateError;
 use pinch64_sdl::{
-    display, game_ports::GamePorts, keyboard, pad_bindings, setup::Setup, speed, stick_settings,
-    toggles, volume::Volume,
+    Unusable, display, game_ports::GamePorts, keyboard, pad_bindings, setup::Setup, speed,
+    stick_settings, toggles, volume::Volume,
 };
 
 use crate::{Action, Player};
@@ -31,6 +31,11 @@ impl EditResult {
     pub(crate) fn replaced(self) -> bool {
         matches!(self, Self::Saved | Self::Unsynced)
     }
+}
+
+/// A file that couldn't even be read may still be fine.
+fn repairable(problem: Option<Unusable>) -> Option<Unusable> {
+    problem.filter(|&problem| problem != Unusable::Unread)
 }
 
 /// Only the service can prepare a write. The worker gets both versions and
@@ -85,6 +90,15 @@ pub(crate) enum Change {
         next: Option<display::Settings>,
         digest: [u8; 32],
     },
+    /// Return the game to the shared settings, and keep its unusable file.
+    RepairButtons {
+        reason: Unusable,
+        digest: [u8; 32],
+    },
+    RepairDisplay {
+        reason: Unusable,
+        digest: [u8; 32],
+    },
 }
 
 impl SettingsWrite {
@@ -92,7 +106,7 @@ impl SettingsWrite {
     pub(crate) fn is_display(&self) -> bool {
         matches!(
             self.change,
-            Change::Display { .. } | Change::GameDisplay { .. }
+            Change::Display { .. } | Change::GameDisplay { .. } | Change::RepairDisplay { .. }
         )
     }
 
@@ -121,6 +135,12 @@ impl SettingsWrite {
             Change::Display { old, next } => next.save(&self.profile, *old),
             Change::GameDisplay { old, next, digest } => {
                 display::Settings::save_game(*next, &self.profile, *digest, *old)
+            }
+            Change::RepairButtons { reason, digest } => {
+                pad_bindings::GameBindings::set_aside(&self.profile, *digest, *reason)
+            }
+            Change::RepairDisplay { reason, digest } => {
+                display::Settings::set_aside_game(&self.profile, *digest, *reason)
             }
         };
         (EditResult::from_write(result), self.change)
@@ -247,6 +267,17 @@ impl Player {
         self.change_game_buttons(profile, next)
     }
 
+    /// Return the paused game to the shared gamepad buttons if its own can't
+    /// be used, and keep their file under another name. On acceptance, wait
+    /// for Observation::edit_result before another edit.
+    pub fn repair_own_buttons(&mut self, profile: &Path) -> bool {
+        let (game, digest) = self.game_buttons();
+        self.can_edit_bindings()
+            && repairable(game.problem).is_some_and(|reason| {
+                self.queue_settings(profile, Change::RepairButtons { reason, digest })
+            })
+    }
+
     fn change_game_buttons(&mut self, profile: &Path, next: pad_bindings::GameBindings) -> bool {
         if !self.can_edit_bindings() {
             return false;
@@ -264,14 +295,15 @@ impl Player {
     }
 
     /// Change the gamepad buttons, for the open game alone if it uses its own.
-    /// On acceptance, wait for Observation::edit_result before another edit.
+    /// Not while its own can't be used: the change was meant for it, and would
+    /// reach every game. On acceptance, wait for Observation::edit_result before another edit.
     pub fn change_pad(
         &mut self,
         profile: &Path,
         port: usize,
         binding: Option<(usize, u8)>,
     ) -> bool {
-        if !self.can_edit_bindings() {
+        if !self.can_edit_bindings() || self.game_buttons().0.problem.is_some() {
             return false;
         }
         let old = self.buttons();
@@ -365,6 +397,17 @@ impl Player {
         self.change_game_display(profile, next)
     }
 
+    /// Return the paused game to the shared display settings if its own can't
+    /// be used, and keep their file under another name. On acceptance, wait
+    /// for Observation::edit_result before another edit.
+    pub fn repair_own_display(&mut self, profile: &Path) -> bool {
+        let (game, digest) = self.game_display();
+        self.can_edit_bindings()
+            && repairable(game.problem).is_some_and(|reason| {
+                self.queue_settings(profile, Change::RepairDisplay { reason, digest })
+            })
+    }
+
     fn change_game_display(&mut self, profile: &Path, next: Option<display::Settings>) -> bool {
         if !self.can_edit_bindings() {
             return false;
@@ -375,10 +418,10 @@ impl Player {
     }
 
     /// Save how the window draws the picture, for the open game alone if it
-    /// has its own settings. On acceptance, wait for
-    /// Observation::edit_result before another edit.
+    /// has its own settings, and not while those can't be used. On acceptance,
+    /// wait for Observation::edit_result before another edit.
     pub fn change_display(&mut self, profile: &Path, next: display::Settings) -> bool {
-        if !self.can_edit_bindings() {
+        if !self.can_edit_bindings() || self.game_display().0.problem.is_some() {
             return false;
         }
         if self.game_display().0.own.is_some() {

@@ -39,7 +39,7 @@ use pinch64_sdl::stick_settings::Settings as StickSettings;
 use pinch64_sdl::toggles::Settings as Toggles;
 use pinch64_sdl::volume::Volume;
 use pinch64_sdl::{
-    gamepad, input,
+    Unusable, gamepad, input,
     pad_bindings::{Bindings as PadBindings, GameBindings},
 };
 use sdl3::event::Event;
@@ -513,14 +513,20 @@ pub struct Observation {
     /// the others.
     pub display: DisplaySettings,
     /// Whether the open game has display settings of its own. None without a
-    /// game, or if its file can't be read, so it uses the shared ones.
+    /// game, or if its file can't be used, so it has the shared ones.
     pub own_display: Option<bool>,
+    /// Why the game's own display settings can't be used. No display setting
+    /// can change then, until [`Player::repair_own_display`].
+    pub display_problem: Option<Unusable>,
     /// The open game asked for double resolution, but its renderer could
     /// only start at the original one.
     pub double_refused: bool,
     /// Whether the open game uses gamepad buttons of its own. None without a
-    /// game, or if its file can't be read, so it uses the shared ones.
+    /// game, or if its file can't be used, so it has the shared ones.
     pub own_buttons: Option<bool>,
+    /// Why the game's own gamepad buttons can't be used. No button can change
+    /// then, until [`Player::repair_own_buttons`].
+    pub buttons_problem: Option<Unusable>,
     /// How loud the sound is, as set by [`Player::set_volume`].
     pub volume: Volume,
     pub audio_unavailable: bool,
@@ -2726,6 +2732,18 @@ impl Player {
                         Change::Speed { next, .. } => *self.exchange.speed.lock().unwrap() = next,
                         Change::Display { next, .. } => self.display = next,
                         Change::GameDisplay { next, .. } => output.game_display.own = next,
+                        Change::RepairButtons { .. } => {
+                            output.game_buttons = GameButtons {
+                                readable: true,
+                                ..GameButtons::default()
+                            }
+                        }
+                        Change::RepairDisplay { .. } => {
+                            output.game_display = GameDisplay {
+                                readable: true,
+                                ..GameDisplay::default()
+                            }
+                        }
                     }
                 }
                 result
@@ -2792,11 +2810,13 @@ impl Player {
                         .game_display
                         .readable
                         .then_some(output.game_display.own.is_some()),
+                    display_problem: output.game_display.problem,
                     double_refused: output.double_refused,
                     own_buttons: output
                         .game_buttons
                         .readable
                         .then_some(output.game_buttons.saved.is_some_and(|game| game.in_use)),
+                    buttons_problem: output.game_buttons.problem,
                     audio_unavailable: false,
                     audio_health: output.audio_health,
                     pacing_health: output.pacing_health,
@@ -3807,8 +3827,10 @@ impl Opened {
 /// How the open game overrides the shared display settings.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct GameDisplay {
-    /// False without a game, or if its file can't be read.
+    /// False without a game, or if its file can't be used.
     pub(crate) readable: bool,
+    /// Why its file can't be used.
+    pub(crate) problem: Option<Unusable>,
     pub(crate) own: Option<DisplaySettings>,
 }
 
@@ -3817,11 +3839,15 @@ impl GameDisplay {
         match DisplaySettings::load_game(profile, digest) {
             Ok(own) => Self {
                 readable: true,
+                problem: None,
                 own,
             },
             Err(error) => {
                 report_error!("read the game's display settings: {error}");
-                Self::default()
+                Self {
+                    problem: Some(DisplaySettings::unusable_game(profile, digest)),
+                    ..Self::default()
+                }
             }
         }
     }
@@ -3835,8 +3861,10 @@ impl GameDisplay {
 /// The gamepad buttons the open game has for itself.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct GameButtons {
-    /// False without a game, or if its file can't be read.
+    /// False without a game, or if its file can't be used.
     pub(crate) readable: bool,
+    /// Why its file can't be used.
+    pub(crate) problem: Option<Unusable>,
     pub(crate) saved: Option<GameBindings>,
 }
 
@@ -3845,11 +3873,15 @@ impl GameButtons {
         match GameBindings::load(profile, digest) {
             Ok(saved) => Self {
                 readable: true,
+                problem: None,
                 saved,
             },
             Err(error) => {
                 report_error!("read the game's gamepad buttons: {error}");
-                Self::default()
+                Self {
+                    problem: Some(GameBindings::unusable(profile, digest)),
+                    ..Self::default()
+                }
             }
         }
     }
@@ -6366,6 +6398,7 @@ mod tests {
         for (in_use, pressed) in [(true, 0x4000), (false, 0x8000)] {
             player.exchange.output.lock().unwrap().game_buttons = GameButtons {
                 readable: true,
+                problem: None,
                 saved: Some(GameBindings {
                     in_use,
                     map: PadBindings::default().bind(0, 1, 0).unwrap(),

@@ -11,6 +11,17 @@ pub(crate) struct SettingsFile<'a> {
     pub header: [u8; 7],
 }
 
+/// Why the settings that a game has for itself can't be used.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Unusable {
+    /// The file has something else than the settings it should.
+    Damaged,
+    /// A newer version of the program wrote it.
+    Newer,
+    /// It couldn't be read, which says nothing about what it has.
+    Unread,
+}
+
 /// The name of a file that holds one game's own settings.
 pub(crate) fn game_name(prefix: &str, digest: [u8; 32]) -> String {
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -49,27 +60,72 @@ impl SettingsFile<'_> {
     ) -> Result<(), WriteStateError> {
         let path = self.path(profile)?;
         fs::create_dir_all(profile)?;
-        let lock_path = path.with_extension("lock");
-        self.check_entry(&lock_path, Metadata::is_file)?;
-        let lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(lock_path)?;
-        let _guard = SaveLock::acquire(lock)?;
+        let _guard = self.lock(&path)?;
         if !still_current()? {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("{} settings changed after they were loaded", self.kind),
-            )
-            .into());
+            return Err(self.changed().into());
         }
 
         let mut bytes = Vec::with_capacity(self.header.len() + payload.len());
         bytes.extend_from_slice(&self.header);
         bytes.extend_from_slice(payload);
         write_owned_state(&path, &bytes)
+    }
+
+    /// Why this file couldn't be loaded.
+    pub fn unusable(&self, profile: &Path) -> Unusable {
+        let read = || -> io::Result<_> {
+            let mut head = Vec::new();
+            if let Some(file) = self.open(profile)? {
+                file.take(self.header.len() as u64).read_to_end(&mut head)?;
+            }
+            Ok(head)
+        };
+        let [kind @ .., version] = &self.header;
+        match read().as_deref() {
+            Err(_) => Unusable::Unread,
+            Ok([start @ .., last]) if start == kind.as_slice() && last > version => Unusable::Newer,
+            Ok(_) => Unusable::Damaged,
+        }
+    }
+
+    /// Move a file that can't be used out of the way, so that there is none.
+    /// It stays beside its old place, under a name of its own. This writes no
+    /// new record, and an interruption leaves the file under one name or the
+    /// other.
+    pub fn set_aside(
+        &self,
+        profile: &Path,
+        reason: Unusable,
+        usable: impl FnOnce() -> bool,
+    ) -> Result<(), WriteStateError> {
+        let path = self.path(profile)?;
+        let _guard = self.lock(&path)?;
+        let still = matches!(reason, Unusable::Damaged | Unusable::Newer)
+            && !usable()
+            && self.unusable(profile) == reason;
+        if !still {
+            return Err(self.changed().into());
+        }
+        let name = |number: u32| match number {
+            1 => path.with_extension("unusable"),
+            _ => path.with_extension(format!("unusable-{number}")),
+        };
+        // Renaming replaces a file. Only this lock's holder adds one here.
+        for kept in (1..=1000).map(name) {
+            match fs::symlink_metadata(&kept) {
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    fs::rename(&path, kept)?;
+                    #[cfg(unix)]
+                    File::open(profile)
+                        .and_then(|folder| folder.sync_all())
+                        .map_err(WriteStateError::DirectorySync)?;
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(io::Error::from(io::ErrorKind::AlreadyExists).into())
     }
 
     /// Save a payload, unless the file has it already.
@@ -120,6 +176,25 @@ impl SettingsFile<'_> {
                 Err(error) => return Err(error),
             }
         }
+    }
+
+    fn lock(&self, path: &Path) -> io::Result<SaveLock> {
+        let lock_path = path.with_extension("lock");
+        self.check_entry(&lock_path, Metadata::is_file)?;
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)?;
+        SaveLock::acquire(lock)
+    }
+
+    fn changed(&self) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} settings changed after they were loaded", self.kind),
+        )
     }
 
     pub fn invalid(&self) -> io::Error {
@@ -195,5 +270,76 @@ impl TestProfile {
 impl Drop for TestProfile {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::display::Settings;
+
+    #[test]
+    fn an_unusable_file_is_set_aside_without_replacing_an_earlier_one() {
+        let TestProfile(profile) = &TestProfile::new();
+        let digest = [0xaf; 32];
+        let path = profile.join(game_name("display", digest));
+        // None is nothing to repair.
+        let repair = |reason| Settings::set_aside_game(profile, digest, reason);
+        assert!(repair(Unusable::Damaged).is_err());
+
+        let own = Settings::default().next_crop();
+        Settings::save_game(Some(own), profile, digest, None).unwrap();
+        let good = fs::read(&path).unwrap();
+        assert!(repair(Unusable::Damaged).is_err());
+        assert_eq!(fs::read(&path).unwrap(), good);
+
+        let mut newer = good.clone();
+        newer[6] += 1;
+        let files = [
+            (vec![], Unusable::Damaged),
+            (good[..9].to_vec(), Unusable::Damaged),
+            ([&good[..], b"x"].concat(), Unusable::Damaged),
+            (newer, Unusable::Newer),
+            (b"P64DSP\xff".to_vec(), Unusable::Damaged),
+        ];
+        for (number, (bytes, reason)) in (1..).zip(&files) {
+            fs::write(&path, bytes).unwrap();
+            assert!(Settings::load_game(profile, digest).is_err());
+            assert_eq!(Settings::unusable_game(profile, digest), *reason);
+            // It changed since the player was told about it.
+            let other = match reason {
+                Unusable::Newer => Unusable::Damaged,
+                _ => Unusable::Newer,
+            };
+            for refused in [other, Unusable::Unread] {
+                assert!(repair(refused).is_err());
+                assert_eq!(&fs::read(&path).unwrap(), bytes);
+            }
+
+            repair(*reason).unwrap();
+            assert_eq!(Settings::load_game(profile, digest).unwrap(), None);
+            let kept = match number {
+                1 => path.with_extension("unusable"),
+                _ => path.with_extension(format!("unusable-{number}")),
+            };
+            assert_eq!(&fs::read(kept).unwrap(), bytes);
+        }
+        let first = fs::read(path.with_extension("unusable")).unwrap();
+        assert_eq!(first, files[0].0);
+
+        // Another player on this profile is writing.
+        fs::write(&path, b"damaged").unwrap();
+        let lock = File::open(path.with_extension("lock")).unwrap();
+        let held = SaveLock::acquire(lock).unwrap();
+        assert!(repair(Unusable::Damaged).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"damaged");
+        drop(held);
+
+        // Not a file at all.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_eq!(Settings::unusable_game(profile, digest), Unusable::Unread);
+        assert!(repair(Unusable::Unread).is_err());
+        assert!(path.is_dir());
     }
 }
