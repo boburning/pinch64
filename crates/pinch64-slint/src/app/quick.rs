@@ -2,7 +2,7 @@
 
 //! Quick save and load of the game's state, from the bound
 //! keys (F2 and F1 by default) or Back with a bumper, and the next slot,
-//! from F3 or Back with the left face button. A save during play
+//! from F3 (Shift+F3 for the one before) or Back with the left face button. A save during play
 //! keeps playing. A load from play pauses, loads and resumes, with the
 //! pause menu hidden meanwhile. Continuing from where the game ended last
 //! is such a load that starts on the pause menu.

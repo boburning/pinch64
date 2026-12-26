@@ -556,9 +556,8 @@ export component AppWindow inherits Window {
                 root.request(event.text == root.hotkeys[0] ? Intent.quick-save : Intent.quick-load);
                 return accept;
             }
-            // Shift goes back, as with Tab in a menu.
-            if (event.text == root.hotkeys[6] && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
-                root.request(event.modifiers.shift ? Intent.previous-slot : Intent.next-slot);
+            if (event.text == root.hotkeys[6] && (root.screen.playing || root.screen.paused) && !root.busy && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
+                root.request(Intent.next-slot);
                 return accept;
             }
             // Save the game picture, as in DuckStation.

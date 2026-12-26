@@ -883,6 +883,13 @@ impl Desktop {
                     };
                     if used {
                         self.publish_keys();
+                        // Slint can have missed the press of Shift.
+                        if self.keys.take_previous_slot()
+                            && matches!(self.view.phase, Phase::Playing | Phase::Paused)
+                            && self.view.pending == Pending::None
+                        {
+                            self.request(ui, Intent::PreviousSlot);
+                        }
                         return EventResult::PreventDefault;
                     }
                 } else if (*is_synthetic

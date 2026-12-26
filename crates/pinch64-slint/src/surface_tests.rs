@@ -2680,16 +2680,6 @@ fn quick_state_keys_and_notice() {
     for (key, intent, _) in volume {
         assert_eq!(tap(key), [intent]);
     }
-    // Shift goes back a slot. With the other keys it does nothing.
-    let shift = slint::SharedString::from(Key::Shift);
-    ui.window().dispatch_event(WindowEvent::KeyPressed {
-        text: shift.clone(),
-    });
-    assert_eq!(tap(Key::F3), [Intent::PreviousSlot]);
-    assert_eq!(tap(Key::F2), []);
-    ui.window()
-        .dispatch_event(WindowEvent::KeyReleased { text: shift });
-    assert_eq!(tap(Key::F3), [Intent::NextSlot]);
     for (level, muted, caption) in [
         (100, false, "Volume · 100%"),
         (0, false, "Volume · 0%"),

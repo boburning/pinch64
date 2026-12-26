@@ -23,6 +23,8 @@ pub struct Keys {
     down: HashMap<KeyCode, Held>,
     /// Fast-forward latched on by a modified fast-forward press.
     fast_latch: bool,
+    /// Shift was pressed with the key for the next slot.
+    previous_slot: bool,
     /// Slow motion latched on by a modified slow-motion press.
     slow_latch: bool,
 }
@@ -173,6 +175,9 @@ impl Keys {
         // without a press in Slint. Never forward a modified hotkey as
         // a plain quick save, load or other command after regaining focus.
         if modified && function_code(logical).is_some_and(|code| settings.hotkeys.contains(&code)) {
+            self.previous_slot |= mods == Mods::Shift
+                && !repeat
+                && function_code(logical) == Some(settings.key(Control::Hotkey(Hotkey::NextSlot)));
             slot.insert(Held::Suppress);
             return true;
         }
@@ -205,6 +210,11 @@ impl Keys {
         }
         slot.insert(Held::Ui);
         false
+    }
+
+    /// True once after a new press of Shift with the key for the next slot.
+    pub fn take_previous_slot(&mut self) -> bool {
+        std::mem::take(&mut self.previous_slot)
     }
 
     /// Consume a physical press until release. On X11 the first repeat
@@ -497,6 +507,51 @@ mod tests {
                     assert!(!keys.release(physical));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn shift_with_the_slot_key_goes_back_once_for_each_press() {
+        let slot = Control::Hotkey(Hotkey::NextSlot);
+        let default = SpeedSettings::default();
+        let moved = default.bind(slot, 0xFC).unwrap();
+        for context in [Context::Game, Context::Menu] {
+            for (settings, physical, logical) in
+                [(default, F3, NamedKey::F3), (moved, F12, NamedKey::F12)]
+            {
+                let mut keys = Keys::default();
+                keys.context(context);
+                let mut press = |logical: NamedKey, mods, repeat, synthetic| {
+                    let command = (physical, &logical.into());
+                    let used =
+                        keys.press_mapped(command, settings, mods, repeat, synthetic, DEFAULT);
+                    let back = keys.take_previous_slot();
+                    assert!(!keys.take_previous_slot());
+                    // Held, it goes back once.
+                    keys.press_mapped(command, settings, mods, true, false, DEFAULT);
+                    assert!(!keys.take_previous_slot());
+                    keys.release(physical);
+                    (used, back)
+                };
+                assert_eq!(press(logical, Mods::Shift, false, false), (true, true));
+                assert_eq!(press(logical, Mods::None, false, false), (false, false));
+                assert_eq!(press(logical, Mods::Other, false, false), (true, false));
+                assert_eq!(press(logical, Mods::Shift, true, false), (true, false));
+                assert_eq!(press(logical, Mods::Shift, false, true), (true, false));
+                assert_eq!(
+                    press(NamedKey::F2, Mods::Shift, false, false),
+                    (true, false)
+                );
+            }
+        }
+        // A blocked window, and a key that moved to something else.
+        let mut keys = Keys::default();
+        for (context, settings) in [(Context::Blocked, default), (Context::Game, moved)] {
+            keys.context(context);
+            let command = (F3, &NamedKey::F3.into());
+            keys.press_mapped(command, settings, Mods::Shift, false, false, DEFAULT);
+            assert!(!keys.take_previous_slot());
+            keys.release(F3);
         }
     }
 
