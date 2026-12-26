@@ -5,12 +5,12 @@ use std::path::Path;
 use pinch64_player::speed::Shortcut;
 use pinch64_player::{
     ACTION_BUTTONS, EditResult, Observation, PORTS, Pending, Phase, Player, Presence, Problem,
-    Revision, SettingsStatus,
+    Revision, SettingsStatus, Unusable,
 };
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::{
-    GamepadAction as Action, GamepadCommand, GamepadDevice, GamepadPage as Page,
+    ButtonsProblem, GamepadAction as Action, GamepadCommand, GamepadDevice, GamepadPage as Page,
     GamepadStatus as Status, GamepadView, PressMode,
 };
 
@@ -35,6 +35,7 @@ struct Observed {
     presence: [Presence; PORTS],
     pause: bool,
     own_buttons: Option<bool>,
+    buttons_problem: Option<Unusable>,
 }
 
 impl Observed {
@@ -51,6 +52,7 @@ impl Observed {
                 presence: view.presence,
                 pause: view.pause_on_disconnect,
                 own_buttons: view.own_buttons,
+                buttons_problem: view.buttons_problem,
             })
     }
 }
@@ -288,7 +290,10 @@ impl Editor {
                         match saved {
                             Status::RangeSaved => self.view.stick_warning = false,
                             Status::TogglesSaved => self.view.toggle_warning = false,
-                            Status::ShortcutSaved | Status::OwnButtons | Status::SharedButtons => {}
+                            Status::ShortcutSaved
+                            | Status::OwnButtons
+                            | Status::SharedButtons
+                            | Status::Repaired => {}
                             // This says nothing about the shared buttons.
                             _ if view.own_buttons == Some(true) => {}
                             _ => self.view.pad_warning = false,
@@ -297,9 +302,11 @@ impl Editor {
                     // Hotplug can retire a control during the save. Stay
                     // at Assignments in that case, but still report errors.
                     let changed = self.view.page == Page::Assignments;
-                    // These change in place.
+                    // These change in place. A repair can't be tried again
+                    // once the file has its other name.
                     if !changed
-                        && result == EditResult::Saved
+                        && (result == EditResult::Saved
+                            || saved == Status::Repaired && result == EditResult::Unsynced)
                         && !matches!(
                             saved,
                             Status::RangeSaved
@@ -389,7 +396,12 @@ impl Editor {
         ui.key = self.serial.to_string().into();
         ui.pause_on_disconnect = now.pause;
         ui.own_buttons = now.own_buttons == Some(true);
-        ui.own_buttons_unreadable = now.phase == Phase::Paused && now.own_buttons.is_none();
+        ui.buttons_problem = match now.buttons_problem {
+            None => ButtonsProblem::None,
+            Some(Unusable::Damaged) => ButtonsProblem::Damaged,
+            Some(Unusable::Newer) => ButtonsProblem::Newer,
+            Some(Unusable::Unread) => ButtonsProblem::Unreadable,
+        };
         ui.reconnect = now.reconnect.map_or(-1, |i| i as i32);
         ui.selected = self.selected.map_or(-1, |i| i as i32);
         ui.port = self.port as i32;
@@ -466,11 +478,22 @@ impl Editor {
                     if now.own_buttons.is_some() {
                         add(Action::ButtonScope, port);
                     }
-                    for action in 0..sources.len() {
+                    if matches!(
+                        now.buttons_problem,
+                        Some(Unusable::Damaged | Unusable::Newer)
+                    ) {
+                        add(Action::AskRepair, port);
+                    }
+                    // A button meant for the game must not change in every
+                    // other one. The shortcuts are the same in all of them.
+                    let kept = now.buttons_problem.is_some();
+                    for action in if kept { ACTIONS } else { 0 }..sources.len() {
                         add(Action::Choose, action);
                     }
                     add(Action::OpenToggles, port);
-                    add(Action::AskReset, port);
+                    if !kept {
+                        add(Action::AskReset, port);
+                    }
                     ui.sources = ModelRc::new(VecModel::from(sources));
                 } else {
                     // A shortcut shows only the other shortcuts' sources.
@@ -494,6 +517,7 @@ impl Editor {
                 }
             }
             Page::Reset => add(Action::ConfirmReset, port),
+            Page::Repair => add(Action::ConfirmRepair, port),
             Page::Toggles => {
                 for action in 0..ACTIONS {
                     add(Action::Toggle, action);
@@ -566,6 +590,19 @@ impl Editor {
             Page::Reset => {
                 self.view.page = Page::Controls;
                 self.focus = Some((Action::AskReset, port));
+            }
+            // Once repaired, the scope row has its place.
+            Page::Repair => {
+                self.view.page = Page::Controls;
+                let repaired = self
+                    .observed
+                    .is_some_and(|now| now.buttons_problem.is_none());
+                let row = if repaired {
+                    Action::ButtonScope
+                } else {
+                    Action::AskRepair
+                };
+                self.focus = Some((row, port));
             }
             Page::Toggles => {
                 self.view.page = Page::Controls;
@@ -680,6 +717,14 @@ impl Editor {
             Action::AskReset => {
                 self.view.page = Page::Reset;
                 self.focus = None;
+            }
+            Action::AskRepair => {
+                self.view.page = Page::Repair;
+                // Cancel stands first.
+                self.focus = None;
+            }
+            Action::ConfirmRepair => {
+                self.submitted(player.repair_own_buttons(profile), Status::Repaired);
             }
             Action::OpenToggles => {
                 self.view.page = Page::Toggles;

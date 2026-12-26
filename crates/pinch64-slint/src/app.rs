@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, CardRisk, FrameUpdate, MenuCommand, Observation, Pending, Phase, Picture, Player,
-    Problem, RewindStop, RoomProblem, StatePicture, StateResult,
+    Problem, RewindStop, RoomProblem, StatePicture, StateResult, Unusable,
 };
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -1045,6 +1045,9 @@ impl Desktop {
                 let accepted = self.player.toggle_own_display(&self.profile);
                 self.save_row(intent, accepted)
             }
+            Intent::PictureScope if self.row_saving.is_none() => {
+                self.progress.ask_repair(&self.view)
+            }
             Intent::PictureSize
             | Intent::PictureCrop
             | Intent::PictureScaling
@@ -1153,6 +1156,17 @@ impl Desktop {
             || self.keyboard.showing()
             || self.setup.showing()
         {
+            return;
+        }
+        if self.progress.repair(&self.view, key, Instant::now()) {
+            self.message = SharedString::default();
+            let accepted = self.player.repair_own_display(&self.profile);
+            if !self.save_row(Intent::PictureScope, accepted) {
+                self.message = ui
+                    .global::<crate::PlayerMessages>()
+                    .get_action_unavailable();
+            }
+            self.observe(ui, false);
             return;
         }
         if let Some(action) = self.progress.review_action(&self.view, key, Instant::now()) {
@@ -1498,9 +1512,12 @@ impl Desktop {
 
     /// Whether the picture rows other than their scope can change: no row is
     /// being saved, and their file could be read. That is the game's own if
-    /// it has one, or else the shared one.
+    /// it has one, or else the shared one. A game whose own can't be used
+    /// changes neither.
     fn display_editable(&self) -> bool {
-        (self.display_readable || self.view.own_display == Some(true)) && self.row_saving.is_none()
+        (self.display_readable || self.view.own_display == Some(true))
+            && self.view.display_problem.is_none()
+            && self.row_saving.is_none()
     }
 
     fn warn_unwritable(&mut self) {
@@ -1633,7 +1650,11 @@ impl Desktop {
             picture_scope: match view.own_display {
                 Some(true) => PictureScope::ThisGame,
                 Some(false) => PictureScope::EveryGame,
-                None => PictureScope::Unreadable,
+                None => match view.display_problem {
+                    Some(Unusable::Damaged) => PictureScope::Damaged,
+                    Some(Unusable::Newer) => PictureScope::Newer,
+                    Some(Unusable::Unread) | None => PictureScope::Unreadable,
+                },
             },
             picture_size: match display.size {
                 pinch64_player::PictureSize::Fit => PictureSize::Fit,
@@ -1788,7 +1809,10 @@ fn picture_rows_follow_the_file_in_use() {
     for (own, readable, scope, editable) in [
         (Some(true), true, PictureScope::ThisGame, true),
         (Some(false), true, PictureScope::EveryGame, true),
-        (None, true, PictureScope::Unreadable, true),
+        // A change meant for the game must not reach every other one.
+        (None, true, PictureScope::Damaged, false),
+        (None, true, PictureScope::Newer, false),
+        (None, true, PictureScope::Unreadable, false),
         // The shared file can't be read, which a game's own doesn't need.
         (Some(true), false, PictureScope::ThisGame, true),
         (Some(false), false, PictureScope::EveryGame, false),
@@ -1797,6 +1821,12 @@ fn picture_rows_follow_the_file_in_use() {
         let desktop = &mut *app.borrow_mut();
         desktop.display_readable = readable;
         desktop.view.own_display = own;
+        desktop.view.display_problem = match scope {
+            PictureScope::Damaged => Some(Unusable::Damaged),
+            PictureScope::Newer => Some(Unusable::Newer),
+            PictureScope::Unreadable => Some(Unusable::Unread),
+            _ => None,
+        };
         desktop.view.display = pinch64_player::DisplaySettings::default().next_crop();
         desktop.project(&ui);
         let screen = ui.get_screen();

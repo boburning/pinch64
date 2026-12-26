@@ -1261,7 +1261,11 @@ fn gamepad_shortcuts(ui: &AppWindow) {
         ui.set_gamepads(GamepadView {
             pad_warning: true,
             own_buttons: own,
-            own_buttons_unreadable: !own,
+            buttons_problem: if own {
+                crate::ButtonsProblem::None
+            } else {
+                crate::ButtonsProblem::Unreadable
+            },
             commands: commands(GamepadAction::ButtonScope, &[0]),
             ..controls.clone()
         });
@@ -1280,7 +1284,7 @@ fn gamepad_shortcuts(ui: &AppWindow) {
         );
         let warning = "Using default buttons. Check gamepads.bin in the profile folder.";
         assert_eq!(shown(warning), !own);
-        let unreadable = "Couldn’t read this game’s own buttons. Using the ones for every game. Check gamepads-….bin in the profile folder.";
+        let unreadable = "Pinch64 couldn’t open this game’s own buttons. Using the ones for every game, which can’t change here. Check the profile folder, then end the game and open it again.";
         assert_eq!(shown(unreadable), !own);
         // A room has no controls page, so its overview says it.
         for playing in [true, false] {
@@ -1293,7 +1297,9 @@ fn gamepad_shortcuts(ui: &AppWindow) {
                 page: GamepadPage::Assignments,
                 ..ui.get_gamepads()
             });
-            assert_eq!(shown(unreadable), playing && !own);
+            let together = "Couldn’t use this game’s own buttons. Using the ones for every game. To repair them, play this game by yourself.";
+            assert!(!shown(unreadable));
+            assert_eq!(shown(together), playing && !own);
             ui.set_room(room);
         }
     }
@@ -3206,8 +3212,21 @@ fn desktop_controls_on_the_semantic_backend() {
     let slot = button(&ui, "State slot 2 of 5 · Saved 2026-12-22 17:05");
     slot.invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::StateSlot);
-    progress.question = Question::Replace;
     progress.key = key.into();
+    for (question, warning) in [
+        (Question::PictureDamaged, "The damaged file stays"),
+        (Question::PictureNewer, "cancel and update Pinch64"),
+    ] {
+        progress.question = question;
+        ui.set_progress(progress.clone());
+        assert!(shown("Repair this game’s picture settings?"));
+        for label in ["Cancel", "Use the settings for every game"] {
+            inside(&ui, label);
+            let detail = button(&ui, label).accessible_description().unwrap();
+            assert!(detail.contains(warning), "{detail}");
+        }
+    }
+    progress.question = Question::Replace;
     ui.set_progress(progress.clone());
     inside(&ui, "Cancel");
     inside(&ui, "Replace state");
