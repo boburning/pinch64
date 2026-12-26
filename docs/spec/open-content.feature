@@ -61,6 +61,13 @@ Feature: Open a game from a file or an archive
         | drop the patch                   |
         | choose the patch in "Open game"  |
 
+    @implemented
+    Scenario: Open a cheat file with its game
+      Given a cheat file that names its cheats
+      When I drop it on Home or choose it in "Open game"
+      Then Pinch64 lists its cheats
+      And the game starts with those I turned on once I choose it
+
     @implemented @edge
     Scenario: Another kind of patch
       When I open an IPS, UPS or xdelta patch
@@ -216,6 +223,7 @@ Feature: Open a game from a file or an archive
       Then its own boot code stops before the game's first instruction
       And the player says that the file may be damaged or changed
       And I can end the game and open another copy
+      And "Recent games" does not list it
 
   Rule: No console firmware is needed for a cartridge
 

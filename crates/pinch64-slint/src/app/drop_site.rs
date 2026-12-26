@@ -18,7 +18,7 @@ use slint::winit_030::{
     },
 };
 
-use super::launch::{Pick, is_patch};
+use super::launch::{Pick, needs_game};
 use super::{AppWindow, Desktop, GameOpen};
 
 #[cfg(windows)]
@@ -78,15 +78,15 @@ impl Offer {
                 return false;
             }
             app.drop_offer = None;
-            if !is_patch(&path) {
+            if !needs_game(&path) {
                 return app.open(&ui, path, None, GameOpen::Drop);
             }
             if !app.idle() {
                 return false;
             }
         }
-        // A patch is only half of what it takes to play.
-        Desktop::pick(&state, &ui, Pick::PatchGame(path));
+        // A patch or cheat file is only half of what it takes to play.
+        Desktop::pick(&state, &ui, Pick::Dropped(path));
         true
     }
 }

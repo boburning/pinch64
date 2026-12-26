@@ -143,8 +143,10 @@ where available and uses a square focus outline.
    command. Cartridge formats include `.z64`, `.v64` and `.n64`. On Windows
    and X11 (including XWayland), you can also drop one local file on Home.
    The file manager must allow Copy. Pinch64 leaves the file in place.
-   Native Wayland windows do not support file drops. A BPS patch works in
-   both places: choose the [game it is for](#play-a-game-with-a-patch) next.
+   Native Wayland windows do not support file drops. A [BPS
+   patch](#play-a-game-with-a-patch) or a [cheat
+   file](#play-a-game-with-cheats) works in both places: choose the game it is
+   for next.
 2. If a ZIP or 7z archive contains several games, use Up or Down to
    highlight one. Press Enter to open it or Escape to leave the list.
    An archive containing a single game opens directly.
@@ -170,8 +172,8 @@ for **Paused** and choose **End game**. Pressing Escape at the pause
 menu can start play.
 
 Home lists up to eight **Recent games**, newest first. A game joins the
-list once its session starts, whether it plays or opens paused to show a
-warning. An open that fails or is cancelled adds nothing, and neither do
+list once it shows a picture, takes ten seconds without one, or opens paused
+to show a warning. A game that its own boot code refuses adds nothing. An open that fails or is cancelled adds nothing, and neither do
 the Game setup options to open paused, with buffered EEPROM or with an
 imported save. Choose a game to open it as if you had picked its file
 again. An archive with several games asks again which one to play. When two
@@ -1021,8 +1023,8 @@ D0123457 0020
 
 RetroArch `.cht` files work too.
 
-Open **Game setup…** on Home, choose **Open with cheats…**, pick that file,
-then the game. A launcher can pass the file instead:
+Choose **Open game** on Home, pick that file, then the game. Dropping the file
+on Home, or **Open with cheats…** in **Game setup…**, does the same. A launcher can pass the file instead:
 
 ```sh
 pinch64 --cheats "/path/to/cheats.txt" "/path/to/game.z64"

@@ -41,8 +41,8 @@ pub(super) enum Launch {
 /// What asked for a file.
 pub(super) enum Pick {
     Play,
-    /// The game for a dropped patch.
-    PatchGame(PathBuf),
+    /// The rest for a dropped patch or cheat file.
+    Dropped(PathBuf),
     Setup(SetupAction, SharedString),
     /// The room panel, which holds the room to open.
     Room(Launch),
@@ -182,20 +182,38 @@ impl Files<'_> {
 
 const GAMES: [&str; 5] = ["z64", "n64", "v64", "zip", "7z"];
 const PATCHES: [&str; 2] = ["bps", "BPS"];
+const CHEATS: [&str; 4] = ["txt", "TXT", "cht", "CHT"];
 /// Patches that Pinch64 can't use, so that it can say so.
 const OTHER_PATCHES: [&str; 7] = ["ips", "ups", "xdelta", "vcdiff", "ppf", "aps", "rup"];
 
-pub(super) fn is_patch(path: &Path) -> bool {
+fn is_patch(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("bps"))
 }
 
+fn is_cheat_file(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        CHEATS
+            .iter()
+            .any(|kind| extension.eq_ignore_ascii_case(kind))
+    })
+}
+
+/// A file that starts together with a game, which Home asks for next.
+pub(super) fn needs_game(path: &Path) -> bool {
+    is_patch(path) || is_cheat_file(path)
+}
+
 /// The message for a file that can't start on its own, although it isn't a
-/// broken game: a patch that still needs its game, or one of another kind.
+/// broken game: a patch or cheat file that still needs its game, or a patch
+/// of another kind.
 fn not_a_game(ui: &AppWindow, path: &Path) -> Option<SharedString> {
     let text = ui.global::<PlayerMessages>();
     if is_patch(path) {
         return Some(text.get_patch_alone());
+    }
+    if is_cheat_file(path) {
+        return Some(text.get_cheats_alone());
     }
     let other = path.extension().is_some_and(|extension| {
         OTHER_PATCHES
@@ -233,23 +251,66 @@ async fn choose_patchable(
     Some((game, Some(chosen)))
 }
 
-async fn choose(files: &Files<'_>, mode: Launch) -> Option<Selection> {
+/// Ask for the game that these cheats are for.
+async fn choose_cheat_game(
+    files: &Files<'_>,
+    file: PathBuf,
+    on: Option<Vec<String>>,
+) -> Option<Selection> {
+    let title = files.ui.global::<PlayerMessages>().get_cheats_game_title();
+    let (game, patch) = choose_patchable(files, title).await?;
+    let add_on = AddOn::Cheats { file, on, patch };
+    Some(Selection::With { game, add_on })
+}
+
+/// Go on from a cheat file: to its named cheats, or else to the game.
+async fn choose_cheats(files: &Files<'_>, file: PathBuf, room: bool) -> Option<Selection> {
+    // On Auto the game decides, so its start checks the codes again.
+    // A room is always on Auto.
+    let expansion_pak = {
+        let desktop = files.desktop.upgrade()?;
+        let desktop = desktop.borrow();
+        if desktop.closing {
+            return None;
+        }
+        room || desktop.view.requested_expansion != Some(false)
+    };
+    match pinch64_player::cheat_file(&file, expansion_pak) {
+        Err(problem) => Some(Selection::Unusable(problem)),
+        Ok(cheats) if !cheats.cheats().is_empty() => Some(Selection::Cheats(file, cheats)),
+        Ok(_) if room => Some(Selection::AllCheats(file)),
+        Ok(_) => choose_cheat_game(files, file, None).await,
+    }
+}
+
+/// Go on from what was dropped on Home or chosen in Open game.
+async fn choose_to_play(files: &Files<'_>, dropped: Option<PathBuf>) -> Option<Selection> {
+    let chosen = match dropped {
+        Some(file) => file,
+        None => {
+            let text = files.ui.global::<PlayerMessages>();
+            let all = [&GAMES[..], &PATCHES[..], &CHEATS[..]].concat();
+            files
+                .pick(text.get_open_title(), text.get_open_filter(), &all)
+                .await?
+        }
+    };
+    if is_cheat_file(&chosen) {
+        return choose_cheats(files, chosen, false).await;
+    }
+    if !is_patch(&chosen) {
+        return Some(Selection::Game(chosen));
+    }
+    let game = choose_patch_game(files).await?;
+    let add_on = AddOn::Patch(chosen);
+    Some(Selection::With { game, add_on })
+}
+
+async fn choose(files: &Files<'_>, mode: Launch, dropped: Option<PathBuf>) -> Option<Selection> {
     let &Files { ui, desktop, .. } = files;
     let text = ui.global::<PlayerMessages>();
-    let with_cheats = async |file, on| {
-        let title = text.get_cheats_game_title();
-        let (game, patch) = choose_patchable(files, title).await?;
-        let add_on = AddOn::Cheats { file, on, patch };
-        Some(Selection::With { game, add_on })
-    };
     let title = match mode {
-        Launch::Play => {
-            let (game, patch) = choose_patchable(files, text.get_open_title()).await?;
-            return Some(match patch.map(AddOn::Patch) {
-                Some(add_on) => Selection::With { game, add_on },
-                None => Selection::Game(game),
-            });
-        }
+        Launch::Play => return choose_to_play(files, dropped).await,
         Launch::Paused => text.get_paused_title(),
         Launch::Buffered => text.get_buffered_title(),
         Launch::HostRoom | Launch::JoinRoom => {
@@ -300,37 +361,14 @@ async fn choose(files: &Files<'_>, mode: Launch) -> Option<Selection> {
             return Some(Selection::With { game, add_on });
         }
         Launch::Cheats | Launch::RoomCheats => {
-            let cheats = files
-                .pick(
-                    text.get_cheats_title(),
-                    text.get_cheats_filter(),
-                    &["txt", "TXT", "cht", "CHT"],
-                )
+            let file = files
+                .pick(text.get_cheats_title(), text.get_cheats_filter(), &CHEATS)
                 .await?;
-            let file = cheats;
-            // On Auto the game decides, so its start checks the codes again.
-            // A room is always on Auto.
-            let expansion_pak = {
-                let desktop = desktop.upgrade()?;
-                let desktop = desktop.borrow();
-                if desktop.closing {
-                    return None;
-                }
-                mode == Launch::RoomCheats || desktop.view.requested_expansion != Some(false)
-            };
-            match pinch64_player::cheat_file(&file, expansion_pak) {
-                Err(problem) => return Some(Selection::Unusable(problem)),
-                Ok(cheats) if !cheats.cheats().is_empty() => {
-                    return Some(Selection::Cheats(file, cheats));
-                }
-                Ok(_) if mode == Launch::RoomCheats => return Some(Selection::AllCheats(file)),
-                Ok(_) => {}
-            }
-            return with_cheats(file, None).await;
+            return choose_cheats(files, file, mode == Launch::RoomCheats).await;
         }
         Launch::CheatGame => {
             let (file, on) = desktop.upgrade()?.borrow().setup.chosen_cheats()?;
-            return with_cheats(file, Some(on)).await;
+            return choose_cheat_game(files, file, Some(on)).await;
         }
         Launch::Import => {
             let save = files
@@ -464,7 +502,7 @@ impl Desktop {
         if desktop.closing || desktop.picking {
             return;
         }
-        let mut patch = None;
+        let mut dropped = None;
         let mode = match asked {
             Pick::Setup(SetupAction::CheatGame, key) if desktop.setup.for_room() => {
                 desktop.use_room_cheats(ui, &key);
@@ -478,11 +516,11 @@ impl Desktop {
                 mode
             }
             Pick::Play if desktop.idle() => Launch::Play,
-            Pick::PatchGame(path) if desktop.idle() => {
-                patch = Some(path);
+            Pick::Dropped(path) if desktop.idle() => {
+                dropped = Some(path);
                 Launch::Play
             }
-            Pick::Play | Pick::PatchGame(_) => return,
+            Pick::Play | Pick::Dropped(_) => return,
             Pick::Room(mode) => mode,
         };
         desktop.picking = true;
@@ -508,16 +546,7 @@ impl Desktop {
                 desktop: &weak,
                 gamepad,
             };
-            let file = match patch {
-                None => choose(&files, mode).await,
-                Some(patch) => {
-                    let game = choose_patch_game(&files).await;
-                    game.map(|game| Selection::With {
-                        game,
-                        add_on: AddOn::Patch(patch),
-                    })
-                }
-            };
+            let file = choose(&files, mode, dropped).await;
             if let Some(state) = weak.upgrade() {
                 state.borrow_mut().finish_pick(&parent, mode, Ok(file));
             }
@@ -559,10 +588,17 @@ impl Desktop {
                 Ok(Some(Selection::Cheats(file, cheats))) => {
                     let file = pinch64_player::settle(&self.profile, &file);
                     let on = self.recents.cheats_on(&file);
-                    self.setup.choose_cheats(&self.view, file, &cheats, on);
+                    if mode == Launch::Play {
+                        self.setup.choose_home_cheats(&self.view, file, &cheats, on);
+                    } else {
+                        self.setup.choose_cheats(&self.view, file, &cheats, on);
+                    }
                 }
                 Ok(Some(Selection::Unusable(problem))) => {
-                    self.setup.return_home();
+                    // Only what Game setup asked for goes back to it.
+                    if mode != Launch::Play {
+                        self.setup.return_home();
+                    }
                     self.message = super::problem_message(ui, problem);
                 }
                 Ok(Some(Selection::Import {
@@ -599,7 +635,7 @@ fn only_a_bps_file_names_the_patched_game() {
 
 #[cfg(slint_inspection)]
 #[test]
-fn a_dropped_patch_asks_for_its_game_and_other_patches_say_why_not() {
+fn a_dropped_patch_or_cheat_file_asks_for_its_game() {
     use super::drop_site::drop_file;
     use crate::{FolderAction, FolderStatus};
 
@@ -656,10 +692,39 @@ fn a_dropped_patch_asks_for_its_game_and_other_patches_say_why_not() {
         app.borrow().idle() && !ui.get_screen().status.is_empty()
     });
 
-    // Without its game a patch says what to do. Other kinds can't be used.
+    // Codes without names go straight on to the game, and named ones to
+    // their list first, from which Back leads Home again.
+    let cheats = root.path().join("lives.cht");
+    std::fs::write(&cheats, "80001000 0063\n").unwrap();
+    assert!(drop_file(&app, &ui, cheats.clone()));
+    assert_eq!(ui.get_folders().title, text.get_cheats_game_title());
+    choose(0);
+    assert_eq!(ui.get_game_name(), "game.z64 with lives.cht");
+    until("the start fails", &|| {
+        app.borrow().idle() && !ui.get_screen().status.is_empty()
+    });
+    std::fs::write(&cheats, "[Lives]\n80001000 0063\n").unwrap();
+    assert!(drop_file(&app, &ui, cheats.clone()));
+    assert_eq!(ui.get_setup().page, crate::SetupPage::Cheats);
+    ui.invoke_setup_action(
+        SetupAction::Back,
+        0,
+        crate::SetupChoice::Auto,
+        ui.get_setup().key,
+    );
+    assert_eq!(ui.get_setup().page, crate::SetupPage::Closed);
+    assert!(app.borrow().idle() && !ui.get_setup().return_focus);
+    // A file without any code stays on Home and says why.
+    std::fs::write(&cheats, "read me\n").unwrap();
+    assert!(drop_file(&app, &ui, cheats));
+    assert_eq!(ui.get_screen().status, text.invoke_cheat_line(1));
+    assert!(app.borrow().idle() && !ui.get_setup().return_focus);
+
+    // Without its game a file says what to do. Other patches can't be used.
     let mut desktop = app.borrow_mut();
     for (name, expected) in [
         ("hack.BPS", text.get_patch_alone()),
+        ("lives.TXT", text.get_cheats_alone()),
         ("hack.ips", text.get_patch_kind()),
         ("hack.XDELTA", text.get_patch_kind()),
     ] {
