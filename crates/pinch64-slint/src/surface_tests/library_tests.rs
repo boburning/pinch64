@@ -90,6 +90,37 @@ fn shows(ui: &AppWindow, text: &str) -> bool {
         .is_some()
 }
 
+#[test]
+fn a_search_during_a_check_says_that_it_goes_on() {
+    i_slint_backend_testing::init_no_event_loop();
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    std::fs::create_dir(&profile).unwrap();
+    let (ui, _app) = connect(&profile);
+    button(&ui, "Games folder…").invoke_accessible_default_action();
+    let show = |status, games: &[&str]| {
+        let rows: Vec<_> = games
+            .iter()
+            .map(|name| slint::StandardListViewItem::from(*name))
+            .collect();
+        ui.set_library_games(slint::ModelRc::new(slint::VecModel::from(rows)));
+        let mut view = ui.get_library();
+        view.folder = "/games".into();
+        view.searching = true;
+        view.status = status;
+        (view.done, view.total) = (3, 40);
+        ui.set_library(view);
+    };
+    show(LibraryStatus::Checking, &["Beta.z64"]);
+    assert!(shows(&ui, "1 game found so far. Still checking…"));
+    show(LibraryStatus::Checking, &["Beta.z64", "Better.z64"]);
+    assert!(shows(&ui, "2 games found so far. Still checking…"));
+    show(LibraryStatus::Checking, &[]);
+    assert!(shows(&ui, "Checking file 3 of 40…"));
+    show(LibraryStatus::Ready, &["Beta.z64"]);
+    assert!(shows(&ui, "1 game found"));
+}
+
 /// What a screen reader is told now, by the announcers and the status text.
 fn told(ui: &AppWindow) -> Vec<String> {
     settle();
@@ -967,8 +998,8 @@ fn a_gamepad_opens_a_file_from_home_and_from_game_setup() {
     // Home starts on Open game. Back leaves the list, on the same button.
     for _ in 0..2 {
         press(MenuCommand::Activate);
-        assert_eq!(files(), ["more (folder)", "bad.z64"]);
-        assert!(shows(&ui, "1 file to choose"));
+        assert_eq!(files(), ["more (folder)", "bad.z64", "Fix.BPS"]);
+        assert!(shows(&ui, "2 files to choose"));
         press(MenuCommand::TogglePause);
         assert!(!ui.get_folders().showing && !ui.get_screen().modal);
     }
@@ -1008,6 +1039,22 @@ fn a_gamepad_opens_a_file_from_home_and_from_game_setup() {
         ui.get_setup().key,
     );
     settle();
+
+    // Home takes a patch too, and then its game.
+    let title = ui.global::<crate::PlayerMessages>().get_patch_game_title();
+    ui.set_by_gamepad(true);
+    ui.invoke_request(Intent::OpenGame);
+    ui.set_by_gamepad(false);
+    files();
+    press(MenuCommand::ScrollDown);
+    press(MenuCommand::ScrollDown);
+    press(MenuCommand::Activate);
+    assert_eq!(files(), ["more (folder)", "bad.z64"]);
+    assert_eq!(ui.get_folders().title, title);
+    press(MenuCommand::ScrollDown);
+    press(MenuCommand::Activate);
+    assert_eq!(ui.get_game_name(), "bad.z64 with Fix.BPS");
+    until(&ui, "the open fails", || !ui.get_screen().status.is_empty());
 
     // The file that is chosen opens.
     ui.set_by_gamepad(true);

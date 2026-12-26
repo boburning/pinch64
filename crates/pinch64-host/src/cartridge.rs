@@ -2131,6 +2131,27 @@ impl CartridgeSession {
         &self.machine
     }
 
+    /// Whether the cartridge's boot code has refused the game. A retail IPL3
+    /// compares the game's first MiB with the checksum in its header, from
+    /// its own copy at the bottom of RDRAM. When they differ, it branches to
+    /// itself with `bal`, before the game's first instruction. Meaningful
+    /// only until the first VI field.
+    pub fn boot_refused(&self) -> bool {
+        const HALT: u32 = 0x0411_ffff; // bgezal zero, .
+        const BOOT_CODE: std::ops::Range<u32> = 0..0x400;
+        let cpu = self.machine.observe_cpu();
+        let branch = cpu.delay_slot.map_or(cpu.pc, |slot| slot.branch_pc);
+        // KSEG0 and KSEG1 both map the bottom of RDRAM directly.
+        let pc = branch.0 as u32;
+        let address = pc & 0x1fff_ffff;
+        (0x8000_0000..0xc000_0000).contains(&pc)
+            && BOOT_CODE.contains(&address)
+            && self
+                .machine
+                .observe_word(pinch64_core::PhysicalAddress(address))
+                == Some(HALT)
+    }
+
     /// The cartridge's Joybus clock now, or `None` without one.
     pub fn cartridge_clock(&self) -> Option<CartridgeClock> {
         self.machine.cartridge_clock()
@@ -2740,6 +2761,50 @@ mod tests {
                 timed.memory_description(),
                 "Expansion Pak explicitly enabled, declared unused, 8 MiB RDRAM"
             );
+        }
+    }
+
+    #[test]
+    fn only_a_halt_in_the_boot_codes_place_refuses_the_game() {
+        const BAL_SELF: u32 = 0x0411_ffff;
+        // Copy the loop to `target` through KSEG1 and run it from KSEG0.
+        let copied = |halt: u32, target: u32| {
+            [
+                0x3c08_a000, // lui t0, KSEG1
+                0x3c09_0000 | halt >> 16,
+                0x3529_0000 | halt & 0xffff,
+                0xad09_0000 | target,       // sw t1, target(t0)
+                0xad00_0000 | (target + 4), // its delay slot
+                0x3c08_8000,                // lui t0, KSEG0
+                0x3508_0000 | target,
+                0x0100_0008, // jr t0
+                0,
+            ]
+        };
+        for (halt, target, refused) in [
+            (BAL_SELF, 0x198, true),
+            (BAL_SELF, 0x248, true),
+            // An ordinary idle loop there is not the boot code's.
+            (0x1000_ffff, 0x1c8, false),
+            // The game's own code starts at 0x400 or later.
+            (BAL_SELF, 0x600, false),
+        ] {
+            let mut rom =
+                include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64")
+                    .to_vec();
+            let code = copied(halt, target);
+            rom[0x10..0x14].copy_from_slice(&(4 * code.len() as u32).to_be_bytes());
+            rom.extend(code.into_iter().flat_map(u32::to_be_bytes));
+            let mut session = CartridgeSession::boot(rom, None).unwrap();
+            assert!(!session.boot_refused(), "before it runs");
+            // A request can end in the branch or its delay slot.
+            for _ in 0..2 {
+                assert_eq!(
+                    session.run_field(ControllerState::default()),
+                    CartridgeField::NoField
+                );
+                assert_eq!(session.boot_refused(), refused, "{halt:#x} at {target:#x}");
+            }
         }
     }
 

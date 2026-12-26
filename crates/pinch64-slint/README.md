@@ -143,7 +143,8 @@ where available and uses a square focus outline.
    command. Cartridge formats include `.z64`, `.v64` and `.n64`. On Windows
    and X11 (including XWayland), you can also drop one local file on Home.
    The file manager must allow Copy. Pinch64 leaves the file in place.
-   Native Wayland windows do not support file drops.
+   Native Wayland windows do not support file drops. A BPS patch works in
+   both places: choose the [game it is for](#play-a-game-with-a-patch) next.
 2. If a ZIP or 7z archive contains several games, use Up or Down to
    highlight one. Press Enter to open it or Escape to leave the list.
    An archive containing a single game opens directly.
@@ -156,6 +157,11 @@ where available and uses a square focus outline.
    continue. F11 or Alt+Enter toggles fullscreen during a session.
 5. Save inside the game. Wait for any pending writes. Choose **End game**
    from the pause menu and open the game again with the same profile.
+
+If a game stays dark with **This game can’t start**, the cartridge's own boot
+code refused it: the start of the game doesn't match the checksum in its
+header. A console refuses such a file too. It can be damaged, or edited by
+a tool that didn't correct the checksum. End the game and try another copy.
 
 To check a game before it runs, choose **Game setup…** on Home, then
 use **Open paused…** to select the file. A cancelled load or archive
@@ -970,9 +976,10 @@ between two homes.
 ## Play a game with a patch
 
 Translations and other changes to a game are often shared as a patch: a
-small file that turns one exact game into another. Open **Game setup…** on
-Home, choose **Open with a patch…**, pick the `.bps` patch, then the game it
-was made for. A launcher can pass the patch instead:
+small file that turns one exact game into another. Choose **Open game** on
+Home, pick the `.bps` patch, then the game it was made for. Dropping the
+patch on Home, or **Open with a patch…** in **Game setup…**, does the same. A
+launcher can pass the patch instead:
 
 ```sh
 pinch64 --patch "/path/to/translation.bps" "/path/to/game.z64"

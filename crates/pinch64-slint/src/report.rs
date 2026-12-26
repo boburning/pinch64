@@ -232,6 +232,7 @@ fn active_session(session: &mut Value, view: &Observation) {
         Picture::Shown => "shown",
         Picture::Starting => "starting",
         Picture::Missing => "missing",
+        Picture::Refused => "refused_by_boot_code",
     });
     let scale = view.vulkan.map(|v| v.render_scale).filter(|&s| s > 0);
     session["picture_quality"] = json!({

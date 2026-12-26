@@ -1106,6 +1106,8 @@ struct Output {
     run_ticks: u64,
     /// Whether a VI field has started since `run_ticks`.
     pictured: bool,
+    /// Whether the boot code refused the game in this run.
+    refused: bool,
     pictures: readback::Pictures,
     archive_labels: Arc<[String]>,
     /// Frame advance, only meaningful while [`Phase::Playing`].
@@ -1141,6 +1143,9 @@ pub enum Picture {
     Starting,
     /// No field after [`NO_PICTURE_TICKS`] of guest time.
     Missing,
+    /// The cartridge's boot code refused the game, so none will come. See
+    /// [`CartridgeSession::boot_refused`].
+    Refused,
 }
 
 /// Guest time without a VI field before the player says no picture has
@@ -1153,6 +1158,8 @@ impl Output {
     fn picture(&self) -> Picture {
         if self.pictured {
             Picture::Shown
+        } else if self.refused {
+            Picture::Refused
         } else if self.guest_ticks.saturating_sub(self.run_ticks) < NO_PICTURE_TICKS {
             Picture::Starting
         } else {
@@ -1235,6 +1242,7 @@ impl Output {
         self.guest_ticks = session.machine().observe_cpu().time.ticks();
         self.run_ticks = self.guest_ticks;
         self.pictured = false;
+        self.refused = false;
         self.eeprom_activity = session.machine().eeprom_activity().unwrap_or_default();
         self.pictures.clear();
         self.timeline += 1;
@@ -4479,7 +4487,9 @@ impl Active {
                     output.pictures.submit(exchange, field, frame);
                 }
             }
-            CartridgeField::NoField => {}
+            CartridgeField::NoField => {
+                output.refused = !output.pictured && self.session.boot_refused();
+            }
         }
         // Publish the final step even if the guest halted. Keep the UI
         // notification outside the lock and charge it against any wait.
@@ -7579,6 +7589,9 @@ mod tests {
         // A restored state can hold an earlier guest time than the last run.
         output.guest_ticks = 0;
         assert_eq!(output.picture(), Picture::Starting);
+        // A refusal is final, so nothing waits for it.
+        output.refused = true;
+        assert_eq!(output.picture(), Picture::Refused);
     }
 
     #[test]

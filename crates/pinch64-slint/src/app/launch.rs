@@ -41,6 +41,8 @@ pub(super) enum Launch {
 /// What asked for a file.
 pub(super) enum Pick {
     Play,
+    /// The game for a dropped patch.
+    PatchGame(PathBuf),
     Setup(SetupAction, SharedString),
     /// The room panel, which holds the room to open.
     Room(Launch),
@@ -180,10 +182,38 @@ impl Files<'_> {
 
 const GAMES: [&str; 5] = ["z64", "n64", "v64", "zip", "7z"];
 const PATCHES: [&str; 2] = ["bps", "BPS"];
+/// Patches that Pinch64 can't use, so that it can say so.
+const OTHER_PATCHES: [&str; 7] = ["ips", "ups", "xdelta", "vcdiff", "ppf", "aps", "rup"];
 
-fn is_patch(path: &Path) -> bool {
+pub(super) fn is_patch(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("bps"))
+}
+
+/// The message for a file that can't start on its own, although it isn't a
+/// broken game: a patch that still needs its game, or one of another kind.
+fn not_a_game(ui: &AppWindow, path: &Path) -> Option<SharedString> {
+    let text = ui.global::<PlayerMessages>();
+    if is_patch(path) {
+        return Some(text.get_patch_alone());
+    }
+    let other = path.extension().is_some_and(|extension| {
+        OTHER_PATCHES
+            .iter()
+            .any(|kind| extension.eq_ignore_ascii_case(kind))
+    });
+    other.then(|| text.get_patch_kind())
+}
+
+/// Ask for the game that a patch is for.
+async fn choose_patch_game(files: &Files<'_>) -> Option<PathBuf> {
+    if files.desktop.upgrade()?.borrow().closing {
+        return None;
+    }
+    let text = files.ui.global::<PlayerMessages>();
+    files
+        .pick(text.get_patch_game_title(), text.get_game_filter(), &GAMES)
+        .await
 }
 
 /// Ask for a game, or for a patch and then the game it is for.
@@ -199,12 +229,7 @@ async fn choose_patchable(
     if !is_patch(&chosen) {
         return Some((chosen, None));
     }
-    if files.desktop.upgrade()?.borrow().closing {
-        return None;
-    }
-    let game = files
-        .pick(text.get_patch_game_title(), text.get_game_filter(), &GAMES)
-        .await?;
+    let game = choose_patch_game(files).await?;
     Some((game, Some(chosen)))
 }
 
@@ -217,9 +242,14 @@ async fn choose(files: &Files<'_>, mode: Launch) -> Option<Selection> {
         let add_on = AddOn::Cheats { file, on, patch };
         Some(Selection::With { game, add_on })
     };
-    let mut add_on = None;
     let title = match mode {
-        Launch::Play => text.get_open_title(),
+        Launch::Play => {
+            let (game, patch) = choose_patchable(files, text.get_open_title()).await?;
+            return Some(match patch.map(AddOn::Patch) {
+                Some(add_on) => Selection::With { game, add_on },
+                None => Selection::Game(game),
+            });
+        }
         Launch::Paused => text.get_paused_title(),
         Launch::Buffered => text.get_buffered_title(),
         Launch::HostRoom | Launch::JoinRoom => {
@@ -265,11 +295,9 @@ async fn choose(files: &Files<'_>, mode: Launch) -> Option<Selection> {
             let patch = files
                 .pick(text.get_patch_title(), text.get_patch_filter(), &PATCHES)
                 .await?;
-            if desktop.upgrade()?.borrow().closing {
-                return None;
-            }
-            add_on = Some(AddOn::Patch(patch));
-            text.get_patch_game_title()
+            let game = choose_patch_game(files).await?;
+            let add_on = AddOn::Patch(patch);
+            return Some(Selection::With { game, add_on });
         }
         Launch::Cheats | Launch::RoomCheats => {
             let cheats = files
@@ -324,10 +352,7 @@ async fn choose(files: &Files<'_>, mode: Launch) -> Option<Selection> {
         }
     };
     let game = files.pick(title, text.get_game_filter(), &GAMES).await?;
-    Some(match add_on {
-        Some(add_on) => Selection::With { game, add_on },
-        None => Selection::Game(game),
-    })
+    Some(Selection::Game(game))
 }
 
 pub(super) fn file_name(path: &Path) -> String {
@@ -389,6 +414,13 @@ impl Desktop {
         if !self.idle() {
             return false;
         }
+        if add_on.is_none()
+            && let Some(message) = not_a_game(ui, &path)
+        {
+            self.message = message;
+            self.observe(ui, false);
+            return false;
+        }
         let game = self.asked(path, add_on, &source);
         let Played { path, add_on, .. } = game.clone();
         let name = game_name(ui, &file_name(&path), add_on.as_ref());
@@ -432,6 +464,7 @@ impl Desktop {
         if desktop.closing || desktop.picking {
             return;
         }
+        let mut patch = None;
         let mode = match asked {
             Pick::Setup(SetupAction::CheatGame, key) if desktop.setup.for_room() => {
                 desktop.use_room_cheats(ui, &key);
@@ -445,7 +478,11 @@ impl Desktop {
                 mode
             }
             Pick::Play if desktop.idle() => Launch::Play,
-            Pick::Play => return,
+            Pick::PatchGame(path) if desktop.idle() => {
+                patch = Some(path);
+                Launch::Play
+            }
+            Pick::Play | Pick::PatchGame(_) => return,
             Pick::Room(mode) => mode,
         };
         desktop.picking = true;
@@ -471,7 +508,16 @@ impl Desktop {
                 desktop: &weak,
                 gamepad,
             };
-            let file = choose(&files, mode).await;
+            let file = match patch {
+                None => choose(&files, mode).await,
+                Some(patch) => {
+                    let game = choose_patch_game(&files).await;
+                    game.map(|game| Selection::With {
+                        game,
+                        add_on: AddOn::Patch(patch),
+                    })
+                }
+            };
             if let Some(state) = weak.upgrade() {
                 state.borrow_mut().finish_pick(&parent, mode, Ok(file));
             }
@@ -549,6 +595,80 @@ fn only_a_bps_file_names_the_patched_game() {
     for name in ["game.z64", "bps", "game.bps.zip", "patch.ips", ""] {
         assert!(!is_patch(Path::new(name)), "{name}");
     }
+}
+
+#[cfg(slint_inspection)]
+#[test]
+fn a_dropped_patch_asks_for_its_game_and_other_patches_say_why_not() {
+    use super::drop_site::drop_file;
+    use crate::{FolderAction, FolderStatus};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let (games, profile) = (root.path().join("games"), root.path().join("profile"));
+    std::fs::create_dir(&games).unwrap();
+    std::fs::create_dir(&profile).unwrap();
+    // Where the list starts.
+    pinch64_player::save_folder(&profile, &games, None).unwrap();
+    // Neither is a real one, so each start fails and says at what.
+    for name in ["game.z64", "hack.bps"] {
+        std::fs::write(games.join(name), "not one").unwrap();
+    }
+    let ui = AppWindow::new().unwrap();
+    let startup = crate::startup::Startup {
+        profile,
+        brand: None,
+        game: None,
+        portable: false,
+        exit_after_game: false,
+        fullscreen: false,
+        add_on: None,
+    };
+    let app = Desktop::connect(&ui, startup).unwrap();
+    ui.show().unwrap();
+    let text = ui.global::<PlayerMessages>();
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !done() {
+            assert!(std::time::Instant::now() < end, "{what}");
+            ui.invoke_observe(false);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    // The list for gamepads, where the backend has no native chooser.
+    let choose = |row: i32| {
+        until("the folder is read", &|| {
+            ui.get_folders().status == FolderStatus::Ready
+        });
+        ui.invoke_folder_action(FolderAction::Enter, row, ui.get_folders().key);
+    };
+    ui.set_by_gamepad(true);
+    assert!(drop_file(&app, &ui, games.join("hack.bps")));
+    assert_eq!(ui.get_folders().title, text.get_patch_game_title());
+    // Cancel starts nothing.
+    ui.invoke_folder_action(FolderAction::Back, 0, ui.get_folders().key);
+    assert!(app.borrow().idle() && ui.get_screen().status.is_empty());
+
+    assert!(drop_file(&app, &ui, games.join("hack.bps")));
+    choose(0);
+    assert_eq!(ui.get_game_name(), "game.z64 with hack.bps");
+    until("the start fails", &|| {
+        app.borrow().idle() && !ui.get_screen().status.is_empty()
+    });
+
+    // Without its game a patch says what to do. Other kinds can't be used.
+    let mut desktop = app.borrow_mut();
+    for (name, expected) in [
+        ("hack.BPS", text.get_patch_alone()),
+        ("hack.ips", text.get_patch_kind()),
+        ("hack.XDELTA", text.get_patch_kind()),
+    ] {
+        assert!(!desktop.open(&ui, games.join(name), None, GameOpen::CommandLine));
+        assert_eq!(ui.get_screen().status, expected, "{name}");
+        assert!(desktop.idle());
+    }
+    drop(desktop);
+    ui.hide().unwrap();
 }
 
 #[test]

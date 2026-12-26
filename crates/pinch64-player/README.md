@@ -741,7 +741,8 @@ hold. A run toward a Pak change refuses a hold.
 `first_picture` starts at `starting` on open, restart or a loaded
 timeline. Any VI field counts as `shown`, including a black field.
 Ten guest seconds without one produces `missing`. A stalled host cannot
-reach this limit early. Check the failure category if execution stopped.
+reach this limit early. `refused_by_boot_code` comes at once when the
+cartridge's boot code stopped at its checksum of the game. Check the failure category if execution stopped.
 An observed field alone says nothing about when a monitor showed it.
 
 `picture_quality.mode` is `fixed`. Scale 1 has reason
