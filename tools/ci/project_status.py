@@ -543,6 +543,15 @@ def write_receipt(api, repo, issue, previous, receipt):
     return saved
 
 
+def read_cleanup_source(api, repo, issue, previous):
+    # Preserve every event seen so far, even removals after a pending receipt.
+    # Matching live labels cannot reveal a missing removal and re-addition.
+    current = read_source(api, repo, issue)
+    if source_signature(current, len(previous["history"])) != source_signature(previous):
+        raise StateChanged("Issue or earlier events changed during status-label cleanup")
+    return current
+
+
 def cleanup_labels(api, repo, issue, source, receipt, *, fresh=None):
     """Use each delete's read-back as the guard for the next operation."""
     keep = receipt["label"] if source["issue"]["state"] == "open" else None
@@ -551,12 +560,9 @@ def cleanup_labels(api, repo, issue, source, receipt, *, fresh=None):
         # An acknowledged duplicate needs no further reads unless it has cleanup.
         if not stale:
             return [], source
-        fresh = read_source(api, repo, issue)
+        fresh = read_cleanup_source(api, repo, issue, source)
 
     def check_cleanup(current):
-        # Matching current labels alone cannot reveal a missing label/removal pair.
-        if source_signature(current, len(source["history"])) != source_signature(source):
-            raise StateChanged("Issue or earlier events changed during status-label cleanup")
         through = history_index(current, receipt["acknowledged_through"])
         if any(
             event["event"] != "unlabeled" or event["label"]["name"] not in stale
@@ -574,7 +580,7 @@ def cleanup_labels(api, repo, issue, source, receipt, *, fresh=None):
         encoded = urllib.parse.quote(name, safe="")
         api.rest(issue_path(repo, issue) + "/labels/" + encoded, "DELETE")
         removed.append(name)
-        fresh = read_source(api, repo, issue)
+        fresh = read_cleanup_source(api, repo, issue, fresh)
         check_cleanup(fresh)
         if any(label in fresh["labels"] for label in removed):
             raise StateChanged("Status-label removal was not confirmed")
@@ -617,7 +623,7 @@ def finish_pending(api, repo, issue, source, pending, owner, project_number, now
         raise StateChanged("Pending request has no matching verified Project result; use guarded explicit repair")
     # A retry only confirms an already matching result. It never repeats an
     # uncertain Project mutation or restores a missing/archived card.
-    fresh = read_source(api, repo, issue)
+    fresh = read_cleanup_source(api, repo, issue, source)
     removed, fresh = cleanup_labels(api, repo, issue, original, pending, fresh=fresh)
     receipt_source(fresh, pending)
     if read_item(api, item["id"], project["id"]) != item:

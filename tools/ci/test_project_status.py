@@ -422,6 +422,40 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(api.labels, {"status:verification"})
         self.assertEqual(status.read_receipt(api, REPO, ISSUE)["state"], "pending")
 
+    def test_pending_retry_retains_removals_seen_after_receipt_boundary(self):
+        api = MemoryGitHub(phase="Verification")
+        api.append("labeled", "status:verification")
+        api.append("unlabeled", "status:review")
+        api.comments = [comment(dict(receipt(2, "status:verification", "Verification"), state="pending"))]
+        api.on_project_read = lambda current: current.append("labeled", "status:review")
+        original = api.paginate
+
+        def hide_removal_and_readdition(path, **kwargs):
+            rows = original(path, **kwargs)
+            if path.endswith("/events") and len(rows) >= 4:
+                return [row for row in rows if row["id"] not in (3, 4)]
+            return rows
+
+        api.paginate = hide_removal_and_readdition
+        with self.assertRaises(status.StateChanged):
+            apply(api)
+        self.assertIn("status:review", api.labels)
+        self.assertEqual(api.writes, 0)
+
+    def test_second_removal_cannot_replace_first_removal_event(self):
+        api = MemoryGitHub(phase="Done")
+        api.append("labeled", "status:verification")
+        api.append("closed")
+
+        def replace_first_removal(current):
+            current.history[-2]["id"] = 99
+
+        api.after_delete = lambda current: setattr(current, "after_delete", replace_first_removal)
+        with self.assertRaises(status.StateChanged):
+            apply(api, api.trigger("closed"))
+        self.assertEqual(sum(method == "DELETE" for method, _, _ in api.calls), 2)
+        self.assertEqual(status.read_receipt(api, REPO, ISSUE)["state"], "pending")
+
     def test_changed_close_reason_during_cleanup_prevents_confirmation(self):
         api = MemoryGitHub(phase="Done")
         api.append("closed")
