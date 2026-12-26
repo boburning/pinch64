@@ -88,6 +88,14 @@ pub(crate) enum Change {
 }
 
 impl SettingsWrite {
+    /// Whether it changes only how the window draws the picture.
+    pub(crate) fn is_display(&self) -> bool {
+        matches!(
+            self.change,
+            Change::Display { .. } | Change::GameDisplay { .. }
+        )
+    }
+
     pub(crate) fn save(self) -> (EditResult, Change) {
         let result = match &self.change {
             Change::Defaults { old, next } => next.save(&self.profile, old),

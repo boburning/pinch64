@@ -532,6 +532,7 @@ impl Desktop {
                 desktop.rooms.view.note = ui.global::<RoomMessages>().get_not_an_invitation();
             }
             RoomAction::Resume | RoomAction::Restart if desktop.rooms.menu() => {
+                desktop.message = SharedString::default();
                 desktop.player.request(match action {
                     RoomAction::Restart => Action::Restart,
                     _ => Action::Resume,
@@ -555,11 +556,23 @@ impl Desktop {
             }
             RoomAction::Gamepads if desktop.rooms.menu() => {
                 desktop.clear_panel_focus();
+                desktop.progress.select(Intent::Resume);
                 let desktop = &mut *desktop;
                 if desktop.view.phase != Phase::Paused || !desktop.gamepads.open(&desktop.view) {
                     return;
                 }
                 desktop.ensure_timer(ui);
+            }
+            RoomAction::Picture if desktop.rooms.menu() => {
+                desktop.clear_panel_focus();
+                desktop.message = SharedString::default();
+                let desktop = &mut *desktop;
+                desktop.progress.open_settings(
+                    &desktop.view,
+                    desktop.display_readable,
+                    desktop.speed_readable,
+                    Intent::Picture,
+                );
             }
             RoomAction::Volume if desktop.rooms.menu() => {
                 desktop.change_volume(ui, Intent::Volume);
@@ -673,6 +686,7 @@ impl Desktop {
         }
         // It covers the menu.
         self.gamepads.close(&mut self.player);
+        self.progress.leave_settings();
         if !self.rooms.menu() {
             self.show_room_menu(true);
         }
@@ -814,6 +828,18 @@ impl Desktop {
             | Intent::Mute
             | Intent::Quieter
             | Intent::Louder => return None,
+            // The menu's page with them. Such a game has only one resolution.
+            Intent::Back
+            | Intent::PictureScope
+            | Intent::PictureSize
+            | Intent::PictureCrop
+            | Intent::PictureScaling
+            | Intent::PictureLines
+            | Intent::PictureFlashing
+                if self.progress.page == super::progress::Page::Picture =>
+            {
+                return None;
+            }
             Intent::Pause if self.view.phase == Phase::Playing => {
                 self.show_room_menu(true);
                 self.player.request(Action::Pause);
@@ -953,6 +979,10 @@ impl Desktop {
                 || self.rooms.menu() && !resumed && !back);
         let back = self.rooms.menu() && !menu && self.view.phase == Phase::Playing;
         let opens = menu && !self.rooms.menu();
+        // The menu says it, and the page with the picture covers that.
+        if cut || newly_cut || left.is_some() || went.0 > 0 || unkept && !self.rooms.view.unkept {
+            self.progress.leave_settings();
+        }
         if menu != self.rooms.menu() {
             self.show_room_menu(menu);
         }
@@ -2291,6 +2321,99 @@ mod tests {
             }
         });
         (front, cut)
+    }
+
+    /// What the menu says must not stay behind its page with the picture.
+    #[test]
+    fn the_menu_with_news_takes_the_place_of_the_picture() {
+        let rig = Rig::new();
+        let calm = RoomView {
+            paused: Some(Asked::There),
+            guests: 3,
+            ..RoomView::default()
+        };
+        let see = |room: &RoomView| {
+            rig.see(
+                Phase::Paused,
+                Pending::None,
+                Problem::None,
+                Some(room.clone()),
+            );
+            settle();
+        };
+        let page = || rig.find("Back to pause menu").is_some();
+        type Change = fn(&mut RoomView);
+        let news: [(Change, &str); 4] = [
+            (|room| room.away = true, "Connection lost"),
+            (|room| room.departed = Some(Departure::Left), "Paused"),
+            (|room| room.gone_ports[1] = true, "Paused"),
+            (|room| room.unkept = true, "Paused"),
+        ];
+        for (change, title) in news {
+            see(&calm);
+            let open = |app: &mut Desktop| {
+                let view = &app.view;
+                app.progress
+                    .open_settings(view, true, true, Intent::Picture)
+            };
+            assert!(open(&mut rig.app.borrow_mut()));
+            see(&calm);
+            assert!(page() && rig.find(title).is_none());
+            let mut room = calm.clone();
+            change(&mut room);
+            see(&room);
+            assert!(!page() && rig.find(title).is_some(), "{title}");
+            // It stays open after that.
+            assert!(open(&mut rig.app.borrow_mut()) && !page());
+            see(&room);
+            assert!(page());
+            rig.see(Phase::Home, Pending::None, Problem::None, None);
+            rig.app.borrow_mut().progress.leave_settings();
+        }
+        // Nor does the page of an earlier pause cover a menu that opens later.
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        rig.ui
+            .on_room_action(move |action, _| log.borrow_mut().push(action));
+        for back in [false, true] {
+            see(&calm);
+            {
+                let app = &mut *rig.app.borrow_mut();
+                let view = &app.view;
+                assert!(
+                    app.progress
+                        .open_settings(view, true, true, Intent::Picture)
+                );
+                assert!(!back || app.progress.back());
+            }
+            see(&calm);
+            assert_eq!(page(), !back);
+            rig.app.borrow_mut().progress.leave_settings();
+            let mut room = calm.clone();
+            (room.paused, room.away, room.pauses) = (None, true, 1);
+            rig.see(Phase::Playing, Pending::None, Problem::None, Some(room));
+            settle();
+            assert!(!page() && rig.find("Connection lost").is_some());
+            rig.tap(Key::Return);
+            assert_eq!(seen.take(), [RoomAction::Resume]);
+            rig.see(Phase::Home, Pending::None, Problem::None, None);
+        }
+        // The question before unsaved progress is lost covers it too.
+        let mut room = calm;
+        room.unkept = true;
+        see(&room);
+        {
+            let app = &mut *rig.app.borrow_mut();
+            let view = &app.view;
+            assert!(
+                app.progress
+                    .open_settings(view, true, true, Intent::Picture)
+            );
+            assert!(app.ask_to_lose());
+        }
+        see(&room);
+        assert!(!page() && rig.find("End game without saving?").is_some());
+        rig.finish();
     }
 
     /// The menu comes up by itself in the middle of play, so a press meant
@@ -3756,6 +3879,46 @@ mod tests {
         assert!(!guest.ui.get_gamepads().showing && !guest.ui.get_room().menu);
         assert!(guest.ui.get_game_focused());
 
+        // So can the picture change, for one player alone.
+        host.app.borrow_mut().request(&host.ui, Intent::Pause);
+        until(&|| paused(&host) && paused(&guest));
+        guest.press("Picture…");
+        let page = |rig: &Rig| rig.find("Back to pause menu").is_some();
+        assert!(page(&guest) && !page(&host));
+        assert!(guest.find("Restart game…").is_none());
+        assert!(guest.find("Game resolution · Original").is_none());
+        // The first row has the focus, and keeps it.
+        guest.tap(Key::Return);
+        until(&|| guest.find("Picture settings · This game").is_some());
+        guest.tap(Key::Return);
+        until(&|| guest.find("Picture settings · Every game").is_some());
+        for (row, next) in [
+            ("Picture size · Fit", "Picture size · Whole multiple"),
+            ("Crop edges · Off", "Crop edges · 2%"),
+            ("Picture scaling · Smooth", "Picture scaling · Sharp"),
+            ("Television lines · Off", "Television lines · Light"),
+            ("Soften flashing · Off", "Soften flashing · On"),
+        ] {
+            guest.press(row);
+            until(&|| guest.find(next).is_some());
+        }
+        assert!(host.app.borrow().view.display == pinch64_player::DisplaySettings::default());
+        // The keys that act elsewhere don't here.
+        for intent in [Intent::PictureResolution, Intent::Speed] {
+            guest.app.borrow_mut().request(&guest.ui, intent);
+        }
+        assert!(paused(&guest) && page(&guest));
+        // Back to its row, and from there to the page again.
+        guest.tap(Key::Escape);
+        assert!(paused(&guest) && guest.ui.get_room().menu && !page(&guest));
+        guest.tap(Key::Return);
+        assert!(page(&guest));
+        host.press("Resume");
+        until(&|| playing(&host) && playing(&guest));
+        assert!(!page(&guest) && !guest.ui.get_room().menu && guest.ui.get_game_focused());
+        assert!(guest.ui.get_screen().soften_flashing);
+        assert!(!host.ui.get_screen().soften_flashing);
+
         guest.app.borrow_mut().request(&guest.ui, Intent::Pause);
         until(&|| paused(&host) && paused(&guest));
         guest.press("Restart game…");
@@ -3847,12 +4010,18 @@ mod tests {
             rig.press("End game");
             until(&|| !rig.ui.get_room().playing);
         }
-        for rig in [host, guest] {
+        for (rig, chose) in [(host, false), (guest, true)] {
             assert!(!rig.ui.get_room().menu);
             Desktop::finish(rig.app).unwrap();
-            // No save, state, setting or recent game.
+            // No save, state or recent game, and no setting but the picture.
             let kept = std::fs::read_dir(rig.root.path().join("profile"));
-            assert_eq!(kept.map_or(0, Iterator::count), 0);
+            let kept: Vec<_> = kept.map_or(Vec::new(), |kept| {
+                let name = |file: std::io::Result<std::fs::DirEntry>| file.unwrap().file_name();
+                kept.map(name).collect()
+            });
+            assert_eq!(!kept.is_empty(), chose);
+            let picture = |name: &std::ffi::OsString| name.to_string_lossy().contains("display");
+            assert!(kept.iter().all(picture), "{kept:?}");
         }
     }
 }

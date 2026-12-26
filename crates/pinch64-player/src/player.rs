@@ -2115,6 +2115,10 @@ impl Player {
                     .room
                     .as_ref()
                     .is_some_and(|room| room.keeps && room.copy != Some(RoomCopy::Copying)),
+                // Only this player's window draws with them.
+                Action::SaveSettings(ref write) => {
+                    output.phase == Phase::Paused && write.is_display()
+                }
                 _ => false,
             };
             if !asked || output.pending != Pending::None {
@@ -2122,6 +2126,9 @@ impl Player {
             }
             if let (Action::CopyTogether { .. }, Some(room)) = (&action, &mut output.room) {
                 room.copy = Some(RoomCopy::Copying);
+            }
+            if matches!(action, Action::SaveSettings(_)) {
+                output.pending = Pending::SavingSettings;
             }
             return self.requests.as_ref().unwrap().send(action).is_ok();
         }

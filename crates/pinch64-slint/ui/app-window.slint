@@ -26,7 +26,7 @@ import { Typing, TypingPanel } from "typing.slint";
 export { Typing }
 import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
 export { ReportAction, ReportStep, ReportView }
-import { RoomAction, RoomBegin, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomSlow, RoomStep } from "room-panel.slint";
+import { RoomAction, RoomBegin, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomPicture, RoomSlow, RoomStep } from "room-panel.slint";
 export { RoomAction, RoomBegin, RoomMessages, RoomPanelView, RoomSlow, RoomStep }
 export { CardWarning, CopyResult, CopyStatus, GameResolution, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SystemColors, TelevisionLines, Theme }
 
@@ -254,6 +254,9 @@ export component AppWindow inherits Window {
     callback room-action(RoomAction, string);
     // The menu of a room asks whether to restart the game.
     private property <bool> asking-restart;
+    // Its page with the picture. While the game goes on, the progress is that
+    // of the last pause.
+    private property <bool> room-picture: root.room.menu && root.screen.paused && root.progress.settings == SettingsPage.picture;
     in property <SetupView> setup;
     private property <bool> configuring: root.setup.page != SetupPage.closed;
     private property <bool> live-paks: root.setup.page == SetupPage.paks || root.setup.page == SetupPage.slot;
@@ -516,7 +519,9 @@ export component AppWindow inherits Window {
                 return reject;
             }
             if (root.room.menu && event.text == Key.Escape) {
-                if (root.room.losing) {
+                if (root.room-picture) {
+                    root.request(Intent.back);
+                } else if (root.room.losing) {
                     root.room-action(RoomAction.stay, "");
                 } else if (root.asking-restart) {
                     root.asking-restart = false;
@@ -915,12 +920,21 @@ export component AppWindow inherits Window {
                     background: #100d159e;
                     // A click beside the menu stays out of the game.
                     TouchArea { }
-                    RoomMenu {
+                    if root.room-picture : RoomPicture {
+                        width: min(stage.width - 32px, 500px);
+                        height: min(stage.height - 24px, self.content-height);
+                        screen: root.screen;
+                        preferred: root.progress.focus;
+                        enabled: root.screen.paused && !root.busy;
+                        request(intent) => { root.request(intent); }
+                    }
+                    if !root.room-picture : RoomMenu {
                         width: min(stage.width - 32px, 500px);
                         height: min(stage.height - 24px, self.content-height);
                         room: root.room;
                         asking <=> root.asking-restart;
                         return-to-gamepads: root.gamepads.return-focus;
+                        return-to-picture: root.screen.paused && root.progress.focus == Intent.picture;
                         stopped: root.screen.interrupted;
                         status: root.screen.status;
                         notice: root.screen.paused ? root.screen.notice : "";

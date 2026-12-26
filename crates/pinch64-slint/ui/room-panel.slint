@@ -2,11 +2,12 @@
 
 import { Announcement } from "announcement.slint";
 import { ActionList, WrappedButton } from "button.slint";
+import { MenuButton, PictureRows } from "picture-rows.slint";
 import { SearchField } from "search-field.slint";
-import { VolumeText } from "screen.slint";
+import { Intent, Screen, VolumeText } from "screen.slint";
 import { Theme } from "theme.slint";
 
-export enum RoomAction { show, back, host, here, computers, there, cheats, start, internet, use-internet, no-internet, find, knock, join, let-in, turn-away, resume, alone, restart, gamepads, volume, copy, end, stay }
+export enum RoomAction { show, back, host, here, computers, there, cheats, start, internet, use-internet, no-internet, find, knock, join, let-in, turn-away, resume, alone, restart, gamepads, picture, volume, copy, end, stay }
 export enum RoomBegin { together, save, beginning }
 // What slows a game with another player down.
 export enum RoomSlow { here, there, both, link, unknown }
@@ -874,6 +875,8 @@ export component RoomMenu inherits Frame {
     private property <bool> losing: root.room.losing;
     private property <bool> question: root.asking || root.losing;
     in property <bool> return-to-gamepads;
+    in property <bool> return-to-picture;
+    private property <bool> returning: root.return-to-gamepads || root.return-to-picture;
     // The second half of a double click must not answer.
     private property <bool> armed;
     Timer {
@@ -950,9 +953,9 @@ export component RoomMenu inherits Frame {
     init => {
         root.asking = false;
         root.unkept = root.room.unkept;
-        // Back from the gamepads, this was said before, except for a
+        // Back from another page, this was said before, except for a
         // connection that was lost in the meantime.
-        if (root.return-to-gamepads && !root.away && root.room.cut-off == "") { root.known = root.news; }
+        if (root.returning && !root.away && root.room.cut-off == "") { root.known = root.news; }
     }
     changed stopped => { root.asking = false; }
     changed losing => {
@@ -1084,7 +1087,7 @@ export component RoomMenu inherits Frame {
                 enabled: root.enabled;
                 // The row to return to is not there without a link.
                 init => {
-                    if (!root.return-to-gamepads || root.away) { self.focus(); }
+                    if (!root.returning || root.away) { self.focus(); }
                     root.describe(2, self.has-focus);
                 }
                 // Some of the other rows, one of which can have the focus,
@@ -1123,6 +1126,15 @@ export component RoomMenu inherits Frame {
                 enabled: root.enabled && root.room.paused;
                 init => { if (root.return-to-gamepads) { self.focus(); } }
                 clicked => { root.action(RoomAction.gamepads, ""); }
+            }
+            if !root.stopped && !root.question && !root.away : Action {
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                caption: @tr("Picture…");
+                description: @tr("Only on this computer.");
+                enabled: root.enabled && root.room.paused;
+                init => { if (root.return-to-picture) { self.focus(); } }
+                clicked => { root.action(RoomAction.picture, ""); }
             }
             if !root.stopped && !root.question && !root.away : Action {
                 viewport: scroll.bounds;
@@ -1188,6 +1200,52 @@ export component RoomMenu inherits Frame {
                     }
                 }
                 clicked => { root.action(RoomAction.end, ""); }
+            }
+        }
+    }
+}
+
+// The picture of a paused game together, in place of its menu.
+export component RoomPicture inherits Frame {
+    in property <Screen> screen;
+    in property <Intent> preferred;
+    in property <bool> enabled;
+    callback request(Intent);
+    out property <length> content-height: rows.preferred-height;
+
+    scroll := ActionList {
+        content-height: rows.preferred-height;
+        rows := VerticalLayout {
+            width: scroll.visible-width;
+            alignment: start;
+            padding: 16px;
+            spacing: 10px;
+            Line {
+                text: @tr("Picture");
+                font-size: 20px;
+                font-weight: 700;
+            }
+            Line {
+                text: @tr("Only on this computer.");
+                color: Theme.secondary;
+            }
+            PictureRows {
+                screen: root.screen;
+                preferred: root.preferred;
+                enabled: root.enabled;
+                // A game together always runs at the original one.
+                resolution: false;
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                request(intent) => { root.request(intent); }
+            }
+            MenuButton {
+                caption: @tr("Back to pause menu");
+                enabled: root.enabled;
+                preferred: root.preferred == Intent.back;
+                viewport: scroll.bounds;
+                reveal(position, size) => { scroll.reveal(position, size); }
+                clicked => { root.request(Intent.back); }
             }
         }
     }

@@ -420,6 +420,79 @@ fn each_player_uses_its_own_buttons_for_the_game() {
 }
 
 #[test]
+fn each_player_draws_the_game_with_its_own_settings() {
+    let table = Table::new();
+    let game = table.game(0);
+    let folder = table.folder.path().join("guest");
+    std::fs::create_dir(&folder).unwrap();
+    let copy = folder.join("0.z64");
+    std::fs::copy(&game, &copy).unwrap();
+    let bytes = std::fs::read(&game).unwrap();
+    let digest = CartridgeImage::from_bytes(bytes).unwrap().sha256();
+    let shared = DisplaySettings::default();
+    let own = shared.next_crop();
+    DisplaySettings::save_game(Some(own), &folder, digest, None).unwrap();
+
+    let (mut host, invite) = host(&game, ONE_EACH, 2);
+    let mut guest = open(&copy, RoomPlan::Join(invite));
+    let paused = |view: &Observation| view.phase == Phase::Paused;
+    let playing = |view: &Observation| view.phase == Phase::Playing;
+    until(&mut host, playing);
+    let view = until(&mut guest, playing);
+    assert_eq!((view.display, view.own_display), (own, Some(true)));
+    let next = own.toggle_soften_flashing();
+    assert!(
+        !guest.change_display(&folder, next),
+        "not while it is played"
+    );
+
+    assert!(host.request(Action::Pause));
+    until(&mut host, paused);
+    until(&mut guest, paused);
+    // The other player may go on at once.
+    assert!(guest.change_display(&folder, next));
+    assert!(!guest.request(Action::Resume), "one at a time");
+    assert!(host.request(Action::Resume));
+    let saved = |view: &Observation| view.edit_result.is_some();
+    let view = until(&mut guest, saved);
+    assert_eq!(view.edit_result, Some(EditResult::Saved));
+    assert_eq!((view.display, view.pending), (next, Pending::None));
+    for player in [&mut host, &mut guest] {
+        until(player, playing);
+    }
+    let view = host.observe(false);
+    assert_eq!((view.display, view.own_display), (shared, Some(false)));
+
+    // One that comes once the game goes on, or has stopped, ends nothing.
+    let late = |player: &mut Player, phase| {
+        player.exchange.observation().phase = Phase::Paused;
+        assert!(player.toggle_own_display(&folder));
+        player.exchange.observation().phase = phase;
+        let view = until(player, saved);
+        assert_eq!(view.edit_result, Some(EditResult::Saved));
+        assert_eq!(view.phase, phase);
+        view.display
+    };
+    assert_eq!(late(&mut guest, Phase::Playing), shared);
+    let ran = requests(&guest);
+    until_ran(&guest, ran + 10);
+    host.exchange.tamper.store(true, Ordering::Relaxed);
+    until(&mut guest, |view| view.phase == Phase::Interrupted);
+    late(&mut guest, Phase::Interrupted);
+    // Only what draws the picture.
+    guest.exchange.observation().phase = Phase::Paused;
+    let speed = guest.speed().toggle_background();
+    assert!(!guest.change_speed(&folder, speed));
+    end(&mut guest);
+    end(&mut host);
+    assert!(
+        DisplaySettings::load_game(&folder, digest)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
 fn both_players_stop_when_their_machines_differ() {
     let table = Table::new();
     let game = table.game(0);

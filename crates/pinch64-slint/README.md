@@ -876,6 +876,12 @@ rewind and the GameShark button do not work here. Screenshots, fullscreen and th
 keys do. If the connection stalls, the game waits for the other computer. If
 its players leave, you can keep playing, and their controllers rest.
 
+While the game is paused, **Picture…** changes how this computer alone draws
+it. The page has the choices of the [pause menu](#controls) of a game alone,
+also for this game only, except **Game resolution**: a game together is always
+drawn at its original one. The page closes when someone goes on with the game,
+and when the menu has news, such as a lost connection.
+
 If the connection is lost for more than five seconds, **Connection lost**
 comes up on both computers. The game stands still and goes on by itself, where
 it stopped, soon after they reach each other again. **Keep waiting** closes
