@@ -300,8 +300,8 @@ export component SetupPanel inherits FocusScope {
     pure function hint() -> string {
         return root.memory ? @tr("Auto uses 8 MB unless the game declares it does not use the Expansion Pak.")
             : root.connection ? @tr("Auto uses the keyboard on port 1 and assigned gamepads. Connected keeps the controller present. Empty disconnects the controller and its Pak.")
-            : root.setup.game ? @tr("Auto uses a verified accessory for the game or leaves the slot empty. Controller Pak uses the matching numbered card. Empty ports use no Pak.")
-            : @tr("Auto uses a verified accessory for the game or leaves the slot empty. Controller Pak uses the matching numbered card. Empty ports use no Pak. A Transfer Pak lasts for this window; its Game Boy save stays in the profile’s gameboy folder.");
+            : root.setup.game ? @tr("Auto uses a verified accessory. Without one, a game with no cartridge save gets its own card on controller 1. Controller Pak uses the matching numbered card. Empty ports use no Pak.")
+            : @tr("Auto uses a verified accessory. Without one, a game with no cartridge save gets its own card on controller 1. Controller Pak uses the matching numbered card. Empty ports use no Pak. A Transfer Pak lasts for this window; its Game Boy save stays in the profile’s gameboy folder.");
     }
 
     private property <ActionViewport> viewport: scroll.bounds;

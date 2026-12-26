@@ -891,8 +891,7 @@ pub(crate) fn recover_card(
         check_output_paths(&protected, &files).map_err(|_| RecoveryError::Invalid)
     };
     check_paths()?;
-    // Only numbered cards may displace an incomplete file. A dedicated
-    // card must still prove its identity from a complete image.
+    // Only numbered cards may displace an incomplete file.
     let minimum = if digest.is_none() {
         0
     } else {
@@ -926,9 +925,9 @@ pub(crate) fn recover_card(
             }
             None
         };
-        // The game digest and immutable card ID determine the exact .owner
-        // bytes for both versions. An interrupted note can be displaced
-        // even when it cannot be mounted on the next cold start.
+        // The game digest and the selected card's ID determine the exact
+        // .owner bytes. A listed game's stored card must match them too, and
+        // may hold an interrupted note. Any other game's can hold anything.
         if let Some(digest) = digest
             && (stored.is_some_and(|bytes| !game_card::can_displace(paths, digest, bytes))
                 || !game_card::can_recover(paths, digest, &selected))

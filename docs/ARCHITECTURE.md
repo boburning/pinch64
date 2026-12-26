@@ -6778,8 +6778,10 @@ For each unresolved Auto choice, use this order within the feasible candidates.
    Preserve safe, explicitly assigned media and controls. Default to the
    backward-compatible Expansion Pak machine, as the owner decided on
    December 13, 2026 (the base machine where software declares the Pak
-   unused), the ordinary controller and empty unassigned slots where no
-   verified need applies. Allow manual selection and documented software-declared
+   unused) and the ordinary controller. If the game has no save on a
+   cartridge or disk, put its own Controller Pak in port 1, since a game
+   that keeps progress then has nowhere else for it. Leave the other
+   unassigned slots empty where no verified need applies. Allow manual selection and documented software-declared
    homebrew configuration within its validated scope. Rejecting a malformed
    image or unsupported boot path remains a loader or machine decision.
 

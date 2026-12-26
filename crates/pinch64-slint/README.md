@@ -910,8 +910,8 @@ beside the original, and starts it again with the same patch. That entry
 needs both files: it says when one is missing, and looks for a moved game,
 not for a moved patch.
 
-Only BPS patches work, one at a time. Accessories on Auto stay empty for a
-patched game that would need a known recommendation, so choose them in Game
+Only BPS patches work, one at a time. A patched game doesn't get the known
+accessory recommendation of the original, so choose a Rumble Pak in Game
 setup. To bring a save into a patched game, see [Manage
 progress](#manage-progress). Pinch64 can't tell whether a patch is a good
 one, and it neither finds nor downloads patches.
@@ -1024,9 +1024,14 @@ to move between cheats.
   on port 1 when the other three ports are empty in the game.
 - An **Auto** accessory uses a
   [known recommendation](../../docs/HARDWARE_RESEARCH.md#controller-accessory-recommendations)
-  for that game and port, or leaves the slot empty. **Controller Pak**
-  uses the card matching the port number. Some games can have a dedicated
-  card on controller 1.
+  for that game and port. Without one, a game that has no save on its
+  cartridge gets its own Controller Pak on controller 1, so it can save
+  without any setup, and every other slot stays empty. **Controller Pak**
+  uses the card matching the port number.
+- To feel vibration in a game that has its own Controller Pak, choose
+  **Rumble Pak** for controller 1 in Game setup. It then can't save. To
+  use both, load your progress first, then [swap the Paks during
+  play](#change-a-pak-during-play), and swap back before you save.
 - A **Transfer Pak** is a Home choice for this window only. Choose
   **Transfer Pak, no cartridge**, or **Transfer Pak with a Game Boy
   cartridge…** and pick a `.gb`, `.gbc`, `.cgb` or `.sgb` ROM, or a ZIP

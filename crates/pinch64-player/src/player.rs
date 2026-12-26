@@ -640,7 +640,9 @@ impl PakChoice {
     fn automatic(recommendation: pinch64_host::AutoPak) -> Self {
         match recommendation {
             pinch64_host::AutoPak::Empty => Self::NoPak,
-            pinch64_host::AutoPak::ControllerSave => Self::GameCard,
+            pinch64_host::AutoPak::ControllerSave | pinch64_host::AutoPak::PossibleSave => {
+                Self::GameCard
+            }
             pinch64_host::AutoPak::OptionalRumble => Self::Rumble,
         }
     }
@@ -2625,7 +2627,9 @@ impl Player {
                 output.active_presence
             };
             let recommendations = pinch64_host::AutoPak::for_cartridge(output.save_digest);
-            let automatic = recommendations.map(PakChoice::automatic);
+            let automatic =
+                pinch64_host::AutoPak::at_launch(output.save_digest, output.save_board.is_some())
+                    .map(PakChoice::automatic);
             let (next_ports, next_card_conflict) = if output.phase == Phase::Paused
                 && output.game_ports.is_some()
                 && !output.game_ports_uncertain
@@ -3838,7 +3842,8 @@ impl Active {
             request.requested_paks,
             request.session_paks,
             game_ports,
-            pinch64_host::AutoPak::for_cartridge(image.sha256()).map(PakChoice::automatic),
+            pinch64_host::AutoPak::at_launch(image.sha256(), image.save_capacity().is_some())
+                .map(PakChoice::automatic),
         );
         // A damaged title file can hide a binding to a different card.
         // Never expose the profile card to guest writes by fallback alone.
@@ -5666,6 +5671,12 @@ mod tests {
                     PakChoice::NoPak,
                     PakChoice::NoPak
                 ]
+        );
+        // A game without a save gets its own card too. Nobody has verified
+        // that it needs one, so an explicit choice of another Pak is no fault.
+        assert!(
+            pinch64_host::AutoPak::at_launch([0; 32], false).map(PakChoice::automatic)
+                == recommendations.map(PakChoice::automatic)
         );
         let mut output = Output::default();
         assert_eq!(output.missing_save_card(recommendations), 0);

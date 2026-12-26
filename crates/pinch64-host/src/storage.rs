@@ -551,8 +551,8 @@ fn prune_previous(
 }
 
 /// Publish a complete new profile file without replacing even a racing
-/// destination. Requires same-directory hard links. An interrupted cleanup
-/// can leave an extra staging name, which future writers never reuse.
+/// destination. An interrupted cleanup can leave an extra staging name, which
+/// future writers never reuse.
 pub fn create_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateError> {
     // A no-clobber link alone cannot stop a concurrent first save from
     // replacing this import after it already checked for an absent file.
@@ -561,12 +561,35 @@ pub fn create_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateErr
     #[cfg(windows)]
     let _directory = lock_save_target(path)?;
     publish_state_file(path, bytes, None, |stage| {
-        fs::hard_link(stage, path)?;
-        // Once linked, the destination exists. A leftover temporary name
-        // is not a failed publication and must not trigger another import.
-        let _ = fs::remove_file(stage);
-        Ok(())
+        publish_new(stage, path, |stage, path| fs::hard_link(stage, path))
     })
+}
+
+/// Give a complete staged file its name unless something already has it.
+fn publish_new(
+    stage: &Path,
+    path: &Path,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    match link(stage, path) {
+        Ok(()) => {
+            // Once linked, the destination exists. A leftover temporary name
+            // is not a failed publication and must not trigger another import.
+            let _ = fs::remove_file(stage);
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+        // FAT and exFAT have no hard links, and systems report that in
+        // different ways. Take the name with an empty file, which fails if
+        // anything has it, then replace only that file. Play that ends in
+        // between leaves the empty file.
+        Err(_) => {
+            OpenOptions::new().write(true).create_new(true).open(path)?;
+            fs::rename(stage, path).inspect_err(|_| {
+                let _ = fs::remove_file(path);
+            })
+        }
+    }
 }
 
 fn publish_state_file(
@@ -872,6 +895,25 @@ mod tests {
             );
             drop(next);
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_file_needs_no_hard_links() {
+        let dir = std::env::temp_dir().join(format!("pinch64-no-links-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let (stage, path) = (dir.join("stage"), dir.join("card.mpk"));
+        let refused = |_: &Path, _: &Path| Err(io::ErrorKind::PermissionDenied.into());
+        fs::write(&stage, b"new").unwrap();
+        publish_new(&stage, &path, refused).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert!(!stage.exists());
+        // An existing file stays, whichever way the link fails.
+        fs::write(&stage, b"other").unwrap();
+        let error = publish_new(&stage, &path, refused).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read(&stage).unwrap(), b"other");
         fs::remove_dir_all(dir).unwrap();
     }
 

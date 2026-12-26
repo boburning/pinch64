@@ -32,7 +32,7 @@ export global CardMessages {
                 : @tr("Copied to Card {}. Choose Controller Pak on port {} or reopen the game if already assigned.", number, number))
             : status == CardStatus.several ? advice
             : status == CardStatus.full ? @tr("No unused card is available. Close other sessions or use another profile.")
-            : status == CardStatus.storage ? @tr("Couldn’t store the card. Check profile space, permissions and hard link support.")
+            : status == CardStatus.storage ? @tr("Couldn’t store the card. Check profile space and permissions.")
             : status == CardStatus.cartridge ? @tr("This looks like a cartridge save. Use Import cartridge save… instead.")
             : status == CardStatus.empty ? @tr("These Controller Paks hold no saves. Nothing was copied.")
             : status == CardStatus.invalid ? @tr("Choose a separate 32 KiB card, a Mupen64Plus .mpk or a RetroArch .srm. Keep recovery files in their original folders. Check read access.")
