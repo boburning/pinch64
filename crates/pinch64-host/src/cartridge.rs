@@ -2884,7 +2884,7 @@ mod tests {
             rom[0x3b..0x40].copy_from_slice(&[a, b, c, b'E', 0]);
             CartridgeImage::from_bytes(rom).unwrap()
         };
-        let first = |image| AutoPak::at_launch(AutoPakGame::from(image))[0];
+        let first = |image: &CartridgeImage| AutoPak::at_launch(AutoPakGame::from(image))[0];
         assert_eq!(first(&image(*b"CZL")), OptionalRumble);
         // A save, but no known rumble.
         assert_eq!(first(&image(*b"NBC")), Empty);
