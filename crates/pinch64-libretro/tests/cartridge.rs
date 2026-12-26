@@ -3423,8 +3423,26 @@ fn disconnecting_port_1_keeps_its_frontend_pak_bytes() {
 }
 
 #[test]
-fn auto_on_an_unknown_revision_leaves_the_card_unmounted_and_intact() {
+fn auto_gives_a_game_without_a_save_the_first_card() {
     let mut core = load_with_pak(Some(c"auto"), &pak_counter());
+    core.0.save_ram()[PAK_COUNTER] = 41;
+    core.0.run(RUNS);
+    assert_eq!(core.0.save_ram()[PAK_COUNTER], 42);
+
+    // An explicit choice wins, and Auto finds the same card again.
+    for (option, expected) in [(c"none", 42), (c"auto", 43), (c"rumble", 43), (c"auto", 44)] {
+        PAK_OPTION.lock().unwrap()[0] = Some(option);
+        core.0.reset();
+        core.0.run(RUNS);
+        assert_eq!(core.0.save_ram()[PAK_COUNTER], expected);
+    }
+}
+
+#[test]
+fn auto_leaves_the_card_unmounted_and_intact_for_a_game_with_its_own_save() {
+    let mut game = pak_counter();
+    game[0x3c..0x40].copy_from_slice(b"ED\0\x10"); // libdragon's header for a 4 Kbit EEPROM
+    let mut core = load_with_pak(Some(c"auto"), &game);
     core.0.save_ram()[PAK_COUNTER] = 41;
     core.0.run(RUNS);
     assert_eq!(core.0.save_ram()[PAK_COUNTER], 41);

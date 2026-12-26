@@ -394,7 +394,9 @@ fn dedicated_restore_requires_mountable_cards_and_the_surviving_owner() {
     fs::write(&owner, &binding).unwrap();
 
     let mut broken = selected.clone();
+    // One intact allocation table is enough for the game to repair the other.
     broken[0x101] ^= 1;
+    broken[0x201] ^= 1;
     for unusable in [broken, pinch64_host::new_controller_pak(99).to_vec()] {
         let bad = retain(&paths, &unusable);
         assert_eq!(

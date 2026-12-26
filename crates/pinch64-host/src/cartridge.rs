@@ -299,6 +299,9 @@ pub enum AutoPak {
     Empty,
     /// Saving progress needs a Controller Pak. Requires a safely bound card.
     ControllerSave,
+    /// The cartridge has no save, so a game that keeps progress uses a
+    /// Controller Pak. Nothing is known about this image.
+    PossibleSave,
     /// The game can use a Rumble Pak in this slot as an optional feature.
     OptionalRumble,
 }
@@ -398,19 +401,36 @@ impl AutoPak {
         }
     }
 
-    /// Look up the recommendation for guest ports 1–4 by whole normalized
-    /// image SHA-256. Apply it to unassigned Auto slots on present controllers.
+    /// What Auto puts in guest ports 1–4 of present controllers: the listed
+    /// recommendation, or a Controller Pak in port 1 if the game has no save
+    /// of its own on a cartridge or disk. A game that can't use the Pak goes
+    /// on without it.
+    pub fn at_launch(sha256: [u8; 32], has_save: bool) -> [Self; 4] {
+        let listed = Self::for_cartridge(sha256);
+        if has_save || listed != [Self::Empty; 4] {
+            return listed;
+        }
+        [Self::PossibleSave, Self::Empty, Self::Empty, Self::Empty]
+    }
+
+    /// Look up the verified recommendation for guest ports 1–4 by whole
+    /// normalized image SHA-256.
     pub fn for_cartridge(sha256: [u8; 32]) -> [Self; 4] {
         Self::lookup(sha256, AUTO_PAKS_V1)
     }
 
     /// Check the card structure for this game at boot or insertion. The adapter
     /// must also check ownership and shared-card note collisions.
+    ///
+    /// The listed games can lose saves on a card that is only partly valid.
+    /// For any other game, accept what the SDK can repair after an
+    /// interrupted write: an intact ID and one intact allocation table.
     pub fn can_mount_card(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
-        if sha256 == DOOM_64_US_REV0 {
-            return doom_64_card(card, false);
+        match sha256 {
+            DOOM_64_US_REV0 => doom_64_card(card, false),
+            FREE64DOOM_V023 => crate::pak_space::mount_directory(card).is_some(),
+            _ => crate::pak_space::resumable_card(card),
         }
-        crate::pak_space::mount_directory(card).is_some()
     }
 
     /// Check the card being displaced during explicit whole-card recovery.
@@ -2778,6 +2798,29 @@ mod tests {
         );
         sha256[31] ^= 1;
         assert_eq!(AutoPak::for_cartridge(sha256), [AutoPak::Empty; 4]);
+    }
+
+    #[test]
+    fn only_an_unlisted_game_without_a_save_gets_a_possible_save_card() {
+        use AutoPak::{ControllerSave, Empty, OptionalRumble, PossibleSave};
+        let unlisted = [0; 32];
+        assert_eq!(
+            AutoPak::at_launch(unlisted, false),
+            [PossibleSave, Empty, Empty, Empty]
+        );
+        assert_eq!(AutoPak::at_launch(unlisted, true), [Empty; 4]);
+        // It stays apart from what has been verified for an exact image.
+        assert_eq!(AutoPak::for_cartridge(unlisted), [Empty; 4]);
+        for has_save in [false, true] {
+            assert_eq!(
+                AutoPak::at_launch(FREE64DOOM_V023, has_save)[0],
+                ControllerSave
+            );
+            assert_eq!(
+                AutoPak::at_launch(VOIDSTRIDER64_V06A, has_save)[0],
+                OptionalRumble
+            );
+        }
     }
 
     #[test]
