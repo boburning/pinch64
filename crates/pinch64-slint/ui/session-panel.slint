@@ -261,7 +261,7 @@ export component SessionPanel inherits FocusScope {
                         : root.reconnect-hint;
                 }
                 if root.menu && root.screen.no-audio : Explanation {
-                    text: @tr("Audio unavailable");
+                    text: @tr("No sound. Check your system’s playback device. Sound starts by itself once one works.");
                 }
                 // Back returns to the top after Restart. Keep other results
                 // next to their controls when the list scrolls down.

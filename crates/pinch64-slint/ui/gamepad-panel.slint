@@ -49,7 +49,6 @@ export struct GamepadView {
     buttons-problem: ButtonsProblem,
     pause-on-disconnect: bool,
     devices: [GamepadDevice],
-    connected: bool,
     missing: bool,
     can-select: bool,
     reconnect: int,
@@ -187,6 +186,8 @@ export component GamepadPanel inherits Rectangle {
 
     private property <GamepadPage> page: gamepads.page;
     private property <bool> overview: root.page == GamepadPage.assignments;
+    private property <bool> connected: root.gamepads.devices[0].connected || root.gamepads.devices[1].connected
+        || root.gamepads.devices[2].connected || root.gamepads.devices[3].connected;
     private property <string> selection-key;
     private property <int> selection: -1;
     // A click or accessibility action on any row invalidates held input
@@ -301,7 +302,7 @@ export component GamepadPanel inherits Rectangle {
                 ? @tr("Reconnect a new gamepad or select an assigned gamepad and choose Replace. Paks stay in place.")
                 : root.gamepads.missing ? @tr("Choose Reconnect for a disconnected controller.")
                 : root.gamepads.can-select ? @tr("Tilt a left stick to identify its gamepad. Select a gamepad to move or swap it. Paks stay in place.")
-                : root.gamepads.connected ? @tr("Tilt a left stick to identify its gamepad.")
+                : root.connected ? @tr("Tilt a left stick to identify its gamepad.")
                 : root.in-room ? @tr("Connect a gamepad to see its assignment.")
                 : @tr("Connect a gamepad to see its assignment. You can edit controls for any port.");
         }
@@ -498,10 +499,10 @@ export component GamepadPanel inherits Rectangle {
                             }
                         }
                         Explanation {
-                            text: root.gamepads.connected
+                            text: root.connected
                                 ? @tr("Tilt a left stick to identify its gamepad.")
                                 : @tr("No gamepad found. Connect one and it appears here.");
-                            color: root.gamepads.connected ? Theme.secondary : Theme.text;
+                            color: root.connected ? Theme.secondary : Theme.text;
                         }
                     }
                     if !root.overview || root.gamepads.reconnect < 0 : Explanation { text: root.help(); }

@@ -838,7 +838,7 @@ export component AppWindow inherits Window {
                         property <string> alert: !root.screen.save-blocked && !root.screen.no-audio ? ""
                             : root.screen.conflict ? @tr("Progress changed outside Pinch64. Pause for recovery steps.")
                             : root.screen.save-blocked ? @tr("Saving needs attention. Pause for recovery steps.")
-                            : @tr("Audio unavailable");
+                            : @tr("No sound. Check your system’s playback device.");
                         property <string> reconnect: root.screen.pad-missing
                             ? @tr("{} Press Esc for Gamepads.", root.reconnect-hint) : "";
                         // Leave room for picture above the padded notices.
