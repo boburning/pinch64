@@ -1897,6 +1897,50 @@ mod frontend_device_tests {
         assert!(reader.join().unwrap() == expected);
     }
 
+    /// Without imported RDRAM, an upload can wait with host memory from before
+    /// a field. On a busy host the field's readback often ends meanwhile, and
+    /// the next field's drawing finds nothing left to protect.
+    #[test]
+    fn a_pending_scanout_shows_its_own_field_on_a_busy_host() {
+        use std::{
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+        let busy = Arc::new(());
+        for _ in 0..2 * std::thread::available_parallelism().map_or(4, usize::from) {
+            let busy = Arc::downgrade(&busy);
+            std::thread::spawn(move || while busy.strong_count() > 0 {});
+        }
+        let mut rdp = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+        draw_and_show(&mut rdp);
+        let draw = |rdp: &mut Rdp, color: u32| {
+            rdp.command(&[0x3700_0000, color << 16 | color]).unwrap();
+            rdp.command(&[0x364f_c3bc, 0]).unwrap();
+            rdp.command(&[0x2900_0000, 0]).unwrap();
+        };
+        let red = (0xf801, [248, 0, 0, 255]);
+        let blue = (0x003f, [0, 0, 248, 255]);
+        let shown = [red, blue].map(|(color, pixel)| {
+            draw(&mut rdp, color);
+            let picture = rdp.scanout().unwrap();
+            assert_eq!(picture.rgba[picture.rgba.len() / 2 + 320], pixel);
+            (color, picture)
+        });
+        let mut wrong = 0;
+        let mut last: Option<(&Scanout, PendingScanout)> = None;
+        for field in 0..150 {
+            let (color, expected) = &shown[field % 2];
+            draw(&mut rdp, *color);
+            if let Some((expected, pending)) = last.take() {
+                wrong += usize::from(pending.finish().unwrap() != *expected);
+            }
+            last = Some((expected, rdp.scanout_pending().unwrap().unwrap()));
+            let submitted = Instant::now();
+            while submitted.elapsed() < Duration::from_micros(field as u64 % 40 * 8) {}
+        }
+        assert_eq!(wrong, 0, "pictures with parts of another field");
+    }
+
     #[test]
     fn a_device_lost_under_a_pending_scanout_stops_the_renderer() {
         let mut rdp = Rdp::new(RDRAM_BASE_BYTES).unwrap();

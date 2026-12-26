@@ -907,6 +907,17 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   [wide VI fixture](../crates/pinch64-rdp/tests/vi_scanout.rs) in both
   memory modes on pin updates. Remove the patch when upstream covers
   full and longer GPU reads.
+- **Mirrored RDRAM upload order.** Where the host can map the renderer's
+  RDRAM but not import its own, the pinned renderer copies a page without
+  outstanding GPU writes on the CPU at once and clears its write mask. A
+  masked copy of that page can still be queued, with host memory from before a
+  readback that has ended since, and then writes that memory over the field
+  (#2071). The [upload patch](../crates/pinch64-rdp/native/queued-mirror-upload.patch)
+  uses the queued copies that the renderer already has for RDRAM the host
+  can't map, at the cost of one more copy of each such page. Imported RDRAM
+  never takes this path. `a_pending_scanout_shows_its_own_field_on_a_busy_host`
+  fails without the patch in the mirrored memory mode. Remove the patch when
+  upstream keeps the CPU from clearing a mask that a queued copy still needs.
 - **Host readback invalidation.** The pinned Granite allocator ignores the
   result of `vkInvalidateMappedMemoryRanges`. The
   [checked readback patch](../crates/pinch64-rdp/native/checked-readback.patch)

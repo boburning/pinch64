@@ -1,0 +1,64 @@
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -2944,58 +2944,9 @@
+ 	Util::SmallVector<uint32_t, 1024> masked_page_copies;
+ 	Util::SmallVector<uint32_t, 1024> to_clear_write_mask;
+ 
+-	// If we're able to map RDRAM directly, we can just memcpy straight into RDRAM if we have an unmasked copy.
+-	// Important for iGPU.
+-	if (rdram->get_allocation().is_host_allocation())
+-	{
+-		for (auto &direct : incoherent.page_to_direct_copy)
+-		{
+-			uint32_t base_index = 32 * (&direct - incoherent.page_to_direct_copy.data());
+-			Util::for_each_bit_range(direct, [&](unsigned index, unsigned count) {
+-				index += base_index;
+-				auto *mapped_rdram = device->map_host_buffer(*rdram, Vulkan::MEMORY_ACCESS_WRITE_BIT,
+-				                                             ImplementationConstants::IncoherentPageSize * index,
+-				                                             ImplementationConstants::IncoherentPageSize * count);
+-				memcpy(mapped_rdram,
+-				       incoherent.host_rdram + ImplementationConstants::IncoherentPageSize * index,
+-				       ImplementationConstants::IncoherentPageSize * count);
+-
+-				device->unmap_host_buffer(*rdram, Vulkan::MEMORY_ACCESS_WRITE_BIT,
+-				                          ImplementationConstants::IncoherentPageSize * index,
+-				                          ImplementationConstants::IncoherentPageSize * count);
+-
+-				mapped_rdram = device->map_host_buffer(*rdram, Vulkan::MEMORY_ACCESS_WRITE_BIT,
+-				                                       ImplementationConstants::IncoherentPageSize * index + rdram_size,
+-				                                       ImplementationConstants::IncoherentPageSize * count);
+-
+-				memset(mapped_rdram, 0, ImplementationConstants::IncoherentPageSize * count);
+-
+-				device->unmap_host_buffer(*rdram, Vulkan::MEMORY_ACCESS_WRITE_BIT,
+-				                          ImplementationConstants::IncoherentPageSize * index + rdram_size,
+-				                          ImplementationConstants::IncoherentPageSize * count);
+-			});
+-			direct = 0;
+-		}
+-
+-		auto *mapped_staging = static_cast<uint8_t *>(device->map_host_buffer(*incoherent.staging_rdram,
+-		                                                                      Vulkan::MEMORY_ACCESS_WRITE_BIT));
+-
+-		for (auto &indirect : incoherent.page_to_masked_copy)
+-		{
+-			uint32_t base_index = 32 * (&indirect - incoherent.page_to_masked_copy.data());
+-			Util::for_each_bit(indirect, [&](unsigned index) {
+-				index += base_index;
+-				masked_page_copies.push_back(index);
+-				memcpy(mapped_staging + ImplementationConstants::IncoherentPageSize * index,
+-				       incoherent.host_rdram + ImplementationConstants::IncoherentPageSize * index,
+-				       ImplementationConstants::IncoherentPageSize);
+-			});
+-			indirect = 0;
+-		}
+-
+-		device->unmap_host_buffer(*incoherent.staging_rdram, Vulkan::MEMORY_ACCESS_WRITE_BIT);
+-	}
+-	else
++	// Even RDRAM that the host can map is only written on the queue. A masked
++	// copy can still wait there with host memory from before a readback that
++	// has ended since. Clearing the mask from here would let it write that.
+ 	{
+ 		auto *mapped_rdram = static_cast<uint8_t *>(device->map_host_buffer(*incoherent.staging_rdram, Vulkan::MEMORY_ACCESS_WRITE_BIT));
+ 
