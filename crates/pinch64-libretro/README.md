@@ -478,9 +478,10 @@ Otherwise the slot stays empty, because the game could format the card.
   to save after a level and to load a saved password.
 
 For Free64Doom and Doom 64, if Auto or this fallback mounted the
-Controller Pak, a state made with a manually inserted card could bring in a conflicting note. Pinch64
-refuses such a state even with **allow rollback** selected. It also
-refuses an unverified card ID or two bad allocation table checksums.
+Controller Pak, a state made with a manually inserted card could bring in
+a conflicting note. Pinch64 refuses such a state even with **allow
+rollback** selected. It also refuses an unverified card ID or two bad
+allocation table checksums.
 A state captured during a save can still load with a usable table while
 the other copy has an invalid checksum. Auto refuses a Doom 64 state if
 either table refers to another bank or if two valid tables disagree.

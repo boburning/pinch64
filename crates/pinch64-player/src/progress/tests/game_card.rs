@@ -31,6 +31,15 @@ fn dedicated_doom_card_rejects_a_short_note_even_with_the_right_owner() {
     card[0x310..0x317].copy_from_slice(&[0x1d, 0x28, 0x28, 0x26, 0x0f, 0x16, 0x14]);
     fs::write(&location.data, &card).unwrap();
     assert!(!game_card::can_recover(&location, digest, &card));
+    // Restore can't displace a card with another ID or two bad tables here,
+    // as it can for a game that isn't listed.
+    let foreign = pinch64_host::new_controller_pak(99);
+    assert!(!game_card::can_displace(&location, digest, &foreign[..]));
+    let mut broken = card.clone();
+    broken[0x101] ^= 1;
+    broken[0x201] ^= 1;
+    assert!(!game_card::can_displace(&location, digest, &broken));
+    assert!(game_card::can_displace(&location, [0; 32], &foreign[..]));
     assert!(matches!(
         binding.reopen(&profile, &game, &[]),
         Err(Problem::GameCardUnavailable)
@@ -144,6 +153,11 @@ fn never_adopt_repair_or_replace_unverified_game_media() {
     assert_eq!(fs::read(&paths.data).unwrap(), used);
     // Only the new card of a first launch that stopped before binding it.
     fs::write(&paths.data, &original).unwrap();
+    let history = paths.data.with_added_extension("previous");
+    fs::create_dir(&history).unwrap();
+    refused();
+    assert!(!owner.exists());
+    fs::remove_dir(&history).unwrap();
     drop(launch().unwrap());
     assert_eq!(fs::read(&owner).unwrap(), binding);
     assert_eq!(fs::read(&paths.data).unwrap(), original);
