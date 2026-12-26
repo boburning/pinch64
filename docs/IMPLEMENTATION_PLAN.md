@@ -1082,6 +1082,9 @@ Two pieces of work start in `main` under #4: landing the research runtime as an
 opt-in headless mode, and attributing a native build's emulation-thread time
 before any speed work is chosen. Phase A's second round continues and decides
 catalogue scope. The player, its defaults and its timing still do not change.
+The [runtime inventory](audits/2026-12-26-native-runtime-inventory.md) records
+which parts of both drafts to bring over for [#2127](https://github.com/boburning/pinch64/issues/2127)
+and the proposed order and checks for each slice.
 
 The table below describes the whole E20 progression as it was approved on
 December 20.
