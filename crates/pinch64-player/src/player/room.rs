@@ -5,7 +5,8 @@
 //! the same controllers for every request, so nothing here may depend on the
 //! profile, the time of day or what this player does outside the game. Only a
 //! copy of the host's progress can come in, for all. How a player's gamepad
-//! maps to its controllers is read from its profile, outside the machines.
+//! maps to its controllers and how its window draws the picture are kept in
+//! its profile, outside the machines.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -257,7 +258,7 @@ pub struct RoomView {
 
 pub(super) struct Request {
     pub(super) plan: RoomPlan,
-    /// Only for the gamepad buttons this player uses in the game.
+    /// Only for the gamepad buttons and picture settings of this player.
     pub(super) profile: PathBuf,
     /// Always, except in tests on computers without Vulkan.
     pub(super) rendered: bool,
@@ -777,18 +778,28 @@ pub(super) fn play(
         return Err(Problem::None);
     }
     // A guest gets the host's cheats, so its own are not even read.
-    let (own, progress) = match &request.plan {
+    let (add_on, progress) = match &request.plan {
         RoomPlan::Host { progress, .. } => (add_on, progress.as_ref()),
         RoomPlan::Join(_) | RoomPlan::Knock(_) => (None, None),
     };
-    let buttons = GameButtons::load(&request.profile, game.0.sha256());
-    let mut machine = Machine::boot(game, own, progress, request.rendered)?;
+    let digest = game.0.sha256();
+    let own = Own {
+        buttons: GameButtons::load(&request.profile, digest),
+        display: GameDisplay::load(&request.profile, digest),
+    };
+    let mut machine = Machine::boot(game, add_on, progress, request.rendered)?;
     let (room, view) = meet(exchange, wake, &mut machine, request.plan)?;
-    play_in(exchange, requests, wake, &mut machine, room, view, buttons)?;
+    play_in(exchange, requests, wake, &mut machine, room, view, own)?;
     if machine.unkept() {
         return Err(Problem::Room(RoomProblem::NotKept));
     }
     Ok(())
+}
+
+/// What this player's profile keeps for the game.
+struct Own {
+    buttons: GameButtons,
+    display: GameDisplay,
 }
 
 fn play_in(
@@ -798,7 +809,7 @@ fn play_in(
     machine: &mut Machine,
     mut room: Room,
     mut view: RoomView,
-    game_buttons: GameButtons,
+    own: Own,
 ) -> Result<(), Problem> {
     let ours = view.ports;
     view.keeps = machine.together.iter().any(Option::is_some);
@@ -828,7 +839,8 @@ fn play_in(
                 }
             }),
             input_digest: wanted_input_digest(),
-            game_buttons,
+            game_buttons: own.buttons,
+            game_display: own.display,
             room: Some(view),
             ..Output::default()
         };
@@ -862,6 +874,7 @@ fn play_in(
             Ok(Action::CopyTogether { parent }) => {
                 copy(exchange, wake, machine, room.agreed(), &parent);
             }
+            Ok(Action::SaveSettings(write)) => save_settings(exchange, wake, write),
             Ok(action) => {
                 if run.asked(&action, &mut room)
                     || !run.ends(exchange, wake, machine, &mut room, &action)
@@ -957,6 +970,7 @@ fn stopped(
             Ok(Action::CopyTogether { parent }) => {
                 copy(exchange, wake, machine, agreed, &parent);
             }
+            Ok(Action::SaveSettings(write)) => save_settings(exchange, wake, write),
             // A pause can have been asked for before the player saw this.
             Ok(Action::Pause | Action::Resume | Action::Restart | Action::GoOnAlone) => {}
             Ok(action) => {
@@ -1039,6 +1053,13 @@ fn copy(exchange: &Exchange, wake: &Wake, machine: &mut Machine, agreed: u32, pa
     if let Some(view) = &mut exchange.output.lock().unwrap().room {
         view.copy = Some(copied.map_or(RoomCopy::Failed, RoomCopy::Copied));
     }
+    wake();
+}
+
+/// The other player can have resumed the game since this one asked.
+fn save_settings(exchange: &Exchange, wake: &Wake, write: SettingsWrite) {
+    let completion = write.save();
+    exchange.output.lock().unwrap().settings = Some(completion);
     wake();
 }
 
@@ -1184,6 +1205,7 @@ impl Run {
                 Ok(Action::CopyTogether { parent }) => {
                     copy(exchange, wake, machine, room.agreed(), &parent);
                 }
+                Ok(Action::SaveSettings(write)) => save_settings(exchange, wake, write),
                 Ok(action) => {
                     if self.ends(exchange, wake, machine, room, &action) {
                         return Stand::Ended;
@@ -1469,6 +1491,7 @@ impl Run {
                 Ok(Action::CopyTogether { parent }) => {
                     copy(exchange, wake, machine, room.agreed(), &parent);
                 }
+                Ok(Action::SaveSettings(write)) => save_settings(exchange, wake, write),
                 Ok(action) if self.asked(&action, room) => {}
                 Ok(action) => {
                     if self.ends(exchange, wake, machine, room, &action) {
