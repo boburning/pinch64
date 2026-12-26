@@ -328,9 +328,12 @@ impl Together {
                 self.interrupted = None;
             }
             // Count the unchanged requests strictly between two changes.
-            // The first may have waited to be written, the second to be
-            // confirmed. Only protect a save this room actually published.
-            if self.changed != 0 && self.unwritten.is_none() && after - self.changed > super::WHOLE
+            // A retry can still be pending for bytes already in the file,
+            // for example if syncing the directory failed after replacement.
+            if self.changed != 0
+                && after - self.changed > super::WHOLE
+                && self.file.published
+                && self.file.committed.as_deref() == Some(&self.agreed[..])
             {
                 self.file.history.keep_whole(&self.file.path, &self.agreed);
             }
@@ -795,6 +798,39 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), [8; 512]);
         assert_eq!(fs::read(copy(1)).unwrap(), [1; 512]);
         assert_eq!(fs::read_dir(&previous).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn a_pending_retry_can_be_for_a_save_already_in_the_file() {
+        for (pending, kept) in [(3, 1), (2, 2)] {
+            let folder = tempfile::tempdir().unwrap();
+            let (mut together, _) = start(folder.path(), false);
+            let path = together.file.path.clone();
+            let previous = path.with_added_extension("previous");
+            let copy = |byte| previous.join(pinch64_host::previous_save_name(&[byte; 512]));
+            save_and_wait(&mut together, 1, 600);
+            save_and_wait(&mut together, 2, 0);
+
+            let stage = path.with_added_extension("partial");
+            fs::create_dir(&stage).unwrap();
+            together.follow(&[3; 512], u32::MAX);
+            together.flush(u32::MAX);
+            assert!(together.failed());
+            // Either 3 stands still but never reaches the file, or the game
+            // goes back to 2 and leaves it there. Both still owe a retry.
+            for _ in 0..=600 {
+                together.follow(&[pending; 512], u32::MAX);
+            }
+            assert!(together.failed());
+            assert_eq!(fs::read(&path).unwrap(), [2; 512]);
+
+            fs::remove_dir(stage).unwrap();
+            for byte in 4..=7 {
+                save_and_wait(&mut together, byte, 0);
+            }
+            assert_eq!(fs::read(copy(kept)).unwrap(), [kept; 512]);
+            assert_eq!(fs::read_dir(&previous).unwrap().count(), 3);
+        }
     }
 
     #[test]
