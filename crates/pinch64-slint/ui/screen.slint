@@ -22,6 +22,7 @@ export enum PointStatus {
     idle, capturing, loading, restarting, captured, loaded, undone, unavailable, save-pending,
     protect-progress, failed, recover, recovered, protect-pak, different-paks, take-pak-out, restarted, restart-failed, restart-stopped,
     captured-unkept, other-version, other-memory, unreadable, restart-pak-busy, loaded-other-version,
+    other-game,
 }
 export enum CopyStatus {
     idle, copying, copied, exported, copy-failed, export-failed,
@@ -97,6 +98,8 @@ export struct RecentGame {
     cheats: string,
     missing: MissingFile,
     found: bool,
+    // Whether to offer going on from where the player left it.
+    continues: bool,
 }
 
 // The picture of one recent game. All at once, so that a picture never

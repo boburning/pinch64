@@ -727,6 +727,23 @@ impl CartridgeSnapshot {
         Ok((snapshot, build))
     }
 
+    /// The most bytes that [`Self::build`] needs.
+    pub const HEAD_BYTES: usize =
+        SNAPSHOT_TAG.len() + 2 + 3 * 4 + 1 + 32 + 8 + 32 + Snapshot::HEAD_BYTES;
+
+    /// Which core build wrote a checkpoint whose bytes start like these, if
+    /// this build can read its layout. [`Self::from_any_build`] checks
+    /// everything else.
+    pub fn build(head: &[u8]) -> Option<SnapshotBuild> {
+        let rest = head.strip_prefix(SNAPSHOT_TAG)?;
+        let (&[_, rendered], rest) = rest.split_first_chunk::<2>()?;
+        let rest = rest.get(if rendered == 0 { 0 } else { 3 * 4 }..)?;
+        let (&cheats, rest) = rest.split_first()?;
+        let digest = if cheats & 1 == 0 { 0 } else { 32 };
+        // Then the length and the digest of this header.
+        Snapshot::build(rest.get(digest + 8 + 32..)?).ok()
+    }
+
     fn decode(
         bytes: &[u8],
         session: &CartridgeSession,

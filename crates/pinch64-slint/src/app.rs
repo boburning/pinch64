@@ -157,6 +157,8 @@ pub struct Desktop {
     open_with: open_with::OpenWith,
     /// A listed game is being opened. If it fails, focus goes to Open game.
     listed_open: bool,
+    /// The open under way goes on from where its game ended last.
+    going_on: bool,
 }
 
 pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString {
@@ -341,6 +343,7 @@ impl Desktop {
             updates: updates::Updates::default(),
             open_with,
             listed_open: false,
+            going_on: false,
         }));
 
         let readable = settings.keyboard
@@ -450,6 +453,14 @@ impl Desktop {
                 (state.upgrade(), window.upgrade(), usize::try_from(row))
             {
                 state.borrow_mut().open_recent(&ui, row);
+            }
+        });
+        let (state, window) = weak();
+        ui.on_continue_recent(move |row| {
+            if let (Some(state), Some(ui), Ok(row)) =
+                (state.upgrade(), window.upgrade(), usize::try_from(row))
+            {
+                state.borrow_mut().continue_recent(&ui, row);
             }
         });
         let (state, window) = weak();
@@ -672,6 +683,18 @@ impl Desktop {
         // picked file, and a failure looks for the file again.
         self.listed_open = true;
         self.open(ui, game.path, game.add_on, GameOpen::Listed);
+    }
+
+    /// Go on from where this game ended last, without playing its beginning.
+    fn continue_recent(&mut self, ui: &AppWindow, row: usize) {
+        if !self.idle() {
+            return;
+        }
+        let Some((game, played)) = self.recents.left_off(row) else {
+            return;
+        };
+        self.listed_open = true;
+        self.open(ui, game.path, game.add_on, GameOpen::LeftOff(played));
     }
 
     fn forget_recent(&mut self, ui: &AppWindow, row: usize) {
@@ -1395,6 +1418,7 @@ impl Desktop {
         {
             ui.window().set_fullscreen(true);
         }
+        self.follow_going_on();
         self.advance_quick(ui);
         self.follow_focus();
         // The last of these to speak is the one that stays.

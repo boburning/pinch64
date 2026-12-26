@@ -14,7 +14,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::player::{PakChoice, PakResult, Problem, StateResult};
 
@@ -2007,6 +2007,28 @@ impl SavePaths {
         )
     }
 
+    /// Where a game with this digest keeps its progress: its cartridge save,
+    /// the cards with these numbers, as [`Progress::cards`] has them, and
+    /// the saves of these Game Boy cartridges.
+    fn of_game(profile: &Path, game: [u8; 32], cards: &[u8], game_boys: &[[u8; 32]]) -> Vec<Self> {
+        let save = || Self::by_digest(profile, game);
+        let cards = cards.iter().filter(|&&card| card != 0).map(|&card| {
+            if usize::from(card) == GAME_CARD_INDEX + 1 {
+                Self::card_for_save(profile, save())
+            } else {
+                Self::numbered(profile, card.into())
+            }
+        });
+        let game_boys = game_boys.iter().filter(|rom| **rom != [0; 32]).map(|rom| {
+            let digest: String = rom.iter().map(|byte| format!("{byte:02x}")).collect();
+            Self::game_boy(profile, &digest)
+        });
+        std::iter::once(save())
+            .chain(cards)
+            .chain(game_boys)
+            .collect()
+    }
+
     fn new(data: PathBuf) -> Self {
         let lock = data.with_extension("lock");
         Self { data, lock }
@@ -2046,6 +2068,25 @@ impl SavePaths {
 // also persist the saves/, paks/, gameboy/ or states/ entry in the profile. Checking only at
 // mkdir would miss retries and directories left behind by an interrupted open.
 #[cfg(unix)]
+/// Whether a file with progress of this game was written after `time`. See
+/// [`SavePaths::of_game`].
+pub(crate) fn written_since(
+    time: SystemTime,
+    profile: &Path,
+    game: [u8; 32],
+    cards: &[u8],
+    game_boys: &[[u8; 32]],
+) -> io::Result<bool> {
+    for paths in SavePaths::of_game(profile, game, cards, game_boys) {
+        match fs::metadata(&paths.data) {
+            Ok(file) if file.modified()? > time => return Ok(true),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn sync_media_directory_entry(path: &Path) -> io::Result<()> {
     let profile = path
         .parent()

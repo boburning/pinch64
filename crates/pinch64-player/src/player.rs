@@ -11,7 +11,7 @@ use crate::{
     EditResult,
     settings::{Change, SettingsWrite},
     state_picture::{Pictures, StatePicture},
-    states::{Mounted, STATE_SLOTS, Saved, State, StateFiles, Unkept, saved_at},
+    states::{LeftOff, Mounted, STATE_SLOTS, Saved, State, StateFiles, Unkept, saved_at},
 };
 use pinch64_core::{
     CartridgeImage, ControllerState, EepromActivity, EepromMode, GuestTime, SaveBoard,
@@ -167,6 +167,8 @@ pub enum StateResult {
     OtherMemory,
     /// The kept state's file can't be read, or is damaged.
     Unreadable,
+    /// The file has another game than the one to go on in.
+    OtherGame,
     Restarted,
     /// Still paused so the game can finish writing its Controller Pak on resume.
     RestartPakBusy,
@@ -751,6 +753,10 @@ enum Start {
     Play,
     Paused,
     AwaitWindow(Receiver<()>),
+    /// Paused where the game with this digest ended last. If that can't be,
+    /// paused at its beginning, with the reason in
+    /// [`Observation::state_result`].
+    LeftOff([u8; 32]),
 }
 
 pub struct OpenGame {
@@ -1783,6 +1789,23 @@ impl Player {
     /// has its own progress, and none of the files change.
     pub fn open_with(&mut self, game: PathBuf, add_on: AddOn, profile: PathBuf) -> bool {
         self.launch(game, Some(add_on), profile, None, Start::Play, false)
+    }
+
+    /// Open a game paused where it ended last. No part of it runs first, so
+    /// nothing that it writes when it starts can get in the way. `played` is the
+    /// digest of its image after any patch, as
+    /// [`Observation::save_digest`] had it. If the game can't go on from
+    /// there, it stays paused at its beginning, and
+    /// [`Observation::state_result`] says why.
+    pub fn open_left_off(
+        &mut self,
+        game: PathBuf,
+        add_on: Option<AddOn>,
+        profile: PathBuf,
+        played: [u8; 32],
+    ) -> bool {
+        let start = Start::LeftOff(played);
+        self.launch(game, add_on, profile, None, start, false)
     }
 
     /// Prepare a positional launch while the desktop is still coming up.
@@ -3768,7 +3791,7 @@ struct Active {
     /// none until the game runs.
     seen: Option<(u64, Arc<StatePicture>)>,
     /// Where this game ended last, and when, until it goes on from there.
-    left_off: Option<(Arc<str>, State, Option<Arc<StatePicture>>)>,
+    left_off: Option<LeftOff>,
     rewind: rewind::Rewind,
     state_files: StateFiles,
     pacer: Pacer,
@@ -3939,7 +3962,9 @@ impl Active {
         }
         let double_refused = double && session.render_scale() != Some(RenderScale::Double);
         let state_files = StateFiles::new(&progress, &session);
-        let left_off = state_files.left_off(&session, Mounted::new(&session, &progress));
+        let left_off = state_files
+            .left_off(&session, Mounted::new(&session, &progress))
+            .ok();
         Ok(Opened {
             active: Self {
                 presence,
@@ -4201,6 +4226,22 @@ impl Active {
         let (at, state, _) = self.left_off.as_ref()?;
         let offered = matches!(self.refusal(state), None | Some(StateResult::TakePakOut));
         (!self.save_blocked && offered).then(|| at.clone())
+    }
+
+    /// Go on from where this game ended last, if it is the one that the
+    /// player chose, or say why not.
+    fn go_on(&mut self, played: [u8; 32]) -> StateResult {
+        if self.session.cartridge_sha256() != played {
+            return StateResult::OtherGame;
+        }
+        if self.left_off.is_none() {
+            let now = Mounted::new(&self.session, &self.progress);
+            match self.state_files.left_off(&self.session, now) {
+                Ok(found) => self.left_off = Some(found),
+                Err(refused) => return refused,
+            }
+        }
+        self.continue_game()
     }
 
     fn continue_game(&mut self) -> StateResult {
@@ -4929,7 +4970,7 @@ fn run(
                 let mut board = None;
                 let mut auto_pak_game = AutoPakGame::default();
                 let mut renderer_refusal = None;
-                let result = prepared.and_then(|(request, image)| {
+                let mut result = prepared.and_then(|(request, image)| {
                     if exchange.cancel_open.load(Ordering::Relaxed) {
                         return Err(Problem::None);
                     }
@@ -4946,6 +4987,14 @@ fn run(
                     Active::open(image, &request, plan, &mut renderer_refusal)
                         .map(|opened| (opened, plan.expansion_use, request.start))
                 });
+                // Before a request runs, and before anyone sees the session.
+                let went_on = match &mut result {
+                    Ok((opened, _, Start::LeftOff(played))) => {
+                        let result = opened.active.go_on(*played);
+                        Some((result, opened.active.session.halted().is_some()))
+                    }
+                    _ => None,
+                };
                 if let Ok((_, _, Start::AwaitWindow(ready))) = &result {
                     // Preparation overlaps the first paint. Wait without the
                     // output lock so the UI can still observe and cancel
@@ -4981,7 +5030,7 @@ fn run(
                         exchange.audio.begin_session();
                         // Publish the mounted media before the worker can run a field.
                         // A later pause request could race a save during startup.
-                        if matches!(start, Start::Paused)
+                        if matches!(start, Start::Paused | Start::LeftOff(_))
                             || output.card_at_risk(&session.session, None) != CardRisk::None
                         {
                             output.inspect_progress(&session.session, None);
@@ -4992,6 +5041,10 @@ fn run(
                             session.pacer = Pacer::new(60.0);
                             session.repaying = false;
                             output.phase = Phase::Playing;
+                        }
+                        if let Some((result, halted)) = went_on {
+                            output.finish_state_action(result, halted);
+                            output.undo_load = session.undo_load;
                         }
                         active = Some(session);
                         deadline = Instant::now();

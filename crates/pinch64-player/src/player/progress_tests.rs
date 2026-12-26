@@ -81,7 +81,9 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
     )
     .unwrap();
     let state_files = StateFiles::new(&progress, &session);
-    let left_off = state_files.left_off(&session, Mounted::new(&session, &progress));
+    let left_off = state_files
+        .left_off(&session, Mounted::new(&session, &progress))
+        .ok();
     Active {
         #[cfg(feature = "native-cpu")]
         native: pinch64_core::NativeCpu::default(),
@@ -2849,6 +2851,124 @@ fn a_game_with_newer_progress_starts_over() {
 }
 
 #[test]
+fn home_goes_on_before_the_game_runs() {
+    let scratch = Scratch::new("left-off-home");
+    let mut active = waiting_game(&scratch.0);
+    let game = active.session.cartridge_sha256();
+    let offered = || crate::can_go_on(&scratch.0, &game, false);
+    assert!(!offered());
+    step(&mut active);
+    assert!(active.sync_save());
+    active.keep_end();
+    let ended = active.session.machine().state_digest();
+    drop(active);
+    assert!(offered());
+    assert!(!crate::can_go_on(&scratch.0, &[7; 32], false));
+    assert!(!crate::can_go_on(&scratch.0, &game, true));
+
+    let mut active = waiting_game(&scratch.0);
+    let opened = active.session.machine().state_digest();
+    // Another game took the place of the file that Home shows.
+    assert_eq!(active.go_on([7; 32]), StateResult::OtherGame);
+    assert_eq!(active.session.machine().state_digest(), opened);
+    assert_eq!(active.go_on(game), StateResult::Loaded);
+    assert_eq!(active.session.machine().state_digest(), ended);
+    assert_eq!(active.undo_load(), StateResult::Undone);
+    assert_eq!(active.session.machine().state_digest(), opened);
+    drop(active);
+
+    // A point without its picture is one all the same, and a damaged one is
+    // found out when the game opens. Without a point there is none.
+    let file = kept_state(&scratch.0);
+    let good = fs::read(&file).unwrap();
+    let mut damaged = good.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    for (bytes, offer) in [
+        (Some(damaged), true),
+        (Some(vec![0; 300]), false),
+        (None, false),
+    ] {
+        match bytes {
+            Some(bytes) => fs::write(&file, bytes).unwrap(),
+            None => fs::remove_file(&file).unwrap(),
+        }
+        assert_eq!(offered(), offer);
+        let mut active = waiting_game(&scratch.0);
+        assert_eq!(active.go_on(game), StateResult::Unreadable);
+        assert_eq!(active.session.machine().state_digest(), opened);
+    }
+    // Another version kept it, which laid its states out differently.
+    let tag = b"pinch64/snapshot/v3\0";
+    let layout = good.windows(tag.len()).position(|at| at == tag).unwrap() + tag.len() + 32;
+    let mut other = good.clone();
+    other[layout] ^= 1;
+    let hashed = crate::states::DIGEST + 7;
+    let digest = pinch64_host::sha256_hex(&other[hashed..]);
+    other[7..hashed].copy_from_slice(digest.as_bytes());
+    fs::write(&file, other).unwrap();
+    assert!(!offered());
+    let mut active = waiting_game(&scratch.0);
+    assert_eq!(active.go_on(game), StateResult::OtherVersion);
+    drop(active);
+
+    // The game was saved after Home looked.
+    fs::write(&file, &good).unwrap();
+    assert!(offered());
+    let mut active = waiting_game(&scratch.0);
+    let save = vec![0x31; FLASH_BYTES].into_boxed_slice();
+    active.session.reset_with_save(save).unwrap();
+    assert!(active.sync_save());
+    drop(active);
+    let mut active = waiting_game(&scratch.0);
+    let opened = active.session.machine().state_digest();
+    assert_eq!(active.go_on(game), StateResult::ProtectProgress);
+    assert_eq!(active.session.machine().state_digest(), opened);
+    assert_eq!(fs::read(&file).unwrap(), good, "the point stays");
+}
+
+#[test]
+fn home_does_not_go_on_past_newer_progress() {
+    let scratch = Scratch::new("left-off-newer");
+    let mut code = guest::vi_ntsc(0x2000);
+    code.extend([0x1000_ffff, 0]);
+    let mut bytes = guest::rom(code);
+    bytes[0x3f] = 0x50;
+    let mut fitted = Fitted::default();
+    fitted.paks[0] = PakChoice::Controller;
+    let mut active = boot_with(&scratch.0, "card.z64", bytes, fitted);
+    let game = active.session.cartridge_sha256();
+    step(&mut active);
+    active.keep_end();
+    drop(active);
+    let name: String = game.iter().map(|byte| format!("{byte:02x}")).collect();
+    let ended = fs::metadata(kept_state(&scratch.0))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let offered = || crate::can_go_on(&scratch.0, &game, false);
+    assert!(offered());
+    let write = |file: &str, time| {
+        let file = scratch.0.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::File::create(file).unwrap().set_modified(time).unwrap();
+    };
+    let second = Duration::from_secs(1);
+    // The other cards are none of its business.
+    for (file, newer) in [
+        ("paks/controller-1.mpk".to_owned(), true),
+        ("paks/controller-3.mpk".to_owned(), false),
+        (format!("saves/{name}.sav"), true),
+    ] {
+        write(&file, ended);
+        assert!(offered(), "{file}");
+        write(&file, ended + second);
+        assert_eq!(offered(), !newer, "{file}");
+        write(&file, ended - second);
+        assert!(offered(), "{file}");
+    }
+}
+
+#[test]
 fn only_the_games_that_ended_last_keep_a_point() {
     let scratch = Scratch::new("left-off-games");
     let active = waiting_game(&scratch.0);
@@ -2879,7 +2999,7 @@ fn only_the_games_that_ended_last_keep_a_point() {
                 &active.session,
                 Mounted::new(&active.session, &active.progress)
             )
-            .is_some()
+            .is_ok()
     );
 }
 
