@@ -3311,6 +3311,12 @@ mod tests {
     #[test]
     fn the_host_adds_cheats_from_a_file() {
         let rig = Rig::new();
+        // Every row is in sight, however tall the system's font is. A test
+        // can't find the others.
+        rig.ui
+            .window()
+            .set_size(slint::LogicalSize::new(700., 900.));
+        settle();
         rig.press("Play with another player…");
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("codes.cht");
