@@ -387,9 +387,9 @@ fn rapid_menu_navigation_keeps_diagnostics_in_view_after_a_full_lap() {
     use MenuCommand::{Next, Previous};
 
     testing_backend();
-    // The twelfth step wraps to Resume. Give the two groups the same time
+    // The thirteenth step wraps to Resume. Give the two groups the same time
     // regardless of how many strokes arrive between updates.
-    for (command, first, second) in [(Next, 11, 12), (Next, 12, 11), (Previous, 1, 12)] {
+    for (command, first, second) in [(Next, 12, 13), (Next, 13, 12), (Previous, 1, 13)] {
         let ui = AppWindow::new().unwrap();
         ui.window().set_size(LogicalSize::new(1060., 690.));
         ui.set_screen(Screen {
@@ -1745,7 +1745,7 @@ fn the_picture_says_how_far_back_rewind_is() {
 }
 
 #[test]
-fn repeated_speed_changes_stay_on_their_row() {
+fn repeated_setting_changes_stay_on_their_row() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
     ui.window().set_size(LogicalSize::new(1060., 690.));
@@ -1767,44 +1767,74 @@ fn repeated_speed_changes_stay_on_their_row() {
     ui.on_request(move |intent| seen.borrow_mut().push(intent));
     ui.show().unwrap();
     draw(&ui);
-    // Resume is first; the limit is the ninth row after it.
-    for _ in 0..8 {
-        keystroke(&ui, Key::Tab);
-    }
-    for row in [
-        Intent::FastLimit,
-        Intent::SlowSpeed,
-        Intent::FastAudio,
-        Intent::Rewind,
-        Intent::Background,
-        Intent::PictureScope,
-        Intent::PictureSize,
-        Intent::PictureCrop,
-        Intent::PictureScaling,
-        Intent::PictureLines,
-        Intent::PictureFlashing,
+    let show = |settings, focus| {
+        ui.set_progress(ProgressView {
+            settings,
+            focus,
+            ready: true,
+            ..Default::default()
+        });
+        draw(&ui);
+        // Scrolling to the focused row takes another frame.
+        draw(&ui);
+    };
+    use crate::SettingsPage as Page;
+    for (page, rows) in [
+        (
+            Page::Speed,
+            &[
+                Intent::FastLimit,
+                Intent::SlowSpeed,
+                Intent::FastAudio,
+                Intent::Rewind,
+            ][..],
+        ),
+        (
+            Page::Picture,
+            &[
+                Intent::PictureScope,
+                Intent::PictureSize,
+                Intent::PictureCrop,
+                Intent::PictureScaling,
+                Intent::PictureLines,
+                Intent::PictureFlashing,
+            ],
+        ),
     ] {
-        keystroke(&ui, Key::Tab);
-        for _ in 0..2 {
-            keystroke(&ui, Key::Space);
-            assert_eq!(requests.take(), [row]);
-            // Saving disables the whole menu, then returns it.
-            ui.set_progress(ProgressView {
-                focus: row,
-                ready: true,
-                ..Default::default()
-            });
-            ui.set_screen(Screen {
-                waiting: true,
-                speed_editable: false,
-                ..paused.clone()
-            });
-            draw(&ui);
-            ui.set_screen(paused.clone());
-            draw(&ui);
+        // A page starts on its first row.
+        show(page, rows[0]);
+        for &row in rows {
+            for _ in 0..2 {
+                keystroke(&ui, Key::Space);
+                assert_eq!(requests.take(), [row]);
+                // Saving disables the whole page, then returns it.
+                show(page, row);
+                ui.set_screen(Screen {
+                    waiting: true,
+                    speed_editable: false,
+                    ..paused.clone()
+                });
+                draw(&ui);
+                ui.set_screen(paused.clone());
+                draw(&ui);
+            }
+            keystroke(&ui, Key::Tab);
         }
+        // Back comes after the last row. It returns to the row that opened
+        // the page.
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [Intent::Back]);
+        let opener = if page == Page::Speed {
+            Intent::Speed
+        } else {
+            Intent::Picture
+        };
+        show(Page::None, opener);
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [opener]);
     }
-    // The last rows in view say each choice.
+    show(Page::Picture, Intent::PictureScope);
+    // The rows say each choice.
     use crate::{PictureScope as Scope, PictureSize as Size, TelevisionLines as Lines};
     let choices = [
         (
@@ -1861,6 +1891,7 @@ fn repeated_speed_changes_stay_on_their_row() {
             assert_eq!(row.accessible_enabled(), Some(usable), "{label}");
         }
     }
+    show(Page::Speed, Intent::FastLimit);
     for (rewind, label) in [(false, "Rewind · Off"), (true, "Rewind · Last 30 seconds")] {
         ui.set_screen(Screen {
             rewind,
@@ -1874,6 +1905,21 @@ fn repeated_speed_changes_stay_on_their_row() {
             "{label}"
         );
     }
+    // On the first page a setting keeps its row too.
+    show(Page::None, Intent::Speed);
+    keystroke(&ui, Key::Tab);
+    for _ in 0..2 {
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [Intent::Background]);
+        ui.set_screen(Screen {
+            waiting: true,
+            speed_editable: false,
+            ..paused.clone()
+        });
+        show(Page::None, Intent::Background);
+        ui.set_screen(paused.clone());
+        draw(&ui);
+    }
     for (background, label) in [
         (false, "In another window · Pause"),
         (true, "In another window · Keep playing"),
@@ -1886,6 +1932,7 @@ fn repeated_speed_changes_stay_on_their_row() {
         let row = ElementHandle::find_by_accessible_label(&ui, label).next();
         assert_eq!(row.unwrap().accessible_enabled(), Some(true), "{label}");
     }
+    show(Page::Picture, Intent::PictureScope);
     // Without a readable shared file a game can still get its own settings.
     ui.set_screen(Screen {
         display_editable: false,
@@ -1901,20 +1948,14 @@ fn repeated_speed_changes_stay_on_their_row() {
     }
     ui.set_screen(paused.clone());
     draw(&ui);
-    // A failed save explains itself at the top of the list, in view.
-    keystroke(&ui, Key::Space);
-    assert_eq!(requests.take(), [Intent::PictureFlashing]);
+    // A failed save returns to the first page and explains itself at the top
+    // of the list, in view.
     ui.set_screen(Screen {
         waiting: true,
         speed_editable: false,
         ..paused.clone()
     });
-    draw(&ui);
-    ui.set_progress(ProgressView {
-        focus: Intent::Resume,
-        ready: true,
-        ..Default::default()
-    });
+    show(Page::None, Intent::Resume);
     let reason = "Couldn’t save the setting.";
     ui.set_screen(Screen {
         status: reason.into(),

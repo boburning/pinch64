@@ -352,6 +352,12 @@ fn speed_controls(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
         display_editable: true,
         ..original.clone()
     });
+    let page = ui.get_progress();
+    ui.set_progress(ProgressView {
+        settings: crate::SettingsPage::Speed,
+        ..page.clone()
+    });
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(80));
     button(ui, "Fast-forward limit · Unlimited").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::FastLimit);
     button(ui, "Slow-motion speed · 50%").invoke_accessible_default_action();
@@ -372,6 +378,7 @@ fn speed_controls(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     ] {
         assert_eq!(button(ui, label).accessible_enabled(), Some(false));
     }
+    ui.set_progress(page);
     ui.set_screen(original);
     ui.window().set_size(size);
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(80));
