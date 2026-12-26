@@ -1782,6 +1782,7 @@ fn repeated_speed_changes_stay_on_their_row() {
         Intent::PictureCrop,
         Intent::PictureScaling,
         Intent::PictureLines,
+        Intent::PictureFlashing,
     ] {
         keystroke(&ui, Key::Tab);
         for _ in 0..2 {
@@ -1807,16 +1808,24 @@ fn repeated_speed_changes_stay_on_their_row() {
     use crate::{PictureScope as Scope, PictureSize as Size, TelevisionLines as Lines};
     let choices = [
         (
-            (Lines::Strong, true, 4, Size::Whole, Scope::ThisGame),
-            ["Strong", "Sharp", "4%", "Whole multiple", "This game"],
+            (true, Lines::Strong, true, 4, Size::Whole, Scope::ThisGame),
+            ["On", "Strong", "Sharp", "4%", "Whole multiple", "This game"],
         ),
         (
-            (Lines::Off, false, 0, Size::Fit, Scope::EveryGame),
-            ["Off", "Smooth", "Off", "Fit", "Every game"],
+            (false, Lines::Off, false, 0, Size::Fit, Scope::EveryGame),
+            ["Off", "Off", "Smooth", "Off", "Fit", "Every game"],
         ),
         (
-            (Lines::Light, false, 0, Size::Stretch, Scope::Unreadable),
+            (
+                false,
+                Lines::Light,
+                false,
+                0,
+                Size::Stretch,
+                Scope::Unreadable,
+            ),
             [
+                "Off",
                 "Light",
                 "Smooth",
                 "Off",
@@ -1825,8 +1834,9 @@ fn repeated_speed_changes_stay_on_their_row() {
             ],
         ),
     ];
-    for ((lines, sharp, crop, picture_size, picture_scope), values) in choices {
+    for ((soften_flashing, lines, sharp, crop, picture_size, picture_scope), values) in choices {
         ui.set_screen(Screen {
+            soften_flashing,
             lines,
             sharp,
             crop,
@@ -1836,6 +1846,7 @@ fn repeated_speed_changes_stay_on_their_row() {
         });
         draw(&ui);
         let rows = [
+            "Soften flashing",
             "Television lines",
             "Picture scaling",
             "Crop edges",
@@ -1892,7 +1903,7 @@ fn repeated_speed_changes_stay_on_their_row() {
     draw(&ui);
     // A failed save explains itself at the top of the list, in view.
     keystroke(&ui, Key::Space);
-    assert_eq!(requests.take(), [Intent::PictureLines]);
+    assert_eq!(requests.take(), [Intent::PictureFlashing]);
     ui.set_screen(Screen {
         waiting: true,
         speed_editable: false,

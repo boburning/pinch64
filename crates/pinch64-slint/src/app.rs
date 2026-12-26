@@ -18,6 +18,7 @@ use slint::{
     CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
+use crate::flashing::Limiter;
 use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
 use crate::{
@@ -122,8 +123,10 @@ pub struct Desktop {
     /// The latest hotkey result for screen readers, and which of two
     /// announcers speaks it.
     told: (SharedString, bool),
-    /// The latest game picture, for a screenshot.
+    /// The game's latest picture as it drew it, for a screenshot.
     picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    /// Softens fast flashing in the shown pictures, since that time.
+    flashing: Option<(Instant, Limiter)>,
     /// A screenshot being written.
     screenshot: Option<shot::Pending>,
     volume: volume::Change,
@@ -284,6 +287,7 @@ impl Desktop {
             notice: None,
             told: (SharedString::default(), false),
             picture: None,
+            flashing: None,
             screenshot: None,
             volume: volume::Change::default(),
             awake: crate::awake::Awake::default(),
@@ -949,6 +953,7 @@ impl Desktop {
             | Intent::PictureCrop
             | Intent::PictureScaling
             | Intent::PictureLines
+            | Intent::PictureFlashing
                 if self.display_editable() =>
             {
                 let display = self.player.display();
@@ -956,6 +961,7 @@ impl Desktop {
                     Intent::PictureSize => display.next_size(),
                     Intent::PictureCrop => display.next_crop(),
                     Intent::PictureLines => display.next_lines(),
+                    Intent::PictureFlashing => display.toggle_soften_flashing(),
                     _ => display.toggle_sharp(),
                 };
                 let accepted = self.player.change_display(&self.profile, next);
@@ -1098,6 +1104,20 @@ impl Desktop {
         }
     }
 
+    /// Follow the shown pictures from the choice to soften flashing until it
+    /// is taken back or the game ends.
+    fn follow_flashing(&mut self, ui: &AppWindow, phase: Phase) {
+        if phase != Phase::Home && self.player.display().soften_flashing {
+            self.flashing
+                .get_or_insert_with(|| (Instant::now(), Limiter::default()));
+        } else if self.flashing.take().is_some()
+            && let Some(picture) = &self.picture
+        {
+            // The one on screen can be dimmed.
+            ui.set_game_image(Image::from_rgba8(picture.clone()));
+        }
+    }
+
     fn observe(&mut self, ui: &AppWindow, devices: bool) {
         if devices && std::mem::take(&mut self.gamepads_due) {
             self.player.open_gamepads();
@@ -1140,12 +1160,19 @@ impl Desktop {
         let current = next.revision;
         let retired = next.phase == Phase::Home
             || (current.session, current.timeline) != (previous.session, previous.timeline);
+        self.follow_flashing(ui, next.phase);
         let delivery = std::mem::replace(&mut next.frame, FrameUpdate::Unchanged);
         match delivery {
             FrameUpdate::Replace(frame) if next.phase != Phase::Home => {
                 if let Some(image) = video::convert(frame) {
                     self.picture = Some(image.clone());
-                    ui.set_game_image(Image::from_rgba8(image));
+                    let shown = match &mut self.flashing {
+                        Some((since, limiter)) => {
+                            limiter.show(image, since.elapsed().as_secs_f64())
+                        }
+                        None => image,
+                    };
+                    ui.set_game_image(Image::from_rgba8(shown));
                 } else {
                     self.picture = None;
                     ui.set_game_image(Image::default());
@@ -1156,6 +1183,10 @@ impl Desktop {
             _ => {
                 self.picture = None;
                 ui.set_game_image(Image::default());
+                // A game can flash by turning its picture off, too.
+                if let Some((since, limiter)) = &mut self.flashing {
+                    limiter.blank(since.elapsed().as_secs_f64());
+                }
             }
         }
         if next.phase == Phase::Home
@@ -1217,6 +1248,7 @@ impl Desktop {
                     | Intent::PictureCrop
                     | Intent::PictureScaling
                     | Intent::PictureLines
+                    | Intent::PictureFlashing
             );
             match next.edit_result {
                 Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
@@ -1505,6 +1537,7 @@ impl Desktop {
                 pinch64_player::TelevisionLines::Light => TelevisionLines::Light,
                 pinch64_player::TelevisionLines::Strong => TelevisionLines::Strong,
             },
+            soften_flashing: display.soften_flashing,
             display_editable: self.display_editable(),
             speed: view
                 .fast_forward
@@ -1643,6 +1676,53 @@ fn picture_rows_follow_the_file_in_use() {
         let screen = ui.get_screen();
         assert_eq!((screen.picture_scope, screen.crop), (scope, 2), "{own:?}");
         assert_eq!(screen.display_editable, editable, "{own:?} {readable}");
+    }
+    Desktop::finish(app).unwrap();
+}
+
+#[test]
+fn a_dimmed_picture_gets_its_brightness_back_with_the_choice() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let connect = || {
+        let ui = AppWindow::new().unwrap();
+        let startup = crate::startup::Startup {
+            profile: root.path().to_owned(),
+            brand: None,
+            game: None,
+            portable: false,
+            exit_after_game: false,
+            fullscreen: false,
+            add_on: None,
+        };
+        let app = Desktop::connect(&ui, startup).unwrap();
+        (ui, app)
+    };
+    let off = pinch64_player::DisplaySettings::default();
+    let on = off.toggle_soften_flashing();
+    on.save(root.path(), off).unwrap();
+    let (ui, app) = connect();
+    for (phase, follows) in [(Phase::Paused, true), (Phase::Home, false)] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.follow_flashing(&ui, phase);
+        assert_eq!(desktop.flashing.is_some(), follows, "{phase:?}");
+    }
+    Desktop::finish(app).unwrap();
+
+    off.save(root.path(), on).unwrap();
+    let (ui, app) = connect();
+    {
+        let desktop = &mut *app.borrow_mut();
+        let mut picture = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(2, 2);
+        // The one on screen is dimmed to black.
+        ui.set_game_image(Image::from_rgba8(picture.clone()));
+        picture.make_mut_bytes().fill(255);
+        desktop.picture = Some(picture);
+        desktop.flashing = Some((Instant::now(), Limiter::default()));
+        desktop.follow_flashing(&ui, Phase::Paused);
+        assert!(desktop.flashing.is_none());
+        let shown = ui.get_game_image().to_rgba8().unwrap();
+        assert_eq!(shown.as_bytes(), [255; 16]);
     }
     Desktop::finish(app).unwrap();
 }
