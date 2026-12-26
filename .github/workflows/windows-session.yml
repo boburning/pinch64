@@ -1,6 +1,7 @@
 name: Windows session
 
-# Exercise the Windows-specific player and storage boundaries in development.
+# Exercise Windows storage, saves and cartridge sessions in development.
+# CI tests the Slint interface on Windows with its other native checks.
 # The Windows player workflow independently owns candidate qualification.
 # The Windows service workflow runs beside this one on the same paths.
 # No physical display, controller or Vulkan device is required.
@@ -9,26 +10,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/windows-session.yml"
-      # Launcher, WinRT contrast, display power, OLE, Windows drives and
-      # "Open with" in the registry.
-      - "crates/pinch64-slint/src/main.rs"
-      - "crates/pinch64-slint/src/startup.rs"
-      - "crates/pinch64-slint/src/failure.rs"
-      - "crates/pinch64-slint/src/contrast.rs"
-      - "crates/pinch64-slint/src/contrast/system.rs"
-      - "crates/pinch64-slint/src/awake.rs"
-      - "crates/pinch64-slint/src/awake/windows.rs"
-      - "crates/pinch64-slint/src/open_with.rs"
-      - "crates/pinch64-slint/src/open_with/windows.rs"
-      - "crates/pinch64-slint/src/open_with/windows/tests.rs"
-      - "crates/pinch64-slint/src/app/drop_site.rs"
-      - "crates/pinch64-slint/src/app/drop_site/ole.rs"
-      - "crates/pinch64-slint/src/app/setup/folder.rs"
-      - "crates/pinch64-slint/src/app/folders.rs"
-      # Clipped controls and the Back action on a compact desktop.
-      - "crates/pinch64-slint/ui/button.slint"
-      - "crates/pinch64-slint/ui/keyboard-panel.slint"
-      - "crates/pinch64-slint/ui/library-panel.slint"
+      - ".github/workflows/windows-service.yml"
       # Windows file sharing, first publication, conflicts and recovery.
       - "crates/pinch64-host/src/storage.rs"
       - "crates/pinch64-desktop/src/cartridge.rs"
@@ -63,57 +45,6 @@ jobs:
         run: rustc -vV
       - name: Record CMake for the bundled SDL build
         run: cmake --version
-      # Run the platform-sensitive controls first, before the longer session tests.
-      - name: Test the generated Slint UI and real control callbacks
-        env:
-          CARGO_PROFILE_TEST_OPT_LEVEL: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-          SLINT_EMIT_DEBUG_INFO: "1"
-        run: |
-          cargo test --locked -p pinch64-slint --features player --bin pinch64 -- --format pretty --color never |
-            Tee-Object -Variable results
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($case in @(
-            'surface_tests::desktop_controls_on_the_semantic_backend'
-            'surface_tests::visibility_tests::compact_games_folder_reveals_each_action'
-            'app::drop_site::ole::tests::move_only_never_opens_and_copy_is_the_only_success_reply'
-            'app::drop_site::ole::tests::replacing_the_target_keeps_legacy_file_drops_off_across_style_changes'
-            'open_with::windows::tests::windows_lists_it_and_keeps_the_default'
-            'app::room::tests::closing_a_room_waits_for_a_save_or_confirmation'
-          )) {
-            if ((@($results) -ceq "test $case ... ok").Count -ne 1) { throw "Expected one pass for $case" }
-          }
-      - name: Open and close the Windows development player and reject a bad shortcut
-        env:
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          SLINT_BACKEND: winit-software
-          SDL_AUDIO_DRIVER: dummy
-        run: |
-          cargo build --locked -p pinch64-slint --features player --bin pinch64
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = (Resolve-Path target/debug/pinch64.exe).Path
-          $work = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/session"
-          foreach ($case in @(
-            @{ args = '--profile isolated'; title = 'Pinch64'; code = 0 }
-            @{ args = '--fulscreen'; title = "Pinch64 can’t start"; code = 2 }
-          )) {
-            $player = Start-Process $exe -ArgumentList $case.args -WorkingDirectory $work.FullName -PassThru
-            try {
-              $timer = [Diagnostics.Stopwatch]::StartNew()
-              while ($player.MainWindowTitle -cne $case.title) {
-                if ($player.HasExited) { throw "Early exit $($player.ExitCode)" }
-                if ($timer.Elapsed.TotalSeconds -gt 30) { throw "No $($case.title) window" }
-                Start-Sleep -Milliseconds 200
-                $player.Refresh()
-              }
-              if (!$player.CloseMainWindow() -or !$player.WaitForExit(15000)) { throw 'Window did not close' }
-              if ($player.ExitCode -ne $case.code) { throw "Unexpected exit $($player.ExitCode)" }
-              Write-Host "$($case.title) closed with exit $($player.ExitCode)"
-            } finally {
-              if (!$player.HasExited) { $player.Kill(); $player.WaitForExit() }
-              $player.Dispose()
-            }
-          }
       - name: Exercise generated CPU and RSP execution and host storage
         run: |
           cargo test --locked -p pinch64-core -p pinch64-host `
