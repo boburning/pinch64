@@ -43,7 +43,7 @@ fn judge(pictures: &[Vec<Rgb>]) -> [usize; 2] {
         // For each window whether it changes now, down and up, and when it did.
         let mut windows = vec![([false; 2], [Vec::<usize>::new(), Vec::new()]); 5 * 10];
         for (n, picture) in pictures.iter().enumerate() {
-            let mut now = vec![false; X * Y];
+            let mut now = vec![None; X * Y];
             for (at, (extreme, side, changes)) in track.iter_mut().enumerate() {
                 let next = state(picture[(at / X * 4 + 1) * W / 2 + at % X * 4 + 1]);
                 let Some(old) = *extreme else {
@@ -71,7 +71,7 @@ fn judge(pictures: &[Vec<Rgb>]) -> [usize; 2] {
                     *extreme = Some(next);
                 }
                 changes.retain(|&then| n - then < 60);
-                now[at] = changes.last().is_some_and(|&then| n - then < 3);
+                now[at] = changes.last().copied().filter(|&then| n - then < 3);
             }
             // Changes that a quarter of some window makes together, one way.
             let mut window = windows.iter_mut();
@@ -81,11 +81,18 @@ fn judge(pictures: &[Vec<Rgb>]) -> [usize; 2] {
                     for ((way, together), events) in
                         [-1, 1].into_iter().zip(together).zip(&mut *events)
                     {
-                        let count = (top..top + 10)
+                        let changed = (top..top + 10)
                             .flat_map(|y| (left..left + 13).map(move |x| y * X + x))
-                            .filter(|&at| now[at] && track[at].1 == way)
-                            .count();
-                        if count >= 33 && !*together {
+                            .filter(|&at| track[at].1 == way)
+                            .filter_map(|at| now[at]);
+                        // One half of the window can start while the other
+                        // still counts.
+                        let last = events.last().copied();
+                        let new = changed
+                            .clone()
+                            .filter(|&then| last.is_none_or(|n| then > n + 2));
+                        let count = changed.count();
+                        if count >= 33 && (!*together || new.count() >= 33) {
                             events.push(n);
                         }
                         *together = count >= 33;
@@ -100,7 +107,8 @@ fn judge(pictures: &[Vec<Rgb>]) -> [usize; 2] {
     worst
 }
 
-fn run(limiter: &mut Limiter, first: usize, pictures: &[Vec<Rgb>]) -> Vec<Vec<Rgb>> {
+fn run(pictures: &[Vec<Rgb>]) -> Vec<Vec<Rgb>> {
+    let mut limiter = Limiter::default();
     pictures
         .iter()
         .enumerate()
@@ -109,7 +117,7 @@ fn run(limiter: &mut Limiter, first: usize, pictures: &[Vec<Rgb>]) -> Vec<Vec<Rg
             for (to, &[r, g, b]) in buffer.make_mut_slice().iter_mut().zip(picture) {
                 *to = Rgba8Pixel::new(r, g, b, 255);
             }
-            let shown = limiter.show(buffer, (first + n) as f64 / 60.);
+            let shown = limiter.show(buffer, n as f64 / 60.);
             shown.as_slice().iter().map(|p| [p.r, p.g, p.b]).collect()
         })
         .collect()
@@ -160,9 +168,9 @@ const WHITE: Rgb = [255; 3];
 fn large_flashes_stay_at_three_a_second() {
     type Paint = Box<dyn Fn(usize, usize, usize) -> Rgb>;
     let mut cases: Vec<(String, Paint)> = Vec::new();
-    for hertz in [3.5, 5., 7.5, 10., 15., 30.] {
+    for hertz in [4., 5., 7.5, 10., 15., 30.] {
         for first in [false, true] {
-            if first && ![3.5, 10.].contains(&hertz) {
+            if first && ![4., 10.].contains(&hertz) {
                 continue;
             }
             cases.push((
@@ -217,6 +225,16 @@ fn large_flashes_stay_at_three_a_second() {
         }),
     );
     add(
+        "a small step inside each flash",
+        Box::new(|n, _, _| {
+            gray(match n % 12 {
+                0 => 1.,
+                1..=10 => 0.75,
+                _ => 0.,
+            })
+        }),
+    );
+    add(
         "bursts",
         Box::new(|n, _, _| {
             if n % 60 < 36 && on(n, 10.) {
@@ -248,9 +266,9 @@ fn large_flashes_stay_at_three_a_second() {
     );
     for (name, color) in cases {
         let pictures = paint(120, color);
-        let shown = run(&mut Limiter::default(), 0, &pictures);
+        let shown = run(&pictures);
         let (before, after) = (judge(&pictures), judge(&shown));
-        assert!(before.iter().any(|&count| count >= 3), "{name}: {before:?}");
+        assert!(before.iter().any(|&count| count > 3), "{name}: {before:?}");
         assert!(after.iter().all(|&count| count <= 3), "{name}: {after:?}");
     }
 }
@@ -306,7 +324,7 @@ fn ordinary_pictures_are_shown_as_they_are() {
         ),
     ];
     for (name, pictures) in cases {
-        let shown = run(&mut Limiter::default(), 0, &pictures);
+        let shown = run(&pictures);
         let changed = pictures.iter().zip(&shown).filter(|(a, b)| a != b).count();
         assert_eq!(changed, 0, "{name}: {:?}", judge(&pictures));
     }
@@ -323,11 +341,12 @@ fn dimming_keeps_the_scene_and_ends_with_the_flashing() {
             scene(n, x, y)
         }
     });
-    let shown = run(&mut Limiter::default(), 0, &pictures);
+    let shown = run(&pictures);
     let after = pictures[end..].iter().zip(&shown[end..]);
     let dimmed = after.take_while(|(a, b)| a != b).count();
     assert!((20..100).contains(&dimmed), "{dimmed}");
     assert!(pictures[end + dimmed..] == shown[end + dimmed..]);
+    assert!(judge(&shown).iter().all(|&count| count <= 3));
 
     let (picture, dim) = (&pictures[end], &shown[end]);
     let sum = |p: &Rgb| p.iter().map(|&v| u32::from(v)).sum::<u32>();
@@ -363,4 +382,79 @@ fn a_flash_goes_on_through_other_picture_sizes() {
         dimmed += usize::from(shown.as_slice()[0] != color);
     }
     assert!(dimmed > 30, "{dimmed}");
+}
+
+#[test]
+fn turning_the_picture_off_and_on_is_a_flash() {
+    let mut limiter = Limiter::default();
+    let mut dimmed = 0;
+    for n in 0..120 {
+        if on(n, 10.) {
+            let mut picture = SharedPixelBuffer::<Rgba8Pixel>::new(320, 240);
+            picture
+                .make_mut_slice()
+                .fill(Rgba8Pixel::new(255, 255, 255, 255));
+            let shown = limiter.show(picture, n as f64 / 60.);
+            dimmed += usize::from(shown.as_slice()[0].r < 100);
+        } else {
+            limiter.blank(n as f64 / 60.);
+        }
+    }
+    // All but the first four times that it was on: three flashes.
+    assert_eq!(dimmed, 60 - 12);
+}
+
+#[test]
+fn any_repeating_flash_stays_at_three_a_second() {
+    // Full pictures of one shade need no judge for areas.
+    fn flashes(shades: &[f32]) -> usize {
+        let (mut extreme, mut side) = (shades[0], 0);
+        let mut changes = Vec::new();
+        for (n, &shade) in shades.iter().enumerate() {
+            let step = shade - extreme;
+            let way = if step > 0. { 1 } else { -1 };
+            if way == side {
+                extreme = shade;
+            } else if step.abs() >= 0.1 && shade.min(extreme) < 0.8 {
+                (extreme, side) = (shade, way);
+                changes.push((n, way));
+            }
+        }
+        let within = |n: usize, way| {
+            let near = |&&(at, side): &&(usize, i32)| side == way && (n..n + 60).contains(&at);
+            changes.iter().filter(near).count()
+        };
+        (0..shades.len())
+            .map(|n| within(n, 1).min(within(n, -1)))
+            .max()
+            .unwrap()
+    }
+    let mut seed = 1u32;
+    let mut random = |below: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) % below
+    };
+    let mut fast = 0;
+    for _ in 0..100 {
+        let period: Vec<(u8, usize)> = (0..2 + random(4))
+            .map(|_| (random(256) as u8, 1 + random(8) as usize))
+            .collect();
+        let once = period.iter().flat_map(|&(v, n)| std::iter::repeat_n(v, n));
+        let mut limiter = Limiter::default();
+        let (before, after): (Vec<_>, Vec<_>) = once
+            .cycle()
+            .take(120)
+            .enumerate()
+            .map(|(n, v)| {
+                let mut picture = SharedPixelBuffer::<Rgba8Pixel>::new(48, 36);
+                let slice = picture.make_mut_slice();
+                slice.fill(Rgba8Pixel::new(v, v, v, 255));
+                let shown = limiter.show(picture, n as f64 / 60.).as_slice()[0].r;
+                (limiter.linear[v as usize], limiter.linear[shown as usize])
+            })
+            .unzip();
+        fast += usize::from(flashes(&before) > 3);
+        assert!(flashes(&after) <= 3, "{period:?}");
+    }
+    assert!(fast > 30, "{fast}");
 }

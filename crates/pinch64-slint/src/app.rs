@@ -123,8 +123,7 @@ pub struct Desktop {
     /// The latest hotkey result for screen readers, and which of two
     /// announcers speaks it.
     told: (SharedString, bool),
-    /// The latest game picture, for a screenshot.
-    /// The game's latest picture as it drew it.
+    /// The game's latest picture as it drew it, for a screenshot.
     picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
     /// Softens fast flashing in the shown pictures, since that time.
     flashing: Option<(Instant, Limiter)>,
@@ -1184,6 +1183,10 @@ impl Desktop {
             _ => {
                 self.picture = None;
                 ui.set_game_image(Image::default());
+                // A game can flash by turning its picture off, too.
+                if let Some((since, limiter)) = &mut self.flashing {
+                    limiter.blank(since.elapsed().as_secs_f64());
+                }
             }
         }
         if next.phase == Phase::Home

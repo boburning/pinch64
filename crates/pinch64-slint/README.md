@@ -620,11 +620,12 @@ You can see the effect behind the menu.
   pixels tall for a 240-line game, or exactly two. Between and below those
   sizes the picture shows no gaps and is not darkened.
 - **Soften flashing.** **On** dims the picture while a large part of it
-  flashes more than three times in a second, and brightens it again within
-  about two seconds. Flashes to and from strong red also lose some color.
-  It is **Off** by default. It looks at each picture as it comes, so the first
-  flashes are shown, and it doesn't look for moving stripes. Fast cuts can
-  dim the picture too. This follows the limits of a web guideline, but it is
+  flashes about three times a second or faster. The picture brightens again
+  within about two seconds after that. Flashes to and from strong red also
+  lose some color. It is **Off** by default. It looks at each picture as it
+  comes, so the first flashes are shown. It doesn't cover smaller flashes,
+  stripes and patterns, or parts that swap brightness, such as alternating
+  lights. Fast cuts can dim the picture too. This follows the limits of a web guideline, but it is
   not medical protection: if flashing can harm you, don't rely on it.
 
 They are saved in the profile at once and apply to every game. To keep other

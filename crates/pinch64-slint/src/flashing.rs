@@ -162,18 +162,24 @@ impl Limiter {
         self.observe(&picture, now);
         let back = ((now - self.last).max(0.) as f32 / RETURN).min(1.);
         self.last = now;
-        let [light, red] = [self.flashing(0, now), self.flashing(1, now)];
-        // Equal steps of the square root look about equal.
-        self.light = (self.light.sqrt() + back).min(1.).powi(2);
-        self.color = (self.color + back).min(1.);
-        if let Some(swing) = light {
+        // Brighten only between flashes. A small change inside one would
+        // otherwise let the next large change through.
+        self.light = match self.flashing(0, now) {
             // Keep a little room, because one cell can hide larger changes.
-            self.light = self.light.min(0.8 * LIGHT / swing);
-        }
-        if red.is_some() {
-            self.color = self.color.min(0.5);
-        }
+            Some(swing) => self.light.min(0.8 * LIGHT / swing),
+            // Equal steps of the square root look about equal.
+            None => (self.light.sqrt() + back).min(1.).powi(2),
+        };
+        self.color = match self.flashing(1, now) {
+            Some(_) => self.color.min(0.5),
+            None => (self.color + back).min(1.),
+        };
         self.soften(picture)
+    }
+
+    /// Nothing is shown at a time in seconds, which looks black.
+    pub fn blank(&mut self, now: f64) {
+        self.show(SharedPixelBuffer::new(COLUMNS as u32, ROWS as u32), now);
     }
 
     fn observe(&mut self, picture: &SharedPixelBuffer<Rgba8Pixel>, now: f64) {
