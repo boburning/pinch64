@@ -1555,6 +1555,63 @@ fn every_step_applies_the_cheats_and_a_restart_keeps_them() {
 }
 
 #[test]
+fn a_held_repeat_button_reaches_the_game_as_presses() {
+    use super::presence_tests::{REPLY, polling_rom};
+    const A: u16 = 0x8000;
+    let scratch = Scratch::new("repeats");
+    let reading = boot(&scratch.0, "reads.z64", polling_rom());
+    let deaf = flash_guest(&scratch.0, 0xff);
+    // The second game never reads a controller, so its first press stays.
+    for (mut active, presses) in [(reading, [A, A, A, 0, 0, 0, A, A, A, 0]), (deaf, [A; 10])] {
+        let reads = presses.contains(&0);
+        active.presence = [Presence::Auto; gamepad::PORTS];
+        let exchange = Exchange::default();
+        exchange.output.lock().unwrap().input_digest = Some(Default::default());
+        let pad = ControllerState {
+            buttons: A,
+            x: 0,
+            y: 0,
+        };
+        {
+            let mut input = exchange.input.lock().unwrap();
+            // Controller 1 holds the same button without the setting.
+            input.set_toggles(Toggles {
+                repeats: [0, A, 0, 0],
+                ..Toggles::default()
+            });
+            input.set_keyboard(ControllerState::default(), true);
+            input.set_gamepads([Some(pad), Some(pad), None, None], true);
+        }
+        let mut expected = pinch64_host::InputDigest::default();
+        for (step, buttons) in presses.into_iter().enumerate() {
+            active.step(&exchange, &|| {}, false);
+            expected.record(&[
+                Some(pad),
+                Some(ControllerState { buttons, ..pad }),
+                None,
+                None,
+            ]);
+            let digest = exchange.output.lock().unwrap().input_digest.clone();
+            assert_eq!(
+                digest.unwrap().finish(),
+                expected.clone().finish(),
+                "step {step}, reads {reads}"
+            );
+            if reads {
+                // Each reply follows three bytes of its seven-byte packet.
+                let machine = active.session.machine();
+                let reply = |port: u32| {
+                    let address = pinch64_core::PhysicalAddress(REPLY + 7 * port + 3);
+                    machine.observe_bytes(address, 2).unwrap().to_vec()
+                };
+                assert_eq!(reply(0), A.to_be_bytes(), "step {step}");
+                assert_eq!(reply(1), buttons.to_be_bytes(), "step {step}");
+            }
+        }
+    }
+}
+
+#[test]
 fn cheats_change_only_while_paused_and_outlast_a_state_saved_without_them() {
     let mut code = guest::vi_ntsc(0x2000);
     code.extend([

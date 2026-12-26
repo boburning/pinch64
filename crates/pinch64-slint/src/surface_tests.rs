@@ -1306,7 +1306,7 @@ fn gamepad_shortcuts(ui: &AppWindow) {
     ui.set_gamepads(GamepadView::default());
 }
 
-// Toggle buttons read as hold or toggle per N64 button, with a summary on
+// Each N64 button reads as hold, toggles or repeats, with a summary on
 // the controls page.
 fn gamepad_toggles(ui: &AppWindow) {
     // Rows scrolled out of view are not found.
@@ -1366,7 +1366,7 @@ fn gamepad_toggles(ui: &AppWindow) {
     button(ui, "N64 Z · Toggles");
     button(ui, "Make every button ordinary again");
     for text in [
-        "Choose a button to change how it works. A button that toggles stays pressed after one press and lets go on the next. A button that repeats is pressed again and again while you hold it, but not while you play with another player. This applies to controller 2. Pausing or leaving the game picture lets go of every toggle.",
+        "Choose a button to change how it works. This applies to controller 2. A button that toggles stays pressed after one press and lets go on the next. A button that repeats is pressed again and again while you hold it, but not while you play with another player. Pausing or leaving the game picture lets go of every toggle.",
         "Toggle and repeat buttons saved.",
     ] {
         assert!(
@@ -1385,7 +1385,7 @@ fn gamepad_toggles(ui: &AppWindow) {
     assert!(
         ElementHandle::find_by_accessible_label(
             ui,
-            "Choose a button to change how it works. A button that toggles stays pressed after one press and lets go on the next. A button that repeats is pressed again and again while you hold it, but not while you play with another player. This applies to the keyboard and gamepad on controller 1. Pausing or leaving the game picture lets go of every toggle."
+            "Choose a button to change how it works. This applies to the keyboard and gamepad on controller 1. A button that toggles stays pressed after one press and lets go on the next. A button that repeats is pressed again and again while you hold it, but not while you play with another player. Pausing or leaving the game picture lets go of every toggle."
         )
         .next()
         .is_some()

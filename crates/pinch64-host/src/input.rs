@@ -145,32 +145,57 @@ impl ButtonLatch {
 /// to tap it. Other buttons and the stick pass through.
 ///
 /// Apply it once for each guest step. Presses then follow guest time, not
-/// host time, and a recording stores their result.
+/// host time, and a recording stores their result. As with an ordinary
+/// button, letting go and pressing again between two steps isn't seen.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ButtonRepeat {
     /// How far each held button is into its cycle, by bit.
-    steps: [u8; 16],
+    cycles: [Cycle; 16],
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Cycle {
+    /// Between two presses, not in one.
+    gap: bool,
+    /// Steps since the press or gap began, at most `ButtonRepeat::STEPS`.
+    steps: u8,
+    /// The guest read the controller since then.
+    read: bool,
 }
 
 impl ButtonRepeat {
-    /// Steps that a press lasts, and then the gap after it. A game that reads
-    /// its controllers once in up to three fields sees every press, at
-    /// 10 presses a second on a 60 Hz console.
-    const HALF_CYCLE: u8 = 3;
+    /// The fewest steps of a press, and of the gap after it: at most 10
+    /// presses a second on a 60 Hz console.
+    const STEPS: u8 = 3;
 
-    /// The buttons of the next guest step. A new press shows at once.
-    pub fn apply(&mut self, repeats: u16, mut state: ControllerState) -> ControllerState {
+    /// The buttons of the next guest step. A new press shows at once. `read`
+    /// says whether the guest read this controller during the previous step.
+    /// A press or gap lasts until it was read, so a guest that reads rarely
+    /// gets slower presses instead of missing them.
+    pub fn apply(
+        &mut self,
+        repeats: u16,
+        read: bool,
+        mut state: ControllerState,
+    ) -> ControllerState {
         let held = state.buttons & repeats;
-        for (bit, step) in self.steps.iter_mut().enumerate() {
+        for (bit, cycle) in self.cycles.iter_mut().enumerate() {
             let mask = 1 << bit;
             if held & mask == 0 {
-                *step = 0;
+                *cycle = Cycle::default();
                 continue;
             }
-            if *step >= Self::HALF_CYCLE {
+            cycle.read |= read && cycle.steps > 0;
+            if cycle.read && cycle.steps == Self::STEPS {
+                *cycle = Cycle {
+                    gap: !cycle.gap,
+                    ..Cycle::default()
+                };
+            }
+            if cycle.gap {
                 state.buttons &= !mask;
             }
-            *step = (*step + 1) % (2 * Self::HALF_CYCLE);
+            cycle.steps = (cycle.steps + 1).min(Self::STEPS);
         }
         state
     }
@@ -192,7 +217,7 @@ mod tests {
                 x: 40,
                 y: -3,
             };
-            let seen = repeat.apply(A | B, sample);
+            let seen = repeat.apply(A | B, true, sample);
             assert_eq!((seen.x, seen.y), (40, -3));
             seen.buttons
         };
@@ -203,11 +228,6 @@ mod tests {
             [[A | Z; 3], [Z; 3], [A | Z; 3], [Z; 3]].concat(),
             "three steps pressed, three released"
         );
-        // Whichever step a game first reads, one read in three alternates.
-        for first in 0..3 {
-            let reads: Vec<u16> = seen[first..].iter().step_by(3).copied().collect();
-            assert!(reads.windows(2).all(|pair| pair[0] != pair[1]), "{reads:?}");
-        }
         // Letting go ends the press, and the next one starts at once, even
         // in the middle of a gap. Each button has its own cycle.
         assert_eq!(step(0), 0);
@@ -217,6 +237,38 @@ mod tests {
         assert_eq!(step(A | B), A | B);
         assert_eq!(step(A | B), A | B);
         assert_eq!(step(A | B), B);
+    }
+
+    #[test]
+    fn a_game_sees_every_repeated_press_however_rarely_it_reads() {
+        for every in 3..=12 {
+            for first in 0..every {
+                let mut repeat = ButtonRepeat::default();
+                let held = ControllerState {
+                    buttons: 1,
+                    ..ControllerState::default()
+                };
+                let mut read = false;
+                let mut reads = Vec::new();
+                for step in 0..10 * every {
+                    let seen = repeat.apply(1, read, held).buttons;
+                    read = step % every == first;
+                    if read {
+                        reads.push(seen);
+                    }
+                }
+                assert_eq!(reads, [1, 0].repeat(5), "every {every} from {first}");
+            }
+        }
+        // Without a read, the first press stays.
+        let mut repeat = ButtonRepeat::default();
+        for _ in 0..20 {
+            let held = ControllerState {
+                buttons: 1,
+                ..ControllerState::default()
+            };
+            assert_eq!(repeat.apply(1, false, held).buttons, 1);
+        }
     }
 
     #[test]

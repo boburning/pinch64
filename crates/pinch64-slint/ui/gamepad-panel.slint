@@ -315,8 +315,8 @@ export component GamepadPanel inherits Rectangle {
                 : @tr("Restore the default buttons for controller {}? Stick settings, toggle and repeat buttons and the other controllers will stay the same.", root.gamepads.port + 1))
             : root.page == GamepadPage.toggles
             ? (root.gamepads.port == 0
-                ? @tr("Choose a button to change how it works. A button that toggles stays pressed after one press and lets go on the next. A button that repeats is pressed again and again while you hold it, but not while you play with another player. This applies to the keyboard and gamepad on controller 1. Pausing or leaving the game picture lets go of every toggle.")
-                : @tr("Choose a button to change how it works. A button that toggles stays pressed after one press and lets go on the next. A button that repeats is pressed again and again while you hold it, but not while you play with another player. This applies to controller {}. Pausing or leaving the game picture lets go of every toggle.", root.gamepads.port + 1))
+                ? @tr("Choose a button to change how it works. This applies to the keyboard and gamepad on controller 1. A button that toggles stays pressed after one press and lets go on the next. A button that repeats is pressed again and again while you hold it, but not while you play with another player. Pausing or leaving the game picture lets go of every toggle.")
+                : @tr("Choose a button to change how it works. This applies to controller {}. A button that toggles stays pressed after one press and lets go on the next. A button that repeats is pressed again and again while you hold it, but not while you play with another player. Pausing or leaving the game picture lets go of every toggle.", root.gamepads.port + 1))
             : root.page == GamepadPage.travel
             ? @tr("Slowly move the left stick in a full circle along the outside edge. Then apply the measurement.")
             : @tr("Buttons, dead zone and full tilt are saved per port. Increase the dead zone for drift. Reduce the travel for full tilt if the stick falls short.");

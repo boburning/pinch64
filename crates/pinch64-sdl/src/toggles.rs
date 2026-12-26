@@ -8,7 +8,7 @@ use std::path::Path;
 
 const SETTINGS: SettingsFile = SettingsFile {
     name: "toggles.bin",
-    kind: "toggle button",
+    kind: "toggle and repeat button",
     header: *b"P64TGL\x02",
 };
 /// This version had no repeating buttons.
