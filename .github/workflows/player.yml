@@ -85,7 +85,7 @@ concurrency:
 jobs:
   native-workflow:
     name: Linux x64 Slint player
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     env:
       CANDIDATE: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || inputs.commit != '' }}
