@@ -767,10 +767,11 @@ and searches need no capitals. An invitation to a room is too long to type this
 way: paste it, or use **Find a game nearby…**. It also has no brackets, which
 an IPv6 address needs when you give it a port.
 
-On Home, **Gamepads…** lets you set **Pause on disconnect**. To identify,
-move or adjust a gamepad, open **Gamepads…** while paused. Tilt the left
-stick to identify the pad. Moving it leaves the keyboard on controller 1
-and keeps each Pak in its original port.
+On Home, **Gamepads…** names each gamepad that Pinch64 found and its controller,
+also when you connect one while the page is open, and lets you set **Pause on
+disconnect**. To move or adjust a gamepad, open **Gamepads…** while paused. On
+either page, tilt the left stick to identify the pad. Moving it leaves the
+keyboard on controller 1 and keeps each Pak in its original port.
 
 If gamepad 1 disconnects, hold Back and press the bottom face button on
 the returning gamepad when prompted. You can also open **Gamepads…**

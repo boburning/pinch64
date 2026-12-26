@@ -580,6 +580,8 @@ pub struct Observation {
     pub notes: [[PakNote; 16]; gamepad::PORTS],
     pub installed_paks: [PakChoice; gamepad::PORTS],
     pub gamepad_revision: u32,
+    /// A bit for each port whose left stick is tilted at least half way, on
+    /// Home or while paused.
     pub moving_gamepad_sticks: u32,
     pub missing_gamepads: u32,
     pub reconnect_port: Option<usize>,
@@ -2923,7 +2925,7 @@ impl Player {
         let live = controls_live(phase, pending);
         let identifying = self.window_focused
             && pending == Pending::None
-            && matches!(phase, Phase::Paused | Phase::Interrupted);
+            && matches!(phase, Phase::Home | Phase::Paused | Phase::Interrupted);
         if service_io {
             let active = live && self.input_active;
             let rumble_tick = active.then_some((view.guest_ticks, rumble_motors));
@@ -6340,6 +6342,29 @@ mod tests {
         }
         player.observe(true);
         player.set_pause_on_disconnect(false);
+
+        // Home names a gamepad and shows which one tilts its stick, but only
+        // while the window has the focus.
+        let tilting = joysticks
+            .attach_virtual_joystick(
+                VirtualJoystickDescription::new()
+                    .name("Pinch64 tilt test")
+                    .joystick_type(JoystickType::Gamepad)
+                    .with_buttons([Button::South])
+                    .with_axes([Axis::LeftX, Axis::LeftY]),
+            )
+            .unwrap();
+        let stick = joysticks.open(tilting.id()).unwrap();
+        player.set_keys(0, false, true);
+        assert_eq!(player.observe(true).moving_gamepad_sticks, 0);
+        assert!(player.gamepad_name(0).is_some());
+        stick.set_virtual_axis(0, i16::MAX).unwrap();
+        assert_eq!(player.observe(true).moving_gamepad_sticks, 1);
+        player.set_keys(0, false, false);
+        assert_eq!(player.observe(true).moving_gamepad_sticks, 0);
+        drop((stick, tilting));
+        player.observe(true);
+        assert!(player.gamepad_name(0).is_none());
 
         // A keyboard and one pad can play together without a second
         // physical pad to swap with. Keep reserved seats out of the move.

@@ -447,7 +447,7 @@ export component GamepadPanel inherits Rectangle {
                 text: root.reconnect-hint();
                 color: Theme.high-contrast ? Theme.text : Theme.action;
             }
-            if root.overview && root.gamepads.reconnect < 0 && root.gamepads.moved-count > 0 : Explanation {
+            if (root.overview || root.page == GamepadPage.home) && root.gamepads.reconnect < 0 && root.gamepads.moved-count > 0 : Explanation {
                 text: @tr("Left stick moved on controller {}." | "Left sticks moved on controllers {}." % root.gamepads.moved-count, root.gamepads.moved-ports);
                 color: Theme.high-contrast ? Theme.text : Theme.action;
             }
@@ -487,6 +487,22 @@ export component GamepadPanel inherits Rectangle {
                     if root.gamepads.speed-warning && root.page == GamepadPage.controls && root.gamepads.port == 0 : Explanation {
                         text: @tr("Using default Back shortcuts. Check speed.bin in the profile folder.");
                         color: Theme.error;
+                    }
+                    if root.page == GamepadPage.home : VerticalLayout {
+                        for pad[port] in root.gamepads.devices : VerticalLayout {
+                            // A port without a gamepad has no line or gap.
+                            padding-bottom: pad.connected ? 9px : 0px;
+                            if pad.connected : Explanation {
+                                text: @tr("Controller {} · {}", port + 1, root.device(port));
+                                color: Theme.text;
+                            }
+                        }
+                        Explanation {
+                            text: root.gamepads.connected
+                                ? @tr("Tilt a left stick to identify its gamepad.")
+                                : @tr("No gamepad found. Connect one and it appears here.");
+                            color: root.gamepads.connected ? Theme.secondary : Theme.text;
+                        }
                     }
                     if !root.overview || root.gamepads.reconnect < 0 : Explanation { text: root.help(); }
                     if root.overview && root.gamepads.reconnect < 0 && root.gamepads.devices[0].missing : Explanation {

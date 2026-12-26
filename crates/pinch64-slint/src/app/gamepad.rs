@@ -57,6 +57,19 @@ impl Observed {
     }
 }
 
+fn devices(player: &Player, now: Observed) -> [GamepadDevice; PORTS] {
+    std::array::from_fn(|index| {
+        let name = player.gamepad_name(index);
+        GamepadDevice {
+            connected: name.is_some(),
+            name: name.unwrap_or_default().into(),
+            missing: now.missing & (1 << index) != 0,
+            empty: now.presence[index] == Presence::Empty,
+            forced: now.presence[index] == Presence::Connected,
+        }
+    })
+}
+
 fn assignment(
     devices: &[GamepadDevice; PORTS],
     index: usize,
@@ -281,6 +294,8 @@ impl Editor {
                             player.cancel_stick_travel();
                         }
                         self.assignments_changed(previous, now);
+                    } else if now.assignments != previous.assignments {
+                        self.forget_moved();
                     }
                     self.observed = Some(now);
                     self.dirty = true;
@@ -331,7 +346,7 @@ impl Editor {
                 // A command can move a device between service ticks. The
                 // assignment revision is current immediately, but only a
                 // device poll replaces the cached stick mask.
-                if sampled && self.view.page == Page::Assignments {
+                if sampled && matches!(self.view.page, Page::Home | Page::Assignments) {
                     self.identify(view.moving_gamepad_sticks);
                 }
             } else {
@@ -348,10 +363,14 @@ impl Editor {
         )
     }
 
-    fn assignments_changed(&mut self, previous: Observed, now: Observed) {
+    fn forget_moved(&mut self) {
         self.moved = 0;
         self.view.moved_ports = SharedString::default();
         self.view.moved_count = 0;
+    }
+
+    fn assignments_changed(&mut self, previous: Observed, now: Observed) {
+        self.forget_moved();
         if self.dirty && matches!(self.view.status, Status::Moved | Status::Swapped) {
             // A successful guarded move itself advances the SDL revision.
             return;
@@ -423,18 +442,14 @@ impl Editor {
             .count() as i32;
         ui.press_modes = ModelRc::new(VecModel::from(modes.to_vec()));
         match ui.page {
-            Page::Home => add(Action::TogglePause, 0),
+            Page::Home => {
+                let devices = devices(player, now);
+                ui.connected = devices.iter().any(|device| device.connected);
+                ui.devices = devices.into();
+                add(Action::TogglePause, 0);
+            }
             Page::Assignments => {
-                let devices = std::array::from_fn(|index| {
-                    let name = player.gamepad_name(index);
-                    GamepadDevice {
-                        connected: name.is_some(),
-                        name: name.unwrap_or_default().into(),
-                        missing: now.missing & (1 << index) != 0,
-                        empty: now.presence[index] == Presence::Empty,
-                        forced: now.presence[index] == Presence::Connected,
-                    }
-                });
+                let devices = devices(player, now);
                 ui.connected = devices.iter().any(|device| device.connected);
                 ui.missing = now.missing != 0;
                 ui.can_select = false;
