@@ -583,6 +583,26 @@ fn publish_new(
         // replacing an occupied name. Reserving it with an empty file can
         // strand an unusable card or owner record on process exit.
         Err(_) => {
+            #[cfg(windows)]
+            let (stage, path) = {
+                // tempfile passes both names directly to Win32. Get the
+                // extended-length spelling of the shared directory, without
+                // following a destination link or changing either leaf.
+                let directory = fs::canonicalize(parent(path))?;
+                let child = |file: &Path| -> io::Result<PathBuf> {
+                    let name = file.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+                    if !file
+                        .as_os_str()
+                        .as_encoded_bytes()
+                        .ends_with(name.as_encoded_bytes())
+                        || std::path::absolute(file)?.file_name() != Some(name)
+                    {
+                        return Err(io::ErrorKind::InvalidInput.into());
+                    }
+                    Ok(directory.join(name))
+                };
+                (child(stage)?, child(path)?)
+            };
             let mut staged = tempfile::TempPath::try_from_path(stage)?;
             // publish_state_file already owns cleanup on failure.
             staged.disable_cleanup(true);
@@ -929,6 +949,42 @@ mod tests {
         assert_eq!(fs::read(&owner).unwrap(), b"theirs");
         assert!(!owner.with_added_extension("partial").try_exists().unwrap());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_file_without_links_can_have_a_long_stage_or_destination() {
+        use std::os::windows::ffi::OsStrExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let len = |path: &Path| path.as_os_str().encode_wide().count();
+        // A normal profile path can put just the .partial name beyond
+        // MAX_PATH. One more directory puts both names over the limit.
+        let paks = root
+            .path()
+            .join("p".repeat(184usize.saturating_sub(len(root.path()))));
+        for dir in [&paks, &paks.join("further")] {
+            fs::create_dir_all(dir).unwrap();
+            let path = dir.join(format!("{}.mpk", "a".repeat(64)));
+            let partial = path.with_added_extension("partial");
+            assert!(len(&partial) >= 260);
+            let publish = |bytes| {
+                publish_state_file(&path, bytes, None, |stage| {
+                    publish_new(stage, &path, |_, _| {
+                        Err(io::ErrorKind::PermissionDenied.into())
+                    })
+                })
+            };
+            publish(b"new").unwrap();
+            assert!(matches!(
+                publish(b"other"),
+                Err(WriteStateError::BeforeReplacement(error))
+                    if error.kind() == io::ErrorKind::AlreadyExists
+            ));
+            assert_eq!(fs::read(&path).unwrap(), b"new");
+            assert!(!partial.try_exists().unwrap());
+        }
+        root.close().unwrap();
     }
 
     #[cfg(target_os = "linux")]
