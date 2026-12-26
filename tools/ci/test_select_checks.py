@@ -174,6 +174,8 @@ class Selection(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertFalse(passes(dict(reduced, **{job: {"result": "failure"}}), "false"))
                 self.assertFalse(passes(dict(results, **{job: {"result": "skipped"}})))
+                if job not in native:
+                    self.assertFalse(passes(dict(reduced, **{job: {"result": "skipped"}}), "false"))
         del results["tests"]
         self.assertFalse(passes(results))
 

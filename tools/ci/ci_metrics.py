@@ -131,7 +131,8 @@ def classify(row, jobs, steps, contract):
             row["scope"] = "session with development comparison"
         elif "No Windows session changes" in labels:
             row["scope"] = "no session work"
-        elif "Test the generated Slint UI and real control callbacks" not in labels:
+        elif (row["state"] == "success"
+              and "Test the generated Slint UI and real control callbacks" not in labels):
             row["scope"] = "session without the interface"
         else:
             row["scope"] = "session"

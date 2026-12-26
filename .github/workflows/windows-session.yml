@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/windows-session.yml"
+      - ".github/workflows/windows-service.yml"
       # Windows file sharing, first publication, conflicts and recovery.
       - "crates/pinch64-host/src/storage.rs"
       - "crates/pinch64-desktop/src/cartridge.rs"

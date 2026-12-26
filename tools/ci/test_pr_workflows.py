@@ -104,7 +104,7 @@ jobs:
         for name in (session, service):
             with self.subTest(name=name):
                 selected = pr.selected([name])
-                self.assertEqual(selected[name], 30)
+                self.assertEqual((selected[session], selected[service]), (30, 30))
                 self.assertNotIn(player, selected)
         self.assertNotIn(session, pr.selected(["site/style.css", "crates/pinch64-slint/ui/gamepad-panel.slint"]))
         # A storage change with a manifest exercises both routes.
@@ -116,9 +116,7 @@ jobs:
     def test_windows_service_runs_whenever_the_session_does(self):
         paths = []
         for name in ("windows-session.yml", "windows-service.yml"):
-            listed = re.findall(r'^      - "(.*)"$', (pr.WORKFLOWS / name).read_text(), re.M)
-            listed.remove(f".github/workflows/{name}")
-            paths.append(listed)
+            paths.append(re.findall(r'^      - "(.*)"$', (pr.WORKFLOWS / name).read_text(), re.M))
         self.assertTrue(paths[0])
         self.assertEqual(*paths)
 

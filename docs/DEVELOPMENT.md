@@ -1148,10 +1148,11 @@ native SDL and paraLLEl-RDP test builds as well, with SDL's C assertions off.
 
 The [Windows session workflow](../.github/workflows/windows-session.yml)
 lists the PR paths for a native Windows x64 MSVC development check of
-save writers and recovery cases. The workflow itself also triggers the job.
+save writers and recovery cases.
 The [Windows service workflow](../.github/workflows/windows-service.yml) runs
 on the same paths beside it, because the two no longer fit one 30-minute job
-on a slow runner. Keep their paths equal.
+on a slow runner. Keep their paths equal. Each lists both workflow files, so a
+change to either runs both.
 Neither supplies `Required`. Require both to succeed on each matching PR,
 and let the [wait command](#wait-for-ci) confirm it before the merge. A canceled
 or unfinished run is a missing check. Mixed changes still need
