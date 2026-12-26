@@ -233,7 +233,7 @@ mod tests {
         // The runtime stops it, and it draws again 40 fields after each move back.
         let (mut auto, mut tasks, mut ordinary, mut there) = (Auto::default(), 0, true, 0);
         for field in 0..20_000 {
-            tasks += u64::from(ordinary && (field < 300 || there >= 40));
+            tasks += u64::from(ordinary && (field < 10 || there >= 40));
             let was = std::mem::replace(&mut ordinary, auto.ordinary(field, tasks));
             there = if ordinary == was { there + 1 } else { 0 };
         }
@@ -245,6 +245,12 @@ mod tests {
         let starts = [1000, 2000, 3000, 4000];
         let expected = [9, 1089, 1093, 2089, 2093, 3089, 3093, 4089, 4689];
         assert_eq!(moves(10_000, pauses(&starts)), expected);
+    }
+
+    /// The price of starting early: two loading screens while a game boots.
+    #[test]
+    fn two_pauses_in_the_first_seconds_look_like_a_fault_too() {
+        assert_eq!(moves(5000, pauses(&[100, 300])), [9, 189, 249, 389, 989]);
     }
 
     #[test]
@@ -294,7 +300,7 @@ mod tests {
             ran.collect::<Vec<_>>()
         };
         let (mut mover, mut now) = (Mover::new(Some(Auto::default()), 5000), 5000);
-        // Before the move back at field 789, and between it and the return.
+        // Before the move back at field 790, and between it and the return.
         for (from, to) in [(0, 750), (750, 850)] {
             run(&mut mover, &mut now, from..to);
             mover.count(now);

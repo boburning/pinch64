@@ -130,15 +130,16 @@ as the ordinary machine does by itself.
 
 `PINCH64_HYBRID_SWITCH=auto` moves without being told when. The ordinary machine
 starts the game. Once the game draws steadily, 10 graphics tasks in 60 fields, the runtime takes over, and hands
-it back after 90 fields in which it has drawn nothing. Should it then draw again at once,
-the runtime may have been at fault, or a loading screen just ended. After
-the first few such pauses the runtime takes over again right after the second graphics
-task, if the game had drawn there for 300 fields, so that a new scene hardly starts on the
-slower machine. If they come close together, or soon after it moved, the next try waits
-longer each time, up to a limit, until the game has
-drawn for long enough on the runtime. So a game that the runtime stops only after
-1,800 fields or more is tried again soon each time. `src/auto.rs` has the numbers. It does
-not notice a game that goes on drawing something wrong.
+it back after 90 fields in which it has drawn nothing. After the pause the runtime
+takes over again right after the second graphics task, if the game had drawn
+there for 300 fields, so that a new scene hardly starts on the slower machine. Should the
+game draw again at once after the move back, the runtime may have been at fault, or a
+loading screen just ended. If such pauses come close together, or soon after the
+runtime took over, the next try waits longer each time, up to a limit, until the
+game has drawn for long enough on the runtime. Two loading screens in the first
+seconds are enough for a wait of 600 fields. A game that the runtime stops only
+after 1,800 fields or more is tried again soon each time. `src/auto.rs` has the
+numbers. It does not notice a game that goes on drawing something wrong.
 Headless runs report moves on standard error.
 
 The test player (`cargo build --release -p pinch64-slint --features hybrid`,
