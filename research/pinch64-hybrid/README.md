@@ -132,9 +132,10 @@ as the ordinary machine does by itself.
 starts the game. Once the game draws steadily, the runtime takes over, and hands
 it back after 90 fields in which it has drawn nothing. Should it then draw again at once,
 the runtime may have been at fault, or a loading screen just ended. After
-the first few such pauses the runtime takes over again at the second graphics task, so
-that a new scene does not start on the slower machine. If they come close together, or
-soon after it moved, the next try waits longer each time, up to a limit, until the game has
+the first few such pauses the runtime takes over again right after the second graphics
+task, if the game had drawn there for 300 fields, so that a new scene hardly starts on the
+slower machine. If they come close together, or soon after it moved, the next try waits
+longer each time, up to a limit, until the game has
 drawn for long enough on the runtime. So a game that the runtime stops only after
 1,800 fields or more is tried again soon each time. `src/auto.rs` has the numbers. It does
 not notice a game that goes on drawing something wrong.

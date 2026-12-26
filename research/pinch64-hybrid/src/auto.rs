@@ -10,8 +10,9 @@ const AGAIN: u64 = 60;
 /// It moves once it has had this many graphics tasks in this many fields.
 const STEADY_FIELDS: usize = 60;
 const STEADY_TASKS: u64 = 10;
-/// After a pause it moves again at this many, unless the runtime is doubted. A
-/// new scene is heavy, so it should not start on the slower machine.
+/// After a pause it moves again at this many, if it had drawn on the runtime for
+/// `SETTLED` fields and the runtime is not doubted. A new scene is heavy, so it
+/// should not start on the slower machine.
 const RESUMED_TASKS: u64 = 2;
 /// It moves back after this many fields there without one.
 const STALL: u64 = 90;
@@ -88,7 +89,7 @@ impl Auto {
         self.tasks[STEADY_FIELDS - 1] = tasks;
         let moves = if self.ordinary {
             let steady = field >= self.moved + self.wait && tasks - oldest >= STEADY_TASKS;
-            let trusted = self.moved != 0 && self.doubts < DOUBTS;
+            let trusted = self.stayed >= SETTLED && self.doubts < DOUBTS;
             steady || trusted && tasks - self.before >= RESUMED_TASKS
         } else {
             field >= self.drew + STALL
@@ -222,6 +223,25 @@ mod tests {
     }
 
     #[test]
+    fn a_game_that_seldom_draws_stays_on_the_ordinary_machine() {
+        // One quick return after a long stay, and none after an empty one.
+        let seldom = |field, _| if field < 1000 { true } else { field % 200 == 0 };
+        assert_eq!(moves(20_000, seldom), [300, 1090, 1400, 1490]);
+    }
+
+    #[test]
+    fn a_game_that_recovers_slowly_is_not_sent_back_at_once() {
+        // The runtime stops it, and it draws again 40 fields after each move back.
+        let (mut auto, mut tasks, mut ordinary, mut there) = (Auto::default(), 0, true, 0);
+        for field in 0..20_000 {
+            tasks += u64::from(ordinary && (field < 300 || there >= 40));
+            let was = std::mem::replace(&mut ordinary, auto.ordinary(field, tasks));
+            there = if ordinary == was { there + 1 } else { 0 };
+        }
+        assert!(tasks > 2000, "{tasks} tasks");
+    }
+
+    #[test]
     fn many_pauses_close_together_look_like_a_fault() {
         let starts = [1000, 2000, 3000, 4000];
         let expected = [300, 1089, 1093, 2089, 2093, 3089, 3093, 4089, 4689];
@@ -275,20 +295,25 @@ mod tests {
             ran.collect::<Vec<_>>()
         };
         let (mut mover, mut now) = (Mover::new(Some(Auto::default()), 5000), 5000);
-        run(&mut mover, &mut now, 0..750);
-        mover.count(now);
-        let point = mover.clone();
-        let first = run(&mut mover, &mut now, 750..1500);
-        mover = point;
-        mover.counted = now;
-        assert_eq!(run(&mut mover, &mut now, 750..1500), first);
-        assert!(first.contains(&true) && first.contains(&false));
+        // Before the move back at field 789, and between it and the return.
+        for (from, to) in [(0, 750), (750, 850)] {
+            run(&mut mover, &mut now, from..to);
+            mover.count(now);
+            let point = mover.clone();
+            let first = run(&mut mover, &mut now, to..1500);
+            assert!(first.contains(&true) && first.contains(&false));
+            mover = point.clone();
+            mover.counted = now;
+            assert_eq!(run(&mut mover, &mut now, to..1500), first);
+            mover = point;
+            mover.counted = now;
+        }
     }
 
     #[test]
     fn a_game_that_stops_only_on_the_runtime_is_tried_less_and_less() {
         let stops = |_, ordinary| ordinary;
-        let waits = [300, 2, 600, 1200, 2400, 4800, 9600, 9600];
+        let waits = [300, 60, 600, 1200, 2400, 4800, 9600, 9600];
         let mut back = 0;
         let expected = waits.map(|wait| {
             let there = back + wait;
