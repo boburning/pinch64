@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, CardRisk, FrameUpdate, MenuCommand, Observation, Pending, Phase, Picture, Player,
-    Problem, RewindStop, RoomProblem, StateResult,
+    Problem, RewindStop, RoomProblem, Shown, StatePicture, StateResult,
 };
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -126,6 +126,8 @@ pub struct Desktop {
     told: (SharedString, bool),
     /// The game's latest picture as it drew it, for a screenshot.
     picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    /// The one that Game progress shows for the current state slot.
+    state_picture: Option<Arc<StatePicture>>,
     /// Softens fast flashing in the shown pictures, since that time.
     flashing: Option<(Instant, Limiter)>,
     /// A screenshot being written.
@@ -288,6 +290,7 @@ impl Desktop {
             notice: None,
             told: (SharedString::default(), false),
             picture: None,
+            state_picture: None,
             flashing: None,
             screenshot: None,
             volume: volume::Change::default(),
@@ -870,6 +873,19 @@ impl Desktop {
         accepted
     }
 
+    /// Pass a request on, and with a state what the window shows.
+    fn player_request(&mut self, action: Action) -> bool {
+        if !matches!(action, Action::CaptureState) {
+            return self.player.request(action);
+        }
+        let shown = self.picture.as_ref().map(|picture| Shown {
+            width: picture.width(),
+            height: picture.height(),
+            rgba: picture.as_bytes().to_vec(),
+        });
+        self.player.capture_state(shown)
+    }
+
     fn request(&mut self, ui: &AppWindow, intent: Intent) {
         if self.picking
             || self.closing
@@ -1008,7 +1024,7 @@ impl Desktop {
                 if self.view.has_state {
                     self.progress.ask(Question::Replace, &self.view)
                 } else {
-                    self.player.request(Action::CaptureState)
+                    self.player_request(Action::CaptureState)
                 }
             }
             Intent::Load if stopped && self.progress.page == progress::Page::Progress => {
@@ -1060,7 +1076,7 @@ impl Desktop {
         if let Some(action) = self.progress.review_action(&self.view, key, Instant::now()) {
             self.message = SharedString::default();
             let copying = matches!(action, Action::CopySaves { .. });
-            if self.player.request(action) {
+            if self.player_request(action) {
                 if copying {
                     self.progress.receipt = copies::Receipt::Submitted;
                 }
@@ -1598,6 +1614,20 @@ impl Desktop {
                 progress.details = feedback::details(ui, &self.profile, view);
             }
             self.menu.project(ui, progress);
+            if self.state_picture != view.state_picture {
+                self.state_picture.clone_from(&view.state_picture);
+                ui.set_state_picture(self.state_picture.as_ref().map_or_else(
+                    Image::default,
+                    |picture| {
+                        let (width, height) = picture.size();
+                        Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+                            picture.rgba(),
+                            width,
+                            height,
+                        ))
+                    },
+                ));
+            }
         }
         if ui.get_screen() != screen {
             ui.set_screen(screen);

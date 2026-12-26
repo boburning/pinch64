@@ -228,6 +228,8 @@ export component AppWindow inherits Window {
     // How the bound frame-advance key reads in notices.
     in property <string> advance-key: "F9";
     in property <ProgressView> progress;
+    // What the game looked like when the current slot’s state was saved.
+    in property <image> state-picture;
     callback confirm(string);
     callback copy-saves(Intent, string);
     in property <ReportView> report;
@@ -917,9 +919,11 @@ export component AppWindow inherits Window {
                     }
                     if root.progress.details == "" : SessionPanel {
                         width: min(stage.width - 32px, 500px);
-                        height: min(stage.height - 24px, 440px);
+                        // Game progress also has a picture of the state.
+                        height: min(stage.height - 24px, root.progress.showing ? 574px : 440px);
                         screen: root.screen;
                         progress: root.progress;
+                        state-picture: root.state-picture;
                         return-to-report: root.report.return-focus;
                         return-to-gamepads: root.gamepads.return-focus;
                         return-to-keyboard: root.keyboard.return-focus && !root.keyboard.controls;

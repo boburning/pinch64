@@ -1080,7 +1080,10 @@ Open **Game progress…** while paused. **Save state** keeps the exact point you
 are at, and **Load state** returns to it, also after you ended the game or
 closed Pinch64. Each game has five slots for states. **State slot** shows the
 current one and when its state was saved, and choosing it goes on to the next
-slot. F3 does that during play and on the pause menu's first page, and a
+slot. Above it is a picture of the game as the window showed it when the state
+was saved, and **Replace state…** shows the one you'd lose. A state from an
+older version of Pinch64 has no picture, and a small window or very large text
+leaves no room for one. F3 does that during play and on the pause menu's first page, and a
 notice names the slot. Saving and loading use the current slot. If a state
 couldn't be written, the row says that it lasts only until you end the game.
 
@@ -1149,7 +1152,8 @@ earlier session the clock keeps its current time.
 
 States are files of about 6 to 13 MB in the profile's `states` folder, or in
 the game's folder in `cheats`, named by the SHA-256 of the game, with the slot
-number after it from slot 2 on, or `-end` for where the game ended last. You can delete them while the game isn't open.
+number after it from slot 2 on, or `-end` for where the game ended last. A slot's picture is a small `.png` of
+up to about 200 KB with the same name. You can delete them while the game isn't open.
 Do not load one from somebody else: a changed file can crash Pinch64. If a
 state can't be written, Pinch64 says so and it lasts until you end the game.
 Closing the window in the first moment after saving leaves no time to say so,

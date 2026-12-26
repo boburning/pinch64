@@ -2021,6 +2021,112 @@ fn repeated_setting_changes_stay_on_their_row() {
 }
 
 #[test]
+fn the_page_shows_the_picture_of_the_current_state() {
+    let ui = compact();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_text_size(20.);
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    let page = ProgressView {
+        showing: true,
+        slot: 2,
+        slots: 5,
+        ready: true,
+        ..Default::default()
+    };
+    let picture = || {
+        let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(320, 240);
+        buffer.make_mut_bytes().fill(200);
+        slint::Image::from_rgba8(buffer)
+    };
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    let named = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).next();
+    ui.show().unwrap();
+    // The page opens on Back. Tab goes round to its first row.
+    ui.set_progress(page.clone());
+    draw(&ui);
+    keystroke(&ui, Key::Tab);
+    let mut rows = Vec::new();
+    for (has_state, image, label) in [
+        (false, slint::Image::default(), "Empty"),
+        (true, slint::Image::default(), "No picture"),
+        (true, picture(), "Picture of the state in slot 2"),
+    ] {
+        ui.set_state_picture(image);
+        ui.set_progress(ProgressView {
+            has_state,
+            saved: if has_state { "2026-12-26 07:00" } else { "" }.into(),
+            ..page.clone()
+        });
+        draw(&ui);
+        draw(&ui);
+        let shown = named(label).unwrap_or_else(|| panic!("missing {label}"));
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll").next();
+        assert!(shown.absolute_position().y >= list.unwrap().absolute_position().y);
+        // The slot row doesn't move while going through the slots.
+        let caption = if has_state {
+            "State slot 2 of 5 · Saved 2026-12-26 07:00"
+        } else {
+            "State slot 2 of 5 · Empty"
+        };
+        within_scroll(&ui, "SessionPanel", caption);
+        rows.push(button(&ui, caption).absolute_position().y);
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [Intent::StateSlot]);
+    }
+    assert!(rows.iter().all(|y| *y == rows[0]), "{rows:?}");
+    // Replacing a state shows which one, and nothing else asks about it.
+    for (question, shows) in [(Question::Replace, true), (Question::Restart, false)] {
+        ui.set_progress(ProgressView {
+            question,
+            has_state: true,
+            key: "1".into(),
+            ..page.clone()
+        });
+        draw(&ui);
+        draw(&ui);
+        assert_eq!(named("Picture of the state in slot 2").is_some(), shows);
+    }
+    // The slot row stays in view when its date takes more lines.
+    ui.set_text_size(35.);
+    ui.set_progress(ProgressView {
+        focus: Intent::Resume,
+        ..Default::default()
+    });
+    draw(&ui);
+    ui.set_progress(page.clone());
+    draw(&ui);
+    keystroke(&ui, Key::Tab);
+    let saved = ProgressView {
+        has_state: true,
+        saved: "2026-12-26 07:00".into(),
+        ..page
+    };
+    ui.set_progress(saved.clone());
+    draw(&ui);
+    draw(&ui);
+    let caption = "State slot 2 of 5 · Saved 2026-12-26 07:00";
+    within_scroll(&ui, "SessionPanel", caption);
+    assert!(named("Picture of the state in slot 2").is_some());
+    // A small window keeps its room for the rows.
+    ui.set_progress(ProgressView::default());
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    ui.set_text_size(20.);
+    draw(&ui);
+    ui.set_progress(saved);
+    draw(&ui);
+    keystroke(&ui, Key::Tab);
+    assert!(named("Picture of the state in slot 2").is_none());
+    within_scroll(&ui, "SessionPanel", caption);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn a_clicked_gamepad_row_keeps_keyboard_focus_after_it_changes() {
     use slint::platform::{PointerEventButton, WindowEvent};
 

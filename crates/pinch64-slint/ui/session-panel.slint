@@ -26,6 +26,7 @@ export component SessionPanel inherits FocusScope {
     in property <string> reconnect-hint;
     in property <string> hardware-hint;
     in property <ProgressView> progress;
+    in property <image> state-picture;
     in property <bool> return-to-report;
     in property <bool> return-to-gamepads;
     in property <bool> return-to-keyboard;
@@ -494,11 +495,39 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.rewind); }
                 }
+                // The slot that the next row names, or the state that would be
+                // replaced. It keeps its size, so the rows stay in place
+                // while going through the slots. A small window keeps its
+                // room for the rows.
+                if root.screen.paused && scroll.visible-height >= 240px && (!root.asking ? root.progress.showing : root.progress.question == Question.replace) : HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 168px;
+                        height: 126px;
+                        background: #000000;
+                        border-width: 1px;
+                        border-color: Theme.control-line;
+                        if root.state-picture.width > 0 : Image {
+                            width: 160px;
+                            height: 120px;
+                            source: root.state-picture;
+                            image-fit: fill;
+                            accessible-role: image;
+                            accessible-label: @tr("Picture of the state in slot {}", root.progress.slot);
+                        }
+                        if root.state-picture.width == 0 : Text {
+                            text: root.progress.has-state ? @tr("No picture") : @tr("Empty");
+                            color: #ffffff;
+                        }
+                    }
+                }
                 if !root.asking && root.progress.showing : MenuButton {
                     caption: StateSlotText.label(root.progress.slot, root.progress.slots, root.progress.saved, root.progress.unkept);
                     enabled: root.paused;
                     preferred: root.progress.focus == Intent.state-slot;
                     viewport: scroll.bounds;
+                    // Another slot's date can take more lines.
+                    changed height => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.state-slot); }
                 }

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::{
     EditResult,
     settings::{Change, SettingsWrite},
+    state_picture::{Pictures, Shown, StatePicture},
     states::{Mounted, STATE_SLOTS, Saved, State, StateFiles, Unkept, saved_at},
 };
 use pinch64_core::{
@@ -550,6 +551,8 @@ pub struct Observation {
     pub state_unkept: u32,
     /// Whether that is so for the current slot.
     pub slot_unkept: bool,
+    /// What the game looked like when the current slot's state was saved.
+    pub state_picture: Option<Arc<StatePicture>>,
     pub undo_load: UndoLoad,
     /// When the game ended last, if [`Action::Continue`] can go on from
     /// there. Decided at the open and at each pause.
@@ -1065,6 +1068,10 @@ struct Output {
     states: Saved,
     /// Set by the state writer, beside the worker.
     state_unkept: Arc<Unkept>,
+    /// Set by the state writer, too.
+    state_pictures: Arc<Pictures>,
+    /// What the window shows, for the state about to be saved.
+    shown: Option<Shown>,
     undo_load: UndoLoad,
     left_off: Option<Arc<str>>,
     state_result: StateResult,
@@ -2502,6 +2509,17 @@ impl Player {
         true
     }
 
+    /// Request [`Action::CaptureState`] with what the window shows, to tell
+    /// the state by.
+    pub fn capture_state(&mut self, shown: Option<Shown>) -> bool {
+        self.exchange.observation().shown = shown;
+        let accepted = self.request(Action::CaptureState);
+        if !accepted {
+            self.exchange.observation().shown = None;
+        }
+        accepted
+    }
+
     /// Use the game's next state slot, and the first after the last. The
     /// states themselves stay. Refused while a request is pending, so that
     /// a capture or load keeps its slot.
@@ -2716,6 +2734,7 @@ impl Player {
                         .unwrap_or(0),
                     slot_unkept: output.state_unkept[output.state_slot].load(Ordering::Relaxed)
                         != 0,
+                    state_picture: output.state_pictures.get(output.state_slot),
                     state_result: output.state_result,
                     pak_result: output.pak_result,
                     recovery: output.recovery,
@@ -3615,6 +3634,7 @@ impl Opened {
         output.states = self.active.state_files.found.clone();
         output.state_slot = self.active.state_files.newest;
         output.state_unkept = self.active.state_files.failed();
+        output.state_pictures = self.active.state_files.pictures();
         output.left_off = self.active.continues_from();
         self.active
     }
@@ -4011,12 +4031,12 @@ impl Active {
         })
     }
 
-    fn capture_state(&mut self, slot: usize) -> StateResult {
+    fn capture_state(&mut self, slot: usize, shown: Option<Shown>) -> StateResult {
         let Some(state) = self.point() else {
             return StateResult::CaptureUnavailable;
         };
         let state = Arc::new(state);
-        self.state_files.write(slot, state.clone());
+        self.state_files.write(slot, state.clone(), shown);
         self.states[slot] = Some(state);
         StateResult::Captured
     }
@@ -5079,16 +5099,16 @@ fn run(
                     // A step can halt the game after a capture was admitted
                     // in play. Keep the previous state then.
                     // The slot can't change while the request is pending.
-                    let (stopped, slot) = {
-                        let output = exchange.output.lock().unwrap();
+                    let (stopped, slot, shown) = {
+                        let mut output = exchange.output.lock().unwrap();
                         let live = matches!(output.phase, Phase::Playing | Phase::Paused);
-                        (!live, output.state_slot)
+                        (!live, output.state_slot, output.shown.take())
                     };
                     let result = match action {
                         Action::CaptureState if stopped || active.session.halted().is_some() => {
                             StateResult::CaptureUnavailable
                         }
-                        Action::CaptureState => active.capture_state(slot),
+                        Action::CaptureState => active.capture_state(slot, shown),
                         Action::UndoLoad => active.undo_load(),
                         Action::Continue => active.continue_game(),
                         _ => active.load_state(slot),
