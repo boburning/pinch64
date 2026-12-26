@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { ActionList, WrappedButton } from "button.slint";
+import { MenuButton, PictureRows } from "picture-rows.slint";
 import { Theme } from "theme.slint";
 import { CopyStatus, GameResolution, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, Screen, SettingsPage, StateSlotText, TelevisionLines, VolumeText } from "screen.slint";
-
-component MenuButton inherits WrappedButton {
-    in property <bool> preferred;
-    horizontal-stretch: 1;
-
-    init => { if (preferred && self.enabled) { self.focus(); } }
-    changed enabled => { if (preferred && self.enabled) { self.focus(); } }
-}
 
 component Explanation inherits Text {
     horizontal-alignment: Theme.reading;
@@ -89,6 +82,7 @@ export component SessionPanel inherits FocusScope {
         : progress.status == PointStatus.captured ? @tr("State saved.")
         : progress.status == PointStatus.captured-unkept ? @tr("State saved until you end the game. It couldn’t be written to the profile folder.")
         : progress.status == PointStatus.loaded ? @tr("State loaded. Resume from the pause menu.")
+        : progress.status == PointStatus.loaded-other-version ? @tr("State loaded. Another version of Pinch64 saved it, so if the game goes wrong, undo the load.")
         : progress.status == PointStatus.undone ? @tr("Load undone. Resume from the pause menu.")
         : progress.status == PointStatus.unavailable ? @tr("A state couldn’t be saved here. Resume and try again.")
         : progress.status == PointStatus.save-pending ? @tr("Check the pause menu for save recovery steps.")
@@ -265,7 +259,7 @@ export component SessionPanel inherits FocusScope {
                     color: Theme.text;
                 }
                 if !root.asking && root.progress.showing && root.screen.paused : Explanation {
-                    text: @tr("Each state slot keeps one point in this game, also after you end it. Save in the game too: another version of Pinch64 can’t load a state.");
+                    text: @tr("Each state slot keeps one point in this game, also after you end it. Save in the game too: another version of Pinch64 may not load a state.");
                 }
                 if !root.asking && root.progress.showing && !root.restart-notice && root.progress.status != PointStatus.idle : Explanation {
                     text: root.point;
@@ -461,68 +455,13 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.diagnostics(); }
                 }
-                if root.picture-page : MenuButton {
-                    caption: root.screen.picture-scope == PictureScope.this-game ? @tr("Picture settings · This game")
-                        : root.screen.picture-scope == PictureScope.every-game ? @tr("Picture settings · Every game")
-                        : @tr("Picture settings · Couldn’t read this game’s");
-                    enabled: root.idle && root.screen.picture-scope != PictureScope.unreadable;
-                    preferred: root.progress.focus == Intent.picture-scope;
+                if root.picture-page : PictureRows {
+                    screen: root.screen;
+                    preferred: root.progress.focus;
+                    enabled: root.idle;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.picture-scope); }
-                }
-                if root.picture-page : MenuButton {
-                    caption: root.screen.picture-size == PictureSize.fit ? @tr("Picture size · Fit")
-                        : root.screen.picture-size == PictureSize.whole ? @tr("Picture size · Whole multiple")
-                        : @tr("Picture size · Stretch");
-                    enabled: root.idle && root.screen.display-editable;
-                    preferred: root.progress.focus == Intent.picture-size;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.picture-size); }
-                }
-                if root.picture-page : MenuButton {
-                    caption: root.screen.crop == 0 ? @tr("Crop edges · Off") : @tr("Crop edges · {}%", root.screen.crop);
-                    enabled: root.idle && root.screen.display-editable;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.picture-crop); }
-                }
-                if root.picture-page : MenuButton {
-                    caption: root.screen.sharp ? @tr("Picture scaling · Sharp") : @tr("Picture scaling · Smooth");
-                    enabled: root.idle && root.screen.display-editable;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.picture-scaling); }
-                }
-                if root.picture-page : MenuButton {
-                    caption: root.screen.lines == TelevisionLines.off ? @tr("Television lines · Off")
-                        : root.screen.lines == TelevisionLines.light ? @tr("Television lines · Light")
-                        : @tr("Television lines · Strong");
-                    enabled: root.idle && root.screen.display-editable;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.picture-lines); }
-                }
-                if root.picture-page : MenuButton {
-                    caption: root.screen.soften-flashing ? @tr("Soften flashing · On")
-                        : @tr("Soften flashing · Off");
-                    enabled: root.idle && root.screen.display-editable;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.picture-flashing); }
-                }
-                if root.picture-page : MenuButton {
-                    caption: root.screen.resolution == GameResolution.original ? @tr("Game resolution · Original")
-                        : root.screen.resolution == GameResolution.double ? @tr("Game resolution · Double")
-                        : root.screen.resolution == GameResolution.original-next ? @tr("Game resolution · Original when reopened")
-                        : root.screen.resolution == GameResolution.double-next ? @tr("Game resolution · Double when reopened")
-                        : @tr("Game resolution · Double couldn’t start");
-                    description: @tr("Double draws the game more finely and needs a faster graphics card. A change takes effect when you open the game again.");
-                    enabled: root.idle && root.screen.display-editable;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.picture-resolution); }
+                    request(intent) => { root.request(intent); }
                 }
                 if root.speed-page : MenuButton {
                     caption: root.screen.fast-limit == 0 ? @tr("Fast-forward limit · Unlimited")

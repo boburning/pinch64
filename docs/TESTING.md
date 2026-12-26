@@ -428,8 +428,9 @@ review when the native build is unchanged.
 | Every PR and combined main CI run | The scope log explains selection. Repository checks cover tooling, generated inputs, hooks, workflows, package helpers, site generation, formatting and dependency policy. The Renovate check follows its own input rule. The delivery owner checks the specific attempt and `Required`. |
 | Full native CI | The lint job checks supported feature combinations, the core with and without native CPU, headless native RSP and libretro with the native CPU and renderer. Tests exercise the workspace, network rooms, standalone saves and real disk exhaustion. Inspect the actual passing test names, including `a_room_stays_open_if_a_full_disk_is_found_as_it_ends`. Setup and cache hits prove no behavior. |
 | Generated-code checks | Keep the Arm64 CPU and RSP long sweeps blocking, including both exact matches and reach counts. Compare generated execution with stepping and independent instruction, exception, timing, invalidation and restoration expectations. Two paths sharing a faulty helper can agree. |
+| Windows Slint checks in CI | Every full run tests the interface suite with the Windows fonts and adapters, then opens and closes the development player. A missing Back action must fail `desktop_controls_on_the_semantic_backend`. |
 | Full rendered CI | Use the rendered job's public fixtures, import and mirror observations, dispatch lifetime, refusal, synchronization, host, desktop and headless sessions and real write failures. Check the actual RDRAM mode. Software Vulkan does not qualify a vendor driver. |
-| Selected platform work | The delivery owner checks Linux Slint controls and X11 guest pixels and SRAM, Windows player semantic controls, save conflicts and installed lifecycle, Windows session execution and storage, the Windows player service without Slint, and Windows libretro offline rebuild, DLL load and guest boot where applicable. A missing Back action must fail `desktop_controls_on_the_semantic_backend`. Opening Home cannot prove gameplay or audible output. |
+| Selected platform work | The delivery owner checks Linux Slint controls and X11 guest pixels and SRAM, Windows player semantic controls, save conflicts and installed lifecycle, Windows session execution and storage, the Windows player service without Slint, and Windows libretro offline rebuild, DLL load and guest boot where applicable. A missing Back action must fail `desktop_controls_on_the_semantic_backend` on Linux too. Opening Home cannot prove gameplay or audible output. |
 | A superseded main push | The delivery owner follows a successful covering push and proves containment for every squash. A canceled push supplies no baseline. Inspect failed attempts immediately, contain dependent work and verify the repair or revert on combined source. |
 | Weekly and manual CI | Both run in full. The repository maintainer triages an advisory under [dependency policy](DEPENDENCIES.md#triage-and-ownership) or routes a behavioral failure to its affected owner with the attempt and reproducer. Extra seeds, compatible sanitizer or Miri runs and device cells need a specific risk or support claim. They cannot replace an affected blocking check. |
 | Candidate or release | The release owner checks [exact source eligibility](DEVELOPMENT.md#preview-releases), blockers and tags. Keep both core packages, both player builds, PGO, offline source, reproducibility, Linux AppImage and installed checks, artifact identities and receipts. Stop on missing evidence. Inspect the release plan, build logs and final publication checks before retrying. |
@@ -4941,6 +4942,13 @@ the same, and a host for both kinds of address takes guests over each; the
 IPv6 part needs `::1` and must run in Linux CI. They do not cover two
 computers, a real network's multicast or IPv6, a Pak, or a halt.
 
+For [rooms with more computers](MULTIPLAYER.md#rooms-with-more-computers),
+the crate runs a model of a host with one to three guests over links that
+lose, repeat and reorder datagrams, with pauses, restarts, a guest who leaves
+and a machine that differs. Everybody who stays must get the controllers of
+one merged plan for every request. Loopback tests repeat the main cases over
+real connections.
+
 The [player service's room
 tests](../crates/pinch64-player/src/player/room_tests.rs) run two whole
 players in real time over loopback, without a renderer. Both must record the
@@ -4954,7 +4962,10 @@ without an invitation, a host that was asked ten times, a stalled player,
 pauses that either side starts and ends, one who leaves, a link that is cut
 in play and in a pause until it is back or one goes on alone, a game that
 is writing to its Pak when asked to restart, one that is slow for each of the
-reasons that the players can tell apart, and a game that halts. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,
+reasons that the players can tell apart, and a game that halts. One runs four
+players, three of them guests: a guest who gives up before the game, a knock and
+invitations, a pause, a restart, a cut link that comes back and one that the
+host gives up, a guest who leaves and then the host. On December 23, 2026 (Linux x86-64 container, 4 vCPUs,
 release build), two players of the authored guest kept 59.8 requests a
 second at delays 0, 1 and 3, and two of a private commercial game rendered
 on lavapipe matched for 1,107 requests at 24 a second, all that the
@@ -4991,6 +5002,17 @@ again, and once one had gone on alone, the other was told. On December 25, two
 release players on two X11 desktops, each with Orca, hosted, failed to host and
 to join, let in, paused, lost and regained the link, copied progress and ended.
 Each result was spoken once. NVDA, Narrator and VoiceOver were not tried.
+
+On December 26, 2026, four release players ran on one 4-vCPU container, each on
+its own X11 display and in its own network namespace, joined by one invitation
+over a simulated network. The packaged player check's guest kept its speed with
+8 ms of delay each way, 3 ms of jitter and 1% loss. A pause, a cut link that the host
+gave up, and the host's end showed on every screen what the
+[README](../crates/pinch64-slint/README.md#three-or-four-computers) says. In a
+private commercial game, four people's race went on alike on all four screens,
+also after one link was cut for some seconds, with no difference found. It ran at
+about a fifth of its speed, because all four drew it on that CPU. Physical
+computers, Windows, macOS and a screen reader were not tried with more than two.
 
 Both player packages require the semantic UI test for closing a room with
 unsaved progress. It supplies the room's observations and checks a double

@@ -6,35 +6,53 @@
 //!
 //! | Bytes | Content |
 //! |---|---|
-//! | 20 | tag `pinch64/snapshot/v2\0` |
+//! | 20 | tag `pinch64/snapshot/v3\0` |
 //! | 32 | schema: SHA-256 of this crate's sources (`build.rs`) |
+//! | 32 | layout: SHA-256 of the definitions that the payload's types use (`build/layout.rs`) |
 //! | 1 + 32 | cartridge image SHA-256, after a presence byte (0 or 1) |
 //! | 1 + 32 | PIF ROM SHA-256, after a presence byte |
 //! | 8 | payload length |
 //! | n | payload: the snapshot's fields in postcard encoding |
 //! | 4 | CRC-32 (IEEE) of every byte before it |
 //!
-//! The schema field ties the bytes to one build of the core's sources and
-//! features: the serde layout follows the Rust types, so a state from any
-//! other build is refused as incompatible instead of being decoded field by
-//! field. The CRC-32 trailer catches truncation and accidental corruption at
+//! The schema names one build of the core's sources and features. A state
+//! from another build is refused, unless the caller asked for any build with
+//! the same layout: the payload follows the Rust types, so other types would
+//! read other fields.
+//!
+//! The layout can't see what a value means. When a stored value changes its
+//! meaning or its valid range but not its type, or when Postcard's format or
+//! the way [`encode`] uses it changes, change the version in [`TAG`], which
+//! refuses all earlier states.
+//!
+//! The CRC-32 trailer catches truncation and accidental corruption at
 //! a cost small enough for per-frame rewind; it does not stop crafted bytes:
 //! `Snapshot::from_bytes` checks shapes against the restoring machine and
-//! otherwise trusts the payload to come from this build's encoder.
+//! otherwise trusts the payload to come from an encoder of the same layout.
 
 use crate::m1::SnapshotError;
 
-const TAG: &[u8; 20] = b"pinch64/snapshot/v2\0";
+const TAG: &[u8; 20] = b"pinch64/snapshot/v3\0";
 const SCHEMA: [u8; 32] = include!(concat!(env!("OUT_DIR"), "/snapshot_schema.rs"));
+const LAYOUT: [u8; 32] = include!(concat!(env!("OUT_DIR"), "/snapshot_layout.rs"));
 const DIGEST_BYTES: usize = 32;
 const TRAILER_BYTES: usize = 4;
-const HEADER_BYTES: usize = TAG.len() + DIGEST_BYTES + 2 * (1 + DIGEST_BYTES) + 8;
+const HEADER_BYTES: usize = TAG.len() + 2 * DIGEST_BYTES + 2 * (1 + DIGEST_BYTES) + 8;
 
 /// The schema digest this build writes into snapshots: SHA-256 of the
 /// core's sources and enabled features. Equal digests mean the same core
-/// build; other builds' snapshots are refused.
+/// build.
 pub fn schema() -> [u8; 32] {
     SCHEMA
+}
+
+/// Which core build wrote a snapshot's bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotBuild {
+    /// This one.
+    This,
+    /// Another one, which lays its snapshots out in the same way.
+    Other,
 }
 
 /// The content a snapshot names but does not carry.
@@ -69,6 +87,7 @@ pub(crate) fn encode<T: serde::Serialize>(
     let mut bytes = Vec::with_capacity(HEADER_BYTES + payload_hint + TRAILER_BYTES);
     bytes.extend_from_slice(TAG);
     bytes.extend_from_slice(&SCHEMA);
+    bytes.extend_from_slice(&LAYOUT);
     put_digest(&mut bytes, identity.cartridge);
     put_digest(&mut bytes, identity.pif_rom);
     bytes.extend_from_slice(&[0; 8]);
@@ -81,13 +100,26 @@ pub(crate) fn encode<T: serde::Serialize>(
     bytes
 }
 
+/// The build that wrote `bytes`, if this one can read them.
+pub(crate) fn build(bytes: &[u8]) -> Result<SnapshotBuild, SnapshotError> {
+    let rest = bytes.strip_prefix(TAG).ok_or(SnapshotError::Incompatible)?;
+    let (schema, rest) = rest
+        .split_first_chunk::<DIGEST_BYTES>()
+        .ok_or(SnapshotError::Incompatible)?;
+    if !rest.starts_with(&LAYOUT) {
+        return Err(SnapshotError::Incompatible);
+    }
+    Ok(if *schema == SCHEMA {
+        SnapshotBuild::This
+    } else {
+        SnapshotBuild::Other
+    })
+}
+
 pub(crate) fn decode<T: serde::de::DeserializeOwned>(
     bytes: &[u8],
-) -> Result<(Identity, T), SnapshotError> {
-    let rest = bytes.strip_prefix(TAG).ok_or(SnapshotError::Incompatible)?;
-    let rest = rest
-        .strip_prefix(&SCHEMA)
-        .ok_or(SnapshotError::Incompatible)?;
+) -> Result<(SnapshotBuild, Identity, T), SnapshotError> {
+    let build = build(bytes)?;
     if bytes.len() < HEADER_BYTES + TRAILER_BYTES {
         return Err(SnapshotError::InvalidState);
     }
@@ -95,6 +127,7 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(
     if crc32fast::hash(body).to_le_bytes() != trailer {
         return Err(SnapshotError::InvalidState);
     }
+    let rest = &bytes[TAG.len() + 2 * DIGEST_BYTES..];
     let (cartridge, rest) = rest.split_at(1 + DIGEST_BYTES);
     let (pif_rom, rest) = rest.split_at(1 + DIGEST_BYTES);
     let identity = Identity {
@@ -108,7 +141,7 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(
         return Err(SnapshotError::InvalidState);
     }
     match postcard::take_from_bytes(payload) {
-        Ok((state, [])) => Ok((identity, state)),
+        Ok((state, [])) => Ok((build, identity, state)),
         _ => Err(SnapshotError::InvalidState),
     }
 }

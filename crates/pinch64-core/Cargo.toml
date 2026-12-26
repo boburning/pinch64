@@ -13,7 +13,10 @@ rdp-output-window = []
 flat-runtime = []
 
 [build-dependencies]
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
 sha2.workspace = true
+syn = { version = "3.0.10", default-features = false, features = ["clone-impls", "full", "parsing", "printing", "visit"] }
 
 [dependencies]
 crc32fast.workspace = true
@@ -25,3 +28,6 @@ sha2.workspace = true
 
 [dev-dependencies]
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = { version = "3.0.10", default-features = false, features = ["clone-impls", "full", "parsing", "printing", "visit"] }

@@ -98,12 +98,13 @@ in the same second gets a number.
 ### Rooms
 
 `Player::open_room` hosts or joins a
-[two-player room](../../docs/MULTIPLAYER.md#two-player-rooms) and plays the
-game in it, both with the same BPS patch if they name one and with the
+[room](../../docs/MULTIPLAYER.md#rooms-with-more-computers) for two to four
+computers and plays the game in it, all with the same BPS patch if they name one and with the
 host's cheats. The Slint player calls it for
 [Play with another player](../pinch64-slint/README.md#play-with-another-player).
 The open stays in
-`Opening` until both players have the same machine. Meanwhile
+`Opening` until every guest named in the host's plan (`RoomSeat::Guest`) is
+there with the same machine. `RoomView::guests` and `seated` say how many. Meanwhile
 `Observation::room` has the host's invitation, which admits its bearer, so
 keep it out of reports and logs, and the reason why the last guest was
 turned away. `cancel_open` gives up either side.
@@ -168,7 +169,12 @@ heard it does not come, and `Resume` takes it back. A player who gets to a
 pause that is already over plays on, and `RoomView::pauses` counts it. A
 lost gamepad pauses as in any game.
 Gamepads move and reconnect while a room is paused as in any
-paused game, and every change of the settings is refused.
+paused game. Each player's window draws with its own profile's settings, a
+game's own included, but always at the original resolution. `change_display` and
+`toggle_own_display` work while the room is paused, for this player alone. Like
+in any game they leave `SavingSettings` pending until `edit_result` is observed,
+and they are still saved if the game goes on, waits or stops meanwhile. Every
+other change of the settings is refused.
 
 `Restart` works in play and while paused, and also acts for both: it goes on
 from a pause, and after the same request a moment later both machines start
@@ -187,10 +193,14 @@ differed, and otherwise sees a player who left.
 wait for the other player's controllers is repaid like any other lag.
 `RoomView::waiting` reports a wait of a quarter second or more, with
 `RoomView::behind` if the other player is known to have all it needs, and
-`RoomView::departed` a player who is gone, after which the game goes on with
-that player's controllers at rest. `RoomView::away` reports a cut link.
+`RoomView::departed` that nobody else is left. `RoomView::gone_ports` names the
+ports of players who are gone. The game goes on with their controllers at rest.
+`RoomView::away` reports a cut link of this player's.
 The game stands still until the link is back, however long that takes, or
-until `Action::GoOnAlone` gives the other player up.
+until `Action::GoOnAlone` gives the player at its other end up. In a room with
+several guests, `RoomView::away_ports` tells everybody whose link it is, and
+only that guest and the host can go on. A guest there never sees
+`RoomView::behind`, because its host can itself wait for another one.
 
 ## Local profile
 
@@ -226,7 +236,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
 | `internet.txt` | The address and port that this player last hosted with over the internet: `<address>:<port outside> <port here>`. Neither is used until the player turns it on for a game. |
 | `window.bin` | Normal desktop window size and maximized preference. |
-| `recent.bin` | Paths, patch and cheat file paths, the names of the chosen cheats and SHA-256 before any patch of up to eight games that recently started, newest first (Slint Home). Deleting it also forgets which cheats were on, so `--cheats` starts from the file's own state; it holds no progress. |
+| `recent.bin` | Paths, patch and cheat file paths, the names of the chosen cheats and SHA-256 before and after any patch of up to eight games that recently started, newest first (Slint Home). Deleting it also forgets which cheats were on, so `--cheats` starts from the file's own state; it holds no progress. |
 | `library-folder.bin` | The games folder (Slint Home). |
 | `favorites.bin` | Favorite games (Slint Home), as SHA-256 digests of their normalized images. |
 | `artwork/` | One picture for each game that a person gave one (Slint Home): `<SHA-256>.cover.png`, a small copy named by the digest of the normalized image. Deleting it removes the pictures only. |
@@ -366,11 +376,12 @@ with a cheat file. `<SHA-256>` is that of the image as played. Each capture is
 written on a thread of its own, the newest one of a slot last, and ending the
 session waits for it. A failed write sets `state_unkept` and blocks nothing.
 The files take no lock: with the same game in two windows, the last capture of
-a slot stays. `Player::next_state_slot` changes the slot during play or in a
+a slot stays. `Player::next_state_slot` or `previous_state_slot` changes the slot during play or in a
 paused game, but not while a request is pending, and a session starts at the
 slot whose file is newest. A file is read at the first load from its slot in a
-session that has not captured one there. Only a core built from the same
-sources can restore it (D31), and every check for newer progress applies as
+session that has not captured one there. A core built from other
+sources can restore it only if it lays snapshots out in the same way (D31), and
+then the result is `StateResult::LoadedOtherVersion`. Every check for newer progress applies as
 for a state of this session.
 
 A [picture](src/state_picture.rs) of 320 by 240 pixels is stored after its
@@ -380,7 +391,8 @@ loaded. The state's digest follows the image in the file, so a picture beside
 any other state is not shown. It is read when the game opens and with its
 state. A failed picture never fails the state. The point where a game ended
 last has one too, taken with `Action::Return` and removed with its state.
-`left_off_picture` reads it by the game's digest while no game is open.
+`left_off_picture` reads it while no game is open, by the digest of the game
+after any patch, and from the game's cheats folder if it was played with cheats.
 
 [Host storage](../pinch64-host/src/storage.rs) coordinates participating
 local writers. Linux locks the existing destination or uses a directory

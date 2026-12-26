@@ -15,6 +15,7 @@ use crate::{
 };
 use pinch64_core::{
     CartridgeImage, ControllerState, EepromActivity, EepromMode, GuestTime, SaveBoard,
+    SnapshotBuild,
 };
 pub use pinch64_host::PortPresence as Presence;
 use pinch64_host::cheats::{CheatFile, Cheats, LineError};
@@ -145,6 +146,9 @@ pub enum StateResult {
     Idle,
     Captured,
     Loaded,
+    /// Loaded a state that another build of the emulation core saved. The
+    /// game may not go on as it did there.
+    LoadedOtherVersion,
     /// The game is back where it was before the last load.
     Undone,
     CaptureUnavailable,
@@ -157,7 +161,7 @@ pub enum StateResult {
     DifferentPaks,
     /// The same Paks would do, once controller 1's is out, as it was then.
     TakePakOut,
-    /// The kept state is from another build of the emulation core.
+    /// The kept state is from another version, which saved states differently.
     OtherVersion,
     /// The kept state was saved with other launch hardware.
     OtherMemory,
@@ -172,7 +176,7 @@ pub enum StateResult {
 impl StateResult {
     /// Whether the game went to another point.
     fn moved(self) -> bool {
-        matches!(self, Self::Loaded | Self::Undone)
+        matches!(self, Self::Loaded | Self::LoadedOtherVersion | Self::Undone)
     }
 }
 
@@ -2111,6 +2115,10 @@ impl Player {
                     .room
                     .as_ref()
                     .is_some_and(|room| room.keeps && room.copy != Some(RoomCopy::Copying)),
+                // Only this player's window draws with them.
+                Action::SaveSettings(ref write) => {
+                    output.phase == Phase::Paused && write.is_display()
+                }
                 _ => false,
             };
             if !asked || output.pending != Pending::None {
@@ -2118,6 +2126,9 @@ impl Player {
             }
             if let (Action::CopyTogether { .. }, Some(room)) = (&action, &mut output.room) {
                 room.copy = Some(RoomCopy::Copying);
+            }
+            if matches!(action, Action::SaveSettings(_)) {
+                output.pending = Pending::SavingSettings;
             }
             return self.requests.as_ref().unwrap().send(action).is_ok();
         }
@@ -2549,6 +2560,15 @@ impl Player {
     /// states themselves stay. Refused while a request is pending, so that
     /// a capture or load keeps its slot.
     pub fn next_state_slot(&mut self) -> bool {
+        self.move_state_slot(1)
+    }
+
+    /// The same the other way, with the last slot before the first.
+    pub fn previous_state_slot(&mut self) -> bool {
+        self.move_state_slot(STATE_SLOTS - 1)
+    }
+
+    fn move_state_slot(&mut self, by: usize) -> bool {
         let mut output = self.exchange.observation();
         if !matches!(output.phase, Phase::Playing | Phase::Paused)
             || output.pending != Pending::None
@@ -2556,7 +2576,7 @@ impl Player {
         {
             return false;
         }
-        output.state_slot = (output.state_slot + 1) % STATE_SLOTS;
+        output.state_slot = (output.state_slot + by) % STATE_SLOTS;
         // The last result was the other slot's.
         output.state_result = StateResult::Idle;
         true
@@ -3734,6 +3754,8 @@ struct Active {
     /// Where the game was before the last load, or before its undo.
     undo: Option<Left>,
     undo_load: UndoLoad,
+    /// Which version saved the state that the game went on from last.
+    went_on_from: SnapshotBuild,
     /// The picture of the game at this time. After a load the window has
     /// none until the game runs.
     seen: Option<(u64, Arc<StatePicture>)>,
@@ -3931,6 +3953,7 @@ impl Active {
                 states: Default::default(),
                 undo: None,
                 undo_load: UndoLoad::Nothing,
+                went_on_from: SnapshotBuild::This,
                 seen: None,
                 left_off,
                 rewind: Default::default(),
@@ -4071,6 +4094,7 @@ impl Active {
         self.measure.go_back(None);
         self.rewind.clear();
         (self.undo, self.undo_load) = (None, UndoLoad::Nothing);
+        self.went_on_from = SnapshotBuild::This;
         self.seen = None;
         #[cfg(feature = "native-cpu")]
         self.native.restart();
@@ -4094,6 +4118,7 @@ impl Active {
             earlier: false,
             #[cfg(feature = "measure")]
             measure: Some(self.measure.point()),
+            build: SnapshotBuild::This,
         })
     }
 
@@ -4148,7 +4173,7 @@ impl Active {
         match self.enter(&state, picture) {
             Ok(before) => {
                 self.keep_undo(before, UndoLoad::Undo);
-                StateResult::Loaded
+                state.loaded()
             }
             Err(refused) => refused,
         }
@@ -4166,7 +4191,7 @@ impl Active {
         match (self.enter(&state, picture.clone()), self.undo_load) {
             (Ok(before), UndoLoad::Redo) => {
                 self.keep_undo(before, UndoLoad::Undo);
-                StateResult::Loaded
+                state.loaded()
             }
             (Ok(before), _) => {
                 self.keep_undo(before, UndoLoad::Redo);
@@ -4197,7 +4222,7 @@ impl Active {
         match self.enter(&state, picture.clone()) {
             Ok(before) => {
                 self.keep_undo(before, UndoLoad::Undo);
-                StateResult::Loaded
+                state.loaded()
             }
             Err(refused) => {
                 self.left_off = Some((at, state, picture));
@@ -4270,8 +4295,13 @@ impl Active {
         if let Some(refused) = self.refusal(state) {
             return Err(refused);
         }
-        let before = self.point().map(|state| (state, self.picture_now()));
+        let before = self.point().map(|mut before| {
+            // Redoing a load says again which version saved the state.
+            before.build = self.went_on_from;
+            (before, self.picture_now())
+        });
         self.go_to(state)?;
+        self.went_on_from = state.build;
         self.rewind.clear();
         self.seen = None;
         self.see(picture);

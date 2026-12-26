@@ -26,7 +26,7 @@ import { Typing, TypingPanel } from "typing.slint";
 export { Typing }
 import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
 export { ReportAction, ReportStep, ReportView }
-import { RoomAction, RoomBegin, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomSlow, RoomStep } from "room-panel.slint";
+import { RoomAction, RoomBegin, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomPicture, RoomSlow, RoomStep } from "room-panel.slint";
 export { RoomAction, RoomBegin, RoomMessages, RoomPanelView, RoomSlow, RoomStep }
 export { CardWarning, CopyResult, CopyStatus, GameResolution, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SystemColors, TelevisionLines, Theme }
 
@@ -133,11 +133,19 @@ export global PlayerMessages {
     pure public function state-saved(slot: int) -> string { return @tr("State saved in slot {}", slot); }
     out property <string> state-unkept: @tr("State saved until you end the game. Check the profile folder.");
     out property <string> state-lost: @tr("Couldn’t keep a state of that game. Check the profile folder.");
-    pure public function state-loaded(slot: int) -> string { return @tr("State loaded from slot {}", slot); }
+    pure public function state-loaded(slot: int, other-version: bool) -> string {
+        return other-version
+            ? @tr("State loaded from slot {}. Another version of Pinch64 saved it.", slot)
+            : @tr("State loaded from slot {}", slot);
+    }
     out property <string> away: @tr("Paused while you are in another window");
     out property <string> double-refused: @tr("Double resolution couldn’t start on this graphics card. This game uses its original resolution.");
     out property <string> left-off: @tr("Pause to continue where you left off");
-    out property <string> continued: @tr("Back where you left off");
+    pure public function continued(other-version: bool) -> string {
+        return other-version
+            ? @tr("Back where you left off in another version of Pinch64")
+            : @tr("Back where you left off");
+    }
     pure public function no-state(slot: int) -> string { return @tr("No state in slot {}", slot); }
     out property <string> state-not-saved: @tr("Couldn’t save a state now");
     out property <string> state-not-loaded: @tr("Couldn’t load a state now");
@@ -246,6 +254,9 @@ export component AppWindow inherits Window {
     callback room-action(RoomAction, string);
     // The menu of a room asks whether to restart the game.
     private property <bool> asking-restart;
+    // Its page with the picture. While the game goes on, the progress is that
+    // of the last pause.
+    private property <bool> room-picture: root.room.menu && root.screen.paused && root.progress.settings == SettingsPage.picture;
     in property <SetupView> setup;
     private property <bool> configuring: root.setup.page != SetupPage.closed;
     private property <bool> live-paks: root.setup.page == SetupPage.paks || root.setup.page == SetupPage.slot;
@@ -355,6 +366,7 @@ export component AppWindow inherits Window {
     // Newest first. Opening one is like choosing its file again.
     in property <[RecentGame]> recent-games;
     in property <RecentPicture> recent-picture;
+    private property <string> recent-picture-name: PlayerMessages.game-name(root.recent-picture.game, root.recent-picture.patch, root.recent-picture.cheats);
     // The pointer or the focus came to a recent game.
     callback look-at-recent(int);
     // After Forget, the row to focus, or -2 for Open game, which also takes
@@ -507,7 +519,9 @@ export component AppWindow inherits Window {
                 return reject;
             }
             if (root.room.menu && event.text == Key.Escape) {
-                if (root.room.losing) {
+                if (root.room-picture) {
+                    root.request(Intent.back);
+                } else if (root.room.losing) {
                     root.room-action(RoomAction.stay, "");
                 } else if (root.asking-restart) {
                     root.asking-restart = false;
@@ -754,7 +768,7 @@ export component AppWindow inherits Window {
                         width: parent.width - 16px;
                         // Beside a notice, which can be a code to compare.
                         text: root.room.waiting ? (root.screen.notice != "" ? root.screen.notice + "\n" : "")
-                                + RoomMessages.waiting(root.room.behind)
+                                + RoomMessages.waiting(root.room)
                             : root.screen.notice != "" ? root.screen.notice
                             : root.screen.rewinding != Rewinding.no ? root.rewind-text
                             : !root.screen.fast-forward ? @tr("Slow motion {}×", root.screen.slow-speed / 100)
@@ -906,12 +920,21 @@ export component AppWindow inherits Window {
                     background: #100d159e;
                     // A click beside the menu stays out of the game.
                     TouchArea { }
-                    RoomMenu {
+                    if root.room-picture : RoomPicture {
+                        width: min(stage.width - 32px, 500px);
+                        height: min(stage.height - 24px, self.content-height);
+                        screen: root.screen;
+                        preferred: root.progress.focus;
+                        enabled: root.screen.paused && !root.busy;
+                        request(intent) => { root.request(intent); }
+                    }
+                    if !root.room-picture : RoomMenu {
                         width: min(stage.width - 32px, 500px);
                         height: min(stage.height - 24px, self.content-height);
                         room: root.room;
                         asking <=> root.asking-restart;
                         return-to-gamepads: root.gamepads.return-focus;
+                        return-to-picture: root.screen.paused && root.progress.focus == Intent.picture;
                         stopped: root.screen.interrupted;
                         status: root.screen.status;
                         notice: root.screen.paused ? root.screen.notice : "";
@@ -990,14 +1013,14 @@ export component AppWindow inherits Window {
                             source: root.recent-picture.picture;
                             image-fit: contain;
                             accessible-role: image;
-                            accessible-label: root.recent-picture.left-off ? @tr("Where you left off in {}", root.recent-picture.game)
-                                : @tr("Picture of {}", root.recent-picture.game);
+                            accessible-label: root.recent-picture.left-off ? @tr("Where you left off in {}", root.recent-picture-name)
+                                : @tr("Picture of {}", root.recent-picture-name);
                         }
                         Text {
                             // Wrapped text asks for its full height otherwise.
                             min-height: 0px;
                             max-height: 3.6rem;
-                            text: root.recent-picture.game;
+                            text: root.recent-picture-name;
                             color: Theme.text;
                             horizontal-alignment: center;
                             wrap: word-wrap;

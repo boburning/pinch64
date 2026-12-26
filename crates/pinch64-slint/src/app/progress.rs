@@ -199,6 +199,14 @@ impl Progress {
         accepted
     }
 
+    /// Something else needs the menu that a page with settings covers.
+    pub fn leave_settings(&mut self) {
+        if matches!(self.page, Page::Picture | Page::Speed) {
+            self.page = Page::Menu;
+            self.focus = Intent::Resume;
+        }
+    }
+
     /// A saved setting keeps its row. Any other result is explained at the
     /// top of the menu, so return there and show it.
     pub fn row_saved(&mut self, result: Option<EditResult>) {
@@ -304,8 +312,7 @@ impl Progress {
             && matches!(self.page, Page::Picture | Page::Speed)
         {
             // The first page says why the game stopped.
-            self.page = Page::Menu;
-            self.focus = Intent::Resume;
+            self.leave_settings();
         } else if self.review.as_ref().is_some_and(|r| !r.applies(view)) {
             self.back();
         }
@@ -407,6 +414,7 @@ impl Progress {
                     StateResult::Captured if view.slot_unkept => PointStatus::CapturedUnkept,
                     StateResult::Captured => PointStatus::Captured,
                     StateResult::Loaded => PointStatus::Loaded,
+                    StateResult::LoadedOtherVersion => PointStatus::LoadedOtherVersion,
                     StateResult::Undone => PointStatus::Undone,
                     StateResult::CaptureUnavailable => PointStatus::Unavailable,
                     StateResult::SavePending => PointStatus::SavePending,
@@ -595,6 +603,11 @@ mod tests {
         };
         for (undo_load, result, shown) in [
             (UndoLoad::Undo, StateResult::Loaded, PointStatus::Loaded),
+            (
+                UndoLoad::Undo,
+                StateResult::LoadedOtherVersion,
+                PointStatus::LoadedOtherVersion,
+            ),
             (UndoLoad::Redo, StateResult::Undone, PointStatus::Undone),
         ] {
             (view.undo_load, view.state_result) = (undo_load, result);

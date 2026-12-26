@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A game played with another player through [`pinch64_room`], on the worker
-//! thread in place of an ordinary session. Both machines start alike and get
+//! A game played with others through [`pinch64_room`], on the worker
+//! thread in place of an ordinary session. All machines start alike and get
 //! the same controllers for every request, so nothing here may depend on the
 //! profile, the time of day or what this player does outside the game. Only a
-//! copy of the host's progress can come in, for both. How a player's gamepad
-//! maps to its controllers is read from its profile, outside the machines.
+//! copy of the host's progress can come in, for all. How a player's gamepad
+//! maps to its controllers and how its window draws the picture are kept in
+//! its profile, outside the machines.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -40,7 +41,8 @@ pub enum RoomSeat {
     #[default]
     Empty,
     Host,
-    Guest,
+    /// The guest who comes as the first, second or third, counted from 1.
+    Guest(usize),
 }
 
 /// This player's side of a room. Each player's own controllers, from the
@@ -50,8 +52,9 @@ pub enum RoomPlan {
         /// The addresses of this computer that a guest may reach: see
         /// [`own_addresses`](pinch64_room::own_addresses).
         addresses: Vec<IpAddr>,
+        /// The room opens once every guest named here has joined.
         ports: [RoomSeat; gamepad::PORTS],
-        /// Both players' controllers apply this many requests late, at most
+        /// Everybody's controllers apply this many requests late, at most
         /// [`MAX_DELAY`](pinch64_room::MAX_DELAY).
         delay: u32,
         /// Measure the link to the guest, and take a longer delay than that
@@ -195,22 +198,35 @@ pub struct RoomView {
     pub refused: Option<RoomProblem>,
     /// This player's ports.
     pub ports: [bool; gamepad::PORTS],
-    /// How many requests late both players' controllers apply. While the
+    /// This player hosts.
+    pub hosts: bool,
+    /// How many guests the room is for. A guest knows it with the host's terms.
+    pub guests: usize,
+    /// How many of them have their place, while the host waits. At a guest, 1
+    /// once it has its own, and only others can still be missing.
+    pub seated: usize,
+    /// How many requests late everybody's controllers apply. While the
     /// host waits, the least it can be.
     pub delay: u32,
-    /// The game stands still until the other player's controllers arrive.
+    /// The game stands still until the others' controllers arrive.
     pub waiting: bool,
-    /// What it waits for is the other player's computer, which has all it
-    /// needs. Otherwise nothing says yet whether that or the link is late.
+    /// What it waits for is another player's computer, which has all it
+    /// needs. Otherwise nothing says yet whether that or the link is late. A
+    /// guest never knows it in a room with other guests.
     pub behind: bool,
     /// About how many milliseconds a message takes to the other player and
-    /// back, once known.
+    /// back, once known. At a host, to the one that takes longest.
     pub round_trip: Option<u32>,
     /// The game did not keep its speed lately.
     pub slow: Option<Slow>,
-    /// The link to the other player is cut. The game stands still, and goes
-    /// on when the link is back or this player goes on alone.
+    /// A link of this player's is cut. The game stands still, and goes
+    /// on when the link is back or this player goes on without the other one.
     pub away: bool,
+    /// The ports of the players whose link is cut. At a guest these can be
+    /// others', while its own link is not.
+    pub away_ports: [bool; gamepad::PORTS],
+    /// The ports of the players who are gone. Their controllers rest.
+    pub gone_ports: [bool; gamepad::PORTS],
     /// The host's cheats act in the game, for both players. Known once a
     /// guest has the host's terms.
     pub cheats: bool,
@@ -222,7 +238,7 @@ pub struct RoomView {
     pub keeps: bool,
     /// The last copy of it that this player asked for.
     pub copy: Option<RoomCopy>,
-    /// The other player is gone. Its controllers rest and the game goes on.
+    /// Nobody else is left. The game goes on.
     pub departed: Option<Reason>,
     /// Who paused the game, while it is paused. Either player can resume it.
     pub paused: Option<Asked>,
@@ -242,7 +258,7 @@ pub struct RoomView {
 
 pub(super) struct Request {
     pub(super) plan: RoomPlan,
-    /// Only for the gamepad buttons this player uses in the game.
+    /// Only for the gamepad buttons and picture settings of this player.
     pub(super) profile: PathBuf,
     /// Always, except in tests on computers without Vulkan.
     pub(super) rendered: bool,
@@ -482,7 +498,57 @@ impl Machine {
     }
 }
 
-/// Meet the other player. `Err(Problem::None)` if this one gave up.
+/// Who is there in play, as a player's view tells it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Company {
+    departed: Option<Reason>,
+    away: bool,
+    away_ports: [bool; gamepad::PORTS],
+    gone_ports: [bool; gamepad::PORTS],
+}
+
+impl Company {
+    fn of(room: &Room) -> Self {
+        // The end comes last, so that all who left never show without it.
+        Self {
+            away: room.away(),
+            away_ports: room.away_ports(),
+            gone_ports: room.gone_ports(),
+            departed: room.departed(),
+        }
+    }
+
+    fn shown(view: &RoomView) -> Self {
+        Self {
+            departed: view.departed,
+            away: view.away,
+            away_ports: view.away_ports,
+            gone_ports: view.gone_ports,
+        }
+    }
+
+    /// Someone's link is cut.
+    fn cut(&self) -> bool {
+        self.away || self.away_ports.contains(&true)
+    }
+
+    fn show(self, view: &mut RoomView) {
+        view.departed = self.departed;
+        view.away = self.away;
+        view.away_ports = self.away_ports;
+        view.gone_ports = self.gone_ports;
+    }
+
+    /// The game has stopped, and nobody is waited for.
+    fn forget_cuts(view: &mut RoomView) {
+        view.waiting = false;
+        view.behind = false;
+        view.away = false;
+        view.away_ports = [false; gamepad::PORTS];
+    }
+}
+
+/// Meet the others. `Err(Problem::None)` if this one gave up.
 fn meet(
     exchange: &Exchange,
     wake: &Wake,
@@ -504,13 +570,19 @@ fn meet(
             internet,
             progress: _,
         } => {
-            let guest = ports.map(|seat| seat == RoomSeat::Guest);
+            let guests = ports.iter().map(|seat| match seat {
+                RoomSeat::Guest(guest) => *guest,
+                RoomSeat::Empty | RoomSeat::Host => 0,
+            });
+            let guests: Vec<_> = (1..=guests.max().unwrap_or(0))
+                .map(|guest| ports.map(|seat| seat == RoomSeat::Guest(guest)))
+                .collect();
             let connected = ports.map(|seat| seat != RoomSeat::Empty);
             let contract = machine.contract(connected, delay);
             let door = if nearby { Door::Nearby } else { Door::Invited };
             let saves = machine.saves();
             let progress = progressed(&saves);
-            let mut host = Offer::new(contract, guest)
+            let mut host = Offer::new(contract, &guests)
                 .and_then(|offer| offer.with_saves(saves))
                 .map(|offer| if fit_delay { offer.fitting() } else { offer })
                 .and_then(|offer| {
@@ -534,6 +606,8 @@ fn meet(
             let mut view = RoomView {
                 invite: Some(host.invite()),
                 ports: ports.map(|seat| seat == RoomSeat::Host),
+                hosts: true,
+                guests: guests.len(),
                 delay,
                 nearby: announced.is_some(),
                 cheats: machine.session.cheats().is_some(),
@@ -583,14 +657,25 @@ fn meet(
                         view.knock = None;
                         show(&view);
                     }
+                    // One more or, after one went away again, one less. The
+                    // next can already ask meanwhile.
+                    Arrival::Seated(guests) => {
+                        if guests > view.seated {
+                            view.refused = None;
+                        }
+                        view.seated = guests;
+                        view.knock.take_if(|knock| knock.admitted);
+                        show(&view);
+                    }
                     Arrival::Refused(error) => {
                         report_error!("room: {error}");
-                        view.knock = None;
+                        view.knock.take_if(|knock| knock.admitted);
                         view.refused = Some((&error).into());
                         show(&view);
                     }
                     Arrival::Joined(room) => {
                         view.invite = None;
+                        view.seated = view.guests;
                         view.delay = room.delay();
                         view.nearby = false;
                         view.refused = None;
@@ -620,7 +705,8 @@ fn meet(
                 .map_err(|error| problem(&error))?
                 .ok_or(Problem::None)?;
             let offer = guest.offer();
-            view.ports = offer.guest_ports();
+            view.ports = offer.ports();
+            view.guests = offer.guests();
             view.delay = offer.delay();
             machine.take_cheats(&offer.contract().cheats());
             view.cheats = machine.session.cheats().is_some();
@@ -631,15 +717,24 @@ fn meet(
             }
             let contract = machine.contract(offer.connected(), offer.delay());
             let mut inserted = None;
+            let mut save = false;
             let insert = |saves| {
-                view.save = progressed(&saves);
+                save = progressed(&saves);
                 let result = machine.insert(saves);
                 let ready = result.is_ok();
                 inserted = Some(result);
                 ready
             };
             let room = guest
-                .accept_unless(&contract, insert, stopped)
+                .accept_unless(
+                    &contract,
+                    insert,
+                    || {
+                        view.seated = 1;
+                        show(&view);
+                    },
+                    stopped,
+                )
                 .map_err(|error| problem(&error))?;
             match inserted {
                 Some(result) => result?,
@@ -649,7 +744,11 @@ fn meet(
                 }
                 None => {}
             }
-            Ok((room.ok_or(Problem::None)?, view))
+            let room = room.ok_or(Problem::None)?;
+            view.save = save;
+            // Another guest's link can need more than this one's.
+            view.delay = room.delay();
+            Ok((room, view))
         }
     }
 }
@@ -679,18 +778,28 @@ pub(super) fn play(
         return Err(Problem::None);
     }
     // A guest gets the host's cheats, so its own are not even read.
-    let (own, progress) = match &request.plan {
+    let (add_on, progress) = match &request.plan {
         RoomPlan::Host { progress, .. } => (add_on, progress.as_ref()),
         RoomPlan::Join(_) | RoomPlan::Knock(_) => (None, None),
     };
-    let buttons = GameButtons::load(&request.profile, game.0.sha256());
-    let mut machine = Machine::boot(game, own, progress, request.rendered)?;
+    let digest = game.0.sha256();
+    let own = Own {
+        buttons: GameButtons::load(&request.profile, digest),
+        display: GameDisplay::load(&request.profile, digest),
+    };
+    let mut machine = Machine::boot(game, add_on, progress, request.rendered)?;
     let (room, view) = meet(exchange, wake, &mut machine, request.plan)?;
-    play_in(exchange, requests, wake, &mut machine, room, view, buttons)?;
+    play_in(exchange, requests, wake, &mut machine, room, view, own)?;
     if machine.unkept() {
         return Err(Problem::Room(RoomProblem::NotKept));
     }
     Ok(())
+}
+
+/// What this player's profile keeps for the game.
+struct Own {
+    buttons: GameButtons,
+    display: GameDisplay,
 }
 
 fn play_in(
@@ -700,7 +809,7 @@ fn play_in(
     machine: &mut Machine,
     mut room: Room,
     mut view: RoomView,
-    game_buttons: GameButtons,
+    own: Own,
 ) -> Result<(), Problem> {
     let ours = view.ports;
     view.keeps = machine.together.iter().any(Option::is_some);
@@ -730,7 +839,8 @@ fn play_in(
                 }
             }),
             input_digest: wanted_input_digest(),
-            game_buttons,
+            game_buttons: own.buttons,
+            game_display: own.display,
             room: Some(view),
             ..Output::default()
         };
@@ -764,6 +874,7 @@ fn play_in(
             Ok(Action::CopyTogether { parent }) => {
                 copy(exchange, wake, machine, room.agreed(), &parent);
             }
+            Ok(Action::SaveSettings(write)) => save_settings(exchange, wake, write),
             Ok(action) => {
                 if run.asked(&action, &mut room)
                     || !run.ends(exchange, wake, machine, &mut room, &action)
@@ -831,9 +942,7 @@ fn close(
         let mut output = exchange.output.lock().unwrap();
         output.phase = Phase::Interrupted;
         if let Some(view) = &mut output.room {
-            view.waiting = false;
-            view.behind = false;
-            view.away = false;
+            Company::forget_cuts(view);
             view.paused = None;
         }
         refuse(&mut output);
@@ -861,6 +970,7 @@ fn stopped(
             Ok(Action::CopyTogether { parent }) => {
                 copy(exchange, wake, machine, agreed, &parent);
             }
+            Ok(Action::SaveSettings(write)) => save_settings(exchange, wake, write),
             // A pause can have been asked for before the player saw this.
             Ok(Action::Pause | Action::Resume | Action::Restart | Action::GoOnAlone) => {}
             Ok(action) => {
@@ -943,6 +1053,13 @@ fn copy(exchange: &Exchange, wake: &Wake, machine: &mut Machine, agreed: u32, pa
     if let Some(view) = &mut exchange.output.lock().unwrap().room {
         view.copy = Some(copied.map_or(RoomCopy::Failed, RoomCopy::Copied));
     }
+    wake();
+}
+
+/// The other player can have resumed the game since this one asked.
+fn save_settings(exchange: &Exchange, wake: &Wake, write: SettingsWrite) {
+    let completion = write.save();
+    exchange.output.lock().unwrap().settings = Some(completion);
     wake();
 }
 
@@ -1048,20 +1165,19 @@ impl Run {
         };
         self.mixer.clear(&exchange.audio);
         let health = self.mixer.health;
-        let show = |(departed, away)| {
+        let show = |company: Company| {
             let mut output = exchange.output.lock().unwrap();
             output.phase = Phase::Paused;
             output.audio_health = health;
             if let Some(view) = &mut output.room {
                 view.paused = Some(asked);
-                view.departed = departed;
-                view.away = away;
+                company.show(view);
             }
             drop(output);
             wake();
         };
-        let mut link = (room.departed(), room.away());
-        show(link);
+        let mut company = Company::of(room);
+        show(company);
         let mut tried = Instant::now();
         // The other player can resume the game while this one's end fails. It
         // stands again then.
@@ -1089,6 +1205,7 @@ impl Run {
                 Ok(Action::CopyTogether { parent }) => {
                     copy(exchange, wake, machine, room.agreed(), &parent);
                 }
+                Ok(Action::SaveSettings(write)) => save_settings(exchange, wake, write),
                 Ok(action) => {
                     if self.ends(exchange, wake, machine, room, &action) {
                         return Stand::Ended;
@@ -1098,10 +1215,10 @@ impl Run {
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Stand::Ended,
             }
-            let now = (room.departed(), room.away());
-            if now != link {
-                link = now;
-                show(link);
+            let now = Company::of(room);
+            if now != company {
+                company = now;
+                show(company);
             }
         }
         {
@@ -1209,9 +1326,7 @@ impl Run {
             output.phase = Phase::Interrupted;
             output.problem = Problem::Room(RoomProblem::Parted);
             if let Some(view) = &mut output.room {
-                view.waiting = false;
-                view.behind = false;
-                view.away = false;
+                Company::forget_cuts(view);
             }
             drop(output);
             wake();
@@ -1300,8 +1415,7 @@ impl Run {
             if let Some(view) = &mut output.room {
                 view.waiting = false;
                 view.behind = false;
-                view.away = room.away();
-                view.departed = departed;
+                Company::of(room).show(view);
                 if let Some(judged) = judged {
                     view.slow = judged.slow;
                     view.round_trip = judged.round_trip.map(|it| it.as_millis() as u32);
@@ -1350,12 +1464,14 @@ impl Run {
         let mut told = None;
         // When the progress was last written, or could not be.
         let mut kept: Option<Instant> = None;
-        // A pause can have shown it already.
-        let mut shown = {
+        // A pause can have shown a cut already. A guest waits for its host,
+        // which can itself wait for another one.
+        let (mut company, direct) = {
             let output = exchange.output.lock().unwrap();
-            output.room.as_ref().is_some_and(|view| view.away)
+            let view = output.room.as_ref().expect("a room is played in");
+            (Company::shown(view), view.hosts || view.guests == 1)
         };
-        let mut cut = shown;
+        let mut cut = company.cut();
         loop {
             if let Some(ports) = room.take(LOOK) {
                 if cut {
@@ -1375,6 +1491,7 @@ impl Run {
                 Ok(Action::CopyTogether { parent }) => {
                     copy(exchange, wake, machine, room.agreed(), &parent);
                 }
+                Ok(Action::SaveSettings(write)) => save_settings(exchange, wake, write),
                 Ok(action) if self.asked(&action, room) => {}
                 Ok(action) => {
                     if self.ends(exchange, wake, machine, room, &action) {
@@ -1384,7 +1501,7 @@ impl Run {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => return None,
             }
-            let behind = room.flushed();
+            let behind = direct && room.flushed();
             let noticed = since.elapsed() >= NOTICED_WAIT;
             if noticed && kept.is_none_or(|at| machine.unkept() && at.elapsed() >= RETRY) {
                 keep(exchange, wake, machine, room.agreed());
@@ -1398,12 +1515,12 @@ impl Run {
                 }
                 wake();
             }
-            let away = room.away();
-            if away != shown {
-                shown = away;
-                cut = true;
+            let now = Company::of(room);
+            if now != company {
+                cut |= now.cut();
+                company = now;
                 if let Some(view) = &mut exchange.output.lock().unwrap().room {
-                    view.away = away;
+                    company.show(view);
                 }
                 wake();
             }
@@ -1443,7 +1560,7 @@ mod tests {
         let image = CartridgeImage::from_bytes(crate::guest::rom(code)).unwrap();
         let mut machine = Machine::boot((image, None), None, None, false).unwrap();
         let contract = machine.contract([true, true, false, false], 0);
-        let offer = Offer::new(contract.clone(), [false, true, false, false]).unwrap();
+        let offer = Offer::new(contract.clone(), &[[false, true, false, false]]).unwrap();
         let here = [Ipv4Addr::LOCALHOST.into()];
         let mut host = Host::open(&here, 0, offer, Door::Invited).unwrap();
         let invite = host.invite();

@@ -2,7 +2,7 @@
 
 //! Quick save and load of the game's state, from the bound
 //! keys (F2 and F1 by default) or Back with a bumper, and the next slot,
-//! from F3 or Back with the left face button. A save during play
+//! from F3 (Shift+F3 for the one before) or Back with the left face button. A save during play
 //! keeps playing. A load from play pauses, loads and resumes, with the
 //! pause menu hidden meanwhile. Continuing from where the game ended last
 //! is such a load that starts on the pause menu.
@@ -46,6 +46,8 @@ pub(super) struct QuickRun {
     resumes: bool,
     /// The primary pad was already missing, with pause on disconnect on.
     primary_missing: bool,
+    /// The state came from another version, noted before a resume clears it.
+    other_version: bool,
     stage: Stage,
 }
 
@@ -56,6 +58,7 @@ impl QuickRun {
             kind: Kind::Load,
             resumes: true,
             primary_missing: false,
+            other_version: false,
             stage: Stage::Acting,
         }
     }
@@ -138,7 +141,9 @@ impl QuickRun {
                 {
                     Next::Saved
                 }
-                (StateResult::Loaded, _) if self.kind != Kind::Save => {
+                (StateResult::Loaded | StateResult::LoadedOtherVersion, _)
+                    if self.kind != Kind::Save =>
+                {
                     if self.resumes && view.primary_missing && !self.primary_missing {
                         Next::LoadedPadLost
                     } else {
@@ -214,6 +219,7 @@ impl Start {
             kind,
             resumes: load && (playing || kind == Kind::Continue),
             primary_missing: self.primary_missing,
+            other_version: false,
             stage,
         })
     }
@@ -273,10 +279,21 @@ impl super::Desktop {
             return;
         }
         let text = ui.global::<PlayerMessages>();
-        let stage = |stage| Some(QuickRun { stage, ..run });
+        // An earlier load's result can still show until this one starts.
+        let other_version = run.other_version
+            || run.stage == Stage::Acting
+                && self.view.pending == Pending::None
+                && self.view.state_result == StateResult::LoadedOtherVersion;
+        let stage = |stage| {
+            Some(QuickRun {
+                stage,
+                other_version,
+                ..run
+            })
+        };
         let loaded = match run.kind {
-            Kind::Continue => text.get_continued(),
-            _ => text.invoke_state_loaded(self.state_slot()),
+            Kind::Continue => text.invoke_continued(other_version),
+            _ => text.invoke_state_loaded(self.state_slot(), other_version),
         };
         match run.next(View::from(&self.view)) {
             Next::Wait => self.quick = Some(run),
@@ -303,10 +320,18 @@ impl super::Desktop {
         }
     }
 
-    /// Go on to the next state slot and name it. A quick load under way
-    /// keeps its slot between its steps.
-    pub(super) fn next_slot(&mut self, ui: &AppWindow) -> bool {
-        if self.quick.is_some() || !self.player.next_state_slot() {
+    /// Go to the next state slot, or back to the one before, and name it. A
+    /// quick load under way keeps its slot between its steps.
+    pub(super) fn change_slot(&mut self, ui: &AppWindow, back: bool) -> bool {
+        if self.quick.is_some() {
+            return false;
+        }
+        let changed = if back {
+            self.player.previous_state_slot()
+        } else {
+            self.player.next_state_slot()
+        };
+        if !changed {
             return false;
         }
         // This look can bring news, such as a state that was not written,
@@ -436,6 +461,7 @@ mod tests {
             kind,
             resumes,
             primary_missing: false,
+            other_version: false,
             stage,
         }
     }
@@ -525,6 +551,8 @@ mod tests {
         assert!(matches!(loading.first_action(), Action::Continue));
         assert!(loading.hides_menu());
         assert_eq!(loading.next(view(Paused, None, Loaded)), Next::Loaded);
+        let other = view(Paused, None, StateResult::LoadedOtherVersion);
+        assert_eq!(loading.next(other), Next::Loaded);
         let refused = view(Paused, None, ProtectProgress);
         assert_eq!(loading.next(refused), Next::Explain);
         let resuming = run(Kind::Continue, true, Stage::Resuming);

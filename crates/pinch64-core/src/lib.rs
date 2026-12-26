@@ -85,7 +85,7 @@ pub use reference::RdpDrawProgress;
 pub use reference::flat;
 #[cfg(feature = "flat-runtime")]
 pub use rsp_divider::{Divider, RECIPROCAL, RECIPROCAL_SQUARE_ROOT};
-pub use snapshot::schema as snapshot_schema;
+pub use snapshot::{SnapshotBuild, schema as snapshot_schema};
 
 pub use disk_drive::{DiskDriveIpl, DiskDriveIplError, IPL_BYTES as DISK_DRIVE_IPL_BYTES};
 pub use disk_image::{

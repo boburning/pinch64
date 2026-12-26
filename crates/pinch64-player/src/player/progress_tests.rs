@@ -3,6 +3,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 use crate::guest;
 
 use super::*;
@@ -88,6 +90,7 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         progress,
         states: Default::default(),
         undo: None,
+        went_on_from: SnapshotBuild::This,
         undo_load: UndoLoad::Nothing,
         seen: None,
         left_off,
@@ -1860,6 +1863,164 @@ fn a_state_outlasts_its_session_and_the_cheats_it_was_saved_with() {
     }
 }
 
+/// The file as a core with another digest at `at` in its snapshot's header
+/// writes it: of the sources at 20, or of the layout at 52.
+fn from_another_core(file: &[u8], at: usize) -> Vec<u8> {
+    let mut file = file.to_vec();
+    let find = |file: &[u8], tag: &[u8]| {
+        let mut windows = file.windows(tag.len());
+        windows.position(|window| window == tag).unwrap()
+    };
+    let core = find(&file, b"pinch64/snapshot/");
+    file[core + at] ^= 1;
+    let end = file.len() - 4;
+    let trailer = crc32fast::hash(&file[core..end]).to_le_bytes();
+    file[end..].copy_from_slice(&trailer);
+    // The host's header binds the core's trailer.
+    let host = find(&file, b"pinch64/cartridge-snapshot/");
+    let covered = [&file[host..core - 32], &trailer].concat();
+    file[core - 32..core].copy_from_slice(&Sha256::digest(covered));
+    let digest = pinch64_host::sha256_hex(&file[7 + 64..]);
+    file[7..7 + 64].copy_from_slice(digest.as_bytes());
+    file
+}
+
+#[test]
+fn a_state_from_another_version_says_so_and_can_be_undone() {
+    let scratch = Scratch::new("kept-version");
+    let digest = |active: &Active| active.session.machine().state_digest();
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    step(&mut active);
+    let saved = digest(&active);
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    drop(active);
+    let file = kept_state(&scratch.0);
+    let other = from_another_core(&fs::read(&file).unwrap(), 20);
+    fs::write(&file, &other).unwrap();
+
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let opened = digest(&active);
+    // Again too, when it is no longer read from the file
+    for _ in 0..2 {
+        assert_eq!(active.load_state(0), StateResult::LoadedOtherVersion);
+        assert_eq!(digest(&active), saved);
+        assert_eq!(active.undo_load(), StateResult::Undone);
+        assert_eq!(digest(&active), opened);
+        assert_eq!(active.undo_load(), StateResult::LoadedOtherVersion);
+        assert_eq!(active.undo_load(), StateResult::Undone);
+    }
+    assert!(fs::read(&file).unwrap() == other);
+    // A state saved from there is this version's.
+    assert_eq!(active.load_state(0), StateResult::LoadedOtherVersion);
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    assert_eq!(active.load_state(0), StateResult::Loaded);
+    drop(active);
+
+    // Where the game ended works the same way.
+    let end = file.with_file_name(format!(
+        "{}-end.state",
+        file.file_stem().unwrap().to_str().unwrap()
+    ));
+    fs::write(end, other).unwrap();
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    assert!(active.continues_from().is_some());
+    assert_eq!(active.continue_game(), StateResult::LoadedOtherVersion);
+    assert_eq!(digest(&active), saved);
+}
+
+/// Every file in the profile's folders for ordinary progress and for states.
+/// Lock files hold nothing, and Windows lets nobody read one in use.
+fn kept_files(profile: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut folders = ["saves", "paks", "states"]
+        .map(|name| profile.join(name))
+        .to_vec();
+    let mut files = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_none_or(|extension| extension != "lock") {
+                files.push((path.clone(), fs::read(path).unwrap()));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+#[test]
+fn a_state_from_another_version_cannot_replace_newer_progress() {
+    use pinch64_host::Accessory::ControllerPak;
+    type Play = fn(&mut Active);
+    let on_cartridge: Play = |active| {
+        let save = vec![0x31; FLASH_BYTES].into_boxed_slice();
+        active.session.reset_with_save(save).unwrap();
+    };
+    let on_pak: Play = |active| {
+        let card = pinch64_host::new_controller_pak(7);
+        let card = Some(ControllerPak(card));
+        active.session.reset_with_accessory(card);
+    };
+    for (label, play, expected) in [
+        ("cartridge", on_cartridge, StateResult::ProtectProgress),
+        ("pak", on_pak, StateResult::ProtectControllerPak),
+    ] {
+        let scratch = Scratch::new(&format!("update-{label}"));
+        let profile = &scratch.0;
+        crate::progress::create_card(profile, 42).unwrap();
+        let open = || {
+            let mut fitted = Fitted::default();
+            fitted.paks[0] = PakChoice::Controller;
+            fitted.cards[0] = Some(0);
+            boot_with(profile, "count.z64", counting_game(), fitted)
+        };
+        let mut active = open();
+        let save = vec![0x30; FLASH_BYTES].into_boxed_slice();
+        active.session.reset_with_save(save).unwrap();
+        step(&mut active);
+        assert_eq!(active.capture_state(0), StateResult::Captured);
+        active.keep_end();
+        drop(active);
+        let states: Vec<_> = fs::read_dir(profile.join("states"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(states.len(), 2);
+        for state in states {
+            let other = from_another_core(&fs::read(&state).unwrap(), 20);
+            fs::write(state, other).unwrap();
+        }
+        // Without newer progress, this version takes both.
+        assert_eq!(open().load_state(0), StateResult::LoadedOtherVersion);
+        assert_eq!(open().continue_game(), StateResult::LoadedOtherVersion);
+
+        let before = kept_files(profile);
+        let mut active = open();
+        play(&mut active);
+        step(&mut active);
+        drop(active);
+        let newer = kept_files(profile);
+        assert!(newer.len() > before.len(), "{label}: an earlier copy");
+
+        let mut active = open();
+        step(&mut active);
+        let digest = active.session.machine().state_digest();
+        for _ in 0..2 {
+            assert_eq!(active.load_state(0), expected);
+            assert_eq!(active.continue_game(), expected);
+            assert_eq!(active.undo_load(), StateResult::LoadFailed);
+        }
+        assert_eq!(active.session.machine().state_digest(), digest);
+        assert!(kept_files(profile) == newer);
+        // Play goes on and ends, and still nothing older is written.
+        step(&mut active);
+        assert!(active.prepare_return(false));
+        drop(active);
+        assert!(kept_files(profile) == newer);
+    }
+}
+
 #[test]
 fn a_kept_state_that_does_not_fit_changes_nothing() {
     let scratch = Scratch::new("kept-refusal");
@@ -1902,6 +2063,11 @@ fn a_kept_state_that_does_not_fit_changes_nothing() {
     let digest = pinch64_host::sha256_hex(&other[7 + 64..]);
     other[7..7 + 64].copy_from_slice(digest.as_bytes());
     refused(&mut active, StateResult::OtherVersion, &other);
+    refused(
+        &mut active,
+        StateResult::OtherVersion,
+        &from_another_core(&good, 52),
+    );
 
     // Newer progress in the game's own save. The file itself is fine.
     let mut save = vec![0xff; FLASH_BYTES];
@@ -2300,6 +2466,11 @@ fn a_game_changes_its_state_slot() {
         let view = player.observe(false);
         assert_eq!((view.phase, view.state_slot), (Phase::Playing, slot));
     }
+    // Back from the first to the last, and down to the first again.
+    for slot in (0..STATE_SLOTS).rev() {
+        assert!(player.previous_state_slot());
+        assert_eq!(player.observe(false).state_slot, slot);
+    }
     // A file where the folder belongs, so slot 1 can't be written.
     let states = scratch.0.join("states");
     fs::write(&states, b"").unwrap();
@@ -2309,6 +2480,7 @@ fn a_game_changes_its_state_slot() {
     // A real capture can finish before the next line runs.
     player.exchange.observation().pending = Pending::CapturingState;
     assert!(!player.next_state_slot(), "still saving");
+    assert!(!player.previous_state_slot(), "still saving");
     player.exchange.observation().pending = Pending::None;
     assert!(player.request(Action::CaptureState));
     let failed = wait_for(&mut player, &|view| idle(view) && view.state_unkept != 0);
@@ -2615,7 +2787,7 @@ fn a_game_keeps_a_picture_of_where_it_ended() {
     };
     let mut active = waiting_game(&scratch.0);
     let game = active.session.cartridge_sha256();
-    let kept = || color(crate::left_off_picture(&scratch.0, &game));
+    let kept = || color(crate::left_off_picture(&scratch.0, &game, false));
     assert_eq!(kept(), None);
     step(&mut active);
     active.see(shown(red));
@@ -2748,7 +2920,7 @@ fn the_pause_menu_offers_where_the_game_ended() {
     assert!(player.request_with(end, StatePicture::new(1, 1, red.to_vec())));
     wait_for(&mut player, &|view| view.phase == Phase::Home);
     assert!(file.exists());
-    let picture = crate::left_off_picture(&scratch.0, &game).unwrap();
+    let picture = crate::left_off_picture(&scratch.0, &game, false).unwrap();
     assert_eq!(picture.rgba().first_chunk(), Some(&red));
     player.finish().unwrap();
 

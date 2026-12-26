@@ -726,7 +726,7 @@ Make three inexpensive directional corrections before implementation hardens:
    switching remains. It does not prohibit qualified interpretation/JIT tiering.
 
 Preserve D31: persisted machine snapshots are currently bound to a core
-build/feature fingerprint. Continuing a compatible snapshot with generated
+build/feature fingerprint, or for the player's own states to a layout fingerprint. Continuing a compatible snapshot with generated
 artifacts absent is required; arbitrary cross-build or cross-platform snapshot
 portability is not delivered by this strategy.
 

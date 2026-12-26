@@ -353,18 +353,44 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
         }
     }
     // The question comes into sight, though the focus stays on a button
-    // further down.
-    ui.set_room(RoomPanelView {
-        note: ui.global::<crate::RoomMessages>().get_refused_differs(),
-        code: "123 456".into(),
-        ..ui.get_room()
-    });
-    draw(ui);
-    let code = ElementHandle::find_by_accessible_label(ui, "123 456")
-        .next()
-        .unwrap();
-    let top = code.absolute_position().y;
-    assert!(top > 0. && top + code.size().height <= height, "{top}");
+    // further down, and before it can be answered. The page can have come to
+    // rest or still scroll to that button.
+    let hosting = ui.get_room();
+    for rested in [false, true] {
+        ui.set_room(RoomPanelView::default());
+        draw(ui);
+        ui.set_room(hosting.clone());
+        for _ in 0..if rested { 3 } else { 1 } {
+            draw(ui);
+        }
+        ui.set_room(RoomPanelView {
+            note: ui.global::<crate::RoomMessages>().get_refused_differs(),
+            code: "123 456".into(),
+            ..hosting.clone()
+        });
+        let in_sight = || {
+            let code = ElementHandle::find_by_accessible_label(ui, "123 456").next();
+            code.is_some_and(|code| {
+                let top = code.absolute_position().y;
+                top > 0. && top + code.size().height <= height
+            })
+        };
+        // Below what is visible, there is no button to find.
+        let answer = label("Let them in", "Lét· thém·· îñ·");
+        let enabled = || {
+            let button = ElementHandle::find_by_accessible_label(ui, &answer).next();
+            button.map(|button| button.accessible_enabled().unwrap())
+        };
+        let mut seen = 0;
+        for _ in 0..5 {
+            draw(ui);
+            seen += u32::from(in_sight());
+            assert!(enabled() != Some(true) || seen > 1);
+        }
+        assert!(enabled() != Some(false) && in_sight());
+        // At once if nothing else moves the page.
+        assert!(!rested || seen == 5, "{seen}");
+    }
     ui.set_screen(Screen {
         playing: true,
         ..Default::default()

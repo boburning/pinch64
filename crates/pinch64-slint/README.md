@@ -111,7 +111,7 @@ start it from there once you have moved `Pinch64-profile`,
 `pinch64-portable.txt` and your own files to the same places in it. To go back,
 make another backup and do the same with a newly extracted old version: an older
 one may keep fewer earlier versions of your saves. Saves and settings stay, but
-a save state may not load in another version. If the old version doesn't accept
+a save state [may not load](#states-from-another-version) in another version. If the old version doesn't accept
 something from the new one, use the backup, which has the progress from before
 the update.
 
@@ -179,14 +179,16 @@ nor the other games. A game counts as there until its check says
 otherwise. Opening a game from a drive that does not answer still waits
 for the system to give up, like any other open. The list is `recent.bin`
 in the profile. It holds file paths, also of patches and cheat files, and the SHA-256 of
-each game before any patch. Deleting it removes only the list, never saves
+each game before and after any patch. Deleting it removes only the list, never saves
 or settings. A list written on another operating system is ignored and replaced by the next game.
 
 If the window has room beside the list, Home shows the picture of the latest
 game: your own, or **Where you left off**, as in the games folder below. Point
 at another game, or move to it with the keyboard or a gamepad, to see its
-picture. A game listed with a patch or a cheat file shows none, and neither
-does an archive with several games. Home reads the pictures again when you
+picture. With a cheat file, that is where you left off with cheats. With a
+patch, it is only where you left off in the patched game. An older entry with a
+patch shows that after you play it again. An archive with several games shows
+none, unless you play it with a patch. Home reads the pictures again when you
 return from a game or from the games folder.
 
 When a recent game is missing, Home looks for it in your games folder by
@@ -245,7 +247,8 @@ game as the window showed it at the last ending that Pinch64 kept for
 **Continue where you left off**. [Manage progress](#manage-progress) says which
 endings those are. The picture can stay when an update or newer saves prevent
 continuing. Your own picture takes its place, and removing that one brings it
-back. A game opened with a cheat file or a patch leaves no picture here.
+back. A game opened with a cheat file or a patch leaves no picture here, only
+on Home.
 
 Pinch64 checks the folder in the background each time you open this
 panel, and stops when you leave it. A search for a missing recent game
@@ -482,6 +485,7 @@ These are the defaults.
 | Quick save | F2 |
 | Quick load | F1 |
 | Next state slot | F3 |
+| Previous state slot | Shift+F3 |
 | Screenshot | F10 |
 | Fullscreen | F11 or Alt+Enter |
 | Frame advance | F9 |
@@ -510,7 +514,8 @@ release it. Only Shift toggles a speed; Tab or F8 with Ctrl, Alt or another
 modifier does nothing during play. The Keyboard panel can move fast-forward,
 slow motion and rewind to other keys, and quick save, quick load, the next state slot,
 frame advance, screenshot, fullscreen, the GameShark button and the volume keys
-to other function keys. Escape and Alt+Enter stay fixed. Choosing a key another
+to other function keys. Shift with the key for the next state slot always goes
+to the previous one. Escape and Alt+Enter stay fixed. Choosing a key another
 control has swaps them, unless that control can't use the other key: a hotkey
 can only be F1 to F12, because the pause menu uses Tab, \` and punctuation for
 navigation or typing. The keys named in this guide are the defaults.
@@ -762,10 +767,10 @@ controller's toggles. **Make every button ordinary again** clears both.
 
 ## Play with another player
 
-Up to four people can play one game from two computers on the same network, or
-[over the internet](#host-over-the-internet).
-Both computers need the same game file and the same Pinch64 download. For a
-game with a BPS patch, both choose the patch in place of the game, then the
+Up to four people can play one game from two to four computers on the same
+network, or [over the internet](#host-over-the-internet).
+Every computer needs the same game file and the same Pinch64 download. For a
+game with a BPS patch, all choose the patch in place of the game, then the
 game it is for. The patch must be the same file too.
 
 1. One player chooses **Play with another player…** on Home, then **Host a
@@ -786,7 +791,7 @@ If the game does not show up, use an invitation. The host chooses **Copy
 invitation** and sends it, for example in a message, and the other player
 chooses **Paste invitation** and **Join a game…**. No code is needed.
 Whoever has the invitation can join while the host waits, so send it only to
-the other player. Every room has a new one.
+those you play with. Every room has a new one.
 
 Before **Host a game…**, the host can set **Players on this computer** and
 **Players on the other computer**, up to four in all. The host's players come
@@ -795,6 +800,15 @@ says at its start which players are on this computer, and the pause menu keeps
 it. On each computer, the first player uses the keyboard and gamepad of
 controller 1, the second the gamepad of controller 2, and so on. The
 controller of a player without a gamepad rests.
+
+With **Other computers** the host lets two or three computers join, and one
+player plays on each of them. If two people share one of the computers, host
+the game there. All use the same invitation, or ask one after the other to be
+let in, and become players in the order in which they join. The host sees how
+many are here, and the game starts for all once everyone is. Until then,
+whoever leaves makes room for another one. The host's computer passes on what
+everybody presses, so choose the one with the best connection.
+[What differs with three or four computers](#three-or-four-computers) is below.
 
 The first gamepad belongs to controller 1. If the first player uses the
 keyboard and the second one the only gamepad, pause the game and choose
@@ -829,7 +843,7 @@ With the last two, new progress replaces that of the last game together, as
 soon as the game saves. A game with cheats keeps its progress apart from one
 without, and starts it as a copy of that. Damaged progress is not replaced
 but moved to a `damaged` folder beside it in the profile's `together` folder.
-The other computer gets a copy of what the game starts from once the game,
+Every other computer gets a copy of what the game starts from once the game,
 patch and download agree, uses it for that game only and does not store it.
 If the host's computer can't write the progress, for example because its disk
 is full, the last progress that it wrote stays, and the game and its menu say
@@ -862,6 +876,12 @@ rewind and the GameShark button do not work here. Screenshots, fullscreen and th
 keys do. If the connection stalls, the game waits for the other computer. If
 its players leave, you can keep playing, and their controllers rest.
 
+While the game is paused, **Picture…** changes how this computer alone draws
+it. The page has the choices of the [pause menu](#controls) of a game alone,
+also for this game only, except **Game resolution**: a game together is always
+drawn at its original one. The page closes when someone goes on with the game,
+and when the menu has news, such as a lost connection.
+
 If the connection is lost for more than five seconds, **Connection lost**
 comes up on both computers. The game stands still and goes on by itself, where
 it stopped, soon after they reach each other again. **Keep waiting** closes
@@ -880,7 +900,7 @@ computer in time. On a slow connection, measured before the game starts, that
 is longer. It does not change during a game. The pause menu says how much it
 is, and how long the connection takes to the other computer and back.
 
-The two games run in step, so the slower side sets the speed. If the game ran
+The games run in step, so the slowest computer sets the speed. If the game ran
 below 95% of its speed in the last seconds, the pause menu says so, and whether
 this computer, the other one, both or the connection is too slow. If Pinch64
 can't tell, it says that instead. When the game stands still because the other
@@ -894,6 +914,27 @@ computer, also those of a VPN, and the other computer tries them in turn. It
 has to reach only one. The host's firewall must let
 Pinch64 receive UDP, and so must the other player's to find a game; allow it
 when Windows asks.
+
+### Three or four computers
+
+Everything above holds, with these differences:
+
+- Anyone can pause, resume or restart the game for everyone.
+- When a player leaves, the others keep playing and are told who is gone. That
+  controller rests, and the player can't come back into this game.
+- When the connection to one player is lost, everybody waits and sees whose it
+  is. **Connection lost** comes up for that player and for the host. Only the
+  host can choose **Play on without them** for the others. That gives up
+  everyone whose connection is lost at that moment.
+- When the host leaves, the others can only play on alone, each without the
+  rest. When only its connection is lost, they can also wait for it.
+- If one game no longer matches, it stops for everyone.
+- The host's pause menu tells how long the slowest connection takes, and
+  everybody else's how long the one to the host does.
+
+On December 26, 2026, four players joined, paused, lost and regained a
+connection and left on four simulated computers. Three or four physical
+computers were not tried yet.
 
 ### Host over the internet
 
@@ -1129,8 +1170,8 @@ Open **Game progress…** while paused. **Save state** keeps the exact point you
 are at, and **Load state** returns to it, also after you ended the game or
 closed Pinch64. Each game has five slots for states. **State slot** shows the
 current one and when its state was saved, and choosing it goes on to the next
-slot. F3 does that during play and on the pause menu's first page, and a
-notice names the slot. Saving and loading use the current slot. If a state
+slot. F3 does that during play and on the pause menu's first page, and
+Shift+F3 goes back to the previous slot. A notice names the slot. Saving and loading use the current slot. If a state
 couldn't be written, the row says that it lasts only until you end the game.
 
 Beside the page's title is a picture of the game as the window showed it when the
@@ -1146,7 +1187,7 @@ before you try again. Waiting on the pause menu won't advance the save.
 Ending the game or closing the window can still interrupt it.
 
 A game opens at the slot saved last, going by the dates of the files.
-If an update leaves you unable to load that state, the slot stays selected.
+If an update leaves you unable to [load that state](#states-from-another-version), the slot stays selected.
 To keep the old state, choose **State slot** until you find an **Empty**
 slot, then choose **Save state**. If all five are full, save in the game
 until you're ready to replace a state.
@@ -1181,10 +1222,11 @@ If the game has already run for a minute, even a short visit can replace
 the point when you quit.
 
 **Continue where you left off** appears only when the point can load. An
-update that changes the emulation core, newer saves or different Paks or
-cards can prevent this. If controller 1 had no Pak at that point and has one
-now, it still appears, and the player asks you to [remove the
-Pak](#change-a-pak-during-play) first. Put the Pak back after you continue. Pinch64 keeps no new point if the game stopped by
+update that changes what a state holds, newer saves or different Paks or
+cards can prevent this. If the only change is a Rumble Pak or Controller Pak
+where controller 1 had none, it still appears, and the player asks you to
+[remove the Pak](#change-a-pak-during-play) first. Put the Pak back after you
+continue. Pinch64 keeps no new point if the game stopped by
 itself, ended during a save, or ended with saves that couldn't be written.
 **Undo load state** also takes a continue back.
 
@@ -1194,9 +1236,8 @@ takes that back. Only the last load can be undone. It uses none of the slots,
 and ends with the game or with **Restart game…**. It is refused like a load
 if you have saved in the game since.
 
-Save in the game too for progress you want to keep. A state works only in the
-Pinch64 version that saved it, or one with the same emulation core, and
-updates usually change that. A load can also be refused if it would overwrite
+Save in the game too for progress you want to keep, because a state [may not
+load after an update](#states-from-another-version). A load can also be refused if it would overwrite
 newer progress, so after you save in the game, save a new state. To load a
 state, use the same cards, Paks and Game Boy cartridges on the same
 controllers, the same console memory, and **Open buffered…** if you used it. If
@@ -1215,6 +1256,20 @@ Do not load one from somebody else: a changed file can crash Pinch64. If a
 state can't be written, Pinch64 says so and it lasts until you end the game.
 Closing the window in the first moment after saving leaves no time to say so,
 and neither does ending a game started with `--exit-after-game`.
+
+### States from another version
+
+A state holds the whole console. It loads in another version of Pinch64 only if
+that version stores the console in the same way, which many updates leave alone.
+Pinch64 then says that another version saved the state. The emulated console may have
+changed in between, so if the game goes wrong, choose **Undo load state** and go
+on from the game's own save. If a version stores the console differently, it
+refuses the state and your current game stays as it is. No version promises to
+load older states, so before you update, save in the game too. Versions up to
+Preview 16 load only states of the same emulation core, and later ones don't
+load theirs.
+
+### Save problems
 
 If the pause menu says **Check saves**, choose **Review save problem…**.
 Read the file names and advice for each problem. Use Up and Down to

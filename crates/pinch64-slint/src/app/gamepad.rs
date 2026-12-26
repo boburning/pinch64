@@ -608,7 +608,7 @@ impl Editor {
         match cmd.action {
             Action::Back => self.back(player),
             Action::TogglePause => player.set_pause_on_disconnect(!now.pause),
-            // A room saves nothing in the profile.
+            // A room saves only picture settings in the profile.
             Action::Edit if observation.room.is_some() => {
                 self.selected = None;
                 self.view.status = Status::NotTogether;
