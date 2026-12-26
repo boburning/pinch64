@@ -796,16 +796,17 @@ uninstaller preserves user progress by default and offers data deletion separate
 | Adoption, upgrade and recovery | Copy an existing profile deliberately, preserve the original, update a declared real package pair and reuse applicable interruption/recovery checks. Retain mode and newest progress through binary recovery or explicit incompatibility. Verify documented backup and removal behavior with disposable copies. |
 | Clean host and scope | Run as an ordinary user outside development paths, with runtime/driver prerequisites recorded and Windows runtime deployment checked without relying on a developer installation. Retain exact package identities, observations and untested limits; documentation or a parsed flag alone does not qualify portability. |
 
-**Player guide.** Since December 25, 2026, the guide that ships with the packages
-describes portable mode. The owner dropped the start on a clean Windows computer
-as a condition. Two more Windows package checks are open and don't hold the guide
-back either: insufficient space, and an ordinary profile in use beside a portable
-one. Leaving these two out was proposed and reviewed in
-[#2041](https://github.com/boburning/pinch64/pull/2041), not decided by the owner.
-On Linux both passed ([full disk](https://github.com/boburning/pinch64/issues/41#issuecomment-8041096512),
-[ordinary profile](https://github.com/boburning/pinch64/issues/41#issuecomment-8044189796)).
-Keep all three listed as untested in the guide until they are done.
-A download labelled Portable still needs the whole table.
+**Player guide.** [#2041](https://github.com/boburning/pinch64/pull/2041)
+added portable mode to the guide. The owner dropped the clean Windows start
+as a condition for the guide. The PR proposed and reviewed publishing the
+instructions while two more Windows checks were open.
+[Ordinary and portable profiles](https://github.com/boburning/pinch64/issues/41#issuecomment-8086884248)
+kept separate progress on Windows Preview 15. Use deliberate pause and resume
+when switching windows until keyboard control on automatic return is verified.
+Keep insufficient space on Windows and the clean Windows start listed as untested.
+Linux passed the [full disk](https://github.com/boburning/pinch64/issues/41#issuecomment-8041096512)
+and [profile isolation](https://github.com/boburning/pinch64/issues/41#issuecomment-8044189796)
+checks. A download labelled Portable still needs the whole table.
 
 Use [Windows Terminal's explicit portable mode](https://learn.microsoft.com/en-us/windows/terminal/distributions#windows-terminal-portable),
 [VS Code's profile migration and update guidance](https://code.visualstudio.com/docs/setup/portable)
