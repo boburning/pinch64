@@ -459,6 +459,9 @@ impl Machine {
     /// Start again as after a console reset. `false` if it can't go on.
     fn restart(&mut self) -> bool {
         self.session.reset();
+        for together in self.together.iter_mut().flatten() {
+            together.restarted();
+        }
         #[cfg(feature = "native-cpu")]
         self.native.restart();
         match self.session.halted() {

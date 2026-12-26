@@ -24,6 +24,10 @@ pub(crate) struct Together {
     medium: Medium,
     /// What the game keeps, as both machines last agreed on it.
     agreed: Save,
+    /// The request that first left these bytes, or zero for the starting media.
+    changed: u32,
+    /// A restart may have cut this change short, even before it was agreed on.
+    interrupted: Option<u32>,
     /// What it became after which request since, not agreed on yet.
     ahead: VecDeque<(u32, Save)>,
     /// How many requests this followed.
@@ -205,6 +209,8 @@ fn open_medium(
         file,
         medium,
         agreed: Box::default(),
+        changed: 0,
+        interrupted: None,
         ahead: VecDeque::new(),
         ran: 0,
         unwritten: None,
@@ -306,8 +312,32 @@ impl Together {
         }
     }
 
+    pub(crate) fn restarted(&mut self) {
+        let changed = self.ahead.back().map_or(self.changed, |(after, _)| *after);
+        if self.ran - changed < super::WHOLE {
+            self.interrupted = Some(changed);
+        }
+    }
+
     fn agree(&mut self, agreed: u32) {
-        while let Some((_, save)) = self.ahead.pop_front_if(|(after, _)| *after <= agreed) {
+        while let Some((after, save)) = self.ahead.pop_front_if(|(after, _)| *after <= agreed) {
+            // An unfinished part can stand still after a restart. Keep the
+            // whole save before it even if this part now looks whole too.
+            if self.interrupted == Some(self.changed) {
+                self.file.history.interrupted();
+                self.interrupted = None;
+            }
+            // Count the unchanged requests strictly between two changes.
+            // A retry can still be pending for bytes already in the file,
+            // for example if syncing the directory failed after replacement.
+            if self.changed != 0
+                && after - self.changed > super::WHOLE
+                && self.file.published
+                && self.file.committed.as_deref() == Some(&self.agreed[..])
+            {
+                self.file.history.keep_whole(&self.file.path, &self.agreed);
+            }
+            self.changed = after;
             self.agreed = save;
             self.unwritten.get_or_insert_default()[0] = 0;
         }
@@ -334,6 +364,9 @@ impl Together {
             self.file.published = false;
             self.file.history = SaveHistory::default();
         }
+        // A flush that returns to the file's bytes is not another quiet
+        // request. Only agree() can tell how long a room save stood still.
+        self.file.still = 0;
         self.file.sync(Some(&self.agreed))
     }
 
@@ -640,6 +673,192 @@ mod tests {
         }
         together.flush(u32::MAX);
         assert_eq!(kept(), 7201u32.to_be_bytes());
+    }
+
+    #[test]
+    fn pauses_during_a_second_pak_save_leave_the_first_in_history() {
+        let folder = tempfile::tempdir().unwrap();
+        let progress = RoomProgress {
+            profile: folder.path().to_owned(),
+            start: RoomStart::Together,
+        };
+        let open = || {
+            open_medium(
+                &progress,
+                &image(),
+                false,
+                CONTROLLER_PAK_BYTES,
+                Medium::Pak,
+            )
+            .ok()
+            .unwrap()
+        };
+        let (mut together, start) = open();
+        assert!(start.is_none());
+        let path = paths(folder.path(), &image(), false, Medium::Pak).data;
+        let mut card = pinch64_host::new_controller_pak(5);
+        together.begin(&card[..]);
+
+        // Give a save earned in this room the same quiet interval as in
+        // the trace above. There is no older file from before the room.
+        card[0x1000] = 1;
+        let first = card.clone();
+        let quiet: u32 = 5009 - 3002;
+        for request in 1..=quiet {
+            together.follow(&card[..], request.saturating_sub(3));
+        }
+        assert!(fs::read(&path).unwrap() == first[..]);
+
+        // A pause or wait for a peer publishes even an unfinished part.
+        // End during the replacement, before a fifth part is confirmed.
+        for part in 1..=4 {
+            card[0x1000] = 1 + part as u8;
+            together.follow(&card[..], quiet + part - 1);
+            together.flush(quiet + part);
+            assert!(!together.failed());
+            assert!(fs::read(&path).unwrap() == card[..]);
+        }
+        let last = card.clone();
+        card[0x1000] = 6;
+        together.follow(&card[..], quiet + 4);
+        together.flush(quiet + 4);
+        drop(together);
+        let (_next, start) = open();
+        assert!(start.unwrap()[..] == last[..]);
+        let copy = path
+            .with_added_extension("previous")
+            .join(pinch64_host::previous_save_name(&first[..]));
+        assert!(fs::read(copy).unwrap() == first[..]);
+    }
+
+    // A cartridge save first appears on one request, then stands still
+    // for this many more. A wait commits even a single request.
+    fn save_and_wait(together: &mut Together, byte: u8, unchanged: u32) {
+        for _ in 0..=unchanged {
+            together.follow(&[byte; 512], u32::MAX);
+        }
+        together.flush(u32::MAX);
+        assert!(!together.failed());
+    }
+
+    #[test]
+    fn only_confirmed_unchanged_requests_make_a_whole_save() {
+        for (quiet, kept) in [(599, 1), (600, 2)] {
+            let folder = tempfile::tempdir().unwrap();
+            let (mut together, _) = start(folder.path(), false);
+            let previous = together.file.path.with_added_extension("previous");
+            let copy = |byte| previous.join(pinch64_host::previous_save_name(&[byte; 512]));
+
+            save_and_wait(&mut together, 1, 600);
+            save_and_wait(&mut together, 2, quiet);
+            // The other player has not seen the next part. Its late
+            // confirmation and repeated pauses add no time to 2.
+            let agreed = 602 + quiet;
+            for _ in 0..3 {
+                together.follow(&[3; 512], agreed);
+                together.flush(agreed);
+            }
+            together.flush(agreed + 3);
+            for byte in 4..=6 {
+                save_and_wait(&mut together, byte, 0);
+            }
+            assert_eq!(fs::read(copy(kept)).unwrap(), [kept; 512]);
+            assert_eq!(fs::read_dir(&previous).unwrap().count(), 3);
+        }
+    }
+
+    #[test]
+    fn returning_to_the_file_or_failing_to_replace_it_is_not_standing_still() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut together, _) = start(folder.path(), false);
+        let path = together.file.path.clone();
+        let previous = path.with_added_extension("previous");
+        let copy = |byte| previous.join(pinch64_host::previous_save_name(&[byte; 512]));
+
+        save_and_wait(&mut together, 1, 600);
+        save_and_wait(&mut together, 2, 0);
+        // Two changes can come to agreement together, leaving nothing to write.
+        for _ in 0..600 {
+            let agreed = together.ran;
+            together.follow(&[3; 512], agreed);
+            together.follow(&[2; 512], agreed);
+            together.flush(agreed + 2);
+        }
+        let stage = path.with_added_extension("partial");
+        fs::create_dir(&stage).unwrap();
+        for _ in 0..=600 {
+            together.follow(&[4; 512], u32::MAX);
+        }
+        assert!(together.failed());
+        assert_eq!(fs::read(&path).unwrap(), [2; 512]);
+        fs::remove_dir(stage).unwrap();
+        for byte in 5..=8 {
+            save_and_wait(&mut together, byte, 0);
+        }
+        assert_eq!(fs::read(&path).unwrap(), [8; 512]);
+        assert_eq!(fs::read(copy(1)).unwrap(), [1; 512]);
+        assert_eq!(fs::read_dir(&previous).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn a_pending_retry_can_be_for_a_save_already_in_the_file() {
+        for (pending, kept) in [(3, 1), (2, 2)] {
+            let folder = tempfile::tempdir().unwrap();
+            let (mut together, _) = start(folder.path(), false);
+            let path = together.file.path.clone();
+            let previous = path.with_added_extension("previous");
+            let copy = |byte| previous.join(pinch64_host::previous_save_name(&[byte; 512]));
+            save_and_wait(&mut together, 1, 600);
+            save_and_wait(&mut together, 2, 0);
+
+            let stage = path.with_added_extension("partial");
+            fs::create_dir(&stage).unwrap();
+            together.follow(&[3; 512], u32::MAX);
+            together.flush(u32::MAX);
+            assert!(together.failed());
+            // Either 3 stands still but never reaches the file, or the game
+            // goes back to 2 and leaves it there. Both still owe a retry.
+            for _ in 0..=600 {
+                together.follow(&[pending; 512], u32::MAX);
+            }
+            assert!(together.failed());
+            assert_eq!(fs::read(&path).unwrap(), [2; 512]);
+
+            fs::remove_dir(stage).unwrap();
+            for byte in 4..=7 {
+                save_and_wait(&mut together, byte, 0);
+            }
+            assert_eq!(fs::read(copy(kept)).unwrap(), [kept; 512]);
+            assert_eq!(fs::read_dir(&previous).unwrap().count(), 3);
+        }
+    }
+
+    #[test]
+    fn restart_can_cut_a_save_short_even_before_the_other_player_confirms_it() {
+        for lag in [0, 1] {
+            let folder = tempfile::tempdir().unwrap();
+            let (mut together, _) = start(folder.path(), false);
+            let previous = together.file.path.with_added_extension("previous");
+            let copy = |byte| previous.join(pinch64_host::previous_save_name(&[byte; 512]));
+
+            save_and_wait(&mut together, 1, 600);
+            together.follow(&[2; 512], 602 - lag);
+            together.flush(602 - lag);
+            together.restarted();
+            // The unfinished part can sit unchanged on the title screen.
+            together.flush(602);
+            for _ in 0..600 {
+                together.follow(&[2; 512], u32::MAX);
+            }
+            together.restarted();
+            for byte in 3..=6 {
+                save_and_wait(&mut together, byte, 0);
+            }
+            for byte in [1, 2, 4, 5] {
+                assert_eq!(fs::read(copy(byte)).unwrap(), [byte; 512]);
+            }
+            assert_eq!(fs::read_dir(&previous).unwrap().count(), 4);
+        }
     }
 
     #[test]

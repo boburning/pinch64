@@ -4985,6 +4985,12 @@ ends, immediate restart with the finished note, and a deletion left
 alone for the whole period. The [Free64Doom route](HARDWARE_RESEARCH.md#free64doom-v023)
 also exercises the actual guest write sequence.
 
+For room history, save once, then pause during several parts of the next
+save. Reopen the room and compare both the last confirmed bytes in the file
+and the earlier recovery copy. Check 599 and 600 unchanged requests, late
+confirmation across a restart, a change that reverts before publication
+and a failed write. Pauses themselves must add no requests.
+
 The [Slint player's room tests](../crates/pinch64-slint/src/app/room.rs)
 drive the panel and the menu over a room with observations made for the
 test. One of them, on Linux with a Vulkan device, has two whole players
