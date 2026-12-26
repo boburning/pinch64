@@ -714,14 +714,17 @@ fn a_dropped_patch_or_cheat_file_asks_for_its_game() {
     );
     assert_eq!(ui.get_setup().page, crate::SetupPage::Closed);
     assert!(app.borrow().idle() && !ui.get_setup().return_focus);
-    // The same file from Game setup leads back there.
     let list = pinch64_player::cheat_file(&cheats, true).unwrap();
+    // A file without any code stays on Home and says why.
+    std::fs::write(&cheats, "read me\n").unwrap();
+    assert!(drop_file(&app, &ui, cheats.clone()));
+    assert_eq!(ui.get_screen().status, text.invoke_cheat_line(1));
+    assert!(app.borrow().idle() && !ui.get_setup().return_focus);
+    // The same file from Game setup leads back there.
     {
         let desktop = &mut *app.borrow_mut();
         let view = &desktop.view;
-        desktop
-            .setup
-            .choose_cheats(view, cheats.clone(), &list, None);
+        desktop.setup.choose_cheats(view, cheats, &list, None);
     }
     ui.invoke_observe(false);
     ui.invoke_setup_action(
@@ -737,11 +740,6 @@ fn a_dropped_patch_or_cheat_file_asks_for_its_game() {
         crate::SetupChoice::Auto,
         ui.get_setup().key,
     );
-    // A file without any code stays on Home and says why.
-    std::fs::write(&cheats, "read me\n").unwrap();
-    assert!(drop_file(&app, &ui, cheats));
-    assert_eq!(ui.get_screen().status, text.invoke_cheat_line(1));
-    assert!(app.borrow().idle() && !ui.get_setup().return_focus);
 
     // Without its game a file says what to do. Other patches can't be used.
     let mut desktop = app.borrow_mut();
