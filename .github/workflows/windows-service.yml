@@ -7,26 +7,6 @@ on:
   pull_request:
     paths:
       - ".github/workflows/windows-service.yml"
-      # Launcher, WinRT contrast, display power, OLE, Windows drives and
-      # "Open with" in the registry.
-      - "crates/pinch64-slint/src/main.rs"
-      - "crates/pinch64-slint/src/startup.rs"
-      - "crates/pinch64-slint/src/failure.rs"
-      - "crates/pinch64-slint/src/contrast.rs"
-      - "crates/pinch64-slint/src/contrast/system.rs"
-      - "crates/pinch64-slint/src/awake.rs"
-      - "crates/pinch64-slint/src/awake/windows.rs"
-      - "crates/pinch64-slint/src/open_with.rs"
-      - "crates/pinch64-slint/src/open_with/windows.rs"
-      - "crates/pinch64-slint/src/open_with/windows/tests.rs"
-      - "crates/pinch64-slint/src/app/drop_site.rs"
-      - "crates/pinch64-slint/src/app/drop_site/ole.rs"
-      - "crates/pinch64-slint/src/app/setup/folder.rs"
-      - "crates/pinch64-slint/src/app/folders.rs"
-      # Clipped controls and the Back action on a compact desktop.
-      - "crates/pinch64-slint/ui/button.slint"
-      - "crates/pinch64-slint/ui/keyboard-panel.slint"
-      - "crates/pinch64-slint/ui/library-panel.slint"
       # Windows file sharing, first publication, conflicts and recovery.
       - "crates/pinch64-host/src/storage.rs"
       - "crates/pinch64-desktop/src/cartridge.rs"

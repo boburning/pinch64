@@ -151,8 +151,8 @@ class Selection(unittest.TestCase):
         jobs.remove("required")
         results = {job: {"result": "success"} for job in jobs}
 
-        def passes(needs):
-            env = dict(os.environ, NEEDS=json.dumps(needs), NATIVE="true")
+        def passes(needs, native="true"):
+            env = dict(os.environ, NEEDS=json.dumps(needs), NATIVE=native)
             return subprocess.run(
                 ["bash", "-eo", "pipefail", "-c", workflow_script("Require every check")],
                 env=env, capture_output=True,
@@ -163,6 +163,17 @@ class Selection(unittest.TestCase):
         for state in ("failure", "cancelled", "skipped", ""):
             with self.subTest(state=state):
                 self.assertFalse(passes(dict(results, tests={"result": state})))
+        # Only an explicit selection excuses the native jobs, and only skips.
+        native = set(re.findall(r"^  ([\w-]+):\n(?:    .*\n)*?    if: needs\.scope\.outputs\.native != 'false'$",
+                                WORKFLOW, re.MULTILINE))
+        self.assertIn("windows", native)
+        reduced = dict(results, **{job: {"result": "skipped"} for job in native})
+        self.assertTrue(passes(reduced, "false"))
+        self.assertFalse(passes(reduced, ""))
+        for job in sorted(jobs):
+            with self.subTest(job=job):
+                self.assertFalse(passes(dict(reduced, **{job: {"result": "failure"}}), "false"))
+                self.assertFalse(passes(dict(results, **{job: {"result": "skipped"}})))
         del results["tests"]
         self.assertFalse(passes(results))
 
