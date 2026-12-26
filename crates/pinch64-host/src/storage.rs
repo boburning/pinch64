@@ -588,7 +588,9 @@ fn publish_new(
                 // tempfile passes both names directly to Win32. Get the
                 // extended-length spelling of the shared directory, without
                 // following a destination link or changing either leaf.
-                let directory = fs::canonicalize(parent(path))?;
+                // Keep the trailing separator. Win32 can strip spaces from
+                // a final component and resolve a different directory.
+                let directory = fs::canonicalize(parent(path).join(""))?;
                 let child = |file: &Path| -> io::Result<PathBuf> {
                     let name = file.file_name().ok_or(io::ErrorKind::InvalidInput)?;
                     if !file
@@ -949,6 +951,34 @@ mod tests {
         assert_eq!(fs::read(&owner).unwrap(), b"theirs");
         assert!(!owner.with_added_extension("partial").try_exists().unwrap());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn publishing_without_links_keeps_the_directory_that_received_the_stage() {
+        let root = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(root.path()).unwrap();
+        let other = base.join("dir");
+        let intended = base.join("dir ");
+        fs::create_dir(&other).unwrap();
+        fs::create_dir(&intended).unwrap();
+        let unrelated = other.join("card.mpk.partial");
+        fs::write(&unrelated, b"unrelated").unwrap();
+
+        // In an ordinary Windows path the space in an intermediate component
+        // matters, even though a final component can lose its trailing space.
+        let path = root.path().join("dir ").join("card.mpk");
+        publish_state_file(&path, b"ours", None, |stage| {
+            publish_new(stage, &path, |_, _| {
+                Err(io::ErrorKind::PermissionDenied.into())
+            })
+        })
+        .unwrap();
+        assert_eq!(fs::read(&unrelated).unwrap(), b"unrelated");
+        assert!(!other.join("card.mpk").try_exists().unwrap());
+        assert_eq!(fs::read(intended.join("card.mpk")).unwrap(), b"ours");
+        assert!(!intended.join("card.mpk.partial").try_exists().unwrap());
+        root.close().unwrap();
     }
 
     #[cfg(windows)]
