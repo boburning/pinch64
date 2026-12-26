@@ -321,16 +321,25 @@ export component RoomPanel inherits Frame {
     private property <bool> settled;
     changed waiting-code => {
         self.settled = self.waiting-code == "";
-        if (!self.settled) { scroll.content-y = 0; }
+        if (!self.settled) {
+            scroll.content-y = 0;
+            root.returned = "";
+            reading.restart();
+        }
     }
-    Timer {
+    // The page can still have been scrolling to the button with the focus.
+    // It then goes back to the code once, and the time to see it starts over.
+    private property <string> returned;
+    reading := Timer {
         interval: 700ms;
         running: root.waiting-code != "" && root.seen != root.waiting-code;
         triggered => {
-            // The page can still have been scrolling to the button with the
-            // focus, and the code must be in sight before it is answered.
-            scroll.content-y = 0;
-            root.seen = root.waiting-code;
+            if (scroll.content-y != 0 && root.returned != root.waiting-code) {
+                root.returned = root.waiting-code;
+                scroll.content-y = 0;
+            } else {
+                root.seen = root.waiting-code;
+            }
         }
     }
 

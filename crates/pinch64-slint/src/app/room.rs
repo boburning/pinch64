@@ -2130,8 +2130,11 @@ mod tests {
         settle();
         settle();
         assert_eq!(enabled(), Some(true));
-        // Another one starts over.
+        // Another one starts over, also before the last one had its time.
+        show("654 322", false);
+        settle();
         show("654 321", false);
+        settle();
         assert_eq!(enabled(), Some(false));
         for _ in 0..3 {
             settle();

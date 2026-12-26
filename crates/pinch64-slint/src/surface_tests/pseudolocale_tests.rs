@@ -353,22 +353,42 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
         }
     }
     // The question comes into sight, though the focus stays on a button
-    // further down.
-    ui.set_room(RoomPanelView {
-        note: ui.global::<crate::RoomMessages>().get_refused_differs(),
-        code: "123 456".into(),
-        ..ui.get_room()
-    });
-    // It is there once it can be answered, even if the page was still
-    // scrolling to that button.
-    for _ in 0..3 {
+    // further down, and before it can be answered. The page can have come to
+    // rest or still scroll to that button.
+    let hosting = ui.get_room();
+    for rested in [false, true] {
+        ui.set_room(RoomPanelView::default());
         draw(ui);
+        ui.set_room(hosting.clone());
+        for _ in 0..if rested { 3 } else { 1 } {
+            draw(ui);
+        }
+        ui.set_room(RoomPanelView {
+            note: ui.global::<crate::RoomMessages>().get_refused_differs(),
+            code: "123 456".into(),
+            ..hosting.clone()
+        });
+        let in_sight = || {
+            let code = ElementHandle::find_by_accessible_label(ui, "123 456").next();
+            code.is_some_and(|code| {
+                let top = code.absolute_position().y;
+                top > 0. && top + code.size().height <= height
+            })
+        };
+        let enabled = || {
+            let button = button(ui, &label("Let them in", "Lét· thém·· îñ·"));
+            button.accessible_enabled().unwrap()
+        };
+        let mut seen = 0;
+        for _ in 0..5 {
+            draw(ui);
+            seen += u32::from(in_sight());
+            assert!(!enabled() || seen > 1);
+        }
+        assert!(enabled() && in_sight());
+        // At once if nothing else moves the page.
+        assert!(!rested || seen == 5, "{seen}");
     }
-    let code = ElementHandle::find_by_accessible_label(ui, "123 456")
-        .next()
-        .unwrap();
-    let top = code.absolute_position().y;
-    assert!(top > 0. && top + code.size().height <= height, "{top}");
     ui.set_screen(Screen {
         playing: true,
         ..Default::default()
