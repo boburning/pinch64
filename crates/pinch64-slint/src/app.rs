@@ -1368,6 +1368,7 @@ impl Desktop {
         let before = std::mem::replace(&mut self.view, next).phase;
         self.offer_continue(ui, before);
         self.warn_refused_resolution(ui, before);
+        // Last, since it can explain more. Game setup also shows the resolution.
         self.warn_changed_boot_code(ui, before);
         let enter_game = self.follow_room(ui) || enter_game;
         if self.listed_open
@@ -1932,6 +1933,20 @@ fn a_game_that_opens_says_where_it_can_go_on() {
             .0
             .starts_with("This game’s start-up code is changed or damaged");
         assert_eq!(heard, told, "{before:?} {phase:?} {changed} {point}");
+    }
+    {
+        // As for the resolution.
+        let desktop = &mut *app.borrow_mut();
+        desktop.message = SharedString::default();
+        desktop.view.phase = Phase::Paused;
+        desktop.view.changed_boot_code = true;
+        desktop.view.card_risk = CardRisk::Format(2);
+        desktop.warn_changed_boot_code(&ui, Phase::Home);
+        assert_eq!(desktop.message, "");
+        desktop.view.card_risk = CardRisk::None;
+        desktop.warn_changed_boot_code(&ui, Phase::Home);
+        assert!(desktop.message.starts_with("This game’s start-up code"));
+        desktop.message = SharedString::default();
     }
     for (changed, status) in [
         (false, "The game stopped unexpectedly."),

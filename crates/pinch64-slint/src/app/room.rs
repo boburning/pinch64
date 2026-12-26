@@ -324,7 +324,7 @@ fn cut_off(ui: &AppWindow, room: &RoomView) -> SharedString {
 }
 
 /// Who plays on this computer, and what the host brought to the game.
-fn players(ui: &AppWindow, room: &RoomView) -> SharedString {
+fn players(ui: &AppWindow, room: &RoomView, changed_boot_code: bool) -> SharedString {
     let (count, [first, second, third]) = numbers(room.ports);
     if count == 0 {
         return SharedString::default();
@@ -336,6 +336,10 @@ fn players(ui: &AppWindow, room: &RoomView) -> SharedString {
     }
     if room.cheats {
         told = text.invoke_both(told, text.get_cheats_on());
+    }
+    if changed_boot_code {
+        let changed = ui.global::<PlayerMessages>().get_changed_boot();
+        told = text.invoke_both(told, changed);
     }
     told
 }
@@ -924,7 +928,9 @@ impl Desktop {
         let newly_cut = cut_off != self.rooms.view.cut_off && !cut_off.is_empty();
         self.rooms.view.cut_off = cut_off;
         self.rooms.lose &= !begins;
-        self.rooms.view.players = room.map_or_else(SharedString::default, |room| players(ui, room));
+        let changed = self.view.changed_boot_code;
+        self.rooms.view.players =
+            room.map_or_else(SharedString::default, |room| players(ui, room, changed));
         self.rooms.view.playing = playing;
         // Nobody is left to compare it with.
         if !playing || departed {
@@ -3030,6 +3036,19 @@ mod tests {
             rig.ui.get_screen().notice,
             "You are player 1. The game started from the host’s saved progress. Cheats are on for everyone."
         );
+        rig.see(Phase::Home, Pending::None, Problem::None, None);
+        // So does what may keep the game from working.
+        rig.app.borrow_mut().view.changed_boot_code = true;
+        let room = RoomView {
+            ports: [true, false, false, false],
+            ..RoomView::default()
+        };
+        rig.see(Phase::Playing, Pending::None, Problem::None, Some(room));
+        assert_eq!(
+            rig.ui.get_screen().notice,
+            "You are player 1. This game’s start-up code is changed or damaged, so it may not start or play correctly."
+        );
+        rig.app.borrow_mut().view.changed_boot_code = false;
         rig.see(Phase::Home, Pending::None, Problem::None, None);
         // A game that stopped before it was seen says why.
         let room = RoomView {

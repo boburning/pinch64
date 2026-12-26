@@ -410,9 +410,9 @@ impl super::Desktop {
     /// Say that no console knows the boot code of a game that just opened,
     /// since that can be why it goes wrong. Not once it has a point to
     /// continue from: it has run for a while here before. A game that stops
-    /// says it again.
+    /// says it again. In a room, it follows who plays here.
     pub(super) fn warn_changed_boot_code(&mut self, ui: &AppWindow, before: Phase) {
-        let warned = self.view.left_off.is_some();
+        let warned = self.view.left_off.is_some() || self.view.room.is_some();
         if self.may_warn_of_opened(before) && self.view.changed_boot_code && !warned {
             self.tell_for(ui.global::<PlayerMessages>().get_changed_boot(), OFFER);
         }

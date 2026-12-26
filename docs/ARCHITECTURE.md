@@ -1516,8 +1516,8 @@ them. Such a run never counts as normal boot or as evidence that a game works on
 a console, and a game made for
 another family can miss something, such as the 6105 challenge. The bytes, their
 SHA-256 and the saves keyed by it are unchanged, and the player and its report
-say that the boot code is changed or damaged. The other core entries, headless, libretro
-and the games folder scan still refuse these images. An IPL3 that a CIC accepts
+say that the boot code is changed or damaged. The other core entries, headless,
+libretro, the older desktop frontend and the games folder scan still refuse these images. An IPL3 that a CIC accepts
 but that stops because the header checksum is wrong still stops
 ([#2117](https://github.com/boburning/pinch64/issues/2117)).
 
