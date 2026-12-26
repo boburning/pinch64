@@ -429,8 +429,8 @@ once the game went on for ten seconds of its own time, restarted, went to
 another state, ended without having stopped or has a new point, and also if the
 player cancelled the launch. If it is there the next time, the session starts
 paused at its beginning with `StateResult::WentWrong`, so a game that brings the
-player down does so only once. `Action::Continue` tries again and clears it the
-same way.
+player down does so only once. It also stays if the graphics card was lost
+during the restore. `Action::Continue` tries again and clears it the same way.
 
 [Host storage](../pinch64-host/src/storage.rs) coordinates participating
 local writers. Linux locks the existing destination or uses a directory

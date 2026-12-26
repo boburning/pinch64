@@ -854,6 +854,8 @@ fn games_go_on_where_they_ended_once_the_player_sets_that() {
         app.borrow().view.state_result
     };
     let end = || {
+        // Going on may have asked to play since the last look.
+        app.borrow_mut().observe(&ui, false);
         until(&|app| app.view.pending == Pending::None);
         if app.borrow().view.phase == Phase::Playing {
             assert!(app.borrow_mut().player.request(Action::Pause));

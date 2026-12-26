@@ -3916,10 +3916,11 @@ fn only_a_point_that_was_tried_can_go_wrong() {
     drop(active);
 
     // The player gave up before the game ran.
-    let (game, result) = open();
+    let (mut game, result) = open();
     assert_eq!(result, StateResult::Loaded);
     assert!(mark.exists());
     game.cancel(&resume);
+    drop(game);
     assert!(!mark.exists());
 
     // The player went elsewhere in the game, which may be hours earlier.
@@ -3936,9 +3937,10 @@ fn only_a_point_that_was_tried_can_go_wrong() {
 
     // Giving up says nothing about an attempt before that.
     drop(open());
-    let (game, result) = open();
+    let (mut game, result) = open();
     assert_eq!(result, StateResult::WentWrong);
     game.cancel(&resume);
+    drop(game);
     assert!(mark.exists());
 
     // A point that is older than the save says so instead.
@@ -3949,6 +3951,17 @@ fn only_a_point_that_was_tried_can_go_wrong() {
     let result = game.go_on(&resume).unwrap().result;
     assert_eq!(result, StateResult::ProtectProgress);
     drop(game);
+
+    // So does one that can't be read, which can't be tried again either.
+    let end = mark.with_extension("state");
+    let point = fs::read(&end).unwrap();
+    fs::write(&end, b"damaged").unwrap();
+    let (game, result) = open();
+    assert_eq!(result, StateResult::Unreadable);
+    assert!(game.active.continues_from().is_none());
+    assert!(mark.exists());
+    drop(game);
+    fs::write(&end, point).unwrap();
     fs::remove_file(&mark).unwrap();
 
     // Playing on is what shows that it worked.

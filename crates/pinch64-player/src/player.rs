@@ -3867,9 +3867,9 @@ impl Opened {
         })
     }
 
-    /// Drop a game that the player gave up on before it ran. A point that it
-    /// went on from by itself was not tried then.
-    fn cancel(mut self, start: &Start) {
+    /// The player gave up on this game before it ran. A point that it went on
+    /// from by itself was not tried then.
+    fn cancel(&mut self, start: &Start) {
         if matches!(start, Start::Resume(_)) {
             self.active.settled();
         }
@@ -4447,28 +4447,35 @@ impl Active {
         if self.session.cartridge_sha256() != played {
             return StateResult::OtherGame;
         }
-        if self.left_off.is_none() {
-            let now = Mounted::new(&self.session, &self.progress);
-            match self.state_files.left_off(&self.session, now) {
-                Ok(found) => self.left_off = Some(found),
-                Err(refused) => return refused,
-            }
+        if let Err(refused) = self.find_left_off() {
+            return refused;
         }
         self.continue_game()
+    }
+
+    /// Where this game ended last, or why the game can't go on from there.
+    fn find_left_off(&mut self) -> Result<(), StateResult> {
+        if self.left_off.is_none() {
+            let now = Mounted::new(&self.session, &self.progress);
+            self.left_off = Some(self.state_files.left_off(&self.session, now)?);
+        }
+        let left_off = self.left_off.as_ref();
+        left_off
+            .and_then(|(_, state, _)| self.refusal(state))
+            .map_or(Ok(()), Err)
     }
 
     /// Go on from where this game ended last without being asked, unless that
     /// went wrong the last time.
     fn resume(&mut self) -> StateResult {
         // A point that can't be used now was not tried.
-        let left_off = self.left_off.as_ref();
-        if let Some(refused) = left_off.and_then(|(_, state, _)| self.refusal(state)) {
+        let tried = self
+            .find_left_off()
+            .and_then(|()| self.state_files.try_end());
+        if let Err(refused) = tried {
             return refused;
         }
-        if let Err(refused) = self.state_files.try_end() {
-            return refused;
-        }
-        let result = self.go_on(self.session.cartridge_sha256());
+        let result = self.continue_game();
         // Losing the graphics card could happen each time too.
         if !result.moved() && result != StateResult::RecoverRenderer {
             self.state_files.end_works();
@@ -4484,9 +4491,9 @@ impl Active {
     }
 
     /// Going on from where the game ended last didn't bring it down, if it
-    /// did that.
+    /// did that. A game that stopped may do so because of the point.
     fn settled(&mut self) {
-        if self.settles_at.take().is_some() {
+        if self.session.halted().is_none() && self.settles_at.take().is_some() {
             self.state_files.end_works();
         }
     }
@@ -4516,9 +4523,7 @@ impl Active {
     fn keep_left_off(&mut self) {
         let time = self.session.machine().observe_cpu().time;
         // The player could end it, so it didn't go wrong.
-        if self.session.halted().is_none() {
-            self.settled();
-        }
+        self.settled();
         // A game opened for a moment has nothing to come back to.
         if time.ticks() >= 60 * pinch64_host::GUEST_TICKS_PER_SECOND {
             self.keep_end();
@@ -5282,8 +5287,8 @@ fn run(
                 let mut output = exchange.output.lock().unwrap();
                 *output = Output::default();
                 if exchange.cancel_open.load(Ordering::Relaxed) {
-                    if let Ok((opened, _, start)) = result {
-                        opened.cancel(&start);
+                    if let Ok((opened, _, start)) = &mut result {
+                        opened.cancel(start);
                     }
                     continue;
                 }
@@ -5439,6 +5444,7 @@ fn run(
                 // Only this request's fresh, complete copy can release the
                 // stopped session. Never retry or acknowledge a profile write.
                 if end_after_copy && result.is_ok() {
+                    game.settled();
                     let state_unkept = Active::end(active.take());
                     *exchange.output.lock().unwrap() = Output {
                         state_unkept,
