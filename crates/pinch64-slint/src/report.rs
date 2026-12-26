@@ -229,6 +229,7 @@ fn active_session(session: &mut Value, view: &Observation) {
         StateResult::SaveUndone => "SaveUndone",
         StateResult::SaveRedone => "SaveRedone",
         StateResult::SlotChanged => "SlotChanged",
+        StateResult::EarlierUnreadable => "EarlierUnreadable",
         StateResult::SlotFailed => "SlotFailed",
         StateResult::Restarted => "Restarted",
         StateResult::RestartPakBusy => "RestartPakBusy",

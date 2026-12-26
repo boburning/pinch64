@@ -4,7 +4,10 @@
 //! CI mounts a small tmpfs for this test; see docs/TESTING.md.
 #![cfg(target_os = "linux")]
 
-use pinch64_host::{SaveHistory, WriteStateError, create_owned_state, previous_save_name};
+use pinch64_host::{
+    SaveHistory, WriteStateError, create_owned_state, previous_save_name, replace_owned_state,
+    swap_owned_states,
+};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -101,11 +104,23 @@ fn a_full_disk_keeps_the_committed_save_and_its_recovery_copy() {
     let first_copy = recovery.join(previous_save_name(&first));
     assert_eq!(fs::read(&first_copy).unwrap(), first);
 
+    let [slot, replaced] = ["slot", "replaced"].map(|name| directory.join(name));
+    replace_owned_state(&slot, &replaced, &first, || Ok(true)).unwrap();
+    replace_owned_state(&slot, &replaced, &second, || Ok(true)).unwrap();
+
     // No room to stage the new save: ENOSPC while writing the stage.
     leave_free(&filler, 16 * 1024);
     let card = directory.join("new.mpk");
     assert_out_of_space(create_owned_state(&card, &third));
     assert!(!card.try_exists().unwrap());
+    // A save state costs neither the slot's nor the one before it, and these
+    // can still change places.
+    let states = || [&slot, &replaced].map(|path| fs::read(path).unwrap());
+    let refused = replace_owned_state(&slot, &replaced, &third, || Ok(true));
+    assert_out_of_space(refused);
+    assert_eq!(states(), [&second[..], &first]);
+    assert!(swap_owned_states(&slot, &replaced, || Ok(true)).unwrap());
+    assert_eq!(states(), [&first[..], &second]);
     assert_eq!(staging_files(&directory), Vec::<PathBuf>::new());
     assert_out_of_space(history.write(&path, &third, Some(&second)));
     assert_eq!(fs::read(&path).unwrap(), second);
@@ -123,6 +138,8 @@ fn a_full_disk_keeps_the_committed_save_and_its_recovery_copy() {
 
     // Once space is freed, the same history commits and retains a copy.
     fs::remove_file(&filler).unwrap();
+    replace_owned_state(&slot, &replaced, &third, || Ok(true)).unwrap();
+    assert_eq!(states(), [&third[..], &first]);
     create_owned_state(&card, &third).unwrap();
     assert_eq!(fs::read(&card).unwrap(), third);
     history.write(&path, &third, Some(&second)).unwrap();

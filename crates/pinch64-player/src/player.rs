@@ -178,6 +178,9 @@ pub enum StateResult {
     /// Another window saved in the slot since this one last looked, so
     /// nothing moved.
     SlotChanged,
+    /// The state that the slot's newest one replaced can't be read, or is
+    /// damaged.
+    EarlierUnreadable,
     /// The slot's files couldn't change places.
     SlotFailed,
     Restarted,
@@ -190,6 +193,11 @@ impl StateResult {
     /// Whether the game went to another point.
     fn moved(self) -> bool {
         matches!(self, Self::Loaded | Self::LoadedOtherVersion | Self::Undone)
+    }
+
+    /// Whether the slot has another state now.
+    fn slot_moved(self) -> bool {
+        matches!(self, Self::SaveUndone | Self::SaveRedone)
     }
 }
 
@@ -4300,10 +4308,7 @@ impl Active {
     /// back. The game stays where it is.
     fn undo_save(&mut self, slot: usize) -> StateResult {
         let result = self.state_files.undo_save(slot);
-        if matches!(
-            result,
-            StateResult::SaveUndone | StateResult::SaveRedone | StateResult::SlotChanged
-        ) {
+        if result.slot_moved() {
             // Load what the file has now.
             self.states[slot] = None;
         }
@@ -5363,7 +5368,9 @@ fn run(
                     let slot = exchange.output.lock().unwrap().state_slot;
                     let result = active.undo_save(slot);
                     let mut output = exchange.output.lock().unwrap();
-                    output.states[slot] = active.state_files.saved(slot);
+                    if result.slot_moved() {
+                        output.states[slot] = active.state_files.saved(slot);
+                    }
                     output.finish_state_action(result, false);
                     output.pending = Pending::None;
                 }

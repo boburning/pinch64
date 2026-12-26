@@ -3214,6 +3214,14 @@ fn desktop_controls_on_the_semantic_backend() {
     assert!(shown(
         "This replaces the state saved 2026-12-22 17:05 in slot 2. Undo save state can bring it back until you save there again."
     ));
+    // Nothing can bring back one that only this session has.
+    progress.unkept = true;
+    ui.set_progress(progress.clone());
+    assert!(shown(
+        "You’ll lose the state saved 2026-12-22 17:05 in slot 2, because it couldn’t be written. You can’t undo this. Choose another state slot to keep it."
+    ));
+    progress.unkept = false;
+    ui.set_progress(progress.clone());
     assert_eq!(
         button(&ui, "Replace state").accessible_enabled(),
         Some(false)
@@ -3326,7 +3334,7 @@ fn desktop_controls_on_the_semantic_backend() {
     };
     ui.set_progress(saving.clone());
     assert!(shown(
-        "Another window saved in slot 2, so nothing was undone yet. Choose Undo save state again to undo that save."
+        "Another window saved in slot 2, so nothing was undone yet. Choose the same again to undo that save."
     ));
     assert!(!undo("Redo save state"));
     button(&ui, "Undo save state").invoke_accessible_default_action();

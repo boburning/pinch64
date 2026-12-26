@@ -2757,6 +2757,20 @@ fn the_state_that_a_save_replaced_comes_back_with_its_picture() {
     );
     assert_eq!(load_first(&mut active), second);
 
+    // Pinch64 ended after a save moved the state, before its picture.
+    drop(active);
+    let [slot_picture, picture] = [&slot, &replaced].map(|path| path.with_extension("png"));
+    fs::remove_file(&slot).unwrap();
+    fs::rename(&picture, &slot_picture).unwrap();
+    let mut active = open();
+    assert!(active.state_files.pictures().get(0).is_none());
+    assert_eq!(active.undo_save(0), StateResult::SaveUndone);
+    assert_eq!(color(&active), red);
+    // Past the points saved above, which this session starts before.
+    step(&mut active);
+    step(&mut active);
+    save_at_next_step(&mut active, blue);
+
     // A save after an undo replaces the state that came back.
     assert_eq!(active.undo_save(0), StateResult::SaveUndone);
     save_at_next_step(&mut active, green);
@@ -2809,7 +2823,8 @@ fn undoing_a_save_never_takes_a_state_that_it_did_not_see() {
     assert_eq!(active.undo_save(0), StateResult::SlotChanged);
     assert_eq!(fs::read(&slot).unwrap(), states[0].1);
     assert_eq!(fs::read(&replaced).unwrap(), states[2].1);
-    assert_eq!(load_first(&mut active), states[0].0);
+    // This window's own state still loads.
+    assert_eq!(load_first(&mut active), states[2].0);
     // The player knows now, so asking again does it.
     assert_ne!(active.undo_save(0), StateResult::SlotChanged);
     assert_eq!(fs::read(&slot).unwrap(), states[2].1);
@@ -2832,7 +2847,7 @@ fn a_replaced_state_stays_when_it_cannot_come_back_or_load() {
     *damaged.last_mut().unwrap() ^= 1;
     fs::write(&replaced, &damaged).unwrap();
     let mut active = open();
-    assert_eq!(active.undo_save(0), StateResult::Unreadable);
+    assert_eq!(active.undo_save(0), StateResult::EarlierUnreadable);
     assert_eq!(fs::read(&slot).unwrap(), newer);
     assert_eq!(fs::read(&replaced).unwrap(), damaged);
     assert_eq!(load_first(&mut active), second);
@@ -2859,6 +2874,14 @@ fn a_replaced_state_stays_when_it_cannot_come_back_or_load() {
     assert_eq!(active.undo_save(0), StateResult::SaveUndone);
     assert_eq!(load_first(&mut active), first);
     assert_eq!(active.state_files.kept().undo(0), UndoSave::Nothing);
+    drop(active);
+
+    // It ended during an undo, before the newer one had its name.
+    fs::write(replaced.with_added_extension("aside"), &newer).unwrap();
+    let mut active = open();
+    assert_ne!(active.state_files.kept().undo(0), UndoSave::Nothing);
+    active.undo_save(0);
+    assert_eq!(load_first(&mut active), second);
 }
 
 #[test]

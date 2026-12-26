@@ -385,7 +385,9 @@ can be written leave out all but the last two of a slot.
 `Action::UndoSave` exchanges the two files of the current slot with renames
 alone, while a lock on the folder keeps out other windows. It refuses a
 damaged earlier state, and a slot that isn't as this window last saw it
-(`StateResult::SlotChanged`). `Observation::undo_save` says what it would do. The
+(`StateResult::SlotChanged`). If the process ends during it, the next open or
+use of the slot finds the file that waited as `…-replaced.state.aside` and gives it
+the name that is missing. `Observation::undo_save` says what it would do. The
 modification times stay with the states and tell the newer one. The guest and its
 progress don't change, and loading is a separate action with all its checks.
 

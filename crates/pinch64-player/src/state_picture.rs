@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use image::imageops::FilterType;
 use image::{ImageFormat, ImageReader, Limits, RgbaImage};
-use pinch64_host::{swap_owned_states, write_owned_state};
+use pinch64_host::{settle_owned_states, swap_owned_states, write_owned_state};
 
 use crate::states::{DIGEST, STATE_SLOTS};
 
@@ -113,13 +113,23 @@ pub(crate) fn follow(state: &Path, moved: &Path) -> io::Result<()> {
     }
 }
 
-/// Exchange the pictures of two states that changed places.
+/// Let the pictures of two states that changed places follow them.
 pub(crate) fn swap(state: &Path, other: &Path) -> io::Result<()> {
+    settle(state, other)?;
+    if load(state).is_ok_and(|picture| picture.is_some()) {
+        // Pinch64 ended before an earlier move got to the pictures.
+        return Ok(());
+    }
     if fs::exists(path(other))? {
         swap_owned_states(&path(state), &path(other), || Ok(true)).map(|_| ())
     } else {
         follow(state, other)
     }
+}
+
+/// See [`settle_owned_states`].
+pub(crate) fn settle(state: &Path, other: &Path) -> io::Result<()> {
+    settle_owned_states(&path(state), &path(other))
 }
 
 pub(crate) fn remove(state: &Path) -> io::Result<()> {

@@ -1280,7 +1280,9 @@ point there. Two saves by mistake in a row replace it, but saving the same
 paused point twice doesn't. If another window saved in the slot in the
 meantime, Pinch64 says so and changes nothing until you ask again. If the last
 state couldn't be written, there is nothing to undo: the earlier one is still
-in its file, and the slot has it the next time you open the game.
+in its file, and the slot has it the next time you open the game. Replacing a
+state that couldn't be written loses it. The game opens at the slot with the
+newest date, which can be another one after an undo.
 
 Save in the game too for progress you want to keep, because a state [may not
 load after an update](#states-from-another-version). A load can also be refused if it would overwrite
@@ -1292,7 +1294,7 @@ Pak](#change-a-pak-during-play), load again and then put it back. A refused
 state stays in its slot until you save another one there. A game opened with a cheat file has its own states. For games with a cartridge clock,
 loading a state from this session rewinds the clock too, and the player tries
 to save that clock time when you end the session. After a state from an
-earlier session the clock keeps its current time.
+earlier session, or one that **Undo save state** brought back, the clock keeps its current time.
 
 States are files of about 6 to 13 MB in the profile's `states` folder, or in
 the game's folder in `cheats`, named by the SHA-256 of the game, with the slot

@@ -438,6 +438,7 @@ impl Progress {
                     StateResult::SaveUndone => PointStatus::SaveUndone,
                     StateResult::SaveRedone => PointStatus::SaveRedone,
                     StateResult::SlotChanged => PointStatus::SlotChanged,
+                    StateResult::EarlierUnreadable => PointStatus::EarlierUnreadable,
                     StateResult::SlotFailed => PointStatus::SlotFailed,
                     StateResult::OtherGame => PointStatus::OtherGame,
                     StateResult::Restarted => PointStatus::Restarted,
