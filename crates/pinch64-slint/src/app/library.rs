@@ -549,7 +549,7 @@ impl Library {
             };
             self.add_picture_trouble(game, trouble);
         }
-        self.pictures.want(id);
+        self.pictures.want(id.map(Into::into));
         self.view.picture = self.pictures.state();
         // Its game alone shows a failure, also over what a search found.
         if let Some(id) = id

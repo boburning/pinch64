@@ -4,7 +4,7 @@ export enum Intent { open-game, cancel-open, pause, resume, review-card, end-gam
     progress, save-details, back, state-slot, capture, load, undo-load, restart, gamepads, keyboard, controls, setup, paks, cheats,
     copy, copy-end, mupen, project, retroarch, advance, picture, speed, fast-limit, slow-speed, fast-audio, rewind, background,
     picture-scope, picture-size, picture-crop, picture-scaling, picture-lines, picture-flashing, picture-resolution,
-    quick-save, quick-load, continue-game, next-slot, screenshot,
+    quick-save, quick-load, continue-game, next-slot, previous-slot, screenshot,
     mute, quieter, louder, volume }
 // Whether play goes back while that is held, and why it goes no further.
 export enum Rewinding { no, back, off, oldest, progress, failed }
@@ -103,6 +103,8 @@ export struct RecentGame {
 // stands beside the name of another game.
 export struct RecentPicture {
     game: string,
+    patch: string,
+    cheats: string,
     picture: image,
     // Where the player left the game, not a picture that they added.
     left-off: bool,

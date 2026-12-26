@@ -196,11 +196,14 @@ class Metrics(unittest.TestCase):
                       conclusion="success")
         paired = dict(name="Exercise the Windows development player alongside qualification",
                       conclusion="success")
+        interface = dict(name="Test the generated Slint UI and real control callbacks", conclusion="success")
         rows = [metrics.observe(run, [dict(NATIVE, steps=NATIVE["steps"] + extra)], CONTRACT)
-                for extra in ([], [paired], [launch], [launch, launch], [dict(launch, conclusion="skipped")])]
+                for extra in ([], [interface], [paired], [launch], [launch, launch],
+                              [dict(launch, conclusion="skipped")])]
         data = next(metrics.workflows(rows))[1]
         self.assertEqual({k: v["n"] for k, v in data["success_seconds"].items()},
-                         {"session": 1, "session with development comparison": 1, "development session": 1})
+                         {"session without the interface": 1, "session": 1,
+                          "session with development comparison": 1, "development session": 1})
         self.assertEqual(data["limits"]["incomplete or ambiguous Windows launch"], 2)
 
     def test_windows_candidate_is_not_a_development_or_no_work_sample(self):

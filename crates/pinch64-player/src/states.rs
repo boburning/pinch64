@@ -462,8 +462,11 @@ fn forget_ends(folder: &Path) -> io::Result<()> {
 }
 
 /// The game as it was where it ended last, if that is known. The digest is
-/// that of its image. Games opened with a cheat file are not looked for.
-pub fn left_off_picture(profile: &Path, game: &[u8; 32]) -> Option<StatePicture> {
+/// that of its image as it was played, after any patch. A game with cheats
+/// keeps its own progress.
+pub fn left_off_picture(profile: &Path, game: &[u8; 32], cheats: bool) -> Option<StatePicture> {
+    let kept = cheats.then(|| progress::cheats::folder(profile, *game));
+    let profile = kept.as_deref().unwrap_or(profile);
     let name: String = game.iter().map(|byte| format!("{byte:02x}")).collect();
     end_picture(&profile.join("states").join(format!("{name}{END}")))
 }

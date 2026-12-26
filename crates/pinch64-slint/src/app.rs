@@ -883,6 +883,15 @@ impl Desktop {
                     };
                     if used {
                         self.publish_keys();
+                        // Slint can have missed the press of Shift.
+                        if self.keys.take_previous_slot()
+                            && matches!(self.view.phase, Phase::Playing | Phase::Paused)
+                            && self.view.pending == Pending::None
+                            && self.quick.is_none()
+                            && !self.away.hides_menu()
+                        {
+                            self.request(ui, Intent::PreviousSlot);
+                        }
                         return EventResult::PreventDefault;
                     }
                 } else if (*is_synthetic
@@ -1093,7 +1102,8 @@ impl Desktop {
             Intent::QuickSave | Intent::QuickLoad | Intent::ContinueGame => {
                 self.start_quick(ui, intent)
             }
-            Intent::NextSlot => self.next_slot(ui),
+            Intent::NextSlot => self.change_slot(ui, false),
+            Intent::PreviousSlot => self.change_slot(ui, true),
             Intent::Screenshot => self.take_screenshot(ui),
             Intent::Mute | Intent::Quieter | Intent::Louder | Intent::Volume => {
                 self.change_volume(ui, intent)

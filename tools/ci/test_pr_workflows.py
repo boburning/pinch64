@@ -94,9 +94,8 @@ jobs:
         session = ".github/workflows/windows-session.yml"
         service = ".github/workflows/windows-service.yml"
         player = ".github/workflows/windows-player.yml"
-        for name in ("crates/pinch64-slint/src/app/drop_site/ole.rs",
-                     "crates/pinch64-slint/src/startup.rs", "crates/pinch64-host/src/storage.rs",
-                     "crates/pinch64-player/src/progress.rs", "crates/pinch64-slint/ui/keyboard-panel.slint"):
+        for name in ("crates/pinch64-host/src/storage.rs", "crates/pinch64-desktop/src/cartridge.rs",
+                     "crates/pinch64-player/src/progress.rs"):
             with self.subTest(name=name):
                 selected = pr.selected([name])
                 self.assertEqual(selected[session], 30)
@@ -105,23 +104,19 @@ jobs:
         for name in (session, service):
             with self.subTest(name=name):
                 selected = pr.selected([name])
-                self.assertEqual(selected[name], 30)
+                self.assertEqual((selected[session], selected[service]), (30, 30))
                 self.assertNotIn(player, selected)
         self.assertNotIn(session, pr.selected(["site/style.css", "crates/pinch64-slint/ui/gamepad-panel.slint"]))
-        # The library control and manifest from #1826 exercise both routes.
-        mixed = pr.selected(["crates/pinch64-slint/ui/library-panel.slint", "crates/pinch64-slint/Cargo.toml"])
+        # A storage change with a manifest exercises both routes.
+        mixed = pr.selected(["crates/pinch64-host/src/storage.rs", "crates/pinch64-slint/Cargo.toml"])
         self.assertTrue({session, player} <= mixed.keys())
-        self.assertIn("Test the generated Slint UI and real control callbacks", pr.commands(session))
-        self.assertIn("Open and close the Windows development player and reject a bad shortcut",
-                      pr.commands(session))
+        self.assertIn("Exercise SDL control, cartridge replay and save recovery", pr.commands(session))
         self.assertIn("Check standalone controllers, saves and recovery without Slint", pr.commands(service))
 
     def test_windows_service_runs_whenever_the_session_does(self):
         paths = []
         for name in ("windows-session.yml", "windows-service.yml"):
-            listed = re.findall(r'^      - "(.*)"$', (pr.WORKFLOWS / name).read_text(), re.M)
-            listed.remove(f".github/workflows/{name}")
-            paths.append(listed)
+            paths.append(re.findall(r'^      - "(.*)"$', (pr.WORKFLOWS / name).read_text(), re.M))
         self.assertTrue(paths[0])
         self.assertEqual(*paths)
 
