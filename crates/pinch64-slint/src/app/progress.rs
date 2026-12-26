@@ -120,6 +120,31 @@ impl Progress {
         previous != Pending::CopyingSaves && current != Pending::CopyingSaves
     }
 
+    /// Opens the page of a row in a paused game's menu, on the first setting
+    /// that can change.
+    pub fn open_settings(
+        &mut self,
+        view: &Observation,
+        display_readable: bool,
+        speed_readable: bool,
+        row: Intent,
+    ) -> bool {
+        if view.phase != Phase::Paused {
+            return false;
+        }
+        let (page, first) = match row {
+            Intent::Picture if view.own_display.is_some() => (Page::Picture, Intent::PictureScope),
+            Intent::Picture if display_readable => (Page::Picture, Intent::PictureSize),
+            Intent::Picture => (Page::Picture, Intent::Back),
+            Intent::Speed if speed_readable => (Page::Speed, Intent::FastLimit),
+            Intent::Speed => (Page::Speed, Intent::Back),
+            _ => return false,
+        };
+        self.page = page;
+        self.select(first);
+        true
+    }
+
     /// Whether this page can take the intent. The rows of a page with
     /// settings act only there, and nothing but them and Back does.
     pub fn offers_setting(&self, intent: Intent) -> bool {
@@ -619,6 +644,45 @@ mod tests {
             };
             progress.row_saved(result);
             assert_eq!((progress.page, progress.focus), (page, focus), "{result:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_of_settings_opens_on_the_first_usable_row() {
+        use Intent::{Back, FastLimit, Picture, PictureScope, PictureSize, Speed};
+        for (row, own, display, speed, page, first) in [
+            (
+                Picture,
+                Some(false),
+                true,
+                true,
+                Page::Picture,
+                PictureScope,
+            ),
+            (
+                Picture,
+                Some(true),
+                false,
+                true,
+                Page::Picture,
+                PictureScope,
+            ),
+            (Picture, None, true, true, Page::Picture, PictureSize),
+            (Picture, None, false, true, Page::Picture, Back),
+            (Speed, None, false, true, Page::Speed, FastLimit),
+            (Speed, Some(false), true, false, Page::Speed, Back),
+        ] {
+            let mut view = paused();
+            view.own_display = own;
+            let mut progress = Progress::default();
+            assert!(progress.open_settings(&view, display, speed, row));
+            assert_eq!((progress.page, progress.focus), (page, first), "{row:?}");
+
+            // A stopped game has no such row.
+            view.phase = Phase::Interrupted;
+            let mut progress = Progress::default();
+            assert!(!progress.open_settings(&view, display, speed, row));
+            assert_eq!(progress.page, Page::Menu);
         }
     }
 

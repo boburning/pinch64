@@ -256,6 +256,9 @@ export component SessionPanel inherits FocusScope {
                     description: root.card-alert ? root.card-notice : root.save-hint;
                     enabled: root.idle && (root.card-alert || root.screen.can-resume);
                     preferred: !root.returning && root.progress.focus == Intent.resume;
+                    // A failed save can come from a page that was scrolled.
+                    // Keep its reason above this row in view.
+                    init => { if (self.preferred) { scroll.content-y = 0px; } }
                     primary: true;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }

@@ -1949,29 +1949,60 @@ fn repeated_setting_changes_stay_on_their_row() {
     ui.set_screen(paused.clone());
     draw(&ui);
     // A failed save returns to the first page and explains itself at the top
-    // of the list, in view.
-    ui.set_screen(Screen {
-        waiting: true,
-        speed_editable: false,
-        ..paused.clone()
-    });
-    show(Page::None, Intent::Resume);
+    // of the list, in view, even from a page that was scrolled to its end.
     let reason = "Couldn’t save the setting.";
-    ui.set_screen(Screen {
-        status: reason.into(),
-        ..paused
-    });
-    // Resume takes focus after the first pass, and the list follows it.
+    for (width, height, text) in [
+        (1060., 690., 14.),
+        (1060., 690., 35.),
+        (640., 480., 21.),
+        (420., 400., 14.),
+        (420., 400., 24.),
+    ] {
+        ui.window().set_size(LogicalSize::new(width, height));
+        ui.set_text_size(text);
+        ui.set_screen(paused.clone());
+        show(Page::Picture, Intent::PictureScope);
+        for _ in 0..5 {
+            keystroke(&ui, Key::Tab);
+        }
+        draw(&ui);
+        keystroke(&ui, Key::Space);
+        assert_eq!(requests.take(), [Intent::PictureFlashing]);
+        ui.set_screen(Screen {
+            waiting: true,
+            speed_editable: false,
+            display_editable: false,
+            ..paused.clone()
+        });
+        draw(&ui);
+        ui.set_progress(ProgressView {
+            focus: Intent::Resume,
+            ready: true,
+            ..Default::default()
+        });
+        ui.set_screen(Screen {
+            status: reason.into(),
+            ..paused.clone()
+        });
+        // Resume takes focus after the first pass, and the list follows it.
+        draw(&ui);
+        draw(&ui);
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+            .next()
+            .unwrap();
+        let message = ElementHandle::find_by_accessible_label(&ui, reason)
+            .next()
+            .unwrap_or_else(|| panic!("the reason is shown at {width}x{height}, {text}"));
+        let top = message.absolute_position().y - list.absolute_position().y;
+        assert!(
+            top >= -1. && top + message.size().height <= list.size().height + 1.,
+            "{width}x{height}, {text}: {top}"
+        );
+    }
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_text_size(14.);
     draw(&ui);
     draw(&ui);
-    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
-        .next()
-        .unwrap();
-    let message = ElementHandle::find_by_accessible_label(&ui, reason)
-        .next()
-        .expect("the reason is shown");
-    let top = message.absolute_position().y - list.absolute_position().y;
-    assert!(top >= -1. && top + message.size().height <= list.size().height + 1.);
     keystroke(&ui, Key::Space);
     assert_eq!(requests.take(), [Intent::Resume]);
     ui.hide().unwrap();

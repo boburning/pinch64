@@ -984,26 +984,12 @@ impl Desktop {
                 self.progress.page = progress::Page::SaveDetails;
                 true
             }
-            Intent::Picture if self.view.phase == Phase::Paused => {
-                self.progress.page = progress::Page::Picture;
-                self.progress.select(if self.view.own_display.is_some() {
-                    Intent::PictureScope
-                } else if self.display_readable {
-                    Intent::PictureSize
-                } else {
-                    Intent::Back
-                });
-                true
-            }
-            Intent::Speed if self.view.phase == Phase::Paused => {
-                self.progress.page = progress::Page::Speed;
-                self.progress.select(if self.speed_readable {
-                    Intent::FastLimit
-                } else {
-                    Intent::Back
-                });
-                true
-            }
+            Intent::Picture | Intent::Speed if stopped => self.progress.open_settings(
+                &self.view,
+                self.display_readable,
+                self.speed_readable,
+                intent,
+            ),
             Intent::Progress if stopped => {
                 self.progress.page = progress::Page::Progress;
                 self.progress.select(Intent::Back);
