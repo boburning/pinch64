@@ -415,6 +415,7 @@ impl Progress {
                     StateResult::Recovered => PointStatus::Recovered,
                     StateResult::ProtectControllerPak => PointStatus::ProtectPak,
                     StateResult::DifferentPaks => PointStatus::DifferentPaks,
+                    StateResult::TakePakOut => PointStatus::TakePakOut,
                     StateResult::OtherVersion => PointStatus::OtherVersion,
                     StateResult::OtherMemory => PointStatus::OtherMemory,
                     StateResult::Unreadable => PointStatus::Unreadable,

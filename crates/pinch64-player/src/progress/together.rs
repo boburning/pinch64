@@ -7,7 +7,7 @@
 use super::{FileFailure, Problem, SaveFile, SavePaths, has_history, open_problem, read_file};
 use crate::player::{RoomProblem, RoomProgress, RoomStart};
 use pinch64_core::CartridgeImage;
-use pinch64_host::{AutoPak, CONTROLLER_PAK_BYTES, PakActivity, SaveHistory};
+use pinch64_host::{AutoPak, AutoPakGame, CONTROLLER_PAK_BYTES, PakActivity, SaveHistory};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::{fs, io};
@@ -76,11 +76,11 @@ fn paths(profile: &Path, image: &CartridgeImage, cheats: bool, medium: Medium) -
     )
 }
 
-/// Whether a room puts a Controller Pak in controller 1: if the game has no
-/// save on its cartridge, or is known to need one. The player is not asked,
+/// Whether a room puts a Controller Pak in controller 1: if the game keeps
+/// no progress on its cartridge, or is known to need one. The player is not asked,
 /// because a game that can't use it goes on without.
-fn has_pak(cartridge: Option<usize>, known: AutoPak) -> bool {
-    cartridge.is_none() || known == AutoPak::ControllerSave
+fn has_pak(game: AutoPakGame) -> bool {
+    !game.has_save || AutoPak::for_cartridge(game.sha256)[0] == AutoPak::ControllerSave
 }
 
 /// Whether the game can go on from these bytes. A game known to need a Pak
@@ -166,8 +166,7 @@ pub(crate) fn open(
     if let Some(((_, start), own)) = cartridge.as_mut().zip(own) {
         *start = Some(own);
     }
-    let known = AutoPak::for_cartridge(image.sha256())[0];
-    let pak = has_pak(image.save_capacity(), known)
+    let pak = has_pak(image.into())
         .then(|| open(CONTROLLER_PAK_BYTES, Medium::Pak))
         .transpose()?;
     Ok([cartridge, pak])
@@ -387,11 +386,18 @@ mod tests {
 
     #[test]
     fn a_pak_is_for_games_that_need_one() {
-        assert!(has_pak(None, AutoPak::Empty));
-        assert!(has_pak(None, AutoPak::OptionalRumble));
-        assert!(has_pak(Some(512), AutoPak::ControllerSave));
-        assert!(!has_pak(Some(512), AutoPak::Empty));
-        assert!(!has_pak(Some(512), AutoPak::OptionalRumble));
+        for uses_rumble in [false, true] {
+            let needs = |sha256, has_save| {
+                has_pak(AutoPakGame {
+                    sha256,
+                    has_save,
+                    uses_rumble,
+                })
+            };
+            assert!(needs([0; 32], false));
+            assert!(needs(FREE64DOOM, true));
+            assert!(!needs([0; 32], true));
+        }
     }
 
     // Free64Doom v0.23, from the table of recommendations.

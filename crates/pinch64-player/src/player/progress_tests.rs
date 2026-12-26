@@ -1935,8 +1935,7 @@ fn a_kept_state_needs_the_same_paks_cards_and_game_boy_cartridges() {
     use PakChoice::*;
     let same_card = || with(Controller, Some(0), None);
     let same_game_boy = || with(Transfer, None, Some(&first));
-    let cases: [(&dyn Fn() -> Fitted, Vec<Fitted>); 3] = [
-        (&Fitted::default, vec![with(Rumble, None, None)]),
+    let cases: [(&dyn Fn() -> Fitted, Vec<Fitted>); 2] = [
         (
             &same_card,
             // The cards hold the same bytes, so only their numbers differ.
@@ -1959,6 +1958,53 @@ fn a_kept_state_needs_the_same_paks_cards_and_game_boy_cartridges() {
             assert_eq!(open(other).load_state(0), StateResult::DifferentPaks);
         }
         assert_eq!(open(same()).load_state(0), StateResult::Loaded);
+    }
+}
+
+#[test]
+fn a_point_made_without_a_pak_loads_once_the_pak_is_out() {
+    use PakChoice::*;
+    let scratch = Scratch::new("take-pak-out");
+    crate::progress::create_card(&scratch.0, 42).unwrap();
+    let open = |port: usize, pak| {
+        let mut fitted = Fitted::default();
+        fitted.paks[port] = pak;
+        fitted.cards[port] = (pak == Controller).then_some(0);
+        boot_with(&scratch.0, "count.z64", counting_game(), fitted)
+    };
+    let digest = |active: &Active| active.session.machine().state_digest();
+    let mut active = open(0, NoPak);
+    step(&mut active);
+    assert!(active.capture_state(0) == StateResult::Captured);
+    active.keep_end();
+    let point = digest(&active);
+    drop(active);
+
+    for pak in [Rumble, Controller] {
+        for from_slot in [false, true] {
+            let mut active = open(0, pak);
+            let before = digest(&active);
+            let load = |active: &mut Active| match from_slot {
+                true => active.load_state(0),
+                false => active.continue_game(),
+            };
+            assert!(active.continues_from().is_some());
+            assert_eq!(load(&mut active), StateResult::TakePakOut);
+            assert_eq!(digest(&active), before);
+            assert_eq!(
+                active.progress.change_pak(&mut active.session, 0, NoPak, 0),
+                PakResult::Removed
+            );
+            assert!(active.continues_from().is_some());
+            assert_eq!(load(&mut active), StateResult::Loaded);
+            assert_eq!(digest(&active), point);
+        }
+    }
+    // The advice names controller 1, and a Transfer Pak can't come out.
+    for (port, pak) in [(1, Rumble), (0, Transfer)] {
+        let mut active = open(port, pak);
+        assert!(active.continues_from().is_none());
+        assert_eq!(active.load_state(0), StateResult::DifferentPaks);
     }
 }
 

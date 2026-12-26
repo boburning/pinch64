@@ -95,6 +95,7 @@ export component SessionPanel inherits FocusScope {
         : progress.status == PointStatus.protect-progress ? @tr("Loading would replace your cartridge progress. Save a new state to keep your current progress.")
         : progress.status == PointStatus.protect-pak ? @tr("Loading would replace Controller Pak progress. Save a new state to keep your current progress.")
         : progress.status == PointStatus.different-paks ? @tr("Use the same cards, Paks and Game Boy cartridges on the same controllers as at the point you’re going back to.")
+        : progress.status == PointStatus.take-pak-out ? @tr("Controller 1 had no Pak at that point. In Paks, remove its Pak. Then try again.")
         : progress.status == PointStatus.other-version ? @tr("Another version of Pinch64 saved this state, so it can’t load here. Your current game was kept.")
         : progress.status == PointStatus.other-memory ? @tr("This state needs the console memory and EEPROM choices it was saved with. End the game and check Game setup.")
         : progress.status == PointStatus.unreadable ? @tr("The state file is damaged or can’t be read. Your current game was kept.")

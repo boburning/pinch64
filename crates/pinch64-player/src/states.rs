@@ -70,6 +70,24 @@ impl Mounted {
         let parts = [&paks[..], &progress.cards(), game_boys.as_flattened()];
         Self(parts.concat().try_into().expect("one of each for a port"))
     }
+
+    /// Whether a state that needs these can load with `now` in the
+    /// controllers, or why not.
+    pub(crate) fn fits(self, now: Self) -> Result<(), StateResult> {
+        if self == now {
+            return Ok(());
+        }
+        // Port 1's Pak and card. A Transfer Pak can't come out during play.
+        let mut emptied = now;
+        (emptied.0[0], emptied.0[PORTS]) = (PakChoice::NoPak as u8, 0);
+        Err(
+            if self == emptied && now.0[0] != PakChoice::Transfer as u8 {
+                StateResult::TakePakOut
+            } else {
+                StateResult::DifferentPaks
+            },
+        )
+    }
 }
 
 /// One point of a session to come back to.
@@ -102,10 +120,12 @@ impl State {
     }
 
     /// Decode [`Self::encode`] for `session`, or say why it can't load.
+    /// With `offer`, a Pak that the player can take out doesn't matter yet.
     fn decode(
         bytes: &[u8],
         session: &CartridgeSession,
         mounted: Mounted,
+        offer: bool,
     ) -> Result<Self, StateResult> {
         let damaged = StateResult::Unreadable;
         let Some(rest) = bytes.strip_prefix(TAG) else {
@@ -122,8 +142,11 @@ impl State {
         let (saved, rest) = rest.split_first_chunk::<MOUNTED>().ok_or(damaged)?;
         // Before the snapshot, which reports a missing Game Boy cartridge
         // as it does another build.
-        if *saved != mounted.0 {
-            return Err(StateResult::DifferentPaks);
+        let saved = Mounted(*saved);
+        match saved.fits(mounted) {
+            Ok(()) => {}
+            Err(StateResult::TakePakOut) if offer => {}
+            Err(refused) => return Err(refused),
         }
         let (length, rest) = rest.split_first_chunk::<4>().ok_or(damaged)?;
         let (text, snapshot) = rest
@@ -147,7 +170,7 @@ impl State {
         };
         Ok(Self {
             snapshot,
-            mounted,
+            mounted: saved,
             cheats,
             earlier: true,
         })
@@ -252,20 +275,21 @@ impl StateFiles {
         session: &CartridgeSession,
         mounted: Mounted,
     ) -> Result<State, StateResult> {
-        let state = read(&self.paths[slot], session, mounted)?;
+        let state = read(&self.paths[slot], session, mounted, false)?;
         // Another window may have replaced both since the game was opened.
         self.pictures.read(slot, &self.paths[slot]);
         Ok(state)
     }
 
-    /// Where the game ended last and when, if this session can use it.
+    /// Where the game ended last and when, if this session can use it, now
+    /// or once controller 1's Pak is out.
     pub(crate) fn left_off(
         &self,
         session: &CartridgeSession,
         mounted: Mounted,
     ) -> Option<(Arc<str>, State, Option<Arc<StatePicture>>)> {
         let time = fs::metadata(&self.end).ok()?.modified().ok()?;
-        let state = read(&self.end, session, mounted).ok()?;
+        let state = read(&self.end, session, mounted, true).ok()?;
         let picture = end_picture(&self.end).map(Arc::new);
         Some((saved_at(time), state, picture))
     }
@@ -376,12 +400,17 @@ impl Drop for StateFiles {
     }
 }
 
-fn read(path: &Path, session: &CartridgeSession, mounted: Mounted) -> Result<State, StateResult> {
+fn read(
+    path: &Path,
+    session: &CartridgeSession,
+    mounted: Mounted,
+    offer: bool,
+) -> Result<State, StateResult> {
     let bytes = progress::read_file(path, LIMIT).map_err(|error| {
         report_error!("read save state: {error}");
         StateResult::Unreadable
     })?;
-    State::decode(&bytes, session, mounted)
+    State::decode(&bytes, session, mounted, offer)
 }
 
 /// The digest that the file of a state names, without checking it. None if

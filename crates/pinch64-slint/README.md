@@ -783,9 +783,9 @@ everybody's own saves, which never change. The next time that computer hosts
 the same game, it goes on from there. If another one hosts, it does not. The
 first game together starts from the beginning.
 
-A game that has no save on its cartridge finds a Controller Pak in controller
-1. The host's computer keeps that Pak in the same way, one for each game and
-apart from the numbered Controller Paks. Other games get none, so extras that
+A game that has no save on its cartridge, or can't keep its progress there,
+finds a Controller Pak in controller 1. The host's computer keeps that Pak in
+the same way, one for each game and apart from the numbered Controller Paks. Other games get none, so extras that
 they keep on one, such as ghosts, are not there. No controller has a Rumble
 Pak.
 
@@ -794,8 +794,9 @@ Before **Host a game…**, **Start from** can be changed for one game:
 - **Your last game together** goes on as described above.
 - **Your save** starts from a copy of the host's own save, to play with what
   they have unlocked. The copy is of the save from playing alone without
-  cheats, also when the room has cheats. A game that saves on a Controller Pak
-  can't start from it.
+  cheats, also when the room has cheats. A game that saves only on a
+  Controller Pak can't start from it. One with a little on the cartridge
+  starts from that and a new Pak.
 - **The beginning** starts over.
 
 With the last two, new progress replaces that of the last game together, as
@@ -922,9 +923,10 @@ beside the original, and starts it again with the same patch. That entry
 needs both files: it says when one is missing, and looks for a moved game,
 not for a moved patch.
 
-Only BPS patches work, one at a time. A patched game doesn't get the known
-accessory recommendation of the original, so choose a Rumble Pak in Game
-setup. To bring a save into a patched game, see [Manage
+Only BPS patches work, one at a time. A patched game doesn't get the
+original's [exact-file accessory
+recommendation](../../docs/HARDWARE_RESEARCH.md#controller-accessory-recommendations).
+If it doesn't vibrate, choose a Rumble Pak in Game setup. To bring a save into a patched game, see [Manage
 progress](#manage-progress). Pinch64 can't tell whether a patch is a good
 one, and it neither finds nor downloads patches.
 
@@ -1037,9 +1039,10 @@ to move between cheats.
 - An **Auto** accessory uses a
   [known recommendation](../../docs/HARDWARE_RESEARCH.md#controller-accessory-recommendations)
   for that game and port. Without one, a game that has no save on its
-  cartridge gets its own Controller Pak on controller 1, so it can save
-  without any setup, and every other slot stays empty. **Controller Pak**
-  uses the card matching the port number.
+  cartridge, or is known not to keep its progress there, gets its own
+  Controller Pak on controller 1, so it can save without any setup. Any other
+  game gets a Rumble Pak there if it is known to use one. Every other slot
+  stays empty. **Controller Pak** uses the card matching the port number.
 - To feel vibration in a game that has its own Controller Pak, choose
   **Rumble Pak** for controller 1 in Game setup. It then can't save. To
   use both, load your progress first, then [swap the Paks during
@@ -1150,7 +1153,9 @@ the point when you quit.
 
 **Continue where you left off** appears only when the point can load. An
 update that changes the emulation core, newer saves or different Paks or
-cards can prevent this. Pinch64 keeps no new point if the game stopped by
+cards can prevent this. If controller 1 had no Pak at that point and has one
+now, it still appears, and the player asks you to [remove the
+Pak](#change-a-pak-during-play) first. Put the Pak back after you continue. Pinch64 keeps no new point if the game stopped by
 itself, ended during a save, or ended with saves that couldn't be written.
 **Undo load state** also takes a continue back.
 
@@ -1165,9 +1170,10 @@ Pinch64 version that saved it, or one with the same emulation core, and
 updates usually change that. A load can also be refused if it would overwrite
 newer progress, so after you save in the game, save a new state. To load a
 state, use the same cards, Paks and Game Boy cartridges on the same
-controllers, the same console memory, and **Open buffered…** if you used it. A
-refused state stays until you save another one in that slot. A game opened
-with a cheat file has its own states. For games with a cartridge clock,
+controllers, the same console memory, and **Open buffered…** if you used it. If
+controller 1 had no Pak at that point, [remove its
+Pak](#change-a-pak-during-play), load again and then put it back. A refused
+state stays until you save another one in that slot. A game opened with a cheat file has its own states. For games with a cartridge clock,
 loading a state from this session rewinds the clock too, and the player tries
 to save that clock time when you end the session. After a state from an
 earlier session the clock keeps its current time.
