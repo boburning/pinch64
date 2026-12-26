@@ -115,6 +115,8 @@ pub(super) struct Rooms {
     lose: bool,
     /// The menu opened because the link was cut, and closes with that.
     cut: bool,
+    /// The phase of the game at the last look, or Home without one.
+    phase: Phase,
     /// The pauses that were over when the menu opened.
     pauses: u32,
     /// The ports of players that this one knows to be gone.
@@ -532,7 +534,6 @@ impl Desktop {
                 desktop.rooms.view.note = ui.global::<RoomMessages>().get_not_an_invitation();
             }
             RoomAction::Resume | RoomAction::Restart if desktop.rooms.menu() => {
-                desktop.message = SharedString::default();
                 desktop.player.request(match action {
                     RoomAction::Restart => Action::Restart,
                     _ => Action::Resume,
@@ -979,9 +980,21 @@ impl Desktop {
                 || self.rooms.menu() && !resumed && !back);
         let back = self.rooms.menu() && !menu && self.view.phase == Phase::Playing;
         let opens = menu && !self.rooms.menu();
-        // The menu says it, and the page with the picture covers that.
-        if cut || newly_cut || left.is_some() || went.0 > 0 || unkept && !self.rooms.view.unkept {
+        // The menu says it. The page with the picture covers that, and what
+        // this player was told before stands in its place.
+        let unkept_now = unkept && !self.rooms.view.unkept;
+        let news = cut || newly_cut || left.is_some() || went.0 > 0 || unkept_now;
+        if news {
             self.progress.leave_settings();
+        }
+        let now = if playing {
+            self.view.phase
+        } else {
+            Phase::Home
+        };
+        let before = std::mem::replace(&mut self.rooms.phase, now);
+        if news || before != Phase::Home && before != now {
+            self.message = SharedString::default();
         }
         if menu != self.rooms.menu() {
             self.show_room_menu(menu);
@@ -2343,8 +2356,9 @@ mod tests {
         };
         let page = || rig.find("Back to pause menu").is_some();
         type Change = fn(&mut RoomView);
-        let news: [(Change, &str); 4] = [
+        let news: [(Change, &str); 5] = [
             (|room| room.away = true, "Connection lost"),
+            (|room| room.away_ports[1] = true, "Paused"),
             (|room| room.departed = Some(Departure::Left), "Paused"),
             (|room| room.gone_ports[1] = true, "Paused"),
             (|room| room.unkept = true, "Paused"),
@@ -2367,6 +2381,21 @@ mod tests {
             assert!(open(&mut rig.app.borrow_mut()) && !page());
             see(&room);
             assert!(page());
+            rig.see(Phase::Home, Pending::None, Problem::None, None);
+            rig.app.borrow_mut().progress.leave_settings();
+            // Nor may what this player was told before stand in its place.
+            let old = "An earlier message";
+            see(&calm);
+            rig.app.borrow_mut().message = old.into();
+            see(&calm);
+            assert!(rig.find(old).is_some());
+            see(&room);
+            assert!(rig.find(old).is_none(), "{title}");
+            rig.app.borrow_mut().message = old.into();
+            let parted = Problem::Room(RoomProblem::Parted);
+            rig.see(Phase::Interrupted, Pending::None, parted, Some(room));
+            settle();
+            assert!(rig.find("Game stopped").is_some() && rig.find(old).is_none());
             rig.see(Phase::Home, Pending::None, Problem::None, None);
             rig.app.borrow_mut().progress.leave_settings();
         }
@@ -2398,6 +2427,29 @@ mod tests {
             assert_eq!(seen.take(), [RoomAction::Resume]);
             rig.see(Phase::Home, Pending::None, Problem::None, None);
         }
+        // Its row has the focus after the page, but not when it comes back
+        // with the link.
+        see(&calm);
+        {
+            let app = &mut *rig.app.borrow_mut();
+            let view = &app.view;
+            assert!(
+                app.progress
+                    .open_settings(view, true, true, Intent::Picture)
+            );
+        }
+        see(&calm);
+        assert!(rig.app.borrow_mut().progress.back());
+        see(&calm);
+        rig.tap(Key::Return);
+        assert_eq!(seen.take(), [RoomAction::Picture]);
+        for away in [true, false] {
+            let mut room = calm.clone();
+            room.away = away;
+            see(&room);
+        }
+        rig.tap(Key::Return);
+        assert_eq!(seen.take(), [RoomAction::Resume]);
         // The question before unsaved progress is lost covers it too.
         let mut room = calm;
         room.unkept = true;
@@ -3913,6 +3965,24 @@ mod tests {
         assert!(paused(&guest) && guest.ui.get_room().menu && !page(&guest));
         guest.tap(Key::Return);
         assert!(page(&guest));
+        // One that can't be saved leaves the page, and says so until the game
+        // goes on.
+        let profile = guest.root.path().join("profile");
+        let ours = guest.app.borrow().view.display;
+        let theirs = ours.next_crop();
+        theirs.save(&profile, ours).unwrap();
+        guest.press("Picture size · Whole multiple");
+        let failed = guest.ui.global::<PlayerMessages>().get_display_not_saved();
+        until(&|| guest.find(&failed).is_some());
+        assert!(!page(&guest) && guest.ui.get_room().menu);
+        host.press("Resume");
+        until(&|| playing(&host) && playing(&guest));
+        host.app.borrow_mut().request(&host.ui, Intent::Pause);
+        until(&|| paused(&host) && paused(&guest));
+        let theirs_now = "The other player paused the game. Anyone can resume it.";
+        assert!(guest.find(theirs_now).is_some() && guest.find(&failed).is_none());
+        ours.save(&profile, theirs).unwrap();
+        guest.press("Picture…");
         host.press("Resume");
         until(&|| playing(&host) && playing(&guest));
         assert!(!page(&guest) && !guest.ui.get_room().menu && guest.ui.get_game_focused());

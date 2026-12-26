@@ -258,7 +258,7 @@ pub struct RoomView {
 
 pub(super) struct Request {
     pub(super) plan: RoomPlan,
-    /// Only for the gamepad buttons this player uses in the game.
+    /// Only for the gamepad buttons and picture settings of this player.
     pub(super) profile: PathBuf,
     /// Always, except in tests on computers without Vulkan.
     pub(super) rendered: bool,

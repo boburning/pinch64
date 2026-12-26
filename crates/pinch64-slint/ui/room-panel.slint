@@ -876,7 +876,11 @@ export component RoomMenu inherits Frame {
     private property <bool> question: root.asking || root.losing;
     in property <bool> return-to-gamepads;
     in property <bool> return-to-picture;
-    private property <bool> returning: root.return-to-gamepads || root.return-to-picture;
+    // Rows that go away and come back don't return there again.
+    private property <bool> stayed;
+    private property <bool> to-gamepads: root.return-to-gamepads && !root.stayed;
+    private property <bool> to-picture: root.return-to-picture && !root.stayed;
+    private property <bool> returning: root.to-gamepads || root.to-picture;
     // The second half of a double click must not answer.
     private property <bool> armed;
     Timer {
@@ -888,7 +892,11 @@ export component RoomMenu inherits Frame {
     // Going on alone can't be undone, and its button can take the place of
     // another one that this player is about to press.
     private property <bool> away: root.room.away && !root.stopped;
-    changed away => { if (root.away) { root.asking = false; } }
+    changed away => {
+        root.stayed = true;
+        if (root.away) { root.asking = false; }
+    }
+    changed question => { root.stayed = true; }
     // It gives up everyone whose connection is lost, so this player must
     // have had time to see who that is.
     private property <string> lost: !root.away ? "" : root.room.cut-off != "" ? root.room.cut-off : "-";
@@ -1124,7 +1132,7 @@ export component RoomMenu inherits Frame {
                 caption: @tr("Gamepads…");
                 description: @tr("Move or reconnect the gamepads of the players on this computer.");
                 enabled: root.enabled && root.room.paused;
-                init => { if (root.return-to-gamepads) { self.focus(); } }
+                init => { if (root.to-gamepads) { self.focus(); } }
                 clicked => { root.action(RoomAction.gamepads, ""); }
             }
             if !root.stopped && !root.question && !root.away : Action {
@@ -1133,7 +1141,7 @@ export component RoomMenu inherits Frame {
                 caption: @tr("Picture…");
                 description: @tr("Only on this computer.");
                 enabled: root.enabled && root.room.paused;
-                init => { if (root.return-to-picture) { self.focus(); } }
+                init => { if (root.to-picture) { self.focus(); } }
                 clicked => { root.action(RoomAction.picture, ""); }
             }
             if !root.stopped && !root.question && !root.away : Action {
@@ -1228,6 +1236,10 @@ export component RoomPicture inherits Frame {
             Line {
                 text: @tr("Only on this computer.");
                 color: Theme.secondary;
+            }
+            if root.screen.status != "" : Line {
+                text: root.screen.status;
+                color: Theme.error;
             }
             PictureRows {
                 screen: root.screen;

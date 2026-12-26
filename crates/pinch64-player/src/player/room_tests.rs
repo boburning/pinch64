@@ -1947,6 +1947,14 @@ fn progress_is_written_while_the_link_is_cut_once_it_can_be() {
     assert!(host.request(Action::CopyTogether { parent }));
     let view = until(&mut host, |view| room(view).copy != Some(RoomCopy::Copying));
     assert_eq!(room(&view).copy, Some(RoomCopy::Copied(1)));
+    // So can one of the picture settings that comes in the wait.
+    host.exchange.observation().phase = Phase::Paused;
+    let next = host.display().next_crop();
+    assert!(host.change_display(&profile, next));
+    host.exchange.observation().phase = Phase::Playing;
+    let view = until(&mut host, |view| view.edit_result.is_some());
+    assert_eq!(view.edit_result, Some(EditResult::Saved));
+    assert!(view.display == next && view.phase == Phase::Playing && room(&view).away);
     assert!(host.request(Action::Pause));
     std::fs::remove_dir(&file).unwrap();
     let view = until(&mut host, |view| !room(view).unkept);
