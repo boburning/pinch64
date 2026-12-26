@@ -21,6 +21,6 @@ png = "0.18.1"
 sdl3.workspace = true
 
 [dev-dependencies]
-tempfile = "3.27.0"
+tempfile = { workspace = true, default-features = true }
 # Writes test ZIPs; the same pinned version the host reads them with.
 zip = { version = "=9.9.0", default-features = false }

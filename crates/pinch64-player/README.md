@@ -392,6 +392,13 @@ directory sync fails after replacement, the new file is visible but its
 durability is uncertain. Compare with that replacement on retry. Keep
 the source, active files, owner records and history.
 
+For a new card, owner record or import, the writer syncs a staging file
+before giving it the final name. On a drive without hard links, such as
+FAT32 or exFAT, the filesystem must support moving the file without
+replacing an existing name. Otherwise creation fails. An interrupted
+creation can leave a `.partial` file. The next attempt leaves it alone.
+An existing empty or damaged card still requires recovery.
+
 - **History.** Look beside each save or card for `<filename>.previous`.
   A retained generation is `pinch64-<sha256>.raw` named for its bytes.
   During play this keeps the two most recent distinct outgoing versions,

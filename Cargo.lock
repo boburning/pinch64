@@ -4007,8 +4007,10 @@ dependencies = [
  "lzma-rust2",
  "pinch64-core",
  "pinch64-rdp",
+ "rustix 1.1.6",
  "same-file",
  "sha2",
+ "tempfile",
  "zip",
 ]
 
