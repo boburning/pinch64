@@ -361,6 +361,7 @@ fn limits_and_cancellation_apply_before_and_during_reads() {
     let expired = Control {
         cancel: &AtomicBool::new(false),
         deadline: Instant::now(),
+        boot_code: BootCode::Accepted,
     };
     assert!(matches!(
         hash_member(&mut io::empty(), &[0; 4], 8, 0, expired),

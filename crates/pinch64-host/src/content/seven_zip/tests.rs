@@ -408,6 +408,7 @@ fn a_stop_during_decoding_is_no_damage() {
     let expired = Control {
         cancel: &RUNNING,
         deadline: Instant::now(),
+        boot_code: BootCode::Accepted,
     };
     let scratch = Scratch::new();
     for control in [expired, Control::new(&cancelled)] {
