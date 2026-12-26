@@ -134,6 +134,7 @@ pub(super) fn open(mut file: File, len: u64, control: Control<'_>) -> Result<Con
         len,
         format: Format::SevenZip,
         members,
+        boot_code: control.boot_code,
     }))
 }
 
@@ -226,7 +227,7 @@ fn inspect(
     charge(expansion_left, prefix.len() as u64 - 4)?;
     member.read_exact(&mut prefix[4..]).map_err(decoded)?;
     let boot_area = CartridgeImage::from_bytes(prefix.to_vec()).map_err(Error::Image)?;
-    if CartridgeCic::identify(&boot_area).is_none() {
+    if !control.boot_code.takes(&boot_area) {
         return Ok(None);
     }
     let crc = stored

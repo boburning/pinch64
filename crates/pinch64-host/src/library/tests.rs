@@ -105,9 +105,12 @@ fn one_game_in_any_byte_order_or_zip_is_one_entry_and_revisions_are_not() {
     scratch.put("both.zip", &zip(&[("x.z64", &first), ("y.z64", &game(2))]));
     scratch.put("notes.zip", &zip(&[("readme.txt", b"hi")]));
     scratch.put("broken.z64", b"not a game");
+    let mut changed_boot_code = game(3);
+    changed_boot_code[0xf80] ^= 1;
+    scratch.put("hack.z64", &changed_boot_code);
     scratch.put("ignored.txt", &first);
     let mut index = scratch.index();
-    assert_eq!(scan(&mut index), (Summary::default(), 8));
+    assert_eq!(scan(&mut index), (Summary::default(), 9));
     assert_eq!(names(&index), ["alpha.z64", "Beta.z64", "both.zip"]);
     let games = index.games();
     let digest: [u8; 32] = Sha256::digest(&first).into();

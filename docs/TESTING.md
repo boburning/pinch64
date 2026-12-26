@@ -4985,6 +4985,12 @@ ends, immediate restart with the finished note, and a deletion left
 alone for the whole period. The [Free64Doom route](HARDWARE_RESEARCH.md#free64doom-v023)
 also exercises the actual guest write sequence.
 
+For room history, save once, then pause during several parts of the next
+save. Reopen the room and compare both the last confirmed bytes in the file
+and the earlier recovery copy. Check 599 and 600 unchanged requests, late
+confirmation across a restart, a change that reverts before publication
+and a failed write. Pauses themselves must add no requests.
+
 The [Slint player's room tests](../crates/pinch64-slint/src/app/room.rs)
 drive the panel and the menu over a room with observations made for the
 test. One of them, on Linux with a Vulkan device, has two whole players
@@ -5933,7 +5939,9 @@ three dump orders. Verify normalized bytes, SHA-256, effective hardware, and
 existing cartridge and Pak progress. Compare the selected images in ambiguous
 archives, including duplicate names, unrelated files and invalid ROM candidates.
 Eligibility uses the same cartridge layout and supported IPL3 authentication
-as ordinary boot. An eligible image still needs normal gameplay qualification.
+as ordinary boot. Only where that finds no game does the player look again, within
+the same time budget, for images with
+[changed boot code](ARCHITECTURE.md#changed-boot-code). An eligible image still needs normal gameplay qualification.
 Check original archives and save bytes after corruption, truncation, unsupported
 formats, cancellation and attempted Open during play. Verify retry and an intact
 active session wherever the adapter allows opening a new source during play.
@@ -5959,7 +5967,8 @@ apertures of candidate output, while the selected decode retains a single image
 in memory. The archive envelope adds 8 MiB to two apertures for headers and
 incompressible input. Metadata iteration limits the archive to 4,096 members
 and retains only bounded display labels and candidate digests. The selected
-member is rechecked against the discovery digest. Verify source reads, expansion
+member is rechecked against the discovery digest. The second look for changed boot
+code has its own read and expansion limits. Verify source reads, expansion
 and a cooperative 15-second time budget at the production boundary. The timeout
 and cancellation checks run between I/O and decode chunks and after canonical
 normalization. Record cancellation latency separately from OS stalls and renderer

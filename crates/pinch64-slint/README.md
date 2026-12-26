@@ -165,6 +165,15 @@ code refused it: the start of the game doesn't match the checksum in its
 header. A console refuses such a file too. It can be damaged, or edited by
 a tool that didn't correct the checksum. End the game and try another copy.
 
+Some hacks and translations change that boot code itself, usually to turn the
+check off. A console refuses their cartridge, because its boot chip doesn't
+know the code. Pinch64 starts such a file. It can't tell a change from damage,
+so it says **This game's start-up code is changed or damaged** when the game
+opens, until there is a point to continue from, and when the game stops
+unexpectedly. The file and its saves are handled like those of any other game.
+It doesn't show in the games folder, which also can't find it again after it
+moves: use **Open game**.
+
 To check a game before it runs, choose **Game setup…** on Home, then
 use **Open paused…** to select the file. A cancelled load or archive
 choice here takes you back to Game setup. To leave without playing, wait
@@ -819,9 +828,10 @@ Before **Host a game…**, the host can set **Players on this computer** and
 **Players on the other computer**, up to four in all. The host's players come
 first, so with two on each, the guest computer has players 3 and 4. The game
 says at its start which players are on this computer, and the pause menu keeps
-it. On each computer, the first player uses the keyboard and gamepad of
-controller 1, the second the gamepad of controller 2, and so on. The
-controller of a player without a gamepad rests.
+it. So it does with the warning about changed or damaged start-up code. On each
+computer, the first player uses the keyboard and gamepad of controller 1, the
+second the gamepad of controller 2, and so on. The controller of a player
+without a gamepad rests.
 
 With **Other computers** the host lets two or three computers join, and one
 player plays on each of them. If two people share one of the computers, host

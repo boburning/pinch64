@@ -44,6 +44,7 @@ pub struct ArchiveChoices {
     len: u64,
     format: Format,
     members: Vec<Member>,
+    boot_code: BootCode,
 }
 
 #[derive(Clone, Copy)]
@@ -155,6 +156,22 @@ impl std::error::Error for Stop {}
 struct Control<'a> {
     cancel: &'a AtomicBool,
     deadline: Instant,
+    boot_code: BootCode,
+}
+
+/// Which IPL3s an image may have.
+#[derive(Clone, Copy, PartialEq)]
+enum BootCode {
+    /// Only those that a supported CIC accepts.
+    Accepted,
+    /// Changed ones too. See [`open_to_play`].
+    Any,
+}
+
+impl BootCode {
+    fn takes(self, image: &CartridgeImage) -> bool {
+        self == Self::Any || CartridgeCic::identify(image).is_some()
+    }
 }
 
 impl<'a> Control<'a> {
@@ -162,7 +179,12 @@ impl<'a> Control<'a> {
         Self {
             cancel,
             deadline: Instant::now() + PREPARE_TIME,
+            boot_code: BootCode::Accepted,
         }
+    }
+
+    fn with(self, boot_code: BootCode) -> Self {
+        Self { boot_code, ..self }
     }
 
     fn check(self) -> io::Result<()> {
@@ -232,7 +254,23 @@ impl Seek for Source<'_> {
 /// Open raw dumps by signature or inspect an archive in its own order.
 /// All reads are local. Only a prepared canonical image can enter a session.
 pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
+    open_with(path, Control::new(cancel))
+}
+
+/// [`open`], for a session from
+/// [`boot_image_to_play`](crate::CartridgeSession::boot_image_to_play). Where
+/// it finds no game, this takes images whose boot code was changed, so that
+/// no supported CIC accepts it.
+pub fn open_to_play(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
+    // Both looks share one time limit.
     let control = Control::new(cancel);
+    match open_with(path, control) {
+        Err(Error::Boot(_) | Error::NoGame) => open_with(path, control.with(BootCode::Any)),
+        opened => opened,
+    }
+}
+
+fn open_with(path: &Path, control: Control<'_>) -> Result<Content, Error> {
     control.check()?;
     if !fs::metadata(path)?.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a regular file").into());
@@ -309,7 +347,7 @@ pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
         charge(&mut expansion_left, (CARTRIDGE_ROM_MIN_BYTES - 4) as u64)?;
         game.read_exact(&mut prefix[4..]).map_err(decoded)?;
         let boot_area = CartridgeImage::from_bytes(prefix.to_vec()).map_err(Error::Image)?;
-        if CartridgeCic::identify(&boot_area).is_none() {
+        if !control.boot_code.takes(&boot_area) {
             continue;
         }
         charge(&mut expansion_left, size - CARTRIDGE_ROM_MIN_BYTES as u64)?;
@@ -336,6 +374,7 @@ pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
         len,
         format: Format::Zip,
         members,
+        boot_code: control.boot_code,
     };
     match choices.members.len() {
         0 => Err(Error::NoGame),
@@ -479,7 +518,8 @@ impl ArchiveChoices {
     }
 
     pub fn select(self, row: usize, cancel: &AtomicBool) -> Result<CartridgeImage, Error> {
-        self.load(row, Control::new(cancel))
+        let control = Control::new(cancel).with(self.boot_code);
+        self.load(row, control)
     }
 
     fn load(mut self, row: usize, control: Control<'_>) -> Result<CartridgeImage, Error> {
@@ -825,13 +865,15 @@ fn allocate(len: usize) -> Result<Vec<u8>, Error> {
 
 /// The game that this BPS patch makes from `image`. Its identity, and so its
 /// progress, is that of its own bytes. The patch file is only read, and its
-/// SHA-256 comes with the game.
+/// SHA-256 comes with the game. Many patches change the boot code, so the game
+/// is one for [`boot_image_to_play`](crate::CartridgeSession::boot_image_to_play),
+/// like those of [`open_to_play`].
 pub fn patched(
     image: &CartridgeImage,
     patch: &Path,
     cancel: &AtomicBool,
 ) -> Result<(CartridgeImage, [u8; 32]), Error> {
-    let control = Control::new(cancel);
+    let control = Control::new(cancel).with(BootCode::Any);
     let read = || -> Result<Vec<u8>, Error> {
         control.check()?;
         // Opening a pipe or a device could wait forever.
@@ -873,7 +915,7 @@ fn canonical(bytes: Vec<u8>, control: Control<'_>) -> Result<CartridgeImage, Err
 }
 
 fn authenticate(image: CartridgeImage, control: Control<'_>) -> Result<CartridgeImage, Error> {
-    if CartridgeCic::identify(&image).is_none() {
+    if !control.boot_code.takes(&image) {
         return Err(Error::Boot(Ipl3BootError::ChecksumMismatch {
             actual: image.ipl2_checksum(CartridgeCic::Nus6102.seed()),
         }));

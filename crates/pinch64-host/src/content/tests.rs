@@ -361,6 +361,7 @@ fn limits_and_cancellation_apply_before_and_during_reads() {
     let expired = Control {
         cancel: &AtomicBool::new(false),
         deadline: Instant::now(),
+        boot_code: BootCode::Accepted,
     };
     assert!(matches!(
         hash_member(&mut io::empty(), &[0; 4], 8, 0, expired),
@@ -645,6 +646,80 @@ fn a_patched_game_has_its_own_identity_and_its_files_stay_as_they_are() {
         patched(&original, &patch, &cancelled),
         Err(Error::Cancelled)
     ));
+}
+
+#[test]
+fn changed_boot_code_opens_only_to_play_and_only_where_there_is_no_other_game() {
+    let scratch = Scratch::new();
+    let running = AtomicBool::new(false);
+    let good = game();
+    let mut hack = game();
+    // After the end of the IPL3's code.
+    hack[0xf80] ^= 1;
+    let stored = |members: &[(&str, &[u8])]| archive(CompressionMethod::Stored, members);
+    let only = |path: &Path| match open_to_play(path, &running).unwrap() {
+        Content::Ready(image) => image,
+        Content::Choose(_) => panic!("expected one game"),
+    };
+
+    let raw = scratch.file("hack.z64", &hack);
+    assert!(matches!(open(&raw, &running), Err(Error::Boot(_))));
+    let image = only(&raw);
+    assert_eq!(image.sha256()[..], Sha256::digest(&hack)[..]);
+    assert_eq!(fs::read(&raw).unwrap(), hack);
+
+    let one = scratch.file("one.zip", &stored(&[("readme", b"hi"), ("hack", &hack)]));
+    assert!(matches!(open(&one, &running), Err(Error::NoGame)));
+    assert_eq!(only(&one).sha256(), image.sha256());
+
+    // An archive with an ordinary game opens as it does without the hack.
+    let mixed = scratch.file("mixed.zip", &stored(&[("hack", &hack), ("good", &good)]));
+    assert_eq!(only(&mixed).sha256()[..], Sha256::digest(&good)[..]);
+
+    let mut second = hack.clone();
+    second[0x3f] = 1;
+    let two = scratch.file("two.zip", &stored(&[("a", &hack), ("b", &second)]));
+    let Content::Choose(choices) = open_to_play(&two, &running).unwrap() else {
+        panic!("expected a choice");
+    };
+    assert_eq!(choices.labels().count(), 2);
+    let chosen = choices.select(1, &running).unwrap();
+    assert_eq!(chosen.sha256()[..], Sha256::digest(&second)[..]);
+
+    // What is no cartridge stays refused.
+    let text = scratch.file("text.zip", &stored(&[("readme", b"hi")]));
+    assert!(matches!(open_to_play(&text, &running), Err(Error::NoGame)));
+    let short = scratch.file("short.z64", &hack[..0x800]);
+    assert!(matches!(
+        open_to_play(&short, &running),
+        Err(Error::Image(_))
+    ));
+
+    // A patch that changes the boot code makes a game to play.
+    let original = ready(&scratch.file("good.z64", &good));
+    let patch = scratch.file("hack.bps", &bps(&good, &hack));
+    let (made, _) = patched(&original, &patch, &running).unwrap();
+    assert_eq!(made.sha256(), image.sha256());
+}
+
+/// A BPS patch that holds the whole result.
+fn bps(source: &[u8], target: &[u8]) -> Vec<u8> {
+    fn number(bytes: &mut Vec<u8>, mut value: usize) {
+        while value > 0x7f {
+            bytes.push((value & 0x7f) as u8);
+            value = (value >> 7) - 1;
+        }
+        bytes.push(value as u8 | 0x80);
+    }
+    let mut bytes = b"BPS1".to_vec();
+    for value in [source.len(), target.len(), 0, ((target.len() - 1) << 2) | 1] {
+        number(&mut bytes, value);
+    }
+    bytes.extend(target);
+    bytes.extend(crc32fast::hash(source).to_le_bytes());
+    bytes.extend(crc32fast::hash(target).to_le_bytes());
+    bytes.extend(crc32fast::hash(&bytes).to_le_bytes());
+    bytes
 }
 
 #[test]

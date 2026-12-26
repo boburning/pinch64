@@ -1343,20 +1343,22 @@ impl Progress {
         }
         let [accessory, extras @ ..] = accessories;
         let ordinary = cartridge.as_ref().and_then(|file| file.committed.clone());
-        let mut session = CartridgeSession::boot_image(image, ordinary, hardware, accessory)
-            .map_err(|error| {
-                report_error!("boot game: {error}");
-                if matches!(
-                    error,
-                    pinch64_host::CartridgeLoadError::Boot(
-                        pinch64_core::Ipl3BootError::SaveSizeMismatch { .. }
-                    )
-                ) {
-                    Problem::SaveSize
-                } else {
-                    Problem::Boot
-                }
-            })?;
+        let mut session = CartridgeSession::boot_image_to_play(
+            image, ordinary, hardware, accessory,
+        )
+        .map_err(|error| {
+            report_error!("boot game: {error}");
+            if matches!(
+                error,
+                pinch64_host::CartridgeLoadError::Boot(
+                    pinch64_core::Ipl3BootError::SaveSizeMismatch { .. }
+                )
+            ) {
+                Problem::SaveSize
+            } else {
+                Problem::Boot
+            }
+        })?;
         for (port, accessory) in (1..).zip(extras) {
             if accessory.is_some() && !session.set_extra_accessory(port, accessory) {
                 return Err(Problem::Boot);
