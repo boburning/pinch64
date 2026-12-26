@@ -179,14 +179,16 @@ nor the other games. A game counts as there until its check says
 otherwise. Opening a game from a drive that does not answer still waits
 for the system to give up, like any other open. The list is `recent.bin`
 in the profile. It holds file paths, also of patches and cheat files, and the SHA-256 of
-each game before any patch. Deleting it removes only the list, never saves
+each game before and after any patch. Deleting it removes only the list, never saves
 or settings. A list written on another operating system is ignored and replaced by the next game.
 
 If the window has room beside the list, Home shows the picture of the latest
 game: your own, or **Where you left off**, as in the games folder below. Point
 at another game, or move to it with the keyboard or a gamepad, to see its
-picture. A game listed with a patch or a cheat file shows none, and neither
-does an archive with several games. Home reads the pictures again when you
+picture. With a cheat file, that is where you left off with cheats. With a
+patch, it is only where you left off in the patched game. An older entry with a
+patch shows that after you play it again. An archive with several games shows
+none. Home reads the pictures again when you
 return from a game or from the games folder.
 
 When a recent game is missing, Home looks for it in your games folder by
@@ -245,7 +247,8 @@ game as the window showed it at the last ending that Pinch64 kept for
 **Continue where you left off**. [Manage progress](#manage-progress) says which
 endings those are. The picture can stay when an update or newer saves prevent
 continuing. Your own picture takes its place, and removing that one brings it
-back. A game opened with a cheat file or a patch leaves no picture here.
+back. A game opened with a cheat file or a patch leaves no picture here, only
+on Home.
 
 Pinch64 checks the folder in the background each time you open this
 panel, and stops when you leave it. A search for a missing recent game

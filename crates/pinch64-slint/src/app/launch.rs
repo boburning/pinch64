@@ -366,6 +366,7 @@ impl Desktop {
         let mut game = Played {
             path,
             digest: None,
+            patched: None,
             add_on,
         };
         if !matches!(source, GameOpen::Listed) {
@@ -738,6 +739,7 @@ fn cheats_are_chosen_from_their_file_before_the_game() {
     let played = Played {
         path: game.clone(),
         digest: None,
+        patched: None,
         add_on: Some(AddOn::Cheats {
             file: file.clone(),
             on: Some(vec!["Broken".into(), "Health".into()]),
@@ -869,6 +871,7 @@ fn a_portable_player_knows_files_that_are_chosen_under_a_link() {
     let played = |app: &Path| Played {
         path: app.join("a.z64"),
         digest: None,
+        patched: None,
         add_on: Some(cheats(app, on.clone())),
     };
     let ask = |source, on| {

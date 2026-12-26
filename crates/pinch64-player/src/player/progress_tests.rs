@@ -2686,7 +2686,7 @@ fn a_game_keeps_a_picture_of_where_it_ended() {
     };
     let mut active = waiting_game(&scratch.0);
     let game = active.session.cartridge_sha256();
-    let kept = || color(crate::left_off_picture(&scratch.0, &game));
+    let kept = || color(crate::left_off_picture(&scratch.0, &game, false));
     assert_eq!(kept(), None);
     step(&mut active);
     active.see(shown(red));
@@ -2819,7 +2819,7 @@ fn the_pause_menu_offers_where_the_game_ended() {
     assert!(player.request_with(end, StatePicture::new(1, 1, red.to_vec())));
     wait_for(&mut player, &|view| view.phase == Phase::Home);
     assert!(file.exists());
-    let picture = crate::left_off_picture(&scratch.0, &game).unwrap();
+    let picture = crate::left_off_picture(&scratch.0, &game, false).unwrap();
     assert_eq!(picture.rgba().first_chunk(), Some(&red));
     player.finish().unwrap();
 

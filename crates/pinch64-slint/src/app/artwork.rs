@@ -20,14 +20,34 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 /// Pictures that may be added at once, one for each game.
 const ADDING: usize = 4;
 
+/// What to look for, by the images that each picture belongs to.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct Look {
+    /// The game that the player's own picture is for.
+    pub(super) own: Option<Game>,
+    /// The game as it was played, after any patch.
+    pub(super) played: Option<Game>,
+    pub(super) cheats: bool,
+}
+
+impl From<Game> for Look {
+    fn from(game: Game) -> Self {
+        Self {
+            own: Some(game),
+            played: Some(game),
+            cheats: false,
+        }
+    }
+}
+
 /// One answer from a thread. A thread that failed gives none.
-struct Job<T> {
-    game: Game,
+struct Job<K, T> {
+    game: K,
     answer: mpsc::Receiver<T>,
 }
 
-impl<T: Send + 'static> Job<T> {
-    fn start(game: Game, wake: Wake, work: impl FnOnce() -> T + Send + 'static) -> Self {
+impl<K, T: Send + 'static> Job<K, T> {
+    fn start(game: K, wake: Wake, work: impl FnOnce() -> T + Send + 'static) -> Self {
         /// Wakes also when a decoder panics.
         struct Last(Wake);
         impl Drop for Last {
@@ -61,9 +81,9 @@ pub(super) struct Pictures {
     profile: PathBuf,
     wake: Wake,
     /// One read of a kept copy at a time. The profile answers quickly.
-    load: Option<Job<Option<Found>>>,
-    adds: Vec<Job<Result<Artwork, ArtworkError>>>,
-    wanted: Option<Game>,
+    load: Option<Job<Look, Option<Found>>>,
+    adds: Vec<Job<Game, Result<Artwork, ArtworkError>>>,
+    wanted: Option<Look>,
     /// The answer for the current selection. Some(None) means we know
     /// the game has no picture. None means we haven't heard back yet.
     known: Option<Option<(Image, PictureState)>>,
@@ -81,11 +101,13 @@ enum Found {
 
 /// The player's own picture comes first. A damaged copy counts as none, and
 /// can be replaced.
-fn find(profile: &Path, game: &Game) -> Option<Found> {
-    let added = artwork::load(profile, game).unwrap_or_default();
-    added
-        .map(Found::Added)
-        .or_else(|| pinch64_player::left_off_picture(profile, game).map(Found::LeftOff))
+fn find(profile: &Path, look: &Look) -> Option<Found> {
+    let own = look.own.as_ref();
+    let added = own.and_then(|game| artwork::load(profile, game).unwrap_or_default());
+    added.map(Found::Added).or_else(|| {
+        pinch64_player::left_off_picture(profile, look.played.as_ref()?, look.cheats)
+            .map(Found::LeftOff)
+    })
 }
 
 fn image(rgba: &[u8], width: u32, height: u32) -> Image {
@@ -119,7 +141,7 @@ impl Pictures {
     }
 
     /// Show the picture of this game, once it is read.
-    pub(super) fn want(&mut self, game: Option<Game>) {
+    pub(super) fn want(&mut self, game: Option<Look>) {
         // Forget the previous answer on selection. A quick return needs
         // a fresh read even if the other game's read hasn't ended yet.
         if self.wanted != game {
@@ -146,7 +168,9 @@ impl Pictures {
     pub(super) fn state(&self) -> PictureState {
         match (self.wanted, &self.known) {
             (None, _) => PictureState::None,
-            (Some(game), _) if self.adds.iter().any(|add| add.game == game) => PictureState::Adding,
+            (Some(look), _) if self.adds.iter().any(|add| Some(add.game) == look.own) => {
+                PictureState::Adding
+            }
             (_, Some(Some((_, state)))) => *state,
             (_, Some(None)) => PictureState::None,
             (_, None) => PictureState::Loading,
@@ -172,7 +196,8 @@ impl Pictures {
         let removed = artwork::remove(&self.profile, &game).is_ok();
         if removed {
             // A small file of the profile, like the one just removed.
-            self.learn(game, find(&self.profile, &game).as_ref());
+            let look = game.into();
+            self.learn(look, find(&self.profile, &look).as_ref());
         }
         removed
     }
@@ -180,7 +205,7 @@ impl Pictures {
     /// A read ends with its answer or a newer write for the same game.
     /// A late answer for another game must not displace the picture we
     /// returned to, or the fact that we just removed it.
-    fn learn(&mut self, game: Game, found: Option<&Found>) {
+    fn learn(&mut self, game: Look, found: Option<&Found>) {
         self.load.take_if(|load| load.game == game);
         if self.wanted == Some(game) {
             self.known = Some(found.map(|found| match found {
@@ -215,7 +240,7 @@ impl Pictures {
             match answer.unwrap_or(Err(ArtworkError::Source)) {
                 Ok(artwork) => {
                     self.added = true;
-                    self.learn(game, Some(&Found::Added(artwork)));
+                    self.learn(game.into(), Some(&Found::Added(artwork)));
                 }
                 Err(error) => failed.push((game, error)),
             }
@@ -276,18 +301,18 @@ mod tests {
     #[test]
     fn a_late_picture_belongs_to_its_own_game() {
         let (_directory, source, mut pictures) = start();
-        pictures.want(Some(A));
+        pictures.want(Some(A.into()));
         assert_eq!(pictures.state(), PictureState::Loading);
         assert!(settle(&mut pictures).is_empty());
         assert_eq!(pictures.state(), PictureState::None);
         pictures.add(A, source);
         assert_eq!(pictures.state(), PictureState::Adding);
         // The selection moves on before the picture is stored.
-        pictures.want(Some(B));
+        pictures.want(Some(B.into()));
         assert!(settle(&mut pictures).is_empty());
         assert_eq!(pictures.state(), PictureState::None);
         assert!(pictures.image().is_none());
-        pictures.want(Some(A));
+        pictures.want(Some(A.into()));
         assert_eq!(pictures.state(), PictureState::Loading);
         assert!(settle(&mut pictures).is_empty());
         assert_eq!(pictures.state(), PictureState::Shown);
@@ -299,20 +324,20 @@ mod tests {
     #[test]
     fn a_quick_return_reads_the_selected_picture_again() {
         let (_directory, source, mut pictures) = start();
-        pictures.want(Some(A));
+        pictures.want(Some(A.into()));
         assert!(settle(&mut pictures).is_empty());
         assert_eq!(pictures.state(), PictureState::None);
 
         // A copy appeared since we last read A. B has not answered yet.
         artwork::add(&pictures.profile, &A, &source).unwrap();
-        pictures.want(Some(B));
-        pictures.want(Some(A));
+        pictures.want(Some(B.into()));
+        pictures.want(Some(A.into()));
         assert_eq!(pictures.state(), PictureState::Loading);
         assert!(settle(&mut pictures).is_empty());
         assert_eq!(pictures.state(), PictureState::Shown);
 
-        pictures.want(Some(B));
-        pictures.want(Some(A));
+        pictures.want(Some(B.into()));
+        pictures.want(Some(A.into()));
         assert_eq!(pictures.state(), PictureState::Loading);
         assert!(pictures.image().is_none());
         assert!(settle(&mut pictures).is_empty());
@@ -324,7 +349,7 @@ mod tests {
         let (_directory, source, mut pictures) = start();
         let width = |pictures: &Pictures| pictures.image().unwrap().size().width;
         leave_off(&pictures.profile, &A);
-        pictures.want(Some(A));
+        pictures.want(Some(A.into()));
         assert!(settle(&mut pictures).is_empty());
         assert_eq!(pictures.state(), PictureState::LeftOff);
         assert_eq!(width(&pictures), 320);
@@ -335,7 +360,7 @@ mod tests {
         assert!(pictures.remove(A));
         assert_eq!(pictures.state(), PictureState::LeftOff);
         assert_eq!(width(&pictures), 320);
-        pictures.want(Some(B));
+        pictures.want(Some(B.into()));
         assert!(settle(&mut pictures).is_empty());
         assert_eq!(pictures.state(), PictureState::None);
     }
@@ -350,16 +375,16 @@ mod tests {
         });
         for expected in [PictureState::Shown, PictureState::None] {
             // A's write finishes while B's read is still outstanding.
-            pictures.want(Some(B));
-            pictures.want(Some(A));
-            pictures.learn(A, Some(&saved));
+            pictures.want(Some(B.into()));
+            pictures.want(Some(A.into()));
+            pictures.learn(A.into(), Some(&saved));
             assert_eq!(pictures.state(), PictureState::Shown);
             if expected == PictureState::None {
                 assert!(pictures.remove(A));
             }
             ready.recv_timeout(Duration::from_secs(10)).unwrap();
             assert!(pictures.observe().is_empty());
-            pictures.want(Some(A));
+            pictures.want(Some(A.into()));
             assert_eq!(pictures.state(), expected);
             assert!(pictures.load.is_none());
         }
@@ -383,7 +408,7 @@ mod tests {
                 }));
         }
         assert!(!pictures.can_add());
-        pictures.want(Some(B));
+        pictures.want(Some(B.into()));
         for _ in 0..2000 {
             assert!(pictures.observe().is_empty());
             if pictures.state() == PictureState::Shown {
@@ -392,7 +417,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(pictures.state(), PictureState::Shown);
-        pictures.want(Some([3; 32]));
+        pictures.want(Some([3; 32].into()));
         assert_eq!(pictures.state(), PictureState::Adding);
         drop(stuck);
         assert_eq!(settle(&mut pictures).len(), ADDING);
@@ -402,12 +427,12 @@ mod tests {
     #[test]
     fn a_removed_picture_does_not_come_back_from_an_older_read() {
         let (_directory, source, mut pictures) = start();
-        pictures.want(Some(A));
+        pictures.want(Some(A.into()));
         pictures.add(A, source);
         assert!(settle(&mut pictures).is_empty());
         // Read it again, and remove it before that has an answer.
         pictures.known = None;
-        pictures.want(Some(A));
+        pictures.want(Some(A.into()));
         assert!(pictures.load.is_some());
         assert!(pictures.remove(A));
         assert!(settle(&mut pictures).is_empty());
@@ -417,7 +442,7 @@ mod tests {
     #[test]
     fn a_picture_that_can_not_be_read_keeps_the_last_one() {
         let (directory, source, mut pictures) = start();
-        pictures.want(Some(A));
+        pictures.want(Some(A.into()));
         pictures.add(A, source);
         assert!(settle(&mut pictures).is_empty());
         pictures.add(A, directory.path().join("gone.png"));

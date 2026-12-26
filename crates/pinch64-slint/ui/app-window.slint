@@ -363,6 +363,7 @@ export component AppWindow inherits Window {
     // Newest first. Opening one is like choosing its file again.
     in property <[RecentGame]> recent-games;
     in property <RecentPicture> recent-picture;
+    private property <string> recent-picture-name: PlayerMessages.game-name(root.recent-picture.game, root.recent-picture.patch, root.recent-picture.cheats);
     // The pointer or the focus came to a recent game.
     callback look-at-recent(int);
     // After Forget, the row to focus, or -2 for Open game, which also takes
@@ -998,14 +999,14 @@ export component AppWindow inherits Window {
                             source: root.recent-picture.picture;
                             image-fit: contain;
                             accessible-role: image;
-                            accessible-label: root.recent-picture.left-off ? @tr("Where you left off in {}", root.recent-picture.game)
-                                : @tr("Picture of {}", root.recent-picture.game);
+                            accessible-label: root.recent-picture.left-off ? @tr("Where you left off in {}", root.recent-picture-name)
+                                : @tr("Picture of {}", root.recent-picture-name);
                         }
                         Text {
                             // Wrapped text asks for its full height otherwise.
                             min-height: 0px;
                             max-height: 3.6rem;
-                            text: root.recent-picture.game;
+                            text: root.recent-picture-name;
                             color: Theme.text;
                             horizontal-alignment: center;
                             wrap: word-wrap;

@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use pinch64_player::{AddOn, Observation, Pending, Phase, Played, Recent};
 use slint::{Model, ModelRc, VecModel};
 
-use super::artwork::Pictures;
+use super::artwork::{Look, Pictures};
 use crate::{AppWindow, MissingFile, PictureState, RecentGame, RecentPicture};
 
 pub(super) fn file_label(game: &Path) -> String {
@@ -24,6 +24,18 @@ pub(super) fn file_label(game: &Path) -> String {
 /// A game's own file, and its patch and cheat file.
 fn files(game: &Played) -> impl Iterator<Item = &Path> {
     std::iter::once(&*game.path).chain(game.add_on.iter().flat_map(AddOn::files))
+}
+
+/// The player's own picture is for the game without a patch, which can make
+/// another game of it.
+fn look(game: &Played) -> Look {
+    let add_on = game.add_on.as_ref();
+    let own = add_on.and_then(AddOn::patch).map_or(game.digest, |_| None);
+    Look {
+        own,
+        played: own.or(game.patched),
+        cheats: add_on.and_then(AddOn::cheats).is_some(),
+    }
 }
 
 type Probe = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
@@ -331,6 +343,8 @@ impl Recents {
             Phase::Playing | Phase::Paused => {
                 let (mut game, several) = self.starting.take().expect("checked above");
                 game.digest = (!several).then_some(view.source_digest);
+                let patch = game.add_on.as_ref().and_then(AddOn::patch);
+                game.patched = patch.map(|_| view.save_digest);
                 self.playing = Some(game.clone());
                 self.recent = self.recent.with(&game);
                 // It has just been read, whatever an older look still finds.
@@ -451,13 +465,8 @@ impl Recents {
             .as_ref()
             .and_then(|game| games.iter().position(|other| other == game))
             .unwrap_or(0);
-        // The pictures belong to an image as it is played. That of a game
-        // with an add-on is not known here, only that of its own file.
-        let game = games
-            .get(row)
-            .filter(|game| home && game.add_on.is_none())
-            .and_then(|game| game.digest);
-        self.pictures.want(game);
+        self.pictures
+            .want(games.get(row).filter(|_| home).map(look));
         let state = self.pictures.state();
         if state == PictureState::Loading {
             // The last one stays for a moment, with its own name.
@@ -466,10 +475,15 @@ impl Recents {
         let shown = self
             .pictures
             .image()
-            .map_or_else(RecentPicture::default, |image| RecentPicture {
-                game: self.rows.row_data(row).unwrap_or_default().label,
-                picture: image.clone(),
-                left_off: state == PictureState::LeftOff,
+            .map_or_else(RecentPicture::default, |image| {
+                let listed = self.rows.row_data(row).unwrap_or_default();
+                RecentPicture {
+                    game: listed.label,
+                    patch: listed.patch,
+                    cheats: listed.cheats,
+                    picture: image.clone(),
+                    left_off: state == PictureState::LeftOff,
+                }
             });
         if ui.get_recent_picture() != shown {
             ui.set_recent_picture(shown);
@@ -539,11 +553,13 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const ID: [u8; 32] = [7; 32];
+    const PATCHED: [u8; 32] = [9; 32];
 
     fn at(path: &Path) -> Played {
         Played {
             path: path.to_owned(),
             digest: None,
+            patched: None,
             add_on: None,
         }
     }
@@ -555,7 +571,8 @@ mod tests {
             pinch64_player::Player::connect(&directory.path().join("other"), || {}).unwrap();
         let mut view = player.observe(false);
         player.finish().unwrap();
-        (view.phase, view.pending, view.source_digest) = (phase, pending, ID);
+        (view.phase, view.pending) = (phase, pending);
+        (view.source_digest, view.save_digest) = (ID, PATCHED);
         view
     }
 
@@ -820,6 +837,7 @@ mod tests {
         let known = Played {
             path: old.clone(),
             digest: Some(ID),
+            patched: None,
             add_on: None,
         };
         Recent::add(profile, &known).unwrap();
@@ -868,6 +886,7 @@ mod tests {
         let game = |name: &str, digest| Played {
             path: file(name),
             digest: Some([digest; 32]),
+            patched: None,
             add_on: None,
         };
         Recent::add(profile, &game("a", 1)).unwrap();
@@ -897,6 +916,7 @@ mod tests {
         std::fs::write(file("game.z64"), b"").unwrap();
         let with = |patch: Option<&str>| Played {
             digest: Some(ID),
+            patched: patch.map(|_| PATCHED),
             add_on: patch.map(|patch| AddOn::Patch(file(patch))),
             ..at(&file("game.z64"))
         };
@@ -904,6 +924,7 @@ mod tests {
         for patch in [None, Some("v1/fix.bps"), Some("v2/fix.bps")] {
             recents.opening(Some(Played {
                 digest: None,
+                patched: None,
                 ..with(patch)
             }));
             assert!(recents.observe(profile, &seen(Phase::Playing, Pending::None)));
@@ -914,6 +935,13 @@ mod tests {
             with(None),
         ];
         assert_eq!(recents.games(), listed);
+        // The patched game's pictures are its own.
+        let [patched, _, plain] = &listed;
+        assert_eq!(
+            (look(patched).own, look(patched).played),
+            (None, Some(PATCHED))
+        );
+        assert_eq!(look(plain), ID.into());
         let shown = |recents: &Recents| {
             rows(recents);
             let games = recents.model();
