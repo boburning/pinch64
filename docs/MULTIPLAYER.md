@@ -791,8 +791,18 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   a stop and the end, even in the middle of a save. In play a change is not
   written at once, because a write to the disk delays both players. What
   was not yet agreed on when the host ends the game or the machines are
-  found to differ is dropped. The guest keeps nothing: the next room together
-  goes on only where the same computer hosts. A BPS patch is applied on each computer from its
+  found to differ is dropped.
+
+  A pause can leave only part of a new save in the file. For each file the
+  host keeps a [recovery copy](../crates/pinch64-player/README.md#writes-copies-and-recovery) of the
+  last version it wrote that the game left unchanged for 600 further agreed
+  requests. A restart can leave an unfinished part standing that long, so
+  the copy from before the interruption stays too, until another such
+  restart. This is an estimate. Opening the next room still checks the
+  active file and never substitutes a recovery copy automatically.
+
+  The guest keeps nothing. The next room together goes on only where the
+  same computer hosts. A BPS patch is applied on each computer from its
   own file, and the terms name the result and the patch. Save states and the
   speed controls do not work in a room.
   A write that fails leaves the last file as it is and is tried again: every
