@@ -17,10 +17,11 @@ and guest audio conversion. The SDL callback consumes the bounded audio
 queue. It can run while the worker or window is stalled.
 
 In solo play one [picture reader](src/player/readback.rs) waits for the
-renderer and wakes the desktop when pixels arrive. The handoff holds at most
-two pictures, including the one being read. New fields replace waiting work.
-If the guest outruns the reader, the desktop can still take the latest
-completed picture. `Frame::field` identifies its field in the observed
+renderer and wakes the desktop when pixels arrive. The handoff holds one
+picture being read or ready to show, plus the latest waiting picture.
+While the desktop is busy, new fields replace only the waiting work.
+Taking the completed picture lets the reader start on the latest one.
+`Frame::field` identifies the delivered picture in the observed
 session and timeline. `Revision::field` counts guest fields, which can be
 ahead of it. A skipped picture leaves the screen alone. A dark field clears
 it. End, restart and state load retire old results. Rewind keeps the last

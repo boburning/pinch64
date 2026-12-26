@@ -1235,7 +1235,7 @@ impl Output {
 #[derive(Default)]
 struct Exchange {
     output: Mutex<Output>,
-    picture_submitted: Condvar,
+    readback: Condvar,
     input: Mutex<InputSample>,
     audio: Arc<AudioBuffer>,
     cancel_open: AtomicBool,
@@ -2725,7 +2725,7 @@ impl Player {
                     copy_target: output.copy_target,
                     guest_ticks: output.guest_ticks,
                     picture: output.picture(),
-                    frame: output.pictures.take(),
+                    frame: output.pictures.take(&self.exchange),
                     hold: output.hold.filter(|_| output.phase == Phase::Playing),
                     pak_run: output.pak_run && output.phase == Phase::Playing,
                     fast_forward: output
@@ -7446,7 +7446,10 @@ mod tests {
         output.finish_state_action(StateResult::Recovered, false);
         assert!(output.phase == Phase::Paused);
         assert!(output.work_budget.last_window().is_none());
-        assert!(matches!(output.pictures.take(), FrameUpdate::Replace(_)));
+        assert!(matches!(
+            output.pictures.take(&Exchange::default()),
+            FrameUpdate::Replace(_)
+        ));
     }
 
     #[test]

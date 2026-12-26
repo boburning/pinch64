@@ -18,6 +18,14 @@ pub(super) struct Pictures {
 }
 
 impl Pictures {
+    // One picture can be in the reader or ready for the window. In
+    // either case keep just the newest waiting submission. Starting
+    // another read before the window pulls could need a third picture
+    // or lose every completed frame under a sustained load.
+    fn can_start(&self) -> bool {
+        !self.reading && self.pending.is_some() && !matches!(self.update, FrameUpdate::Replace(_))
+    }
+
     pub(super) fn cleared() -> Self {
         Self {
             update: FrameUpdate::Clear,
@@ -49,13 +57,9 @@ impl Pictures {
             self.clear();
             return;
         };
-        // At most two pictures total: one being read or already completed,
-        // plus the latest replacement. Keep a clear until new pixels arrive.
-        if self.reading && matches!(self.update, FrameUpdate::Replace(_)) {
-            self.update = FrameUpdate::Unchanged;
+        if self.pending.replace((field, frame)).is_none() && self.can_start() {
+            exchange.readback.notify_one();
         }
-        self.pending = Some((field, frame));
-        exchange.picture_submitted.notify_one();
     }
 
     pub(super) fn publish(&mut self, field: u64, scanout: Scanout) {
@@ -67,17 +71,21 @@ impl Pictures {
         });
     }
 
-    pub(super) fn take(&mut self) -> FrameUpdate {
-        std::mem::take(&mut self.update)
+    pub(super) fn take(&mut self, exchange: &Exchange) -> FrameUpdate {
+        let update = std::mem::take(&mut self.update);
+        if matches!(update, FrameUpdate::Replace(_)) && self.pending.is_some() {
+            exchange.readback.notify_one();
+        }
+        update
     }
 }
 
 impl Exchange {
     fn next_picture(&self) -> Option<(u64, PendingScanout)> {
         let mut output = self
-            .picture_submitted
+            .readback
             .wait_while(self.output.lock().unwrap(), |output| {
-                output.pictures.pending.is_none() && !output.pictures.stopped
+                !output.pictures.can_start() && !output.pictures.stopped
             })
             .unwrap();
         let picture = output.pictures.pending.take()?;
@@ -137,7 +145,7 @@ impl Player {
                 stopped: true,
                 ..Pictures::default()
             };
-            self.exchange.picture_submitted.notify_one();
+            self.exchange.readback.notify_one();
             reader
                 .join()
                 .map_err(|_| std::io::Error::other("Picture reader failed."))?;
@@ -302,7 +310,7 @@ mod tests {
         let exchange = Arc::clone(&test.player.exchange);
         let driver = thread::spawn(move || {
             let (output, _) = exchange
-                .picture_submitted
+                .readback
                 .wait_timeout_while(exchange.observation(), TIMEOUT, |out| !out.pictures.stopped)
                 .unwrap();
             assert!(output.pictures.stopped);
@@ -319,28 +327,87 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_reader_delivers_in_order_and_only_reads_the_latest_replacement() {
+    fn shutdown_needs_no_observer_to_take_a_completed_picture() {
+        let test = HeldPictures::new();
+        test.submit(1, 10);
+        test.started.recv_timeout(TIMEOUT).unwrap();
+        test.submit(2, 20);
+        test.release.send(()).unwrap();
+        test.wake.recv_timeout(TIMEOUT).unwrap();
+        test.player.finish().unwrap();
+        assert_eq!(
+            test.started.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn a_later_submission_does_not_erase_the_completion_that_woke_the_window() {
         let mut test = HeldPictures::new();
         test.player.exchange.observation().phase = Phase::Paused;
         test.submit(1, 10);
         test.started.recv_timeout(TIMEOUT).unwrap();
-        for field in 2..=50 {
+        for field in 2..=25 {
             test.submit(field, field as u8);
         }
         test.release.send(()).unwrap();
-        test.started.recv_timeout(TIMEOUT).unwrap();
-        let view = test.notified();
-        assert_eq!(view.revision.field, 50);
+        test.wake.recv_timeout(TIMEOUT).unwrap();
+        // Field 1 is ready, 25 is waiting. A faster producer can now
+        // replace 25 without consuming the result of 1 or adding a slot.
+        {
+            let out = test.player.exchange.observation();
+            assert!(!out.pictures.can_start());
+            assert_eq!(out.pictures.pending.as_ref().unwrap().0, 25);
+        }
+        for field in 26..=50 {
+            test.submit(field, field as u8);
+        }
+        let view = test.player.observe(false);
         let FrameUpdate::Replace(first) = view.frame else {
-            panic!("completed picture missing");
+            panic!("completed picture disappeared before observation");
         };
         assert_eq!(first.field, 1);
+        assert_eq!(view.revision.field, 50);
+        test.started.recv_timeout(TIMEOUT).unwrap();
         test.release.send(()).unwrap();
         let FrameUpdate::Replace(last) = test.notified().frame else {
-            panic!("latest picture missing");
+            panic!("replacement missing");
         };
         assert_eq!(last.field, 50);
         assert_eq!(last.pixels[0][0], 50);
         test.player.finish().unwrap();
+    }
+
+    #[test]
+    fn a_read_error_leaves_the_image_alone_and_a_reader_panic_fails_shutdown() {
+        let (posted, wake) = mpsc::channel();
+        let (failing, failed) = mpsc::channel();
+        let mut player = Player::with_reader(
+            move || posted.send(()).unwrap(),
+            move |frame| match frame.finish()?.rgba[0][0] {
+                1 => Err(RdpError::Internal),
+                _ => {
+                    failing.send(()).unwrap();
+                    panic!("reader failed")
+                }
+            },
+        )
+        .unwrap();
+        let exchange = Arc::clone(&player.exchange);
+        exchange
+            .observation()
+            .pictures
+            .submit(&exchange, 1, Some(picture(1)));
+        wake.recv_timeout(TIMEOUT).unwrap();
+        assert!(matches!(
+            player.observe(false).frame,
+            FrameUpdate::Unchanged
+        ));
+        exchange
+            .observation()
+            .pictures
+            .submit(&exchange, 2, Some(picture(2)));
+        failed.recv_timeout(TIMEOUT).unwrap();
+        assert!(player.finish().is_err());
     }
 }
