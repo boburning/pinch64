@@ -64,8 +64,14 @@ worked. On [Windows Preview 15](https://github.com/boburning/pinch64/issues/41#i
 an ordinary copy and a portable copy kept separate saves and Controller Paks
 while both were open. On that version, pause before switching windows. If
 the keyboard stops controlling the game on return, press Escape to pause
-and Escape again to resume. A full disk on Windows, a Windows computer
-without developer tools and moving to another computer are still untested.
+and Escape again to resume.
+
+On a [full Windows memory drive](https://github.com/boburning/pinch64/issues/41#issuecomment-8092753205),
+the portable copy kept the previous saves and let us copy the latest
+progress to another drive. After we freed space, both automatic retry
+and **Retry save and end** saved the new progress. We haven't tested
+on a Windows computer without developer tools or moved a profile
+between computers.
 
 Start the player with `--portable`, or put a file named `pinch64-portable.txt`
 beside the application to do the same at every start. What is in the file does
