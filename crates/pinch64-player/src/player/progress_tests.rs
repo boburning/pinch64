@@ -1927,6 +1927,7 @@ fn a_state_from_another_version_says_so_and_can_be_undone() {
 }
 
 /// Every file in the profile's folders for ordinary progress and for states.
+/// Lock files hold nothing, and Windows lets nobody read one in use.
 fn kept_files(profile: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut folders = ["saves", "paks", "states"]
         .map(|name| profile.join(name))
@@ -1937,7 +1938,7 @@ fn kept_files(profile: &Path) -> Vec<(PathBuf, Vec<u8>)> {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 folders.push(path);
-            } else {
+            } else if path.extension().is_none_or(|extension| extension != "lock") {
                 files.push((path.clone(), fs::read(path).unwrap()));
             }
         }
@@ -2010,8 +2011,9 @@ fn a_state_from_another_version_cannot_replace_newer_progress() {
         }
         assert_eq!(active.session.machine().state_digest(), digest);
         assert!(kept_files(profile) == newer);
-        // Play goes on, and still nothing older is written.
+        // Play goes on and ends, and still nothing older is written.
         step(&mut active);
+        assert!(active.prepare_return(false));
         drop(active);
         assert!(kept_files(profile) == newer);
     }
