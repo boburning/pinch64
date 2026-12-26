@@ -903,12 +903,12 @@ fn auto_card_warning(
     digest: [u8; 32],
     card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES],
 ) -> Option<&'static CStr> {
-    // Put the result first and the precaution beside it. A plain RetroArch
-    // overlay can clip both the right edge and everything below line one.
+    // Plain RetroArch messages can clip below line one. At 320x240 the
+    // two spaces keep the next sentence off the right edge on Windows.
     if !host::AutoPak::can_mount_card(digest, card) {
-        Some(c"Pak slot empty. Back up your save.\nAuto skipped an unverified Controller Pak. The game may erase saves or format the card.")
+        Some(c"Pak slot empty.  Back up your save.\nAuto skipped an unverified Controller Pak. The game may erase saves or format the card.")
     } else if host::AutoPak::has_save_note_collision(digest, card) {
-        Some(c"Pak slot empty. Back up your save.\nAuto skipped controller 1's card. Saving with memory selected could replace another FREEDOOM note.")
+        Some(c"Pak slot empty.  Back up your save.\nAuto skipped controller 1's card. Saving with memory selected could replace another FREEDOOM note.")
     } else {
         None
     }
@@ -4603,7 +4603,7 @@ mod tests {
         let warning = |card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES]| {
             auto_card_warning(sha256, card).unwrap().to_str().unwrap()
         };
-        assert!(warning(&card).starts_with("Pak slot empty. Back up your save."));
+        assert!(warning(&card).starts_with("Pak slot empty.  Back up your save."));
         assert!(warning(&card).contains("FREEDOOM"));
         assert!(check_auto_state_card([0; 32], &card, false).is_ok());
         let refusal = check_auto_state_card(sha256, &card, false).unwrap_err();

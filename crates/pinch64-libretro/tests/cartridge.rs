@@ -3455,7 +3455,7 @@ fn auto_warns_that_the_pak_slot_is_empty_before_giving_recovery_advice() {
             assert!(notices[1].details.is_none());
         }
         for Notification { text, .. } in notices {
-            assert!(text.starts_with("Pak slot empty. Back up your save."));
+            assert!(text.starts_with("Pak slot empty.  Back up your save."));
             assert!(text.contains("format"));
         }
     }
