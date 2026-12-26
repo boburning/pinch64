@@ -326,6 +326,35 @@ fn a_patch_that_can_not_be_used_starts_nothing() {
 }
 
 #[test]
+fn a_game_with_changed_boot_code_gets_as_far_as_its_save() {
+    let _devices = DESKTOP_IO_TEST.lock().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let mut bytes = crate::guest::rom(vec![0x1000_ffff, 0]);
+    bytes[0x3c..0x40].copy_from_slice(b"ED\0\x10"); // a 512-byte EEPROM
+    // After the end of the IPL3's code.
+    bytes[0xf80] ^= 1;
+    let game = directory.path().join("hack.z64");
+    std::fs::write(&game, &bytes).unwrap();
+    let image = pinch64_core::CartridgeImage::from_bytes(bytes).unwrap();
+    let saves = directory.path().join("profile/saves");
+    std::fs::create_dir_all(&saves).unwrap();
+    let digest = pinch64_host::sha256_hex(image.bytes());
+    std::fs::write(saves.join(format!("{digest}.sav")), b"short").unwrap();
+    let (send, wakes) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = send.send(());
+    })
+    .unwrap();
+    assert!(player.open(game, directory.path().join("profile"), false, false));
+    wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+    // The save on file is what stops it, under the game's own digest.
+    let view = player.observe(false);
+    assert_eq!(view.problem, Problem::SaveSize);
+    assert_eq!(view.save_digest, image.sha256());
+    player.finish().unwrap();
+}
+
+#[test]
 fn a_save_imported_with_a_patch_belongs_to_the_patched_game() {
     use std::fs;
     use std::io::Write as _;

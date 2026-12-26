@@ -3200,6 +3200,28 @@ fn a_game_that_its_boot_code_refuses_says_so() {
 }
 
 #[test]
+fn a_game_with_changed_boot_code_plays_and_restarts() {
+    let scratch = Scratch::new("changed-boot");
+    let mut player = play(&scratch.0, |profile| {
+        let mut bytes = counting_game();
+        // After the end of the IPL3's code.
+        bytes[0xf80] ^= 1;
+        boot(profile, "hack.z64", bytes)
+    });
+    let view = wait_for(&mut player, &|view| view.revision.field >= 2);
+    assert!(view.changed_boot_code);
+    assert_eq!((view.phase, view.problem), (Phase::Playing, Problem::None));
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &|view| view.phase == Phase::Paused);
+    assert!(player.request(Action::Restart));
+    let restarted = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert!(restarted.changed_boot_code);
+    let start = restarted.revision.field;
+    assert!(player.request(Action::Resume));
+    wait_for(&mut player, &|view| view.revision.field >= start + 2);
+}
+
+#[test]
 fn a_point_that_cannot_load_is_not_offered() {
     // Closing during a save is refused, and the game stays open.
     let scratch = Scratch::new("left-off-refused");

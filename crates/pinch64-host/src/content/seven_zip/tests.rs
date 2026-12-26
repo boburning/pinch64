@@ -408,6 +408,7 @@ fn a_stop_during_decoding_is_no_damage() {
     let expired = Control {
         cancel: &RUNNING,
         deadline: Instant::now(),
+        boot_code: BootCode::Accepted,
     };
     let scratch = Scratch::new();
     for control in [expired, Control::new(&cancelled)] {
@@ -435,4 +436,21 @@ fn a_stop_during_decoding_is_no_damage() {
     let mut data = Decoder::new(&block, &mut source).unwrap();
     cancel.store(true, Ordering::Relaxed);
     assert!(matches!(read(&mut data), Error::Cancelled));
+}
+
+#[test]
+fn a_changed_boot_code_opens_only_to_play() {
+    let mut bytes = game(0);
+    // After the end of the IPL3's code.
+    bytes[0xf80] ^= 1;
+    let size = bytes.len() as u64;
+    let header = header(COPY, size, size, Some(crc32fast::hash(&bytes)));
+    let packed = sealed(&bytes, &header);
+    assert!(matches!(refused(&packed), Error::NoGame));
+    let scratch = Scratch::new();
+    let opened = super::super::open_to_play(&scratch.file("hack.7z", &packed), &RUNNING);
+    let Content::Ready(image) = opened.unwrap() else {
+        panic!("expected one game");
+    };
+    assert_eq!(image.bytes(), bytes);
 }

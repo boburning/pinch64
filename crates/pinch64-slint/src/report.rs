@@ -205,6 +205,7 @@ fn active_session(session: &mut Value, view: &Observation) {
     session["active_rumble_pak"] = json!(view.installed_paks[0] == PakChoice::Rumble);
     session["expansion_conflict"] = json!(view.expansion_conflict);
     session["active_memory_mib"] = json!(memory_mib(view.expansion_active));
+    session["changed_boot_code"] = json!(view.changed_boot_code);
     session["cartridge_save"] = json!(view.save_board.is_some());
     session["temporary_state"] = json!(match view.state_result {
         StateResult::Idle => "Idle",

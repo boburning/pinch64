@@ -413,6 +413,52 @@ fn session_ticks(session: &CartridgeSession) -> u64 {
 }
 
 #[test]
+fn only_a_session_to_play_starts_changed_boot_code_and_resets_it() {
+    let good = Guest::default().write_sram().idle().image();
+    let mut hack = good.clone();
+    // After the end of the IPL3's code.
+    hack[0xf80] ^= 1;
+    let image = |bytes: &[u8]| pinch64_core::CartridgeImage::from_bytes(bytes.to_vec()).unwrap();
+    let hardware = LaunchHardware::default();
+    assert!(matches!(
+        CartridgeSession::boot_image(image(&hack), None, hardware, None),
+        Err(CartridgeLoadError::Boot(
+            Ipl3BootError::ChecksumMismatch { .. }
+        ))
+    ));
+
+    let play = |bytes: &[u8]| {
+        CartridgeSession::boot_image_to_play(image(bytes), None, hardware, None).unwrap()
+    };
+    let mut session = play(&hack);
+    assert!(session.has_changed_boot_code());
+    assert_eq!(session.cartridge_sha256(), image(&hack).sha256());
+    let run = |session: &mut CartridgeSession| {
+        for _ in 0..4 {
+            session.run_field(ControllerState::default());
+        }
+        assert!(session.halted().is_none());
+        session.save().unwrap().to_vec()
+    };
+    let saved = run(&mut session);
+    let blank = play(&hack).save().unwrap().to_vec();
+    assert_ne!(saved, blank);
+    session.reset();
+    assert_eq!(session.save().unwrap(), saved);
+    session.reset_with_save(blank.into()).unwrap();
+    assert_eq!(run(&mut session), saved);
+
+    // An IPL3 that a CIC accepts starts the same either way.
+    let known = play(&good);
+    assert!(!known.has_changed_boot_code());
+    let strict = CartridgeSession::boot_image(image(&good), None, hardware, None).unwrap();
+    assert_eq!(
+        known.machine().state_digest(),
+        strict.machine().state_digest()
+    );
+}
+
+#[test]
 fn boot_rejects_images_and_saves_the_core_rejects() {
     let image = Guest::default().idle().image();
     assert!(matches!(

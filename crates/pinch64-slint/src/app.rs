@@ -1391,6 +1391,8 @@ impl Desktop {
         let before = std::mem::replace(&mut self.view, next).phase;
         self.offer_continue(ui, before);
         self.warn_refused_resolution(ui, before);
+        // Last, since it can explain more. Game setup also shows the resolution.
+        self.warn_changed_boot_code(ui, before);
         let enter_game = self.follow_room(ui) || enter_game;
         if self.listed_open
             && (self.view.phase != Phase::Home || self.view.pending == Pending::None)
@@ -1557,6 +1559,8 @@ impl Desktop {
         {
             // The panel that set the room up says it.
             SharedString::default()
+        } else if view.problem == Problem::GameStopped && view.changed_boot_code {
+            text.get_changed_game_stopped()
         } else if view.problem != Problem::None {
             problem_message(ui, view.problem)
         } else {
@@ -1934,6 +1938,57 @@ fn a_game_that_opens_says_where_it_can_go_on() {
         let screen = ui.get_screen();
         assert_eq!((screen.no_picture, screen.refused), (missing, refused));
     }
+    for (before, phase, changed, point, told) in [
+        (Phase::Home, Phase::Playing, true, false, true),
+        (Phase::Home, Phase::Playing, false, false, false),
+        (Phase::Home, Phase::Paused, true, false, true),
+        // It has run here before.
+        (Phase::Home, Phase::Playing, true, true, false),
+        (Phase::Paused, Phase::Playing, true, false, false),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.told.0 = SharedString::default();
+        desktop.view.phase = phase;
+        desktop.view.changed_boot_code = changed;
+        desktop.view.left_off = point.then(|| "2026-12-22 17:05".into());
+        desktop.warn_changed_boot_code(&ui, before);
+        let heard = desktop
+            .told
+            .0
+            .starts_with("This game’s start-up code is changed or damaged");
+        assert_eq!(heard, told, "{before:?} {phase:?} {changed} {point}");
+    }
+    {
+        // As for the resolution.
+        let desktop = &mut *app.borrow_mut();
+        desktop.message = SharedString::default();
+        desktop.view.phase = Phase::Paused;
+        desktop.view.changed_boot_code = true;
+        desktop.view.card_risk = CardRisk::Format(2);
+        desktop.warn_changed_boot_code(&ui, Phase::Home);
+        assert_eq!(desktop.message, "");
+        desktop.view.card_risk = CardRisk::None;
+        desktop.warn_changed_boot_code(&ui, Phase::Home);
+        assert!(desktop.message.starts_with("This game’s start-up code"));
+        desktop.message = SharedString::default();
+    }
+    for (changed, status) in [
+        (false, "The game stopped unexpectedly."),
+        (
+            true,
+            "The game stopped unexpectedly. Its start-up code is changed or damaged, which can be why.",
+        ),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.message = SharedString::default();
+        desktop.view.phase = Phase::Interrupted;
+        desktop.view.problem = Problem::GameStopped;
+        desktop.view.changed_boot_code = changed;
+        desktop.project(&ui);
+        assert_eq!(ui.get_screen().status, status);
+    }
+    app.borrow_mut().view.problem = Problem::None;
+    app.borrow_mut().view.changed_boot_code = false;
     const OFFER: &str = "Pause to continue where you left off";
     for (before, phase, point, notice) in [
         (Phase::Home, Phase::Playing, true, OFFER),

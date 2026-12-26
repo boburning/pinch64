@@ -1056,6 +1056,15 @@ struct RendererRecovery {
     cold: bool,
 }
 
+/// How a cartridge's IPL3 starts.
+#[derive(Clone, Copy)]
+enum Boot {
+    /// Only once a supported CIC accepts it.
+    Authenticated,
+    /// Also when none does.
+    Any,
+}
+
 /// What a session cold-boots from.
 enum BootMedia {
     /// A cartridge, with a 64DD attached beside it if any.
@@ -1187,8 +1196,36 @@ impl CartridgeSession {
             save,
             hardware,
             accessory,
+            Boot::Authenticated,
         )?;
         Ok(Self::with_machine(hardware, machine))
+    }
+
+    /// [`Self::boot_image`] for the standalone player, which also plays games
+    /// whose boot code was changed. See
+    /// [`Machine::start_shared_cartridge_with_any_ipl3`].
+    pub fn boot_image_to_play(
+        cartridge: CartridgeImage,
+        save: Option<Box<[u8]>>,
+        hardware: LaunchHardware,
+        accessory: Option<Accessory>,
+    ) -> Result<Self, CartridgeLoadError> {
+        let machine = Self::start(
+            BootMedia::Cartridge(Arc::new(cartridge), None),
+            save,
+            hardware,
+            accessory,
+            Boot::Any,
+        )?;
+        Ok(Self::with_machine(hardware, machine))
+    }
+
+    /// Whether no supported CIC accepts the cartridge's boot code, so that a
+    /// console would not start it.
+    pub fn has_changed_boot_code(&self) -> bool {
+        self.machine
+            .cartridge_image()
+            .is_some_and(|image| pinch64_core::CartridgeCic::identify(image).is_none())
     }
 
     /// Authenticate a 64DD IPL and cold-boot a console with the drive
@@ -1205,6 +1242,7 @@ impl CartridgeSession {
             None,
             hardware,
             accessory,
+            Boot::Authenticated,
         )?;
         Ok(Self::with_machine(hardware, machine))
     }
@@ -1226,6 +1264,7 @@ impl CartridgeSession {
             save,
             hardware,
             accessory,
+            Boot::Authenticated,
         )?;
         Ok(Self::with_machine(hardware, machine))
     }
@@ -1296,25 +1335,28 @@ impl CartridgeSession {
         save: Option<Box<[u8]>>,
         hardware: LaunchHardware,
         accessory: Option<Accessory>,
+        boot: Boot,
     ) -> Result<Machine, CartridgeLoadError> {
         let accessory = accessory.map(Into::into);
+        let start_cartridge = match boot {
+            Boot::Authenticated => Machine::start_shared_cartridge_ipl3,
+            Boot::Any => Machine::start_shared_cartridge_with_any_ipl3,
+        };
         let mut machine = match media {
-            BootMedia::Cartridge(cartridge, drive) => Machine::start_shared_cartridge_ipl3(
-                cartridge,
-                save,
-                accessory,
-                hardware.eeprom_mode,
-            )
-            .map(|mut machine| {
-                if let Some(DriveMedia { ipl, disk }) = drive {
-                    assert!(
-                        machine.attach_disk_drive(ipl),
-                        "a fresh cartridge console takes a drive"
-                    );
-                    insert_fresh_disk(&mut machine, disk);
-                }
-                machine
-            }),
+            BootMedia::Cartridge(cartridge, drive) => {
+                start_cartridge(cartridge, save, accessory, hardware.eeprom_mode).map(
+                    |mut machine| {
+                        if let Some(DriveMedia { ipl, disk }) = drive {
+                            assert!(
+                                machine.attach_disk_drive(ipl),
+                                "a fresh cartridge console takes a drive"
+                            );
+                            insert_fresh_disk(&mut machine, disk);
+                        }
+                        machine
+                    },
+                )
+            }
             // No cartridge, so no save board to take the bytes.
             BootMedia::DiskDrive(..) if save.is_some() => Err(Ipl3BootError::SaveNotDeclared),
             BootMedia::DiskDrive(DriveMedia { ipl, disk }) => {
@@ -1669,7 +1711,8 @@ impl CartridgeSession {
             .filter(|&port| port != 0 || accessory.is_none());
         // The battery-backed clock keeps counting across a reset.
         let clock = self.machine.cartridge_clock();
-        let mut machine = Self::start(self.media(), save, self.hardware, accessory)?;
+        // What booted once boots again, also with changed boot code.
+        let mut machine = Self::start(self.media(), save, self.hardware, accessory, Boot::Any)?;
         // The SD card keeps what the guest wrote to it.
         machine
             .carry_sc64_from(&self.machine)
