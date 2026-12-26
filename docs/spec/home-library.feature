@@ -47,6 +47,14 @@ Feature: Find games again on Home
       When Home looks for missing games
       Then the entry points to the renamed file and keeps its place
 
+    @implemented
+    Scenario: See where a recent game was left
+      Given I ended two recent games after ten minutes of play each
+      When Home opens in a window with room beside the list
+      Then the latest game as it was when it ended shows there, as "Where you left off"
+      And pointing at the other game, or moving to it, shows that one instead
+      And the list stays where it is
+
     @implemented @nfr
     Scenario: A slow drive does not block Home
       Given one recent game is on a network drive that does not answer
@@ -145,6 +153,14 @@ Feature: Find games again on Home
     Scenario: Use another picture
       Given a game has a picture
       Then I have to remove it before I can add another one
+
+    @implemented
+    Scenario: See where a game was left
+      Given I ended a game after ten minutes of play
+      And I gave it no picture
+      When I select it in the games folder
+      Then the game as it was when it ended shows beside the list, as "Where you left off"
+      And I can still choose "Add picture…", and my picture then shows instead
 
     @implemented @nfr @edge
     Scenario Outline: Refuse an unsuitable picture

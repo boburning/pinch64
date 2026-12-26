@@ -89,7 +89,7 @@ def notices(source, env, commit, renderer, packages, put):
         f"Source {libretro.REPOSITORY}/tree/{commit}",
         f"Renderer {libretro.EXPORT_REPOSITORY}/tree/{renderer}",
         "Renderer patches and shader generation records are in crates/pinch64-rdp.",
-        "Additional core permission notices are in licenses/pinch64-core/.",
+        "Additional permission notices are in licenses/pinch64-core/ and licenses/pinch64-host/.",
         "",
         "| Component | Version | License | Texts |",
         "| --- | --- | --- | --- |",

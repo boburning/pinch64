@@ -154,7 +154,8 @@ impl Progress {
             | Intent::PictureCrop
             | Intent::PictureScaling
             | Intent::PictureLines
-            | Intent::PictureFlashing => Page::Picture,
+            | Intent::PictureFlashing
+            | Intent::PictureResolution => Page::Picture,
             Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio | Intent::Rewind => {
                 Page::Speed
             }
@@ -415,6 +416,7 @@ impl Progress {
                     StateResult::Recovered => PointStatus::Recovered,
                     StateResult::ProtectControllerPak => PointStatus::ProtectPak,
                     StateResult::DifferentPaks => PointStatus::DifferentPaks,
+                    StateResult::TakePakOut => PointStatus::TakePakOut,
                     StateResult::OtherVersion => PointStatus::OtherVersion,
                     StateResult::OtherMemory => PointStatus::OtherMemory,
                     StateResult::Unreadable => PointStatus::Unreadable,

@@ -48,7 +48,7 @@ result; they are not an obligation to ship every candidate.
 | D29 | Generalized whole-game recompilation, native execution and program understanding | Approved long-term objective; December 20 preparation/runtime priority; December 23 factory test (D33) | Original-ROM play should benefit from increasingly automatic preparation and qualified mixed execution without player-supplied symbols, source or per-game port projects. Validated imported, shipped, inferred and learned facts may assist it. The December 20 sequence prioritized reusable native gameplay and frozen transfer under #3/#4. From December 23 the #3/#4 result is the [factory test](#d33-delivery-boundaries); a transfer claim still needs the frozen test. Account separately for manual facts and behavioral patches. Complete compiled-only conversion remains unproved and is not a beta gate. [Delivery boundaries](#d29-delivery-boundaries) |
 | D30 | Qualified native specialization, services and prepared runtime feasibility | Approved experiments; December 20 reuse-first proof; no production runtime adoption claimed | Preserve E17/E18 evidence. The December 20 E20 proof called for independently reusing components, running useful prepared-native gameplay, freezing for a different workload, then deciding adoption. By December 22 one candidate had failed its frozen transfer, and [a second had passed its own separately declared one with little gain from native code](EXECUTION_STRATEGY.md#hybrid-with-the-games-own-kernel); neither has passed the E20 checkpoints. The owner's decision recorded on December 23 closed those checkpoints as superseded, not as passed; [D33](#d33-delivery-boundaries) replaces them. Shared-machine classification still requires ordinary guest continuation at every exposed boundary with substitutions disabled; a separate runtime declares and qualifies its own contract. [Delivery boundaries](#d30-delivery-boundaries) |
 | D31 | Persistent machine snapshots in the core, bound to one core build | Approved; first use libretro cartridge states ([#13](https://github.com/boburning/pinch64/issues/13)), then the desktop player's kept state ([#1853](https://github.com/boburning/pinch64/issues/1853)) | The core owns snapshot contents, so it owns their bytes: Serde derives on the snapshot types and Postcard (`alloc` only) encode every field, so new state is persisted without hand-written codecs. The layout follows the Rust types, so a fingerprint of the core sources and features rejects states from any other build instead of claiming cross-version compatibility; this is the stated exception to the explicit-encoding rule in [Architecture](ARCHITECTURE.md). Cartridge, PIF and Game Boy ROMs are named by digest, not copied. Decoding checks parts and sizes against the restoring machine and trusts values inside them to come from this build's encoder. Revisit with a versioned schema when states must survive core updates or come from untrusted peers. |
-| D32 | The first PC beta renders at fixed native 1× without automatic quality | Approved by the owner, December 18, 2026 | Native 1× is the only qualified scale, so Auto has no eligible control. The beta reports the effective setting and when no setting can help ([#1425](https://github.com/boburning/pinch64/pull/1425)). The automatic controller and its Auto versus fixed comparison move to M6-27 ([#1520](https://github.com/boburning/pinch64/issues/1520)). Revisit when a higher scale or live control qualifies. [Boundaries](#d32-delivery-boundaries) |
+| D32 | The first PC beta renders at fixed native 1× by default without automatic quality | Approved by the owner, December 18, 2026, and amended December 26, 2026 | Native 1× is the only qualified scale, so Auto has no eligible control. The standalone player may offer a fixed 2× launch, off by default. The beta reports the effective setting and when no setting can help ([#1425](https://github.com/boburning/pinch64/pull/1425)). The automatic controller and its Auto versus fixed comparison move to M6-27 ([#1520](https://github.com/boburning/pinch64/issues/1520)). Revisit when a higher scale or live control qualifies. [Boundaries](#d32-delivery-boundaries) |
 | D33 | A per-game factory for native builds, tested before any product work | Approved by the owner, December 23, 2026, as headless research; no production runtime, default, timing or publication change | Run [phase A of the native builds proposal](audits/2026-12-22-native-builds-proposal.md#5-phase-a--the-factory-test) under #3/#4 in place of the E20 checkpoints, and work on the [base runtime's gate](audits/2026-12-22-native-builds-proposal.md#7-the-base-runtime) alongside it. An agent can run every check in these two gates; neither needs the owner or owner hardware. Later phases need phase A's result and their own decision. [Boundaries](#d33-delivery-boundaries) |
 
 The project does not commit to shipping Cranelift, LLVM, a custom optimizing
@@ -186,7 +186,7 @@ packages. It does not authorize unbounded resources, speculative abstraction,
 new support promises or perpetual pre-release snapshot compatibility.
 
 M3-07 applies tradeoffs to integrated PC costs; M4-04 chooses sustainable buffering
-and latency margins; the first beta renders at fixed native 1× (D32) and M6-27 later applies conservative qualified Auto defaults; M5-04
+and latency margins; the first beta renders at fixed native 1× by default (D32) and M6-27 later applies conservative qualified Auto defaults; M5-04
 qualifies sustained results for the actual release scope. The 40 work-package IDs present when D23 was accepted
 and D21/D22 mechanism ordering were retained. Later Android product qualification
 stays separate. Policy acceptance does not imply implemented capability.
@@ -432,14 +432,18 @@ from generated artifacts; no cross-runtime or cross-build compatibility is impli
 
 ## D32 delivery boundaries
 
-The first PC beta, standalone and libretro, renders at fixed native 1×. It has no Auto quality mode, no
-live or launch-time scale choice and no learned hints. M4-08 ([#14](https://github.com/boburning/pinch64/issues/14))
+The first PC beta, standalone and libretro, renders at fixed native 1× by default. It has no Auto quality mode, no
+live scale change and no learned hints. On December 26, 2026 the owner added one launch-time choice to the
+standalone player: a fixed 2× scale, off by default, for every game or one, that takes effect when a game opens
+and falls back to 1× with a message if it cannot start
+([#1520](https://github.com/boburning/pinch64/issues/1520#issuecomment-8092642007)). It is an optional
+appearance and qualifies nothing by itself. A game with another player stays at 1×. M4-08 ([#14](https://github.com/boburning/pinch64/issues/14))
 meets its beta scope by reporting, in the standalone player, the effective setting, its reason and the
 sustained limit when no picture setting can help. It keeps the bounded startup policy, which is
 failure recovery rather than quality selection. M5-04 ([#15](https://github.com/boburning/pinch64/issues/15)) qualifies that
 fixed configuration and drops the Auto versus fixed comparison for this release. Libretro keeps
 frontend-owned pacing with no core-owned quality control and reports no core-owned setting.
-A higher internal scale, including supersampling behind an optional M6-20 appearance option, waits
+Any other internal scale, including supersampling behind an optional M6-20 appearance option, waits
 for the revisit in the register.
 
 The D22 and D23 decisions are unchanged and govern the later controller. M6-27

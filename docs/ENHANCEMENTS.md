@@ -8,7 +8,7 @@ or prototype does not establish shipped support.
 Preserve the ordinary offline Open/Play workflow, original content and player
 progress. D07–D09 retain paraLLEl-RDP as the initial renderer. D22 remains the
 single automatic-quality policy. The initial beta renders at fixed native 1×
-without Auto ([D32](DECISIONS.md#d32-delivery-boundaries)) and keeps its
+by default without Auto ([D32](DECISIONS.md#d32-delivery-boundaries)) and keeps its
 existing presentation, pacing, input and progress gates; this plan adds no mandatory
 enhancement, resolution floor, alternate renderer or new device qualification.
 
@@ -20,7 +20,7 @@ work can proceed without closing every parent or qualifying every future host.
 | Capability | Owner and stage | First deliverable |
 | --- | --- | --- |
 | Correct output geometry and a game's active native widescreen mode | Existing M3-05, M4-04 and M4-09 presentation scope | Preserve the active display aspect and aperture within the declared scope, recover from display changes, and give intelligible guidance where the game owns its mode. |
-| Higher internal resolution and Auto quality | [M3-04 / #8](https://github.com/boburning/pinch64/issues/8), [M3-05 / #9](https://github.com/boburning/pinch64/issues/9), [M4-08 / #14](https://github.com/boburning/pinch64/issues/14) for the fixed beta setting, [M6-27 / #1520](https://github.com/boburning/pinch64/issues/1520) for Auto | Native plus qualified backend-supported scales, manual intent and effective settings; after the fixed native first beta (D32), fixed or launch-only selection is valid before live transitions qualify. |
+| Higher internal resolution and Auto quality | [M3-04 / #8](https://github.com/boburning/pinch64/issues/8), [M3-05 / #9](https://github.com/boburning/pinch64/issues/9), [M4-08 / #14](https://github.com/boburning/pinch64/issues/14) for the fixed beta setting, [M6-27 / #1520](https://github.com/boburning/pinch64/issues/1520) for Auto | Native plus qualified backend-supported scales, manual intent and effective settings; after the fixed native first beta (D32), fixed or launch-only selection is valid before live transitions qualify. The Slint player has a 2× launch choice, off by default, for every game or one ([player](../crates/pinch64-slint/README.md)). |
 | Output scaling, aspect preferences, crop and stretch | [M6-20 / #420](https://github.com/boburning/pinch64/issues/420), early optional slice | Aspect-preserving fit and integer sizing, explicit crop/stretch, per-game override and reset, with tested mode/scene changes. The Slint player has fit (default), whole-multiple and stretched sizes, an even crop of 2% to 8% at every edge, smooth or sharp sampling, television lines and softer flashing (both off by default), for every game or one ([player](../crates/pinch64-slint/README.md)). |
 | AA, filtering, VI appearance and downsampling | M6-20 with M4-09, using applicable M3 evidence | Start [clarity comparisons](TESTING.md#image-clarity-comparisons) at 1×. Offer a proven option with measured cost and an immediate or clearly explained restart-based return. |
 | Shader/CRT presets and capture | M6-20 early optional slices | One qualified existing preset workflow and one player-facing screenshot/capture path; distinguish raw game output from the composed image. |

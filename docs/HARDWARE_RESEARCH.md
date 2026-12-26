@@ -81,6 +81,54 @@ Content SHA-256 `2080482d973c0f97e6637e266678dd40470c727f70ff8242fb44fd8bba5e8ed
 - **Rights.** Only Pinch64's measurement and computed identity are included.
   No game data, captures or third-party database entries are bundled.
 
+## Games with no cartridge save
+
+- **Observation.** On `05f573d` and `bf7113de`, headless, reference CPU,
+  8 MiB, with a formatted Controller Pak in port 1 and scripted input, 279 of
+  482 retail images had no cartridge save. 86 of those wrote to the Pak within
+  a few thousand fields. No image halted with the Pak in place. The rest may
+  never use one, or may not have reached a save, so this is no recommendation
+  for any exact image.
+- **Status byte.** In a sample of longer runs, 26 cards held notes. In 10 of
+  them the note's status byte was not 2 but `0x82`, `0x3f`, `0x0a` or
+  `0xbf`. Bit 1 was set in all of them, and the allocation was consistent.
+  Read bit 1 as written and ignore the others.
+- **Mounting.** The card belongs to one game, and a game can repair one
+  allocation table from the other. Mount a card with an intact ID and one
+  checksummed table. Refuse it otherwise, because a game can then format it.
+  The listed games keep their stricter checks.
+- **Interrupted writes.** libdragon finishes one table before the other. The
+  SDK alternates between them in 32-byte blocks, and the checksum is in the
+  first. In one retail image on `96a74e9`, the card matched this order after
+  exactly two block writes, for one field, with neither checksum valid. Play
+  that ends there leaves a card that Auto refuses, so restoring an earlier
+  one must accept it as the card to replace.
+
+## Games with a cartridge save
+
+- **Rumble is not safe for every game.** On `fa735fb8`, headless, reference
+  CPU, 8 MiB, with a Rumble Pak in port 1 and scripted input for 1,800
+  fields, no image of 98 US retail games with a cartridge save halted, and 95
+  went on past startup. Two games stop at a Pak error (header IDs `NBC` and
+  `NCU`), and one never shows a picture (`NKI`). All three start with an
+  empty slot.
+- **Known rumble.** Auto uses the header IDs that ares v134 marks with both a
+  save chip and a Rumble Pak
+  ([table](../crates/pinch64-host/src/rumble_games.rs)). None of the three
+  above is among them. 35 Japanese and European images from the table also
+  went on with a Rumble Pak, for 1,200 fields. The Mupen64Plus game database agrees for each of the
+  titles that match by name, about 100. An ID outside the table leaves the
+  slot empty.
+- **Progress on the Pak.** That ares file marks 60 header IDs with both a
+  save chip and a Controller Pak. One image of each was started with an empty
+  slot, and 11 said that they can't save without a Controller Pak. Some do so
+  with a Rumble Pak too. The save chip then holds only smaller data. Auto treats them as games with no save and gives them a
+  Controller Pak: `NCR`, `NDQ`, `NGC`, `NGT`, `NMG`, `NMR`, `NP2`, `NP4`,
+  `NRA`, `NS3` and `NWQ`. A game that loses only extras, such as ghosts, isn't
+  listed. A game that says so later than 1,500 fields in would be missed.
+- **Scope.** A header ID covers every release and patch that keeps it, so this
+  is no recommendation for an exact image.
+
 ## Controller accessory recommendations
 
 The shared host resolver embeds [controller accessory recommendations
@@ -88,9 +136,13 @@ v1](../crates/pinch64-host/src/cartridge.rs). Each key is the SHA-256 of a
 complete normalized image, with one recommendation per guest port. Use a verified
 save card only on a safely bound storage path. Apply an optional Rumble Pak
 to a present standard controller with an unassigned Auto
-slot. Honor explicit choices and existing media assignments first. Unknown
-digests leave unassigned Auto slots empty. Host vibration is a separate output
-route.
+slot. Honor explicit choices and existing media assignments first. For an
+unknown digest, give port 1 a Controller Pak if [the game has no save on a
+cartridge](#games-with-no-cartridge-save) or disk, or [can't save its progress
+there](#games-with-a-cartridge-save). If it has one, give port 1 a
+Rumble Pak only when its header ID is [known to use
+one](#games-with-a-cartridge-save). Leave the other unassigned Auto slots
+empty. Host vibration is a separate output route.
 Content SHA-256 `e964d53ff5d4c0d20d6951e402abc4520f4a9ded3da74c9d9e49f7501356784c`.
 
 ### VoidStrider64 v0.6a rumble

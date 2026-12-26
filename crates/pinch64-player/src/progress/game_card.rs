@@ -9,7 +9,8 @@ use super::{
 };
 use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage};
 use pinch64_host::{
-    AutoPak, PakActivity, check_output_paths, create_owned_state, new_controller_pak,
+    AutoPak, PakActivity, WriteStateError, check_output_paths, create_owned_state,
+    new_controller_pak,
 };
 use pinch64_sdl::gamepad::PORTS;
 use std::{
@@ -81,7 +82,15 @@ pub(super) fn can_recover(paths: &SavePaths, digest: [u8; 32], bytes: &[u8]) -> 
     bound_card(paths, digest, bytes).is_some_and(|card| AutoPak::can_mount_card(digest, card))
 }
 
+/// The caller also checks the selected card with [`can_recover`], which proves
+/// that the owner record names this game. Displaced bytes stay in history, so
+/// for a game that isn't listed, anything it left can make way. The SDK can
+/// leave neither allocation table valid for a moment, and a game can format
+/// its card with a new ID. Restore must be able to answer both.
 pub(super) fn can_displace(paths: &SavePaths, digest: [u8; 32], bytes: &[u8]) -> bool {
+    if AutoPak::for_cartridge(digest)[0] != AutoPak::ControllerSave {
+        return true;
+    }
     bound_card(paths, digest, bytes).is_some_and(|card| AutoPak::can_displace_card(digest, card))
 }
 
@@ -128,9 +137,19 @@ pub(super) fn seed(home: &SaveHome, paths: &SavePaths, digest: [u8; 32]) -> Resu
     })
 }
 
+/// Whether this is the untouched card that [`open`] was about to bind when it
+/// stopped, for example on a full disk.
+fn unbound_new_card(paths: &SavePaths, card: &[u8]) -> bool {
+    let serial = card
+        .get(0x28..0x30)
+        .map(|bytes| u64::from_be_bytes(bytes.try_into().expect("eight bytes")));
+    serial.is_some_and(|serial| *card == new_controller_pak(serial)[..])
+        && super::has_history(&paths.data).is_ok_and(|found| !found)
+}
+
 // Bind the complete normalized image identity and immutable card ID. Only
-// the raw card changes during play. Never adopt a lone file or recreate
-// either half of a damaged or interrupted publication.
+// the raw card changes during play. Never adopt a lone file that holds
+// anything or recreate either half of a damaged publication.
 fn binding(digest: [u8; 32], card: &[u8]) -> Vec<u8> {
     [
         b"Pinch64 game card 1\n".as_slice(),
@@ -211,6 +230,24 @@ impl Binding {
     }
 }
 
+fn storage_problem(error: io::Error) -> Problem {
+    if error.kind() == io::ErrorKind::StorageFull {
+        return Problem::GameCardDriveFull;
+    }
+    let unavailable = Problem::GameCardUnavailable;
+    super::open_problem(error, unavailable, unavailable)
+}
+
+fn creation_problem(error: WriteStateError) -> Problem {
+    // A full drive can leave a complete card waiting for its owner record.
+    // Refuse this launch either way. The next open checks both files again.
+    match error {
+        WriteStateError::BeforeReplacement(e) | WriteStateError::DirectorySync(e) => {
+            storage_problem(e)
+        }
+    }
+}
+
 pub(super) fn open(
     paths: SavePaths,
     profile: &Path,
@@ -241,7 +278,8 @@ pub(super) fn open(
         ],
     )
     .map_err(|_| unavailable)?;
-    let mut file = SaveFile::open_card(paths).map_err(|_| unavailable)?;
+    let unbound = SavePaths::new(paths.data.clone());
+    let mut file = SaveFile::open_media(paths, CONTROLLER_PAK_BYTES, unavailable, storage_problem)?;
     let bound = match fs::symlink_metadata(&owner) {
         Ok(meta) if meta.is_file() => true,
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
@@ -251,10 +289,10 @@ pub(super) fn open(
         (None, false) => {
             let bytes = new_controller_pak(serial.ok_or(unavailable)?);
             #[cfg(unix)]
-            super::sync_media_directory_entry(&file.path).map_err(|_| unavailable)?;
-            create_owned_state(&file.path, bytes.as_slice()).map_err(|_| unavailable)?;
+            super::sync_media_directory_entry(&file.path).map_err(storage_problem)?;
+            create_owned_state(&file.path, bytes.as_slice()).map_err(creation_problem)?;
             create_owned_state(&owner, &binding(digest, bytes.as_slice()))
-                .map_err(|_| unavailable)?;
+                .map_err(creation_problem)?;
             file.history =
                 pinch64_host::SaveHistory::for_mounted_media(&file.path, bytes.as_slice());
             file.committed = Some(bytes);
@@ -269,6 +307,9 @@ pub(super) fn open(
                 return Err(unavailable);
             }
         }
+        (Some(bytes), false) if serial.is_some() && unbound_new_card(&unbound, bytes) => {
+            create_owned_state(&owner, &binding(digest, bytes)).map_err(creation_problem)?;
+        }
         _ => return Err(unavailable),
     }
     let card = file.committed.as_deref().unwrap();
@@ -281,4 +322,29 @@ pub(super) fn open(
         conflict: false,
     };
     Ok((file, identity))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_known_full_drive_suggests_freeing_space_for_the_game_card() {
+        use io::ErrorKind::{AlreadyExists, PermissionDenied, StorageFull, WouldBlock};
+
+        for (kind, expected) in [
+            (StorageFull, Problem::GameCardDriveFull),
+            (WouldBlock, Problem::GameCardUnavailable),
+            (AlreadyExists, Problem::GameCardUnavailable),
+            (PermissionDenied, Problem::GameCardUnavailable),
+        ] {
+            assert_eq!(storage_problem(kind.into()), expected);
+            for failure in [
+                WriteStateError::BeforeReplacement,
+                WriteStateError::DirectorySync,
+            ] {
+                assert_eq!(creation_problem(failure(kind.into())), expected);
+            }
+        }
+    }
 }

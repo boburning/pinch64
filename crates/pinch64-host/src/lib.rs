@@ -36,6 +36,7 @@ pub mod patch;
 mod ports;
 #[cfg(feature = "rdp")]
 mod render;
+mod rumble_games;
 pub mod save_migration;
 pub mod script;
 pub mod session;
@@ -45,7 +46,7 @@ mod voice;
 
 pub use audio::{OUTPUT_RATE, QueueSteering, Resampler};
 pub use cartridge::{
-    Accessory, AutoPak, CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError,
+    Accessory, AutoPak, AutoPakGame, CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError,
     CartridgeSession, CartridgeSnapshot, ControllerPak, ExpansionPakUse, GUEST_TICKS_PER_SECOND,
     Halt, LaunchHardware, LaunchPlan, PakActivity, PakStateCheck, RestoreError,
 };

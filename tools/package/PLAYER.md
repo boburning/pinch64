@@ -81,10 +81,14 @@ Close Pinch64 before you move the folder or copy it as a backup. Games, patches
 and cheat files inside it move along. Files outside it have to stay where they
 are. Deleting the folder deletes your saves too.
 
-Moving was tested on one computer, also to another Windows drive. Taking the
-folder to another computer, or between Windows and Linux, is untested. On
-Windows so are a full disk, playing with an ordinary profile beside the portable
-one, and a computer without developer tools.
+On Windows we tested an ordinary copy and a portable copy open at the same
+time. Each kept its own saves. Pause before switching windows. In Preview 15
+the keyboard sometimes stopped controlling the game on return. If that
+happens during play, press Escape to pause, then Escape again to resume.
+
+Moving was tested on one computer, including to another Windows drive.
+Moving between computers or between Windows and Linux is untested.
+We haven't tested on a Windows computer without developer tools.
 
 To update, save in the game first, because a save state may not load in another
 version. Then close Pinch64 and copy the whole folder as a backup. Extract the
@@ -139,9 +143,27 @@ even if it couldn't load. To keep your old states, pause and open
 Use **Save state** in an **Empty** slot. If all five are full, save in the
 game until you're ready to replace a state.
 
-If a write fails, pause and check the message. Check free space and close
-any other window using that profile. Keep both copies if the data differs.
-Forcing the player to exit can lose pending writes.
+If saving needs attention, pause and keep the game open. Forcing it to
+exit can lose pending writes. If the pause menu says **Check saves**,
+choose **Review save problem…** to see which files need attention. If
+another window is using the profile, close it normally. Keep both copies
+if the data differs.
+
+If the profile drive is full, choose **Back**. To keep a separate copy
+on another drive, open **Game progress…** and choose **Copy saves…** if
+offered. Check that the copy succeeded. The copy includes only completed
+writes to the N64 cartridge and installed Controller Paks. A game can save
+in several parts, so even a successful copy can hold an incomplete save.
+Game Boy saves and cartridge clocks are excluded. Your profile stays
+unchanged.
+
+Free space on the profile drive without moving or renaming profile files.
+If the game was saving or you're unsure, choose **Resume** if available,
+let the game finish and pause again. Do this even if **Retry save and end**
+is already offered. Confirming **End session…** during a cartridge write
+loses that unfinished write. During solo play, Pinch64 retries automatically.
+If the save problem remains after the game finishes saving, choose
+**Retry save and end**.
 
 **Open N64 files with Pinch64** on Home adds it to your file manager for .z64,
 .n64 and .v64 files. Another application that opens them now stays the default,

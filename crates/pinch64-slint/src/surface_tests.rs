@@ -2359,6 +2359,41 @@ fn opening_transfers_focus_to_the_game() {
 }
 
 #[test]
+fn automatic_resume_restores_game_focus_after_window_activation() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    let playing = Screen {
+        playing: true,
+        ..Default::default()
+    };
+    ui.set_screen(playing.clone());
+    ui.show().unwrap();
+    window_activation(&ui, true);
+    ui.invoke_focus_game();
+    assert!(ui.get_game_focused());
+
+    window_activation(&ui, false);
+    assert!(!ui.get_game_focused());
+    // Away keeps the menu hidden. The window regains focus before
+    // the worker has resumed and enabled the game's controls.
+    ui.set_screen(Screen {
+        paused: true,
+        quick: true,
+        waiting: true,
+        ..Default::default()
+    });
+    window_activation(&ui, true);
+    assert!(!ui.get_game_focused());
+
+    ui.set_screen(playing);
+    ui.invoke_focus_game();
+    assert!(ui.get_game_focused());
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    assert!(ui.get_game_focused());
+    ui.hide().unwrap();
+}
+
+#[test]
 fn resuming_retires_the_preferred_pause_action() {
     use slint::platform::{Key, WindowEvent};
 
@@ -2809,6 +2844,8 @@ fn desktop_controls_on_the_semantic_backend() {
     a_refused_quick_load_reason_is_on_the_focused_back_row();
     open_game_carries_the_home_result();
     recent_games_on_home();
+    a_recent_games_picture_beside_home();
+    a_recent_games_own_picture_follows_the_player();
     recovery_actions();
     card_confirmation();
     mounted_card_controls();
@@ -2847,6 +2884,12 @@ fn desktop_controls_on_the_semantic_backend() {
         assert!(problem(issue).contains("Restore previous card…"));
         assert!(problem(issue).contains("No accessory"));
     }
+    let full = problem(Problem::GameCardDriveFull);
+    assert!(full.contains("Controller Pak"));
+    assert!(full.contains("Free space on the profile drive"));
+    assert!(full.contains("open the game again"));
+    assert!(!full.contains("Restore previous card"));
+    assert!(!full.contains("No accessory"));
     for issue in [Problem::MissingSaveWithHistory, Problem::SaveSize] {
         assert!(problem(issue).contains("Import cartridge save…"));
     }
@@ -3932,6 +3975,236 @@ fn open_game_carries_the_home_result() {
     ui.set_recovery(RecoveryView::default());
     ui.set_settings_warning("".into());
     ui.hide().unwrap();
+}
+
+/// The picture beside Home's panel, by its label.
+fn recent_picture(ui: &AppWindow, label: &str) -> Option<ElementHandle> {
+    let mut pictures = ElementHandle::find_by_accessible_label(ui, label);
+    let picture = pictures.next();
+    assert!(pictures.next().is_none(), "ambiguous picture {label}");
+    picture
+}
+
+fn a_recent_games_picture_beside_home() {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    let home = Screen {
+        home: true,
+        ..Default::default()
+    };
+    ui.set_screen(home.clone());
+    let looked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = looked.clone();
+    ui.on_look_at_recent(move |row| seen.borrow_mut().push(row));
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = opened.clone();
+    ui.on_open_recent(move |row| seen.borrow_mut().push(row));
+    let game = |label: &str| RecentGame {
+        label: label.into(),
+        found: true,
+        ..Default::default()
+    };
+    ui.set_recent_games(ModelRc::new(VecModel::from(vec![
+        game("Alpha.z64"),
+        game("Beta.z64"),
+    ])));
+    ui.show().unwrap();
+    settle();
+    let place = |ui: &AppWindow| {
+        let row = button(ui, "Beta.z64");
+        let (at, size) = (row.absolute_position(), row.size());
+        (at.x, at.y, size.width, size.height)
+    };
+    let without = place(&ui);
+
+    let picture = |game: &str, left_off| RecentPicture {
+        game: game.into(),
+        picture: slint::Image::from_rgba8(slint::SharedPixelBuffer::new(320, 240)),
+        left_off,
+    };
+    ui.set_recent_picture(picture("Alpha.z64", true));
+    settle();
+    let shown = recent_picture(&ui, "Where you left off in Alpha.z64").unwrap();
+    let (at, size) = (shown.absolute_position(), shown.size());
+    assert!(at.x >= without.0 + without.2, "{at:?} covers the list");
+    assert!(at.x + size.width <= 1060. && size.width >= 152., "{size:?}");
+    assert!((size.height - size.width * 0.75).abs() < 1., "{size:?}");
+    assert_eq!(place(&ui), without, "the list moved");
+
+    // The pointer and the focus choose the game, and a click still opens it.
+    let at = slint::LogicalPosition::new(without.0 + without.2 / 2., without.1 + without.3 / 2.);
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: at });
+    settle();
+    assert_eq!(looked.take(), [1]);
+    for event in [
+        WindowEvent::PointerPressed {
+            position: at,
+            button: PointerEventButton::Left,
+        },
+        WindowEvent::PointerReleased {
+            position: at,
+            button: PointerEventButton::Left,
+        },
+    ] {
+        ui.window().dispatch_event(event);
+    }
+    settle();
+    assert_eq!(opened.take(), [1]);
+    ui.window().dispatch_event(WindowEvent::PointerExited);
+    looked.take();
+    for _ in 0..12 {
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Tab.into(),
+        });
+        settle();
+    }
+    // Tab goes round and can start anywhere. The games follow each other.
+    let looked = looked.take();
+    assert!(looked.starts_with(&[0, 1]), "{looked:?}");
+
+    // A very long name can't push the picture out of a low window.
+    ui.window().set_size(LogicalSize::new(1060., 400.));
+    let long = "Long name ".repeat(25);
+    ui.set_recent_picture(picture(&long, true));
+    settle();
+    let shown = recent_picture(&ui, &format!("Where you left off in {long}")).unwrap();
+    let (at, size) = (shown.absolute_position(), shown.size());
+    let below = 400. - at.y - size.height;
+    assert!(at.y >= 66. && below < 140., "{at:?} {size:?}");
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_recent_picture(picture("Beta.z64", false));
+    settle();
+    assert!(recent_picture(&ui, "Picture of Beta.z64").is_some());
+    // An open, a failure, or a window without the room shows none.
+    for screen in [
+        Screen {
+            opening: true,
+            ..home.clone()
+        },
+        Screen {
+            failed: true,
+            ..home.clone()
+        },
+    ] {
+        ui.set_screen(screen);
+        settle();
+        assert!(recent_picture(&ui, "Picture of Beta.z64").is_none());
+    }
+    ui.set_screen(home);
+    for (width, height) in [(800., 690.), (1060., 260.)] {
+        ui.window().set_size(LogicalSize::new(width, height));
+        settle();
+        assert!(recent_picture(&ui, "Picture of Beta.z64").is_none());
+    }
+    ui.hide().unwrap();
+}
+
+fn a_recent_games_own_picture_follows_the_player() {
+    let directory = tempfile::tempdir().unwrap();
+    let profile = directory.path().join("profile");
+    let played = |name: &str, digest, cheats: bool| {
+        let path = directory.path().join(name);
+        std::fs::write(&path, b"").unwrap();
+        pinch64_player::Played {
+            path,
+            digest: Some([digest; 32]),
+            add_on: cheats.then(|| pinch64_player::AddOn::Cheats {
+                file: directory.path().join("Lives.txt"),
+                on: None,
+                patch: None,
+            }),
+        }
+    };
+    // Newest last. Gamma has no picture, and Alpha is listed twice.
+    for game in [
+        played("Alpha.z64", 1, true),
+        played("Gamma.z64", 3, false),
+        played("Beta.z64", 2, false),
+        played("Alpha.z64", 1, false),
+    ] {
+        pinch64_player::Recent::add(&profile, &game).unwrap();
+    }
+    app::leave_off(&profile, &[1; 32]);
+    app::leave_off(&profile, &[2; 32]);
+    let ui = AppWindow::new().unwrap();
+    let app = app::Desktop::connect(
+        &ui,
+        Startup {
+            profile: profile.clone(),
+            brand: None,
+            game: None,
+            portable: false,
+            exit_after_game: false,
+            fullscreen: false,
+            add_on: None,
+        },
+    )
+    .unwrap();
+    let shows = |game: &str| {
+        for _ in 0..1000 {
+            ui.invoke_observe(false);
+            let shown = ui.get_recent_picture();
+            // One never stands without the other.
+            assert_eq!(shown.game.is_empty(), shown.picture.size().width == 0);
+            if shown.game == game {
+                assert_eq!(shown.left_off, !game.is_empty());
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("{game:?} never showed");
+    };
+    shows("Alpha.z64");
+    ui.invoke_look_at_recent(1);
+    shows("Beta.z64");
+    ui.invoke_look_at_recent(2);
+    shows("");
+    ui.invoke_look_at_recent(1);
+    shows("Beta.z64");
+    // The kept picture is that of the game without its cheats.
+    ui.invoke_look_at_recent(3);
+    shows("");
+    ui.invoke_look_at_recent(0);
+    shows("Alpha.z64");
+
+    // Back from the games folder, Home reads again, from the latest game.
+    ui.invoke_look_at_recent(1);
+    shows("Beta.z64");
+    ui.invoke_library_action(LibraryAction::Show, -1, "".into());
+    shows("");
+    app::leave_off(&profile, &[3; 32]);
+    ui.invoke_library_action(LibraryAction::Back, -1, "".into());
+    shows("Alpha.z64");
+    ui.invoke_look_at_recent(2);
+    shows("Gamma.z64");
+    // An add can end long after the games folder was left. Gamma has none
+    // of its own. Its name stays with its picture until the new one is read.
+    let source = directory.path().join("box.png");
+    std::fs::write(&source, include_bytes!("../ui/brand/pinch64-256.png")).unwrap();
+    app.borrow_mut().add_picture([3; 32], source);
+    for tries in 0.. {
+        assert!(tries < 1000, "the added picture never showed");
+        ui.invoke_observe(false);
+        let shown = ui.get_recent_picture();
+        assert_eq!(shown.game, "Gamma.z64");
+        if !shown.left_off {
+            assert_eq!(shown.picture.size().width, 256);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    pinch64_player::artwork::remove(&profile, &[3; 32]).unwrap();
+    ui.invoke_look_at_recent(0);
+    shows("Alpha.z64");
+    // The row that takes a forgotten one's place takes its focus.
+    ui.invoke_forget_recent(1);
+    shows("Gamma.z64");
+    app::Desktop::finish(app).unwrap();
 }
 
 fn recent_games_on_home() {

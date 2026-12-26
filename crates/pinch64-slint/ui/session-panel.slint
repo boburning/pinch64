@@ -2,7 +2,7 @@
 
 import { ActionList, WrappedButton } from "button.slint";
 import { Theme } from "theme.slint";
-import { CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, Screen, SettingsPage, StateSlotText, TelevisionLines, VolumeText } from "screen.slint";
+import { CopyStatus, GameResolution, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, Screen, SettingsPage, StateSlotText, TelevisionLines, VolumeText } from "screen.slint";
 
 component MenuButton inherits WrappedButton {
     in property <bool> preferred;
@@ -26,6 +26,18 @@ export component SessionPanel inherits FocusScope {
     in property <string> reconnect-hint;
     in property <string> hardware-hint;
     in property <ProgressView> progress;
+    in property <image> state-picture;
+    // The height that this panel could have.
+    in property <length> room;
+    // The picture of the current slot's state, also while asking to replace
+    // it, stands beside the title. The panel grows by what it needs over the
+    // title's one line, so the list and its rows never give up room for it.
+    // A window with little room to grow has a smaller one, or none. A narrow
+    // one has none either, so the title keeps its line.
+    private property <bool> pictured: root.screen.paused && root.progress.showing
+        && (!root.asking || root.progress.question == Question.replace)
+        && root.room >= 440px + 48px && root.width >= 440px;
+    out property <length> picture-room: root.pictured ? min(root.room - 440px, 98px) : 0px;
     in property <bool> return-to-report;
     in property <bool> return-to-gamepads;
     in property <bool> return-to-keyboard;
@@ -83,6 +95,7 @@ export component SessionPanel inherits FocusScope {
         : progress.status == PointStatus.protect-progress ? @tr("Loading would replace your cartridge progress. Save a new state to keep your current progress.")
         : progress.status == PointStatus.protect-pak ? @tr("Loading would replace Controller Pak progress. Save a new state to keep your current progress.")
         : progress.status == PointStatus.different-paks ? @tr("Use the same cards, Paks and Game Boy cartridges on the same controllers as at the point you’re going back to.")
+        : progress.status == PointStatus.take-pak-out ? @tr("Controller 1 had no Pak at that point. In Paks, remove its Pak. Then try again.")
         : progress.status == PointStatus.other-version ? @tr("Another version of Pinch64 saved this state, so it can’t load here. Your current game was kept.")
         : progress.status == PointStatus.other-memory ? @tr("This state needs the console memory and EEPROM choices it was saved with. End the game and check Game setup.")
         : progress.status == PointStatus.unreadable ? @tr("The state file is damaged or can’t be read. Your current game was kept.")
@@ -127,28 +140,65 @@ export component SessionPanel inherits FocusScope {
         border-radius: 12px;
     }
 
+    if root.pictured : Rectangle {
+        x: root.width - self.width - 18px;
+        y: 18px;
+        width: (self.height - 2px) * 4 / 3 + 2px;
+        height: root.picture-room + 27px;
+        background: #000000;
+        border-width: 1px;
+        border-color: Theme.control-line;
+        if root.state-picture.width > 0 : Image {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            source: root.state-picture;
+            image-fit: fill;
+            accessible-role: image;
+            accessible-label: @tr("Picture of the state in slot {}", root.progress.slot);
+        }
+        if root.state-picture.width == 0 : Text {
+            width: parent.width - 8px;
+            height: parent.height - 8px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            overflow: elide;
+            font-size: min(1rem, 24px);
+            text: root.progress.has-state ? @tr("No picture") : @tr("Empty");
+            color: #ffffff;
+        }
+    }
     VerticalLayout {
+        y: root.picture-room;
+        height: root.height - root.picture-room;
         padding: 18px;
         spacing: 12px;
-        Text {
-            horizontal-alignment: Theme.reading;
-            text: root.progress.question == Question.card ? @tr("Controller Pak warning")
-                : root.progress.question == Question.copy-end ? @tr("Copy and end during a save?")
-                : root.progress.question == Question.end ? @tr("End during a save?")
-                : root.progress.question == Question.replace ? @tr("Replace state?")
-                : root.progress.question == Question.restart ? @tr("Restart game?")
-                : root.progress.showing ? @tr("Game progress")
-                : root.picture-page ? @tr("Picture")
-                : root.speed-page ? @tr("Speed and rewind")
-                : root.alert && root.screen.save-blocked ? @tr("{} · Check saves", root.session-title)
-                : root.alert ? @tr("{} · Check clock", root.session-title)
-                : root.session-title;
-            color: Theme.text;
-            font-size: 22px;
-            font-weight: 700;
-            wrap: word-wrap;
-            accessible-role: text;
-            accessible-label: self.text;
+        HorizontalLayout {
+            padding-right: root.pictured ? 178px : 0px;
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                horizontal-alignment: Theme.reading;
+                text: root.progress.question == Question.card ? @tr("Controller Pak warning")
+                    : root.progress.question == Question.copy-end ? @tr("Copy and end during a save?")
+                    : root.progress.question == Question.end ? @tr("End during a save?")
+                    : root.progress.question == Question.replace ? @tr("Replace state?")
+                    : root.progress.question == Question.restart ? @tr("Restart game?")
+                    : root.progress.showing ? @tr("Game progress")
+                    : root.picture-page ? @tr("Picture")
+                    : root.speed-page ? @tr("Speed and rewind")
+                    : root.alert && root.screen.save-blocked ? @tr("{} · Check saves", root.session-title)
+                    : root.alert ? @tr("{} · Check clock", root.session-title)
+                    : root.session-title;
+                color: Theme.text;
+                font-size: 22px;
+                font-weight: 700;
+                wrap: word-wrap;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
         }
         if !root.asking && root.progress.showing && root.feedback != "" : Explanation {
             text: root.feedback;
@@ -461,6 +511,18 @@ export component SessionPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.picture-flashing); }
+                }
+                if root.picture-page : MenuButton {
+                    caption: root.screen.resolution == GameResolution.original ? @tr("Game resolution · Original")
+                        : root.screen.resolution == GameResolution.double ? @tr("Game resolution · Double")
+                        : root.screen.resolution == GameResolution.original-next ? @tr("Game resolution · Original when reopened")
+                        : root.screen.resolution == GameResolution.double-next ? @tr("Game resolution · Double when reopened")
+                        : @tr("Game resolution · Double couldn’t start");
+                    description: @tr("Double draws the game more finely and needs a faster graphics card. A change takes effect when you open the game again.");
+                    enabled: root.idle && root.screen.display-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.picture-resolution); }
                 }
                 if root.speed-page : MenuButton {
                     caption: root.screen.fast-limit == 0 ? @tr("Fast-forward limit · Unlimited")

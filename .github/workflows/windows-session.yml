@@ -2,6 +2,7 @@ name: Windows session
 
 # Exercise the Windows-specific player and storage boundaries in development.
 # The Windows player workflow independently owns candidate qualification.
+# The Windows service workflow runs beside this one on the same paths.
 # No physical display, controller or Vulkan device is required.
 on:
   workflow_dispatch:
@@ -146,18 +147,6 @@ jobs:
             Tee-Object -Variable results
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }
-      - name: Check standalone controllers, saves and recovery without Slint
-        run: |
-          cargo test --locked -p pinch64-player --lib -- --format pretty --color never |
-            Tee-Object -Variable results
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($case in @(
-            'progress::tests::conflicts::desktop_first_publication_excludes_card_import_and_autosave'
-            'progress::tests::conflicts::desktop_publication_keeps_a_reverted_profile_save_pending'
-            'progress::tests::card_recovery::numbered_restore_keeps_its_slot_and_cold_loads_the_selected_raw_card'
-          )) {
-            if ((@($results) -ceq "test $case ... ok").Count -ne 1) { throw "Expected one pass for $case" }
-          }
       - name: Exercise a save linked across directories
         env:
           SDL_RENDER_DRIVER: software

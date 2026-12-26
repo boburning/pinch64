@@ -60,9 +60,18 @@ On the published packages, moving a copy and adopting a profile
 and updating from Preview 14 to 15 and back
 ([Windows](https://github.com/boburning/pinch64/issues/41#issuecomment-8073901049),
 [Linux](https://github.com/boburning/pinch64/issues/41#issuecomment-8071443141))
-worked. On Windows a full disk, an ordinary profile in use beside the portable
-one and a computer that never had developer tools are untested, and so is
-moving to another computer.
+worked. On [Windows Preview 15](https://github.com/boburning/pinch64/issues/41#issuecomment-8087213524)
+an ordinary copy and a portable copy kept separate saves and Controller Paks
+while both were open. On that version, pause before switching windows. If
+the keyboard stops controlling the game on return, press Escape to pause
+and Escape again to resume.
+
+On a [full Windows memory drive](https://github.com/boburning/pinch64/issues/41#issuecomment-8092753205),
+the portable copy kept the previous saves and let us copy the latest
+progress to another drive. After we freed space, both automatic retry
+and **Retry save and end** saved the new progress. We haven't tested
+on a Windows computer without developer tools or moved a profile
+between computers.
 
 Start the player with `--portable`, or put a file named `pinch64-portable.txt`
 beside the application to do the same at every start. What is in the file does
@@ -173,6 +182,13 @@ in the profile. It holds file paths, also of patches and cheat files, and the SH
 each game before any patch. Deleting it removes only the list, never saves
 or settings. A list written on another operating system is ignored and replaced by the next game.
 
+If the window has room beside the list, Home shows the picture of the latest
+game: your own, or **Where you left off**, as in the games folder below. Point
+at another game, or move to it with the keyboard or a gamepad, to see its
+picture. A game listed with a patch or a cheat file shows none, and neither
+does an archive with several games. Home reads the pictures again when you
+return from a game or from the games folder.
+
 When a recent game is missing, Home looks for it in your games folder by
 content, in the background. If you renamed the file or moved it within
 that folder, or keep another copy there, the recent game points to that
@@ -223,6 +239,13 @@ window is wide enough for your text size. **Remove picture** deletes that
 copy and never your file. To use another picture, remove the first one. Like
 a favorite, a picture follows the game's content, and an archive with several
 games can't have one. Pinch64 downloads and includes no game pictures.
+
+A game without a picture of its own shows **Where you left off** there: the
+game as the window showed it at the last ending that Pinch64 kept for
+**Continue where you left off**. [Manage progress](#manage-progress) says which
+endings those are. The picture can stay when an update or newer saves prevent
+continuing. Your own picture takes its place, and removing that one brings it
+back. A game opened with a cheat file or a patch leaves no picture here.
 
 Pinch64 checks the folder in the background each time you open this
 panel, and stops when you leave it. A search for a missing recent game
@@ -495,7 +518,7 @@ navigation or typing. The keys named in this guide are the defaults.
 Press F10 during play or on the pause menu's first page to save the game
 picture as a PNG in the profile's `screenshots` folder, named after the
 game and the local time. "Screenshot saved" confirms it. The file has the
-game's own resolution, with lines or columns repeated to the 4:3 shape the
+resolution the game is drawn at, with lines or columns repeated to the 4:3 shape the
 player shows (640x240 saves as 640x480), without the window or menus.
 
 Press F5 or F6 during play or on the pause menu's first page to make the game
@@ -509,12 +532,14 @@ another use, that stays, and the volume key took a free one. The Keyboard panel
 shows which.
 
 When you switch to another window, the game pauses, because its controls only
-work while the player has the focus. It goes on when you come back. You get the
-pause menu instead if gamepad 1 went missing meanwhile with **Pause on
-disconnect** on, or if a memory card needs your attention. To let a game run
-beside other work, set **In another window** in the pause menu to **Keep
-playing**. This is saved in the profile and applies to every game. Games over
-the network and frame advance don't pause this way.
+work while the player has the focus. When you come back, play resumes and
+you can use the keyboard again without clicking the picture. Release any keys
+you held while away and press them again. If you paused before switching,
+the pause menu stays open. You also get the menu if gamepad 1 went missing
+with **Pause on disconnect** on, or if a memory card needs your attention.
+To let a game run beside other work, set **In another window** in the pause
+menu to **Keep playing**. This is saved in the profile and applies to every
+game. Games over the network and frame advance don't pause this way.
 
 While a game plays, the player asks the system to keep the screen on, because
 computers don't count a gamepad as activity. When you pause, hold the game for
@@ -593,9 +618,9 @@ a hotkey would get Tab, \` or punctuation, and **Reset all keys** restores
 Tab, F8, \` and the hotkeys as well. A
 trigger that changes speed stays out of the game until you release it.
 
-**Picture…** in the pause menu holds the choices for how the window draws the
+**Picture…** in the pause menu holds the choices for how the player draws the
 picture. Leave the page in the same way.
-You can see the effect behind the menu.
+You can see the effect of all but **Game resolution** behind the menu.
 
 - **Picture size.** **Fit** (the default) is the largest 4:3 picture that
   fits. **Whole multiple** is the largest 4:3 picture whose height is a
@@ -613,7 +638,8 @@ You can see the effect behind the menu.
   nearest cut pixels can blend into the outermost line.
 - **Picture scaling.** **Smooth** (the default) blends neighboring pixels.
   **Sharp** keeps hard pixel edges. Together with Whole multiple every line
-  is equally tall, except in an interlaced picture at an odd multiple.
+  is equally tall, except at an odd multiple in an interlaced picture or at
+  double **Game resolution**.
   Columns can still differ in width, for example with 288-line PAL pictures.
   Without a usable graphics card, or with `SLINT_BACKEND=winit-software`,
   the window always draws hard edges and some lines can be a pixel taller.
@@ -632,6 +658,17 @@ You can see the effect behind the menu.
   or parts that swap brightness, such as alternating lights. Fast cuts can dim
   the picture too. This follows the limits of a web guideline, but it is not
   medical protection: if flashing can harm you, don't rely on it.
+- **Game resolution.** **Double** draws the game with twice as many pixels in
+  each direction, so 3D shapes get finer edges. Flat pictures and text that the
+  game draws from small images stay as they are. An interlaced picture gets
+  them only across. It is **Original** by default.
+  A change takes effect when you open the game again, and the row says so until
+  then. Double needs a faster graphics card and more of its memory: choose
+  Original if a game slows down. If the graphics card can't start it, the game
+  opens at its original resolution and a message says so. After you load a state
+  or go back, a picture that the game doesn't draw again keeps its original
+  detail. In a game with another player, both always play at the original
+  resolution.
 
 They are saved in the profile at once and apply to every game. To keep other
 choices for one game, set **Picture settings** to **This game** first. It starts
@@ -642,7 +679,8 @@ game's settings, the rows below change every game. To repair that, delete the
 game's `display-….bin` in the profile, which is named by its SHA-256,
 and open the game again.
 
-None of these change the game, its internal resolution, its own filtering or screenshots.
+None of these change what the game does or its own filtering. Screenshots have
+the resolution that the game is drawn at, and nothing else from this page.
 
 Open **Keyboard…** while paused to see all current bindings. Game controls,
 Tab and punctuation use physical US keyboard positions. For F1 to F12,
@@ -771,9 +809,9 @@ everybody's own saves, which never change. The next time that computer hosts
 the same game, it goes on from there. If another one hosts, it does not. The
 first game together starts from the beginning.
 
-A game that has no save on its cartridge finds a Controller Pak in controller
-1. The host's computer keeps that Pak in the same way, one for each game and
-apart from the numbered Controller Paks. Other games get none, so extras that
+A game that has no save on its cartridge, or can't keep its progress there,
+finds a Controller Pak in controller 1. The host's computer keeps that Pak in
+the same way, one for each game and apart from the numbered Controller Paks. Other games get none, so extras that
 they keep on one, such as ghosts, are not there. No controller has a Rumble
 Pak.
 
@@ -782,8 +820,9 @@ Before **Host a game…**, **Start from** can be changed for one game:
 - **Your last game together** goes on as described above.
 - **Your save** starts from a copy of the host's own save, to play with what
   they have unlocked. The copy is of the save from playing alone without
-  cheats, also when the room has cheats. A game that saves on a Controller Pak
-  can't start from it.
+  cheats, also when the room has cheats. A game that saves only on a
+  Controller Pak can't start from it. One with a little on the cartridge
+  starts from that and a new Pak.
 - **The beginning** starts over.
 
 With the last two, new progress replaces that of the last game together, as
@@ -910,9 +949,10 @@ beside the original, and starts it again with the same patch. That entry
 needs both files: it says when one is missing, and looks for a moved game,
 not for a moved patch.
 
-Only BPS patches work, one at a time. Accessories on Auto stay empty for a
-patched game that would need a known recommendation, so choose them in Game
-setup. To bring a save into a patched game, see [Manage
+Only BPS patches work, one at a time. A patched game doesn't get the
+original's [exact-file accessory
+recommendation](../../docs/HARDWARE_RESEARCH.md#controller-accessory-recommendations).
+If it doesn't vibrate, choose a Rumble Pak in Game setup. To bring a save into a patched game, see [Manage
 progress](#manage-progress). Pinch64 can't tell whether a patch is a good
 one, and it neither finds nor downloads patches.
 
@@ -1024,9 +1064,18 @@ to move between cheats.
   on port 1 when the other three ports are empty in the game.
 - An **Auto** accessory uses a
   [known recommendation](../../docs/HARDWARE_RESEARCH.md#controller-accessory-recommendations)
-  for that game and port, or leaves the slot empty. **Controller Pak**
-  uses the card matching the port number. Some games can have a dedicated
-  card on controller 1.
+  for that game and port. Without one, a game that has no save on its
+  cartridge, or is known not to keep its progress there, gets its own
+  Controller Pak on controller 1, so it can save without any setup. Any other
+  game gets a Rumble Pak there if it is known to use one. Every other slot
+  stays empty. **Controller Pak** uses the card matching the port number.
+  If Pinch64 says there isn't enough space for this game's Controller Pak,
+  free space on the profile drive and open the game again. Leave any card
+  files in place. Pinch64 can finish setting up a new card on the next try.
+- To feel vibration in a game that has its own Controller Pak, choose
+  **Rumble Pak** for controller 1 in Game setup. It then can't save. To
+  use both, load your progress first, then [swap the Paks during
+  play](#change-a-pak-during-play), and swap back before you save.
 - A **Transfer Pak** is a Home choice for this window only. Choose
   **Transfer Pak, no cartridge**, or **Transfer Pak with a Game Boy
   cartridge…** and pick a `.gb`, `.gbc`, `.cgb` or `.sgb` ROM, or a ZIP
@@ -1084,6 +1133,13 @@ slot. F3 does that during play and on the pause menu's first page, and a
 notice names the slot. Saving and loading use the current slot. If a state
 couldn't be written, the row says that it lasts only until you end the game.
 
+Beside the page's title is a picture of the game as the window showed it when the
+state was saved, and **Replace state…** shows the one you'd lose. A state has
+no picture if an older version of Pinch64 saved it, or if the window showed no
+picture of the game, as right after **Restart game…**. The picture is smaller in a low window. A window less than about 600 pixels
+high, or more with large text, has no room for it, and neither does one less
+than about 470 pixels wide.
+
 If **Restart game…** says to let a Controller Pak save finish, choose
 **Back to pause menu** and **Resume**. Give the game time to finish saving
 before you try again. Waiting on the pause menu won't advance the save.
@@ -1116,7 +1172,8 @@ keeps that speed.
 you ended this game last, or closed the window, and plays on from there. A
 notice at the start says when there is one. Pinch64 keeps that point by itself,
 apart from the slots, for the eight games you ended last, and for each game you
-opened with a cheat file.
+opened with a cheat file. The games folder shows a picture of it, except for
+games opened with a cheat file or a patch.
 
 If you quit in the first minute of emulated time, Pinch64 keeps the earlier
 point. Continuing or loading a state restores the elapsed time in the game.
@@ -1125,7 +1182,9 @@ the point when you quit.
 
 **Continue where you left off** appears only when the point can load. An
 update that changes the emulation core, newer saves or different Paks or
-cards can prevent this. Pinch64 keeps no new point if the game stopped by
+cards can prevent this. If controller 1 had no Pak at that point and has one
+now, it still appears, and the player asks you to [remove the
+Pak](#change-a-pak-during-play) first. Put the Pak back after you continue. Pinch64 keeps no new point if the game stopped by
 itself, ended during a save, or ended with saves that couldn't be written.
 **Undo load state** also takes a continue back.
 
@@ -1140,16 +1199,18 @@ Pinch64 version that saved it, or one with the same emulation core, and
 updates usually change that. A load can also be refused if it would overwrite
 newer progress, so after you save in the game, save a new state. To load a
 state, use the same cards, Paks and Game Boy cartridges on the same
-controllers, the same console memory, and **Open buffered…** if you used it. A
-refused state stays until you save another one in that slot. A game opened
-with a cheat file has its own states. For games with a cartridge clock,
+controllers, the same console memory, and **Open buffered…** if you used it. If
+controller 1 had no Pak at that point, [remove its
+Pak](#change-a-pak-during-play), load again and then put it back. A refused
+state stays until you save another one in that slot. A game opened with a cheat file has its own states. For games with a cartridge clock,
 loading a state from this session rewinds the clock too, and the player tries
 to save that clock time when you end the session. After a state from an
 earlier session the clock keeps its current time.
 
 States are files of about 6 to 13 MB in the profile's `states` folder, or in
 the game's folder in `cheats`, named by the SHA-256 of the game, with the slot
-number after it from slot 2 on, or `-end` for where the game ended last. You can delete them while the game isn't open.
+number after it from slot 2 on, or `-end` for where the game ended last. A state's picture is a small `.png` of
+up to about 200 KB with the same name. You can delete them while the game isn't open.
 Do not load one from somebody else: a changed file can crash Pinch64. If a
 state can't be written, Pinch64 says so and it lasts until you end the game.
 Closing the window in the first moment after saving leaves no time to say so,
@@ -1165,9 +1226,10 @@ that drive. During solo play Pinch64 waits a second before trying that
 file again. **Retry save and end** tries immediately with your latest
 progress.
 
-If the game is still saving, you’ll see **End session…**. Confirming
-discards the unfinished write. To let it finish, choose **Resume** if
-available, wait for the game to finish saving and pause again.
+**End session…** warns about an unfinished cartridge write. Confirming
+discards that write. A game can also pause between parts of one save,
+even when **Retry save and end** is available. If the game was saving or
+you're unsure, choose **Resume** if available, let it finish and pause again.
 If the save problem remains, choose **Retry save and end**. If ending
 still fails, check **Game progress…** for a way to keep a copy.
 
@@ -1178,13 +1240,14 @@ normally also tries to save the time. You may lose clock changes since
 the last successful write. Copies omit the clock.
 **Copy saves and end…** skips the normal attempt to save the time.
 
-**Copy saves…** copies completed cartridge saves and mounted cards to a
-new folder. Check the result before relying on it. If another window
-changed the profile, keep both versions.
+**Copy saves…** copies the current N64 cartridge save and mounted cards to
+a new folder. Only completed writes are included, so a copy made while
+the game is saving may be incomplete. Check the result before relying on
+it. If another window changed the profile, keep both versions.
 
 After a failed attempt to end, **Copy saves and end…** can end the session
 after a successful copy. **Ending while the cartridge is still saving loses
-the unfinished write.** The copy keeps completed saves and leaves the
+the unfinished write.** The copy keeps completed writes and leaves the
 profile files unchanged, except Game Boy saves. Those are not copied: a
 Transfer Pak cartridge's save is written to the profile before the copy,
 and the option is not offered while one of them cannot be written.

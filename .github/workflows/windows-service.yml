@@ -1,0 +1,75 @@
+name: Windows service
+
+# Test the player service without Slint on the same paths as the Windows
+# session. Together they no longer fit one 30-minute job on a slow runner.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/windows-service.yml"
+      # Launcher, WinRT contrast, display power, OLE, Windows drives and
+      # "Open with" in the registry.
+      - "crates/pinch64-slint/src/main.rs"
+      - "crates/pinch64-slint/src/startup.rs"
+      - "crates/pinch64-slint/src/failure.rs"
+      - "crates/pinch64-slint/src/contrast.rs"
+      - "crates/pinch64-slint/src/contrast/system.rs"
+      - "crates/pinch64-slint/src/awake.rs"
+      - "crates/pinch64-slint/src/awake/windows.rs"
+      - "crates/pinch64-slint/src/open_with.rs"
+      - "crates/pinch64-slint/src/open_with/windows.rs"
+      - "crates/pinch64-slint/src/open_with/windows/tests.rs"
+      - "crates/pinch64-slint/src/app/drop_site.rs"
+      - "crates/pinch64-slint/src/app/drop_site/ole.rs"
+      - "crates/pinch64-slint/src/app/setup/folder.rs"
+      - "crates/pinch64-slint/src/app/folders.rs"
+      # Clipped controls and the Back action on a compact desktop.
+      - "crates/pinch64-slint/ui/button.slint"
+      - "crates/pinch64-slint/ui/keyboard-panel.slint"
+      - "crates/pinch64-slint/ui/library-panel.slint"
+      # Windows file sharing, first publication, conflicts and recovery.
+      - "crates/pinch64-host/src/storage.rs"
+      - "crates/pinch64-desktop/src/cartridge.rs"
+      - "crates/pinch64-player/src/progress.rs"
+      - "crates/pinch64-player/src/progress/tests/conflicts.rs"
+      - "crates/pinch64-player/src/progress/tests/card_recovery.rs"
+      - "crates/pinch64-player/src/progress/tests/recovery.rs"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-service-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  service:
+    name: Windows x64 MSVC player service
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+    steps:
+      - name: Check out the tested source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Record the Rust host and compiler
+        run: rustc -vV
+      - name: Record CMake for the bundled SDL build
+        run: cmake --version
+      - name: Check standalone controllers, saves and recovery without Slint
+        run: |
+          cargo test --locked -p pinch64-player --lib -- --format pretty --color never |
+            Tee-Object -Variable results
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($case in @(
+            'progress::tests::conflicts::desktop_first_publication_excludes_card_import_and_autosave'
+            'progress::tests::conflicts::desktop_publication_keeps_a_reverted_profile_save_pending'
+            'progress::tests::card_recovery::numbered_restore_keeps_its_slot_and_cold_loads_the_selected_raw_card'
+          )) {
+            if ((@($results) -ceq "test $case ... ok").Count -ne 1) { throw "Expected one pass for $case" }
+          }

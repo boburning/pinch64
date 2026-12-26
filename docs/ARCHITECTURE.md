@@ -35,7 +35,7 @@ Windows and Linux remain the first complete standalone targets, alongside a firs
 
 ## Engineering tradeoffs
 
-D23 establishes one high-fidelity guest contract. [D32](DECISIONS.md#d32-delivery-boundaries) fixes the first PC beta at native 1× with no Auto quality mode, scale choice or learned hints; D22/D23 govern the later controller. Aim for sustained intended **1× guest speed at qualified native resolution** within the declared workload/host scope. Retain native RDP/VI appearance features by default; stylistic changes are explicit preferences. This is an engineering target, not a claim of complete accuracy, universal compatibility, or measured performance. The [development targets](TESTING.md#development-targets-and-release-qualification) identify the initial hosts and the separate evidence needed for public support claims.
+D23 establishes one high-fidelity guest contract. [D32](DECISIONS.md#d32-delivery-boundaries) fixes the first PC beta at native 1× by default, with one optional 2× launch choice in the standalone player and no Auto quality mode or learned hints; D22/D23 govern the later controller. Aim for sustained intended **1× guest speed at qualified native resolution** within the declared workload/host scope. Retain native RDP/VI appearance features by default; stylistic changes are explicit preferences. This is an engineering target, not a claim of complete accuracy, universal compatibility, or measured performance. The [development targets](TESTING.md#development-targets-and-release-qualification) identify the initial hosts and the separate evidence needed for public support claims.
 
 Preserving user data, safe execution/code lifetime, accepted guest behavior, canonical state/time/memory visibility, honest evidence, and the existing offline/privacy/zero-spending limits are constraints. Within them, prioritize sustained intended speed and healthy audio with stable delivery, bounded added latency, and reasonable resource/power costs. When the later controller is enabled, Auto may spend measured headroom on permitted optional quality within those budgets and user bounds; minimizing every resource cost is not a prerequisite to quality improvement. Favor the least complex, diagnosable implementation that meets those outcomes. Extra unpaced throughput matters when it buys usable headroom, efficiency, support for more modest hosts, enhancements, or deliberate fast-forward; a small benchmark gain alone does not justify large maintenance costs.
 
@@ -1556,7 +1556,8 @@ All of these work before a machine starts.
   television profile, save board and Joybus clock. Only the effective
   `LaunchHardware` goes to the session with that image. The core still
   derives and applies its own image settings. `AutoPak::for_cartridge`
-  supplies per-port accessory recommendations separately.
+  supplies verified per-port accessory recommendations separately, and
+  `AutoPak::at_launch` adds what the save and header ID call for.
 
 The [read-only inspector](REFERENCE_DIAGNOSTICS.md#cartridge-image-inspection)
 shows the plan with player defaults. A known CIC does not guarantee a boot.
@@ -6778,8 +6779,13 @@ For each unresolved Auto choice, use this order within the feasible candidates.
    Preserve safe, explicitly assigned media and controls. Default to the
    backward-compatible Expansion Pak machine, as the owner decided on
    December 13, 2026 (the base machine where software declares the Pak
-   unused), the ordinary controller and empty unassigned slots where no
-   verified need applies. Allow manual selection and documented software-declared
+   unused) and the ordinary controller. If the game has no save on a
+   cartridge or disk, or is known not to keep its progress there, put its own
+   Controller Pak in port 1, since a game that keeps progress then has nowhere
+   else for it. Otherwise put a Rumble
+   Pak there only if the header ID is on the list of games that use one. Some
+   others stop at a Pak they don't know. Leave the other unassigned slots
+   empty where no verified need applies. Allow manual selection and documented software-declared
    homebrew configuration within its validated scope. Rejecting a malformed
    image or unsupported boot path remains a loader or machine decision.
 
@@ -6910,7 +6916,7 @@ Use only supported, qualified optional controls. Live scale changes must preserv
 
 Use comparable observation windows, sustained pressure, hysteresis and slower recovery. Preserve manual bounds; keep disposable local startup hints separate from session adjustments and saved preferences. Reset trials on lifecycle/state changes and freeze unqualified speculative/replay adaptation. Explain an unmet target once no safe control can help. Operation and learning remain offline without automatic telemetry.
 
-M0 defines the ownership seam only. M3 qualifies measurements and controls; the first beta renders at fixed native 1× under D32 and M6-27 supplies policy afterwards; M4-05/M4-06 integrate Android/libretro; M5-04 supplies sustained evidence. Optional caches/AOT and live internal-resolution changes do not become baseline prerequisites.
+M0 defines the ownership seam only. M3 qualifies measurements and controls; the first beta renders at fixed native 1× by default under D32 and M6-27 supplies policy afterwards; M4-05/M4-06 integrate Android/libretro; M5-04 supplies sustained evidence. Optional caches/AOT and live internal-resolution changes do not become baseline prerequisites.
 
 ## Automatic player decisions
 

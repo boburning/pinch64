@@ -188,7 +188,7 @@ expand M4-09's initial journey or require an artwork service in headless/libretr
 
 Use the [enhancement delivery map](ENHANCEMENTS.md#delivery-map) and the shared
 Rust capability/settings model. M4-09 covers the normal display workflow.
-For the first PC beta, M4-08 reports the fixed native 1× setting.
+For the first PC beta, M4-08 reports the fixed setting, native 1× by default.
 [D32](DECISIONS.md#d32-delivery-boundaries) assigns the later Auto controls
 to M6-27. M6-20 adds optional
 appearance, aspect, pack and capture workflows; M6-25 adds revision-qualified

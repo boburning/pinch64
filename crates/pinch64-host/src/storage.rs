@@ -551,8 +551,8 @@ fn prune_previous(
 }
 
 /// Publish a complete new profile file without replacing even a racing
-/// destination. Requires same-directory hard links. An interrupted cleanup
-/// can leave an extra staging name, which future writers never reuse.
+/// destination. An interrupted cleanup can leave an extra staging name, which
+/// future writers never reuse.
 pub fn create_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateError> {
     // A no-clobber link alone cannot stop a concurrent first save from
     // replacing this import after it already checked for an absent file.
@@ -561,12 +561,77 @@ pub fn create_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateErr
     #[cfg(windows)]
     let _directory = lock_save_target(path)?;
     publish_state_file(path, bytes, None, |stage| {
-        fs::hard_link(stage, path)?;
-        // Once linked, the destination exists. A leftover temporary name
-        // is not a failed publication and must not trigger another import.
-        let _ = fs::remove_file(stage);
-        Ok(())
+        publish_new(stage, path, |stage, path| fs::hard_link(stage, path))
     })
+}
+
+/// Give a complete staged file its name unless something already has it.
+fn publish_new(
+    stage: &Path,
+    path: &Path,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    match link(stage, path) {
+        Ok(()) => {
+            // Once linked, the destination exists. A leftover temporary name
+            // is not a failed publication and must not trigger another import.
+            let _ = fs::remove_file(stage);
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+        // FAT and exFAT have no hard links. Move the complete stage without
+        // replacing an occupied name. Reserving it with an empty file can
+        // strand an unusable card or owner record on process exit.
+        Err(_) => {
+            #[cfg(windows)]
+            let (stage, path) = (publication_path(stage)?, publication_path(path)?);
+            let mut staged = tempfile::TempPath::try_from_path(stage)?;
+            // publish_state_file already owns cleanup on failure.
+            staged.disable_cleanup(true);
+            staged.persist_noclobber(path).map_err(io::Error::from)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn publication_path(file: &Path) -> io::Result<PathBuf> {
+    use std::ffi::OsString;
+    use std::path::{Component, Prefix};
+
+    // tempfile passes names directly to Win32. Normalize the whole name
+    // before extending it. Resolving the parent separately can trim a space,
+    // and some writable volumes cannot resolve a final path by handle.
+    let absolute = std::path::absolute(file)?;
+    let name = file.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    // Require an ordinary file, with no stream, trailing separator or
+    // change to the leaf under Win32 normalization.
+    if name.as_encoded_bytes().contains(&b':')
+        || !file
+            .as_os_str()
+            .as_encoded_bytes()
+            .ends_with(name.as_encoded_bytes())
+        || absolute.file_name() != Some(name)
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut parts = absolute.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let mut extended = OsString::from(r"\\?\");
+    match prefix.kind() {
+        Prefix::Disk(_) => extended.push(&absolute),
+        Prefix::UNC(server, share) => {
+            extended.push(r"UNC\");
+            extended.push(server);
+            extended.push(r"\");
+            extended.push(share);
+            extended.push(parts.as_path());
+        }
+        kind if kind.is_verbatim() => return Ok(absolute),
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
+    }
+    Ok(extended.into())
 }
 
 fn publish_state_file(
@@ -873,6 +938,175 @@ mod tests {
             drop(next);
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_file_needs_no_hard_links() {
+        let dir = std::env::temp_dir().join(format!("pinch64-no-links-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let (stage, path) = (dir.join("stage"), dir.join("card.mpk"));
+        let refused = |_: &Path, _: &Path| Err(io::ErrorKind::PermissionDenied.into());
+        fs::write(&stage, b"new").unwrap();
+        publish_new(&stage, &path, refused).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert!(!stage.exists());
+        // An existing file stays, whichever way the link fails.
+        fs::write(&stage, b"other").unwrap();
+        let error = publish_new(&stage, &path, refused).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read(&stage).unwrap(), b"other");
+
+        // Another writer takes the name after staging. Only our stage
+        // belongs to the failed publication.
+        let owner = dir.join("card.owner");
+        let result = publish_state_file(&owner, b"ours", None, |stage| {
+            fs::write(&owner, b"theirs")?;
+            publish_new(stage, &owner, refused)
+        });
+        assert!(matches!(
+            result,
+            Err(WriteStateError::BeforeReplacement(error))
+                if error.kind() == io::ErrorKind::AlreadyExists
+        ));
+        assert_eq!(fs::read(&owner).unwrap(), b"theirs");
+        assert!(!owner.with_added_extension("partial").try_exists().unwrap());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn publication_requires_a_plain_windows_filename() {
+        for path in [
+            r"D:\saves\C:card.mpk",
+            r"D:\saves\slot:card.mpk",
+            r"D:\saves\card.mpk.",
+            r"D:\saves\card.mpk ",
+            r"D:\saves\card.mpk\",
+        ] {
+            assert_eq!(
+                publication_path(Path::new(path)).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput,
+                "{path}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn publication_preserves_complete_windows_names_without_a_directory_lookup() {
+        // Path conversion only. No drive, share or directory has to exist.
+        for (path, extended) in [
+            (r"D:\saves\..\dir \card.mpk", r"\\?\D:\dir \card.mpk"),
+            (
+                r"\\server\share\saves\card.mpk",
+                r"\\?\UNC\server\share\saves\card.mpk",
+            ),
+        ] {
+            for input in [path, extended] {
+                assert_eq!(
+                    publication_path(Path::new(input)).unwrap().as_os_str(),
+                    extended
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn publishing_without_links_keeps_the_directory_that_received_the_stage() {
+        let root = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(root.path()).unwrap();
+        let other = base.join("dir");
+        let intended = base.join("dir ");
+        fs::create_dir(&other).unwrap();
+        fs::create_dir(&intended).unwrap();
+        let unrelated = other.join("card.mpk.partial");
+        fs::write(&unrelated, b"unrelated").unwrap();
+
+        // In an ordinary Windows path the space in an intermediate component
+        // matters, even though a final component can lose its trailing space.
+        let path = root.path().join("dir ").join("card.mpk");
+        publish_state_file(&path, b"ours", None, |stage| {
+            publish_new(stage, &path, |_, _| {
+                Err(io::ErrorKind::PermissionDenied.into())
+            })
+        })
+        .unwrap();
+        assert_eq!(fs::read(&unrelated).unwrap(), b"unrelated");
+        assert!(!other.join("card.mpk").try_exists().unwrap());
+        assert_eq!(fs::read(intended.join("card.mpk")).unwrap(), b"ours");
+        assert!(!intended.join("card.mpk.partial").try_exists().unwrap());
+        root.close().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_file_without_links_can_have_a_long_stage_or_destination() {
+        use std::os::windows::ffi::OsStrExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let len = |path: &Path| path.as_os_str().encode_wide().count();
+        // A normal profile path can put just the .partial name beyond
+        // MAX_PATH. One more directory puts both names over the limit.
+        let paks = root
+            .path()
+            .join("p".repeat(184usize.saturating_sub(len(root.path()))));
+        for dir in [&paks, &paks.join("further")] {
+            fs::create_dir_all(dir).unwrap();
+            let path = dir.join(format!("{}.mpk", "a".repeat(64)));
+            let partial = path.with_added_extension("partial");
+            assert!(len(&partial) >= 260);
+            let publish = |bytes| {
+                publish_state_file(&path, bytes, None, |stage| {
+                    publish_new(stage, &path, |_, _| {
+                        Err(io::ErrorKind::PermissionDenied.into())
+                    })
+                })
+            };
+            publish(b"new").unwrap();
+            assert!(matches!(
+                publish(b"other"),
+                Err(WriteStateError::BeforeReplacement(error))
+                    if error.kind() == io::ErrorKind::AlreadyExists
+            ));
+            assert_eq!(fs::read(&path).unwrap(), b"new");
+            assert!(!partial.try_exists().unwrap());
+        }
+        root.close().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn first_publication_without_links_exposes_the_name_only_once() {
+        use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+        use std::mem::MaybeUninit;
+
+        let dir = tempfile::tempdir().unwrap();
+        let stage = dir.path().join("stage");
+        let path = dir.path().join("card.mpk");
+        fs::write(&stage, b"complete").unwrap();
+        // A check after return misses an empty file created and then
+        // replaced. Observe both ways a name can appear, without polling.
+        let events = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+        inotify::add_watch(
+            &events,
+            dir.path(),
+            WatchFlags::CREATE | WatchFlags::MOVED_TO,
+        )
+        .unwrap();
+        publish_new(&stage, &path, |_, _| {
+            Err(io::ErrorKind::PermissionDenied.into())
+        })
+        .unwrap();
+        let mut buf = [MaybeUninit::uninit(); 1024];
+        let mut reader = inotify::Reader::new(events, &mut buf);
+        assert_eq!(reader.next().unwrap().file_name(), Some(c"card.mpk"));
+        assert!(
+            matches!(reader.next(), Err(rustix::io::Errno::WOULDBLOCK)),
+            "the destination was published twice"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
     }
 
     #[test]

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::{
     EditResult,
     settings::{Change, SettingsWrite},
+    state_picture::{Pictures, StatePicture},
     states::{Mounted, STATE_SLOTS, Saved, State, StateFiles, Unkept, saved_at},
 };
 use pinch64_core::{
@@ -20,9 +21,10 @@ use pinch64_host::cheats::{CheatFile, Cheats, LineError};
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::save_migration::Profile;
 use pinch64_host::{
-    ButtonLatch, ButtonRepeat, CapabilityFailure, CartridgeField, CartridgeSession, DeviceProfile,
-    LaunchHardware, LaunchPlan, PaceDecision, Pacer, PakNote, PakSpace, PendingScanout, RdpDevice,
-    RdpError, RenderScale, Renderer, WorkBudget, pace_for, pak_directory,
+    AutoPakGame, ButtonLatch, ButtonRepeat, CapabilityFailure, CartridgeField, CartridgeSession,
+    DeviceProfile, LaunchHardware, LaunchPlan, PaceDecision, Pacer, PakNote, PakSpace,
+    PendingScanout, RdpDevice, RdpError, RenderScale, Renderer, WorkBudget, pace_for,
+    pak_directory,
 };
 use pinch64_room::Code as RoomCode;
 use pinch64_sdl::display::Settings as DisplaySettings;
@@ -153,6 +155,8 @@ pub enum StateResult {
     Recovered,
     ProtectControllerPak,
     DifferentPaks,
+    /// The same Paks would do, once controller 1's is out, as it was then.
+    TakePakOut,
     /// The kept state is from another build of the emulation core.
     OtherVersion,
     /// The kept state was saved with other launch hardware.
@@ -224,6 +228,8 @@ pub enum Problem {
     UnreadableCardBinding,
     BufferedEepromUnavailable,
     GameCardUnavailable,
+    /// The profile drive ran out of space opening the game's own Controller Pak.
+    GameCardDriveFull,
     MissingSaveWithHistory,
     MissingCardWithHistory,
     /// A Transfer Pak's Game Boy ROM or save could not be read, or the
@@ -477,12 +483,16 @@ pub struct Observation {
     /// apart, even with all of them off.
     pub cheats: Option<Arc<GameCheats>>,
     /// How the frontend should draw the picture: the game's own settings, or
-    /// else the shared ones. The service, its frames and screenshots don't
-    /// use it.
+    /// else the shared ones. The service reads only the resolution, when a
+    /// game opens, and that decides the size of its frames. It uses none of
+    /// the others.
     pub display: DisplaySettings,
     /// Whether the open game has display settings of its own. None without a
     /// game, or if its file can't be read, so it uses the shared ones.
     pub own_display: Option<bool>,
+    /// The open game asked for double resolution, but its renderer could
+    /// only start at the original one.
+    pub double_refused: bool,
     /// Whether the open game uses gamepad buttons of its own. None without a
     /// game, or if its file can't be read, so it uses the shared ones.
     pub own_buttons: Option<bool>,
@@ -550,6 +560,8 @@ pub struct Observation {
     pub state_unkept: u32,
     /// Whether that is so for the current slot.
     pub slot_unkept: bool,
+    /// What the game looked like when the current slot's state was saved.
+    pub state_picture: Option<Arc<StatePicture>>,
     pub undo_load: UndoLoad,
     /// When the game ended last, if [`Action::Continue`] can go on from
     /// there. Decided at the open and at each pause.
@@ -637,7 +649,9 @@ impl PakChoice {
     fn automatic(recommendation: pinch64_host::AutoPak) -> Self {
         match recommendation {
             pinch64_host::AutoPak::Empty => Self::NoPak,
-            pinch64_host::AutoPak::ControllerSave => Self::GameCard,
+            pinch64_host::AutoPak::ControllerSave | pinch64_host::AutoPak::PossibleSave => {
+                Self::GameCard
+            }
             pinch64_host::AutoPak::OptionalRumble => Self::Rumble,
         }
     }
@@ -744,6 +758,8 @@ pub struct OpenGame {
     /// A patch applies to `game` before anything else looks at it.
     add_on: Option<AddOn>,
     profile: PathBuf,
+    /// The settings shared by every game, for one without its own.
+    display: DisplaySettings,
     expansion: Option<bool>,
     presence: [Presence; gamepad::PORTS],
     session_ports: u32,
@@ -765,6 +781,7 @@ impl OpenGame {
             game,
             add_on: None,
             profile: PathBuf::new(),
+            display: DisplaySettings::default(),
             expansion: None,
             presence: [Presence::Empty; gamepad::PORTS],
             session_ports: 0,
@@ -856,22 +873,20 @@ fn release_controls(ports: &mut Ports) {
     }
 }
 
-/// Create the game's renderer. `PINCH64_RENDER_SCALE=2` asks for the 2x
-/// scale of the first higher resolution trial, a development setting read
-/// at each launch. If 2x cannot start, retry at native scale and return
-/// the result of that attempt.
-fn start_renderer(expansion_pak: bool) -> Result<Renderer, RdpError> {
-    let scale = match std::env::var("PINCH64_RENDER_SCALE").as_deref() {
-        Ok("2") => RenderScale::Double,
-        _ => RenderScale::Native,
-    };
-    if scale != RenderScale::Native {
-        match Renderer::scaled(RdpDevice::Own, expansion_pak, scale) {
+/// Create the game's renderer with `create`, at double resolution if asked.
+/// If that cannot start, retry at the original one and return the result of
+/// that attempt.
+fn start_renderer<R>(
+    double: bool,
+    create: impl Fn(RenderScale) -> Result<R, RdpError>,
+) -> Result<R, RdpError> {
+    if double {
+        match create(RenderScale::Double) {
             Ok(renderer) => return Ok(renderer),
             Err(error) => report_error!("start 2x renderer, trying 1x: {error}"),
         }
     }
-    Renderer::scaled(RdpDevice::Own, expansion_pak, RenderScale::Native)
+    create(RenderScale::Native)
 }
 
 pub struct Frame {
@@ -1048,10 +1063,12 @@ struct Output {
     expansion_active: bool,
     expansion_conflict: bool,
     save_board: Option<SaveBoard>,
+    auto_pak_game: AutoPakGame,
     active_presence: [Presence; gamepad::PORTS],
     game_ports: Option<GamePorts>,
     game_ports_uncertain: bool,
     pub(crate) game_display: GameDisplay,
+    double_refused: bool,
     game_buttons: GameButtons,
     game_card_available: bool,
     card_risk: CardRisk,
@@ -1065,6 +1082,10 @@ struct Output {
     states: Saved,
     /// Set by the state writer, beside the worker.
     state_unkept: Arc<Unkept>,
+    /// Set by the state writer, too.
+    state_pictures: Arc<Pictures>,
+    /// What the window shows, for the state about to be saved.
+    shown: Option<Arc<StatePicture>>,
     undo_load: UndoLoad,
     left_off: Option<Arc<str>>,
     state_result: StateResult,
@@ -1803,6 +1824,7 @@ impl Player {
             game,
             add_on,
             profile,
+            display: self.display,
             expansion: self.expansion,
             presence: self.presence,
             session_ports: self.session_ports,
@@ -2502,6 +2524,27 @@ impl Player {
         true
     }
 
+    /// Request an action. One that saves or leaves this point takes what the
+    /// window shows, to tell a state of it by.
+    pub fn request_with(&mut self, action: Action, shown: Option<StatePicture>) -> bool {
+        if !matches!(
+            action,
+            Action::CaptureState
+                | Action::LoadState
+                | Action::UndoLoad
+                | Action::Continue
+                | Action::Return { .. }
+        ) {
+            return self.request(action);
+        }
+        self.exchange.observation().shown = shown.map(Arc::new);
+        let accepted = self.request(action);
+        if !accepted {
+            self.exchange.observation().shown = None;
+        }
+        accepted
+    }
+
     /// Use the game's next state slot, and the first after the last. The
     /// states themselves stay. Refused while a request is pending, so that
     /// a capture or load keeps its slot.
@@ -2601,7 +2644,8 @@ impl Player {
                 output.active_presence
             };
             let recommendations = pinch64_host::AutoPak::for_cartridge(output.save_digest);
-            let automatic = recommendations.map(PakChoice::automatic);
+            let automatic =
+                pinch64_host::AutoPak::at_launch(output.auto_pak_game).map(PakChoice::automatic);
             let (next_ports, next_card_conflict) = if output.phase == Phase::Paused
                 && output.game_ports.is_some()
                 && !output.game_ports_uncertain
@@ -2651,11 +2695,12 @@ impl Player {
                     source_digest: output.source_digest,
                     cheats: output.cheats.clone(),
                     volume: self.volume,
-                    display: output.game_display.own.unwrap_or(self.display),
+                    display: output.game_display.in_use(self.display),
                     own_display: output
                         .game_display
                         .readable
                         .then_some(output.game_display.own.is_some()),
+                    double_refused: output.double_refused,
                     own_buttons: output
                         .game_buttons
                         .readable
@@ -2716,6 +2761,7 @@ impl Player {
                         .unwrap_or(0),
                     slot_unkept: output.state_unkept[output.state_slot].load(Ordering::Relaxed)
                         != 0,
+                    state_picture: output.state_pictures.get(output.state_slot),
                     state_result: output.state_result,
                     pak_result: output.pak_result,
                     recovery: output.recovery,
@@ -3601,6 +3647,7 @@ struct Opened {
     active: Active,
     game_ports: Option<GamePorts>,
     game_display: GameDisplay,
+    double_refused: bool,
     game_buttons: GameButtons,
     cheats: Option<Arc<GameCheats>>,
 }
@@ -3610,11 +3657,13 @@ impl Opened {
         output.game_ports = self.game_ports;
         output.game_ports_uncertain = false;
         output.game_display = self.game_display;
+        output.double_refused = self.double_refused;
         output.game_buttons = self.game_buttons;
         output.cheats = self.cheats;
         output.states = self.active.state_files.found.clone();
         output.state_slot = self.active.state_files.newest;
         output.state_unkept = self.active.state_files.failed();
+        output.state_pictures = self.active.state_files.pictures();
         output.left_off = self.active.continues_from();
         self.active
     }
@@ -3641,6 +3690,11 @@ impl GameDisplay {
             }
         }
     }
+
+    /// The game's own settings, or else the shared ones.
+    pub(crate) fn in_use(self, shared: DisplaySettings) -> DisplaySettings {
+        self.own.unwrap_or(shared)
+    }
 }
 
 /// The gamepad buttons the open game has for itself.
@@ -3666,6 +3720,9 @@ impl GameButtons {
     }
 }
 
+/// A point that a load or its undo left, and its picture.
+type Left = (State, Option<Arc<StatePicture>>);
+
 struct Active {
     presence: [Presence; gamepad::PORTS],
     session: CartridgeSession,
@@ -3675,10 +3732,13 @@ struct Active {
     /// Each slot's state of this session, or its kept one once it was read.
     states: [Option<Arc<State>>; STATE_SLOTS],
     /// Where the game was before the last load, or before its undo.
-    undo: Option<State>,
+    undo: Option<Left>,
     undo_load: UndoLoad,
+    /// The picture of the game at this time. After a load the window has
+    /// none until the game runs.
+    seen: Option<(u64, Arc<StatePicture>)>,
     /// Where this game ended last, and when, until it goes on from there.
-    left_off: Option<(Arc<str>, State)>,
+    left_off: Option<(Arc<str>, State, Option<Arc<StatePicture>>)>,
     rewind: rewind::Rewind,
     state_files: StateFiles,
     pacer: Pacer,
@@ -3808,7 +3868,7 @@ impl Active {
             request.requested_paks,
             request.session_paks,
             game_ports,
-            pinch64_host::AutoPak::for_cartridge(image.sha256()).map(PakChoice::automatic),
+            pinch64_host::AutoPak::at_launch((&image).into()).map(PakChoice::automatic),
         );
         // A damaged title file can hide a binding to a different card.
         // Never expose the profile card to guest writes by fallback alone.
@@ -3821,7 +3881,11 @@ impl Active {
             return Err(Problem::UnreadableCardBinding);
         }
         let (mut session, progress, cheats) = Self::boot(image, request, hardware, paks, assigned)?;
-        let renderer = start_renderer(session.hardware().expansion_pak);
+        let double = game_display.in_use(request.display).double_resolution;
+        let expansion_pak = session.hardware().expansion_pak;
+        let renderer = start_renderer(double, |scale| {
+            Renderer::scaled(RdpDevice::Own, expansion_pak, scale)
+        });
         let failure = if hardware.expansion_pak && !plan.expansion_use.required() {
             Problem::OptionalExpansionRenderer
         } else {
@@ -3854,6 +3918,7 @@ impl Active {
                 requested.contract,
             );
         }
+        let double_refused = double && session.render_scale() != Some(RenderScale::Double);
         let state_files = StateFiles::new(&progress, &session);
         let left_off = state_files.left_off(&session, Mounted::new(&session, &progress));
         Ok(Opened {
@@ -3866,6 +3931,7 @@ impl Active {
                 states: Default::default(),
                 undo: None,
                 undo_load: UndoLoad::Nothing,
+                seen: None,
                 left_off,
                 rewind: Default::default(),
                 state_files,
@@ -3884,6 +3950,7 @@ impl Active {
             },
             game_ports,
             game_display,
+            double_refused,
             game_buttons,
             cheats,
         })
@@ -4004,6 +4071,7 @@ impl Active {
         self.measure.go_back(None);
         self.rewind.clear();
         (self.undo, self.undo_load) = (None, UndoLoad::Nothing);
+        self.seen = None;
         #[cfg(feature = "native-cpu")]
         self.native.restart();
         self.mixer.clear(&exchange.audio);
@@ -4029,12 +4097,27 @@ impl Active {
         })
     }
 
+    /// Keep what the window shows now. Without it, what is known stays.
+    fn see(&mut self, shown: Option<Arc<StatePicture>>) {
+        let now = self.session.machine().observe_cpu().time.ticks();
+        if let Some(picture) = shown {
+            self.seen = Some((now, picture));
+        }
+    }
+
+    fn picture_now(&self) -> Option<Arc<StatePicture>> {
+        let now = self.session.machine().observe_cpu().time.ticks();
+        let (time, picture) = self.seen.as_ref()?;
+        (*time == now).then(|| picture.clone())
+    }
+
     fn capture_state(&mut self, slot: usize) -> StateResult {
         let Some(state) = self.point() else {
             return StateResult::CaptureUnavailable;
         };
         let state = Arc::new(state);
-        self.state_files.write(slot, state.clone());
+        self.state_files
+            .write(slot, state.clone(), self.picture_now());
         self.states[slot] = Some(state);
         StateResult::Captured
     }
@@ -4061,7 +4144,8 @@ impl Active {
                 Err(refused) => return refused,
             },
         };
-        match self.enter(&state) {
+        let picture = self.state_files.pictures().get(slot);
+        match self.enter(&state, picture) {
             Ok(before) => {
                 self.keep_undo(before, UndoLoad::Undo);
                 StateResult::Loaded
@@ -4076,10 +4160,10 @@ impl Active {
         if self.save_blocked {
             return StateResult::SavePending;
         }
-        let Some(state) = self.undo.take() else {
+        let Some((state, picture)) = self.undo.take() else {
             return StateResult::LoadFailed;
         };
-        match (self.enter(&state), self.undo_load) {
+        match (self.enter(&state, picture.clone()), self.undo_load) {
             (Ok(before), UndoLoad::Redo) => {
                 self.keep_undo(before, UndoLoad::Undo);
                 StateResult::Loaded
@@ -4089,32 +4173,34 @@ impl Active {
                 StateResult::Undone
             }
             (Err(refused), _) => {
-                self.undo = Some(state);
+                self.undo = Some((state, picture));
                 refused
             }
         }
     }
 
-    /// When the game ended last, if it can go on from there now.
+    /// When the game ended last, if it can go on from there now or once
+    /// controller 1's Pak is out. Auto may have put one in since.
     fn continues_from(&self) -> Option<Arc<str>> {
-        let (at, state) = self.left_off.as_ref()?;
-        (!self.save_blocked && self.refusal(state).is_none()).then(|| at.clone())
+        let (at, state, _) = self.left_off.as_ref()?;
+        let offered = matches!(self.refusal(state), None | Some(StateResult::TakePakOut));
+        (!self.save_blocked && offered).then(|| at.clone())
     }
 
     fn continue_game(&mut self) -> StateResult {
         if self.save_blocked {
             return StateResult::SavePending;
         }
-        let Some((at, state)) = self.left_off.take() else {
+        let Some((at, state, picture)) = self.left_off.take() else {
             return StateResult::LoadFailed;
         };
-        match self.enter(&state) {
+        match self.enter(&state, picture.clone()) {
             Ok(before) => {
                 self.keep_undo(before, UndoLoad::Undo);
                 StateResult::Loaded
             }
             Err(refused) => {
-                self.left_off = Some((at, state));
+                self.left_off = Some((at, state, picture));
                 refused
             }
         }
@@ -4136,11 +4222,11 @@ impl Active {
             return;
         }
         if let Some(state) = self.point() {
-            self.state_files.keep_left_off(&state);
+            self.state_files.keep_left_off(&state, self.picture_now());
         }
     }
 
-    fn keep_undo(&mut self, before: Option<State>, next: UndoLoad) {
+    fn keep_undo(&mut self, before: Option<Left>, next: UndoLoad) {
         self.undo_load = before.as_ref().map_or(UndoLoad::Nothing, |_| next);
         self.undo = before;
     }
@@ -4162,8 +4248,8 @@ impl Active {
         {
             return Some(StateResult::ProtectProgress);
         }
-        if *mounted != Mounted::new(&self.session, &self.progress) {
-            return Some(StateResult::DifferentPaks);
+        if let Err(refused) = mounted.fits(Mounted::new(&self.session, &self.progress)) {
+            return Some(refused);
         }
         // A Game Boy cartridge's RAM is progress, and so is its timer,
         // which matches only at the same guest tick.
@@ -4174,15 +4260,21 @@ impl Active {
             .then_some(StateResult::ProtectControllerPak)
     }
 
-    /// Continue from a state and return where the game was, if that could be
-    /// kept. A refused state changes nothing.
-    fn enter(&mut self, state: &State) -> Result<Option<State>, StateResult> {
+    /// Continue from a state with this picture and return where the game was,
+    /// if that could be kept. A refused state changes nothing.
+    fn enter(
+        &mut self,
+        state: &State,
+        picture: Option<Arc<StatePicture>>,
+    ) -> Result<Option<Left>, StateResult> {
         if let Some(refused) = self.refusal(state) {
             return Err(refused);
         }
-        let before = self.point();
+        let before = self.point().map(|state| (state, self.picture_now()));
         self.go_to(state)?;
         self.rewind.clear();
+        self.seen = None;
+        self.see(picture);
         Ok(before)
     }
 
@@ -4844,12 +4936,14 @@ fn run(
                 };
                 let mut digest = [0; 32];
                 let mut board = None;
+                let mut auto_pak_game = AutoPakGame::default();
                 let mut renderer_refusal = None;
                 let result = prepared.and_then(|(request, image)| {
                     if exchange.cancel_open.load(Ordering::Relaxed) {
                         return Err(Problem::None);
                     }
                     digest = image.sha256();
+                    auto_pak_game = AutoPakGame::from(&image);
                     // Resolve the normalized image before opening progress.
                     // Keep the board available even if loading needs recovery.
                     let plan = LaunchHardware::for_play(
@@ -4888,6 +4982,7 @@ fn run(
                         output.expansion_conflict = usage.required() && !output.expansion_active;
                         output.save_digest = session.session.cartridge_sha256();
                         output.save_board = board;
+                        output.auto_pak_game = auto_pak_game;
                         output.installed_paks = PakChoice::installed(&session.session);
                         output.game_card_available = session.progress.game_card_available();
                         output.cards = session.progress.cards();
@@ -4914,6 +5009,7 @@ fn run(
                         if matches!(problem, Problem::UnmatchedSave | Problem::SaveSize) {
                             output.save_digest = digest;
                             output.save_board = board;
+                            output.auto_pak_game = auto_pak_game;
                         }
                         output.problem = problem;
                         output.renderer_refusal = renderer_refusal;
@@ -5129,11 +5225,12 @@ fn run(
                     // A step can halt the game after a capture was admitted
                     // in play. Keep the previous state then.
                     // The slot can't change while the request is pending.
-                    let (stopped, slot) = {
-                        let output = exchange.output.lock().unwrap();
+                    let (stopped, slot, shown) = {
+                        let mut output = exchange.output.lock().unwrap();
                         let live = matches!(output.phase, Phase::Playing | Phase::Paused);
-                        (!live, output.state_slot)
+                        (!live, output.state_slot, output.shown.take())
                     };
+                    active.see(shown);
                     let result = match action {
                         Action::CaptureState if stopped || active.session.halted().is_some() => {
                             StateResult::CaptureUnavailable
@@ -5177,7 +5274,9 @@ fn run(
             Action::Return {
                 discard_programming,
             } => {
+                let shown = exchange.output.lock().unwrap().shown.take();
                 let finished = active.as_mut().is_none_or(|active| {
+                    active.see(shown);
                     active.mixer.clear(&exchange.audio);
                     active.prepare_return(discard_programming)
                 });
@@ -5659,6 +5758,12 @@ mod tests {
                     PakChoice::NoPak,
                     PakChoice::NoPak
                 ]
+        );
+        // A game without a save gets its own card too. Nobody has verified
+        // that it needs one, so an explicit choice of another Pak is no fault.
+        assert!(
+            pinch64_host::AutoPak::at_launch(AutoPakGame::default()).map(PakChoice::automatic)
+                == recommendations.map(PakChoice::automatic)
         );
         let mut output = Output::default();
         assert_eq!(output.missing_save_card(recommendations), 0);
@@ -7442,6 +7547,34 @@ mod tests {
             assert!(!player.request(Action::Restart));
             assert!(player.exchange.output.lock().unwrap().pending == pending);
         }
+    }
+
+    #[test]
+    fn a_game_opens_at_its_own_resolution_when_double_cannot_start() {
+        use RenderScale::{Double, Native};
+        let start = |double, refused: &[RenderScale]| {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let started = start_renderer(double, |scale| {
+                asked.borrow_mut().push(scale);
+                if refused.contains(&scale) {
+                    Err(match scale {
+                        Double => RdpError::AllocationFailed,
+                        Native => RdpError::NoDevice,
+                    })
+                } else {
+                    Ok(scale)
+                }
+            });
+            (started, asked.into_inner())
+        };
+        assert_eq!(start(false, &[]), (Ok(Native), vec![Native]));
+        assert_eq!(start(true, &[]), (Ok(Double), vec![Double]));
+        assert_eq!(start(true, &[Double]), (Ok(Native), vec![Double, Native]));
+        // What stops the game is why its own resolution can't start.
+        assert_eq!(
+            start(true, &[Double, Native]),
+            (Err(RdpError::NoDevice), vec![Double, Native])
+        );
     }
 
     #[test]

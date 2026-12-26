@@ -31,6 +31,15 @@ fn dedicated_doom_card_rejects_a_short_note_even_with_the_right_owner() {
     card[0x310..0x317].copy_from_slice(&[0x1d, 0x28, 0x28, 0x26, 0x0f, 0x16, 0x14]);
     fs::write(&location.data, &card).unwrap();
     assert!(!game_card::can_recover(&location, digest, &card));
+    // Restore can't displace a card with another ID or two bad tables here,
+    // as it can for a game that isn't listed.
+    let foreign = pinch64_host::new_controller_pak(99);
+    assert!(!game_card::can_displace(&location, digest, &foreign[..]));
+    let mut broken = card.clone();
+    broken[0x101] ^= 1;
+    broken[0x201] ^= 1;
+    assert!(!game_card::can_displace(&location, digest, &broken));
+    assert!(game_card::can_displace(&location, [0; 32], &foreign[..]));
     assert!(matches!(
         binding.reopen(&profile, &game, &[]),
         Err(Problem::GameCardUnavailable)
@@ -119,6 +128,7 @@ fn never_adopt_repair_or_replace_unverified_game_media() {
     assert!(!paths.data.exists());
     let mut broken = original.clone();
     broken[0x101] ^= 1;
+    broken[0x201] ^= 1;
     for wrong in [
         vec![0; 5],
         broken,
@@ -135,8 +145,21 @@ fn never_adopt_repair_or_replace_unverified_game_media() {
     refused();
     fs::remove_file(numbered).unwrap();
     fs::remove_file(&owner).unwrap();
+    let mut used = original.clone();
+    used[0x700] = 1;
+    fs::write(&paths.data, &used).unwrap();
     refused();
     assert!(!owner.exists());
+    assert_eq!(fs::read(&paths.data).unwrap(), used);
+    // Only the new card of a first launch that stopped before binding it.
+    fs::write(&paths.data, &original).unwrap();
+    let history = paths.data.with_added_extension("previous");
+    fs::create_dir(&history).unwrap();
+    refused();
+    assert!(!owner.exists());
+    fs::remove_dir(&history).unwrap();
+    drop(launch().unwrap());
+    assert_eq!(fs::read(&owner).unwrap(), binding);
     assert_eq!(fs::read(&paths.data).unwrap(), original);
 }
 
@@ -152,6 +175,7 @@ fn dedicated_conflict_blocks_exit_and_invalid_guest_directory_blocks_restart() {
     let original = fs::read(&paths.data).unwrap();
     let mut pending = *session.controller_pak().unwrap();
     pending[0x101] ^= 1;
+    pending[0x201] ^= 1;
     session
         .reset_with_media(None, Some(Accessory::ControllerPak(Box::new(pending))))
         .unwrap();
@@ -171,6 +195,36 @@ fn dedicated_conflict_blocks_exit_and_invalid_guest_directory_blocks_restart() {
     fs::remove_file(paths.data.with_extension("owner")).unwrap();
     assert!(matches!(launch(), Err(Problem::GameCardUnavailable)));
     assert!(!paths.data.exists());
+}
+
+#[test]
+fn a_dedicated_card_reopens_as_an_ordinary_game_left_it() {
+    let root = scratch("auto-retail");
+    let profile = root.0.join("profile");
+    let game = root.0.join("image.z64");
+    fs::write(&game, cartridge_bytes(0)).unwrap();
+    let paths = SavePaths::game_card(&profile, &open_image(&game));
+    let launch = || boot(&game, &profile, LaunchHardware::default(), AUTO);
+    drop(launch().unwrap());
+    let mut card = fs::read(&paths.data).unwrap();
+    // One page under a written note whose status has other bits, as retail
+    // games leave it.
+    for table in [0x100, 0x200] {
+        card[table + 11] = 1;
+        card[table + 1] -= 2;
+    }
+    card[0x300..0x309].copy_from_slice(b"NTEE01\0\x05\x82");
+    card[0x310] = 0x1a;
+    // Then the second table alone, as when play ends inside a write.
+    let mut interrupted = card.clone();
+    interrupted[0x20b] = 3;
+    interrupted[0x201] += 2;
+    for left in [card, interrupted] {
+        fs::write(&paths.data, &left).unwrap();
+        let (session, progress) = launch().unwrap();
+        assert_eq!(session.controller_pak().unwrap().as_slice(), left);
+        assert_eq!(progress.restart_refusal(&session), None);
+    }
 }
 
 fn writing_game_card(root: &Scratch) -> (CartridgeSession, Progress, PathBuf) {

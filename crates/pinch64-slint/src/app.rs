@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, CardRisk, FrameUpdate, MenuCommand, Observation, Pending, Phase, Picture, Player,
-    Problem, RewindStop, RoomProblem, StateResult,
+    Problem, RewindStop, RoomProblem, StatePicture, StateResult,
 };
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -22,8 +22,8 @@ use crate::flashing::Limiter;
 use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
 use crate::{
-    AppWindow, Intent, PictureScope, PictureSize, Question, Rewinding, Screen, TelevisionLines,
-    video,
+    AppWindow, GameResolution, Intent, PictureScope, PictureSize, Question, Rewinding, Screen,
+    TelevisionLines, video,
 };
 
 mod artwork;
@@ -54,6 +54,8 @@ mod shot;
 mod updates;
 mod volume;
 mod window;
+#[cfg(test)]
+pub(crate) use artwork::leave_off;
 use launch::{GameOpen, Launch};
 use progress::Progress;
 use quick::QuickRun;
@@ -126,6 +128,8 @@ pub struct Desktop {
     told: (SharedString, bool),
     /// The game's latest picture as it drew it, for a screenshot.
     picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    /// The one that Game progress shows for the current state slot.
+    state_picture: Option<Arc<StatePicture>>,
     /// Softens fast flashing in the shown pictures, since that time.
     flashing: Option<(Instant, Limiter)>,
     /// A screenshot being written.
@@ -190,11 +194,30 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
         Problem::UnreadableCardBinding => text.get_unreadable_card_binding(),
         Problem::BufferedEepromUnavailable => text.get_buffered_eeprom_unavailable(),
         Problem::GameCardUnavailable => text.get_game_card_unavailable(),
+        Problem::GameCardDriveFull => text.get_game_card_drive_full(),
         Problem::MissingSaveWithHistory => text.get_missing_save_with_history(),
         Problem::MissingCardWithHistory => text.get_missing_card_with_history(),
         Problem::ReadGameBoy => text.get_read_game_boy(),
         Problem::GameBoyInUse => text.get_game_boy_in_use(),
         Problem::Room(problem) => room::message(ui, problem),
+    }
+}
+
+/// The resolution that the open game is drawn at, and the choice for its
+/// next start if that differs.
+fn game_resolution(view: &Observation) -> GameResolution {
+    let chosen = view.display.double_resolution;
+    let drawn = view
+        .vulkan
+        .map(|vulkan| vulkan.render_scale)
+        .filter(|&scale| scale > 0)
+        .map_or(chosen, |scale| scale > 1);
+    match (chosen, drawn) {
+        (false, false) => GameResolution::Original,
+        (true, true) => GameResolution::Double,
+        (false, true) => GameResolution::OriginalNext,
+        (true, false) if view.double_refused => GameResolution::DoubleRefused,
+        (true, false) => GameResolution::DoubleNext,
     }
 }
 
@@ -207,6 +230,15 @@ fn keeps_screen_on(phase: Phase, held: bool, away: bool, loading: bool) -> bool 
         Phase::Paused => loading,
         _ => false,
     }
+}
+
+/// The game as the window shows it, to keep with a state.
+fn shown_picture(
+    picture: &Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+) -> Option<StatePicture> {
+    let picture = picture.as_ref()?;
+    let rgba = picture.as_bytes().to_vec();
+    StatePicture::new(picture.width(), picture.height(), rgba)
 }
 
 impl Desktop {
@@ -288,6 +320,7 @@ impl Desktop {
             notice: None,
             told: (SharedString::default(), false),
             picture: None,
+            state_picture: None,
             flashing: None,
             screenshot: None,
             volume: volume::Change::default(),
@@ -417,6 +450,16 @@ impl Desktop {
                 (state.upgrade(), window.upgrade(), usize::try_from(row))
             {
                 state.borrow_mut().open_recent(&ui, row);
+            }
+        });
+        let (state, window) = weak();
+        ui.on_look_at_recent(move |row| {
+            if let (Some(state), Some(ui), Ok(row)) =
+                (state.upgrade(), window.upgrade(), usize::try_from(row))
+                && let Ok(mut desktop) = state.try_borrow_mut()
+            {
+                desktop.recents.look_at(row);
+                desktop.project_recent_picture(&ui);
             }
         });
         let (state, window) = weak();
@@ -603,6 +646,19 @@ impl Desktop {
     fn show_recents(&mut self) {
         self.menu.invalidate();
         self.recents.project();
+    }
+
+    fn project_recent_picture(&mut self, ui: &AppWindow) {
+        let home = self.view.phase == Phase::Home && !self.library.showing();
+        if self.library.take_added_picture() {
+            self.recents.picture_changed();
+        }
+        self.recents.project_picture(ui, home);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_picture(&mut self, game: [u8; 32], source: PathBuf) {
+        self.library.add_picture(game, source);
     }
 
     fn open_recent(&mut self, ui: &AppWindow, row: usize) {
@@ -870,6 +926,12 @@ impl Desktop {
         accepted
     }
 
+    /// Request an action with what the window shows.
+    fn request_shown(&mut self, action: Action) -> bool {
+        self.player
+            .request_with(action, shown_picture(&self.picture))
+    }
+
     fn request(&mut self, ui: &AppWindow, intent: Intent) {
         if self.picking
             || self.closing
@@ -956,6 +1018,7 @@ impl Desktop {
             | Intent::PictureScaling
             | Intent::PictureLines
             | Intent::PictureFlashing
+            | Intent::PictureResolution
                 if self.display_editable() =>
             {
                 let display = self.player.display();
@@ -964,6 +1027,7 @@ impl Desktop {
                     Intent::PictureCrop => display.next_crop(),
                     Intent::PictureLines => display.next_lines(),
                     Intent::PictureFlashing => display.toggle_soften_flashing(),
+                    Intent::PictureResolution => display.toggle_double_resolution(),
                     _ => display.toggle_sharp(),
                 };
                 let accepted = self.player.change_display(&self.profile, next);
@@ -978,9 +1042,10 @@ impl Desktop {
             Intent::Advance => self.player.request(Action::Advance),
             Intent::ReviewCard => self.progress.ask(Question::Card, &self.view),
             Intent::Resume if self.can_resume() => self.player.request(Action::Resume),
-            Intent::EndGame if stopped => self
-                .progress
-                .end(&self.view, |action| self.player.request(action)),
+            Intent::EndGame if stopped => self.progress.end(&self.view, |action| {
+                self.player
+                    .request_with(action, shown_picture(&self.picture))
+            }),
             Intent::SaveDetails if stopped && self.view.save_failures().next().is_some() => {
                 self.progress.page = progress::Page::SaveDetails;
                 true
@@ -1008,22 +1073,22 @@ impl Desktop {
                 if self.view.has_state {
                     self.progress.ask(Question::Replace, &self.view)
                 } else {
-                    self.player.request(Action::CaptureState)
+                    self.request_shown(Action::CaptureState)
                 }
             }
             Intent::Load if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.focus = Intent::Load;
-                self.player.request(Action::LoadState)
+                self.request_shown(Action::LoadState)
             }
             Intent::UndoLoad if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.focus = Intent::UndoLoad;
-                self.player.request(Action::UndoLoad)
+                self.request_shown(Action::UndoLoad)
             }
             Intent::Restart if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.ask(Question::Restart, &self.view)
             }
             Intent::Retry if self.view.state_result == StateResult::RecoverRenderer => {
-                self.player.request(Action::LoadState)
+                self.request_shown(Action::LoadState)
             }
             Intent::QuickSave | Intent::QuickLoad | Intent::ContinueGame => {
                 self.start_quick(ui, intent)
@@ -1060,7 +1125,7 @@ impl Desktop {
         if let Some(action) = self.progress.review_action(&self.view, key, Instant::now()) {
             self.message = SharedString::default();
             let copying = matches!(action, Action::CopySaves { .. });
-            if self.player.request(action) {
+            if self.request_shown(action) {
                 if copying {
                     self.progress.receipt = copies::Receipt::Submitted;
                 }
@@ -1097,7 +1162,7 @@ impl Desktop {
                 self.project(ui);
             }
             Pending::None => {
-                self.ending = self.player.request(Action::Return {
+                self.ending = self.request_shown(Action::Return {
                     discard_programming: self.view.room.is_some() && self.gives_up(),
                 });
                 if !self.ending {
@@ -1257,6 +1322,7 @@ impl Desktop {
                     | Intent::PictureScaling
                     | Intent::PictureLines
                     | Intent::PictureFlashing
+                    | Intent::PictureResolution
             );
             match next.edit_result {
                 Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
@@ -1291,6 +1357,7 @@ impl Desktop {
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
         let before = std::mem::replace(&mut self.view, next).phase;
         self.offer_continue(ui, before);
+        self.warn_refused_resolution(ui, before);
         let enter_game = self.follow_room(ui) || enter_game;
         if self.listed_open
             && (self.view.phase != Phase::Home || self.view.pending == Pending::None)
@@ -1546,6 +1613,7 @@ impl Desktop {
                 pinch64_player::TelevisionLines::Strong => TelevisionLines::Strong,
             },
             soften_flashing: display.soften_flashing,
+            resolution: game_resolution(view),
             display_editable: self.display_editable(),
             speed: view
                 .fast_forward
@@ -1598,12 +1666,27 @@ impl Desktop {
                 progress.details = feedback::details(ui, &self.profile, view);
             }
             self.menu.project(ui, progress);
+            if self.state_picture != view.state_picture {
+                self.state_picture.clone_from(&view.state_picture);
+                ui.set_state_picture(self.state_picture.as_ref().map_or_else(
+                    Image::default,
+                    |picture| {
+                        let (width, height) = picture.size();
+                        Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+                            picture.rgba(),
+                            width,
+                            height,
+                        ))
+                    },
+                ));
+            }
         }
         if ui.get_screen() != screen {
             ui.set_screen(screen);
         }
         // After the check above has shown what it found.
         self.find_moved();
+        self.project_recent_picture(ui);
     }
 }
 
@@ -1685,6 +1768,28 @@ fn picture_rows_follow_the_file_in_use() {
         assert_eq!((screen.picture_scope, screen.crop), (scope, 2), "{own:?}");
         assert_eq!(screen.display_editable, editable, "{own:?} {readable}");
     }
+    for (chosen, scale, refused, shown) in [
+        (false, Some(1), false, GameResolution::Original),
+        (true, Some(2), false, GameResolution::Double),
+        (true, Some(1), false, GameResolution::DoubleNext),
+        (false, Some(2), false, GameResolution::OriginalNext),
+        (true, Some(1), true, GameResolution::DoubleRefused),
+        (false, Some(1), true, GameResolution::Original),
+        // Nothing draws the game, so only the choice is known.
+        (true, None, false, GameResolution::Double),
+        (false, Some(0), false, GameResolution::Original),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.view.display.double_resolution = chosen;
+        desktop.view.double_refused = refused;
+        desktop.view.vulkan = scale.map(|render_scale| pinch64_player::VulkanDevice {
+            render_scale,
+            ..Default::default()
+        });
+        desktop.project(&ui);
+        let resolution = ui.get_screen().resolution;
+        assert_eq!(resolution, shown, "{chosen} {scale:?} {refused}");
+    }
     Desktop::finish(app).unwrap();
 }
 
@@ -1750,6 +1855,39 @@ fn a_game_that_opens_says_where_it_can_go_on() {
         add_on: None,
     };
     let app = Desktop::connect(&ui, startup).unwrap();
+    // The game still opened, at its own resolution. This matters more than
+    // the offer to continue, which the pause menu has too.
+    for (before, phase, refused, told) in [
+        (Phase::Home, Phase::Playing, true, true),
+        (Phase::Home, Phase::Paused, true, true),
+        (Phase::Home, Phase::Playing, false, false),
+        (Phase::Paused, Phase::Playing, true, false),
+        (Phase::Playing, Phase::Home, true, false),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.message = SharedString::default();
+        desktop.told.0 = SharedString::default();
+        desktop.view.phase = phase;
+        desktop.view.double_refused = refused;
+        desktop.warn_refused_resolution(&ui, before);
+        let heard = desktop
+            .told
+            .0
+            .starts_with("Double resolution couldn’t start");
+        assert_eq!(heard, told, "{before:?} {phase:?} {refused}");
+    }
+    {
+        // The pause menu's status has to say why the game waits.
+        let desktop = &mut *app.borrow_mut();
+        desktop.message = SharedString::default();
+        desktop.view.phase = Phase::Paused;
+        desktop.view.card_risk = CardRisk::Format(2);
+        desktop.warn_refused_resolution(&ui, Phase::Home);
+        assert_eq!(desktop.message, "");
+        desktop.view.card_risk = CardRisk::None;
+    }
+    app.borrow_mut().view.double_refused = false;
+    app.borrow_mut().message = SharedString::default();
     const OFFER: &str = "Pause to continue where you left off";
     for (before, phase, point, notice) in [
         (Phase::Home, Phase::Playing, true, OFFER),

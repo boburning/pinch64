@@ -429,7 +429,7 @@ review when the native build is unchanged.
 | Full native CI | The lint job checks supported feature combinations, the core with and without native CPU, headless native RSP and libretro with the native CPU and renderer. Tests exercise the workspace, network rooms, standalone saves and real disk exhaustion. Inspect the actual passing test names, including `a_room_stays_open_if_a_full_disk_is_found_as_it_ends`. Setup and cache hits prove no behavior. |
 | Generated-code checks | Keep the Arm64 CPU and RSP long sweeps blocking, including both exact matches and reach counts. Compare generated execution with stepping and independent instruction, exception, timing, invalidation and restoration expectations. Two paths sharing a faulty helper can agree. |
 | Full rendered CI | Use the rendered job's public fixtures, import and mirror observations, dispatch lifetime, refusal, synchronization, host, desktop and headless sessions and real write failures. Check the actual RDRAM mode. Software Vulkan does not qualify a vendor driver. |
-| Selected platform work | The delivery owner checks Linux Slint controls and X11 guest pixels and SRAM, Windows player semantic controls, save conflicts and installed lifecycle, Windows session execution and storage, and Windows libretro offline rebuild, DLL load and guest boot where applicable. A missing Back action must fail `desktop_controls_on_the_semantic_backend`. Opening Home cannot prove gameplay or audible output. |
+| Selected platform work | The delivery owner checks Linux Slint controls and X11 guest pixels and SRAM, Windows player semantic controls, save conflicts and installed lifecycle, Windows session execution and storage, the Windows player service without Slint, and Windows libretro offline rebuild, DLL load and guest boot where applicable. A missing Back action must fail `desktop_controls_on_the_semantic_backend`. Opening Home cannot prove gameplay or audible output. |
 | A superseded main push | The delivery owner follows a successful covering push and proves containment for every squash. A canceled push supplies no baseline. Inspect failed attempts immediately, contain dependent work and verify the repair or revert on combined source. |
 | Weekly and manual CI | Both run in full. The repository maintainer triages an advisory under [dependency policy](DEPENDENCIES.md#triage-and-ownership) or routes a behavioral failure to its affected owner with the attempt and reproducer. Extra seeds, compatible sanitizer or Miri runs and device cells need a specific risk or support claim. They cannot replace an affected blocking check. |
 | Candidate or release | The release owner checks [exact source eligibility](DEVELOPMENT.md#preview-releases), blockers and tags. Keep both core packages, both player builds, PGO, offline source, reproducibility, Linux AppImage and installed checks, artifact identities and receipts. Stop on missing evidence. Inspect the release plan, build logs and final publication checks before retrying. |
@@ -1202,8 +1202,7 @@ that halted. It does not wait for unfinished guest operations. Check both
 run completion and the card's `written` flag before using it. Other cards
 omit this flag.
 
-Choose new names in an isolated directory with hard link support. The
-player's staged file creation protects existing files from replacement.
+Choose new names in an isolated directory. The player's staged file creation protects existing files from replacement.
 Exports are independent. If one fails, others may still succeed. After a
 directory sync error the new file may exist with unconfirmed durability.
 Keep the original and use a fresh destination to retry.
@@ -4392,6 +4391,15 @@ curl -fLo /tmp/nintendo-64.cpp https://raw.githubusercontent.com/ares-emulator/a
 python3 -I tools/catalog/save_boards.py /tmp/nintendo-64.cpp
 ```
 
+The [Rumble Pak game table](../crates/pinch64-host/src/rumble_games.rs) is
+taken from the same file at ares v134. Its script works the same way. Review
+the conditions of the multi-line IDs in `uses_rumble` by hand.
+
+```sh
+curl -fLo /tmp/nintendo-64-v134.cpp https://raw.githubusercontent.com/ares-emulator/ares/v134/mia/medium/nintendo-64.cpp
+python3 -I tools/catalog/rumble_games.py /tmp/nintendo-64-v134.cpp
+```
+
 The memory requirements and controller accessory recommendations in
 [`pinch64-host/src/cartridge.rs`](../crates/pinch64-host/src/cartridge.rs)
 have one cleared record each in
@@ -5355,7 +5363,7 @@ Use two Pinch64 comparisons when changing execution defaults.
 | Frame pacing and stutter | Timestamp delivery/actual presentation when available. Report frame interval distribution, missed deadlines and burst length with CPU/RSP, pipeline compilation, transfers, GPU waits and intentional waiting separated. Exercise fullscreen/windowed or relevant fixed/variable refresh modes when claimed, including a game with irregular cadence. Use intended presentation cadence and matched baselines to choose tolerances. |
 | Audio continuity and A/V sync | Measure guest PCM and AI progress before resampling. During normal paced output record host underruns, gaps, queue occupancy, resampler behavior and A/V marker offset over time. No accumulating drift at steady pace. Check bounded buffering and recovery after a representative host stall or audio-device change. Record phase resets and paused/speculative intervals separately. |
 | End-to-end input latency | Measure from a physical button or controlled event to visible output with a timestamped capture or suitable instrument. Use traces to attribute poll, guest observation, queue and display delay. Report distribution, controller transport, display mode and whether the measurement excluded physical stages. Choose the budget from console/game latency, relevant existing comparisons and the measured stability margin. |
-| Sustained resource use | Record CPU/RSP cost, GPU utilization/waits, peak and steady memory, allocation/bandwidth pressure, code/pipeline cache growth and first-use cost. Compare relevant optimized backends under identical workloads with a fixed native 1× baseline. The [first PC beta](DECISIONS.md#d32-delivery-boundaries) uses only that setting. When a release enables Auto, compare it with fixed native under the same workloads. Exercise a representative host slowdown and recovery. On later qualified ARM64/Android devices, add native execution, sustained clocks, thermals and power. |
+| Sustained resource use | Record CPU/RSP cost, GPU utilization/waits, peak and steady memory, allocation/bandwidth pressure, code/pipeline cache growth and first-use cost. Compare relevant optimized backends under identical workloads with a fixed native 1× baseline. The [first PC beta](DECISIONS.md#d32-delivery-boundaries) uses that setting unless the player chooses the optional 2× launch scale. When a release enables Auto, compare it with fixed native under the same workloads. Exercise a representative host slowdown and recovery. On later qualified ARM64/Android devices, add native execution, sustained clocks, thermals and power. |
 | Saves and restore | Interrupt a commit at applicable boundaries, including replacement and reopen. Verify the previously committed progress or the complete new commit as defined by the policy, with usable recovery and a single writer. Replay from a selected checkpoint and compare continuation including pending transfers, render and audio. Try invalid states and failed imports while a session and durable saves are present. |
 | Diagnostics and usability | Ask a fresh evaluator to complete the clean workflow and identify a next step from a representative unreadable image, unsupported host capability or unwritable save location. Record completed steps, interventions and confused or blocked decisions. Verify that copied diagnostics identify build/path category, backend and relevant state without including private paths or game/save bytes by default. |
 
@@ -5986,8 +5994,10 @@ space while staging the new save, and again after staging while retaining
 the outgoing save's recovery copy. Each failure must leave the committed
 save and earlier recovery copy unchanged and no `.partial` file behind.
 After space is freed, the same history must commit and retain a copy. The
-test refuses a path that is not an empty tmpfs of at most 256 KiB, and
-hosts without 4 KiB pages. CI mounts the tmpfs with sudo. Locally, with
+same space limit also blocks a new card (`create_owned_state`). Its final
+name and stage must both be absent on failure. Creation must succeed after
+space is freed. The test requires an empty tmpfs of at most 256 KiB and
+a host with 4 KiB pages. CI mounts the tmpfs with sudo. Locally, with
 sudo or as root without it (no features are needed):
 
 ```sh
@@ -6005,6 +6015,12 @@ on. A test without a full disk covers the same steps on every host.
 ```sh
 PINCH64_SMALL_TMPFS=/mnt/p64-room cargo test -p pinch64-player --lib a_full_disk_is_found_as_it_ends -- --ignored
 ```
+
+For a new file, the host storage tests also refuse hard links and check
+that an occupied name survives, including one taken during publication.
+On Linux, an inotify watch counts appearances of the final name. A
+temporary empty file followed by a rename would pass a final byte check
+but fail that observation.
 
 Errors that only fsync reports, as failing or removed media would, are
 checked by `crates/pinch64-host/tests/sync_failure.rs` on Linux with glibc.

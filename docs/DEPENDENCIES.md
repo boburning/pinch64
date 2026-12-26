@@ -300,6 +300,14 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   [libc](https://github.com/rust-lang/libc) crate (MIT or Apache-2.0)
   without default features for the target's `O_NONBLOCK` value. The standard
   library opens and locks the file. This adds no package or native library.
+- **New profile files.** When a hard link fails, `pinch64-host` uses
+  [tempfile](https://github.com/Stebalien/tempfile) (MIT or Apache-2.0)
+  to give a staged file its final name without overwriting another file.
+  The host needs only `TempPath::persist_noclobber` and disables default
+  features. The Slint player and player service tests keep the defaults.
+  Linux host tests use [rustix](https://github.com/bytecodealliance/rustix)
+  (MIT, Apache-2.0 or Apache-2.0 with the LLVM exception) to observe file
+  creation with inotify. The `fs` feature is already enabled by tempfile.
 - **Network rooms.** `pinch64-room` compiles the network graph for the
   player service, and so the Slint player, and for headless builds with the
   `room` feature. Other builds and libretro contain none of it. No room or
@@ -430,7 +438,7 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
 - **Proc-macro inputs (headless and desktop).** `clap_derive` and `serde_derive` run at
   build time through `syn`, `quote`, `proc-macro2` and `unicode-ident`.
 - **Build scripts (core and headless graph).** `cpufeatures`, `libc`, `proc-macro2`, `quote`,
-  `serde`, `serde_core`, `serde_json`, `zmij` and `rustc_apfloat` have build scripts. Each was inspected:
+  `serde`, `serde_core`, `serde_json`, `zmij`, `rustix` and `rustc_apfloat` have build scripts. Each was inspected:
   - On AArch64, x86 and x86-64, `cpufeatures` queries the configured `rustc`
     with `--print target-features` for a built-in Linux triple of that
     architecture. It writes `feature_cfg.rs` in the build output directory
@@ -443,6 +451,8 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
     detect proc-macro features.
   - `libc` reads target configuration. It runs `freebsd-version` or `emcc` only
     for FreeBSD or Emscripten targets, which no adopted target selects.
+  - `rustix` checks target settings and compiler support for its system call
+    backends. It can compile small Rust probes.
   - `rustc_apfloat` validates the advertised LLVM source revision in its
     crate version against the source header. It runs no native build tools.
   - None compiles C, links a native library, or
@@ -489,6 +499,11 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   `CartridgeImage::has_joybus_clock` cites the one RTC board, `NAF`, from the same file. Boards marked Unknown
   for FlashRAM use the Matsushita model. An `ED` declaration takes
   precedence and selects Matsushita for FlashRAM.
+  `crates/pinch64-host/src/rumble_games.rs` holds the header IDs of games
+  with a save chip and a Rumble Pak from
+  [the same ares file at v134](https://github.com/ares-emulator/ares/blob/v134/mia/medium/nintendo-64.cpp)
+  (SHA-256 `37bd9096162e25f22ea6a88f8300cec57cd7cceb738c7d54b8dee7a370bab9f5`),
+  with its ISC notice.
   The paraLLEl-RDP submodule and its build-time patch are outside cargo-deny's
   scan. See [paraLLEl-RDP integration](#parallel-rdp-integration).
 
@@ -907,6 +922,17 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   [wide VI fixture](../crates/pinch64-rdp/tests/vi_scanout.rs) in both
   memory modes on pin updates. Remove the patch when upstream covers
   full and longer GPU reads.
+- **Mirrored RDRAM upload order.** Where the host can map the renderer's
+  RDRAM but not import its own, the pinned renderer copies a page without
+  outstanding GPU writes on the CPU at once and clears its write mask. A
+  masked copy of that page can still be queued, with host memory from before a
+  readback that has ended since, and then writes that memory over the field
+  (#2071). The [upload patch](../crates/pinch64-rdp/native/queued-mirror-upload.patch)
+  uses the queued copies that the renderer already has for RDRAM the host
+  can't map, at the cost of one more copy of each such page. Imported RDRAM
+  never takes this path. `a_pending_scanout_shows_its_own_field_on_a_busy_host`
+  fails without the patch in the mirrored memory mode. Remove the patch when
+  upstream keeps the CPU from clearing a mask that a queued copy still needs.
 - **Host readback invalidation.** The pinned Granite allocator ignores the
   result of `vkInvalidateMappedMemoryRanges`. The
   [checked readback patch](../crates/pinch64-rdp/native/checked-readback.patch)

@@ -15,7 +15,21 @@ Feature: Choose the console memory, controllers and accessories
       When I open a game
       Then the console has 8 MiB of memory
       And the keyboard and assigned gamepads are connected
-      And an accessory is inserted only if it is a known recommendation for this exact game and port
+      And a known recommendation for this exact game and port is inserted
+
+    @implemented
+    Scenario Outline: Open a game that has no exact recommendation
+      Given <game>
+      When I open it with accessories on Auto
+      Then controller 1 has <accessory>
+      And every other port has no accessory
+
+      Examples:
+        | game                                                             | accessory             |
+        | a game with no save on its cartridge                             | the game's own card   |
+        | a game known to keep its progress on a Controller Pak            | the game's own card   |
+        | a game that saves on its cartridge and is known to use rumble    | a Rumble Pak          |
+        | any other game that saves on its cartridge                       | no accessory          |
 
     @implemented @edge
     Scenario: Homebrew declares the Expansion Pak unused
@@ -31,10 +45,11 @@ Feature: Choose the console memory, controllers and accessories
       Then the player says to end the game and choose Auto in Game setup
 
     @implemented @edge
-    Scenario: A patched game gets no guessed accessory
-      Given the original game has a known accessory recommendation
+    Scenario: A patched game goes by its header
+      Given the original game has a recommendation for its exact file only
       When I open it with a patch and accessories on Auto
-      Then the slot stays empty
+      Then that recommendation does not apply
+      And controller 1 has what its save and header ID call for
 
   Rule: The closest choice wins
 

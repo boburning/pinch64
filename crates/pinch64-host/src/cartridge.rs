@@ -292,6 +292,36 @@ impl ExpansionPakUse {
     }
 }
 
+/// Header IDs (0x3b) of games that have a small cartridge save, yet say at
+/// startup that they can't save without a Controller Pak. Observations:
+/// HARDWARE_RESEARCH.md, "Games with a cartridge save".
+const PROGRESS_ON_PAK: [[u8; 3]; 11] = [
+    *b"NCR", *b"NDQ", *b"NGC", *b"NGT", *b"NMG", *b"NMR", *b"NP2", *b"NP4", *b"NRA", *b"NS3",
+    *b"NWQ",
+];
+
+/// What Auto needs to know about a game to choose its Paks.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AutoPakGame {
+    pub sha256: [u8; 32],
+    /// The game keeps its progress on the cartridge or a disk.
+    pub has_save: bool,
+    /// The game is known to use a Rumble Pak.
+    pub uses_rumble: bool,
+}
+
+impl From<&CartridgeImage> for AutoPakGame {
+    fn from(image: &CartridgeImage) -> Self {
+        let header = image.header();
+        let [id @ .., region] = header.game_code;
+        Self {
+            sha256: image.sha256(),
+            has_save: image.save_capacity().is_some() && !PROGRESS_ON_PAK.contains(&id),
+            uses_rumble: crate::rumble_games::uses_rumble(id, region, header.version),
+        }
+    }
+}
+
 /// Cartridge recommendation for an unassigned controller slot set to Auto.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AutoPak {
@@ -299,6 +329,9 @@ pub enum AutoPak {
     Empty,
     /// Saving progress needs a Controller Pak. Requires a safely bound card.
     ControllerSave,
+    /// The game keeps no progress on the cartridge, so it uses a Controller
+    /// Pak if it keeps any. Nothing is known about this exact image.
+    PossibleSave,
     /// The game can use a Rumble Pak in this slot as an optional feature.
     OptionalRumble,
 }
@@ -398,25 +431,54 @@ impl AutoPak {
         }
     }
 
-    /// Look up the recommendation for guest ports 1–4 by whole normalized
-    /// image SHA-256. Apply it to unassigned Auto slots on present controllers.
+    /// What Auto puts in guest ports 1–4 of present controllers: the listed
+    /// recommendation, or a Pak in port 1. A game with no save of its own
+    /// gets a Controller Pak, and goes on without it if it can't use one. A
+    /// game that has a save gets a Rumble Pak only if it is known to use
+    /// one, because some others stop at a Pak they don't know.
+    pub fn at_launch(game: AutoPakGame) -> [Self; 4] {
+        let listed = Self::for_cartridge(game.sha256);
+        if listed != [Self::Empty; 4] {
+            return listed;
+        }
+        let first = match game {
+            AutoPakGame {
+                has_save: false, ..
+            } => Self::PossibleSave,
+            AutoPakGame {
+                uses_rumble: true, ..
+            } => Self::OptionalRumble,
+            _ => Self::Empty,
+        };
+        [first, Self::Empty, Self::Empty, Self::Empty]
+    }
+
+    /// Look up the verified recommendation for guest ports 1–4 by whole
+    /// normalized image SHA-256.
     pub fn for_cartridge(sha256: [u8; 32]) -> [Self; 4] {
         Self::lookup(sha256, AUTO_PAKS_V1)
     }
 
     /// Check the card structure for this game at boot or insertion. The adapter
     /// must also check ownership and shared-card note collisions.
+    ///
+    /// The listed games can lose saves on a card that is only partly valid.
+    /// For any other game, an intact ID and one checksummed allocation table
+    /// are enough, because a game can repair the other table from it. An
+    /// interrupted write can leave less than that.
     pub fn can_mount_card(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
-        if sha256 == DOOM_64_US_REV0 {
-            return doom_64_card(card, false);
+        match sha256 {
+            DOOM_64_US_REV0 => doom_64_card(card, false),
+            FREE64DOOM_V023 => crate::pak_space::mount_directory(card).is_some(),
+            _ => crate::pak_space::resumable_card(card),
         }
-        crate::pak_space::mount_directory(card).is_some()
     }
 
     /// Check the card being displaced during explicit whole-card recovery.
     /// Doom 64 can leave a fully allocated note with its written flag clear.
     /// Keep that image in history. The selected copy must independently pass
-    /// [Self::can_mount_card] and the adapter must verify both bindings.
+    /// [Self::can_mount_card] and the adapter must verify both bindings. This
+    /// is for listed games. The player lets any other game's card make way.
     pub fn can_displace_card(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
         if sha256 == DOOM_64_US_REV0 {
             return crate::pak_space::matching_tables(card) && doom_64_card(card, true);
@@ -2852,6 +2914,62 @@ mod tests {
         );
         sha256[31] ^= 1;
         assert_eq!(AutoPak::for_cartridge(sha256), [AutoPak::Empty; 4]);
+    }
+
+    #[test]
+    fn an_unlisted_game_gets_a_pak_by_its_save_and_known_rumble() {
+        use AutoPak::{ControllerSave, Empty, OptionalRumble, PossibleSave};
+        let first = |sha256, has_save, uses_rumble| {
+            let [first, rest @ ..] = AutoPak::at_launch(AutoPakGame {
+                sha256,
+                has_save,
+                uses_rumble,
+            });
+            assert_eq!(rest, [Empty; 3]);
+            first
+        };
+        let unlisted = [0; 32];
+        assert_eq!(first(unlisted, true, true), OptionalRumble);
+        assert_eq!(first(unlisted, true, false), Empty);
+        // Without a save, a place to keep progress comes before vibration.
+        assert_eq!(first(unlisted, false, false), PossibleSave);
+        assert_eq!(first(unlisted, false, true), PossibleSave);
+        // These stay apart from what has been verified for an exact image.
+        assert_eq!(AutoPak::for_cartridge(unlisted), [Empty; 4]);
+        for (has_save, uses_rumble) in [(false, false), (true, false), (true, true)] {
+            assert_eq!(
+                first(FREE64DOOM_V023, has_save, uses_rumble),
+                ControllerSave
+            );
+            assert_eq!(
+                first(VOIDSTRIDER64_V06A, has_save, uses_rumble),
+                OptionalRumble
+            );
+        }
+    }
+
+    #[test]
+    fn auto_reads_a_retail_header_for_its_save_and_rumble() {
+        use AutoPak::{Empty, OptionalRumble, PossibleSave};
+        let image = |[a, b, c]: [u8; 3]| {
+            let mut rom =
+                include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64")
+                    .to_vec();
+            rom[0x3b..0x40].copy_from_slice(&[a, b, c, b'E', 0]);
+            CartridgeImage::from_bytes(rom).unwrap()
+        };
+        let first = |image: &CartridgeImage| AutoPak::at_launch(AutoPakGame::from(image))[0];
+        assert_eq!(first(&image(*b"CZL")), OptionalRumble);
+        // A save, but no known rumble.
+        assert_eq!(first(&image(*b"NBC")), Empty);
+        // An ID with no known save.
+        assert_eq!(first(&image(*b"NXX")), PossibleSave);
+        // A small cartridge save, with the progress on a Pak.
+        for id in PROGRESS_ON_PAK {
+            let image = image(id);
+            assert!(image.save_capacity().is_some());
+            assert_eq!(first(&image), PossibleSave);
+        }
     }
 
     #[test]

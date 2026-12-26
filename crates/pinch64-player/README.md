@@ -211,7 +211,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `saves/<digest>.sav` | Cartridge progress for a recognized save board. The expected length depends on the board. |
 | `saves/<digest>.rtc` | A separate 32-byte cartridge clock record on boards with a Joybus clock. |
 | `paks/controller-1.mpk` through `controller-4.mpk` | Numbered 32 KiB cards. A card can contain notes from several games. |
-| `paks/<digest>.mpk` and its owner record | A dedicated card for a supported game. The owner binds the game and card ID. Preserve both files together. |
+| `paks/<digest>.mpk` and its owner record | A game's own card, which Auto puts in controller 1 when the game has no save on its cartridge or is known to need a card. The owner binds the game and card ID. Preserve both files together: the game doesn't open on Auto with only one of them. |
 | `gameboy/<digest>.sav` | The save of a Game Boy cartridge in a Transfer Pak, keyed by the ROM's SHA-256 (of the ROM itself, so a ZIP holding it shares the save), in the [Game Boy save format](../pinch64-host/src/game_boy_save.rs): battery RAM, then a 48-byte clock footer for a cartridge with a timer. |
 | `cheats/<digest>/` | The `saves/`, `paks/` and `gameboy/` files of that game when played with cheats, laid out as in the profile. Each starts as a copy of the profile's own file, which play with cheats never writes. Deleting the folder makes the next such start copy again. |
 | `together/<digest>.sav` and `together/<digest>-cheats.sav` | Cartridge progress of the last game with another player that this profile hosted, without and with cheats. The second starts as a copy of the first. A file of the wrong length, or lost with its backups still there, is moved with them into `<file>.damaged-<n>/` before new progress takes its place. |
@@ -222,7 +222,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `toggles.bin` | Buttons that toggle, or repeat while held, on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys, the gamepad Back shortcuts, whether a game goes on in the background, and whether rewind is on and its key. |
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
-| `display.bin` | How the window draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, television lines, and whether fast flashing is softened. |
+| `display.bin` | How the player draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, television lines, whether fast flashing is softened, and whether games are drawn at double resolution. |
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
 | `internet.txt` | The address and port that this player last hosted with over the internet: `<address>:<port outside> <port here>`. Neither is used until the player turns it on for a game. |
 | `window.bin` | Normal desktop window size and maximized preference. |
@@ -373,6 +373,15 @@ session that has not captured one there. Only a core built from the same
 sources can restore it (D31), and every check for newer progress applies as
 for a state of this session.
 
+A [picture](src/state_picture.rs) of 320 by 240 pixels is stored after its
+state, as `.png` instead of `.state`. `Player::request_with` takes what the
+window shows; right after a load, a new state takes the picture of the state
+loaded. The state's digest follows the image in the file, so a picture beside
+any other state is not shown. It is read when the game opens and with its
+state. A failed picture never fails the state. The point where a game ended
+last has one too, taken with `Action::Return` and removed with its state.
+`left_off_picture` reads it by the game's digest while no game is open.
+
 [Host storage](../pinch64-host/src/storage.rs) coordinates participating
 local writers. Linux locks the existing destination or uses a directory
 lock for creation. Windows uses `.pinch64-publish.lock` in the destination
@@ -382,6 +391,13 @@ A failure before replacement leaves the old destination intact. If
 directory sync fails after replacement, the new file is visible but its
 durability is uncertain. Compare with that replacement on retry. Keep
 the source, active files, owner records and history.
+
+For a new card, owner record or import, the writer syncs a staging file
+before giving it the final name. On a drive without hard links, such as
+FAT32 or exFAT, the filesystem must support moving the file without
+replacing an existing name. Otherwise creation fails. An interrupted
+creation can leave a `.partial` file. The next attempt leaves it alone.
+An existing empty or damaged card still requires recovery.
 
 - **History.** Look beside each save or card for `<filename>.previous`.
   A retained generation is `pinch64-<sha256>.raw` named for its bytes.
@@ -717,10 +733,12 @@ reach this limit early. Check the failure category if execution stopped.
 An observed field alone says nothing about when a monitor showed it.
 
 `picture_quality.mode` is `fixed`. Scale 1 has reason
-`only_qualified_setting`. Other positive scales have reason
-`development_setting`. Missing device scale produces a null scale with
-reason `unavailable`. `limit` is `no_picture_setting_helps` while the
-worker reports sustained pressure and null otherwise. The flag changes
+`only_qualified_setting`, or `double_resolution_refused` when double
+resolution was chosen and could not start. Other positive scales have reason
+`player_setting`. Missing device scale produces a null scale with
+reason `unavailable`. While the worker reports sustained pressure, `limit` is
+`no_picture_setting_helps` at scale 1 and `original_resolution_may_help`
+above it. It is null otherwise. The flag changes
 neither the scale nor the guest clock.
 
 `input_sampling` counts changes to the mapped keyboard and gamepad states

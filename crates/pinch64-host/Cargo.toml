@@ -11,6 +11,8 @@ pinch64-core = { path = "../pinch64-core" }
 # Program identity in saved state; the same version and features as pinch64-core.
 sha2.workspace = true
 same-file = "1.0.6"
+# Publish a staged file without replacing an occupied name.
+tempfile.workspace = true
 # The local date, time and UTC offset that seed and correct a cartridge clock.
 # System time zone lookup: zoneinfo on Unix, the concatenated database on
 # Android and the bundled database where the platform has none (Windows).
@@ -32,6 +34,10 @@ sha2.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 # Platform O_NONBLOCK for opening save destinations before locking.
 libc = { version = "0.2", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Observe short-lived directory entries during first publication.
+rustix = { version = "1.1.6", features = ["fs"] }
 
 [features]
 # Research only, see pinch64-core.

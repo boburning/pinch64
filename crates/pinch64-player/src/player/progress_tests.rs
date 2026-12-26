@@ -89,6 +89,7 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         states: Default::default(),
         undo: None,
         undo_load: UndoLoad::Nothing,
+        seen: None,
         left_off,
         rewind: Default::default(),
         state_files,
@@ -306,6 +307,7 @@ fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
             game: game.clone(),
             add_on: None,
             profile: profile.clone(),
+            display: DisplaySettings::default(),
             expansion: None,
             presence: [Presence::Auto; gamepad::PORTS],
             session_ports: 0,
@@ -913,6 +915,7 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
             active: flash_guest(profile, 0xff),
             game_ports: None,
             game_display: GameDisplay::load(profile, digest),
+            double_refused: true,
             game_buttons: GameButtons::load(profile, digest),
             cheats: None,
         };
@@ -943,14 +946,17 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
     let accepted = player.toggle_own_display(profile);
     settle(&mut player, accepted);
     assert_eq!(shown(&mut player), (Some(true), shared));
-    let own = shared.next_size();
+    let own = shared.next_size().toggle_double_resolution();
     let accepted = player.change_display(profile, own);
     settle(&mut player, accepted);
     assert_eq!(shown(&mut player), (Some(true), own));
     assert_eq!(crate::DisplaySettings::load(profile).unwrap(), shared);
 
-    // The next start of the game has them, and no other game does.
+    // The next start of the game has them, and no other game does. What its
+    // renderer couldn't start ends with it.
+    assert!(player.observe(false).double_refused);
     *player.exchange.output.lock().unwrap() = Output::default();
+    assert!(!player.observe(false).double_refused);
     assert_eq!(shown(&mut player), (None, shared));
     play(&mut player);
     assert_eq!(shown(&mut player), (Some(true), own));
@@ -988,6 +994,7 @@ fn a_game_keeps_its_own_buttons_apart_from_the_shared_ones() {
             active: flash_guest(profile, 0xff),
             game_ports: None,
             game_display: GameDisplay::default(),
+            double_refused: false,
             game_buttons: GameButtons::load(profile, digest),
             cheats: None,
         };
@@ -1736,6 +1743,7 @@ fn a_game_opened_with_a_cheat_file_runs_its_codes_and_saves_apart() {
             game: game.clone(),
             add_on,
             profile: profile.clone(),
+            display: DisplaySettings::default(),
             expansion: None,
             presence: [Presence::Auto; gamepad::PORTS],
             session_ports: 0,
@@ -1936,8 +1944,7 @@ fn a_kept_state_needs_the_same_paks_cards_and_game_boy_cartridges() {
     use PakChoice::*;
     let same_card = || with(Controller, Some(0), None);
     let same_game_boy = || with(Transfer, None, Some(&first));
-    let cases: [(&dyn Fn() -> Fitted, Vec<Fitted>); 3] = [
-        (&Fitted::default, vec![with(Rumble, None, None)]),
+    let cases: [(&dyn Fn() -> Fitted, Vec<Fitted>); 2] = [
         (
             &same_card,
             // The cards hold the same bytes, so only their numbers differ.
@@ -1964,6 +1971,53 @@ fn a_kept_state_needs_the_same_paks_cards_and_game_boy_cartridges() {
 }
 
 #[test]
+fn a_point_made_without_a_pak_loads_once_the_pak_is_out() {
+    use PakChoice::*;
+    let scratch = Scratch::new("take-pak-out");
+    crate::progress::create_card(&scratch.0, 42).unwrap();
+    let open = |port: usize, pak| {
+        let mut fitted = Fitted::default();
+        fitted.paks[port] = pak;
+        fitted.cards[port] = (pak == Controller).then_some(0);
+        boot_with(&scratch.0, "count.z64", counting_game(), fitted)
+    };
+    let digest = |active: &Active| active.session.machine().state_digest();
+    let mut active = open(0, NoPak);
+    step(&mut active);
+    assert!(active.capture_state(0) == StateResult::Captured);
+    active.keep_end();
+    let point = digest(&active);
+    drop(active);
+
+    for pak in [Rumble, Controller] {
+        for from_slot in [false, true] {
+            let mut active = open(0, pak);
+            let before = digest(&active);
+            let load = |active: &mut Active| match from_slot {
+                true => active.load_state(0),
+                false => active.continue_game(),
+            };
+            assert!(active.continues_from().is_some());
+            assert_eq!(load(&mut active), StateResult::TakePakOut);
+            assert_eq!(digest(&active), before);
+            assert_eq!(
+                active.progress.change_pak(&mut active.session, 0, NoPak, 0),
+                PakResult::Removed
+            );
+            assert!(active.continues_from().is_some());
+            assert_eq!(load(&mut active), StateResult::Loaded);
+            assert_eq!(digest(&active), point);
+        }
+    }
+    // The advice names controller 1, and a Transfer Pak can't come out.
+    for (port, pak) in [(1, Rumble), (0, Transfer)] {
+        let mut active = open(port, pak);
+        assert!(active.continues_from().is_none());
+        assert_eq!(active.load_state(0), StateResult::DifferentPaks);
+    }
+}
+
+#[test]
 fn the_newest_of_several_quick_saves_is_kept() {
     let scratch = Scratch::new("kept-newest");
     let mut active = boot(&scratch.0, "count.z64", counting_game());
@@ -1978,7 +2032,7 @@ fn the_newest_of_several_quick_saves_is_kept() {
     active.state_files.finish();
     // Faster than they can be written, so some wait and are replaced.
     for state in states {
-        active.state_files.write(0, state);
+        active.state_files.write(0, state, None);
     }
     drop(active);
     let mut active = boot(&scratch.0, "count.z64", counting_game());
@@ -2000,7 +2054,7 @@ fn waiting_slots_are_written_in_the_order_saved() {
     fs::remove_dir_all(scratch.0.join("states")).unwrap();
     // Slots 5 and 1 wait for slot 4.
     for (slot, state) in states {
-        active.state_files.write(slot, state);
+        active.state_files.write(slot, state, None);
     }
     drop(active);
     let active = boot(&scratch.0, "count.z64", counting_game());
@@ -2061,6 +2115,170 @@ fn each_slot_keeps_its_own_state() {
     assert_eq!(fs::read(file(0)).unwrap(), written[0]);
     assert_eq!(fs::read(file(3)).unwrap(), written[2]);
     assert!(fs::read(file(1)).unwrap() != written[1]);
+}
+
+/// A picture of one color, with lines twice as wide as they are high.
+fn shown(color: [u8; 4]) -> Option<Arc<StatePicture>> {
+    StatePicture::new(640, 240, color.repeat(640 * 240)).map(Arc::new)
+}
+
+#[test]
+fn a_state_keeps_its_own_picture() {
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    let scratch = Scratch::new("state-pictures");
+    let digest = kept_digest();
+    let states = scratch.0.join("states");
+    let png = |slot: &str| states.join(format!("{digest}{slot}.png"));
+    let state = |slot: &str| states.join(format!("{digest}{slot}.state"));
+    // Slots 1 to 3 as a new session finds them.
+    let found = || {
+        let mut active = boot(&scratch.0, "count.z64", counting_game());
+        let pictures = active.state_files.pictures();
+        let colors = [0, 1, 2].map(|slot| {
+            let picture = pictures.get(slot)?;
+            assert_eq!(picture.size(), (320, 240));
+            let color = *picture.rgba().first_chunk::<4>().unwrap();
+            assert_eq!(picture.rgba(), color.repeat(320 * 240));
+            Some(color)
+        });
+        for slot in 0..3 {
+            let loaded = active.load_state(slot);
+            assert_eq!(
+                loaded == StateResult::Loaded,
+                state(["", "-2", "-3"][slot]).exists()
+            );
+        }
+        colors
+    };
+
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let pictures = active.state_files.pictures();
+    for (slot, shown) in [(0, shown(RED)), (1, shown(BLUE)), (2, None)] {
+        step(&mut active);
+        active.see(shown);
+        assert!(active.capture_state(slot) == StateResult::Captured);
+    }
+    active.state_files.finish();
+    // This session has them too.
+    assert!(pictures.get(0).is_some() && pictures.get(1).is_some());
+    assert!(pictures.get(2).is_none() && !png("-3").exists());
+    drop(active);
+    assert_eq!(found(), [Some(RED), Some(BLUE), None]);
+
+    // Another state's picture is not shown, even with its state's name.
+    let (first, second) = (fs::read(png("")).unwrap(), fs::read(png("-2")).unwrap());
+    fs::write(png(""), &second).unwrap();
+    assert_eq!(found(), [None, Some(BLUE), None]);
+    // Neither is a damaged one, a cut one, a huge one or no file at all.
+    let mut damaged = first.clone();
+    damaged[60] ^= 0xff;
+    let cut = [&first[..first.len() / 2], &first[first.len() - 64..]].concat();
+    for bytes in [damaged, cut, vec![0; 2 << 20], Vec::new()] {
+        fs::write(png(""), bytes).unwrap();
+        assert_eq!(found(), [None, Some(BLUE), None]);
+    }
+    fs::remove_file(png("")).unwrap();
+    fs::create_dir(png("")).unwrap();
+    assert_eq!(found(), [None, Some(BLUE), None]);
+
+    // A state saves although its picture can't be written.
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    step(&mut active);
+    step(&mut active);
+    let old = fs::read(state("")).unwrap();
+    active.see(shown(RED));
+    assert!(active.capture_state(0) == StateResult::Captured);
+    // One saved without a picture leaves none of the state it replaced.
+    step(&mut active);
+    assert!(active.capture_state(1) == StateResult::Captured);
+    active.state_files.finish();
+    assert_eq!(active.state_files.failed()[0].load(Ordering::Relaxed), 0);
+    drop(active);
+    assert!(fs::read(state("")).unwrap() != old && !png("-2").exists());
+    fs::remove_dir(png("")).unwrap();
+    assert_eq!(found(), [None, None, None]);
+}
+
+#[test]
+fn a_state_saved_after_a_load_has_the_picture_of_that_point() {
+    let scratch = Scratch::new("picture-after-load");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let pictures = active.state_files.pictures();
+    let saved = |active: &mut Active| {
+        assert_eq!(active.capture_state(1), StateResult::Captured);
+        active.state_files.finish();
+        let picture = pictures.get(1)?;
+        Some(*picture.rgba().first_chunk::<4>().unwrap())
+    };
+    let [red, green, blue] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+    step(&mut active);
+    active.see(shown(red));
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    active.state_files.finish();
+    step(&mut active);
+    active.see(shown(green));
+    // The window shows nothing from a load until the game runs.
+    assert_eq!(active.load_state(0), StateResult::Loaded);
+    assert_eq!(saved(&mut active), Some(red));
+    assert_eq!(active.undo_load(), StateResult::Undone);
+    assert_eq!(saved(&mut active), Some(green));
+    assert_eq!(active.undo_load(), StateResult::Loaded);
+    assert_eq!(saved(&mut active), Some(red));
+    // A game that has run on without a picture has none.
+    step(&mut active);
+    assert_eq!(saved(&mut active), None);
+    active.see(shown(blue));
+    assert_eq!(saved(&mut active), Some(blue));
+}
+
+#[test]
+fn a_waiting_state_keeps_the_picture_of_an_earlier_one_away() {
+    let scratch = Scratch::new("waiting-picture");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let pictures = active.state_files.pictures();
+    step(&mut active);
+    // Large, so that the writer is busy with it when the next state comes.
+    let large = StatePicture::new(4096, 4096, vec![255; 4096 * 4096 * 4]);
+    active.see(large.map(Arc::new));
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    while active.state_files.waiting() {
+        std::thread::yield_now();
+    }
+    active.seen = None;
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    assert!(active.state_files.waiting());
+    while active.state_files.busy() {
+        assert!(pictures.get(0).is_none());
+    }
+    assert!(pictures.get(0).is_none());
+}
+
+#[test]
+fn a_state_from_another_window_brings_its_picture() {
+    let scratch = Scratch::new("picture-of-another-window");
+    let other = Scratch::new("picture-in-another-window");
+    let [red, blue] = [[255, 0, 0, 255], [0, 0, 255, 255]];
+    let save = |scratch: &Scratch, color| {
+        let mut active = boot(&scratch.0, "count.z64", counting_game());
+        step(&mut active);
+        active.see(shown(color));
+        assert_eq!(active.capture_state(0), StateResult::Captured);
+    };
+    save(&scratch, red);
+    let mut first = boot(&scratch.0, "count.z64", counting_game());
+    let color =
+        |active: &Active| active.state_files.pictures().get(0).unwrap().rgba()[..4].to_vec();
+    assert_eq!(color(&first), red);
+    // The other window has a profile of its own, for its lock on the game.
+    save(&other, blue);
+    for file in fs::read_dir(other.0.join("states")).unwrap() {
+        let file = file.unwrap();
+        let name = scratch.0.join("states").join(file.file_name());
+        fs::copy(file.path(), name).unwrap();
+    }
+    assert_eq!(first.load_state(0), StateResult::Loaded);
+    assert_eq!(color(&first), blue);
 }
 
 /// The SHA-256 that names the counting game's files.
@@ -2152,6 +2370,7 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
         active: boot(&scratch.0, "count.z64", counting_game()),
         game_ports: None,
         game_display: GameDisplay::default(),
+        double_refused: false,
         game_buttons: GameButtons::default(),
         cheats: None,
     };
@@ -2185,6 +2404,7 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
         active: boot(&scratch.0, "count.z64", counting_game()),
         game_ports: None,
         game_display: GameDisplay::default(),
+        double_refused: false,
         game_buttons: GameButtons::default(),
         cheats: None,
     };
@@ -2385,6 +2605,50 @@ fn a_game_goes_on_from_where_it_ended() {
 }
 
 #[test]
+fn a_game_keeps_a_picture_of_where_it_ended() {
+    let [red, green] = [[255, 0, 0, 255], [0, 255, 0, 255]];
+    let scratch = Scratch::new("left-off-picture");
+    let color = |picture: Option<StatePicture>| {
+        let picture = picture?;
+        assert_eq!(picture.size(), (320, 240));
+        Some(*picture.rgba().first_chunk::<4>().unwrap())
+    };
+    let mut active = waiting_game(&scratch.0);
+    let game = active.session.cartridge_sha256();
+    let kept = || color(crate::left_off_picture(&scratch.0, &game));
+    assert_eq!(kept(), None);
+    step(&mut active);
+    active.see(shown(red));
+    assert!(active.prepare_return(false));
+    active.keep_end();
+    assert_eq!(kept(), Some(red));
+    drop(active);
+
+    // The next game has it, for a state saved there before it runs on.
+    let mut active = waiting_game(&scratch.0);
+    step(&mut active);
+    active.see(shown(green));
+    assert_eq!(active.continue_game(), StateResult::Loaded);
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    active.state_files.finish();
+    let slot = active.state_files.pictures().get(0).unwrap();
+    assert_eq!(slot.rgba().first_chunk(), Some(&red));
+    assert_eq!(active.undo_load(), StateResult::Undone);
+    active.keep_end();
+    assert_eq!(kept(), Some(green));
+
+    // Not one of another point, and none if the window showed nothing.
+    let name: String = game.iter().map(|byte| format!("{byte:02x}")).collect();
+    let file = scratch.0.join(format!("states/{name}-end.state"));
+    assert!(file.with_extension("png").is_file());
+    let state = fs::read(&file).unwrap();
+    step(&mut active);
+    active.keep_end();
+    assert_eq!(kept(), None);
+    assert!(fs::read(&file).unwrap() != state && !file.with_extension("png").exists());
+}
+
+#[test]
 fn a_game_with_newer_progress_starts_over() {
     let scratch = Scratch::new("left-off-progress");
     let mut active = waiting_game(&scratch.0);
@@ -2427,6 +2691,7 @@ fn only_the_games_that_ended_last_keep_a_point() {
     };
     for age in 1..=9 {
         old(&format!("{age}-end.state"), age);
+        old(&format!("{age}-end.png"), age);
         // Slots last until the player deletes them.
         old(&format!("{age}.state"), 100 + age);
     }
@@ -2434,6 +2699,7 @@ fn only_the_games_that_ended_last_keep_a_point() {
     let left = |name: String| states.join(name).exists();
     for age in 1..=9 {
         assert_eq!(left(format!("{age}-end.state")), age <= 7, "{age}");
+        assert_eq!(left(format!("{age}-end.png")), age <= 7, "{age}");
         assert!(left(format!("{age}.state")));
     }
     assert!(
@@ -2451,6 +2717,7 @@ fn only_the_games_that_ended_last_keep_a_point() {
 fn the_pause_menu_offers_where_the_game_ended() {
     let scratch = Scratch::new("left-off-menu");
     let mut first = waiting_game(&scratch.0);
+    let game = first.session.cartridge_sha256();
     play_a_minute(&mut first);
     first.keep_left_off();
     drop(first);
@@ -2471,14 +2738,18 @@ fn the_pause_menu_offers_where_the_game_ended() {
     );
     assert!(view.guest_ticks > paused.guest_ticks);
     assert!(!player.request(Action::Continue));
-    // Ending keeps the new point before Home shows.
+    // Ending keeps the new point and its picture before Home shows.
     let file = kept_state(&scratch.0);
     fs::remove_file(&file).unwrap();
-    assert!(player.request(Action::Return {
-        discard_programming: false
-    }));
+    let red = [255, 0, 0, 255];
+    let end = Action::Return {
+        discard_programming: false,
+    };
+    assert!(player.request_with(end, StatePicture::new(1, 1, red.to_vec())));
     wait_for(&mut player, &|view| view.phase == Phase::Home);
     assert!(file.exists());
+    let picture = crate::left_off_picture(&scratch.0, &game).unwrap();
+    assert_eq!(picture.rgba().first_chunk(), Some(&red));
     player.finish().unwrap();
 
     // So does a player that stops with the game open.
@@ -2501,6 +2772,7 @@ fn play(profile: &Path, game: fn(&Path) -> Active) -> Player {
             active: game(&profile),
             game_ports: None,
             game_display: GameDisplay::default(),
+            double_refused: false,
             game_buttons: GameButtons::default(),
             cheats: None,
         };

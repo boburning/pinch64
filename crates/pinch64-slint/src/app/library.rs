@@ -488,7 +488,10 @@ impl Library {
     fn can_add_picture(&mut self, row: usize) -> Option<[u8; 32]> {
         let id = self.game(row).and_then(digest)?;
         if self.selected.as_ref().and_then(digest) != Some(id)
-            || self.pictures.state() != PictureState::None
+            || !matches!(
+                self.pictures.state(),
+                PictureState::None | PictureState::LeftOff
+            )
         {
             return None;
         }
@@ -604,6 +607,17 @@ impl Library {
         self.observe_picture(game);
         self.view.refused = refused(self.view.status);
         self.tell(previous, active);
+    }
+
+    /// Whether the list on Home should read its picture again. An add can
+    /// end long after the panel was left.
+    pub(super) fn take_added_picture(&mut self) -> bool {
+        self.pictures.take_added()
+    }
+
+    #[cfg(test)]
+    pub(super) fn add_picture(&mut self, game: [u8; 32], source: PathBuf) {
+        self.pictures.add(game, source);
     }
 
     fn project_picture(&self, ui: &AppWindow) {

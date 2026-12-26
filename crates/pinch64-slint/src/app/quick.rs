@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use pinch64_player::{Action, Observation, Pending, Phase, STATE_SLOTS, StateResult};
+use pinch64_player::{Action, CardRisk, Observation, Pending, Phase, STATE_SLOTS, StateResult};
 use slint::{ComponentHandle, SharedString};
 
 use super::progress;
@@ -248,7 +248,7 @@ impl super::Desktop {
             }
             Plan::Request(run) => (run.first_action(), run),
         };
-        if !self.player.request(action) {
+        if !self.request_shown(action) {
             if save {
                 self.tell(text.get_state_not_saved());
                 return true;
@@ -281,7 +281,7 @@ impl super::Desktop {
         match run.next(View::from(&self.view)) {
             Next::Wait => self.quick = Some(run),
             Next::Load => {
-                if self.player.request(Action::LoadState) {
+                if self.request_shown(Action::LoadState) {
                     self.quick = stage(Stage::Acting);
                 }
             }
@@ -360,6 +360,21 @@ impl super::Desktop {
         let opened = before == Phase::Home && self.view.phase == Phase::Playing;
         if opened && self.view.left_off.is_some() {
             self.tell_for(ui.global::<PlayerMessages>().get_left_off(), OFFER);
+        }
+    }
+
+    /// Say that a game that just opened is not drawn at double resolution,
+    /// although the player chose that. A memory card that a paused game could
+    /// damage comes first.
+    pub(super) fn warn_refused_resolution(&mut self, ui: &AppWindow, before: Phase) {
+        let opened = before == Phase::Home
+            && match self.view.phase {
+                Phase::Playing => true,
+                Phase::Paused => self.view.card_risk == CardRisk::None,
+                _ => false,
+            };
+        if opened && self.view.double_refused {
+            self.tell_for(ui.global::<PlayerMessages>().get_double_refused(), OFFER);
         }
     }
 
@@ -529,7 +544,13 @@ mod tests {
         assert_eq!(loading.next(view(Paused, LoadingState, Idle)), Next::Wait);
         assert_eq!(loading.next(view(Paused, None, Loaded)), Next::Loaded);
         // A refused load stays paused and explains itself, as from the menu.
-        for refused in [ProtectProgress, DifferentPaks, SavePending, LoadFailed] {
+        for refused in [
+            ProtectProgress,
+            DifferentPaks,
+            TakePakOut,
+            SavePending,
+            LoadFailed,
+        ] {
             assert_eq!(loading.next(view(Paused, None, refused)), Next::Explain);
         }
         // A primary pad lost meanwhile keeps the game paused, as the

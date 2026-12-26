@@ -34,6 +34,9 @@ const FIRST_DATA: usize = 5;
 const PAGES: usize = 128;
 const END: u16 = 1;
 const FREE: u16 = 3;
+/// Set in a note's status byte once it holds data. Retail games leave the
+/// other bits as they found them, so they carry no meaning.
+const WRITTEN: u8 = 2;
 
 fn id_checksum(id: &[u8]) -> u16 {
     id[..28].as_chunks::<2>().0.iter().fold(0u16, |sum, &pair| {
@@ -75,7 +78,15 @@ pub(crate) fn mount_directory(card: &[u8; CONTROLLER_PAK_BYTES]) -> Option<[PakN
     // IDs pass the wrapping check but would be reformatted by Free64Doom.
     let checksum = u16::from_be_bytes([card[0x3c], card[0x3d]]);
     let (space, notes) = pak_directory(card);
-    (checksum <= 0xfff2 && matches!(space, PakSpace::Formatted { .. })).then_some(notes)
+    (checksum <= 0xfff2 && plain_status(card) && matches!(space, PakSpace::Formatted { .. }))
+        .then_some(notes)
+}
+
+// The checks for listed games were measured on cards with no other status bits.
+fn plain_status(card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+    directory_entries(card)
+        .iter()
+        .all(|entry| entry[8] & !WRITTEN == 0)
 }
 
 fn valid_id(card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
@@ -123,7 +134,7 @@ pub(crate) fn resume_directory(
     card: &[u8; CONTROLLER_PAK_BYTES],
     pending: Option<usize>,
 ) -> Option<[PakNote; 16]> {
-    if !resumable_card(card) {
+    if !resumable_card(card) || !plain_status(card) {
         return None;
     }
     // An interrupted table write can leave one checksum invalid. With
@@ -196,7 +207,7 @@ fn inspect_directory(
             continue;
         }
         let creating = pending == Some(index) && entry[8] == 0;
-        if entry[4..6] == [0; 2] || (entry[8] != 2 && !creating) {
+        if entry[4..6] == [0; 2] || (entry[8] & WRITTEN == 0 && !creating) {
             return (PakSpace::Unknown, empty_notes);
         }
         if entry[..4] == [0; 4] {
