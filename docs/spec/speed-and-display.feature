@@ -180,10 +180,24 @@ Feature: Change speed, picture and capture without changing the game
       Then "Picture settings" says that it couldn't read this game's settings
       And the rows below it change every game
 
+    @implemented
+    Scenario: Draw a game at double resolution
+      Given "Game resolution" is "Original" by default
+      When I choose "Double"
+      Then the open game keeps its resolution and the row says "Double when reopened"
+      And the next time I open the game it is drawn with twice the pixels in each direction
+      And the guest's memory and timing are the same
+
+    @implemented @edge
+    Scenario: Double resolution can't start
+      Given "Game resolution" is "Double"
+      When I open a game and the graphics card can't start double resolution
+      Then the game opens at its original resolution and a message says so
+
     @implemented @nfr
     Scenario: Render at the console's resolution
       When I change size, crop, scaling, television lines or softer flashing
-      Then the game still renders at fixed native resolution
+      Then the game still renders at the same resolution
       And its guest-visible memory, timing and screenshots are unchanged
 
   Rule: These choices have their own pages in the pause menu

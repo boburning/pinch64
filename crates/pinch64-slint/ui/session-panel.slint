@@ -2,7 +2,7 @@
 
 import { ActionList, WrappedButton } from "button.slint";
 import { Theme } from "theme.slint";
-import { CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, Screen, SettingsPage, StateSlotText, TelevisionLines, VolumeText } from "screen.slint";
+import { CopyStatus, GameResolution, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, Screen, SettingsPage, StateSlotText, TelevisionLines, VolumeText } from "screen.slint";
 
 component MenuButton inherits WrappedButton {
     in property <bool> preferred;
@@ -511,6 +511,18 @@ export component SessionPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.picture-flashing); }
+                }
+                if root.picture-page : MenuButton {
+                    caption: root.screen.resolution == GameResolution.original ? @tr("Game resolution · Original")
+                        : root.screen.resolution == GameResolution.double ? @tr("Game resolution · Double")
+                        : root.screen.resolution == GameResolution.original-next ? @tr("Game resolution · Original when reopened")
+                        : root.screen.resolution == GameResolution.double-next ? @tr("Game resolution · Double when reopened")
+                        : @tr("Game resolution · Double couldn’t start");
+                    description: @tr("Double draws the game more finely and needs a faster graphics card. A change takes effect when you open the game again.");
+                    enabled: root.idle && root.screen.display-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.picture-resolution); }
                 }
                 if root.speed-page : MenuButton {
                     caption: root.screen.fast-limit == 0 ? @tr("Fast-forward limit · Unlimited")

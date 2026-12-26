@@ -1798,6 +1798,7 @@ fn repeated_setting_changes_stay_on_their_row() {
                 Intent::PictureScaling,
                 Intent::PictureLines,
                 Intent::PictureFlashing,
+                Intent::PictureResolution,
             ],
         ),
     ] {
@@ -1890,6 +1891,24 @@ fn repeated_setting_changes_stay_on_their_row() {
             let usable = !label.contains("Couldn’t");
             assert_eq!(row.accessible_enabled(), Some(usable), "{label}");
         }
+    }
+    use crate::GameResolution as Resolution;
+    for (resolution, value) in [
+        (Resolution::Original, "Original"),
+        (Resolution::Double, "Double"),
+        (Resolution::OriginalNext, "Original when reopened"),
+        (Resolution::DoubleNext, "Double when reopened"),
+        (Resolution::DoubleRefused, "Double couldn’t start"),
+    ] {
+        ui.set_screen(Screen {
+            resolution,
+            ..paused.clone()
+        });
+        draw(&ui);
+        let label = format!("Game resolution · {value}");
+        let row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+        let row = row.unwrap_or_else(|| panic!("no {label}"));
+        assert_eq!(row.accessible_enabled(), Some(true), "{label}");
     }
     show(Page::Speed, Intent::FastLimit);
     for (rewind, label) in [(false, "Rewind · Off"), (true, "Rewind · Last 30 seconds")] {

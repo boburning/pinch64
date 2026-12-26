@@ -512,7 +512,7 @@ navigation or typing. The keys named in this guide are the defaults.
 Press F10 during play or on the pause menu's first page to save the game
 picture as a PNG in the profile's `screenshots` folder, named after the
 game and the local time. "Screenshot saved" confirms it. The file has the
-game's own resolution, with lines or columns repeated to the 4:3 shape the
+resolution the game is drawn at, with lines or columns repeated to the 4:3 shape the
 player shows (640x240 saves as 640x480), without the window or menus.
 
 Press F5 or F6 during play or on the pause menu's first page to make the game
@@ -612,9 +612,9 @@ a hotkey would get Tab, \` or punctuation, and **Reset all keys** restores
 Tab, F8, \` and the hotkeys as well. A
 trigger that changes speed stays out of the game until you release it.
 
-**Picture…** in the pause menu holds the choices for how the window draws the
+**Picture…** in the pause menu holds the choices for how the player draws the
 picture. Leave the page in the same way.
-You can see the effect behind the menu.
+You can see the effect of all but **Game resolution** behind the menu.
 
 - **Picture size.** **Fit** (the default) is the largest 4:3 picture that
   fits. **Whole multiple** is the largest 4:3 picture whose height is a
@@ -651,6 +651,16 @@ You can see the effect behind the menu.
   or parts that swap brightness, such as alternating lights. Fast cuts can dim
   the picture too. This follows the limits of a web guideline, but it is not
   medical protection: if flashing can harm you, don't rely on it.
+- **Game resolution.** **Double** draws the game with twice as many pixels in
+  each direction, so 3D shapes get finer edges. Flat pictures and text that the
+  game draws from small images stay as they are. It is **Original** by default.
+  A change takes effect when you open the game again, and the row says so until
+  then. Double needs a faster graphics card and more of its memory: choose
+  Original if a game slows down. If the graphics card can't start it, the game
+  opens at its original resolution and a message says so. After you load a state
+  or go back, a picture that the game doesn't draw again keeps its original
+  detail. In a game with another player, both always play at the original
+  resolution.
 
 They are saved in the profile at once and apply to every game. To keep other
 choices for one game, set **Picture settings** to **This game** first. It starts
@@ -661,7 +671,8 @@ game's settings, the rows below change every game. To repair that, delete the
 game's `display-….bin` in the profile, which is named by its SHA-256,
 and open the game again.
 
-None of these change the game, its internal resolution, its own filtering or screenshots.
+None of these change what the game does or its own filtering. Screenshots have
+the resolution that the game is drawn at, and nothing else from this page.
 
 Open **Keyboard…** while paused to see all current bindings. Game controls,
 Tab and punctuation use physical US keyboard positions. For F1 to F12,

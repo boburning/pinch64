@@ -363,6 +363,16 @@ impl super::Desktop {
         }
     }
 
+    /// Say that a game that just opened is not drawn at double resolution,
+    /// although the player chose that.
+    pub(super) fn warn_refused_resolution(&mut self, ui: &AppWindow, before: Phase) {
+        let opened =
+            before == Phase::Home && matches!(self.view.phase, Phase::Playing | Phase::Paused);
+        if opened && self.view.double_refused {
+            self.tell_for(ui.global::<PlayerMessages>().get_double_refused(), OFFER);
+        }
+    }
+
     /// A notice over the game during play and in a room's menu, or the
     /// pause menu's status.
     pub(super) fn tell(&mut self, text: SharedString) {
