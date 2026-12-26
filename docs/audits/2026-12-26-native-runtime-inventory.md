@@ -57,8 +57,9 @@ establishes build or runtime compatibility.
 5. **Log and device-free replay.** This can follow step 3 independently of
    compilation. Record outside inputs in retirement order. Check CPU, COP0,
    TLB and RDRAM at field boundaries. Require the [separate identity](https://github.com/boburning/pinch64/blob/35781b487da861ce306771c62aa0811cd43d353a/research/pinch64-hybrid/src/bus.rs#L69-L90)
-   through EOF, in addition to the log tag and schema. Refuse mismatched,
-   truncated, re-ended and restarted recordings. Check faults and first
+   through EOF, in addition to the log tag and schema. A [recorded restore](https://github.com/boburning/pinch64/blob/35781b487da861ce306771c62aa0811cd43d353a/research/pinch64-hybrid/tests/replay.rs#L293-L317)
+   can start a second segment. Reject truncation and [unrecorded restarts](https://github.com/boburning/pinch64/blob/35781b487da861ce306771c62aa0811cd43d353a/research/pinch64-hybrid/tests/replay.rs#L489-L558)
+   even when the altered log is internally consistent. Check faults and first
    divergence. Checkpoints alone can miss changes undone between them.
 6. **Whole functions.** Use steps 1 and 3. Reconcile the C context, mapped
    KSEG0 words, relocations and interpreter exits before loading a local build.
