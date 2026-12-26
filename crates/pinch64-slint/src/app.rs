@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, CardRisk, FrameUpdate, MenuCommand, Observation, Pending, Phase, Picture, Player,
-    Problem, RewindStop, RoomProblem, Shown, StatePicture, StateResult,
+    Problem, RewindStop, RoomProblem, StatePicture, StateResult,
 };
 use slint::winit_030::winit::event::{ElementState, WindowEvent};
 use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -873,17 +873,13 @@ impl Desktop {
         accepted
     }
 
-    /// Pass a request on, and with a state what the window shows.
-    fn player_request(&mut self, action: Action) -> bool {
-        if !matches!(action, Action::CaptureState) {
-            return self.player.request(action);
-        }
-        let shown = self.picture.as_ref().map(|picture| Shown {
-            width: picture.width(),
-            height: picture.height(),
-            rgba: picture.as_bytes().to_vec(),
+    /// Request an action with what the window shows.
+    fn request_shown(&mut self, action: Action) -> bool {
+        let shown = self.picture.as_ref().and_then(|picture| {
+            let rgba = picture.as_bytes().to_vec();
+            StatePicture::new(picture.width(), picture.height(), rgba)
         });
-        self.player.capture_state(shown)
+        self.player.request_with(action, shown)
     }
 
     fn request(&mut self, ui: &AppWindow, intent: Intent) {
@@ -1024,22 +1020,22 @@ impl Desktop {
                 if self.view.has_state {
                     self.progress.ask(Question::Replace, &self.view)
                 } else {
-                    self.player_request(Action::CaptureState)
+                    self.request_shown(Action::CaptureState)
                 }
             }
             Intent::Load if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.focus = Intent::Load;
-                self.player.request(Action::LoadState)
+                self.request_shown(Action::LoadState)
             }
             Intent::UndoLoad if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.focus = Intent::UndoLoad;
-                self.player.request(Action::UndoLoad)
+                self.request_shown(Action::UndoLoad)
             }
             Intent::Restart if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.ask(Question::Restart, &self.view)
             }
             Intent::Retry if self.view.state_result == StateResult::RecoverRenderer => {
-                self.player.request(Action::LoadState)
+                self.request_shown(Action::LoadState)
             }
             Intent::QuickSave | Intent::QuickLoad | Intent::ContinueGame => {
                 self.start_quick(ui, intent)
@@ -1076,7 +1072,7 @@ impl Desktop {
         if let Some(action) = self.progress.review_action(&self.view, key, Instant::now()) {
             self.message = SharedString::default();
             let copying = matches!(action, Action::CopySaves { .. });
-            if self.player_request(action) {
+            if self.request_shown(action) {
                 if copying {
                     self.progress.receipt = copies::Receipt::Submitted;
                 }

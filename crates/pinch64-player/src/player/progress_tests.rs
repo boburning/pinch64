@@ -89,6 +89,7 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         states: Default::default(),
         undo: None,
         undo_load: UndoLoad::Nothing,
+        seen: None,
         left_off,
         rewind: Default::default(),
         state_files,
@@ -162,7 +163,7 @@ fn assert_progress_protected(active: &mut Active) {
 fn loading_before_a_live_flash_erase_preserves_it_until_completion() {
     let scratch = Scratch::new("live-erase");
     let mut active = flash_guest(&scratch.0, 0x31);
-    assert!(active.capture_state(0, None) == StateResult::Captured);
+    assert!(active.capture_state(0) == StateResult::Captured);
     assert_eq!(step(&mut active), ERASE_BUSY);
     assert_progress_protected(&mut active);
     finish_erase(&mut active);
@@ -177,7 +178,7 @@ fn loading_before_a_live_flash_erase_preserves_it_until_completion() {
         .unwrap();
     assert_eq!(fs::read(save_path).unwrap(), expected);
 
-    assert!(active.capture_state(0, None) == StateResult::Captured);
+    assert!(active.capture_state(0) == StateResult::Captured);
     let settled = active.session.machine().observe_cpu();
     assert_eq!(step(&mut active), ERASE_READY);
     assert!(active.session.machine().observe_cpu().time > settled.time);
@@ -191,7 +192,7 @@ fn loading_a_pending_flash_erase_cannot_restart_a_completed_erase() {
     // Erasing an already erased sector leaves the committed bytes equal.
     let mut active = flash_guest(&scratch.0, 0xff);
     assert_eq!(step(&mut active), ERASE_BUSY);
-    assert!(active.capture_state(0, None) == StateResult::Captured);
+    assert!(active.capture_state(0) == StateResult::Captured);
     finish_erase(&mut active);
     assert_progress_protected(&mut active);
     assert_eq!(step(&mut active), ERASE_READY);
@@ -1825,10 +1826,10 @@ fn a_state_outlasts_its_session_and_the_cheats_it_was_saved_with() {
         let codes = codes.map(|codes| Cheats::parse(codes, 4 << 20).unwrap());
         active.session.set_cheats(codes);
         step(&mut active);
-        assert!(active.capture_state(0, None) == StateResult::Captured);
+        assert!(active.capture_state(0) == StateResult::Captured);
         // Only the newest state is kept.
         step(&mut active);
-        assert!(active.capture_state(0, None) == StateResult::Captured);
+        assert!(active.capture_state(0) == StateResult::Captured);
         let saved = active.session.machine().state_digest();
         step(&mut active);
         drop(active);
@@ -1856,7 +1857,7 @@ fn a_kept_state_that_does_not_fit_changes_nothing() {
     let profile = &scratch.0;
     let mut active = boot(profile, "count.z64", counting_game());
     step(&mut active);
-    assert!(active.capture_state(0, None) == StateResult::Captured);
+    assert!(active.capture_state(0) == StateResult::Captured);
     drop(active);
     let file = kept_state(profile);
     let good = fs::read(&file).unwrap();
@@ -1952,7 +1953,7 @@ fn a_kept_state_needs_the_same_paks_cards_and_game_boy_cartridges() {
     for (same, others) in cases {
         let mut active = open(same());
         step(&mut active);
-        assert!(active.capture_state(0, None) == StateResult::Captured);
+        assert!(active.capture_state(0) == StateResult::Captured);
         drop(active);
         for other in others {
             assert_eq!(open(other).load_state(0), StateResult::DifferentPaks);
@@ -1968,7 +1969,7 @@ fn the_newest_of_several_quick_saves_is_kept() {
     let states: Vec<_> = (0..4)
         .map(|_| {
             step(&mut active);
-            assert!(active.capture_state(0, None) == StateResult::Captured);
+            assert!(active.capture_state(0) == StateResult::Captured);
             active.states[0].clone().unwrap()
         })
         .collect();
@@ -1990,7 +1991,7 @@ fn waiting_slots_are_written_in_the_order_saved() {
     let mut active = boot(&scratch.0, "count.z64", counting_game());
     let mut save = |slot| {
         step(&mut active);
-        assert!(active.capture_state(slot, None) == StateResult::Captured);
+        assert!(active.capture_state(slot) == StateResult::Captured);
         active.states[slot].clone().unwrap()
     };
     let states = [(3, save(3)), (4, save(4)), (0, save(0))];
@@ -2022,7 +2023,7 @@ fn each_slot_keeps_its_own_state() {
     // Slot 4 is saved before slot 2, without waiting for either write.
     for slot in [0, 3, 1] {
         step(&mut active);
-        assert!(active.capture_state(slot, None) == StateResult::Captured);
+        assert!(active.capture_state(slot) == StateResult::Captured);
         saved.push((slot, active.session.machine().state_digest()));
     }
     for (slot, digest) in &saved {
@@ -2054,7 +2055,7 @@ fn each_slot_keeps_its_own_state() {
     }
     // Saving to one leaves the other files alone.
     step(&mut active);
-    assert!(active.capture_state(1, None) == StateResult::Captured);
+    assert!(active.capture_state(1) == StateResult::Captured);
     drop(active);
     assert_eq!(fs::read(file(0)).unwrap(), written[0]);
     assert_eq!(fs::read(file(3)).unwrap(), written[2]);
@@ -2062,12 +2063,8 @@ fn each_slot_keeps_its_own_state() {
 }
 
 /// A picture of one color, with lines twice as wide as they are high.
-fn shown(color: [u8; 4]) -> Option<Shown> {
-    Some(Shown {
-        width: 640,
-        height: 240,
-        rgba: color.repeat(640 * 240),
-    })
+fn shown(color: [u8; 4]) -> Option<Arc<StatePicture>> {
+    StatePicture::new(640, 240, color.repeat(640 * 240)).map(Arc::new)
 }
 
 #[test]
@@ -2104,7 +2101,8 @@ fn a_state_keeps_its_own_picture() {
     let pictures = active.state_files.pictures();
     for (slot, shown) in [(0, shown(RED)), (1, shown(BLUE)), (2, None)] {
         step(&mut active);
-        assert!(active.capture_state(slot, shown) == StateResult::Captured);
+        active.see(shown);
+        assert!(active.capture_state(slot) == StateResult::Captured);
     }
     active.state_files.finish();
     // This session has them too.
@@ -2134,15 +2132,94 @@ fn a_state_keeps_its_own_picture() {
     step(&mut active);
     step(&mut active);
     let old = fs::read(state("")).unwrap();
-    assert!(active.capture_state(0, shown(RED)) == StateResult::Captured);
+    active.see(shown(RED));
+    assert!(active.capture_state(0) == StateResult::Captured);
     // One saved without a picture leaves none of the state it replaced.
-    assert!(active.capture_state(1, None) == StateResult::Captured);
+    step(&mut active);
+    assert!(active.capture_state(1) == StateResult::Captured);
     active.state_files.finish();
     assert_eq!(active.state_files.failed()[0].load(Ordering::Relaxed), 0);
     drop(active);
     assert!(fs::read(state("")).unwrap() != old && !png("-2").exists());
     fs::remove_dir(png("")).unwrap();
     assert_eq!(found(), [None, None, None]);
+}
+
+#[test]
+fn a_state_saved_after_a_load_has_the_picture_of_that_point() {
+    let scratch = Scratch::new("picture-after-load");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let pictures = active.state_files.pictures();
+    let saved = |active: &mut Active| {
+        assert_eq!(active.capture_state(1), StateResult::Captured);
+        active.state_files.finish();
+        let picture = pictures.get(1)?;
+        Some(*picture.rgba().first_chunk::<4>().unwrap())
+    };
+    let [red, green, blue] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+    step(&mut active);
+    active.see(shown(red));
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    active.state_files.finish();
+    step(&mut active);
+    active.see(shown(green));
+    // The window shows nothing from a load until the game runs.
+    assert_eq!(active.load_state(0), StateResult::Loaded);
+    assert_eq!(saved(&mut active), Some(red));
+    assert_eq!(active.undo_load(), StateResult::Undone);
+    assert_eq!(saved(&mut active), Some(green));
+    assert_eq!(active.undo_load(), StateResult::Loaded);
+    assert_eq!(saved(&mut active), Some(red));
+    // A game that has run on without a picture has none.
+    step(&mut active);
+    assert_eq!(saved(&mut active), None);
+    active.see(shown(blue));
+    assert_eq!(saved(&mut active), Some(blue));
+}
+
+#[test]
+fn a_waiting_state_keeps_the_picture_of_an_earlier_one_away() {
+    let scratch = Scratch::new("waiting-picture");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let pictures = active.state_files.pictures();
+    step(&mut active);
+    active.see(shown([255, 0, 0, 255]));
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    std::thread::sleep(Duration::from_millis(5));
+    step(&mut active);
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    // Whether the first was being written or not, this state has none.
+    while active.state_files.busy() {
+        assert!(pictures.get(0).is_none());
+    }
+    assert!(pictures.get(0).is_none());
+}
+
+#[test]
+fn a_state_from_another_window_brings_its_picture() {
+    let scratch = Scratch::new("picture-of-another-window");
+    let other = Scratch::new("picture-in-another-window");
+    let [red, blue] = [[255, 0, 0, 255], [0, 0, 255, 255]];
+    let save = |scratch: &Scratch, color| {
+        let mut active = boot(&scratch.0, "count.z64", counting_game());
+        step(&mut active);
+        active.see(shown(color));
+        assert_eq!(active.capture_state(0), StateResult::Captured);
+    };
+    save(&scratch, red);
+    let mut first = boot(&scratch.0, "count.z64", counting_game());
+    let color =
+        |active: &Active| active.state_files.pictures().get(0).unwrap().rgba()[..4].to_vec();
+    assert_eq!(color(&first), red);
+    // The other window has a profile of its own, for its lock on the game.
+    save(&other, blue);
+    for file in fs::read_dir(other.0.join("states")).unwrap() {
+        let file = file.unwrap();
+        let name = scratch.0.join("states").join(file.file_name());
+        fs::copy(file.path(), name).unwrap();
+    }
+    assert_eq!(first.load_state(0), StateResult::Loaded);
+    assert_eq!(color(&first), blue);
 }
 
 /// The SHA-256 that names the counting game's files.
@@ -2243,14 +2320,14 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
     let view = player.observe(false);
     assert!(!view.has_state && view.state_unkept == 0);
     step(&mut active);
-    assert!(active.capture_state(0, None) == StateResult::Captured);
+    assert!(active.capture_state(0) == StateResult::Captured);
     let saved = active.session.machine().state_digest();
     active.state_files.finish();
     let first = player.observe(false).state_unkept;
     assert_ne!(first, 0);
     assert!(!active.save_blocked);
     // Each failure can be told apart, so each is reported.
-    assert!(active.capture_state(0, None) == StateResult::Captured);
+    assert!(active.capture_state(0) == StateResult::Captured);
     active.state_files.finish();
     assert!(![0, first].contains(&player.observe(false).state_unkept));
     step(&mut active);
@@ -2259,7 +2336,7 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
 
     // The next one can be written, and the next open offers it.
     fs::remove_file(scratch.0.join("states")).unwrap();
-    assert!(active.capture_state(0, None) == StateResult::Captured);
+    assert!(active.capture_state(0) == StateResult::Captured);
     active.state_files.finish();
     assert_eq!(player.observe(false).state_unkept, 0);
     drop(active);
@@ -2282,7 +2359,7 @@ fn a_cartridge_clock_goes_back_only_with_a_state_of_this_session() {
     bytes[0x3c..0x40].copy_from_slice(b"ED\0\x01"); // a Joybus clock, no save
     let mut active = boot(&scratch.0, "clock.z64", bytes.clone());
     let start = active.session.cartridge_clock().unwrap();
-    assert!(active.capture_state(0, None) == StateResult::Captured);
+    assert!(active.capture_state(0) == StateResult::Captured);
     let later = start.advanced(3 * 86_400);
     assert!(active.session.set_cartridge_clock(later));
     assert_eq!(active.load_state(0), StateResult::Loaded);
@@ -2301,7 +2378,7 @@ fn a_load_can_be_undone_and_redone() {
     let mut active = boot(&scratch.0, "count.z64", counting_game());
     let digest = |active: &Active| active.session.machine().state_digest();
     step(&mut active);
-    assert_eq!(active.capture_state(0, None), StateResult::Captured);
+    assert_eq!(active.capture_state(0), StateResult::Captured);
     let saved = digest(&active);
     step(&mut active);
     let played = digest(&active);
@@ -2336,7 +2413,7 @@ fn a_load_can_be_undone_and_redone() {
 fn undoing_a_load_cannot_replace_newer_progress() {
     let scratch = Scratch::new("undo-progress");
     let mut active = flash_guest(&scratch.0, 0x31);
-    assert_eq!(active.capture_state(0, None), StateResult::Captured);
+    assert_eq!(active.capture_state(0), StateResult::Captured);
     assert_eq!(active.load_state(0), StateResult::Loaded);
     finish_erase(&mut active);
     let before = active.session.machine().state_digest();
@@ -2778,7 +2855,7 @@ fn rewind_never_goes_back_past_saved_progress() {
     play_on(&mut active, &exchange, 90);
     assert_eq!(hold_rewind(&mut active, &exchange).stopped, None);
     // A load, an undo or a restart starts over.
-    assert_eq!(active.capture_state(0, None), StateResult::Captured);
+    assert_eq!(active.capture_state(0), StateResult::Captured);
     let moves: [fn(&mut Active, &Exchange); 3] = [
         |active, _| assert_eq!(active.load_state(0), StateResult::Loaded),
         |active, _| assert_eq!(active.undo_load(), StateResult::Undone),

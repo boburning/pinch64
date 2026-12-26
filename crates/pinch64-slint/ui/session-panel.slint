@@ -27,6 +27,7 @@ export component SessionPanel inherits FocusScope {
     in property <string> hardware-hint;
     in property <ProgressView> progress;
     in property <image> state-picture;
+    in property <bool> picture-fits;
     in property <bool> return-to-report;
     in property <bool> return-to-gamepads;
     in property <bool> return-to-keyboard;
@@ -497,9 +498,8 @@ export component SessionPanel inherits FocusScope {
                 }
                 // The slot that the next row names, or the state that would be
                 // replaced. It keeps its size, so the rows stay in place
-                // while going through the slots. A small window keeps its
-                // room for the rows.
-                if root.screen.paused && scroll.visible-height >= 240px && (!root.asking ? root.progress.showing : root.progress.question == Question.replace) : HorizontalLayout {
+                // while going through the slots.
+                if root.screen.paused && root.picture-fits && (!root.asking ? root.progress.showing : root.progress.question == Question.replace) : HorizontalLayout {
                     alignment: center;
                     Rectangle {
                         width: 168px;

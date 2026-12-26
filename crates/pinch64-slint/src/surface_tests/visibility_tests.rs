@@ -2126,6 +2126,68 @@ fn the_page_shows_the_picture_of_the_current_state() {
     ui.hide().unwrap();
 }
 
+/// The page and its question both have the picture, or neither, so the row
+/// that opened the question is in view after Cancel.
+#[test]
+fn cancel_returns_to_the_replace_row_in_view() {
+    let ui = compact();
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(320, 240);
+    buffer.make_mut_bytes().fill(200);
+    ui.set_state_picture(slint::Image::from_rgba8(buffer));
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    let page = ProgressView {
+        showing: true,
+        focus: Intent::Capture,
+        slot: 2,
+        slots: 5,
+        ready: true,
+        has_state: true,
+        saved: "2026-12-26 07:00".into(),
+        ..Default::default()
+    };
+    let pictured = || {
+        ElementHandle::find_by_accessible_label(&ui, "Picture of the state in slot 2")
+            .next()
+            .is_some()
+    };
+    let mut seen = [false; 2];
+    for (width, text, heights) in [(700., 20., 400..=560), (900., 24., 400..=560)] {
+        ui.set_text_size(text);
+        for height in heights.step_by(20) {
+            ui.set_progress(ProgressView::default());
+            ui.window().set_size(LogicalSize::new(width, height as f32));
+            draw(&ui);
+            ui.set_progress(ProgressView {
+                question: Question::Replace,
+                key: "1".into(),
+                ..page.clone()
+            });
+            draw(&ui);
+            draw(&ui);
+            let asked = pictured();
+            ui.set_progress(page.clone());
+            draw(&ui);
+            draw(&ui);
+            // The scrolled page can have its picture out of view.
+            assert!(asked || !pictured(), "{width}x{height}");
+            seen[usize::from(asked)] = true;
+            within_scroll(&ui, "SessionPanel", "Replace state…");
+            keystroke(&ui, Key::Space);
+            assert_eq!(requests.take(), [Intent::Capture], "{width}x{height}");
+        }
+    }
+    assert_eq!(seen, [true, true]);
+    ui.hide().unwrap();
+}
+
 #[test]
 fn a_clicked_gamepad_row_keeps_keyboard_focus_after_it_changes() {
     use slint::platform::{PointerEventButton, WindowEvent};

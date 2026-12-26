@@ -22,11 +22,18 @@ const HEIGHT: u32 = 240;
 /// Well over an incompressible picture of that size.
 const FILE_LIMIT: u64 = 1 << 20;
 
-/// The game as the window showed it when a state was saved, in its 4:3 shape.
+/// The game as the window showed it when a state was saved.
 #[derive(Debug, Eq, PartialEq)]
 pub struct StatePicture(RgbaImage);
 
 impl StatePicture {
+    /// From opaque rows of RGBA in the game's own resolution.
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        RgbaImage::from_raw(width, height, rgba)
+            .filter(|picture| !picture.is_empty())
+            .map(Self)
+    }
+
     pub fn size(&self) -> (u32, u32) {
         self.0.dimensions()
     }
@@ -35,21 +42,14 @@ impl StatePicture {
     pub fn rgba(&self) -> &[u8] {
         self.0.as_raw()
     }
-}
 
-/// A picture of the game in its own resolution, as opaque rows of RGBA.
-pub struct Shown {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-}
-
-impl Shown {
-    pub(crate) fn shrink(self) -> Option<StatePicture> {
-        let picture = RgbaImage::from_raw(self.width, self.height, self.rgba)
-            .filter(|picture| !picture.is_empty())?;
-        let small = image::imageops::resize(&picture, WIDTH, HEIGHT, FilterType::Triangle);
-        Some(StatePicture(small))
+    /// In the size and 4:3 shape that a state keeps.
+    pub(crate) fn small(self: Arc<Self>) -> Arc<Self> {
+        if self.size() == (WIDTH, HEIGHT) {
+            return self;
+        }
+        let small = image::imageops::resize(&self.0, WIDTH, HEIGHT, FilterType::Triangle);
+        Arc::new(Self(small))
     }
 }
 
@@ -58,15 +58,13 @@ impl Shown {
 pub(crate) struct Pictures([Mutex<Option<Arc<StatePicture>>>; STATE_SLOTS]);
 
 impl Pictures {
-    /// Those kept beside these states.
-    pub(crate) fn load(states: &[PathBuf; STATE_SLOTS]) -> Self {
-        Self(states.each_ref().map(|state| {
-            let picture = load(state).unwrap_or_else(|error| {
-                report_error!("read a state's picture: {error}");
-                None
-            });
-            Mutex::new(picture.map(Arc::new))
-        }))
+    /// The one kept beside this state, if any.
+    pub(crate) fn read(&self, slot: usize, state: &Path) {
+        let picture = load(state).unwrap_or_else(|error| {
+            report_error!("read a state's picture: {error}");
+            None
+        });
+        self.set(slot, picture.map(Arc::new));
     }
 
     pub(crate) fn get(&self, slot: usize) -> Option<Arc<StatePicture>> {

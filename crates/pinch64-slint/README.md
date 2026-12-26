@@ -1080,12 +1080,15 @@ Open **Game progress…** while paused. **Save state** keeps the exact point you
 are at, and **Load state** returns to it, also after you ended the game or
 closed Pinch64. Each game has five slots for states. **State slot** shows the
 current one and when its state was saved, and choosing it goes on to the next
-slot. Above it is a picture of the game as the window showed it when the state
-was saved, and **Replace state…** shows the one you'd lose. A state from an
-older version of Pinch64 has no picture, and a small window or very large text
-leaves no room for one. F3 does that during play and on the pause menu's first page, and a
+slot. F3 does that during play and on the pause menu's first page, and a
 notice names the slot. Saving and loading use the current slot. If a state
 couldn't be written, the row says that it lasts only until you end the game.
+
+Above **State slot** is a picture of the game as the window showed it when the
+state was saved, and **Replace state…** shows the one you'd lose. A state has
+no picture if an older version of Pinch64 saved it, or if the window showed no
+picture of the game, as right after **Restart game…** or **Continue where you
+left off**. A small window or very large text leaves no room for pictures.
 
 If **Restart game…** says to let a Controller Pak save finish, choose
 **Back to pause menu** and **Resume**. Give the game time to finish saving

@@ -35,7 +35,7 @@ use crate::{
     PakChoice, StateResult,
     progress::{self, Progress},
     screenshot::local_time,
-    state_picture::{self, Pictures, Shown},
+    state_picture::{self, Pictures, StatePicture},
 };
 
 /// The states a game can have.
@@ -187,13 +187,13 @@ fn failure() -> u32 {
 #[derive(Default)]
 struct Queue {
     /// At most one state for each slot.
-    next: VecDeque<(usize, Arc<State>, Option<Shown>)>,
+    next: VecDeque<(usize, Arc<State>, Option<Arc<StatePicture>>)>,
     writing: bool,
 }
 
 impl Queue {
     /// In the order saved, so that the newest file is the last save.
-    fn push(&mut self, slot: usize, state: Arc<State>, shown: Option<Shown>) {
+    fn push(&mut self, slot: usize, state: Arc<State>, shown: Option<Arc<StatePicture>>) {
         self.next.retain(|(waiting, ..)| *waiting != slot);
         self.next.push_back((slot, state, shown));
     }
@@ -222,11 +222,15 @@ impl StateFiles {
         });
         // The first of equal times.
         let newest = (0..STATE_SLOTS).rev().max_by_key(|&slot| times[slot]);
+        let pictures = Pictures::default();
+        for (slot, path) in paths.iter().enumerate() {
+            pictures.read(slot, path);
+        }
         Self {
             end: folder.join(format!("{name}{END}")),
             found: times.map(|time| time.map(saved_at)),
             newest: newest.unwrap_or(0),
-            pictures: Arc::new(Pictures::load(&paths)),
+            pictures: Arc::new(pictures),
             paths,
             queue: Arc::default(),
             writer: None,
@@ -248,7 +252,10 @@ impl StateFiles {
         session: &CartridgeSession,
         mounted: Mounted,
     ) -> Result<State, StateResult> {
-        read(&self.paths[slot], session, mounted)
+        let state = read(&self.paths[slot], session, mounted)?;
+        // Another window may have replaced both since the game was opened.
+        self.pictures.read(slot, &self.paths[slot]);
+        Ok(state)
     }
 
     /// Where the game ended last and when, if this session can use it.
@@ -275,10 +282,15 @@ impl StateFiles {
     }
 
     /// Write this state, and beside it what the window showed.
-    pub(crate) fn write(&mut self, slot: usize, state: Arc<State>, shown: Option<Shown>) {
+    pub(crate) fn write(
+        &mut self,
+        slot: usize,
+        state: Arc<State>,
+        shown: Option<Arc<StatePicture>>,
+    ) {
+        let mut queue = self.queue.lock().unwrap();
         // The one there is of the state that this replaces.
         self.pictures.set(slot, None);
-        let mut queue = self.queue.lock().unwrap();
         queue.push(slot, state, shown);
         if queue.writing {
             return;
@@ -300,8 +312,14 @@ impl StateFiles {
                     };
                     // A state that can't be written still has its picture
                     // until the game ends.
-                    let picture = shown.and_then(Shown::shrink).map(Arc::new);
-                    pictures.set(slot, picture.clone());
+                    let picture = shown.map(StatePicture::small);
+                    {
+                        // Unless a newer state of this slot waits.
+                        let queue = shared.lock().unwrap();
+                        if !queue.next.iter().any(|(waiting, ..)| *waiting == slot) {
+                            pictures.set(slot, picture.clone());
+                        }
+                    }
                     let bytes = state.encode();
                     let written = store(&paths[slot], &bytes);
                     match &written {
@@ -330,6 +348,11 @@ impl StateFiles {
                 self.failed[slot].store(failure(), Ordering::Relaxed);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn busy(&self) -> bool {
+        self.queue.lock().unwrap().writing
     }
 
     /// Wait until the newest states are written, or have failed.

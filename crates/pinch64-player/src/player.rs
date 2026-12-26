@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::{
     EditResult,
     settings::{Change, SettingsWrite},
-    state_picture::{Pictures, Shown, StatePicture},
+    state_picture::{Pictures, StatePicture},
     states::{Mounted, STATE_SLOTS, Saved, State, StateFiles, Unkept, saved_at},
 };
 use pinch64_core::{
@@ -1071,7 +1071,7 @@ struct Output {
     /// Set by the state writer, too.
     state_pictures: Arc<Pictures>,
     /// What the window shows, for the state about to be saved.
-    shown: Option<Shown>,
+    shown: Option<Arc<StatePicture>>,
     undo_load: UndoLoad,
     left_off: Option<Arc<str>>,
     state_result: StateResult,
@@ -2509,11 +2509,17 @@ impl Player {
         true
     }
 
-    /// Request [`Action::CaptureState`] with what the window shows, to tell
-    /// the state by.
-    pub fn capture_state(&mut self, shown: Option<Shown>) -> bool {
-        self.exchange.observation().shown = shown;
-        let accepted = self.request(Action::CaptureState);
+    /// Request an action. One that saves or leaves this point takes what the
+    /// window shows, to tell a state of it by.
+    pub fn request_with(&mut self, action: Action, shown: Option<StatePicture>) -> bool {
+        if !matches!(
+            action,
+            Action::CaptureState | Action::LoadState | Action::UndoLoad | Action::Continue
+        ) {
+            return self.request(action);
+        }
+        self.exchange.observation().shown = shown.map(Arc::new);
+        let accepted = self.request(action);
         if !accepted {
             self.exchange.observation().shown = None;
         }
@@ -3686,6 +3692,9 @@ impl GameButtons {
     }
 }
 
+/// A point that a load or its undo left, and its picture.
+type Left = (State, Option<Arc<StatePicture>>);
+
 struct Active {
     presence: [Presence; gamepad::PORTS],
     session: CartridgeSession,
@@ -3695,8 +3704,11 @@ struct Active {
     /// Each slot's state of this session, or its kept one once it was read.
     states: [Option<Arc<State>>; STATE_SLOTS],
     /// Where the game was before the last load, or before its undo.
-    undo: Option<State>,
+    undo: Option<Left>,
     undo_load: UndoLoad,
+    /// The picture of the game at this time. After a load the window has
+    /// none until the game runs.
+    seen: Option<(u64, Arc<StatePicture>)>,
     /// Where this game ended last, and when, until it goes on from there.
     left_off: Option<(Arc<str>, State)>,
     rewind: rewind::Rewind,
@@ -3874,6 +3886,7 @@ impl Active {
                 states: Default::default(),
                 undo: None,
                 undo_load: UndoLoad::Nothing,
+                seen: None,
                 left_off,
                 rewind: Default::default(),
                 state_files,
@@ -4008,6 +4021,7 @@ impl Active {
         self.progress.restarted();
         self.rewind.clear();
         (self.undo, self.undo_load) = (None, UndoLoad::Nothing);
+        self.seen = None;
         #[cfg(feature = "native-cpu")]
         self.native.restart();
         self.mixer.clear(&exchange.audio);
@@ -4031,12 +4045,27 @@ impl Active {
         })
     }
 
-    fn capture_state(&mut self, slot: usize, shown: Option<Shown>) -> StateResult {
+    /// Keep what the window shows now. Without it, what is known stays.
+    fn see(&mut self, shown: Option<Arc<StatePicture>>) {
+        let now = self.session.machine().observe_cpu().time.ticks();
+        if let Some(picture) = shown {
+            self.seen = Some((now, picture));
+        }
+    }
+
+    fn picture_now(&self) -> Option<Arc<StatePicture>> {
+        let now = self.session.machine().observe_cpu().time.ticks();
+        let (time, picture) = self.seen.as_ref()?;
+        (*time == now).then(|| picture.clone())
+    }
+
+    fn capture_state(&mut self, slot: usize) -> StateResult {
         let Some(state) = self.point() else {
             return StateResult::CaptureUnavailable;
         };
         let state = Arc::new(state);
-        self.state_files.write(slot, state.clone(), shown);
+        self.state_files
+            .write(slot, state.clone(), self.picture_now());
         self.states[slot] = Some(state);
         StateResult::Captured
     }
@@ -4063,7 +4092,8 @@ impl Active {
                 Err(refused) => return refused,
             },
         };
-        match self.enter(&state) {
+        let picture = self.state_files.pictures().get(slot);
+        match self.enter(&state, picture) {
             Ok(before) => {
                 self.keep_undo(before, UndoLoad::Undo);
                 StateResult::Loaded
@@ -4078,10 +4108,10 @@ impl Active {
         if self.save_blocked {
             return StateResult::SavePending;
         }
-        let Some(state) = self.undo.take() else {
+        let Some((state, picture)) = self.undo.take() else {
             return StateResult::LoadFailed;
         };
-        match (self.enter(&state), self.undo_load) {
+        match (self.enter(&state, picture.clone()), self.undo_load) {
             (Ok(before), UndoLoad::Redo) => {
                 self.keep_undo(before, UndoLoad::Undo);
                 StateResult::Loaded
@@ -4091,7 +4121,7 @@ impl Active {
                 StateResult::Undone
             }
             (Err(refused), _) => {
-                self.undo = Some(state);
+                self.undo = Some((state, picture));
                 refused
             }
         }
@@ -4110,7 +4140,7 @@ impl Active {
         let Some((at, state)) = self.left_off.take() else {
             return StateResult::LoadFailed;
         };
-        match self.enter(&state) {
+        match self.enter(&state, None) {
             Ok(before) => {
                 self.keep_undo(before, UndoLoad::Undo);
                 StateResult::Loaded
@@ -4142,7 +4172,7 @@ impl Active {
         }
     }
 
-    fn keep_undo(&mut self, before: Option<State>, next: UndoLoad) {
+    fn keep_undo(&mut self, before: Option<Left>, next: UndoLoad) {
         self.undo_load = before.as_ref().map_or(UndoLoad::Nothing, |_| next);
         self.undo = before;
     }
@@ -4176,15 +4206,21 @@ impl Active {
             .then_some(StateResult::ProtectControllerPak)
     }
 
-    /// Continue from a state and return where the game was, if that could be
-    /// kept. A refused state changes nothing.
-    fn enter(&mut self, state: &State) -> Result<Option<State>, StateResult> {
+    /// Continue from a state with this picture and return where the game was,
+    /// if that could be kept. A refused state changes nothing.
+    fn enter(
+        &mut self,
+        state: &State,
+        picture: Option<Arc<StatePicture>>,
+    ) -> Result<Option<Left>, StateResult> {
         if let Some(refused) = self.refusal(state) {
             return Err(refused);
         }
-        let before = self.point();
+        let before = self.point().map(|state| (state, self.picture_now()));
         self.go_to(state)?;
         self.rewind.clear();
+        self.seen = None;
+        self.see(picture);
         Ok(before)
     }
 
@@ -5104,11 +5140,12 @@ fn run(
                         let live = matches!(output.phase, Phase::Playing | Phase::Paused);
                         (!live, output.state_slot, output.shown.take())
                     };
+                    active.see(shown);
                     let result = match action {
                         Action::CaptureState if stopped || active.session.halted().is_some() => {
                             StateResult::CaptureUnavailable
                         }
-                        Action::CaptureState => active.capture_state(slot, shown),
+                        Action::CaptureState => active.capture_state(slot),
                         Action::UndoLoad => active.undo_load(),
                         Action::Continue => active.continue_game(),
                         _ => active.load_state(slot),

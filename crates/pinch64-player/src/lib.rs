@@ -66,7 +66,7 @@ pub use progress::{
     game_card_title,
 };
 pub use settings::{EditResult, SettingsStatus};
-pub use state_picture::{Shown, StatePicture};
+pub use state_picture::StatePicture;
 pub use states::STATE_SLOTS;
 
 // Card identifiers identify newly formatted media, independently of the guest.

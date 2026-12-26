@@ -924,6 +924,10 @@ export component AppWindow inherits Window {
                         screen: root.screen;
                         progress: root.progress;
                         state-picture: root.state-picture;
+                        // A small window or large text keeps the room for
+                        // the rows. The same on the page and its questions,
+                        // so that a return finds every row in its place.
+                        picture-fits: self.height >= 320px + 5 * root.text-size;
                         return-to-report: root.report.return-focus;
                         return-to-gamepads: root.gamepads.return-focus;
                         return-to-keyboard: root.keyboard.return-focus && !root.keyboard.controls;
