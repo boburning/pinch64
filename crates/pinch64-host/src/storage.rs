@@ -584,18 +584,7 @@ fn publish_new(
         // strand an unusable card or owner record on process exit.
         Err(_) => {
             #[cfg(windows)]
-            let (stage, path) = {
-                // tempfile passes both names directly to Win32. Get the
-                // extended-length spelling of the shared directory, without
-                // following a destination link or changing either leaf.
-                // Keep the trailing separator. Win32 can strip spaces from
-                // a final component and resolve a different directory.
-                let directory = fs::canonicalize(parent(path).join(""))?;
-                (
-                    publication_child(&directory, stage)?,
-                    publication_child(&directory, path)?,
-                )
-            };
+            let (stage, path) = (publication_path(stage)?, publication_path(path)?);
             let mut staged = tempfile::TempPath::try_from_path(stage)?;
             // publish_state_file already owns cleanup on failure.
             staged.disable_cleanup(true);
@@ -605,20 +594,44 @@ fn publish_new(
 }
 
 #[cfg(windows)]
-fn publication_child(directory: &Path, file: &Path) -> io::Result<PathBuf> {
+fn publication_path(file: &Path) -> io::Result<PathBuf> {
+    use std::ffi::OsString;
+    use std::path::{Component, Prefix};
+
+    // tempfile passes names directly to Win32. Normalize the whole name
+    // before extending it. Resolving the parent separately can trim a space,
+    // and some writable volumes cannot resolve a final path by handle.
+    let absolute = std::path::absolute(file)?;
     let name = file.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    // A stream name like C:card.mpk would discard the directory on join.
-    // Also refuse a trailing separator or an ordinary name that Win32 trims.
+    // Require an ordinary file, with no stream, trailing separator or
+    // change to the leaf under Win32 normalization.
     if name.as_encoded_bytes().contains(&b':')
         || !file
             .as_os_str()
             .as_encoded_bytes()
             .ends_with(name.as_encoded_bytes())
-        || std::path::absolute(file)?.file_name() != Some(name)
+        || absolute.file_name() != Some(name)
     {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    Ok(directory.join(name))
+    let mut parts = absolute.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let mut extended = OsString::from(r"\\?\");
+    match prefix.kind() {
+        Prefix::Disk(_) => extended.push(&absolute),
+        Prefix::UNC(server, share) => {
+            extended.push(r"UNC\");
+            extended.push(server);
+            extended.push(r"\");
+            extended.push(share);
+            extended.push(parts.as_path());
+        }
+        kind if kind.is_verbatim() => return Ok(absolute),
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
+    }
+    Ok(extended.into())
 }
 
 fn publish_state_file(
@@ -964,7 +977,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn publication_requires_a_plain_windows_filename() {
-        let directory = Path::new(r"\\?\D:\saves");
         for path in [
             r"D:\saves\C:card.mpk",
             r"D:\saves\slot:card.mpk",
@@ -973,12 +985,30 @@ mod tests {
             r"D:\saves\card.mpk\",
         ] {
             assert_eq!(
-                publication_child(directory, Path::new(path))
-                    .unwrap_err()
-                    .kind(),
+                publication_path(Path::new(path)).unwrap_err().kind(),
                 io::ErrorKind::InvalidInput,
                 "{path}"
             );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn publication_preserves_complete_windows_names_without_a_directory_lookup() {
+        // Path conversion only. No drive, share or directory has to exist.
+        for (path, extended) in [
+            (r"D:\saves\..\dir \card.mpk", r"\\?\D:\dir \card.mpk"),
+            (
+                r"\\server\share\saves\card.mpk",
+                r"\\?\UNC\server\share\saves\card.mpk",
+            ),
+        ] {
+            for input in [path, extended] {
+                assert_eq!(
+                    publication_path(Path::new(input)).unwrap().as_os_str(),
+                    extended
+                );
+            }
         }
     }
 
