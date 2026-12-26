@@ -228,12 +228,12 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `together/<digest>-pak.mpk` and `together/<digest>-cheats-pak.mpk` | The same for the Controller Pak in controller 1, which a room has if the game has no save on its cartridge or is known to need one. For the latter games, a Pak that they left half-written counts as damaged too. |
 | `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
-| `gamepads-<digest>.bin` | The digital input bindings of one game, on every port, and whether it uses them instead of the shared ones. `repair_own_buttons` returns the game to the shared ones if the file is damaged or from a newer version, and keeps it as `.unusable`. |
+| `gamepads-<digest>.bin` | The digital input bindings of one game, on every port, and whether it uses them instead of the shared ones. `repair_own_buttons` returns the game to the shared ones if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `toggles.bin` | Buttons that toggle, or repeat while held, on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys, the gamepad Back shortcuts, whether a game goes on in the background, and whether rewind is on and its key. |
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
 | `display.bin` | How the player draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, television lines, whether fast flashing is softened, and whether games are drawn at double resolution. |
-| `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. `repair_own_display` returns the game to the shared ones if the file is damaged or from a newer version, and keeps it as `.unusable`. |
+| `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. `repair_own_display` returns the game to the shared ones if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `internet.txt` | The address and port that this player last hosted with over the internet: `<address>:<port outside> <port here>`. Neither is used until the player turns it on for a game. |
 | `window.bin` | Normal desktop window size and maximized preference. |
 | `recent.bin` | Paths, patch and cheat file paths, the names of the chosen cheats and SHA-256 before and after any patch of up to eight games that recently started, newest first (Slint Home). Deleting it also forgets which cheats were on, so `--cheats` starts from the file's own state; it holds no progress. |

@@ -1373,7 +1373,10 @@ impl Desktop {
             );
             match next.edit_result {
                 Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
-                    self.message = if picture {
+                    self.message = if row == Intent::PictureScope && next.display_problem.is_some()
+                    {
+                        messages.get_display_not_repaired()
+                    } else if picture {
                         messages.get_display_not_saved()
                     } else {
                         messages.get_speed_not_saved()

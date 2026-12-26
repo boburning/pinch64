@@ -318,7 +318,10 @@ impl Editor {
                         self.back(player);
                     }
                     if !changed || result != EditResult::Saved {
-                        self.view.status = edit_status(result, saved);
+                        self.view.status = match edit_status(result, saved) {
+                            Status::Unchanged if saved == Status::Repaired => Status::NotRepaired,
+                            status => status,
+                        };
                     }
                     self.dirty = true;
                 }
@@ -339,7 +342,10 @@ impl Editor {
     }
 
     fn save_warning(&self) -> bool {
-        matches!(self.view.status, Status::Unchanged | Status::Unconfirmed)
+        matches!(
+            self.view.status,
+            Status::Unchanged | Status::NotRepaired | Status::Unconfirmed
+        )
     }
 
     fn assignments_changed(&mut self, previous: Observed, now: Observed) {

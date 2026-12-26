@@ -14,7 +14,7 @@ export enum GamepadStatus {
     idle, moved, swapped, reconnected, changed, unavailable, unchanged, unconfirmed,
     bound, restored, range-saved, centered, center-cleared, release, measured, travel-cleared,
     incomplete, canceled, saving, shortcut-saved, toggles-saved, not-together,
-    own-buttons, shared-buttons, repaired,
+    own-buttons, shared-buttons, repaired, not-repaired,
 }
 // Why the buttons that the open game has for itself can't be used.
 export enum ButtonsProblem { none, damaged, newer, unreadable }
@@ -359,6 +359,7 @@ export component GamepadPanel inherits Rectangle {
             : result == GamepadStatus.own-buttons ? @tr("This game now has its own buttons, on every controller.")
             : result == GamepadStatus.shared-buttons ? @tr("This game uses the buttons for every game. Its own are kept.")
             : result == GamepadStatus.repaired ? @tr("Repaired. This game uses the buttons for every game.")
+            : result == GamepadStatus.not-repaired ? @tr("Couldn’t repair the buttons, so nothing changed. Close other Pinch64 windows, check the profile folder and try again. If that doesn’t help, end the game and open it again.")
             : result == GamepadStatus.not-together ? @tr("You can’t edit controls while you play with another player.")
             : result == GamepadStatus.toggles-saved ? @tr("Toggle and repeat buttons saved.")
             : result == GamepadStatus.restored ? @tr("Default buttons restored.")
@@ -464,7 +465,9 @@ export component GamepadPanel inherits Rectangle {
                     }
                     if root.gamepads.buttons-problem != ButtonsProblem.none
                             && (root.page == GamepadPage.controls || (root.overview && root.in-room)) : Explanation {
-                        text: root.in-room
+                        text: root.in-room && root.gamepads.buttons-problem == ButtonsProblem.unreadable
+                            ? @tr("Pinch64 couldn’t open this game’s own buttons. Using the ones for every game.")
+                            : root.in-room
                             ? @tr("Couldn’t use this game’s own buttons. Using the ones for every game. To repair them, play this game by yourself.")
                             : root.gamepads.buttons-problem == ButtonsProblem.damaged
                             ? @tr("This game’s own buttons are damaged. Using the ones for every game. Repair them to change buttons.")
@@ -534,7 +537,7 @@ export component GamepadPanel inherits Rectangle {
                 text: root.feedback();
                 color: root.gamepads.status == GamepadStatus.unconfirmed || root.gamepads.status == GamepadStatus.unchanged
                     || root.gamepads.status == GamepadStatus.changed || root.gamepads.status == GamepadStatus.unavailable
-                    || root.gamepads.status == GamepadStatus.release || root.gamepads.status == GamepadStatus.not-together || root.gamepads.status == GamepadStatus.incomplete
+                    || root.gamepads.status == GamepadStatus.release || root.gamepads.status == GamepadStatus.not-repaired || root.gamepads.status == GamepadStatus.not-together || root.gamepads.status == GamepadStatus.incomplete
                     ? Theme.error : Theme.text;
             }
             HorizontalLayout {

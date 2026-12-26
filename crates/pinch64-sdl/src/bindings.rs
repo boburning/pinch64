@@ -90,8 +90,8 @@ impl SettingsFile<'_> {
 
     /// Move a file that can't be used out of the way, so that there is none.
     /// It stays beside its old place, under a name of its own. This writes no
-    /// new bytes, so a full disk doesn't stop it, and an interruption leaves
-    /// the file under one name or the other.
+    /// new record, and an interruption leaves the file under one name or the
+    /// other.
     pub fn set_aside(
         &self,
         profile: &Path,

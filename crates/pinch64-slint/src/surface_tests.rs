@@ -1297,7 +1297,8 @@ fn gamepad_shortcuts(ui: &AppWindow) {
                 page: GamepadPage::Assignments,
                 ..ui.get_gamepads()
             });
-            let together = "Couldn’t use this game’s own buttons. Using the ones for every game. To repair them, play this game by yourself.";
+            let together =
+                "Pinch64 couldn’t open this game’s own buttons. Using the ones for every game.";
             assert!(!shown(unreadable));
             assert_eq!(shown(together), playing && !own);
             ui.set_room(room);

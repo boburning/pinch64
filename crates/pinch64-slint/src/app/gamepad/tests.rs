@@ -573,7 +573,7 @@ fn a_game_can_have_its_own_buttons() {
     // A failed one stays with the question. A repaired game has its row for
     // the scope again, even if storage couldn't confirm the change.
     for (result, status) in [
-        (EditResult::Failed, Status::Unchanged),
+        (EditResult::Failed, Status::NotRepaired),
         (EditResult::Unsynced, Status::Unconfirmed),
         (EditResult::Saved, Status::Repaired),
     ] {
