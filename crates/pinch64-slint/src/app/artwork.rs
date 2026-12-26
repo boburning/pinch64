@@ -15,7 +15,7 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use crate::PictureState;
 
 pub(super) type Game = [u8; 32];
-type Wake = Arc<dyn Fn() + Send + Sync>;
+pub(super) type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Pictures that may be added at once, one for each game.
 const ADDING: usize = 4;
@@ -41,13 +41,13 @@ impl From<Game> for Look {
 }
 
 /// One answer from a thread. A thread that failed gives none.
-struct Job<K, T> {
+pub(super) struct Job<K, T> {
     game: K,
     answer: mpsc::Receiver<T>,
 }
 
 impl<K, T: Send + 'static> Job<K, T> {
-    fn start(game: K, wake: Wake, work: impl FnOnce() -> T + Send + 'static) -> Self {
+    pub(super) fn start(game: K, wake: Wake, work: impl FnOnce() -> T + Send + 'static) -> Self {
         /// Wakes also when a decoder panics.
         struct Last(Wake);
         impl Drop for Last {
@@ -68,7 +68,7 @@ impl<K, T: Send + 'static> Job<K, T> {
     }
 
     /// None while it runs, then its answer if it has one.
-    fn ended(&self) -> Option<Option<T>> {
+    pub(super) fn ended(&self) -> Option<Option<T>> {
         match self.answer.try_recv() {
             Ok(answer) => Some(Some(answer)),
             Err(mpsc::TryRecvError::Disconnected) => Some(None),

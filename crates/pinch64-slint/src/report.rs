@@ -224,6 +224,7 @@ fn active_session(session: &mut Value, view: &Observation) {
         StateResult::OtherVersion => "OtherVersion",
         StateResult::OtherMemory => "OtherMemory",
         StateResult::Unreadable => "Unreadable",
+        StateResult::OtherGame => "OtherGame",
         StateResult::Restarted => "Restarted",
         StateResult::RestartPakBusy => "RestartPakBusy",
         StateResult::RestartFailed => "RestartFailed",

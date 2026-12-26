@@ -428,6 +428,7 @@ impl Progress {
                     StateResult::OtherVersion => PointStatus::OtherVersion,
                     StateResult::OtherMemory => PointStatus::OtherMemory,
                     StateResult::Unreadable => PointStatus::Unreadable,
+                    StateResult::OtherGame => PointStatus::OtherGame,
                     StateResult::Restarted => PointStatus::Restarted,
                     StateResult::RestartPakBusy => PointStatus::RestartPakBusy,
                     StateResult::RestartFailed if view.phase == Phase::Interrupted => {

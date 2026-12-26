@@ -108,6 +108,8 @@ pub(super) enum GameOpen {
     Drop,
     /// Chosen from the recent games or the games folder.
     Listed,
+    /// Continue on a recent game, with the digest it was played with.
+    LeftOff([u8; 32]),
     Picker(Launch),
 }
 
@@ -115,7 +117,7 @@ impl GameOpen {
     fn plan(self, awaiting_window: bool) -> (Launch, bool) {
         match self {
             Self::CommandLine => (Launch::Play, awaiting_window),
-            Self::Drop | Self::Listed => (Launch::Play, false),
+            Self::Drop | Self::Listed | Self::LeftOff(_) => (Launch::Play, false),
             Self::Picker(mode) => (mode, false),
         }
     }
@@ -432,7 +434,7 @@ impl Desktop {
             patched: None,
             add_on,
         };
-        if !matches!(source, GameOpen::Listed) {
+        if !matches!(source, GameOpen::Listed | GameOpen::LeftOff(_)) {
             game = game.settled(&self.profile);
         }
         if matches!(source, GameOpen::CommandLine) {
@@ -464,10 +466,17 @@ impl Desktop {
         let name = game_name(ui, &file_name(&path), add_on.as_ref());
         self.message = SharedString::default();
         let command_line = matches!(source, GameOpen::CommandLine);
+        let played = match source {
+            GameOpen::LeftOff(played) => Some(played),
+            _ => None,
+        };
         let (launch, wait) = source.plan(self.awaiting_window);
         let accepted = if wait {
             self.player
                 .open_during_startup(path, add_on, self.profile.clone())
+        } else if let Some(played) = played {
+            self.player
+                .open_left_off(path, add_on, self.profile.clone(), played)
         } else if let Some(add_on) = add_on {
             self.player.open_with(path, add_on, self.profile.clone())
         } else {
@@ -482,6 +491,7 @@ impl Desktop {
             // Only an ordinary start is a game to come back to.
             self.recents.opening(launch.ordinary().then_some(game));
             self.recovery = None;
+            self.going_on = played.is_some();
             self.setup.launched(launch);
             ui.set_game_name(name);
             self.ensure_timer(ui);

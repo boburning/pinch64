@@ -37,7 +37,9 @@ const SCHEMA: [u8; 32] = include!(concat!(env!("OUT_DIR"), "/snapshot_schema.rs"
 const LAYOUT: [u8; 32] = include!(concat!(env!("OUT_DIR"), "/snapshot_layout.rs"));
 const DIGEST_BYTES: usize = 32;
 const TRAILER_BYTES: usize = 4;
-const HEADER_BYTES: usize = TAG.len() + 2 * DIGEST_BYTES + 2 * (1 + DIGEST_BYTES) + 8;
+/// The tag, schema and layout, which [`build`] reads.
+pub(crate) const BUILD_BYTES: usize = TAG.len() + 2 * DIGEST_BYTES;
+const HEADER_BYTES: usize = BUILD_BYTES + 2 * (1 + DIGEST_BYTES) + 8;
 
 /// The schema digest this build writes into snapshots: SHA-256 of the
 /// core's sources and enabled features. Equal digests mean the same core

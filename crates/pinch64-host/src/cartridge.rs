@@ -667,6 +667,18 @@ fn header_digest(header: &[u8], machine: &[u8]) -> Option<[u8; 32]> {
 }
 
 impl SnapshotHeader {
+    fn hardware(byte: u8) -> Option<LaunchHardware> {
+        (byte <= 0b111).then_some(LaunchHardware {
+            expansion_pak: byte & 1 != 0,
+            is_viewer: byte & 2 != 0,
+            eeprom_mode: if byte & 4 != 0 {
+                EepromMode::Buffered
+            } else {
+                EepromMode::Timed
+            },
+        })
+    }
+
     fn encode(&self, machine: &[u8]) -> Vec<u8> {
         let mut bytes = SNAPSHOT_TAG.to_vec();
         bytes.push(
@@ -727,6 +739,25 @@ impl CartridgeSnapshot {
         Ok((snapshot, build))
     }
 
+    /// The most bytes that [`Self::written_by`] needs.
+    pub const HEAD_BYTES: usize =
+        SNAPSHOT_TAG.len() + 2 + 3 * 4 + 1 + 32 + 8 + 32 + Snapshot::HEAD_BYTES;
+
+    /// Which core build wrote a checkpoint whose bytes start like these, and
+    /// for which hardware, if this build can read its layout.
+    /// [`Self::from_any_build`] checks everything else.
+    pub fn written_by(head: &[u8]) -> Option<(SnapshotBuild, LaunchHardware)> {
+        let rest = head.strip_prefix(SNAPSHOT_TAG)?;
+        let (&[hardware, rendered], rest) = rest.split_first_chunk::<2>()?;
+        let hardware = SnapshotHeader::hardware(hardware)?;
+        let rest = rest.get(if rendered == 0 { 0 } else { 3 * 4 }..)?;
+        let (&cheats, rest) = rest.split_first()?;
+        let digest = if cheats & 1 == 0 { 0 } else { 32 };
+        // Then the length and the digest of this header.
+        let build = Snapshot::build(rest.get(digest + 8 + 32..)?).ok()?;
+        Some((build, hardware))
+    }
+
     fn decode(
         bytes: &[u8],
         session: &CartridgeSession,
@@ -738,18 +769,8 @@ impl CartridgeSnapshot {
         let (&[hardware, rendered], rest) = rest
             .split_first_chunk::<2>()
             .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
-        if hardware > 0b111 {
-            return Err(RestoreError::State(SnapshotError::InvalidState));
-        }
-        let hardware = LaunchHardware {
-            expansion_pak: hardware & 1 != 0,
-            is_viewer: hardware & 2 != 0,
-            eeprom_mode: if hardware & 4 != 0 {
-                EepromMode::Buffered
-            } else {
-                EepromMode::Timed
-            },
-        };
+        let hardware = SnapshotHeader::hardware(hardware)
+            .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
         // Before the core's bytes, whose RDRAM size would also differ.
         if hardware != session.hardware {
             return Err(RestoreError::OtherHardware);
