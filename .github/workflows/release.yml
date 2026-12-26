@@ -39,7 +39,7 @@ jobs:
   plan:
     name: Choose the tag and check the release gates
     if: github.repository == 'boburning/pinch64'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 50
     permissions:
       contents: read
@@ -189,7 +189,7 @@ jobs:
     name: Build and check the Linux x64 core
     needs: plan
     if: needs.plan.outputs.build == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - name: Check out the release commit and renderer
@@ -256,7 +256,7 @@ jobs:
   publish:
     name: Publish ${{ needs.plan.outputs.tag }} from ${{ needs.plan.outputs.commit }}
     needs: [plan, linux, windows, player-linux, player-windows]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       actions: write

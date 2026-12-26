@@ -35,7 +35,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       native: ${{ steps.scope.outputs.native }}
@@ -71,7 +71,7 @@ jobs:
 
   checks:
     name: Repository checks
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - name: Check out the tested source
@@ -167,7 +167,7 @@ jobs:
 
   lint:
     name: Lint and libretro checks
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs: scope
     if: needs.scope.outputs.native != 'false'
     # The desktop adapter builds SDL 3 from source with CMake, and pinch64-rdp
@@ -238,7 +238,7 @@ jobs:
 
   tests:
     name: Tests
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs: scope
     if: needs.scope.outputs.native != 'false'
     # The desktop adapter builds SDL 3 from source with CMake, and pinch64-rdp
@@ -310,7 +310,7 @@ jobs:
 
   rendered:
     name: Rendered checks
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs: scope
     if: needs.scope.outputs.native != 'false'
     # The desktop adapter builds SDL 3 from source with CMake, and pinch64-rdp
@@ -436,7 +436,7 @@ jobs:
     # GitHub's standard Arm64 runner, free for public repositories. The
     # generated CPU and RSP code runs on a physical Arm64 CPU here; the
     # other jobs only run x86-64 code.
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     needs: scope
     if: needs.scope.outputs.native != 'false'
     timeout-minutes: 20
@@ -545,7 +545,7 @@ jobs:
     # Report on every run, including after a failure or cancellation above.
     if: always()
     needs: [scope, checks, lint, tests, rendered, arm64, windows]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Require every check
