@@ -2737,31 +2737,26 @@ fn quick_state_keys_and_notice() {
     ui.set_keyboard(guide.clone());
     settle();
     assert!(ui.get_showing_controls());
-    assert!(shown(
-        &ui,
-        "Press F2 to quick save or F1 to quick load. A quick save replaces the state in the current slot without asking. F3 goes to the next slot, and to the previous one with Shift."
-    ));
+    // The guide has these below the game keys, in this order.
     for line in [
         "F11 or Alt+Enter switches fullscreen.",
+        "Press F2 to quick save or F1 to quick load. A quick save replaces the state in the current slot without asking. F3 goes to the next slot, and to the previous one with Shift.",
+        "To quick save or load during frame advance or while running until a Pak change, pause first.",
+        "Press F5 for quieter, F6 for louder or F4 to mute. Only this computer’s sound changes.",
         "Hold Left with the stick keys to tilt the stick only half way, for example to walk.",
+        "Press F9 to hold the game, then F9 for each video field. Saves still apply. Pause and choose Resume to play normally. Frame advance is unavailable while running until a Pak change.",
         "Hold Tab to fast-forward or F8 for slow motion. Press Shift with either key to toggle it.",
         "Hold ` to go back through the last 30 seconds. Turn on Rewind in the pause menu first. It uses up to about 400 MB of memory. It never goes back past a save the game has made.",
         "Hold F7 as the GameShark button. Only cheats made for that button use it.",
     ] {
+        for _ in 0..8 {
+            if shown(&ui, line) {
+                break;
+            }
+            tap(Key::DownArrow);
+        }
         assert!(shown(&ui, line), "{line}");
     }
-    assert!(shown(
-        &ui,
-        "To quick save or load during frame advance or while running until a Pak change, pause first."
-    ));
-    assert!(shown(
-        &ui,
-        "Press F9 to hold the game, then F9 for each video field. Saves still apply. Pause and choose Resume to play normally. Frame advance is unavailable while running until a Pak change."
-    ));
-    assert!(shown(
-        &ui,
-        "Press F5 for quieter, F6 for louder or F4 to mute. Only this computer’s sound changes."
-    ));
     assert_eq!(tap(Key::F2), []);
     assert_eq!(tap(Key::F1), []);
     assert_eq!(tap(Key::F10), []);

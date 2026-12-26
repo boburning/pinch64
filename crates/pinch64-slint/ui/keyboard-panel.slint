@@ -33,6 +33,9 @@ global Bindings {
         @tr("Mute"), @tr("Quieter"), @tr("Louder"),
         @tr("Rewind"),
     ];
+    // The game keys, which come first in `names`, in the guide's order: two
+    // to a line, so each pair belongs together.
+    out property <[int]> guide: [8, 9, 12, 17, 0, 1, 3, 2, 13, 14, 15, 16, 10, 11, 4, 5, 6, 7, 18];
     pure public function key-name(key: string) -> string {
         return key == "<" ? @tr("Left") : key == ">" ? @tr("Right")
             : key == "v" ? @tr("Down") : key == "^" ? @tr("Up")
@@ -87,6 +90,22 @@ export component ControlsPanel inherits FocusScope {
                 alignment: start;
                 spacing: 10px;
                 GuideText { text: @tr("Use Up and Down to scroll. Esc goes back."); color: Theme.secondary; }
+                GuideText { text: @tr("Keyboard · Controller 1"); font-weight: 700; }
+                for line in ceil(Bindings.guide.length / 2) : FlexboxLayout {
+                    // Large text needs the whole width for each key.
+                    private property <bool> pairs: guide.width >= 24rem;
+                    flex-direction: self.pairs ? Theme.row : FlexboxLayoutDirection.column;
+                    flex-wrap: no-wrap;
+                    spacing: 10px;
+                    for place in min(2, Bindings.guide.length - line * 2) : GuideText {
+                        property <int> index: Bindings.guide[line * 2 + place];
+                        width: pairs ? (guide.width - 10px) / 2 : guide.width;
+                        text: Bindings.row(Bindings.names[self.index], root.keyboard.keys[self.index]);
+                    }
+                }
+                GuideText { text: @tr("Focus the picture to play. Game keys, Tab and punctuation use physical US keyboard positions. Use function keys by name. Change bindings in Keyboard while paused."); }
+                GuideText { text: @tr("Gamepad"); font-weight: 700; }
+                GuideText { text: @tr("By default, the left stick is the N64 stick and the right stick presses the C buttons. The bottom face button is A, the left face button is B, the left trigger is Z, and the bumpers are L and R. The Start button, called Menu or + on some gamepads, is Start, and the D-pad is the D-pad. Change them under Gamepads… while paused."); }
                 GuideText { text: @tr("During play or on the first page of the pause menu"); font-weight: 700; }
                 GuideText { text: @tr("{} or Alt+Enter switches fullscreen.", root.keyboard.keys[25]); }
                 GuideText { text: @tr("Press {} to quick save or {} to quick load. A quick save replaces the state in the current slot without asking. {} goes to the next slot, and to the previous one with Shift.", root.keyboard.keys[21], root.keyboard.keys[22], root.keyboard.keys[27]); }
@@ -100,16 +119,16 @@ export component ControlsPanel inherits FocusScope {
                 GuideText { text: @tr("Hold {} to fast-forward or {} for slow motion. Press Shift with either key to toggle it.", root.keyboard.keys[19], root.keyboard.keys[20]); }
                 GuideText { text: @tr("Hold {} to go back through the last 30 seconds. Turn on Rewind in the pause menu first. It uses up to about 400 MB of memory. It never goes back past a save the game has made.", root.keyboard.keys[31]); }
                 GuideText { text: @tr("Hold {} as the GameShark button. Only cheats made for that button use it.", root.keyboard.keys[26]); }
-                GuideText { text: @tr("Gamepad 1"); font-weight: 700; }
+                GuideText { text: @tr("Shortcuts on gamepad 1"); font-weight: 700; }
                 GuideText { text: @tr("Tap Back to pause. By default, hold Back, then press the right trigger to fast-forward or the left trigger for slow motion. Hold Back and press the right bumper to quick save, the left bumper to quick load, the left face button to change the state slot, or the top face button for a screenshot. Hold Back, then hold the right face button as the GameShark button or left on the D-pad to rewind. These are the defaults; the current shortcuts are under Gamepads… › Controller 1 controls while paused."); }
                 GuideText { text: @tr("In the pause menu, move with the D-pad and choose with the bottom face button. Back returns."); }
                 GuideText { text: @tr("Home and menus"); font-weight: 700; }
                 GuideText { text: @tr("On Home, Ctrl+O opens a game and Ctrl+Q quits. In a list of games, use Up and Down to select a game and Enter to open it."); }
                 GuideText { text: @tr("Tab and Shift+Tab move between menu controls, and on Home and the pause menu Down and Up do too. Press Enter to choose. Esc goes back or cancels. On the pause menu, Esc resumes when available."); }
-                GuideText { text: @tr("Keyboard · Controller 1"); font-weight: 700; }
-                GuideText { text: @tr("Focus the picture to play. Game keys, Tab and punctuation use physical US keyboard positions. Use function keys by name. Change bindings in Keyboard while paused."); }
-                for name[index] in Bindings.names : GuideText {
-                    text: Bindings.row(name, root.keyboard.keys[index]);
+                GuideText { text: @tr("Shortcut keys"); font-weight: 700; }
+                for place in Bindings.names.length - Bindings.guide.length : GuideText {
+                    property <int> index: Bindings.guide.length + place;
+                    text: Bindings.row(Bindings.names[self.index], root.keyboard.keys[self.index]);
                 }
             }
         }
