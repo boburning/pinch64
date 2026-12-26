@@ -814,6 +814,9 @@ class ContextAndClaims(unittest.TestCase):
         result = work.request_status(api, 1, "review", wait_seconds=0)
         self.assertEqual(result["result"], "acknowledged")
         self.assertEqual(result["event_id"], 400)
+        self.assertEqual(result["receipt"]["comment_id"], 90)
+        self.assertEqual(result["receipt"]["acknowledged_through"], 400)
+        self.assertNotIn("comment_body", result["receipt"])
         api = API()
         def superseded(target):
             target.comments.append(bot_receipt())

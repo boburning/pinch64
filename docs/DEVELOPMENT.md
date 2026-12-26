@@ -409,6 +409,8 @@ multiple records for the same session need inspection.
 Editing it requires `--comment-id` and `--expected-comment-sha`
 from a fresh read; `--state paused` also requires `--next-check` in UTC.
 `request-status` requests a Project move through the status-label route.
+On acknowledgement, `receipt` includes the parsed fields and `comment_id`.
+Read the original comment by ID if you need its full text.
 `finish --example` prints the temporary JSON input shape for an explicit
 disposition. Fill it with current criteria and evidence, then run
 `finish ISSUE --receipt-file PATH` to preview; `--apply` records the disposition
