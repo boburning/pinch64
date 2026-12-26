@@ -104,6 +104,32 @@ Content SHA-256 `2080482d973c0f97e6637e266678dd40470c727f70ff8242fb44fd8bba5e8ed
   that ends there leaves a card that Auto refuses, so restoring an earlier
   one must accept it as the card to replace.
 
+## Games with a cartridge save
+
+- **Rumble is not safe for every game.** On `fa735fb8`, headless, reference
+  CPU, 8 MiB, with a Rumble Pak in port 1 and scripted input for 1,800
+  fields, no image of 98 US retail games with a cartridge save halted, and 95
+  went on past startup. Two games stop at a Pak error (header IDs `NBC` and
+  `NCU`), and one never shows a picture (`NKI`). All three start with an
+  empty slot.
+- **Known rumble.** Auto uses the header IDs that ares v134 marks with both a
+  save chip and a Rumble Pak
+  ([table](../crates/pinch64-host/src/rumble_games.rs)). None of the three
+  above is among them. 35 Japanese and European images from the table also
+  went on with a Rumble Pak, for 1,200 fields. The Mupen64Plus game database agrees for each of the
+  titles that match by name, about 100. An ID outside the table leaves the
+  slot empty.
+- **Progress on the Pak.** 58 retail games with a cartridge save can also use
+  a Controller Pak according to that ares file. Started with an empty slot, 11 of
+  them say that they can't save without one, and some do so with a Rumble Pak
+  too. The save chip then holds
+  only smaller data. Auto treats them as games with no save and gives them a
+  Controller Pak: `NCR`, `NDQ`, `NGC`, `NGT`, `NMG`, `NMR`, `NP2`, `NP4`,
+  `NRA`, `NS3` and `NWQ`. A game that loses only extras, such as ghosts, isn't
+  listed. A game that says so later than 1,500 fields in would be missed.
+- **Scope.** A header ID covers every release and patch that keeps it, so this
+  is no recommendation for an exact image.
+
 ## Controller accessory recommendations
 
 The shared host resolver embeds [controller accessory recommendations
@@ -113,8 +139,11 @@ save card only on a safely bound storage path. Apply an optional Rumble Pak
 to a present standard controller with an unassigned Auto
 slot. Honor explicit choices and existing media assignments first. For an
 unknown digest, give port 1 a Controller Pak if [the game has no save on a
-cartridge](#games-with-no-cartridge-save) or disk, and leave the other
-unassigned Auto slots empty. Host vibration is a separate output route.
+cartridge](#games-with-no-cartridge-save) or disk, or [can't save its progress
+there](#games-with-a-cartridge-save). If it has one, give port 1 a
+Rumble Pak only when its header ID is [known to use
+one](#games-with-a-cartridge-save). Leave the other unassigned Auto slots
+empty. Host vibration is a separate output route.
 Content SHA-256 `e964d53ff5d4c0d20d6951e402abc4520f4a9ded3da74c9d9e49f7501356784c`.
 
 ### VoidStrider64 v0.6a rumble

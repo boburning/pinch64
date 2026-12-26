@@ -489,6 +489,11 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   `CartridgeImage::has_joybus_clock` cites the one RTC board, `NAF`, from the same file. Boards marked Unknown
   for FlashRAM use the Matsushita model. An `ED` declaration takes
   precedence and selects Matsushita for FlashRAM.
+  `crates/pinch64-host/src/rumble_games.rs` holds the header IDs of games
+  with a save chip and a Rumble Pak from
+  [the same ares file at v134](https://github.com/ares-emulator/ares/blob/v134/mia/medium/nintendo-64.cpp)
+  (SHA-256 `37bd9096162e25f22ea6a88f8300cec57cd7cceb738c7d54b8dee7a370bab9f5`),
+  with its ISC notice.
   The paraLLEl-RDP submodule and its build-time patch are outside cargo-deny's
   scan. See [paraLLEl-RDP integration](#parallel-rdp-integration).
 

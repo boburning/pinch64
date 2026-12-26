@@ -21,9 +21,10 @@ use pinch64_host::cheats::{CheatFile, Cheats, LineError};
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::save_migration::Profile;
 use pinch64_host::{
-    ButtonLatch, ButtonRepeat, CapabilityFailure, CartridgeField, CartridgeSession, DeviceProfile,
-    LaunchHardware, LaunchPlan, PaceDecision, Pacer, PakNote, PakSpace, PendingScanout, RdpDevice,
-    RdpError, RenderScale, Renderer, WorkBudget, pace_for, pak_directory,
+    AutoPakGame, ButtonLatch, ButtonRepeat, CapabilityFailure, CartridgeField, CartridgeSession,
+    DeviceProfile, LaunchHardware, LaunchPlan, PaceDecision, Pacer, PakNote, PakSpace,
+    PendingScanout, RdpDevice, RdpError, RenderScale, Renderer, WorkBudget, pace_for,
+    pak_directory,
 };
 use pinch64_room::Code as RoomCode;
 use pinch64_sdl::display::Settings as DisplaySettings;
@@ -154,6 +155,8 @@ pub enum StateResult {
     Recovered,
     ProtectControllerPak,
     DifferentPaks,
+    /// The same Paks would do, once controller 1's is out, as it was then.
+    TakePakOut,
     /// The kept state is from another build of the emulation core.
     OtherVersion,
     /// The kept state was saved with other launch hardware.
@@ -1053,6 +1056,7 @@ struct Output {
     expansion_active: bool,
     expansion_conflict: bool,
     save_board: Option<SaveBoard>,
+    auto_pak_game: AutoPakGame,
     active_presence: [Presence; gamepad::PORTS],
     game_ports: Option<GamePorts>,
     game_ports_uncertain: bool,
@@ -2628,8 +2632,7 @@ impl Player {
             };
             let recommendations = pinch64_host::AutoPak::for_cartridge(output.save_digest);
             let automatic =
-                pinch64_host::AutoPak::at_launch(output.save_digest, output.save_board.is_some())
-                    .map(PakChoice::automatic);
+                pinch64_host::AutoPak::at_launch(output.auto_pak_game).map(PakChoice::automatic);
             let (next_ports, next_card_conflict) = if output.phase == Phase::Paused
                 && output.game_ports.is_some()
                 && !output.game_ports_uncertain
@@ -3842,8 +3845,7 @@ impl Active {
             request.requested_paks,
             request.session_paks,
             game_ports,
-            pinch64_host::AutoPak::at_launch(image.sha256(), image.save_capacity().is_some())
-                .map(PakChoice::automatic),
+            pinch64_host::AutoPak::at_launch((&image).into()).map(PakChoice::automatic),
         );
         // A damaged title file can hide a binding to a different card.
         // Never expose the profile card to guest writes by fallback alone.
@@ -4132,10 +4134,12 @@ impl Active {
         }
     }
 
-    /// When the game ended last, if it can go on from there now.
+    /// When the game ended last, if it can go on from there now or once
+    /// controller 1's Pak is out. Auto may have put one in since.
     fn continues_from(&self) -> Option<Arc<str>> {
         let (at, state) = self.left_off.as_ref()?;
-        (!self.save_blocked && self.refusal(state).is_none()).then(|| at.clone())
+        let offered = matches!(self.refusal(state), None | Some(StateResult::TakePakOut));
+        (!self.save_blocked && offered).then(|| at.clone())
     }
 
     fn continue_game(&mut self) -> StateResult {
@@ -4199,8 +4203,8 @@ impl Active {
         {
             return Some(StateResult::ProtectProgress);
         }
-        if *mounted != Mounted::new(&self.session, &self.progress) {
-            return Some(StateResult::DifferentPaks);
+        if let Err(refused) = mounted.fits(Mounted::new(&self.session, &self.progress)) {
+            return Some(refused);
         }
         // A Game Boy cartridge's RAM is progress, and so is its timer,
         // which matches only at the same guest tick.
@@ -4855,12 +4859,14 @@ fn run(
                 };
                 let mut digest = [0; 32];
                 let mut board = None;
+                let mut auto_pak_game = AutoPakGame::default();
                 let mut renderer_refusal = None;
                 let result = prepared.and_then(|(request, image)| {
                     if exchange.cancel_open.load(Ordering::Relaxed) {
                         return Err(Problem::None);
                     }
                     digest = image.sha256();
+                    auto_pak_game = AutoPakGame::from(&image);
                     // Resolve the normalized image before opening progress.
                     // Keep the board available even if loading needs recovery.
                     let plan = LaunchHardware::for_play(
@@ -4899,6 +4905,7 @@ fn run(
                         output.expansion_conflict = usage.required() && !output.expansion_active;
                         output.save_digest = session.session.cartridge_sha256();
                         output.save_board = board;
+                        output.auto_pak_game = auto_pak_game;
                         output.installed_paks = PakChoice::installed(&session.session);
                         output.game_card_available = session.progress.game_card_available();
                         output.cards = session.progress.cards();
@@ -4925,6 +4932,7 @@ fn run(
                         if matches!(problem, Problem::UnmatchedSave | Problem::SaveSize) {
                             output.save_digest = digest;
                             output.save_board = board;
+                            output.auto_pak_game = auto_pak_game;
                         }
                         output.problem = problem;
                         output.renderer_refusal = renderer_refusal;
@@ -5675,7 +5683,7 @@ mod tests {
         // A game without a save gets its own card too. Nobody has verified
         // that it needs one, so an explicit choice of another Pak is no fault.
         assert!(
-            pinch64_host::AutoPak::at_launch([0; 32], false).map(PakChoice::automatic)
+            pinch64_host::AutoPak::at_launch(AutoPakGame::default()).map(PakChoice::automatic)
                 == recommendations.map(PakChoice::automatic)
         );
         let mut output = Output::default();

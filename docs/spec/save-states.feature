@@ -88,6 +88,19 @@ Feature: Save and load the exact point of a game
         | the state file was damaged                           |
 
     @implemented @edge
+    Scenario Outline: Take the Pak out to go back to a point without one
+      Given I saved a state and ended the game with no Pak in controller 1
+      And controller 1 has a <pak> now
+      When I choose <way>
+      Then the player says to remove the Pak from controller 1
+      And <way> works once I have removed it
+
+      Examples:
+        | pak            | way                         |
+        | Rumble Pak     | "Load state"                |
+        | Controller Pak | "Continue where you left off" |
+
+    @implemented @edge
     Scenario: A refused quick load stays paused
       Given a quick load during play is refused
       Then "Game progress…" shows the reason

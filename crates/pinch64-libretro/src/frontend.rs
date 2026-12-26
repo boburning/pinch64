@@ -633,8 +633,8 @@ enum PakRequest {
 }
 
 impl PakRequest {
-    fn resolve(requests: [Self; PORTS], digest: [u8; 32], has_save: bool) -> [PakChoice; PORTS] {
-        let automatic = host::AutoPak::at_launch(digest, has_save);
+    fn resolve(requests: [Self; PORTS], game: host::AutoPakGame) -> [PakChoice; PORTS] {
+        let automatic = host::AutoPak::at_launch(game);
         std::array::from_fn(|port| match requests[port] {
             Self::Manual(choice) => choice,
             Self::LegacyMemory => PakChoice::Memory,
@@ -662,11 +662,11 @@ impl PakRequest {
                 continue;
             }
             let reason = match choices[port] {
-                PakChoice::Rumble => "optional Rumble Pak verified for this revision",
+                PakChoice::Rumble => "the game can use a Rumble Pak",
                 PakChoice::Empty if auto_cards[port] => {
                     "unverified Controller Pak, leaving slot empty"
                 }
-                PakChoice::Empty => "no verified Pak recommendation, leaving slot empty",
+                PakChoice::Empty => "no recommendation, leaving slot empty",
                 PakChoice::Memory => "Controller Pak for saving",
                 PakChoice::Transfer | PakChoice::EmptyTransfer | PakChoice::Bio(_) => continue,
             };
@@ -993,6 +993,8 @@ pub(crate) struct Cartridge {
     // Keep the boot recommendation separate from effective slots. The
     // frontend can finish loading SRAM after a pre-run reset or snapshot.
     auto_cards: [bool; PORTS],
+    /// What Auto chooses from, at load and at every reset.
+    auto_pak_game: host::AutoPakGame,
     card_warning: Option<(usize, &'static CStr)>,
     /// Effective slots, independent of requested options during a swap.
     pak: [PakChoice; PORTS],
@@ -1121,6 +1123,7 @@ impl Cartridge {
             protect_saves,
             started: false,
             auto_cards: [false; PORTS],
+            auto_pak_game: Default::default(),
             card_warning: None,
             busy_at_restore: (0, 0),
             pak,
@@ -2373,11 +2376,7 @@ pub unsafe extern "C" fn retro_reset() {
                 // Autosave may read frontend memory here. Any restored
                 // progress still awaiting publication must wait for retro_run.
                 // A new Pak choice applies here, as with the console off.
-                let choices = PakRequest::resolve(
-                    requests,
-                    cartridge.session.cartridge_sha256(),
-                    cartridge.disks.is_some() || cartridge.session.save().is_some(),
-                );
+                let choices = PakRequest::resolve(requests, cartridge.auto_pak_game);
                 cartridge.select_auto_cards(requests, choices);
                 cartridge.reset(choices);
                 cartridge.refresh_system_memory();
@@ -3818,12 +3817,13 @@ fn load(
             (None, Some((_, _, media))) => media.names().image().sha256(),
             (None, None) => unreachable!("a disk-only load has a disk"),
         };
+        let mut auto_pak_game = image
+            .as_ref()
+            .map_or_else(Default::default, host::AutoPakGame::from);
+        auto_pak_game.sha256 = identity;
         // A 64DD game can save on its disk.
-        let has_save = drive.is_some()
-            || image
-                .as_ref()
-                .is_some_and(|image| image.save_capacity().is_some());
-        let mut choice = PakRequest::resolve(requests, identity, has_save);
+        auto_pak_game.has_save |= drive.is_some();
+        let mut choice = PakRequest::resolve(requests, auto_pak_game);
         for (choice, game_boy) in choice.iter_mut().zip(&game_boy) {
             if game_boy.is_some() {
                 *choice = PakChoice::Transfer;
@@ -4017,6 +4017,7 @@ fn load(
                 }
                 cartridge.gameshark = gameshark;
                 cartridge.stick_deadzone = StickDeadZone::current();
+                cartridge.auto_pak_game = auto_pak_game;
                 cartridge.select_auto_cards(requests, choice);
                 // With the frontend's Vulkan context, the renderer arrives
                 // at its context reset.
@@ -4402,6 +4403,14 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    fn saving_game(sha256: [u8; 32]) -> host::AutoPakGame {
+        host::AutoPakGame {
+            sha256,
+            has_save: true,
+            uses_rumble: false,
+        }
+    }
+
     #[test]
     fn auto_resolves_each_port_without_replacing_manual_choices() {
         use PakChoice::{Empty, Memory, Rumble};
@@ -4411,27 +4420,39 @@ mod tests {
             std::array::from_fn(|i| u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap());
         let requests = [Manual(Memory), Auto, Manual(Empty), Auto];
         assert_eq!(
-            PakRequest::resolve(requests, sha256, true),
+            PakRequest::resolve(requests, saving_game(sha256)),
             [Memory, Rumble, Empty, Rumble]
         );
         assert_eq!(
-            PakRequest::resolve(requests, [0; 32], true),
+            PakRequest::resolve(requests, saving_game([0; 32])),
             [Memory, Empty, Empty, Empty]
         );
     }
 
     #[test]
-    fn auto_gives_a_game_without_a_save_a_card_in_port_one() {
+    fn auto_gives_an_unlisted_game_the_pak_it_can_use_in_port_one() {
         use PakChoice::{Empty, Memory, Rumble};
         use PakRequest::{Auto, Manual};
-        let resolve = |requests, has_save| PakRequest::resolve(requests, [0; 32], has_save);
-        assert_eq!(resolve([Auto; PORTS], false), [Memory, Empty, Empty, Empty]);
-        assert_eq!(resolve([Auto; PORTS], true), [Empty; PORTS]);
-        for choice in [Empty, Rumble] {
+        let rumble = host::AutoPakGame {
+            uses_rumble: true,
+            ..saving_game([0; 32])
+        };
+        let games = [
+            (host::AutoPakGame::default(), Memory),
+            (saving_game([0; 32]), Empty),
+            (rumble, Rumble),
+        ];
+        for (game, automatic) in games {
             assert_eq!(
-                resolve([Manual(choice), Auto, Auto, Auto], false),
-                [choice, Empty, Empty, Empty]
+                PakRequest::resolve([Auto; PORTS], game),
+                [automatic, Empty, Empty, Empty]
             );
+            for choice in [Empty, Memory, Rumble] {
+                assert_eq!(
+                    PakRequest::resolve([Manual(choice), Auto, Auto, Auto], game),
+                    [choice, Empty, Empty, Empty]
+                );
+            }
         }
     }
 
@@ -4443,18 +4464,21 @@ mod tests {
         let mut sha256 =
             std::array::from_fn(|i| u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap());
         assert_eq!(
-            PakRequest::resolve([Auto; PORTS], sha256, true),
+            PakRequest::resolve([Auto; PORTS], saving_game(sha256)),
             [Memory, Empty, Empty, Empty]
         );
         for choice in [Empty, Rumble] {
             assert_eq!(
-                PakRequest::resolve([Manual(choice), Auto, Manual(Memory), Auto], sha256, true),
+                PakRequest::resolve(
+                    [Manual(choice), Auto, Manual(Memory), Auto],
+                    saving_game(sha256)
+                ),
                 [choice, Empty, Memory, Empty]
             );
         }
         sha256[31] ^= 1;
         assert_eq!(
-            PakRequest::resolve([Auto; PORTS], sha256, true),
+            PakRequest::resolve([Auto; PORTS], saving_game(sha256)),
             [Empty; PORTS]
         );
     }
@@ -4471,14 +4495,14 @@ mod tests {
         unsafe { retro_set_environment(Some(plain_environment)) };
         let legacy = std::array::from_fn(PakRequest::current);
         assert_eq!(
-            PakRequest::resolve(legacy, sha256, true),
+            PakRequest::resolve(legacy, saving_game(sha256)),
             [Memory, Empty, Empty, Empty]
         );
         assert!(legacy[0].protects_card(sha256));
         assert!(!Manual(Memory).protects_card(sha256));
         sha256[31] ^= 1;
         assert_eq!(
-            PakRequest::resolve(legacy, sha256, true),
+            PakRequest::resolve(legacy, saving_game(sha256)),
             [Memory, Empty, Empty, Empty]
         );
         assert!(!legacy[0].protects_card(sha256));
@@ -4493,7 +4517,13 @@ mod tests {
             std::array::from_fn(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap());
         for request in [Auto, LegacyMemory] {
             assert_eq!(
-                PakRequest::resolve([request, Auto, Auto, Auto], digest, false),
+                PakRequest::resolve(
+                    [request, Auto, Auto, Auto],
+                    host::AutoPakGame {
+                        sha256: digest,
+                        ..Default::default()
+                    }
+                ),
                 [Memory, Empty, Empty, Empty]
             );
             assert!(request.protects_card(digest));
@@ -4501,7 +4531,13 @@ mod tests {
         for choice in [Memory, Empty, Rumble] {
             let manual = Manual(choice);
             assert_eq!(
-                PakRequest::resolve([manual, Auto, Auto, Auto], digest, false),
+                PakRequest::resolve(
+                    [manual, Auto, Auto, Auto],
+                    host::AutoPakGame {
+                        sha256: digest,
+                        ..Default::default()
+                    }
+                ),
                 [choice, Empty, Empty, Empty]
             );
             assert!(!manual.protects_card(digest));

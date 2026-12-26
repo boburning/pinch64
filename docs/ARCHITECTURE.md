@@ -6779,9 +6779,12 @@ For each unresolved Auto choice, use this order within the feasible candidates.
    backward-compatible Expansion Pak machine, as the owner decided on
    December 13, 2026 (the base machine where software declares the Pak
    unused) and the ordinary controller. If the game has no save on a
-   cartridge or disk, put its own Controller Pak in port 1, since a game
-   that keeps progress then has nowhere else for it. Leave the other
-   unassigned slots empty where no verified need applies. Allow manual selection and documented software-declared
+   cartridge or disk, or is known not to keep its progress there, put its own
+   Controller Pak in port 1, since a game that keeps progress then has nowhere
+   else for it. Otherwise put a Rumble
+   Pak there only if the header ID is on the list of games that use one. Some
+   others stop at a Pak they don't know. Leave the other unassigned slots
+   empty where no verified need applies. Allow manual selection and documented software-declared
    homebrew configuration within its validated scope. Rejecting a malformed
    image or unsupported boot path remains a loader or machine decision.
 

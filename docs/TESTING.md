@@ -4391,6 +4391,15 @@ curl -fLo /tmp/nintendo-64.cpp https://raw.githubusercontent.com/ares-emulator/a
 python3 -I tools/catalog/save_boards.py /tmp/nintendo-64.cpp
 ```
 
+The [Rumble Pak game table](../crates/pinch64-host/src/rumble_games.rs) is
+taken from the same file at ares v134. Its script works the same way. Review
+the conditions of the multi-line IDs in `uses_rumble` by hand.
+
+```sh
+curl -fLo /tmp/nintendo-64-v134.cpp https://raw.githubusercontent.com/ares-emulator/ares/v134/mia/medium/nintendo-64.cpp
+python3 -I tools/catalog/rumble_games.py /tmp/nintendo-64-v134.cpp
+```
+
 The memory requirements and controller accessory recommendations in
 [`pinch64-host/src/cartridge.rs`](../crates/pinch64-host/src/cartridge.rs)
 have one cleared record each in
