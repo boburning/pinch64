@@ -397,7 +397,8 @@ after any patch, and from the game's cheats folder if it was played with cheats.
 `can_go_on` says, by the same digest, whether to offer that point while no game
 is open. It reads only the head of the state and compares file times, so it
 finds a state of another layout and newer progress, but not damage or other
-Paks. `Player::open_left_off` checks everything: it opens the game, compares its
+Paks. A state with a Game Boy cartridge or a buffered EEPROM is never offered.
+`Player::open_left_off` checks everything: it opens the game, compares its
 digest with the one offered, and restores the point before the first request
 runs. The session starts paused either way. `state_result` says `Loaded`, or why
 the game is at its beginning instead, and then nothing in the profile changed.

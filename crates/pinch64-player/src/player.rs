@@ -3703,7 +3703,46 @@ struct Opened {
     cheats: Option<Arc<GameCheats>>,
 }
 
+/// What came of [`Start::LeftOff`].
+struct WentOn {
+    result: StateResult,
+    halted: bool,
+    undo_load: UndoLoad,
+    /// Of the cards in the game before it went on. They are checked when a
+    /// game opens, and the game is past that now.
+    card_risk: CardRisk,
+}
+
+impl WentOn {
+    fn publish(self, output: &mut Output) {
+        output.finish_state_action(self.result, self.halted);
+        output.undo_load = self.undo_load;
+        // Each look at the cards from here keeps it for as long as it stands.
+        output.card_risk = self.card_risk;
+    }
+}
+
 impl Opened {
+    /// Go on from where the game ended last, if it starts there.
+    fn go_on(&mut self, start: &Start) -> Option<WentOn> {
+        let Start::LeftOff(played) = start else {
+            return None;
+        };
+        let active = &mut self.active;
+        let new = Output {
+            save_digest: active.session.cartridge_sha256(),
+            cards: active.progress.cards(),
+            ..Output::default()
+        };
+        let card_risk = new.card_at_risk(&active.session, None);
+        Some(WentOn {
+            result: active.go_on(*played),
+            halted: active.session.halted().is_some(),
+            undo_load: active.undo_load,
+            card_risk,
+        })
+    }
+
     fn publish(self, output: &mut Output) -> Active {
         output.game_ports = self.game_ports;
         output.game_ports_uncertain = false;
@@ -4376,6 +4415,29 @@ impl Active {
         }
     }
 
+    /// Start playing, or wait on the pause menu if the player asked for that
+    /// or has something to see there first.
+    fn begin(&mut self, start: &Start, went_on: Option<WentOn>, output: &mut Output) {
+        // Publish the mounted media before the worker can run a field.
+        // A later pause request could race a save during startup.
+        if matches!(start, Start::Paused)
+            || went_on.is_some()
+            || output.card_at_risk(&self.session, None) != CardRisk::None
+        {
+            output.inspect_progress(&self.session, None);
+            output.retire_frame(&self.session);
+            output.phase = Phase::Paused;
+        } else {
+            // Time spent waiting for the device is not guest lag.
+            self.pacer = Pacer::new(60.0);
+            self.repaying = false;
+            output.phase = Phase::Playing;
+        }
+        if let Some(went_on) = went_on {
+            went_on.publish(output);
+        }
+    }
+
     // A close request can arrive mid-field. Check the actual stopped
     // machine, even when the last published view was idle.
     fn prepare_return(&mut self, discard_programming: bool) -> bool {
@@ -4989,11 +5051,8 @@ fn run(
                 });
                 // Before a request runs, and before anyone sees the session.
                 let went_on = match &mut result {
-                    Ok((opened, _, Start::LeftOff(played))) => {
-                        let result = opened.active.go_on(*played);
-                        Some((result, opened.active.session.halted().is_some()))
-                    }
-                    _ => None,
+                    Ok((opened, _, start)) => opened.go_on(start),
+                    Err(_) => None,
                 };
                 if let Ok((_, _, Start::AwaitWindow(ready))) = &result {
                     // Preparation overlaps the first paint. Wait without the
@@ -5028,24 +5087,7 @@ fn run(
                         output.cards = session.progress.cards();
                         output.game_boy_saves = session.progress.game_boy_saves();
                         exchange.audio.begin_session();
-                        // Publish the mounted media before the worker can run a field.
-                        // A later pause request could race a save during startup.
-                        if matches!(start, Start::Paused | Start::LeftOff(_))
-                            || output.card_at_risk(&session.session, None) != CardRisk::None
-                        {
-                            output.inspect_progress(&session.session, None);
-                            output.retire_frame(&session.session);
-                            output.phase = Phase::Paused;
-                        } else {
-                            // Time spent waiting for the device is not guest lag.
-                            session.pacer = Pacer::new(60.0);
-                            session.repaying = false;
-                            output.phase = Phase::Playing;
-                        }
-                        if let Some((result, halted)) = went_on {
-                            output.finish_state_action(result, halted);
-                            output.undo_load = session.undo_load;
-                        }
+                        session.begin(&start, went_on, &mut output);
                         active = Some(session);
                         deadline = Instant::now();
                     }
@@ -5707,6 +5749,34 @@ mod tests {
         session.change_pak(0, PakChange::Remove).unwrap();
         output.inspect_progress(&session, None);
         assert_eq!(output.card_risk, CardRisk::None);
+    }
+
+    #[test]
+    fn a_card_at_risk_is_still_named_after_going_on() {
+        let damaged = [0x59; pinch64_core::CONTROLLER_PAK_BYTES];
+        let mut session = CartridgeSession::boot_with_controller_pak(
+            crate::guest::rom(vec![0x1000_ffff, 0]),
+            None,
+            LaunchHardware::default(),
+            Box::new(damaged),
+        )
+        .unwrap();
+        let mut output = Output {
+            save_digest: save_card_game(),
+            ..Output::default()
+        };
+        let card_risk = output.card_at_risk(&session, None);
+        assert_eq!(card_risk, CardRisk::Format(1));
+        WentOn {
+            result: StateResult::Loaded,
+            halted: false,
+            undo_load: UndoLoad::Undo,
+            card_risk,
+        }
+        .publish(&mut output);
+        session.run_field(ControllerState::default());
+        output.inspect_progress(&session, None);
+        assert_eq!(output.card_risk, CardRisk::Format(1));
     }
 
     #[test]

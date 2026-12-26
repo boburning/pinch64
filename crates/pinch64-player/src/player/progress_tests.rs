@@ -2911,6 +2911,19 @@ fn home_goes_on_before_the_game_runs() {
     assert_eq!(active.go_on(game), StateResult::OtherVersion);
     drop(active);
 
+    // The game never opens again with a buffered EEPROM or a Game Boy
+    // cartridge by itself.
+    let tag = b"pinch64/cartridge-snapshot/v5\0";
+    let hardware = good.windows(tag.len()).position(|at| at == tag).unwrap() + tag.len();
+    let game_boy = hashed + 2 * gamepad::PORTS;
+    for (at, bits) in [(hardware, 4), (game_boy, 1)] {
+        let mut other = good.clone();
+        assert_eq!(other[at] & bits, 0);
+        other[at] |= bits;
+        fs::write(&file, other).unwrap();
+        assert!(!offered());
+    }
+
     // The game was saved after Home looked.
     fs::write(&file, &good).unwrap();
     assert!(offered());
@@ -3053,31 +3066,84 @@ fn the_pause_menu_offers_where_the_game_ended() {
     assert!(file.exists());
 }
 
+fn opened(active: Active) -> Opened {
+    Opened {
+        active,
+        game_ports: None,
+        game_display: GameDisplay::default(),
+        double_refused: false,
+        game_buttons: GameButtons::default(),
+        cheats: None,
+    }
+}
+
 /// A player with `game` open and playing.
 fn play(profile: &Path, game: fn(&Path) -> Active) -> Player {
     let profile = profile.to_owned();
-    let (opened, ready) = mpsc::channel();
+    let (begun, ready) = mpsc::channel();
     let player = Player::spawn(move |exchange, requests| {
-        let game = Opened {
-            active: game(&profile),
-            game_ports: None,
-            game_display: GameDisplay::default(),
-            double_refused: false,
-            game_buttons: GameButtons::default(),
-            cheats: None,
-        };
+        let game = opened(game(&profile));
         let active = {
             let mut output = exchange.output.lock().unwrap();
             let active = game.publish(&mut output);
             output.phase = Phase::Playing;
             active
         };
-        opened.send(()).unwrap();
+        begun.send(()).unwrap();
         run(exchange, requests, &|| {}, Some(active))
     })
     .unwrap();
     ready.recv_timeout(ADVANCE_TIMEOUT).unwrap();
     player
+}
+
+#[test]
+fn a_game_opened_from_home_waits_where_it_ended() {
+    let scratch = Scratch::new("left-off-opened");
+    let mut active = waiting_game(&scratch.0);
+    let game = active.session.cartridge_sha256();
+    let beginning = active.session.machine().observe_cpu().time.ticks();
+    step(&mut active);
+    active.keep_end();
+    let ended = active.session.machine().observe_cpu().time.ticks();
+    assert!(ended > beginning);
+    drop(active);
+
+    for (played, result, ticks) in [
+        (game, StateResult::Loaded, ended),
+        ([7; 32], StateResult::OtherGame, beginning),
+    ] {
+        let (began, at) = mpsc::channel();
+        // Without a graphics card, stand in for the part of opening a game
+        // that needs one.
+        let mut player = Player::spawn(move |exchange, requests| {
+            let Action::Open(request) = requests.recv().unwrap() else {
+                panic!("expected open");
+            };
+            let mut game = opened(waiting_game(&request.profile));
+            let went_on = game.go_on(&request.start);
+            began
+                .send(game.active.session.machine().observe_cpu().time.ticks())
+                .unwrap();
+            let active = {
+                let mut output = exchange.output.lock().unwrap();
+                let mut active = game.publish(&mut output);
+                active.begin(&request.start, went_on, &mut output);
+                active
+            };
+            run(exchange, requests, &|| {}, Some(active))
+        })
+        .unwrap();
+        assert!(player.open_left_off("wait.z64".into(), None, scratch.0.clone(), played));
+        assert_eq!(at.recv_timeout(ADVANCE_TIMEOUT).unwrap(), ticks);
+        let view = wait_for(&mut player, &|view| view.phase != Phase::Home);
+        assert_eq!((view.phase, view.state_result), (Phase::Paused, result));
+        assert_eq!(
+            view.undo_load == UndoLoad::Undo,
+            result == StateResult::Loaded
+        );
+        player.finish().unwrap();
+    }
 }
 
 #[test]

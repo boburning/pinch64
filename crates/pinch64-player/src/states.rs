@@ -24,10 +24,10 @@ use std::{
     time::SystemTime,
 };
 
-use pinch64_core::{SnapshotBuild, SnapshotError};
+use pinch64_core::{EepromMode, SnapshotBuild, SnapshotError};
 use pinch64_host::{
-    CartridgeSession, CartridgeSnapshot, RestoreError, cartridge_clock::WallClock, cheats::Cheats,
-    sha256_hex, write_owned_state,
+    CartridgeSession, CartridgeSnapshot, LaunchHardware, RestoreError, cartridge_clock::WallClock,
+    cheats::Cheats, sha256_hex, write_owned_state,
 };
 use pinch64_sdl::gamepad::PORTS;
 
@@ -486,9 +486,11 @@ pub fn left_off_picture(profile: &Path, game: &[u8; 32], cheats: bool) -> Option
 }
 
 /// Whether to offer going on from where this game ended last without opening
-/// it: the state is there, this version can read it, and nothing was saved
-/// since in the game or on the cards that it used.
-/// [`crate::Player::open_left_off`] checks everything.
+/// it: the state is there, [`crate::Player::open_left_off`] can read it, and
+/// nothing was saved since in the game or on the cards that it used. Not with
+/// a Game Boy cartridge, which the next start of the player leaves out, and
+/// whose clock never matches when the game opens.
+/// Opening the game checks everything.
 pub fn can_go_on(profile: &Path, game: &[u8; 32], cheats: bool) -> bool {
     let (folder, end) = kept_end(profile, game, cheats);
     let offered = go_on_from(&folder, &end, *game);
@@ -524,14 +526,16 @@ fn go_on_from(folder: &Path, end: &Path, game: [u8; 32]) -> io::Result<bool> {
     let mut head = Vec::new();
     file.take(CartridgeSnapshot::HEAD_BYTES as u64)
         .read_to_end(&mut head)?;
-    if CartridgeSnapshot::build(&head).is_none() {
+    let timed = |(_, hardware): (_, LaunchHardware)| hardware.eeprom_mode == EepromMode::Timed;
+    if !CartridgeSnapshot::written_by(&head).is_some_and(timed) {
         return Ok(false);
     }
-    let (_, rest) = mounted.split_at(PORTS);
-    let (cards, game_boys) = rest.split_at(PORTS);
-    let (game_boys, _) = game_boys.as_chunks::<32>();
+    let (cards, game_boys) = mounted[PORTS..].split_at(PORTS);
+    if game_boys.iter().any(|&byte| byte != 0) {
+        return Ok(false);
+    }
     // An end is kept after everything else is written.
-    progress::written_since(kept.modified()?, folder, game, cards, game_boys).map(|since| !since)
+    progress::written_since(kept.modified()?, folder, game, cards).map(|since| !since)
 }
 
 fn end_picture(end: &Path) -> Option<StatePicture> {

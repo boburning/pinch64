@@ -330,6 +330,10 @@ impl super::Desktop {
                     self.tell(loaded);
                 }
             }
+            // Held back until play, where it shows over the game.
+            Next::Resumed if run.opened && self.view.double_refused => {
+                self.tell_for(text.get_double_refused(), OFFER);
+            }
             Next::Loaded | Next::LoadedPadLost | Next::Resumed => self.tell(loaded),
             Next::NotSaved => self.tell(text.get_state_not_saved()),
             // Playing from the beginning is up to the player.
@@ -442,6 +446,7 @@ impl super::Desktop {
     /// damage comes first.
     pub(super) fn warn_refused_resolution(&mut self, ui: &AppWindow, before: Phase) {
         let opened = before == Phase::Home
+            && !self.going_on
             && match self.view.phase {
                 Phase::Playing => true,
                 Phase::Paused => self.view.card_risk == CardRisk::None,
@@ -665,8 +670,7 @@ mod tests {
             desktop.advance_quick(&ui);
             assert_eq!(desktop.progress.page, progress::Page::Progress);
 
-            // A game with a card at risk waits for the player. This one
-            // has no worker to resume, which reads the same.
+            // A game with a card at risk waits for the player.
             desktop.going_on = true;
             desktop.view.state_result = StateResult::Loaded;
             desktop.follow_going_on();
@@ -674,8 +678,20 @@ mod tests {
             desktop.advance_quick(&ui);
             assert_eq!(desktop.message, "Back where you left off");
             assert!(desktop.quick.is_none());
-            desktop.view.phase = Phase::Home;
             desktop.view.card_risk = CardRisk::None;
+
+            // What the graphics card refused is said once play goes on.
+            desktop.going_on = true;
+            desktop.view.double_refused = true;
+            desktop.message = SharedString::default();
+            desktop.warn_refused_resolution(&ui, Phase::Home);
+            assert_eq!(desktop.message, "");
+            desktop.follow_going_on();
+            desktop.quick.as_mut().unwrap().stage = Stage::Resuming;
+            desktop.view.phase = Phase::Playing;
+            desktop.advance_quick(&ui);
+            assert!(desktop.notice().contains("Double resolution"));
+            desktop.view.phase = Phase::Home;
         }
         super::super::Desktop::finish(app).unwrap();
     }
