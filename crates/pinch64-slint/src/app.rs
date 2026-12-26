@@ -437,8 +437,8 @@ impl Desktop {
         ui.on_look_at_recent(move |row| {
             if let (Some(state), Some(ui), Ok(row)) =
                 (state.upgrade(), window.upgrade(), usize::try_from(row))
+                && let Ok(mut desktop) = state.try_borrow_mut()
             {
-                let mut desktop = state.borrow_mut();
                 desktop.recents.look_at(row);
                 desktop.project_recent_picture(&ui);
             }
@@ -631,7 +631,15 @@ impl Desktop {
 
     fn project_recent_picture(&mut self, ui: &AppWindow) {
         let home = self.view.phase == Phase::Home && !self.library.showing();
+        if self.library.take_added_picture() {
+            self.recents.picture_changed();
+        }
         self.recents.project_picture(ui, home);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_picture(&mut self, game: [u8; 32], source: PathBuf) {
+        self.library.add_picture(game, source);
     }
 
     fn open_recent(&mut self, ui: &AppWindow, row: usize) {
@@ -1473,7 +1481,6 @@ impl Desktop {
             self.notice = None;
         }
         let notice = self.away_notice(ui).unwrap_or_else(|| self.notice());
-        self.project_recent_picture(ui);
         let view = &self.view;
         let text = ui.global::<crate::PlayerMessages>();
         let changed = view.save_blocked && feedback::progress_changed(view);
@@ -1655,6 +1662,7 @@ impl Desktop {
         }
         // After the check above has shown what it found.
         self.find_moved();
+        self.project_recent_picture(ui);
     }
 }
 

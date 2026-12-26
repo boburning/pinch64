@@ -4061,6 +4061,16 @@ fn a_recent_games_picture_beside_home() {
     let looked = looked.take();
     assert!(looked.starts_with(&[0, 1]), "{looked:?}");
 
+    // A very long name can't push the picture out of a low window.
+    ui.window().set_size(LogicalSize::new(1060., 400.));
+    let long = "Long name ".repeat(25);
+    ui.set_recent_picture(picture(&long, true));
+    settle();
+    let shown = recent_picture(&ui, &format!("Where you left off in {long}")).unwrap();
+    let (at, size) = (shown.absolute_position(), shown.size());
+    let below = 400. - at.y - size.height;
+    assert!(at.y >= 66. && below < 140., "{at:?} {size:?}");
+    ui.window().set_size(LogicalSize::new(1060., 690.));
     ui.set_recent_picture(picture("Beta.z64", false));
     settle();
     assert!(recent_picture(&ui, "Picture of Beta.z64").is_some());
@@ -4135,8 +4145,8 @@ fn a_recent_games_own_picture_follows_the_player() {
             let shown = ui.get_recent_picture();
             // One never stands without the other.
             assert_eq!(shown.game.is_empty(), shown.picture.size().width == 0);
-            assert_eq!(shown.left_off, !shown.game.is_empty());
             if shown.game == game {
+                assert_eq!(shown.left_off, !game.is_empty());
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -4166,9 +4176,26 @@ fn a_recent_games_own_picture_follows_the_player() {
     shows("Alpha.z64");
     ui.invoke_look_at_recent(2);
     shows("Gamma.z64");
-    // The row that takes a forgotten one's place takes its focus.
+    // An add can end long after the games folder was left. Gamma has none
+    // of its own. Its name stays with its picture until the new one is read.
+    let source = directory.path().join("box.png");
+    std::fs::write(&source, include_bytes!("../ui/brand/pinch64-256.png")).unwrap();
+    app.borrow_mut().add_picture([3; 32], source);
+    for tries in 0.. {
+        assert!(tries < 1000, "the added picture never showed");
+        ui.invoke_observe(false);
+        let shown = ui.get_recent_picture();
+        assert_eq!(shown.game, "Gamma.z64");
+        if !shown.left_off {
+            assert_eq!(shown.picture.size().width, 256);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    pinch64_player::artwork::remove(&profile, &[3; 32]).unwrap();
     ui.invoke_look_at_recent(0);
     shows("Alpha.z64");
+    // The row that takes a forgotten one's place takes its focus.
     ui.invoke_forget_recent(1);
     shows("Gamma.z64");
     app::Desktop::finish(app).unwrap();

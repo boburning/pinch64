@@ -223,6 +223,11 @@ impl Recents {
             return false;
         }
         self.recent = self.recent.moved(&moves);
+        if let Some(chosen) = &mut self.looked_at
+            && let Some((_, path)) = moves.iter().find(|(game, _)| game == chosen)
+        {
+            chosen.path.clone_from(path);
+        }
         self.missing.retain(|missing| {
             !moves
                 .iter()
@@ -427,6 +432,10 @@ impl Recents {
     /// Show the picture of this game, until Home is left.
     pub(super) fn look_at(&mut self, row: usize) {
         self.looked_at = self.games().get(row).cloned();
+    }
+
+    pub(super) fn picture_changed(&mut self) {
+        self.pictures.refresh();
     }
 
     /// Show one game's picture beside the list. Leaving Home forgets it, so
@@ -830,7 +839,10 @@ mod tests {
         assert!(recents.wants_search() && !recents.wants_search());
         assert!(!recents.relocate(profile, |_| None));
         assert!(!recents.relocate(profile, |_| Some(&old)));
+        recents.look_at(1);
         assert!(recents.relocate(profile, find));
+        // The chosen game stays chosen.
+        assert_eq!(recents.looked_at.as_ref(), recents.games().get(1));
         assert!(!recents.relocate(profile, find));
         assert_eq!(
             rows(&recents),

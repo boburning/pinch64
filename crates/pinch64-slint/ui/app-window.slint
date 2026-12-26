@@ -991,6 +991,8 @@ export component AppWindow inherits Window {
                                 : @tr("Picture of {}", root.recent-picture.game);
                         }
                         Text {
+                            // Wrapped text asks for its full height otherwise.
+                            min-height: 0px;
                             max-height: 3.6rem;
                             text: root.recent-picture.game;
                             color: Theme.text;
