@@ -8,7 +8,7 @@ import { Theme } from "theme.slint";
 
 export enum LibraryAction { show, back, choose-folder, check, open, favorite, add-picture, remove-picture }
 // Whether the selected game has one of its own.
-export enum PictureState { none, loading, adding, shown }
+export enum PictureState { none, loading, adding, shown, left-off }
 export enum LibraryStatus { checking, ready, partial, unreachable, empty-drive, not-saved, no-picker, favorite-not-saved, picture-not-read, picture-not-saved, picture-busy }
 export struct LibraryView {
     showing: bool,
@@ -39,6 +39,7 @@ export struct LibraryView {
 export component LibraryPanel inherits Rectangle {
     in property <LibraryView> library;
     in property <image> picture;
+    private property <bool> left-off: root.library.picture == PictureState.left-off;
     in property <[StandardListViewItem]> rows;
     in property <bool> enabled;
     callback action(LibraryAction, int, string);
@@ -240,18 +241,30 @@ export component LibraryPanel inherits Rectangle {
                         border-width: 1px;
                         border-radius: 8px;
                         border-color: Theme.high-contrast ? Theme.surface : Theme.control-line;
-                        if root.library.picture == PictureState.shown : Image {
+                        if root.library.picture == PictureState.shown || root.left-off : Image {
                             x: 6px;
                             y: 6px;
                             width: parent.width - 12px;
-                            height: parent.height - 12px;
+                            height: parent.height - 12px - (root.left-off ? caption.height + 6px : 0px);
                             source: root.picture;
                             image-fit: contain;
                             accessible-role: image;
-                            accessible-label: @tr("Picture of the selected game");
+                            accessible-label: root.left-off ? @tr("Where you left off in the selected game")
+                                : @tr("Picture of the selected game");
+                        }
+                        caption := Text {
+                            visible: root.left-off;
+                            x: 6px;
+                            y: parent.height - self.height - 6px;
+                            width: parent.width - 12px;
+                            text: @tr("Where you left off");
+                            color: Theme.secondary;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                            accessible-role: none;
                         }
                         // Always the same space, so the list stays where it is.
-                        if root.library.picture != PictureState.shown : Text {
+                        if root.library.picture != PictureState.shown && !root.left-off : Text {
                             x: 6px;
                             width: parent.width - 12px;
                             height: 100%;

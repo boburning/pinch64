@@ -60,9 +60,12 @@ On the published packages, moving a copy and adopting a profile
 and updating from Preview 14 to 15 and back
 ([Windows](https://github.com/boburning/pinch64/issues/41#issuecomment-8073901049),
 [Linux](https://github.com/boburning/pinch64/issues/41#issuecomment-8071443141))
-worked. On Windows a full disk, an ordinary profile in use beside the portable
-one and a computer that never had developer tools are untested, and so is
-moving to another computer.
+worked. On [Windows Preview 15](https://github.com/boburning/pinch64/issues/41#issuecomment-8087213524)
+an ordinary copy and a portable copy kept separate saves and Controller Paks
+while both were open. On that version, pause before switching windows. If
+the keyboard stops controlling the game on return, press Escape to pause
+and Escape again to resume. A full disk on Windows, a Windows computer
+without developer tools and moving to another computer are still untested.
 
 Start the player with `--portable`, or put a file named `pinch64-portable.txt`
 beside the application to do the same at every start. What is in the file does
@@ -223,6 +226,13 @@ window is wide enough for your text size. **Remove picture** deletes that
 copy and never your file. To use another picture, remove the first one. Like
 a favorite, a picture follows the game's content, and an archive with several
 games can't have one. Pinch64 downloads and includes no game pictures.
+
+A game without a picture of its own shows **Where you left off** there: the
+game as the window showed it at the last ending that Pinch64 kept for
+**Continue where you left off**. [Manage progress](#manage-progress) says which
+endings those are. The picture can stay when an update or newer saves prevent
+continuing. Your own picture takes its place, and removing that one brings it
+back. A game opened with a cheat file or a patch leaves no picture here.
 
 Pinch64 checks the folder in the background each time you open this
 panel, and stops when you leave it. A search for a missing recent game
@@ -509,12 +519,14 @@ another use, that stays, and the volume key took a free one. The Keyboard panel
 shows which.
 
 When you switch to another window, the game pauses, because its controls only
-work while the player has the focus. It goes on when you come back. You get the
-pause menu instead if gamepad 1 went missing meanwhile with **Pause on
-disconnect** on, or if a memory card needs your attention. To let a game run
-beside other work, set **In another window** in the pause menu to **Keep
-playing**. This is saved in the profile and applies to every game. Games over
-the network and frame advance don't pause this way.
+work while the player has the focus. When you come back, play resumes and
+you can use the keyboard again without clicking the picture. Release any keys
+you held while away and press them again. If you paused before switching,
+the pause menu stays open. You also get the menu if gamepad 1 went missing
+with **Pause on disconnect** on, or if a memory card needs your attention.
+To let a game run beside other work, set **In another window** in the pause
+menu to **Keep playing**. This is saved in the profile and applies to every
+game. Games over the network and frame advance don't pause this way.
 
 While a game plays, the player asks the system to keep the screen on, because
 computers don't count a gamepad as activity. When you pause, hold the game for
@@ -1094,8 +1106,7 @@ couldn't be written, the row says that it lasts only until you end the game.
 Beside the page's title is a picture of the game as the window showed it when the
 state was saved, and **Replace state…** shows the one you'd lose. A state has
 no picture if an older version of Pinch64 saved it, or if the window showed no
-picture of the game, as right after **Restart game…** or **Continue where you
-left off**. The picture is smaller in a low window. A window less than about 600 pixels
+picture of the game, as right after **Restart game…**. The picture is smaller in a low window. A window less than about 600 pixels
 high, or more with large text, has no room for it, and neither does one less
 than about 470 pixels wide.
 
@@ -1131,7 +1142,8 @@ keeps that speed.
 you ended this game last, or closed the window, and plays on from there. A
 notice at the start says when there is one. Pinch64 keeps that point by itself,
 apart from the slots, for the eight games you ended last, and for each game you
-opened with a cheat file.
+opened with a cheat file. The games folder shows a picture of it, except for
+games opened with a cheat file or a patch.
 
 If you quit in the first minute of emulated time, Pinch64 keeps the earlier
 point. Continuing or loading a state restores the elapsed time in the game.
@@ -1165,7 +1177,7 @@ earlier session the clock keeps its current time.
 
 States are files of about 6 to 13 MB in the profile's `states` folder, or in
 the game's folder in `cheats`, named by the SHA-256 of the game, with the slot
-number after it from slot 2 on, or `-end` for where the game ended last. A slot's picture is a small `.png` of
+number after it from slot 2 on, or `-end` for where the game ended last. A state's picture is a small `.png` of
 up to about 200 KB with the same name. You can delete them while the game isn't open.
 Do not load one from somebody else: a changed file can crash Pinch64. If a
 state can't be written, Pinch64 says so and it lasts until you end the game.

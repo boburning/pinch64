@@ -653,9 +653,10 @@ fn a_picture_belongs_to_the_selected_game() {
     std::fs::write(folder.join("Many.zip"), several()).unwrap();
     let mut index = Index::load(&profile, &folder);
     index.scan(&Default::default(), |_, _, _| {}).unwrap();
-    let Kind::Game { digest, .. } = index.games()[0].kind else {
-        panic!("not a game");
-    };
+    let [digest, beta] = [0, 1].map(|game| match index.games()[game].kind {
+        Kind::Game { digest, .. } => digest,
+        _ => panic!("not a game"),
+    });
     let brand = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/brand/pinch64-256.png");
     artwork::add(&profile, &digest, &brand).unwrap();
     pinch64_player::save_folder(&profile, &folder, None).unwrap();
@@ -763,6 +764,22 @@ fn a_picture_belongs_to_the_selected_game() {
     settle();
     assert_eq!(ui.get_library().status, LibraryStatus::Ready);
     std::fs::remove_dir(&copy).unwrap();
+
+    // A game without one shows where it ended, and can still get one.
+    app::leave_off(&profile, &beta);
+    key(&ui, Key::Backtab);
+    key(&ui, Key::DownArrow);
+    key(&ui, Key::Home);
+    key(&ui, Key::DownArrow);
+    until(&ui, "where the game ended shows", || {
+        ui.get_library().picture == PictureState::LeftOff
+    });
+    assert!(shows(&ui, "Where you left off in the selected game") && !shows(&ui, picture));
+    assert_eq!(ui.get_library_picture().size().width, 320);
+    assert!(enabled("Add picture…"));
+    key(&ui, Key::Tab);
+    key(&ui, Key::Return);
+    assert_eq!(ui.get_library().status, LibraryStatus::NoPicker);
 
     // A narrow window has the button but not the picture.
     artwork::add(&profile, &digest, &brand).unwrap();

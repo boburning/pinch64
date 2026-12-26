@@ -146,6 +146,14 @@ Feature: Find games again on Home
       Given a game has a picture
       Then I have to remove it before I can add another one
 
+    @implemented
+    Scenario: See where a game was left
+      Given I ended a game after ten minutes of play
+      And I gave it no picture
+      When I select it in the games folder
+      Then the game as it was when it ended shows beside the list, as "Where you left off"
+      And I can still choose "Add picture…", and my picture then shows instead
+
     @implemented @nfr @edge
     Scenario Outline: Refuse an unsuitable picture
       When I pick <file> as a picture

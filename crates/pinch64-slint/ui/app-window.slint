@@ -363,12 +363,20 @@ export component AppWindow inherits Window {
     out property <length> picture-top: stage.absolute-position.y;
     callback game-focus-changed(bool);
     public function cancel-activation() { Activation.generation += 1; }
-    public function focus-game() { game-scope.focus(); }
+    public function focus-game() {
+        // On window activation during an automatic pause, Slint remembers
+        // the game but the disabled scope refuses focus. Slint skips a
+        // focus request for the item it remembers, so clear it first.
+        if (game-scope.enabled && !game-scope.has-focus) {
+            game-scope.clear-focus();
+            game-scope.focus();
+        }
+    }
     function toggle-fullscreen() {
         // The focused header button disappears in fullscreen. Give the
         // game its keys before retiring the button, including for F11.
         if (root.screen.playing && !root.busy) {
-            game-scope.focus();
+            root.focus-game();
         }
         root.request(Intent.fullscreen);
     }
@@ -708,7 +716,7 @@ export component AppWindow inherits Window {
                     enabled: root.screen.playing && !root.busy && !root.room.menu;
                     focus-changed-event => { root.game-focus-changed(self.has-focus); }
                     if root.screen.playing : TouchArea {
-                        clicked => { game-scope.focus(); }
+                        clicked => { root.focus-game(); }
                     }
                 }
                 // Fullscreen hides the header. Keep the badge in a corner,
@@ -761,7 +769,7 @@ export component AppWindow inherits Window {
                     height: root.screen.full ? stage.height : max(0px, banner.y);
                     vertical-alignment: center;
                     accessible-label: @tr("Waiting for a picture from the game.");
-                    text: !root.screen.full && self.height < 3 * root.text-size
+                    text: !root.screen.full && self.height < 3rem
                         ? @tr("No picture yet.") : self.accessible-label;
                 }
                 banner := Rectangle {

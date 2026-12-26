@@ -2520,7 +2520,11 @@ impl Player {
     pub fn request_with(&mut self, action: Action, shown: Option<StatePicture>) -> bool {
         if !matches!(
             action,
-            Action::CaptureState | Action::LoadState | Action::UndoLoad | Action::Continue
+            Action::CaptureState
+                | Action::LoadState
+                | Action::UndoLoad
+                | Action::Continue
+                | Action::Return { .. }
         ) {
             return self.request(action);
         }
@@ -3717,7 +3721,7 @@ struct Active {
     /// none until the game runs.
     seen: Option<(u64, Arc<StatePicture>)>,
     /// Where this game ended last, and when, until it goes on from there.
-    left_off: Option<(Arc<str>, State)>,
+    left_off: Option<(Arc<str>, State, Option<Arc<StatePicture>>)>,
     rewind: rewind::Rewind,
     state_files: StateFiles,
     pacer: Pacer,
@@ -4137,7 +4141,7 @@ impl Active {
     /// When the game ended last, if it can go on from there now or once
     /// controller 1's Pak is out. Auto may have put one in since.
     fn continues_from(&self) -> Option<Arc<str>> {
-        let (at, state) = self.left_off.as_ref()?;
+        let (at, state, _) = self.left_off.as_ref()?;
         let offered = matches!(self.refusal(state), None | Some(StateResult::TakePakOut));
         (!self.save_blocked && offered).then(|| at.clone())
     }
@@ -4146,16 +4150,16 @@ impl Active {
         if self.save_blocked {
             return StateResult::SavePending;
         }
-        let Some((at, state)) = self.left_off.take() else {
+        let Some((at, state, picture)) = self.left_off.take() else {
             return StateResult::LoadFailed;
         };
-        match self.enter(&state, None) {
+        match self.enter(&state, picture.clone()) {
             Ok(before) => {
                 self.keep_undo(before, UndoLoad::Undo);
                 StateResult::Loaded
             }
             Err(refused) => {
-                self.left_off = Some((at, state));
+                self.left_off = Some((at, state, picture));
                 refused
             }
         }
@@ -4177,7 +4181,7 @@ impl Active {
             return;
         }
         if let Some(state) = self.point() {
-            self.state_files.keep_left_off(&state);
+            self.state_files.keep_left_off(&state, self.picture_now());
         }
     }
 
@@ -5197,7 +5201,9 @@ fn run(
             Action::Return {
                 discard_programming,
             } => {
+                let shown = exchange.output.lock().unwrap().shown.take();
                 let finished = active.as_mut().is_none_or(|active| {
+                    active.see(shown);
                     active.mixer.clear(&exchange.audio);
                     active.prepare_return(discard_programming)
                 });
