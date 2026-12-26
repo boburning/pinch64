@@ -326,7 +326,12 @@ export component RoomPanel inherits Frame {
     Timer {
         interval: 700ms;
         running: root.waiting-code != "" && root.seen != root.waiting-code;
-        triggered => { root.seen = root.waiting-code; }
+        triggered => {
+            // The page can still have been scrolling to the button with the
+            // focus, and the code must be in sight before it is answered.
+            scroll.content-y = 0;
+            root.seen = root.waiting-code;
+        }
     }
 
     private property <bool> choosing: root.room.step == RoomStep.choose;

@@ -359,7 +359,11 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
         code: "123 456".into(),
         ..ui.get_room()
     });
-    draw(ui);
+    // It is there once it can be answered, even if the page was still
+    // scrolling to that button.
+    for _ in 0..3 {
+        draw(ui);
+    }
     let code = ElementHandle::find_by_accessible_label(ui, "123 456")
         .next()
         .unwrap();
