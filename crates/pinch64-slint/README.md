@@ -699,9 +699,10 @@ button that toggles stays pressed after one press and lets go on the next, so
 you don't have to hold it. A button that repeats is pressed again and again
 while you hold it, so you don't have to tap it: up to ten times a second in a
 60 Hz game and about eight in a 50 Hz one. The presses are slower in a game
-that checks its controllers less often than 20 times a second. A game with
-another player takes a button that repeats for an ordinary one, also after the
-other player has left.
+that checks its controllers less than once in three refreshes of the
+television. A game that checks more often than it reacts can miss them when it
+runs slowly. While playing with another player, and after that player has left,
+a button that repeats is an ordinary button.
 
 Both are saved per port in `toggles.bin` and apply to every device on that
 port, including the keyboard on controller 1. Pausing or leaving the game

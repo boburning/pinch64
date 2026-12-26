@@ -260,8 +260,15 @@ mod tests {
                 assert_eq!(reads, [1, 0].repeat(5), "every {every} from {first}");
             }
         }
-        // Without a read, the first press stays.
+        // Without a read, the first press stays. One from before it began
+        // doesn't count.
         let mut repeat = ButtonRepeat::default();
+        let pressed = ControllerState {
+            buttons: 1,
+            ..ControllerState::default()
+        };
+        repeat.apply(1, true, ControllerState::default());
+        assert_eq!(repeat.apply(1, true, pressed).buttons, 1);
         for _ in 0..20 {
             let held = ControllerState {
                 buttons: 1,

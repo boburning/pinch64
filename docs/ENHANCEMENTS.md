@@ -292,7 +292,7 @@ that is held reaches the guest as separate presses, at least three guest steps
 down and three up, starting on its first step. A press or gap also lasts until
 the guest has read that controller, so a guest that reads rarely gets slower
 presses and misses none. One that reads more often than it acts on what it
-read can still miss some. The session worker applies it to the
+read can still miss some, or at the worst rate all of them. The session worker applies it to the
 sample of each guest step, so presses follow guest time at any speed, input
 digests and recordings hold the result, and a scripted sample bypasses it.
 `toggles.bin` stores the selection beside the toggles, and one button can't be

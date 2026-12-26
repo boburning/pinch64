@@ -1481,7 +1481,9 @@ struct Repeats {
 
 impl Repeats {
     /// The controllers of the next guest step, with repeating buttons pressed
-    /// or between presses. `reads` is when the guest last read each one.
+    /// or between presses. `reads` is when the guest last read each one. A
+    /// loaded state or restart changes that too, which can end one press or
+    /// gap before the guest has read it.
     fn apply(
         &mut self,
         repeats: [u16; gamepad::PORTS],
@@ -5381,6 +5383,37 @@ mod tests {
         input.set_toggles(toggles([0x8000, 0, 0x4000, 0x0001]));
         assert_eq!(buttons(&input), [0; 4]);
         assert_eq!(input.toggles().toggles, [0x8000, 0, 0x4000, 0x0001]);
+    }
+
+    #[test]
+    fn repeat_buttons_follow_the_reads_of_their_own_port() {
+        const A: u16 = 0x8000;
+        let mut repeats = Repeats::default();
+        let pad = Some(ControllerState {
+            buttons: A,
+            x: 0,
+            y: 0,
+        });
+        let mut time = 0;
+        let mut step = |masks, ports| {
+            time += 1;
+            // Only controller 3 is read all the time.
+            let reads = [None, None, Some(GuestTime::from_ticks(time)), None];
+            let seen = repeats.apply(masks, reads, ports);
+            seen.map(|pad| pad.map(|pad| pad.buttons))
+        };
+        let held = [None, pad, pad, None];
+        for third in [A, A, A, 0] {
+            assert_eq!(step([A; 4], held), [None, Some(A), Some(third), None]);
+        }
+        // A changed setting reaches a held button on the next step.
+        assert_eq!(step([0; 4], held), [None, Some(A), Some(A), None]);
+        // A controller that goes missing in a gap returns with a press.
+        for third in [A, A, A, 0] {
+            assert_eq!(step([A; 4], held)[2], Some(third));
+        }
+        assert_eq!(step([A; 4], [None; 4]), [None; 4]);
+        assert_eq!(step([A; 4], held)[2], Some(A));
     }
 
     fn save_card_game() -> [u8; 32] {
