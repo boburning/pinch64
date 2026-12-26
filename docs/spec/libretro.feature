@@ -153,7 +153,7 @@ Feature: Play in a libretro frontend
       Examples:
         | option                   | default                                        |
         | pinch64_expansion_pak    | Auto: 8 MiB unless homebrew declares it unused |
-        | pinch64_pak1             | auto: a verified accessory or an empty slot    |
+        | pinch64_pak1             | auto: a Pak the game is known to use or needs to save, or an empty slot |
         | pinch64_homebrew_eeprom  | timed                                          |
         | pinch64_stick_deadzone   | standard                                       |
         | pinch64_voice_unit       | off                                            |

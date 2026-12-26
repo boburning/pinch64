@@ -119,11 +119,10 @@ Content SHA-256 `2080482d973c0f97e6637e266678dd40470c727f70ff8242fb44fd8bba5e8ed
   went on with a Rumble Pak, for 1,200 fields. The Mupen64Plus game database agrees for each of the
   titles that match by name, about 100. An ID outside the table leaves the
   slot empty.
-- **Progress on the Pak.** 58 retail games with a cartridge save can also use
-  a Controller Pak according to that ares file. Started with an empty slot, 11 of
-  them say that they can't save without one, and some do so with a Rumble Pak
-  too. The save chip then holds
-  only smaller data. Auto treats them as games with no save and gives them a
+- **Progress on the Pak.** That ares file marks 60 header IDs with both a
+  save chip and a Controller Pak. One image of each was started with an empty
+  slot, and 11 said that they can't save without a Controller Pak. Some do so
+  with a Rumble Pak too. The save chip then holds only smaller data. Auto treats them as games with no save and gives them a
   Controller Pak: `NCR`, `NDQ`, `NGC`, `NGT`, `NMG`, `NMR`, `NP2`, `NP4`,
   `NRA`, `NS3` and `NWQ`. A game that loses only extras, such as ghosts, isn't
   listed. A game that says so later than 1,500 fields in would be missed.

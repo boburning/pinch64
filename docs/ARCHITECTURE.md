@@ -1556,7 +1556,8 @@ All of these work before a machine starts.
   television profile, save board and Joybus clock. Only the effective
   `LaunchHardware` goes to the session with that image. The core still
   derives and applies its own image settings. `AutoPak::for_cartridge`
-  supplies per-port accessory recommendations separately.
+  supplies verified per-port accessory recommendations separately, and
+  `AutoPak::at_launch` adds what the save and header ID call for.
 
 The [read-only inspector](REFERENCE_DIAGNOSTICS.md#cartridge-image-inspection)
 shows the plan with player defaults. A known CIC does not guarantee a boot.

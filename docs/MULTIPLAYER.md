@@ -753,7 +753,8 @@ with a controller script ([qualification](TESTING.md#network-rooms)).
   If only one does and no earlier check differed, the other player goes on
   alone. The comparison finds faults and not cheating.
 - **Progress.** Controller 1 has a Controller Pak if the game has no save on
-  its cartridge or is in the
+  its cartridge, [doesn't keep its progress
+  there](HARDWARE_RESEARCH.md#games-with-a-cartridge-save) or is in the
   [table of games that need one](HARDWARE_RESEARCH.md#controller-accessory-recommendations).
   The Pak is the host's, also where a guest plays controller 1. No other
   controller has a Pak. The host

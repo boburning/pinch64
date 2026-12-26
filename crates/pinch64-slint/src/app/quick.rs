@@ -529,7 +529,13 @@ mod tests {
         assert_eq!(loading.next(view(Paused, LoadingState, Idle)), Next::Wait);
         assert_eq!(loading.next(view(Paused, None, Loaded)), Next::Loaded);
         // A refused load stays paused and explains itself, as from the menu.
-        for refused in [ProtectProgress, DifferentPaks, SavePending, LoadFailed] {
+        for refused in [
+            ProtectProgress,
+            DifferentPaks,
+            TakePakOut,
+            SavePending,
+            LoadFailed,
+        ] {
             assert_eq!(loading.next(view(Paused, None, refused)), Next::Explain);
         }
         // A primary pad lost meanwhile keeps the game paused, as the

@@ -2877,22 +2877,25 @@ mod tests {
     #[test]
     fn auto_reads_a_retail_header_for_its_save_and_rumble() {
         use AutoPak::{Empty, OptionalRumble, PossibleSave};
-        let first = |code: &[u8; 4]| {
+        let image = |[a, b, c]: [u8; 3]| {
             let mut rom =
                 include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64")
                     .to_vec();
-            rom[0x3b..0x3f].copy_from_slice(code);
-            rom[0x3f] = 0;
-            let image = CartridgeImage::from_bytes(rom).unwrap();
-            AutoPak::at_launch(AutoPakGame::from(&image))[0]
+            rom[0x3b..0x40].copy_from_slice(&[a, b, c, b'E', 0]);
+            CartridgeImage::from_bytes(rom).unwrap()
         };
-        assert_eq!(first(b"CZLE"), OptionalRumble);
+        let first = |image| AutoPak::at_launch(AutoPakGame::from(image))[0];
+        assert_eq!(first(&image(*b"CZL")), OptionalRumble);
         // A save, but no known rumble.
-        assert_eq!(first(b"NBCE"), Empty);
-        // Rumble and a small cartridge save, with its progress on a Pak.
-        assert_eq!(first(b"NGCE"), PossibleSave);
+        assert_eq!(first(&image(*b"NBC")), Empty);
         // An ID with no known save.
-        assert_eq!(first(b"NXXE"), PossibleSave);
+        assert_eq!(first(&image(*b"NXX")), PossibleSave);
+        // A small cartridge save, with the progress on a Pak.
+        for id in PROGRESS_ON_PAK {
+            let image = image(id);
+            assert!(image.save_capacity().is_some());
+            assert_eq!(first(&image), PossibleSave);
+        }
     }
 
     #[test]

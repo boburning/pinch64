@@ -784,8 +784,8 @@ the same game, it goes on from there. If another one hosts, it does not. The
 first game together starts from the beginning.
 
 A game that has no save on its cartridge, or can't keep its progress there,
-finds a Controller Pak in controller 1. The host's computer keeps that Pak in the same way, one for each game and
-apart from the numbered Controller Paks. Other games get none, so extras that
+finds a Controller Pak in controller 1. The host's computer keeps that Pak in
+the same way, one for each game and apart from the numbered Controller Paks. Other games get none, so extras that
 they keep on one, such as ghosts, are not there. No controller has a Rumble
 Pak.
 
@@ -794,8 +794,9 @@ Before **Host a game…**, **Start from** can be changed for one game:
 - **Your last game together** goes on as described above.
 - **Your save** starts from a copy of the host's own save, to play with what
   they have unlocked. The copy is of the save from playing alone without
-  cheats, also when the room has cheats. A game that saves on a Controller Pak
-  can't start from it.
+  cheats, also when the room has cheats. A game that saves only on a
+  Controller Pak can't start from it. One with a little on the cartridge
+  starts from that and a new Pak.
 - **The beginning** starts over.
 
 With the last two, new progress replaces that of the last game together, as
@@ -1152,7 +1153,9 @@ the point when you quit.
 
 **Continue where you left off** appears only when the point can load. An
 update that changes the emulation core, newer saves or different Paks or
-cards can prevent this. Pinch64 keeps no new point if the game stopped by
+cards can prevent this. If controller 1 had no Pak at that point and has one
+now, it still appears, and the player asks you to [remove the
+Pak](#change-a-pak-during-play) first. Put the Pak back after you continue. Pinch64 keeps no new point if the game stopped by
 itself, ended during a save, or ended with saves that couldn't be written.
 **Undo load state** also takes a continue back.
 
@@ -1168,9 +1171,9 @@ updates usually change that. A load can also be refused if it would overwrite
 newer progress, so after you save in the game, save a new state. To load a
 state, use the same cards, Paks and Game Boy cartridges on the same
 controllers, the same console memory, and **Open buffered…** if you used it. If
-controller 1 had no Pak at that point, [remove its Pak](#change-a-pak-during-play)
-and load again. A refused state stays until you save another one in that slot. A game opened
-with a cheat file has its own states. For games with a cartridge clock,
+controller 1 had no Pak at that point, [remove its
+Pak](#change-a-pak-during-play), load again and then put it back. A refused
+state stays until you save another one in that slot. A game opened with a cheat file has its own states. For games with a cartridge clock,
 loading a state from this session rewinds the clock too, and the player tries
 to save that clock time when you end the session. After a state from an
 earlier session the clock keeps its current time.
