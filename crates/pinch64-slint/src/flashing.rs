@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Soften fast flashing in the shown picture. While a large part of it flashes,
-//! the whole picture is dimmed until those changes are too small to count, and
-//! a flash to or from saturated red also loses half of its color. The definition
-//! follows [WCAG 2.2](https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html).
+//! the whole picture is dimmed until those changes are too small to count. A flash
+//! to or from saturated red also loses half of its color. Changes are measured
+//! for small cells, so finer lines or dots can stay somewhat above the limit.
+//! The definition follows [WCAG 2.2](https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html).
 //! This can't promise that a picture is safe for anyone.
 
 use slint::{Rgba8Pixel, SharedPixelBuffer};

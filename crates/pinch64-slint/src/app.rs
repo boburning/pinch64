@@ -1681,6 +1681,53 @@ fn picture_rows_follow_the_file_in_use() {
 }
 
 #[test]
+fn a_dimmed_picture_gets_its_brightness_back_with_the_choice() {
+    i_slint_backend_testing::init_no_event_loop();
+    let root = tempfile::tempdir().unwrap();
+    let connect = || {
+        let ui = AppWindow::new().unwrap();
+        let startup = crate::startup::Startup {
+            profile: root.path().to_owned(),
+            brand: None,
+            game: None,
+            portable: false,
+            exit_after_game: false,
+            fullscreen: false,
+            add_on: None,
+        };
+        let app = Desktop::connect(&ui, startup).unwrap();
+        (ui, app)
+    };
+    let off = pinch64_player::DisplaySettings::default();
+    let on = off.toggle_soften_flashing();
+    on.save(root.path(), off).unwrap();
+    let (ui, app) = connect();
+    for (phase, follows) in [(Phase::Paused, true), (Phase::Home, false)] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.follow_flashing(&ui, phase);
+        assert_eq!(desktop.flashing.is_some(), follows, "{phase:?}");
+    }
+    Desktop::finish(app).unwrap();
+
+    off.save(root.path(), on).unwrap();
+    let (ui, app) = connect();
+    {
+        let desktop = &mut *app.borrow_mut();
+        let mut picture = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(2, 2);
+        // The one on screen is dimmed to black.
+        ui.set_game_image(Image::from_rgba8(picture.clone()));
+        picture.make_mut_bytes().fill(255);
+        desktop.picture = Some(picture);
+        desktop.flashing = Some((Instant::now(), Limiter::default()));
+        desktop.follow_flashing(&ui, Phase::Paused);
+        assert!(desktop.flashing.is_none());
+        let shown = ui.get_game_image().to_rgba8().unwrap();
+        assert_eq!(shown.as_bytes(), [255; 16]);
+    }
+    Desktop::finish(app).unwrap();
+}
+
+#[test]
 fn a_game_that_opens_says_where_it_can_go_on() {
     i_slint_backend_testing::init_no_event_loop();
     let root = tempfile::tempdir().unwrap();

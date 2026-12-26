@@ -158,7 +158,7 @@ Feature: Change speed, picture and capture without changing the game
       And I set it to "On"
       When a large part of the picture flashes about three times a second or faster
       Then the picture is dimmed until the flashing ends
-      And it brightens again within about two seconds after that
+      And it brightens again within about two seconds after that, unless slower blinking follows at once
 
     @implemented @edge
     Scenario: Take back softer flashing while the picture is dimmed
