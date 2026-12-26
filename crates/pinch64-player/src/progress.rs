@@ -14,7 +14,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::player::{PakChoice, PakResult, Problem, StateResult};
 
@@ -2042,6 +2042,32 @@ impl SavePaths {
             .open(&self.lock)?;
         SaveLock::acquire(lock)
     }
+}
+
+/// Whether the cartridge save of this game, or one of the cards with these
+/// numbers, as [`Progress::cards`] has them, was written after `time`.
+pub(crate) fn written_since(
+    time: SystemTime,
+    profile: &Path,
+    game: [u8; 32],
+    cards: &[u8],
+) -> io::Result<bool> {
+    let save = || SavePaths::by_digest(profile, game);
+    let cards = cards.iter().filter(|&&card| card != 0).map(|&card| {
+        if usize::from(card) == GAME_CARD_INDEX + 1 {
+            SavePaths::card_for_save(profile, save())
+        } else {
+            SavePaths::numbered(profile, card.into())
+        }
+    });
+    for paths in std::iter::once(save()).chain(cards) {
+        match fs::metadata(&paths.data) {
+            Ok(file) if file.modified()? > time => return Ok(true),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(false)
 }
 
 // The host writer syncs the file and its directory. Before first publication,

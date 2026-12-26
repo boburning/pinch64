@@ -394,6 +394,15 @@ last has one too, taken with `Action::Return` and removed with its state.
 `left_off_picture` reads it while no game is open, by the digest of the game
 after any patch, and from the game's cheats folder if it was played with cheats.
 
+`can_go_on` says, by the same digest, whether to offer that point while no game
+is open. It reads only the head of the state and compares file times, so it
+finds a state of another layout and newer progress, but not damage or other
+Paks. A state with a Game Boy cartridge or a buffered EEPROM is never offered.
+`Player::open_left_off` checks everything: it opens the game, compares its
+digest with the one offered, and restores the point before the first request
+runs. The session starts paused either way. `state_result` says `Loaded`, or why
+the game is at its beginning instead, and then nothing in the profile changed.
+
 [Host storage](../pinch64-host/src/storage.rs) coordinates participating
 local writers. Linux locks the existing destination or uses a directory
 lock for creation. Windows uses `.pinch64-publish.lock` in the destination

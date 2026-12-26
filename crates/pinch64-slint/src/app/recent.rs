@@ -8,10 +8,10 @@ use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
-use pinch64_player::{AddOn, Observation, Pending, Phase, Picture, Played, Recent};
+use pinch64_player::{AddOn, Observation, Pending, Phase, Picture, Played, Recent, can_go_on};
 use slint::{Model, ModelRc, VecModel};
 
-use super::artwork::{Look, Pictures};
+use super::artwork::{Job, Look, Pictures, Wake};
 use crate::{AppWindow, MissingFile, PictureState, RecentGame, RecentPicture};
 
 pub(super) fn file_label(game: &Path) -> String {
@@ -126,6 +126,12 @@ pub(super) struct Recents {
     pictures: Pictures,
     /// The game whose picture Home shows, if it is not the latest.
     looked_at: Option<Played>,
+    /// The games to offer going on in, as of the last look, and the look
+    /// under way. Opening the game checks again.
+    going_on: Vec<Look>,
+    going_on_look: Option<Job<(), Vec<Look>>>,
+    profile: PathBuf,
+    wake: Wake,
 }
 
 impl Recents {
@@ -140,10 +146,11 @@ impl Recents {
             Err(_) => (Recent::default(), false),
         };
         let pictures = Pictures::new(profile, wake.clone());
+        let checks = Checks::new(probe, wake.clone());
         let mut recents = Self {
             recent,
             missing: Vec::new(),
-            checks: Checks::new(probe, wake),
+            checks,
             readable,
             search: false,
             starting: None,
@@ -152,6 +159,10 @@ impl Recents {
             rows: Rc::default(),
             pictures,
             looked_at: None,
+            going_on: Vec::new(),
+            going_on_look: None,
+            profile: profile.to_owned(),
+            wake,
         };
         recents.look();
         recents
@@ -178,6 +189,28 @@ impl Recents {
         for file in self.recent.games().iter().flat_map(files) {
             self.checks.look(file);
         }
+        let games: Vec<_> = self.games().iter().map(look).collect();
+        let profile = self.profile.clone();
+        let find = move || {
+            let mut games = games;
+            games.retain(|game| {
+                let played = game.played.as_ref();
+                played.is_some_and(|played| can_go_on(&profile, played, game.cheats))
+            });
+            games
+        };
+        self.going_on_look = Some(Job::start((), self.wake.clone(), find));
+    }
+
+    /// The game of a row that offers to go on from where it ended last, and
+    /// the digest that it was played with.
+    pub(super) fn left_off(&self, row: usize) -> Option<(Played, [u8; 32])> {
+        let game = self.games().get(row)?;
+        let look = look(game);
+        let offered = self.going_on.contains(&look);
+        look.played
+            .filter(|_| offered)
+            .map(|played| (game.clone(), played))
     }
 
     /// The missing games that can be told by their content. A newer look
@@ -270,6 +303,14 @@ impl Recents {
     /// Take the answers so far. True when a row changed.
     fn answered(&mut self) -> bool {
         let mut changed = false;
+        if let Some(look) = &self.going_on_look
+            && let Some(answer) = look.ended()
+        {
+            let found = answer.unwrap_or_default();
+            changed = found != self.going_on;
+            self.going_on = found;
+            self.going_on_look = None;
+        }
         while let Some((game, found)) = self.checks.answered() {
             let listed = self.lists(&game);
             let Some(found) = found else {
@@ -515,7 +556,8 @@ impl Recents {
         };
         self.games()
             .iter()
-            .map(|game| {
+            .enumerate()
+            .map(|(row, game)| {
                 let alike = || {
                     self.games()
                         .iter()
@@ -546,6 +588,7 @@ impl Recents {
                         (None, _) => MissingFile::None,
                     },
                     found: gone.is_none(),
+                    continues: gone.is_none() && self.left_off(row).is_some(),
                 }
             })
             .collect()
@@ -607,6 +650,67 @@ mod tests {
             .iter()
             .map(|game| (game.label.to_string(), game.found))
             .collect()
+    }
+
+    #[test]
+    fn a_row_offers_to_go_on_in_the_game_as_it_was_played() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = &directory.path().join("profile");
+        let game = directory.path().join("game.z64");
+        let patch = directory.path().join("fix.bps");
+        for file in [&game, &patch] {
+            std::fs::write(file, b"").unwrap();
+        }
+        let plain = Played {
+            digest: Some(ID),
+            ..at(&game)
+        };
+        let patched = Played {
+            patched: Some(PATCHED),
+            add_on: Some(AddOn::Patch(patch.clone())),
+            ..plain.clone()
+        };
+        let older = Played {
+            add_on: Some(AddOn::Patch(game.clone())),
+            ..plain.clone()
+        };
+        for game in [&older, &patched, &plain] {
+            Recent::add(profile, game).unwrap();
+        }
+        let mut recents = load(profile);
+        let answer = |recents: &mut Recents, looks: Vec<Look>| {
+            let look = Job::start((), recents.wake.clone(), move || looks);
+            recents.going_on_look = Some(look);
+            for _ in 0..1000 {
+                recents.answered();
+                if recents.going_on_look.is_none() && recents.checks.waiting.is_empty() {
+                    recents.project();
+                    let rows: Vec<_> = recents.model().iter().map(|row| row.continues).collect();
+                    return rows;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("the look never answered");
+        };
+        // Nothing ended in this profile, whatever the list says.
+        let looks = recents.going_on_look.take().unwrap();
+        while looks.ended().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(answer(&mut recents, Vec::new()), [false; 3]);
+        assert!(recents.left_off(0).is_none());
+        let offered = vec![look(&patched)];
+        assert_eq!(answer(&mut recents, offered), [false, true, false]);
+        assert_eq!(recents.left_off(1), Some((patched.clone(), PATCHED)));
+        // An older entry has no digest of what its patch made.
+        let all = vec![look(&plain), look(&patched), look(&older)];
+        assert_eq!(answer(&mut recents, all.clone()), [true, true, false]);
+        assert_eq!(recents.left_off(0), Some((plain, ID)));
+        assert!(recents.left_off(3).is_none());
+        // Not while a file is missing.
+        std::fs::remove_file(&patch).unwrap();
+        recents.look();
+        assert_eq!(answer(&mut recents, all), [true, false, false]);
     }
 
     #[test]

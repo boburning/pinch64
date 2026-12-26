@@ -81,7 +81,9 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
     )
     .unwrap();
     let state_files = StateFiles::new(&progress, &session);
-    let left_off = state_files.left_off(&session, Mounted::new(&session, &progress));
+    let left_off = state_files
+        .left_off(&session, Mounted::new(&session, &progress))
+        .ok();
     Active {
         #[cfg(feature = "native-cpu")]
         native: pinch64_core::NativeCpu::default(),
@@ -2849,6 +2851,137 @@ fn a_game_with_newer_progress_starts_over() {
 }
 
 #[test]
+fn home_goes_on_before_the_game_runs() {
+    let scratch = Scratch::new("left-off-home");
+    let mut active = waiting_game(&scratch.0);
+    let game = active.session.cartridge_sha256();
+    let offered = || crate::can_go_on(&scratch.0, &game, false);
+    assert!(!offered());
+    step(&mut active);
+    assert!(active.sync_save());
+    active.keep_end();
+    let ended = active.session.machine().state_digest();
+    drop(active);
+    assert!(offered());
+    assert!(!crate::can_go_on(&scratch.0, &[7; 32], false));
+    assert!(!crate::can_go_on(&scratch.0, &game, true));
+
+    let mut active = waiting_game(&scratch.0);
+    let opened = active.session.machine().state_digest();
+    // Another game took the place of the file that Home shows.
+    assert_eq!(active.go_on([7; 32]), StateResult::OtherGame);
+    assert_eq!(active.session.machine().state_digest(), opened);
+    assert_eq!(active.go_on(game), StateResult::Loaded);
+    assert_eq!(active.session.machine().state_digest(), ended);
+    assert_eq!(active.undo_load(), StateResult::Undone);
+    assert_eq!(active.session.machine().state_digest(), opened);
+    drop(active);
+
+    // A point without its picture is one all the same, and a damaged one is
+    // found out when the game opens. Without a point there is none.
+    let file = kept_state(&scratch.0);
+    let good = fs::read(&file).unwrap();
+    let mut damaged = good.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    for (bytes, offer) in [
+        (Some(damaged), true),
+        (Some(vec![0; 300]), false),
+        (None, false),
+    ] {
+        match bytes {
+            Some(bytes) => fs::write(&file, bytes).unwrap(),
+            None => fs::remove_file(&file).unwrap(),
+        }
+        assert_eq!(offered(), offer);
+        let mut active = waiting_game(&scratch.0);
+        assert_eq!(active.go_on(game), StateResult::Unreadable);
+        assert_eq!(active.session.machine().state_digest(), opened);
+    }
+    // Another version kept it, which laid its states out differently.
+    let tag = b"pinch64/snapshot/v3\0";
+    let layout = good.windows(tag.len()).position(|at| at == tag).unwrap() + tag.len() + 32;
+    let mut other = good.clone();
+    other[layout] ^= 1;
+    let hashed = crate::states::DIGEST + 7;
+    let digest = pinch64_host::sha256_hex(&other[hashed..]);
+    other[7..hashed].copy_from_slice(digest.as_bytes());
+    fs::write(&file, other).unwrap();
+    assert!(!offered());
+    let mut active = waiting_game(&scratch.0);
+    assert_eq!(active.go_on(game), StateResult::OtherVersion);
+    drop(active);
+
+    // The game never opens again with a buffered EEPROM or a Game Boy
+    // cartridge by itself.
+    let tag = b"pinch64/cartridge-snapshot/v5\0";
+    let hardware = good.windows(tag.len()).position(|at| at == tag).unwrap() + tag.len();
+    let game_boy = hashed + 2 * gamepad::PORTS;
+    for (at, bits) in [(hardware, 4), (game_boy, 1)] {
+        let mut other = good.clone();
+        assert_eq!(other[at] & bits, 0);
+        other[at] |= bits;
+        fs::write(&file, other).unwrap();
+        assert!(!offered());
+    }
+
+    // The game was saved after Home looked.
+    fs::write(&file, &good).unwrap();
+    assert!(offered());
+    let mut active = waiting_game(&scratch.0);
+    let save = vec![0x31; FLASH_BYTES].into_boxed_slice();
+    active.session.reset_with_save(save).unwrap();
+    assert!(active.sync_save());
+    drop(active);
+    let mut active = waiting_game(&scratch.0);
+    let opened = active.session.machine().state_digest();
+    assert_eq!(active.go_on(game), StateResult::ProtectProgress);
+    assert_eq!(active.session.machine().state_digest(), opened);
+    assert_eq!(fs::read(&file).unwrap(), good, "the point stays");
+}
+
+#[test]
+fn home_does_not_go_on_past_newer_progress() {
+    let scratch = Scratch::new("left-off-newer");
+    let mut code = guest::vi_ntsc(0x2000);
+    code.extend([0x1000_ffff, 0]);
+    let mut bytes = guest::rom(code);
+    bytes[0x3f] = 0x50;
+    let mut fitted = Fitted::default();
+    fitted.paks[0] = PakChoice::Controller;
+    let mut active = boot_with(&scratch.0, "card.z64", bytes, fitted);
+    let game = active.session.cartridge_sha256();
+    step(&mut active);
+    active.keep_end();
+    drop(active);
+    let name: String = game.iter().map(|byte| format!("{byte:02x}")).collect();
+    let ended = fs::metadata(kept_state(&scratch.0))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let offered = || crate::can_go_on(&scratch.0, &game, false);
+    assert!(offered());
+    let write = |file: &str, time| {
+        let file = scratch.0.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::File::create(file).unwrap().set_modified(time).unwrap();
+    };
+    let second = Duration::from_secs(1);
+    // The other cards are none of its business.
+    for (file, newer) in [
+        ("paks/controller-1.mpk".to_owned(), true),
+        ("paks/controller-3.mpk".to_owned(), false),
+        (format!("saves/{name}.sav"), true),
+    ] {
+        write(&file, ended);
+        assert!(offered(), "{file}");
+        write(&file, ended + second);
+        assert_eq!(offered(), !newer, "{file}");
+        write(&file, ended - second);
+        assert!(offered(), "{file}");
+    }
+}
+
+#[test]
 fn only_the_games_that_ended_last_keep_a_point() {
     let scratch = Scratch::new("left-off-games");
     let active = waiting_game(&scratch.0);
@@ -2879,7 +3012,7 @@ fn only_the_games_that_ended_last_keep_a_point() {
                 &active.session,
                 Mounted::new(&active.session, &active.progress)
             )
-            .is_some()
+            .is_ok()
     );
 }
 
@@ -2933,31 +3066,84 @@ fn the_pause_menu_offers_where_the_game_ended() {
     assert!(file.exists());
 }
 
+fn opened(active: Active) -> Opened {
+    Opened {
+        active,
+        game_ports: None,
+        game_display: GameDisplay::default(),
+        double_refused: false,
+        game_buttons: GameButtons::default(),
+        cheats: None,
+    }
+}
+
 /// A player with `game` open and playing.
 fn play(profile: &Path, game: fn(&Path) -> Active) -> Player {
     let profile = profile.to_owned();
-    let (opened, ready) = mpsc::channel();
+    let (begun, ready) = mpsc::channel();
     let player = Player::spawn(move |exchange, requests| {
-        let game = Opened {
-            active: game(&profile),
-            game_ports: None,
-            game_display: GameDisplay::default(),
-            double_refused: false,
-            game_buttons: GameButtons::default(),
-            cheats: None,
-        };
+        let game = opened(game(&profile));
         let active = {
             let mut output = exchange.output.lock().unwrap();
             let active = game.publish(&mut output);
             output.phase = Phase::Playing;
             active
         };
-        opened.send(()).unwrap();
+        begun.send(()).unwrap();
         run(exchange, requests, &|| {}, Some(active))
     })
     .unwrap();
     ready.recv_timeout(ADVANCE_TIMEOUT).unwrap();
     player
+}
+
+#[test]
+fn a_game_opened_from_home_waits_where_it_ended() {
+    let scratch = Scratch::new("left-off-opened");
+    let mut active = waiting_game(&scratch.0);
+    let game = active.session.cartridge_sha256();
+    let beginning = active.session.machine().observe_cpu().time.ticks();
+    step(&mut active);
+    active.keep_end();
+    let ended = active.session.machine().observe_cpu().time.ticks();
+    assert!(ended > beginning);
+    drop(active);
+
+    for (played, result, ticks) in [
+        (game, StateResult::Loaded, ended),
+        ([7; 32], StateResult::OtherGame, beginning),
+    ] {
+        let (began, at) = mpsc::channel();
+        // Without a graphics card, stand in for the part of opening a game
+        // that needs one.
+        let mut player = Player::spawn(move |exchange, requests| {
+            let Action::Open(request) = requests.recv().unwrap() else {
+                panic!("expected open");
+            };
+            let mut game = opened(waiting_game(&request.profile));
+            let went_on = game.go_on(&request.start);
+            began
+                .send(game.active.session.machine().observe_cpu().time.ticks())
+                .unwrap();
+            let active = {
+                let mut output = exchange.output.lock().unwrap();
+                let mut active = game.publish(&mut output);
+                active.begin(&request.start, went_on, &mut output);
+                active
+            };
+            run(exchange, requests, &|| {}, Some(active))
+        })
+        .unwrap();
+        assert!(player.open_left_off("wait.z64".into(), None, scratch.0.clone(), played));
+        assert_eq!(at.recv_timeout(ADVANCE_TIMEOUT).unwrap(), ticks);
+        let view = wait_for(&mut player, &|view| view.phase != Phase::Home);
+        assert_eq!((view.phase, view.state_result), (Phase::Paused, result));
+        assert_eq!(
+            view.undo_load == UndoLoad::Undo,
+            result == StateResult::Loaded
+        );
+        player.finish().unwrap();
+    }
 }
 
 #[test]

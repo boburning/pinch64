@@ -4341,6 +4341,35 @@ fn recent_games_on_home() {
     button(&ui, "Alpha.z64 (not found)");
     tap(Key::Return);
     assert_eq!(calls.take(), [("open", 0)]);
+    // Continue stands beside the row of a game to go on in, and its keys
+    // are not those of the row, which starts the game as before.
+    let going = RecentGame {
+        continues: true,
+        ..game("Alpha.z64", "/games", true)
+    };
+    let seen = calls.clone();
+    ui.on_continue_recent(move |row| seen.borrow_mut().push(("continue", row)));
+    ui.get_recent_games().set_row_data(0, going);
+    settle();
+    let button_size = button(&ui, "Continue").size();
+    assert!(button_size.width > 50. && button_size.height < 50.);
+    inside(&ui, "Continue");
+    assert_eq!(
+        button(&ui, "Continue").accessible_description().unwrap(),
+        "Go on from where you left off in Alpha.z64"
+    );
+    button(&ui, "Continue").invoke_accessible_default_action();
+    tap(Key::Return);
+    tap(Key::Tab);
+    tap(Key::Return);
+    let pressed = [("continue", 0), ("open", 0), ("continue", 0)];
+    assert_eq!(calls.take(), pressed);
+    // Its focus goes to the row when that is no longer possible.
+    ui.get_recent_games()
+        .set_row_data(0, game("Alpha.z64", "/games", false));
+    settle();
+    tap(Key::Return);
+    assert_eq!(calls.take(), [("open", 0)]);
     // Its Forget button leaves when the file is found, and focus stays.
     tap(Key::Tab);
     ui.get_recent_games()

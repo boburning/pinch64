@@ -14,7 +14,7 @@
 use std::{
     collections::VecDeque,
     fs,
-    io::{self, Read},
+    io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -24,10 +24,10 @@ use std::{
     time::SystemTime,
 };
 
-use pinch64_core::{SnapshotBuild, SnapshotError};
+use pinch64_core::{EepromMode, SnapshotBuild, SnapshotError};
 use pinch64_host::{
-    CartridgeSession, CartridgeSnapshot, RestoreError, cartridge_clock::WallClock, cheats::Cheats,
-    sha256_hex, write_owned_state,
+    CartridgeSession, CartridgeSnapshot, LaunchHardware, RestoreError, cartridge_clock::WallClock,
+    cheats::Cheats, sha256_hex, write_owned_state,
 };
 use pinch64_sdl::gamepad::PORTS;
 
@@ -190,6 +190,9 @@ impl State {
     }
 }
 
+/// When a game ended last, the state it ended in and its picture.
+pub(crate) type LeftOff = (Arc<str>, State, Option<Arc<StatePicture>>);
+
 /// When a slot's state was saved, in local time, for each slot that has one.
 pub(crate) type Saved = [Option<Arc<str>>; STATE_SLOTS];
 
@@ -295,16 +298,18 @@ impl StateFiles {
     }
 
     /// Where the game ended last and when, if this session can use it, now
-    /// or once controller 1's Pak is out.
+    /// or once controller 1's Pak is out, or why not.
     pub(crate) fn left_off(
         &self,
         session: &CartridgeSession,
         mounted: Mounted,
-    ) -> Option<(Arc<str>, State, Option<Arc<StatePicture>>)> {
-        let time = fs::metadata(&self.end).ok()?.modified().ok()?;
-        let state = read(&self.end, session, mounted, true).ok()?;
+    ) -> Result<LeftOff, StateResult> {
+        let time = fs::metadata(&self.end)
+            .and_then(|file| file.modified())
+            .map_err(|_| StateResult::Unreadable)?;
+        let state = read(&self.end, session, mounted, true)?;
         let picture = end_picture(&self.end).map(Arc::new);
-        Some((saved_at(time), state, picture))
+        Ok((saved_at(time), state, picture))
     }
 
     /// Replace where the game ended last, and forget the games that ended
@@ -461,14 +466,76 @@ fn forget_ends(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The game as it was where it ended last, if that is known. The digest is
-/// that of its image as it was played, after any patch. A game with cheats
-/// keeps its own progress.
-pub fn left_off_picture(profile: &Path, game: &[u8; 32], cheats: bool) -> Option<StatePicture> {
-    let kept = cheats.then(|| progress::cheats::folder(profile, *game));
-    let profile = kept.as_deref().unwrap_or(profile);
+/// The folder that keeps the progress of this game, and its state from where
+/// it ended last. The digest is that of its image as it was played, after
+/// any patch. A game with cheats keeps its own progress.
+fn kept_end(profile: &Path, game: &[u8; 32], cheats: bool) -> (PathBuf, PathBuf) {
+    let folder = if cheats {
+        progress::cheats::folder(profile, *game)
+    } else {
+        profile.to_owned()
+    };
     let name: String = game.iter().map(|byte| format!("{byte:02x}")).collect();
-    end_picture(&profile.join("states").join(format!("{name}{END}")))
+    let end = folder.join("states").join(format!("{name}{END}"));
+    (folder, end)
+}
+
+/// The game as it was where it ended last, if that is known.
+pub fn left_off_picture(profile: &Path, game: &[u8; 32], cheats: bool) -> Option<StatePicture> {
+    end_picture(&kept_end(profile, game, cheats).1)
+}
+
+/// Whether to offer going on from where this game ended last without opening
+/// it: the state is there, [`crate::Player::open_left_off`] can read it, and
+/// nothing was saved since in the game or on the cards that it used. Not with
+/// a Game Boy cartridge, which the next start of the player leaves out, and
+/// whose clock never matches when the game opens.
+/// Opening the game checks everything.
+pub fn can_go_on(profile: &Path, game: &[u8; 32], cheats: bool) -> bool {
+    let (folder, end) = kept_end(profile, game, cheats);
+    let offered = go_on_from(&folder, &end, *game);
+    offered.unwrap_or_else(|error| {
+        if !matches!(
+            error.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::UnexpectedEof
+        ) {
+            report_error!("look at where the game ended: {error}");
+        }
+        false
+    })
+}
+
+fn go_on_from(folder: &Path, end: &Path, game: [u8; 32]) -> io::Result<bool> {
+    // Opening a pipe or a device could wait forever.
+    let kept = fs::metadata(end)?;
+    if !kept.is_file() {
+        return Ok(false);
+    }
+    let mut file = fs::File::open(end)?;
+    let mut tag = [0; TAG.len()];
+    file.read_exact(&mut tag)?;
+    if tag != *TAG {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::Current(DIGEST as i64))?;
+    let mut mounted = [0; MOUNTED];
+    file.read_exact(&mut mounted)?;
+    let mut cheats = [0; 4];
+    file.read_exact(&mut cheats)?;
+    file.seek(SeekFrom::Current(u32::from_le_bytes(cheats).into()))?;
+    let mut head = Vec::new();
+    file.take(CartridgeSnapshot::HEAD_BYTES as u64)
+        .read_to_end(&mut head)?;
+    let timed = |(_, hardware): (_, LaunchHardware)| hardware.eeprom_mode == EepromMode::Timed;
+    if !CartridgeSnapshot::written_by(&head).is_some_and(timed) {
+        return Ok(false);
+    }
+    let (cards, game_boys) = mounted[PORTS..].split_at(PORTS);
+    if game_boys.iter().any(|&byte| byte != 0) {
+        return Ok(false);
+    }
+    // An end is kept after everything else is written.
+    progress::written_since(kept.modified()?, folder, game, cards).map(|since| !since)
 }
 
 fn end_picture(end: &Path) -> Option<StatePicture> {

@@ -209,6 +209,19 @@ patch shows that after you play it again. An archive with several games shows
 none, unless you play it with a patch. Home reads the pictures again when you
 return from a game or from the games folder.
 
+**Continue** beside a recent game opens it and goes straight back to where you
+left off, as **Continue where you left off** does on the [pause
+menu](#manage-progress). The game doesn't start from its beginning first, so
+nothing that it saves as it starts can get in the way. Choose the game's name to
+start it as usual. **Continue** shows only if Pinch64 kept that point, can still
+read it, and nothing was saved since in the game or on the cards it used. It
+doesn't show for a point with a Game Boy cartridge in a Transfer Pak, or one
+from **Open buffered…**. It can still show if you changed a Pak during play. Home
+looks again when you return from a game, and opening the game checks
+everything once more. If the point can't be used after all, the game waits at
+its beginning on the pause menu, which says why. **Resume** then plays it from
+your save. The kept point stays until you play for a minute and end the game.
+
 When a recent game is missing, Home looks for it in your games folder by
 content, in the background. If you renamed the file or moved it within
 that folder, or keep another copy there, the recent game points to that
@@ -1242,12 +1255,12 @@ point. Continuing or loading a state restores the elapsed time in the game.
 If the game has already run for a minute, even a short visit can replace
 the point when you quit.
 
-**Continue where you left off** appears only when the point can load. An
-update that changes what a state holds, newer saves or different Paks or
-cards can prevent this. If the only change is a Rumble Pak or Controller Pak
-where controller 1 had none, it still appears, and the player asks you to
-[remove the Pak](#change-a-pak-during-play) first. Put the Pak back after you
-continue. Pinch64 keeps no new point if the game stopped by
+**Continue where you left off** appears only when the point can load. An update
+that changes what a state holds, newer saves or different Paks or cards can
+prevent this. If the only change is a Rumble Pak or Controller Pak where
+controller 1 had none, it still appears, also as **Continue** on Home, and the
+player asks you to [remove the Pak](#change-a-pak-during-play) first. Put the
+Pak back after you continue. Pinch64 keeps no new point if the game stopped by
 itself, ended during a save, or ended with saves that couldn't be written.
 **Undo load state** also takes a continue back.
 
