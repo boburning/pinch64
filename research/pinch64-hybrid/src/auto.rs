@@ -13,18 +13,20 @@ const STEADY_TASKS: u64 = 10;
 /// `SETTLED` fields and the runtime is not doubted. A new scene is heavy, so it
 /// should not start on the slower machine.
 const RESUMED_TASKS: u64 = 2;
-/// It moves back after this many fields there without one.
-const STALL: u64 = 90;
+/// It moves back after this many fields there without one. The ordinary
+/// machine is too slow for some pauses between scenes, so this is longer than
+/// nearly all of them.
+const STALL: u64 = 300;
 /// If it then draws again within this many fields, the runtime may have been
-/// at fault. A loading screen that ends just then looks the same, so one such
-/// pause is only a doubt, and two if the game had not drawn for this long
-/// there. Drawing for `CLEARED` fields takes one doubt away.
-const CURED: u64 = 30;
+/// at fault. A pause that ends just then looks the same, so one is only a
+/// doubt, and two if the game had not drawn for this long there. Drawing for
+/// `CLEARED` fields takes one doubt away.
+const CURED: u64 = 120;
 const SETTLED: u64 = 300;
-const CLEARED: u64 = 1800;
+const CLEARED: u64 = 36_000;
 /// From this many doubts on, the next try waits this long, twice as long each
 /// time up to the longest wait. The wait starts over once a doubt is gone.
-const DOUBTS: u64 = 4;
+const DOUBTS: u64 = 2;
 const DISTRUST: u64 = 600;
 const LONGEST: u64 = 9600;
 
@@ -205,27 +207,36 @@ mod tests {
 
     #[test]
     fn a_pause_costs_little_time_on_the_runtime() {
-        // Nothing from field 1,000 to 1,400, on either machine.
-        let pause = |field, _| !(1000..1400).contains(&field);
-        assert_eq!(moves(10_000, pause), [9, 1089, 1401]);
-        // One that ends 36 fields after the move back is still harmless.
-        let pause = |field, _| !(1000..1125).contains(&field);
-        assert_eq!(moves(10_000, pause), [9, 1089, 1126]);
+        // Nothing from field 1,000 to 1,290, on either machine.
+        let pause = |field, _| !(1000..1290).contains(&field);
+        assert_eq!(moves(10_000, pause), [9]);
+        // A longer one changes machines twice, and does not count as a fault.
+        let pause = |field, _| !(1000..1600).contains(&field);
+        assert_eq!(moves(10_000, pause), [9, 1299, 1601]);
         // One that ends at once looks like a fault, and one is forgiven.
-        let pause = |field, _| !(1000..1092).contains(&field);
-        assert_eq!(moves(10_000, pause), [9, 1089, 1093]);
+        let pause = |field, _| !(1000..1302).contains(&field);
+        assert_eq!(moves(10_000, pause), [9, 1299, 1303]);
     }
 
-    /// Pauses of 92 fields, one from each of `starts`.
+    /// Pauses of 302 fields, one from each of `starts`.
     fn pauses(starts: &[u64]) -> impl Fn(u64, bool) -> bool {
-        move |field, _| !starts.iter().any(|&at| (at..at + 92).contains(&field))
+        move |field, _| !starts.iter().any(|&at| (at..at + 302).contains(&field))
     }
 
     #[test]
-    fn a_game_that_seldom_draws_stays_on_the_ordinary_machine() {
+    fn a_game_that_seldom_draws_does_not_change_machines_without_end() {
+        let seldom = |every| {
+            move |field, _| {
+                if field < 1000 {
+                    true
+                } else {
+                    field % every == 0
+                }
+            }
+        };
+        assert_eq!(moves(20_000, seldom(200)), [9]);
         // One quick return after a long stay, and none after an empty one.
-        let seldom = |field, _| if field < 1000 { true } else { field % 200 == 0 };
-        assert_eq!(moves(20_000, seldom), [9, 1090, 1400, 1490]);
+        assert_eq!(moves(20_000, seldom(350)), [9, 1350, 1750, 2050]);
     }
 
     #[test]
@@ -242,43 +253,45 @@ mod tests {
 
     #[test]
     fn many_pauses_close_together_look_like_a_fault() {
-        let starts = [1000, 2000, 3000, 4000];
-        let expected = [9, 1089, 1093, 2089, 2093, 3089, 3093, 4089, 4689];
-        assert_eq!(moves(10_000, pauses(&starts)), expected);
+        let expected = [9, 1299, 1303, 3299, 3899];
+        assert_eq!(moves(10_000, pauses(&[1000, 3000])), expected);
     }
 
-    /// The price of starting early: two loading screens while a game boots.
+    /// The price of starting early: one pause of just this length while a game
+    /// boots.
     #[test]
-    fn two_pauses_in_the_first_seconds_look_like_a_fault_too() {
-        assert_eq!(moves(5000, pauses(&[100, 300])), [9, 189, 249, 389, 989]);
+    fn one_pause_in_the_first_seconds_looks_like_a_fault_too() {
+        assert_eq!(moves(5000, pauses(&[100])), [9, 399, 999]);
     }
 
     #[test]
     fn pauses_far_apart_never_do() {
-        let starts: Vec<u64> = (1..20).map(|n| n * 3000).collect();
-        let moves = moves(60_000, pauses(&starts));
+        let starts: Vec<u64> = (1..20).map(|n| n * 40_000).collect();
+        let moves = moves(800_000, pauses(&starts));
         assert_eq!(moves.len(), 1 + 2 * starts.len());
         assert!(moves[1..].chunks(2).all(|pair| pair[1] - pair[0] == 4));
     }
 
     #[test]
     fn a_long_stay_ends_the_growing_waits() {
-        // Four pauses close together, then one every 3,000 fields.
-        let mut starts = vec![1000, 2000, 3000, 4000];
-        starts.extend((0..17).map(|n| 7000 + n * 3000));
-        let moves = moves(60_000, pauses(&starts));
+        // Four pauses close together, then one every 40,000 fields.
+        let mut starts = vec![1000, 3000, 5000, 9000];
+        starts.extend((1..17).map(|n| 10_000 + n * 40_000));
+        let moves = moves(700_000, pauses(&starts));
         let stays = moves[1..].chunks(2).map(|pair| pair[1] - pair[0]);
-        assert!(stays.max() <= Some(600));
+        let stays: Vec<u64> = stays.collect();
+        assert_eq!(stays[..5], [4, 600, 1200, 2400, 600]);
+        assert!(stays[4..].iter().all(|&stay| stay <= 600), "{stays:?}");
     }
 
     /// The price of the test above: a game that the runtime does stop, but
-    /// only after a long time, stops for 90 fields each time.
+    /// only after a very long time, stops for 300 fields each time.
     #[test]
     fn a_game_that_stops_late_is_always_tried_again() {
         let (mut auto, mut tasks, mut ordinary, mut there) = (Auto::default(), 0, true, 0);
         let mut back = 0;
-        for field in 0..60_000 {
-            tasks += u64::from(ordinary || there < 1900);
+        for field in 0..1_000_000 {
+            tasks += u64::from(ordinary || there < 36_100);
             there = if ordinary { 0 } else { there + 1 };
             let was = std::mem::replace(&mut ordinary, auto.ordinary(field, tasks));
             back += u64::from(ordinary && !was);
@@ -290,7 +303,7 @@ mod tests {
     fn a_save_state_brings_the_moves_back() {
         // The process has drawn before, and each field draws once but for a
         // pause.
-        let task = |field: u64| u64::from(!(700..900).contains(&field));
+        let task = |field: u64| u64::from(!(700..1100).contains(&field));
         let run = |mover: &mut Mover, now: &mut u64, fields: std::ops::Range<u64>| {
             let ran = fields.map(|field| {
                 let ordinary = mover.after(*now);
@@ -300,8 +313,8 @@ mod tests {
             ran.collect::<Vec<_>>()
         };
         let (mut mover, mut now) = (Mover::new(Some(Auto::default()), 5000), 5000);
-        // Before the move back at field 790, and between it and the return.
-        for (from, to) in [(0, 750), (750, 850)] {
+        // Before the move back at field 1,000, and between it and the return.
+        for (from, to) in [(0, 750), (750, 1050)] {
             run(&mut mover, &mut now, from..to);
             mover.count(now);
             let point = mover.clone();
@@ -318,11 +331,11 @@ mod tests {
     #[test]
     fn a_game_that_stops_only_on_the_runtime_is_tried_less_and_less() {
         let stops = |_, ordinary| ordinary;
-        let waits = [9, 60, 600, 1200, 2400, 4800, 9600, 9600];
+        let waits = [9, 600, 1200, 2400, 4800, 9600, 9600];
         let mut back = 0;
         let expected = waits.map(|wait| {
             let there = back + wait;
-            back = there + 90;
+            back = there + 300;
             [there, back]
         });
         assert_eq!(moves(back + 1, stops), expected.as_flattened());

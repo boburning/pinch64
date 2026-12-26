@@ -130,15 +130,14 @@ as the ordinary machine does by itself.
 
 `PINCH64_HYBRID_SWITCH=auto` moves without being told when. The ordinary machine
 starts the game. Once the game draws steadily, 10 graphics tasks in 60 fields, the runtime takes over, and hands
-it back after 90 fields in which it has drawn nothing. After the pause the runtime
-takes over again right after the second graphics task, if the game had drawn
-there for 300 fields, so that a new scene hardly starts on the slower machine. Should the
-game draw again at once after the move back, the runtime may have been at fault, or a
-loading screen just ended. If such pauses come close together, or soon after the
-runtime took over, the next try waits longer each time, up to a limit, until the
-game has drawn for long enough on the runtime. Two loading screens in the first
-seconds are enough for a wait of 600 fields. A game that the runtime stops only
-after 1,800 fields or more is tried again soon each time. `src/auto.rs` has the
+it back after 300 fields in which it has drawn nothing. That is longer than nearly
+all pauses between scenes, because the ordinary machine can be too slow for one and
+the sound would break up. After a longer pause the runtime takes over again right
+after the second graphics task, if the game had drawn there for 300 fields. Should
+the game draw again within 120 fields of the move back, the runtime may have been at
+fault, or a pause just ended. The second time, or the first if the runtime had only
+just taken over, the next try waits 600 fields, then twice as long each time up to a
+limit. 36,000 fields of drawing on the runtime take one such doubt away. `src/auto.rs` has the
 numbers. It does not notice a game that goes on drawing something wrong.
 Headless runs report moves on standard error.
 
