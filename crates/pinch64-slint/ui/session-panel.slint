@@ -433,6 +433,14 @@ export component SessionPanel inherits FocusScope {
                     clicked => { root.request(Intent.picture-lines); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: root.screen.soften-flashing ? @tr("Soften flashing · On")
+                        : @tr("Soften flashing · Off");
+                    enabled: root.idle && root.screen.display-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.picture-flashing); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     caption: @tr("Gamepads…");
                     enabled: root.idle;
                     preferred: root.return-to-gamepads;

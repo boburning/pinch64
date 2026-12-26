@@ -18,6 +18,7 @@ use slint::{
     CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
+use crate::flashing::Limiter;
 use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
 use crate::{
@@ -123,7 +124,10 @@ pub struct Desktop {
     /// announcers speaks it.
     told: (SharedString, bool),
     /// The latest game picture, for a screenshot.
+    /// The game's latest picture as it drew it.
     picture: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    /// Softens fast flashing in the shown pictures, since that time.
+    flashing: Option<(Instant, Limiter)>,
     /// A screenshot being written.
     screenshot: Option<shot::Pending>,
     volume: volume::Change,
@@ -284,6 +288,7 @@ impl Desktop {
             notice: None,
             told: (SharedString::default(), false),
             picture: None,
+            flashing: None,
             screenshot: None,
             volume: volume::Change::default(),
             awake: crate::awake::Awake::default(),
@@ -949,6 +954,7 @@ impl Desktop {
             | Intent::PictureCrop
             | Intent::PictureScaling
             | Intent::PictureLines
+            | Intent::PictureFlashing
                 if self.display_editable() =>
             {
                 let display = self.player.display();
@@ -956,6 +962,7 @@ impl Desktop {
                     Intent::PictureSize => display.next_size(),
                     Intent::PictureCrop => display.next_crop(),
                     Intent::PictureLines => display.next_lines(),
+                    Intent::PictureFlashing => display.toggle_soften_flashing(),
                     _ => display.toggle_sharp(),
                 };
                 let accepted = self.player.change_display(&self.profile, next);
@@ -1098,6 +1105,20 @@ impl Desktop {
         }
     }
 
+    /// Follow the shown pictures from the choice to soften flashing until it
+    /// is taken back or the game ends.
+    fn follow_flashing(&mut self, ui: &AppWindow, phase: Phase) {
+        if phase != Phase::Home && self.player.display().soften_flashing {
+            self.flashing
+                .get_or_insert_with(|| (Instant::now(), Limiter::default()));
+        } else if self.flashing.take().is_some()
+            && let Some(picture) = &self.picture
+        {
+            // The one on screen can be dimmed.
+            ui.set_game_image(Image::from_rgba8(picture.clone()));
+        }
+    }
+
     fn observe(&mut self, ui: &AppWindow, devices: bool) {
         if devices && std::mem::take(&mut self.gamepads_due) {
             self.player.open_gamepads();
@@ -1140,12 +1161,19 @@ impl Desktop {
         let current = next.revision;
         let retired = next.phase == Phase::Home
             || (current.session, current.timeline) != (previous.session, previous.timeline);
+        self.follow_flashing(ui, next.phase);
         let delivery = std::mem::replace(&mut next.frame, FrameUpdate::Unchanged);
         match delivery {
             FrameUpdate::Replace(frame) if next.phase != Phase::Home => {
                 if let Some(image) = video::convert(frame) {
                     self.picture = Some(image.clone());
-                    ui.set_game_image(Image::from_rgba8(image));
+                    let shown = match &mut self.flashing {
+                        Some((since, limiter)) => {
+                            limiter.show(image, since.elapsed().as_secs_f64())
+                        }
+                        None => image,
+                    };
+                    ui.set_game_image(Image::from_rgba8(shown));
                 } else {
                     self.picture = None;
                     ui.set_game_image(Image::default());
@@ -1217,6 +1245,7 @@ impl Desktop {
                     | Intent::PictureCrop
                     | Intent::PictureScaling
                     | Intent::PictureLines
+                    | Intent::PictureFlashing
             );
             match next.edit_result {
                 Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
@@ -1505,6 +1534,7 @@ impl Desktop {
                 pinch64_player::TelevisionLines::Light => TelevisionLines::Light,
                 pinch64_player::TelevisionLines::Strong => TelevisionLines::Strong,
             },
+            soften_flashing: display.soften_flashing,
             display_editable: self.display_editable(),
             speed: view
                 .fast_forward

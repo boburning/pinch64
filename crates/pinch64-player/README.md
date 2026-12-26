@@ -206,7 +206,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `toggles.bin` | Buttons that toggle, or repeat while held, on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys, the gamepad Back shortcuts, whether a game goes on in the background, and whether rewind is on and its key. |
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
-| `display.bin` | How the window draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, and television lines. |
+| `display.bin` | How the window draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, television lines, and whether fast flashing is softened. |
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
 | `internet.txt` | The address and port that this player last hosted with over the internet: `<address>:<port outside> <port here>`. Neither is used until the player turns it on for a game. |
 | `window.bin` | Normal desktop window size and maximized preference. |

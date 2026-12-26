@@ -153,6 +153,20 @@ Feature: Change speed, picture and capture without changing the game
       Then the picture has no gaps and is not darker
 
     @implemented
+    Scenario: Soften fast flashing
+      Given "Soften flashing" is "Off" by default
+      And I set it to "On"
+      When a large part of the picture flashes more than three times in a second
+      Then the picture is dimmed until the flashing ends
+      And then it brightens again within about two seconds
+
+    @implemented @edge
+    Scenario: Take back softer flashing while the picture is dimmed
+      Given "Soften flashing" is "On" and the paused picture is dimmed
+      When I set it to "Off"
+      Then the picture has its own brightness again
+
+    @implemented
     Scenario: Keep picture choices for one game
       Given I set "Picture settings" to "This game"
       When I choose "Stretch"
@@ -168,7 +182,7 @@ Feature: Change speed, picture and capture without changing the game
 
     @implemented @nfr
     Scenario: Render at the console's resolution
-      When I change size, crop, scaling or television lines
+      When I change size, crop, scaling, television lines or softer flashing
       Then the game still renders at fixed native resolution
       And its guest-visible memory, timing and screenshots are unchanged
 
