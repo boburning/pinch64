@@ -846,9 +846,8 @@ desktop player still offers one guest. What
 
 - **Places.** The host's terms name each guest's ports. Guests take the places in the
   order in which they come, by the one invitation or by knocking. Whoever
-  has the invitation can take each of them. Each settles
-  the terms by itself and beside the others. The room opens for all at once when every
-  place is taken. A guest who goes before that leaves its place to the next.
+  has the invitation can take several of them. The guests settle the terms
+  side by side, and the room opens for all at once when every place is taken. A guest who goes before that leaves its place to the next.
 - **Play.** The host puts everybody else's controllers for a request into one
   entry for each guest, once it has them all, and sends that. To a guest, the
   host is one player with all the other ports. Pauses, restarts and checks are

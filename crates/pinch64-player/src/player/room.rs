@@ -583,8 +583,11 @@ fn meet(
                         view.knock = None;
                         show(&view);
                     }
-                    // The room is for one guest.
-                    Arrival::Seated(_) => {}
+                    // The room is for one guest, who went away again.
+                    Arrival::Seated(_) => {
+                        view.knock = None;
+                        show(&view);
+                    }
                     Arrival::Refused(error) => {
                         report_error!("room: {error}");
                         view.knock = None;

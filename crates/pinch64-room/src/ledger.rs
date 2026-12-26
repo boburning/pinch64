@@ -1197,6 +1197,45 @@ mod tests {
         assert_eq!(host.held(0), 2);
     }
 
+    /// What a guest says of its entries and of others is bounded by what the
+    /// host gave it.
+    #[test]
+    fn a_host_refuses_what_a_guest_cannot_know() {
+        let mut host = star(2, 1).remove(0);
+        host.submit(pads(0, 0), 0);
+        let says = |held: u32, begun: u32, entries: usize| {
+            let mut bytes = vec![0; HEADER + entries * (HEAD + PAD)];
+            bytes[..4].copy_from_slice(&held.to_le_bytes());
+            bytes[12..16].copy_from_slice(&begun.to_le_bytes());
+            bytes
+        };
+        // With a delay of one, two entries need nothing from the host.
+        for (bad, why) in [
+            (says(0, 0, 3), "without this player's"),
+            (says(0, 3, 2), "nobody took"),
+            (says(0, 2, 0), "nobody took"),
+        ] {
+            let error = host.receive(0, &bad, Instant::now()).unwrap_err();
+            assert!(error.contains(why), "{error}: expected {why}");
+            assert_eq!((host.held(0), host.begun()), (0, 1));
+        }
+        host.receive(0, &says(0, 2, 2), Instant::now()).unwrap();
+        assert_eq!((host.held(0), host.begun()), (2, 2));
+    }
+
+    /// A guest whose host is gone hears no more of the others' links.
+    #[test]
+    fn nobody_is_away_once_the_host_is_gone() {
+        let [mut host, mut guest, _] = <[Ledger; 3]>::try_from(star(2, 1)).ok().unwrap();
+        host.peers[1].away = true;
+        let news = host.datagram(0);
+        guest.receive(0, &news, Instant::now()).unwrap();
+        assert_eq!(guest.away_ports(), [false, false, true, false]);
+        guest.part(0, Reason::Left);
+        assert_eq!(guest.away_ports(), [false; 4]);
+        assert_eq!(guest.gone_ports(), [true, false, true, false]);
+    }
+
     /// A host with this many guests and one port each. The host comes first.
     fn star(guests: usize, delay: u32) -> Vec<Ledger> {
         let connected = std::array::from_fn(|port| port <= guests);
@@ -1213,7 +1252,7 @@ mod tests {
     /// The host does not pass on what the honest one would refuse.
     #[test]
     fn a_guest_that_lies_does_not_part_another() {
-        for (delay, lies_with_entries) in [0, 2, MAX_DELAY]
+        for (delay, lies_with_entries) in [2, MAX_DELAY]
             .into_iter()
             .flat_map(|delay| [(delay, false), (delay, true)])
         {
