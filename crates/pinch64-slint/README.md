@@ -815,9 +815,10 @@ Before **Host a game…**, the host can set **Players on this computer** and
 **Players on the other computer**, up to four in all. The host's players come
 first, so with two on each, the guest computer has players 3 and 4. The game
 says at its start which players are on this computer, and the pause menu keeps
-it. On each computer, the first player uses the keyboard and gamepad of
-controller 1, the second the gamepad of controller 2, and so on. The
-controller of a player without a gamepad rests.
+it. So it does with the warning about changed or damaged start-up code. On each
+computer, the first player uses the keyboard and gamepad of controller 1, the
+second the gamepad of controller 2, and so on. The controller of a player
+without a gamepad rests.
 
 With **Other computers** the host lets two or three computers join, and one
 player plays on each of them. If two people share one of the computers, host

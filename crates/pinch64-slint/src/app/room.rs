@@ -344,6 +344,22 @@ fn players(ui: &AppWindow, room: &RoomView, changed_boot_code: bool) -> SharedSt
     told
 }
 
+/// [`players`] for a guest who `joined` with a code. The code comes before the
+/// longer warning, which could push it out of a small window.
+fn with_code(
+    ui: &AppWindow,
+    room: &RoomView,
+    joined: SharedString,
+    changed_boot_code: bool,
+) -> SharedString {
+    let text = ui.global::<RoomMessages>();
+    let both = text.invoke_both(players(ui, room, false), joined);
+    if !changed_boot_code {
+        return both;
+    }
+    text.invoke_both(both, ui.global::<PlayerMessages>().get_changed_boot())
+}
+
 /// Why this player has no room.
 pub(super) fn message(ui: &AppWindow, problem: RoomProblem) -> SharedString {
     let text = ui.global::<RoomMessages>();
@@ -1027,7 +1043,13 @@ impl Desktop {
         if let Some(code) = joined_with {
             let text = ui.global::<RoomMessages>();
             let joined = text.invoke_joined_with(spoken(code));
-            let both = text.invoke_both(self.rooms.view.players.clone(), joined.clone());
+            let both = self
+                .view
+                .room
+                .as_ref()
+                .map_or_else(SharedString::default, |room| {
+                    with_code(ui, room, joined.clone(), changed)
+                });
             self.told = (both.clone(), !self.told.1);
             self.rooms.view.joined = joined;
             self.rooms.compare = Some((both, Instant::now() + COMPARE));
@@ -3049,6 +3071,19 @@ mod tests {
             "You are player 1. This game’s start-up code is changed or damaged, so it may not start or play correctly."
         );
         rig.app.borrow_mut().view.changed_boot_code = false;
+        // A guest sees the code to compare first.
+        let room = RoomView {
+            ports: [false, true, false, false],
+            ..RoomView::default()
+        };
+        assert_eq!(
+            with_code(&rig.ui, &room, "The code.".into(), true),
+            "You are player 2. The code. This game’s start-up code is changed or damaged, so it may not start or play correctly."
+        );
+        assert_eq!(
+            with_code(&rig.ui, &room, "The code.".into(), false),
+            "You are player 2. The code."
+        );
         rig.see(Phase::Home, Pending::None, Problem::None, None);
         // A game that stopped before it was seen says why.
         let room = RoomView {
