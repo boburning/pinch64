@@ -887,6 +887,8 @@ impl Desktop {
                         if self.keys.take_previous_slot()
                             && matches!(self.view.phase, Phase::Playing | Phase::Paused)
                             && self.view.pending == Pending::None
+                            && self.quick.is_none()
+                            && !self.away.hides_menu()
                         {
                             self.request(ui, Intent::PreviousSlot);
                         }

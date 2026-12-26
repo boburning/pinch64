@@ -2680,6 +2680,14 @@ fn quick_state_keys_and_notice() {
     for (key, intent, _) in volume {
         assert_eq!(tap(key), [intent]);
     }
+    // The native filter takes Shift with the slot key.
+    let shift = slint::SharedString::from(Key::Shift);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: shift.clone(),
+    });
+    assert_eq!(tap(Key::F3), []);
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: shift });
     for (level, muted, caption) in [
         (100, false, "Volume · 100%"),
         (0, false, "Volume · 0%"),
