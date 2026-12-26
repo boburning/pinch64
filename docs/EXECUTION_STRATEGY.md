@@ -926,8 +926,8 @@ runtime. Keep owner-provided ROMs/assets and copyrighted generated output privat
 review incorporated licenses and distribution requirements before publishing any
 package. No automatic distribution is authorized here. A per-game factory is
 authorized only as the headless research test of
-[D33](DECISIONS.md#d33-delivery-boundaries) and its [December 26 amendment](DECISIONS.md#december-26-committed-direction), which publishes no code map, patch
-or route derived from a commercial ROM.
+[D33](DECISIONS.md#d33-delivery-boundaries), which publishes no code map, patch
+or route derived from a commercial ROM. The [December 26 amendment](DECISIONS.md#december-26-committed-direction) does not change that.
 
 ## Validation corpus
 
