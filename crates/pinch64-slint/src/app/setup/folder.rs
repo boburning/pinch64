@@ -142,6 +142,7 @@ mod tests {
         let game = |root: &std::path::Path| Played {
             path: root.join("a.z64"),
             digest: None,
+            patched: None,
             add_on: None,
         };
         Recent::add(&ordinary, &game(&app)).unwrap();

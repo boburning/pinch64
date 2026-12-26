@@ -821,7 +821,11 @@ impl Desktop {
             Intent::Resume if self.view.phase == Phase::Paused => {
                 self.player.request(Action::Resume);
             }
-            Intent::QuickSave | Intent::QuickLoad | Intent::NextSlot | Intent::Advance => {
+            Intent::QuickSave
+            | Intent::QuickLoad
+            | Intent::NextSlot
+            | Intent::PreviousSlot
+            | Intent::Advance => {
                 self.tell(ui.global::<RoomMessages>().get_not_together());
             }
             _ => return Some(false),
@@ -1099,16 +1103,19 @@ mod tests {
             self.find(label).unwrap().accessible_description().unwrap()
         }
 
+        #[track_caller]
         fn press(&self, label: &str) {
             self.press_now(label);
             settle();
         }
 
         /// Without the timers, which look for the player service's answer.
+        #[track_caller]
         fn press_now(&self, label: &str) {
-            self.find(label)
-                .unwrap_or_else(|| panic!("no {label}"))
-                .invoke_accessible_default_action();
+            let Some(found) = self.find(label) else {
+                panic!("no {label}");
+            };
+            found.invoke_accessible_default_action();
         }
 
         fn tap(&self, key: impl Into<SharedString>) {
@@ -2494,6 +2501,7 @@ mod tests {
             Intent::QuickSave,
             Intent::QuickLoad,
             Intent::NextSlot,
+            Intent::PreviousSlot,
             Intent::Advance,
         ] {
             assert_eq!(ask(intent), (Some(true), false), "{intent:?}");

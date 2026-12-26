@@ -2553,6 +2553,15 @@ impl Player {
     /// states themselves stay. Refused while a request is pending, so that
     /// a capture or load keeps its slot.
     pub fn next_state_slot(&mut self) -> bool {
+        self.move_state_slot(1)
+    }
+
+    /// The same the other way, with the last slot before the first.
+    pub fn previous_state_slot(&mut self) -> bool {
+        self.move_state_slot(STATE_SLOTS - 1)
+    }
+
+    fn move_state_slot(&mut self, by: usize) -> bool {
         let mut output = self.exchange.observation();
         if !matches!(output.phase, Phase::Playing | Phase::Paused)
             || output.pending != Pending::None
@@ -2560,7 +2569,7 @@ impl Player {
         {
             return false;
         }
-        output.state_slot = (output.state_slot + 1) % STATE_SLOTS;
+        output.state_slot = (output.state_slot + by) % STATE_SLOTS;
         // The last result was the other slot's.
         output.state_result = StateResult::Idle;
         true

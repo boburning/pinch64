@@ -545,6 +545,7 @@ fn a_recent_game_that_moved_in_the_folder_is_found_again() {
             &Played {
                 path,
                 digest,
+                patched: None,
                 add_on: None,
             },
         )
@@ -616,6 +617,7 @@ fn leaving_the_panel_early_still_finds_a_moved_game() {
     let old = Played {
         path: folder.join("Old.z64"),
         digest: Some(digest),
+        patched: None,
         add_on: None,
     };
     Recent::add(&profile, &old).unwrap();

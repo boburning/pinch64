@@ -179,14 +179,16 @@ nor the other games. A game counts as there until its check says
 otherwise. Opening a game from a drive that does not answer still waits
 for the system to give up, like any other open. The list is `recent.bin`
 in the profile. It holds file paths, also of patches and cheat files, and the SHA-256 of
-each game before any patch. Deleting it removes only the list, never saves
+each game before and after any patch. Deleting it removes only the list, never saves
 or settings. A list written on another operating system is ignored and replaced by the next game.
 
 If the window has room beside the list, Home shows the picture of the latest
 game: your own, or **Where you left off**, as in the games folder below. Point
 at another game, or move to it with the keyboard or a gamepad, to see its
-picture. A game listed with a patch or a cheat file shows none, and neither
-does an archive with several games. Home reads the pictures again when you
+picture. With a cheat file, that is where you left off with cheats. With a
+patch, it is only where you left off in the patched game. An older entry with a
+patch shows that after you play it again. An archive with several games shows
+none, unless you play it with a patch. Home reads the pictures again when you
 return from a game or from the games folder.
 
 When a recent game is missing, Home looks for it in your games folder by
@@ -245,7 +247,8 @@ game as the window showed it at the last ending that Pinch64 kept for
 **Continue where you left off**. [Manage progress](#manage-progress) says which
 endings those are. The picture can stay when an update or newer saves prevent
 continuing. Your own picture takes its place, and removing that one brings it
-back. A game opened with a cheat file or a patch leaves no picture here.
+back. A game opened with a cheat file or a patch leaves no picture here, only
+on Home.
 
 Pinch64 checks the folder in the background each time you open this
 panel, and stops when you leave it. A search for a missing recent game
@@ -482,6 +485,7 @@ These are the defaults.
 | Quick save | F2 |
 | Quick load | F1 |
 | Next state slot | F3 |
+| Previous state slot | Shift+F3 |
 | Screenshot | F10 |
 | Fullscreen | F11 or Alt+Enter |
 | Frame advance | F9 |
@@ -510,7 +514,8 @@ release it. Only Shift toggles a speed; Tab or F8 with Ctrl, Alt or another
 modifier does nothing during play. The Keyboard panel can move fast-forward,
 slow motion and rewind to other keys, and quick save, quick load, the next state slot,
 frame advance, screenshot, fullscreen, the GameShark button and the volume keys
-to other function keys. Escape and Alt+Enter stay fixed. Choosing a key another
+to other function keys. Shift with the key for the next state slot always goes
+to the previous one. Escape and Alt+Enter stay fixed. Choosing a key another
 control has swaps them, unless that control can't use the other key: a hotkey
 can only be F1 to F12, because the pause menu uses Tab, \` and punctuation for
 navigation or typing. The keys named in this guide are the defaults.
@@ -1159,8 +1164,8 @@ Open **Game progress…** while paused. **Save state** keeps the exact point you
 are at, and **Load state** returns to it, also after you ended the game or
 closed Pinch64. Each game has five slots for states. **State slot** shows the
 current one and when its state was saved, and choosing it goes on to the next
-slot. F3 does that during play and on the pause menu's first page, and a
-notice names the slot. Saving and loading use the current slot. If a state
+slot. F3 does that during play and on the pause menu's first page, and
+Shift+F3 goes back to the previous slot. A notice names the slot. Saving and loading use the current slot. If a state
 couldn't be written, the row says that it lasts only until you end the game.
 
 Beside the page's title is a picture of the game as the window showed it when the

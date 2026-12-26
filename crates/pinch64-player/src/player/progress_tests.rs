@@ -2371,6 +2371,11 @@ fn a_game_changes_its_state_slot() {
         let view = player.observe(false);
         assert_eq!((view.phase, view.state_slot), (Phase::Playing, slot));
     }
+    // Back from the first to the last, and down to the first again.
+    for slot in (0..STATE_SLOTS).rev() {
+        assert!(player.previous_state_slot());
+        assert_eq!(player.observe(false).state_slot, slot);
+    }
     // A file where the folder belongs, so slot 1 can't be written.
     let states = scratch.0.join("states");
     fs::write(&states, b"").unwrap();
@@ -2380,6 +2385,7 @@ fn a_game_changes_its_state_slot() {
     // A real capture can finish before the next line runs.
     player.exchange.observation().pending = Pending::CapturingState;
     assert!(!player.next_state_slot(), "still saving");
+    assert!(!player.previous_state_slot(), "still saving");
     player.exchange.observation().pending = Pending::None;
     assert!(player.request(Action::CaptureState));
     let failed = wait_for(&mut player, &|view| idle(view) && view.state_unkept != 0);
@@ -2686,7 +2692,7 @@ fn a_game_keeps_a_picture_of_where_it_ended() {
     };
     let mut active = waiting_game(&scratch.0);
     let game = active.session.cartridge_sha256();
-    let kept = || color(crate::left_off_picture(&scratch.0, &game));
+    let kept = || color(crate::left_off_picture(&scratch.0, &game, false));
     assert_eq!(kept(), None);
     step(&mut active);
     active.see(shown(red));
@@ -2819,7 +2825,7 @@ fn the_pause_menu_offers_where_the_game_ended() {
     assert!(player.request_with(end, StatePicture::new(1, 1, red.to_vec())));
     wait_for(&mut player, &|view| view.phase == Phase::Home);
     assert!(file.exists());
-    let picture = crate::left_off_picture(&scratch.0, &game).unwrap();
+    let picture = crate::left_off_picture(&scratch.0, &game, false).unwrap();
     assert_eq!(picture.rgba().first_chunk(), Some(&red));
     player.finish().unwrap();
 

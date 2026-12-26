@@ -2680,6 +2680,14 @@ fn quick_state_keys_and_notice() {
     for (key, intent, _) in volume {
         assert_eq!(tap(key), [intent]);
     }
+    // The native filter takes Shift with the slot key.
+    let shift = slint::SharedString::from(Key::Shift);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: shift.clone(),
+    });
+    assert_eq!(tap(Key::F3), []);
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: shift });
     for (level, muted, caption) in [
         (100, false, "Volume · 100%"),
         (0, false, "Volume · 0%"),
@@ -2724,7 +2732,7 @@ fn quick_state_keys_and_notice() {
     assert!(ui.get_showing_controls());
     assert!(shown(
         &ui,
-        "Press F2 to quick save or F1 to quick load. A quick save replaces the state in the current slot without asking. F3 changes the slot."
+        "Press F2 to quick save or F1 to quick load. A quick save replaces the state in the current slot without asking. F3 goes to the next slot, and to the previous one with Shift."
     ));
     for line in [
         "F11 or Alt+Enter switches fullscreen.",
@@ -4027,9 +4035,19 @@ fn a_recent_games_picture_beside_home() {
 
     let picture = |game: &str, left_off| RecentPicture {
         game: game.into(),
+        patch: "".into(),
+        cheats: "".into(),
         picture: slint::Image::from_rgba8(slint::SharedPixelBuffer::new(320, 240)),
         left_off,
     };
+    ui.set_recent_picture(RecentPicture {
+        patch: "Fix.bps".into(),
+        cheats: "Lives.txt".into(),
+        ..picture("Alpha.z64", true)
+    });
+    settle();
+    let name = "Where you left off in Alpha.z64 with Fix.bps and Lives.txt";
+    assert!(recent_picture(&ui, name).is_some());
     ui.set_recent_picture(picture("Alpha.z64", true));
     settle();
     let shown = recent_picture(&ui, "Where you left off in Alpha.z64").unwrap();
@@ -4117,6 +4135,7 @@ fn a_recent_games_own_picture_follows_the_player() {
         pinch64_player::Played {
             path,
             digest: Some([digest; 32]),
+            patched: None,
             add_on: cheats.then(|| pinch64_player::AddOn::Cheats {
                 file: directory.path().join("Lives.txt"),
                 on: None,
@@ -4170,9 +4189,17 @@ fn a_recent_games_own_picture_follows_the_player() {
     shows("");
     ui.invoke_look_at_recent(1);
     shows("Beta.z64");
-    // The kept picture is that of the game without its cheats.
+    // The kept picture is that of the game without its cheats, which has
+    // its own progress with them.
     ui.invoke_look_at_recent(3);
     shows("");
+    let cheats = profile.join("cheats").join("01".repeat(32));
+    app::leave_off(&cheats, &[1; 32]);
+    ui.invoke_look_at_recent(1);
+    shows("Beta.z64");
+    ui.invoke_look_at_recent(3);
+    shows("Alpha.z64");
+    assert_eq!(ui.get_recent_picture().cheats, "Lives.txt");
     ui.invoke_look_at_recent(0);
     shows("Alpha.z64");
 
@@ -4380,6 +4407,7 @@ fn recent_games_on_home() {
     let played = |path: &std::path::Path| pinch64_player::Played {
         path: path.to_owned(),
         digest: None,
+        patched: None,
         add_on: None,
     };
     pinch64_player::Recent::add(&profile, &played(&kept)).unwrap();
