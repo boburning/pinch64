@@ -319,11 +319,7 @@ impl StateFiles {
             .map(|name| folder.join(format!("{name}.state")));
         let replaced = names.map(|name| folder.join(format!("{name}-replaced.state")));
         for (path, replaced) in paths.iter().zip(&replaced) {
-            let settled = settle_owned_states(path, replaced)
-                .and_then(|()| state_picture::settle(path, replaced));
-            if let Err(error) = settled {
-                report_error!("finish an interrupted undo: {error}");
-            }
+            settle(path, replaced);
         }
         let times = paths.each_ref().map(|path| written(path));
         // The first of equal times.
@@ -374,6 +370,8 @@ impl StateFiles {
         if self.failed[slot].load(Ordering::Relaxed) != 0 {
             return StateResult::SlotFailed;
         }
+        // Another window may have ended while it moved them.
+        settle(path, replaced);
         let before = match progress::read_file(replaced, LIMIT) {
             Ok(bytes) if intact(&bytes) => bytes,
             Ok(_) => return StateResult::EarlierUnreadable,
@@ -391,9 +389,7 @@ impl StateFiles {
                 && head(replaced)?.is_some_and(|head| before.starts_with(&head)))
         });
         if let Ok(true) = swapped {
-            if let Err(error) = state_picture::swap(path, replaced) {
-                report_error!("move a state's picture: {error}");
-            }
+            align_pictures(path, replaced);
             self.pictures.read(slot, path);
             self.kept
                 .set(slot, Some(head_of(&before).to_vec()), path, replaced);
@@ -417,6 +413,7 @@ impl StateFiles {
         session: &CartridgeSession,
         mounted: Mounted,
     ) -> Result<State, StateResult> {
+        settle(&self.paths[slot], &self.replaced[slot]);
         let state = read(&self.paths[slot], session, mounted, false)?;
         // Another window may have replaced both since the game was opened.
         self.pictures.read(slot, &self.paths[slot]);
@@ -689,17 +686,34 @@ fn store_picture(state: &Path, bytes: &[u8], picture: Option<&StatePicture>) {
 /// Write a slot's state and keep the one before it.
 fn replace(path: &Path, replaced: &Path, bytes: &[u8]) -> io::Result<()> {
     prepare(path)?;
-    let mut moved = false;
-    replace_owned_state(path, replaced, bytes, || {
-        // Saving the same point again must not cost the state before it.
-        moved = head(path)?.is_some_and(|head| head != head_of(bytes));
-        Ok(moved)
-    })
-    .map_err(io::Error::other)?;
-    if moved && let Err(error) = state_picture::follow(path, replaced) {
+    // A damaged state must not cost the good one before it either.
+    let damaged = if replaced.is_file() {
+        let now = progress::read_file(path, LIMIT).ok();
+        now.filter(|now| !intact(now))
+    } else {
+        None
+    };
+    let written = replace_owned_state(path, replaced, bytes, || {
+        // Nor must saving the same point again.
+        let spare = [Some(bytes), damaged.as_deref()].map(|bytes| bytes.map(head_of));
+        Ok(head(path)?.is_some_and(|head| !spare.contains(&Some(&head))))
+    });
+    align_pictures(path, replaced);
+    written.map_err(io::Error::other)
+}
+
+/// Finish what the end of a process interrupted among a slot's files.
+fn settle(path: &Path, replaced: &Path) {
+    if let Err(error) = settle_owned_states(path, replaced) {
+        report_error!("settle a slot's states: {error}");
+    }
+    align_pictures(path, replaced);
+}
+
+fn align_pictures(path: &Path, replaced: &Path) {
+    if let Err(error) = state_picture::align(path, replaced) {
         report_error!("move a state's picture: {error}");
     }
-    Ok(())
 }
 
 /// The start of a state's file, up to the end of its digest. None if there

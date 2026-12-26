@@ -377,17 +377,17 @@ written on a thread of its own, the newest one of a slot last, and ending the
 session waits for it. A failed write sets `state_unkept` and blocks nothing.
 With the same game in two windows, the last capture of a slot stays.
 
-A capture first gives the slot's file the name `…-replaced.state`, with its
-picture, unless both are the same point. The new file is complete by then, so a
-full disk changes neither. If the process ends in between, the slot is empty and
-the earlier state is still offered. Captures that come faster than they
+A capture gives the slot's file the name `…-replaced.state`, with its
+picture, unless both are the same point or the slot's is damaged. The new file
+is complete by then, so a full disk or a refused rename changes neither. An empty slot
+still offers an earlier state. Captures that come faster than they
 can be written leave out all but the last two of a slot.
 `Action::UndoSave` exchanges the two files of the current slot with renames
 alone, while a lock on the folder keeps out other windows. It refuses a
 damaged earlier state, and a slot that isn't as this window last saw it
-(`StateResult::SlotChanged`). If the process ends during it, the next open or
+(`StateResult::SlotChanged`). If the process ends during either, the next open or
 use of the slot finds the file that waited as `…-replaced.state.aside` and gives it
-the name that is missing. `Observation::undo_save` says what it would do. The
+its name, and the pictures follow their states by digest. `Observation::undo_save` says what it would do. The
 modification times stay with the states and tell the newer one. The guest and its
 progress don't change, and loading is a separate action with all its checks.
 

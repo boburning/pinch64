@@ -3334,7 +3334,7 @@ fn desktop_controls_on_the_semantic_backend() {
     };
     ui.set_progress(saving.clone());
     assert!(shown(
-        "Another window saved in slot 2, so nothing was undone yet. Choose the same again to undo that save."
+        "Another window changed slot 2, so nothing was undone yet. Check the slot, then choose again."
     ));
     assert!(!undo("Redo save state"));
     button(&ui, "Undo save state").invoke_accessible_default_action();

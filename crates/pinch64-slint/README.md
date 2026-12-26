@@ -1277,7 +1277,7 @@ the time it was saved. The game stays where it is, so choose **Load state** to
 go there. **Redo save state** then puts the newer state back. Each slot
 keeps one earlier state, also after you end the game, until you save another
 point there. Two saves by mistake in a row replace it, but saving the same
-paused point twice doesn't. If another window saved in the slot in the
+paused point twice doesn't. Neither does saving over a damaged state. If another window changed the slot in the
 meantime, Pinch64 says so and changes nothing until you ask again. If the last
 state couldn't be written, there is nothing to undo: the earlier one is still
 in its file, and the slot has it the next time you open the game. Replacing a
