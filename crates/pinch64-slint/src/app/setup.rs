@@ -127,6 +127,7 @@ fn outcome(result: EditResult, success: Status) -> Status {
     match result {
         EditResult::Saved => success,
         EditResult::Failed if success == Status::Repaired => Status::NotRepaired,
+        EditResult::Unsynced if success == Status::Repaired => Status::RepairUnconfirmed,
         EditResult::Failed => Status::Failed,
         EditResult::Unsynced => Status::Unsynced,
         EditResult::Invalid => Status::Unavailable,
@@ -732,6 +733,78 @@ fn zip_retry_restores_only_the_cancelled_setup_launch() {
     player.finish().unwrap();
 }
 
+// The Windows package runner has no Vulkan device.
+#[cfg_attr(windows, ignore = "requires a Windows Vulkan device")]
+#[test]
+fn a_repair_asks_and_then_lets_the_game_have_its_own_setup_again() {
+    use crate::guest;
+    use folder::tests::{connect, press};
+    use sha2::{Digest, Sha256};
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = tempfile::tempdir().unwrap();
+    let (profile, game) = (folder.path().join("profile"), folder.path().join("a.z64"));
+    let rom = guest::rom(guest::vi_ntsc(0x10_0000));
+    let digest = Sha256::digest(&rom);
+    let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    std::fs::write(&game, rom).unwrap();
+    std::fs::create_dir(&profile).unwrap();
+    let path = profile.join(format!("ports-{name}.bin"));
+    std::fs::write(&path, b"damaged").unwrap();
+    let (ui, app) = connect(&profile, false, None);
+    let until = |done: &dyn Fn() -> bool| {
+        let begun = std::time::Instant::now();
+        while !done() {
+            assert!(begun.elapsed().as_secs() < 60, "{:?}", ui.get_setup());
+            app.borrow_mut().observe(&ui, false);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    {
+        // Without this choice the launch could mount the wrong card.
+        let player = &mut app.borrow_mut().player;
+        player.set_pak(0, PakPreference::Manual(PakChoice::NoPak));
+        assert!(player.open(game, profile.clone(), true, false));
+    }
+    until(&|| {
+        let view = &app.borrow().view;
+        view.phase == Phase::Paused || view.problem != Problem::None
+    });
+    if app.borrow().view.problem == Problem::Renderer && std::env::var_os("CI").is_none() {
+        eprintln!("skipped: no Vulkan device");
+        app.borrow_mut().closing = true;
+        drop(super::Desktop::finish(app));
+        return;
+    }
+    assert_eq!(app.borrow().view.problem, Problem::None);
+
+    let page = || (ui.get_setup().page, ui.get_setup().focus);
+    press(&ui, "Game setup…");
+    press(&ui, "Repair this game’s setup…");
+    assert_eq!(page(), (Page::Repair, Action::AskRepair));
+    press(&ui, "Cancel");
+    assert_eq!(page(), (Page::Overview, Action::AskRepair));
+    assert_eq!(std::fs::read(&path).unwrap(), b"damaged");
+
+    press(&ui, "Repair this game’s setup…");
+    press(&ui, "Use the profile’s setup");
+    until(&|| ui.get_setup().status != Status::Saving);
+    assert_eq!(ui.get_setup().status, Status::Repaired);
+    assert_eq!(ui.get_setup().page, Page::Overview);
+    assert!(ui.get_setup().available);
+    let kept = path.with_extension("unusable");
+    assert_eq!(std::fs::read(kept).unwrap(), b"damaged");
+    // The card that matches the controller, which Auto would not mount.
+    press(&ui, "Pak 1 · Use profile");
+    press(&ui, "Controller Pak");
+    until(&|| ui.get_setup().status != Status::Saving);
+    assert!(path.is_file());
+    press(&ui, "Done");
+    press(&ui, "End game");
+    until(&|| app.borrow().view.phase == Phase::Home);
+    app.borrow_mut().closing = true;
+    drop(super::Desktop::finish(app));
+}
+
 #[test]
 fn a_repair_is_offered_for_a_known_fault_of_the_paused_game_alone() {
     i_slint_backend_testing::init_no_event_loop();
@@ -758,7 +831,7 @@ fn a_repair_is_offered_for_a_known_fault_of_the_paused_game_alone() {
     for (result, status) in [
         (EditResult::Saved, Status::Repaired),
         (EditResult::Failed, Status::NotRepaired),
-        (EditResult::Unsynced, Status::Unsynced),
+        (EditResult::Unsynced, Status::RepairUnconfirmed),
     ] {
         assert_eq!(outcome(result, Status::Repaired), status);
     }

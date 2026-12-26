@@ -732,9 +732,10 @@ fn a_game_with_unusable_saved_paks_offers_a_repair_that_asks_first() {
     view.page = SetupPage::Overview;
     for (status, told) in [
         (SetupStatus::NotRepaired, "nothing changed"),
-        (SetupStatus::Repaired, "insert that card in Paks…"),
+        (SetupStatus::Repaired, "Controller Pak here if"),
+        (SetupStatus::RepairUnconfirmed, "storage could not confirm"),
     ] {
-        view.available = status == SetupStatus::Repaired;
+        view.available = status != SetupStatus::NotRepaired;
         view.fault = if view.available {
             SetupFault::None
         } else {

@@ -17,7 +17,7 @@ export enum SetupChoice {
 }
 export enum SetupStatus {
     ready, saving, changed, saved-defaults, saved-game, overridden, failed, unsynced, unavailable, cleared, reset,
-    choosing, picker-failed, changing, pak-result, repaired, not-repaired,
+    choosing, picker-failed, changing, pak-result, repaired, repair-unconfirmed, not-repaired,
 }
 /// Why the game's own connections and Paks need a repair.
 export enum SetupFault { none, damaged, newer }
@@ -266,7 +266,8 @@ export component SetupPanel inherits FocusScope {
             : root.setup.uncertain ? @tr("Couldn’t save. Showing earlier settings. Check the profile folder and reopen the game.")
             : status == SetupStatus.failed ? @tr("Couldn’t save. Check the profile folder. If another window changed the defaults, restart the player.")
             : status == SetupStatus.unsynced ? @tr("Settings updated. Storage could not confirm the save. Check your settings next time.")
-            : status == SetupStatus.repaired ? @tr("Repaired. This game follows the profile from its next launch. If it used a card with another number, insert that card in Paks… and save the choice.")
+            : status == SetupStatus.repaired ? @tr("Repaired. {}", root.repaired-effect)
+            : status == SetupStatus.repair-unconfirmed ? @tr("Repaired, but storage could not confirm it. Check this page next time. {}", root.repaired-effect)
             : status == SetupStatus.not-repaired ? @tr("Couldn’t repair the settings, so nothing changed. Close other Pinch64 windows, check the profile folder and try again. If that doesn’t help, end the game and open it again.")
             : status == SetupStatus.choosing ? @tr("Choose a file in the picker.")
             : status == SetupStatus.picker-failed ? @tr("Couldn’t open the file chooser. Try again.")
@@ -307,7 +308,8 @@ export component SetupPanel inherits FocusScope {
     private property <string> unavailable: root.setup.fault == SetupFault.damaged ? @tr("This game’s saved connections and Paks are damaged. Repair them to change the ones below.")
         : root.setup.fault == SetupFault.newer ? @tr("A newer version of Pinch64 saved this game’s connections and Paks. Repair them to change the ones below.")
         : @tr("Couldn’t read the settings for this game. Check the profile folder before editing.");
-    private property <string> repair-effect: @tr("If it used a card with another number, you need to choose that card again to find its progress. The file stays in the profile folder under another name. Saves and cards don’t change.");
+    private property <string> repaired-effect: @tr("This game follows the profile, or your choices on Home while this window is open. If it used a numbered card, choose that card again: Controller Pak here if the numbers of the card and controller match, or else Paks….");
+    private property <string> repair-effect: @tr("If it used a numbered card, choose that card again or it may not find its progress. The file stays in the profile folder under another name. Saves and cards don’t change.");
     private property <bool> can-start: root.setup.unnamed || root.setup.cheats-on > 0;
 
     pure function hint() -> string {
@@ -777,6 +779,7 @@ export component SetupPanel inherits FocusScope {
             || root.setup.status == SetupStatus.saved-game
             || root.setup.status == SetupStatus.overridden
             || root.setup.status == SetupStatus.repaired
+            || root.setup.status == SetupStatus.repair-unconfirmed
             || root.setup.status == SetupStatus.not-repaired
             || root.setup.status == SetupStatus.unavailable)) ? root.setup.key : "";
     // Re-enabling Save after a worker reply must not take focus
