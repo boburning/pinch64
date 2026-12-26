@@ -222,7 +222,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `toggles.bin` | Buttons that toggle, or repeat while held, on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys, the gamepad Back shortcuts, whether a game goes on in the background, and whether rewind is on and its key. |
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
-| `display.bin` | How the window draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, television lines, and whether fast flashing is softened. |
+| `display.bin` | How the player draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, television lines, whether fast flashing is softened, and whether games are drawn at double resolution. |
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
 | `internet.txt` | The address and port that this player last hosted with over the internet: `<address>:<port outside> <port here>`. Neither is used until the player turns it on for a game. |
 | `window.bin` | Normal desktop window size and maximized preference. |
@@ -733,10 +733,12 @@ reach this limit early. Check the failure category if execution stopped.
 An observed field alone says nothing about when a monitor showed it.
 
 `picture_quality.mode` is `fixed`. Scale 1 has reason
-`only_qualified_setting`. Other positive scales have reason
-`development_setting`. Missing device scale produces a null scale with
-reason `unavailable`. `limit` is `no_picture_setting_helps` while the
-worker reports sustained pressure and null otherwise. The flag changes
+`only_qualified_setting`, or `double_resolution_refused` when double
+resolution was chosen and could not start. Other positive scales have reason
+`player_setting`. Missing device scale produces a null scale with
+reason `unavailable`. While the worker reports sustained pressure, `limit` is
+`no_picture_setting_helps` at scale 1 and `original_resolution_may_help`
+above it. It is null otherwise. The flag changes
 neither the scale nor the guest clock.
 
 `input_sampling` counts changes to the mapped keyboard and gamepad states

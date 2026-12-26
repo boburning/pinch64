@@ -154,7 +154,8 @@ impl Progress {
             | Intent::PictureCrop
             | Intent::PictureScaling
             | Intent::PictureLines
-            | Intent::PictureFlashing => Page::Picture,
+            | Intent::PictureFlashing
+            | Intent::PictureResolution => Page::Picture,
             Intent::FastLimit | Intent::SlowSpeed | Intent::FastAudio | Intent::Rewind => {
                 Page::Speed
             }

@@ -183,7 +183,7 @@ fn preview_freezes_only_permitted_fields_and_keeps_ui_distinct_from_guest() {
     assert_eq!(
         session["picture_quality"],
         json!({
-            "mode": "fixed", "scale": 2, "reason": "development_setting", "limit": null
+            "mode": "fixed", "scale": 2, "reason": "player_setting", "limit": null
         })
     );
     for key in [
@@ -461,6 +461,34 @@ fn state_failures_and_save_conflicts_keep_their_priority_and_each_medium() {
     assert_eq!(load["session"]["temporary_state"], "RecoverRenderer");
     assert!(load["backend"].get("guest_vulkan").is_none());
     assert_eq!(load["session"]["picture_quality"]["reason"], "unavailable");
+    // Only a game drawn at more than its own resolution can be drawn at less.
+    view.sustained_over_budget = true;
+    for (scale, refused, reason, limit) in [
+        (
+            1,
+            false,
+            "only_qualified_setting",
+            "no_picture_setting_helps",
+        ),
+        (
+            1,
+            true,
+            "double_resolution_refused",
+            "no_picture_setting_helps",
+        ),
+        (2, false, "player_setting", "original_resolution_may_help"),
+    ] {
+        view.double_refused = refused;
+        view.vulkan = Some(VulkanDevice {
+            render_scale: scale,
+            ..VulkanDevice::default()
+        });
+        let picture = &capture(&view)["session"]["picture_quality"];
+        assert_eq!(picture["reason"], reason);
+        assert_eq!(picture["limit"], limit);
+    }
+    view.vulkan = None;
+    view.sustained_over_budget = false;
     view.state_result = StateResult::RestartFailed;
     assert_eq!(capture(&view)["failure_category"], "restart_game");
     view.conflicts |= 1 | (1 << 2);

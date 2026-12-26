@@ -343,7 +343,7 @@ impl Player {
 
     /// The display settings in use, as in Observation::display.
     pub fn display(&self) -> display::Settings {
-        self.game_display().0.own.unwrap_or(self.display)
+        self.game_display().0.in_use(self.display)
     }
 
     /// Give the paused game its own display settings, starting from those in

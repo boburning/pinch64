@@ -22,8 +22,8 @@ use crate::flashing::Limiter;
 use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
 use crate::{
-    AppWindow, Intent, PictureScope, PictureSize, Question, Rewinding, Screen, TelevisionLines,
-    video,
+    AppWindow, GameResolution, Intent, PictureScope, PictureSize, Question, Rewinding, Screen,
+    TelevisionLines, video,
 };
 
 mod artwork;
@@ -200,6 +200,24 @@ pub(super) fn problem_message(ui: &AppWindow, problem: Problem) -> SharedString 
         Problem::ReadGameBoy => text.get_read_game_boy(),
         Problem::GameBoyInUse => text.get_game_boy_in_use(),
         Problem::Room(problem) => room::message(ui, problem),
+    }
+}
+
+/// The resolution that the open game is drawn at, and the choice for its
+/// next start if that differs.
+fn game_resolution(view: &Observation) -> GameResolution {
+    let chosen = view.display.double_resolution;
+    let drawn = view
+        .vulkan
+        .map(|vulkan| vulkan.render_scale)
+        .filter(|&scale| scale > 0)
+        .map_or(chosen, |scale| scale > 1);
+    match (chosen, drawn) {
+        (false, false) => GameResolution::Original,
+        (true, true) => GameResolution::Double,
+        (false, true) => GameResolution::OriginalNext,
+        (true, false) if view.double_refused => GameResolution::DoubleRefused,
+        (true, false) => GameResolution::DoubleNext,
     }
 }
 
@@ -1000,6 +1018,7 @@ impl Desktop {
             | Intent::PictureScaling
             | Intent::PictureLines
             | Intent::PictureFlashing
+            | Intent::PictureResolution
                 if self.display_editable() =>
             {
                 let display = self.player.display();
@@ -1008,6 +1027,7 @@ impl Desktop {
                     Intent::PictureCrop => display.next_crop(),
                     Intent::PictureLines => display.next_lines(),
                     Intent::PictureFlashing => display.toggle_soften_flashing(),
+                    Intent::PictureResolution => display.toggle_double_resolution(),
                     _ => display.toggle_sharp(),
                 };
                 let accepted = self.player.change_display(&self.profile, next);
@@ -1302,6 +1322,7 @@ impl Desktop {
                     | Intent::PictureScaling
                     | Intent::PictureLines
                     | Intent::PictureFlashing
+                    | Intent::PictureResolution
             );
             match next.edit_result {
                 Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
@@ -1336,6 +1357,7 @@ impl Desktop {
             && (self.view.phase != Phase::Playing || self.view.pending != Pending::None);
         let before = std::mem::replace(&mut self.view, next).phase;
         self.offer_continue(ui, before);
+        self.warn_refused_resolution(ui, before);
         let enter_game = self.follow_room(ui) || enter_game;
         if self.listed_open
             && (self.view.phase != Phase::Home || self.view.pending == Pending::None)
@@ -1591,6 +1613,7 @@ impl Desktop {
                 pinch64_player::TelevisionLines::Strong => TelevisionLines::Strong,
             },
             soften_flashing: display.soften_flashing,
+            resolution: game_resolution(view),
             display_editable: self.display_editable(),
             speed: view
                 .fast_forward
@@ -1745,6 +1768,28 @@ fn picture_rows_follow_the_file_in_use() {
         assert_eq!((screen.picture_scope, screen.crop), (scope, 2), "{own:?}");
         assert_eq!(screen.display_editable, editable, "{own:?} {readable}");
     }
+    for (chosen, scale, refused, shown) in [
+        (false, Some(1), false, GameResolution::Original),
+        (true, Some(2), false, GameResolution::Double),
+        (true, Some(1), false, GameResolution::DoubleNext),
+        (false, Some(2), false, GameResolution::OriginalNext),
+        (true, Some(1), true, GameResolution::DoubleRefused),
+        (false, Some(1), true, GameResolution::Original),
+        // Nothing draws the game, so only the choice is known.
+        (true, None, false, GameResolution::Double),
+        (false, Some(0), false, GameResolution::Original),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.view.display.double_resolution = chosen;
+        desktop.view.double_refused = refused;
+        desktop.view.vulkan = scale.map(|render_scale| pinch64_player::VulkanDevice {
+            render_scale,
+            ..Default::default()
+        });
+        desktop.project(&ui);
+        let resolution = ui.get_screen().resolution;
+        assert_eq!(resolution, shown, "{chosen} {scale:?} {refused}");
+    }
     Desktop::finish(app).unwrap();
 }
 
@@ -1810,6 +1855,39 @@ fn a_game_that_opens_says_where_it_can_go_on() {
         add_on: None,
     };
     let app = Desktop::connect(&ui, startup).unwrap();
+    // The game still opened, at its own resolution. This matters more than
+    // the offer to continue, which the pause menu has too.
+    for (before, phase, refused, told) in [
+        (Phase::Home, Phase::Playing, true, true),
+        (Phase::Home, Phase::Paused, true, true),
+        (Phase::Home, Phase::Playing, false, false),
+        (Phase::Paused, Phase::Playing, true, false),
+        (Phase::Playing, Phase::Home, true, false),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.message = SharedString::default();
+        desktop.told.0 = SharedString::default();
+        desktop.view.phase = phase;
+        desktop.view.double_refused = refused;
+        desktop.warn_refused_resolution(&ui, before);
+        let heard = desktop
+            .told
+            .0
+            .starts_with("Double resolution couldn’t start");
+        assert_eq!(heard, told, "{before:?} {phase:?} {refused}");
+    }
+    {
+        // The pause menu's status has to say why the game waits.
+        let desktop = &mut *app.borrow_mut();
+        desktop.message = SharedString::default();
+        desktop.view.phase = Phase::Paused;
+        desktop.view.card_risk = CardRisk::Format(2);
+        desktop.warn_refused_resolution(&ui, Phase::Home);
+        assert_eq!(desktop.message, "");
+        desktop.view.card_risk = CardRisk::None;
+    }
+    app.borrow_mut().view.double_refused = false;
+    app.borrow_mut().message = SharedString::default();
     const OFFER: &str = "Pause to continue where you left off";
     for (before, phase, point, notice) in [
         (Phase::Home, Phase::Playing, true, OFFER),

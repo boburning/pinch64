@@ -6,7 +6,7 @@ import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, Recover
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
-import { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, TelevisionLines } from "screen.slint";
+import { CardWarning, CopyResult, CopyStatus, GameResolution, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, TelevisionLines } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
@@ -28,7 +28,7 @@ import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.
 export { ReportAction, ReportStep, ReportView }
 import { RoomAction, RoomBegin, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomSlow, RoomStep } from "room-panel.slint";
 export { RoomAction, RoomBegin, RoomMessages, RoomPanelView, RoomSlow, RoomStep }
-export { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SystemColors, TelevisionLines, Theme }
+export { CardWarning, CopyResult, CopyStatus, GameResolution, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, RecentPicture, Rewinding, Screen, SettingsPage, StateSlotText, SystemColors, TelevisionLines, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
@@ -135,6 +135,7 @@ export global PlayerMessages {
     out property <string> state-lost: @tr("Couldn’t keep a state of that game. Check the profile folder.");
     pure public function state-loaded(slot: int) -> string { return @tr("State loaded from slot {}", slot); }
     out property <string> away: @tr("Paused while you are in another window");
+    out property <string> double-refused: @tr("Double resolution couldn’t start on this graphics card. This game uses its original resolution.");
     out property <string> left-off: @tr("Pause to continue where you left off");
     out property <string> continued: @tr("Back where you left off");
     pure public function no-state(slot: int) -> string { return @tr("No state in slot {}", slot); }
@@ -675,8 +676,9 @@ export component AppWindow inherits Window {
                 clip: true;
 
                 if !root.screen.home : picture := Image {
-                    // An interlaced picture has the lines of two fields. Use
-                    // one field, so the size stays when a game switches.
+                    // An interlaced picture has the lines of two fields, and
+                    // one at double resolution has each line twice. Use the
+                    // game's own lines, so the size stays when a game switches.
                     property <int> fields: self.source.height > 300 ? 2 : 1;
                     property <int> cut-lines: round(self.source.height / self.fields * root.screen.crop / 100);
                     property <int> cut-columns: round(self.source.width * root.screen.crop / 100);

@@ -483,12 +483,16 @@ pub struct Observation {
     /// apart, even with all of them off.
     pub cheats: Option<Arc<GameCheats>>,
     /// How the frontend should draw the picture: the game's own settings, or
-    /// else the shared ones. The service, its frames and screenshots don't
-    /// use it.
+    /// else the shared ones. The service reads only the resolution, when a
+    /// game opens, and that decides the size of its frames. It uses none of
+    /// the others.
     pub display: DisplaySettings,
     /// Whether the open game has display settings of its own. None without a
     /// game, or if its file can't be read, so it uses the shared ones.
     pub own_display: Option<bool>,
+    /// The open game asked for double resolution, but its renderer could
+    /// only start at the original one.
+    pub double_refused: bool,
     /// Whether the open game uses gamepad buttons of its own. None without a
     /// game, or if its file can't be read, so it uses the shared ones.
     pub own_buttons: Option<bool>,
@@ -754,6 +758,8 @@ pub struct OpenGame {
     /// A patch applies to `game` before anything else looks at it.
     add_on: Option<AddOn>,
     profile: PathBuf,
+    /// The settings shared by every game, for one without its own.
+    display: DisplaySettings,
     expansion: Option<bool>,
     presence: [Presence; gamepad::PORTS],
     session_ports: u32,
@@ -775,6 +781,7 @@ impl OpenGame {
             game,
             add_on: None,
             profile: PathBuf::new(),
+            display: DisplaySettings::default(),
             expansion: None,
             presence: [Presence::Empty; gamepad::PORTS],
             session_ports: 0,
@@ -866,22 +873,20 @@ fn release_controls(ports: &mut Ports) {
     }
 }
 
-/// Create the game's renderer. `PINCH64_RENDER_SCALE=2` asks for the 2x
-/// scale of the first higher resolution trial, a development setting read
-/// at each launch. If 2x cannot start, retry at native scale and return
-/// the result of that attempt.
-fn start_renderer(expansion_pak: bool) -> Result<Renderer, RdpError> {
-    let scale = match std::env::var("PINCH64_RENDER_SCALE").as_deref() {
-        Ok("2") => RenderScale::Double,
-        _ => RenderScale::Native,
-    };
-    if scale != RenderScale::Native {
-        match Renderer::scaled(RdpDevice::Own, expansion_pak, scale) {
+/// Create the game's renderer with `create`, at double resolution if asked.
+/// If that cannot start, retry at the original one and return the result of
+/// that attempt.
+fn start_renderer<R>(
+    double: bool,
+    create: impl Fn(RenderScale) -> Result<R, RdpError>,
+) -> Result<R, RdpError> {
+    if double {
+        match create(RenderScale::Double) {
             Ok(renderer) => return Ok(renderer),
             Err(error) => report_error!("start 2x renderer, trying 1x: {error}"),
         }
     }
-    Renderer::scaled(RdpDevice::Own, expansion_pak, RenderScale::Native)
+    create(RenderScale::Native)
 }
 
 pub struct Frame {
@@ -1063,6 +1068,7 @@ struct Output {
     game_ports: Option<GamePorts>,
     game_ports_uncertain: bool,
     pub(crate) game_display: GameDisplay,
+    double_refused: bool,
     game_buttons: GameButtons,
     game_card_available: bool,
     card_risk: CardRisk,
@@ -1818,6 +1824,7 @@ impl Player {
             game,
             add_on,
             profile,
+            display: self.display,
             expansion: self.expansion,
             presence: self.presence,
             session_ports: self.session_ports,
@@ -2688,11 +2695,12 @@ impl Player {
                     source_digest: output.source_digest,
                     cheats: output.cheats.clone(),
                     volume: self.volume,
-                    display: output.game_display.own.unwrap_or(self.display),
+                    display: output.game_display.in_use(self.display),
                     own_display: output
                         .game_display
                         .readable
                         .then_some(output.game_display.own.is_some()),
+                    double_refused: output.double_refused,
                     own_buttons: output
                         .game_buttons
                         .readable
@@ -3639,6 +3647,7 @@ struct Opened {
     active: Active,
     game_ports: Option<GamePorts>,
     game_display: GameDisplay,
+    double_refused: bool,
     game_buttons: GameButtons,
     cheats: Option<Arc<GameCheats>>,
 }
@@ -3648,6 +3657,7 @@ impl Opened {
         output.game_ports = self.game_ports;
         output.game_ports_uncertain = false;
         output.game_display = self.game_display;
+        output.double_refused = self.double_refused;
         output.game_buttons = self.game_buttons;
         output.cheats = self.cheats;
         output.states = self.active.state_files.found.clone();
@@ -3679,6 +3689,11 @@ impl GameDisplay {
                 Self::default()
             }
         }
+    }
+
+    /// The game's own settings, or else the shared ones.
+    pub(crate) fn in_use(self, shared: DisplaySettings) -> DisplaySettings {
+        self.own.unwrap_or(shared)
     }
 }
 
@@ -3864,7 +3879,11 @@ impl Active {
             return Err(Problem::UnreadableCardBinding);
         }
         let (mut session, progress, cheats) = Self::boot(image, request, hardware, paks, assigned)?;
-        let renderer = start_renderer(session.hardware().expansion_pak);
+        let double = game_display.in_use(request.display).double_resolution;
+        let expansion_pak = session.hardware().expansion_pak;
+        let renderer = start_renderer(double, |scale| {
+            Renderer::scaled(RdpDevice::Own, expansion_pak, scale)
+        });
         let failure = if hardware.expansion_pak && !plan.expansion_use.required() {
             Problem::OptionalExpansionRenderer
         } else {
@@ -3887,6 +3906,7 @@ impl Active {
         if !session.attach_renderer(renderer) {
             return Err(failure);
         }
+        let double_refused = double && session.render_scale() != Some(RenderScale::Double);
         let state_files = StateFiles::new(&progress, &session);
         let left_off = state_files.left_off(&session, Mounted::new(&session, &progress));
         Ok(Opened {
@@ -3916,6 +3936,7 @@ impl Active {
             },
             game_ports,
             game_display,
+            double_refused,
             game_buttons,
             cheats,
         })
@@ -7476,6 +7497,34 @@ mod tests {
             assert!(!player.request(Action::Restart));
             assert!(player.exchange.output.lock().unwrap().pending == pending);
         }
+    }
+
+    #[test]
+    fn a_game_opens_at_its_own_resolution_when_double_cannot_start() {
+        use RenderScale::{Double, Native};
+        let start = |double, refused: &[RenderScale]| {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let started = start_renderer(double, |scale| {
+                asked.borrow_mut().push(scale);
+                if refused.contains(&scale) {
+                    Err(match scale {
+                        Double => RdpError::AllocationFailed,
+                        Native => RdpError::NoDevice,
+                    })
+                } else {
+                    Ok(scale)
+                }
+            });
+            (started, asked.into_inner())
+        };
+        assert_eq!(start(false, &[]), (Ok(Native), vec![Native]));
+        assert_eq!(start(true, &[]), (Ok(Double), vec![Double]));
+        assert_eq!(start(true, &[Double]), (Ok(Native), vec![Double, Native]));
+        // What stops the game is why its own resolution can't start.
+        assert_eq!(
+            start(true, &[Double, Native]),
+            (Err(RdpError::NoDevice), vec![Double, Native])
+        );
     }
 
     #[test]

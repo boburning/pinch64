@@ -1798,6 +1798,7 @@ fn repeated_setting_changes_stay_on_their_row() {
                 Intent::PictureScaling,
                 Intent::PictureLines,
                 Intent::PictureFlashing,
+                Intent::PictureResolution,
             ],
         ),
     ] {
@@ -1890,6 +1891,24 @@ fn repeated_setting_changes_stay_on_their_row() {
             let usable = !label.contains("Couldn’t");
             assert_eq!(row.accessible_enabled(), Some(usable), "{label}");
         }
+    }
+    use crate::GameResolution as Resolution;
+    for (resolution, value) in [
+        (Resolution::Original, "Original"),
+        (Resolution::Double, "Double"),
+        (Resolution::OriginalNext, "Original when reopened"),
+        (Resolution::DoubleNext, "Double when reopened"),
+        (Resolution::DoubleRefused, "Double couldn’t start"),
+    ] {
+        ui.set_screen(Screen {
+            resolution,
+            ..paused.clone()
+        });
+        draw(&ui);
+        let label = format!("Game resolution · {value}");
+        let row = ElementHandle::find_by_accessible_label(&ui, &label).next();
+        let row = row.unwrap_or_else(|| panic!("no {label}"));
+        assert_eq!(row.accessible_enabled(), Some(true), "{label}");
     }
     show(Page::Speed, Intent::FastLimit);
     for (rewind, label) in [(false, "Rewind · Off"), (true, "Rewind · Last 30 seconds")] {
@@ -2223,6 +2242,9 @@ fn picture_size_follows_the_choice_and_the_source_lines() {
         (Whole, (1920., 1080.), (640, 240), [320, 60, 1280, 960]),
         // Two fields give the same size as one.
         (Whole, (1920., 1080.), (640, 480), [320, 60, 1280, 960]),
+        // So does a game drawn at double resolution.
+        (Whole, (1920., 1080.), (1280, 480), [320, 60, 1280, 960]),
+        (Whole, (1920., 1080.), (1280, 576), [384, 108, 1152, 864]),
         // The width can be the limit, and PAL has more lines.
         (Whole, (900., 1000.), (640, 240), [130, 260, 640, 480]),
         (Whole, (1920., 1080.), (640, 288), [384, 108, 1152, 864]),
@@ -2262,6 +2284,7 @@ fn picture_size_follows_the_choice_and_the_source_lines() {
         // Four times 220 lines, also with two fields.
         (Whole, 4, (1920., 1080.), (640, 240), [372, 100, 1176, 880]),
         (Whole, 4, (1920., 1080.), (640, 480), [372, 100, 1176, 880]),
+        (Whole, 4, (1920., 1080.), (1280, 480), [371, 100, 1178, 880]),
         (Whole, 4, (1920., 1080.), (640, 474), [379, 102, 1161, 876]),
     ] {
         assert_eq!(

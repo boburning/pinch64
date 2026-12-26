@@ -237,11 +237,15 @@ fn active_session(session: &mut Value, view: &Observation) {
         "mode": "fixed",
         "scale": scale,
         "reason": match scale {
+            Some(1) if view.double_refused => "double_resolution_refused",
             Some(1) => "only_qualified_setting",
-            Some(_) => "development_setting",
+            Some(_) => "player_setting",
             None => "unavailable",
         },
-        "limit": view.sustained_over_budget.then_some("no_picture_setting_helps"),
+        "limit": view.sustained_over_budget.then_some(match scale {
+            Some(2..) => "original_resolution_may_help",
+            _ => "no_picture_setting_helps",
+        }),
     });
 }
 

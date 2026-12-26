@@ -27,7 +27,7 @@ const FILE_LIMIT: u64 = 1 << 20;
 pub struct StatePicture(RgbaImage);
 
 impl StatePicture {
-    /// From opaque rows of RGBA in the game's own resolution.
+    /// From opaque rows of RGBA in the resolution the game is drawn at.
     pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
         RgbaImage::from_raw(width, height, rgba)
             .filter(|picture| !picture.is_empty())

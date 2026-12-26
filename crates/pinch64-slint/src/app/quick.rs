@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use pinch64_player::{Action, Observation, Pending, Phase, STATE_SLOTS, StateResult};
+use pinch64_player::{Action, CardRisk, Observation, Pending, Phase, STATE_SLOTS, StateResult};
 use slint::{ComponentHandle, SharedString};
 
 use super::progress;
@@ -360,6 +360,21 @@ impl super::Desktop {
         let opened = before == Phase::Home && self.view.phase == Phase::Playing;
         if opened && self.view.left_off.is_some() {
             self.tell_for(ui.global::<PlayerMessages>().get_left_off(), OFFER);
+        }
+    }
+
+    /// Say that a game that just opened is not drawn at double resolution,
+    /// although the player chose that. A memory card that a paused game could
+    /// damage comes first.
+    pub(super) fn warn_refused_resolution(&mut self, ui: &AppWindow, before: Phase) {
+        let opened = before == Phase::Home
+            && match self.view.phase {
+                Phase::Playing => true,
+                Phase::Paused => self.view.card_risk == CardRisk::None,
+                _ => false,
+            };
+        if opened && self.view.double_refused {
+            self.tell_for(ui.global::<PlayerMessages>().get_double_refused(), OFFER);
         }
     }
 

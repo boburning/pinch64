@@ -305,6 +305,7 @@ fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
             game: game.clone(),
             add_on: None,
             profile: profile.clone(),
+            display: DisplaySettings::default(),
             expansion: None,
             presence: [Presence::Auto; gamepad::PORTS],
             session_ports: 0,
@@ -912,6 +913,7 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
             active: flash_guest(profile, 0xff),
             game_ports: None,
             game_display: GameDisplay::load(profile, digest),
+            double_refused: true,
             game_buttons: GameButtons::load(profile, digest),
             cheats: None,
         };
@@ -942,14 +944,17 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
     let accepted = player.toggle_own_display(profile);
     settle(&mut player, accepted);
     assert_eq!(shown(&mut player), (Some(true), shared));
-    let own = shared.next_size();
+    let own = shared.next_size().toggle_double_resolution();
     let accepted = player.change_display(profile, own);
     settle(&mut player, accepted);
     assert_eq!(shown(&mut player), (Some(true), own));
     assert_eq!(crate::DisplaySettings::load(profile).unwrap(), shared);
 
-    // The next start of the game has them, and no other game does.
+    // The next start of the game has them, and no other game does. What its
+    // renderer couldn't start ends with it.
+    assert!(player.observe(false).double_refused);
     *player.exchange.output.lock().unwrap() = Output::default();
+    assert!(!player.observe(false).double_refused);
     assert_eq!(shown(&mut player), (None, shared));
     play(&mut player);
     assert_eq!(shown(&mut player), (Some(true), own));
@@ -987,6 +992,7 @@ fn a_game_keeps_its_own_buttons_apart_from_the_shared_ones() {
             active: flash_guest(profile, 0xff),
             game_ports: None,
             game_display: GameDisplay::default(),
+            double_refused: false,
             game_buttons: GameButtons::load(profile, digest),
             cheats: None,
         };
@@ -1735,6 +1741,7 @@ fn a_game_opened_with_a_cheat_file_runs_its_codes_and_saves_apart() {
             game: game.clone(),
             add_on,
             profile: profile.clone(),
+            display: DisplaySettings::default(),
             expansion: None,
             presence: [Presence::Auto; gamepad::PORTS],
             session_ports: 0,
@@ -2361,6 +2368,7 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
         active: boot(&scratch.0, "count.z64", counting_game()),
         game_ports: None,
         game_display: GameDisplay::default(),
+        double_refused: false,
         game_buttons: GameButtons::default(),
         cheats: None,
     };
@@ -2394,6 +2402,7 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
         active: boot(&scratch.0, "count.z64", counting_game()),
         game_ports: None,
         game_display: GameDisplay::default(),
+        double_refused: false,
         game_buttons: GameButtons::default(),
         cheats: None,
     };
@@ -2761,6 +2770,7 @@ fn play(profile: &Path, game: fn(&Path) -> Active) -> Player {
             active: game(&profile),
             game_ports: None,
             game_display: GameDisplay::default(),
+            double_refused: false,
             game_buttons: GameButtons::default(),
             cheats: None,
         };
