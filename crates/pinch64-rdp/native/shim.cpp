@@ -1296,7 +1296,7 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		if (rdp->processor->mirror_read_failed())
+		if (!rdp->finish_pending_scanout() || rdp->processor->mirror_read_failed())
 			return P64_RDP_INTERNAL_ERROR;
 		unsigned w = 0, h = 0;
 		int status = P64_RDP_OK;
@@ -1360,7 +1360,7 @@ extern "C" int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out)
 	*out = {};
 	try
 	{
-		if (rdp->processor->mirror_read_failed())
+		if (!rdp->finish_pending_scanout() || rdp->processor->mirror_read_failed())
 			return P64_RDP_INTERNAL_ERROR;
 		// Scanout and frame rotation can submit work, including on an error path.
 		rdp->processor_work_pending = true;
@@ -1405,7 +1405,7 @@ extern "C" int p64_rdp_skip_scanout(p64_rdp *rdp)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		if (rdp->processor->mirror_read_failed())
+		if (!rdp->finish_pending_scanout() || rdp->processor->mirror_read_failed())
 			return P64_RDP_INTERNAL_ERROR;
 		// Scanout and frame rotation can submit work, including on an error path.
 		rdp->processor_work_pending = true;

@@ -1909,6 +1909,10 @@ mod frontend_device_tests {
         assert!(rdp.rotate_frame_context().is_err());
         assert!(rdp.repeat_scanout_pending().is_err());
         assert!(rdp.scanout_pending().is_err());
+        assert!(rdp.scanout().is_err());
+        assert!(rdp.scanout_image().is_err());
+        assert!(rdp.skip_scanout().is_err());
+        assert!(rdp.tmem().is_err());
     }
 
     #[test]

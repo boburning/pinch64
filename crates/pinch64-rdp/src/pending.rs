@@ -63,17 +63,21 @@ impl PendingScanout {
 
     /// Wait for the GPU if needed and return the picture.
     pub fn finish(self) -> Result<Scanout, RdpError> {
-        let mut slot = lock(&self.slot);
-        slot.read(self.width, self.height);
-        match &*slot {
-            Slot::Read(rgba) => Ok(Scanout {
-                width: self.width,
-                height: self.height,
-                rgba: rgba.clone(),
-            }),
-            Slot::Failed(error) => Err(*error),
-            Slot::Submitted(_) => unreachable!("the slot was just read"),
-        }
+        let (width, height) = (self.width, self.height);
+        lock(&self.slot).read(width, height);
+        let rgba = match Arc::try_unwrap(self.slot) {
+            // Nothing can repeat the picture any more.
+            Ok(slot) => slot
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner)
+                .into_pixels()?,
+            Err(slot) => lock(&slot).pixels()?.clone(),
+        };
+        Ok(Scanout {
+            width,
+            height,
+            rgba,
+        })
     }
 }
 
@@ -99,6 +103,22 @@ impl fmt::Debug for PendingScanout {
 }
 
 impl Slot {
+    fn pixels(&self) -> Result<&Vec<[u8; 4]>, RdpError> {
+        match self {
+            Self::Read(rgba) => Ok(rgba),
+            Self::Failed(error) => Err(*error),
+            Self::Submitted(_) => unreachable!("the slot was read"),
+        }
+    }
+
+    fn into_pixels(self) -> Result<Vec<[u8; 4]>, RdpError> {
+        self.pixels()?;
+        let Self::Read(rgba) = self else {
+            unreachable!("the slot has pixels")
+        };
+        Ok(rgba)
+    }
+
     fn read(&mut self, width: u32, height: u32) {
         let Self::Submitted(submitted) = self else {
             return;
