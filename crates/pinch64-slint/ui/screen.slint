@@ -3,13 +3,14 @@
 export enum Intent { open-game, cancel-open, pause, resume, review-card, end-game, fullscreen, retry, quit,
     progress, save-details, back, state-slot, capture, load, undo-load, restart, gamepads, keyboard, controls, setup, paks, cheats,
     copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed, fast-audio, rewind, background,
-    picture-scope, picture-size, picture-crop, picture-scaling,
+    picture-scope, picture-size, picture-crop, picture-scaling, picture-lines,
     quick-save, quick-load, continue-game, next-slot, screenshot,
     mute, quieter, louder, volume }
 // Whether play goes back while that is held, and why it goes no further.
 export enum Rewinding { no, back, off, oldest, progress, failed }
 // Which games the picture settings in the menu are for.
 export enum PictureScope { every-game, this-game, unreadable }
+export enum TelevisionLines { off, light, strong }
 // The largest 4:3 picture, the largest one that is a whole multiple of the
 // game's lines, or the full window.
 export enum PictureSize { fit, whole, stretch }
@@ -155,11 +156,13 @@ export struct Screen {
     cheats: bool,
     speed-editable: bool,
     // How the window draws the picture: its size, the percentage left out
-    // at each edge, and whether enlarging keeps hard pixel edges.
+    // at each edge, whether enlarging keeps hard pixel edges, and how dark
+    // the gaps between the lines are.
     picture-size: PictureSize,
     picture-scope: PictureScope,
     crop: int,
     sharp: bool,
+    lines: TelevisionLines,
     display-editable: bool,
     status: string,
     copied-folder: string,

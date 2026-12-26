@@ -39,7 +39,9 @@ pub use pinch64_room::{
     Asked, Code as RoomCode, Invite, MAX_DELAY, NotAnInvite, Reason as Departure,
     Search as RoomSearch, own_addresses,
 };
-pub use pinch64_sdl::display::{Settings as DisplaySettings, Size as PictureSize};
+pub use pinch64_sdl::display::{
+    Lines as TelevisionLines, Settings as DisplaySettings, Size as PictureSize,
+};
 pub use pinch64_sdl::favorites::Favorites;
 pub use pinch64_sdl::gamepad::PORTS;
 pub use pinch64_sdl::keyboard::{KEY_COUNT, Layout as KeyLayout};
