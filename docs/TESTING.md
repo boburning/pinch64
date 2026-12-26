@@ -1202,8 +1202,7 @@ that halted. It does not wait for unfinished guest operations. Check both
 run completion and the card's `written` flag before using it. Other cards
 omit this flag.
 
-Choose new names in an isolated directory with hard link support. The
-player's staged file creation protects existing files from replacement.
+Choose new names in an isolated directory. The player's staged file creation protects existing files from replacement.
 Exports are independent. If one fails, others may still succeed. After a
 directory sync error the new file may exist with unconfirmed durability.
 Keep the original and use a fresh destination to retry.
