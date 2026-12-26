@@ -14,7 +14,7 @@ use crate::guest;
 
 const ONE_EACH: [RoomSeat; 4] = [
     RoomSeat::Host,
-    RoomSeat::Guest,
+    RoomSeat::Guest(1),
     RoomSeat::Empty,
     RoomSeat::Empty,
 ];
@@ -447,7 +447,7 @@ fn nothing_but_the_controllers_moves_a_room() {
     let table = Table::new();
     let game = table.game(0);
     let seats = [
-        RoomSeat::Guest,
+        RoomSeat::Guest(1),
         RoomSeat::Empty,
         RoomSeat::Host,
         RoomSeat::Host,
@@ -2277,4 +2277,163 @@ fn a_game_waits_for_a_cut_link_until_a_player_goes_on_alone() {
     assert_plain_run_matches(&game, &trace(&host));
     end(&mut guest);
     end(&mut host);
+}
+
+/// Four players on as many computers. Two come by the invitation and one asks
+/// to come in. Everybody plays the same game through a pause and a restart, a
+/// link that is cut until it is back or the host goes on without it, and a
+/// guest who leaves, until the host does.
+#[test]
+fn four_players_play_one_game() {
+    if ran_in_child() {
+        return;
+    }
+    let table = Table::new();
+    let game = table.game(0);
+    let mut host = open(
+        &game,
+        RoomPlan::Host {
+            addresses: vec![Ipv4Addr::LOCALHOST.into()],
+            ports: [
+                RoomSeat::Host,
+                RoomSeat::Guest(1),
+                RoomSeat::Guest(2),
+                RoomSeat::Guest(3),
+            ],
+            delay: 2,
+            fit_delay: false,
+            nearby: true,
+            internet: None,
+            progress: None,
+        },
+    );
+    let room = |view: &Observation| view.room.clone().unwrap();
+    let playing = |view: &Observation| view.phase == Phase::Playing;
+    let paused = |view: &Observation| view.phase == Phase::Paused;
+    let port = |port: usize| std::array::from_fn(|at| at == port);
+    let invite = invitation(&mut host);
+    let view = room(&host.observe(false));
+    assert!(view.hosts);
+    assert_eq!((view.guests, view.seated, view.ports), (3, 0, port(0)));
+
+    // One who goes away again leaves its place to the next.
+    let mut first = open(&game, RoomPlan::Join(invite.clone()));
+    until(&mut host, |view| room(view).seated == 1);
+    let view = until(&mut first, |view| room(view).seated == 1);
+    assert_eq!(view.phase, Phase::Home);
+    assert_eq!((room(&view).guests, room(&view).ports), (3, port(1)));
+    first.cancel_open();
+    until(&mut host, |view| room(view).seated == 0);
+    until(&mut first, |view| view.pending == Pending::None);
+    drop(first);
+
+    let first = open(&game, RoomPlan::Knock(invite.addresses[0]));
+    let asks = until(&mut host, |view| room(view).knock.is_some());
+    let knock = room(&asks).knock.unwrap();
+    host.answer_knock(knock.code, true);
+    let view = until(&mut host, |view| room(view).seated == 1);
+    assert_eq!((room(&view).knock, view.phase), (None, Phase::Home));
+    let (relayed, cut) = behind_a_switch(&invite);
+    let second = open(&game, RoomPlan::Join(relayed));
+    until(&mut host, |view| room(view).seated == 2);
+    let third = open(&game, RoomPlan::Join(invite));
+    let mut players = [host, first, second, third];
+    for (at, player) in players.iter_mut().enumerate() {
+        let view = until(player, playing);
+        let room = room(&view);
+        assert_eq!((room.ports, room.hosts), (port(at), at == 0));
+        assert_eq!((room.guests, room.delay, room.invite), (3, 2, None));
+    }
+    for (at, player) in players.iter_mut().enumerate() {
+        player.set_keys(if at % 2 == 0 { A } else { START }, true, true);
+    }
+    let all_run = |players: &[Player], more: usize| {
+        let ran = players.iter().map(requests).max().unwrap();
+        for player in players {
+            until_ran(player, ran + more);
+        }
+    };
+    all_run(&players, 30);
+
+    // A guest pauses, and another one resumes.
+    assert!(players[1].request(Action::Pause));
+    for (at, player) in players.iter_mut().enumerate() {
+        let asked = if at == 1 { Asked::Here } else { Asked::There };
+        assert_eq!(room(&until(player, paused)).paused, Some(asked));
+    }
+    let stood = requests(&players[0]);
+    thread::sleep(Duration::from_millis(300));
+    assert!(players.iter().all(|player| requests(player) == stood));
+    assert!(players[3].request(Action::Resume));
+    for player in &mut players {
+        until(player, playing);
+    }
+    all_run(&players, 20);
+    assert!(players[2].request(Action::Restart));
+    for player in &mut players {
+        until(player, |view| room(view).restarts == 1);
+    }
+    all_run(&players, 20);
+
+    // Everybody sees whose link is cut. Only that player and the host can go
+    // on without each other.
+    cut.both.store(true, Ordering::Relaxed);
+    for (at, player) in players.iter_mut().enumerate() {
+        let view = room(&until(player, |view| {
+            room(view).away_ports.contains(&true) && room(view).waiting
+        }));
+        let gone = if at == 2 {
+            [true, true, false, true]
+        } else {
+            port(2)
+        };
+        assert_eq!((view.away_ports, view.departed), (gone, None), "{at}");
+        assert_eq!(view.away, at == 0 || at == 2);
+        assert!(!view.behind);
+        if !view.away {
+            assert!(!player.request(Action::GoOnAlone));
+        }
+    }
+    cut.both.store(false, Ordering::Relaxed);
+    for player in &mut players {
+        until(player, |view| !room(view).away_ports.contains(&true));
+    }
+    all_run(&players, 20);
+    let theirs = trace(&players[2]);
+    cut.both.store(true, Ordering::Relaxed);
+    until(&mut players[0], |view| room(view).away);
+    assert!(players[0].request(Action::GoOnAlone));
+    for at in [0, 1, 3] {
+        let view = until(&mut players[at], |view| room(view).gone_ports == port(2));
+        assert_eq!(room(&view).departed, None);
+    }
+    let [host, first, lost, third] = players;
+    let mut rest = vec![host, first, third];
+    all_run(&rest, 20);
+
+    // One leaves by itself, and then the host.
+    end(&mut rest[1]);
+    for at in [0, 2] {
+        let view = until(&mut rest[at], |view| room(view).gone_ports[1]);
+        assert_eq!(room(&view).gone_ports, [false, true, true, false]);
+        assert_eq!(room(&view).departed, None);
+    }
+    rest.remove(1);
+    all_run(&rest, 20);
+    let ours = trace(&rest[0]);
+    assert_eq!(ours[..theirs.len()], theirs);
+    let restarted = restarts(&rest[0]);
+    end(&mut rest[0]);
+    let mut last = rest.pop().unwrap();
+    let view = room(&until(&mut last, |view| room(view).departed.is_some()));
+    assert_eq!(view.departed, Some(Reason::Left));
+    assert_eq!(view.gone_ports, [true, true, true, false]);
+    all_run(std::slice::from_ref(&last), 20);
+    let theirs = trace(&last);
+    let both = ours.len().min(theirs.len());
+    assert_eq!(ours[..both], theirs[..both]);
+    assert_eq!(restarts(&last), restarted);
+    assert_plain_runs_match(&game, &theirs, &restarted, "", None);
+    end(&mut last);
+    drop(lost);
 }

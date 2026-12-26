@@ -841,7 +841,8 @@ address changed, and progress for a guest to keep.
 
 `pinch64-room` can also open a room for two or three guests, so that up to four
 computers play. The room is [host-routed](#host-routed-and-direct-rooms). The
-desktop player still offers one guest. What
+[desktop player](../crates/pinch64-slint/README.md#three-or-four-computers) offers
+them, with one player on each computer that joins if there are several. What
 [two-player rooms](#two-player-rooms) say holds here too, but for this:
 
 - **Places.** The host's terms name each guest's ports. Guests take the places in the

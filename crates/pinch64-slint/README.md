@@ -762,10 +762,10 @@ controller's toggles. **Make every button ordinary again** clears both.
 
 ## Play with another player
 
-Up to four people can play one game from two computers on the same network, or
-[over the internet](#host-over-the-internet).
-Both computers need the same game file and the same Pinch64 download. For a
-game with a BPS patch, both choose the patch in place of the game, then the
+Up to four people can play one game from two to four computers on the same
+network, or [over the internet](#host-over-the-internet).
+Every computer needs the same game file and the same Pinch64 download. For a
+game with a BPS patch, all choose the patch in place of the game, then the
 game it is for. The patch must be the same file too.
 
 1. One player chooses **Play with another player…** on Home, then **Host a
@@ -786,7 +786,7 @@ If the game does not show up, use an invitation. The host chooses **Copy
 invitation** and sends it, for example in a message, and the other player
 chooses **Paste invitation** and **Join a game…**. No code is needed.
 Whoever has the invitation can join while the host waits, so send it only to
-the other player. Every room has a new one.
+those you play with. Every room has a new one.
 
 Before **Host a game…**, the host can set **Players on this computer** and
 **Players on the other computer**, up to four in all. The host's players come
@@ -795,6 +795,15 @@ says at its start which players are on this computer, and the pause menu keeps
 it. On each computer, the first player uses the keyboard and gamepad of
 controller 1, the second the gamepad of controller 2, and so on. The
 controller of a player without a gamepad rests.
+
+With **Other computers** the host lets two or three computers join, and one
+player plays on each of them. If two people share one of the computers, host
+the game there. All use the same invitation, or ask one after the other to be
+let in, and become players in the order in which they join. The host sees how
+many are here, and the game starts for all once everyone is. Until then,
+whoever leaves makes room for another one. The host's computer passes on what
+everybody presses, so choose the one with the best connection.
+[What differs with three or four computers](#three-or-four-computers) is below.
 
 The first gamepad belongs to controller 1. If the first player uses the
 keyboard and the second one the only gamepad, pause the game and choose
@@ -829,7 +838,7 @@ With the last two, new progress replaces that of the last game together, as
 soon as the game saves. A game with cheats keeps its progress apart from one
 without, and starts it as a copy of that. Damaged progress is not replaced
 but moved to a `damaged` folder beside it in the profile's `together` folder.
-The other computer gets a copy of what the game starts from once the game,
+Every other computer gets a copy of what the game starts from once the game,
 patch and download agree, uses it for that game only and does not store it.
 If the host's computer can't write the progress, for example because its disk
 is full, the last progress that it wrote stays, and the game and its menu say
@@ -880,7 +889,7 @@ computer in time. On a slow connection, measured before the game starts, that
 is longer. It does not change during a game. The pause menu says how much it
 is, and how long the connection takes to the other computer and back.
 
-The two games run in step, so the slower side sets the speed. If the game ran
+The games run in step, so the slowest computer sets the speed. If the game ran
 below 95% of its speed in the last seconds, the pause menu says so, and whether
 this computer, the other one, both or the connection is too slow. If Pinch64
 can't tell, it says that instead. When the game stands still because the other
@@ -894,6 +903,26 @@ computer, also those of a VPN, and the other computer tries them in turn. It
 has to reach only one. The host's firewall must let
 Pinch64 receive UDP, and so must the other player's to find a game; allow it
 when Windows asks.
+
+### Three or four computers
+
+Everything above holds, with these differences:
+
+- Anyone can pause, resume or restart the game for everyone.
+- When a player leaves, the others keep playing and are told who is gone. That
+  controller rests, and the player can't come back into this game.
+- When the connection to one player is lost, everybody waits and sees whose it
+  is. **Connection lost** comes up for that player and for the host. Only the
+  host can choose **Play on without them** for the others.
+- When the host leaves or loses its connection, the others can only play on
+  alone, each without the rest.
+- If one game no longer matches, it stops for everyone.
+- The host's pause menu tells how long the slowest connection takes, and
+  everybody else's how long the one to the host does.
+
+On December 26, 2026, four players joined, paused, lost and regained a
+connection and left on four simulated computers. Three or four physical
+computers were not tried yet.
 
 ### Host over the internet
 

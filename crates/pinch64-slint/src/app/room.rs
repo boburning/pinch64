@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Host or join a game with another player, and the menu over that game.
+//! Host or join a game with others, and the menu over that game.
 //! The player service owns the room. This keeps what its panel shows.
 
 use std::cell::RefCell;
@@ -23,7 +23,7 @@ use crate::{
     RoomSlow, RoomStep,
 };
 
-/// Requests between a button and its effect, for both players. Two leave
+/// Requests between a button and its effect, for everybody. Two leave
 /// 33 ms for a trip through a home network.
 const DELAY: u32 = 2;
 /// An N64 has this many controllers.
@@ -44,12 +44,57 @@ pub(super) enum CopyStep {
     Told,
 }
 
+/// Who plays where in a room, each besides the first: people on this computer,
+/// other computers, and people on the other one if there is only one. With
+/// several, one plays on each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Seats {
+    here: usize,
+    computers: usize,
+    there: usize,
+}
+
+impl Seats {
+    /// All of them together, besides one on each of two computers.
+    const MOST: usize = PORTS - 2;
+
+    /// Another number on this computer, and the others make room.
+    fn change_here(&mut self) {
+        self.here = (self.here + 1) % (Self::MOST + 1);
+        self.computers = self.computers.min(Self::MOST - self.here);
+        self.there = self.there.min(Self::MOST - self.here);
+    }
+
+    fn change_computers(&mut self) {
+        self.computers = (self.computers + 1) % (Self::MOST + 1);
+        self.there = 0;
+        self.here = self.here.min(Self::MOST - self.computers);
+    }
+
+    /// Only with one other computer.
+    fn change_there(&mut self) {
+        if self.computers == 0 {
+            self.there = (self.there + 1) % (Self::MOST + 1);
+            self.here = self.here.min(Self::MOST - self.there);
+        }
+    }
+
+    /// Who plays which port. This computer's come first.
+    fn ports(self) -> [RoomSeat; PORTS] {
+        std::array::from_fn(|port| match port.checked_sub(self.here + 1) {
+            None => RoomSeat::Host,
+            Some(other) if other <= self.computers => RoomSeat::Guest(other + 1),
+            Some(other) if other <= self.computers + self.there => RoomSeat::Guest(1),
+            Some(_) => RoomSeat::Empty,
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Rooms {
     view: RoomPanelView,
-    /// How many play on this computer and on the other one besides the first
-    /// each, in the next room that this player hosts.
-    more: [usize; 2],
+    /// Who plays where in the next room that this player hosts.
+    seats: Seats,
     /// The cheats to host with: a file, and what is on in it, or all of it.
     cheats: Option<(PathBuf, Option<Vec<String>>)>,
     /// How a player on another network gets into the next room that this
@@ -72,6 +117,8 @@ pub(super) struct Rooms {
     cut: bool,
     /// The pauses that were over when the menu opened.
     pauses: u32,
+    /// The ports of players that this one knows to be gone.
+    gone: [bool; PORTS],
     /// The restarts that this player knows of.
     restarts: u32,
     refused_restarts: u32,
@@ -105,19 +152,19 @@ impl Rooms {
         self.view.return_focus = false;
     }
 
-    /// Another number of players on one of the computers, up to four in all.
-    /// The other computer makes room.
-    fn change_seats(&mut self, computer: usize) {
-        let most = PORTS - 2;
-        let more = (self.more[computer] + 1) % (most + 1);
-        self.more[computer] = more;
-        let other = &mut self.more[1 - computer];
-        *other = (*other).min(most - more);
+    fn change_seats(&mut self, change: fn(&mut Seats)) {
+        change(&mut self.seats);
         self.show_seats();
     }
 
     fn show_seats(&mut self) {
-        [self.view.here, self.view.there] = self.more.map(|more| 1 + more as i32);
+        let Seats {
+            here,
+            computers,
+            there,
+        } = self.seats;
+        [self.view.here, self.view.computers, self.view.there] =
+            [here, computers, there].map(|more| 1 + more as i32);
     }
 
     /// Host with these cheats, or without.
@@ -154,7 +201,7 @@ impl Rooms {
             profile: profile.to_owned(),
             start: self.start,
         };
-        host_plan(addresses, self.more, self.internet, Some(progress))
+        host_plan(addresses, self.seats, self.internet, Some(progress))
     }
 
     fn opening(&self) -> bool {
@@ -198,6 +245,7 @@ impl Rooms {
         self.search = None;
         self.view.code = SharedString::default();
         self.view.admitted = false;
+        (self.view.guests, self.view.seated) = (0, 0);
         self.view.nearby = false;
         if self.view.step == RoomStep::Hosting {
             self.view.invitation = SharedString::default();
@@ -232,27 +280,17 @@ fn spoken(code: RoomCode) -> SharedString {
     code.into()
 }
 
-/// How this player hosts a game at these addresses, with `more` players besides the
-/// first on this computer and on the other one. This one's come first.
-/// Without a `progress`, nothing of the game is kept. Whoever can come from the
+/// How this player hosts a game at these addresses. Without a `progress`, nothing of the game is kept. Whoever can come from the
 /// internet needs the invitation, so nobody is asked about then.
 fn host_plan(
     addresses: Vec<IpAddr>,
-    [here, there]: [usize; 2],
+    seats: Seats,
     internet: Option<RoomInternet>,
     progress: Option<RoomProgress>,
 ) -> RoomPlan {
     RoomPlan::Host {
         addresses,
-        ports: std::array::from_fn(|port| {
-            if port <= here {
-                RoomSeat::Host
-            } else if port <= here + 1 + there {
-                RoomSeat::Guest
-            } else {
-                RoomSeat::Empty
-            }
-        }),
+        ports: seats.ports(),
         delay: DELAY,
         fit_delay: true,
         nearby: internet.is_none(),
@@ -261,17 +299,33 @@ fn host_plan(
     }
 }
 
-/// Who plays on this computer, and what the host brought to the game.
-fn players(ui: &AppWindow, room: &RoomView) -> SharedString {
-    let ports = room.ports;
+/// How many of these ports there are, and the players' numbers, from 1 on.
+/// Never all four, because this or another player is not among them.
+fn numbers(ports: [bool; PORTS]) -> (i32, [i32; 3]) {
     let mut own = (1..)
         .zip(ports)
         .filter_map(|(port, ours)| ours.then_some(port));
-    let count = ports.iter().filter(|&&ours| ours).count() as i32;
+    let numbers = std::array::from_fn(|_| own.next().unwrap_or_default());
+    (ports.iter().filter(|&&ours| ours).count() as i32, numbers)
+}
+
+/// Whose link is cut in a room with several others. Without its host, a guest
+/// has nobody to tell apart.
+fn cut_off(ui: &AppWindow, room: &RoomView) -> SharedString {
+    let (count, [first, second, third]) = numbers(room.away_ports);
+    if count == 0 || room.guests < 2 || room.away && !room.hosts {
+        return SharedString::default();
+    }
+    let text = ui.global::<RoomMessages>();
+    text.invoke_cut_off(count, first, second, third)
+}
+
+/// Who plays on this computer, and what the host brought to the game.
+fn players(ui: &AppWindow, room: &RoomView) -> SharedString {
+    let (count, [first, second, third]) = numbers(room.ports);
     if count == 0 {
         return SharedString::default();
     }
-    let [first, second, third] = std::array::from_fn(|_| own.next().unwrap_or_default());
     let text = ui.global::<RoomMessages>();
     let mut told = text.invoke_players(count, first, second, third);
     if room.save {
@@ -341,8 +395,11 @@ impl Desktop {
                 };
                 desktop.rooms.show_seats();
             }
-            RoomAction::Here if choosing => desktop.rooms.change_seats(0),
-            RoomAction::There if choosing => desktop.rooms.change_seats(1),
+            RoomAction::Here if choosing => desktop.rooms.change_seats(Seats::change_here),
+            RoomAction::Computers if choosing => {
+                desktop.rooms.change_seats(Seats::change_computers);
+            }
+            RoomAction::There if choosing => desktop.rooms.change_seats(Seats::change_there),
             RoomAction::Start if choosing => {
                 desktop.rooms.view.note = SharedString::default();
                 (desktop.rooms.start, desktop.rooms.view.begin) = match desktop.rooms.start {
@@ -783,6 +840,9 @@ impl Desktop {
             let knock = self.view.room.as_ref().and_then(|room| room.knock);
             self.rooms.view.code = knock.map_or_else(SharedString::default, |it| spoken(it.code));
             self.rooms.view.admitted = knock.is_some_and(|knock| knock.admitted);
+            let places = self.view.room.as_ref();
+            let places = places.map_or((0, 0), |room| (room.guests as i32, room.seated as i32));
+            (self.rooms.view.guests, self.rooms.view.seated) = places;
             if !home || self.view.problem == Problem::Worker {
                 let guest = self.rooms.view.step == RoomStep::Joining;
                 joined_with = knock.filter(|_| guest && !home).map(|knock| knock.code);
@@ -809,6 +869,34 @@ impl Desktop {
             .and_then(|room| room.departed)
             .filter(|_| !self.rooms.view.departed);
         let begins = playing && !self.rooms.view.playing;
+        let more = room.is_some_and(|room| room.guests > 1);
+        self.rooms.view.more = more;
+        self.rooms.view.hosts = room.is_some_and(|room| room.hosts);
+        // Who went since the last look, while somebody is left.
+        let gone = room.map_or([false; PORTS], |room| room.gone_ports);
+        let before = std::mem::replace(&mut self.rooms.gone, gone);
+        let went = std::array::from_fn(|port| gone[port] && !before[port]);
+        let went = numbers(if departed || !more {
+            [false; PORTS]
+        } else {
+            went
+        });
+        self.rooms.view.gone_players = match room.map(|room| numbers(room.gone_ports)) {
+            Some((count, [first, second, third])) if more && count > 0 && !departed => {
+                let text = ui.global::<RoomMessages>();
+                text.invoke_absent(count, first, second, third)
+            }
+            _ => SharedString::default(),
+        };
+        let cut_off = room.map_or_else(SharedString::default, |room| cut_off(ui, room));
+        let elsewhere = cut_off != self.rooms.view.cut_off
+            && !cut_off.is_empty()
+            && room.is_some_and(|room| !room.away);
+        if elsewhere {
+            // It shows in place of the wait. Only say it.
+            self.told = (cut_off.clone(), !self.told.1);
+        }
+        self.rooms.view.cut_off = cut_off;
         self.rooms.lose &= !begins;
         self.rooms.view.players = room.map_or_else(SharedString::default, |room| players(ui, room));
         self.rooms.view.playing = playing;
@@ -872,7 +960,12 @@ impl Desktop {
         // A game that stopped says why instead.
         let live = matches!(self.view.phase, Phase::Playing | Phase::Paused);
         if restarted == Some(Asked::There) && live {
-            let told = ui.global::<RoomMessages>().get_other_restarted();
+            let text = ui.global::<RoomMessages>();
+            let told = if more {
+                text.get_another_restarted()
+            } else {
+                text.get_other_restarted()
+            };
             self.tell_for(told, super::quick::OFFER);
         }
         if refused && live {
@@ -918,12 +1011,18 @@ impl Desktop {
             self.rooms.view.losing = false;
             self.ask_to_lose();
         }
-        if let Some(reason) = left {
-            let text = ui.global::<RoomMessages>();
-            let told = match reason {
-                Departure::Left => text.get_other_left(),
-                Departure::Lost | Departure::Broken => text.get_other_lost(),
-            };
+        let text = ui.global::<RoomMessages>();
+        let told = match (left, went) {
+            (Some(_), _) if more => Some(text.get_nobody_left()),
+            (Some(Departure::Left), _) => Some(text.get_other_left()),
+            (Some(Departure::Lost | Departure::Broken), _) => Some(text.get_other_lost()),
+            (None, (0, _)) => None,
+            (None, (count, [first, second, third])) => {
+                let absent = text.invoke_absent(count, first, second, third);
+                Some(text.invoke_both(absent, text.get_others_play()))
+            }
+        };
+        if let Some(told) = told {
             match self.view.phase {
                 Phase::Playing => self.tell_for(told, super::quick::OFFER),
                 // The menu shows it. Only say it.
@@ -1065,7 +1164,7 @@ mod tests {
         // With a note, every row still fits.
         rig.ui
             .window()
-            .set_size(slint::LogicalSize::new(700., 800.));
+            .set_size(slint::LogicalSize::new(700., 860.));
         rig.press("Play with another player…");
         assert_eq!(steps(), RoomStep::Choose);
         assert!(!rig.app.borrow().idle(), "a dropped file would open");
@@ -1095,7 +1194,7 @@ mod tests {
             note.starts_with("That isn’t a complete invitation.")
         };
         // Return in the field joins.
-        for _ in 0..7 {
+        for _ in 0..8 {
             rig.tap(Key::Tab);
         }
         rig.tap(Key::Return);
@@ -1108,7 +1207,7 @@ mod tests {
         let field = rig.find("Invitation").unwrap();
         field.set_accessible_value("pinch64-room/2/half");
         settle();
-        for _ in 0..7 {
+        for _ in 0..8 {
             rig.tap(Key::Tab);
         }
         rig.tap(Key::DownArrow);
@@ -1125,7 +1224,7 @@ mod tests {
             .window()
             .set_size(slint::LogicalSize::new(420., 400.));
         settle();
-        for _ in 0..7 {
+        for _ in 0..8 {
             rig.tap(Key::Tab);
         }
         rig.tap(Key::DownArrow);
@@ -1137,7 +1236,7 @@ mod tests {
         assert!(bottom <= 400., "{bottom}");
         rig.ui
             .window()
-            .set_size(slint::LogicalSize::new(700., 800.));
+            .set_size(slint::LogicalSize::new(700., 860.));
         settle();
         // A complete one asks for the game, which this backend can't.
         field.set_accessible_value(format!(" {INVITE}\n"));
@@ -1219,6 +1318,168 @@ mod tests {
         );
         assert!(view.note.starts_with("Couldn’t open a connection"));
         assert_eq!(rig.ui.get_screen().status, "");
+        rig.finish();
+    }
+
+    /// With more than one other computer, one plays on each.
+    #[test]
+    fn the_host_chooses_how_many_computers_play() {
+        use RoomSeat::{Empty, Guest, Host};
+        let rig = Rig::new();
+        rig.press("Play with another player…");
+        // What is announced reads like a row.
+        let press = |label: &str| {
+            ElementHandle::find_by_accessible_label(&rig.ui, label)
+                .find(|it| it.accessible_role() == Some(AccessibleRole::Button))
+                .unwrap()
+                .invoke_accessible_default_action();
+            settle();
+        };
+        let there = |rig: &Rig| rig.find("Players on the other computer: 1").is_some();
+        let ports = || rig.app.borrow().rooms.seats.ports();
+        assert!(there(&rig));
+        press("Other computers: 1");
+        assert_eq!(ports(), [Host, Guest(1), Guest(2), Empty]);
+        assert!(!there(&rig));
+        press("Players on this computer: 1");
+        assert_eq!(ports(), [Host, Host, Guest(1), Guest(2)]);
+        assert_eq!(rig.announced("Other computers: 2"), 0);
+        // Each number makes room for the one that was pressed, and says so.
+        press("Other computers: 2");
+        assert_eq!(ports(), [Host, Guest(1), Guest(2), Guest(3)]);
+        assert_eq!(rig.announced("Players on this computer: 1"), 1);
+        press("Players on this computer: 1");
+        assert_eq!(ports(), [Host, Host, Guest(1), Guest(2)]);
+        assert_eq!(rig.announced("Other computers: 2"), 1);
+        press("Players on this computer: 2");
+        assert_eq!(ports(), [Host, Host, Host, Guest(1)]);
+        assert!(there(&rig));
+        press("Other computers: 1");
+        press("Other computers: 2");
+        press("Other computers: 3");
+        assert_eq!(ports(), [Host, Guest(1), Empty, Empty]);
+        rig.finish();
+    }
+
+    #[test]
+    fn everybody_sees_who_is_missing_before_the_game() {
+        let rig = Rig::new();
+        rig.press("Play with another player…");
+        rig.app.borrow_mut().rooms.view.step = RoomStep::Hosting;
+        let opening = |room: &RoomView| {
+            rig.see(
+                Phase::Home,
+                Pending::Opening,
+                Problem::None,
+                Some(room.clone()),
+            );
+            settle();
+        };
+        let mut room = RoomView {
+            invite: Some(INVITE.parse().unwrap()),
+            hosts: true,
+            guests: 3,
+            ..RoomView::default()
+        };
+        let waits = |seated| format!("Waiting for the other players… {seated} of 3 are here.");
+        opening(&room);
+        assert!(rig.find(&waits(0)).is_some());
+        assert_eq!(rig.announced(&waits(0)), 0);
+        let copy = rig.description("Copy invitation");
+        assert!(copy.contains("lets 3 computers join"), "{copy}");
+        for seated in [1, 2, 1] {
+            room.seated = seated;
+            opening(&room);
+            assert_eq!(rig.announced(&waits(seated)), 1);
+        }
+        rig.see(Phase::Home, Pending::None, Problem::None, None);
+
+        rig.app.borrow_mut().rooms.view.step = RoomStep::Joining;
+        let mut room = RoomView {
+            guests: 3,
+            ..RoomView::default()
+        };
+        opening(&room);
+        assert!(rig.find("Joining the game…").is_some());
+        room.seated = 1;
+        opening(&room);
+        let placed = "You’re in. Waiting for the other players…";
+        assert_eq!(rig.announced(placed), 1);
+        rig.finish();
+    }
+
+    #[test]
+    fn a_game_of_several_computers_tells_who_is_away_or_gone() {
+        let rig = Rig::new();
+        let play = |room: &RoomView| {
+            rig.see(
+                Phase::Playing,
+                Pending::None,
+                Problem::None,
+                Some(room.clone()),
+            );
+            settle();
+        };
+        let port = |port: usize| std::array::from_fn(|at| at == port);
+        let notice = || rig.ui.get_screen().notice;
+        for hosts in [false, true] {
+            let mut room = RoomView {
+                ports: port(if hosts { 0 } else { 1 }),
+                guests: 3,
+                hosts,
+                ..RoomView::default()
+            };
+            play(&room);
+            // Another player's link is cut. Only the host can end the wait.
+            let lost = "The connection to player 3 is lost.";
+            room.away_ports = port(2);
+            room.away = hosts;
+            room.waiting = true;
+            play(&room);
+            assert_eq!(rig.ui.get_room().cut_off, lost);
+            assert_eq!(rig.ui.get_room().menu, hosts);
+            assert_eq!(rig.find("Play on without them").is_some(), hosts);
+            if hosts {
+                let why = format!(
+                    "{lost} The game stands still until they are back. It then goes on where it stopped."
+                );
+                assert!(rig.find(&why).is_some());
+            } else {
+                assert_eq!(rig.announced(lost), 1);
+            }
+            room.away_ports = [false; 4];
+            (room.away, room.waiting) = (false, false);
+            room.gone_ports = port(2);
+            play(&room);
+            assert_eq!(rig.ui.get_room().cut_off, "");
+            let gone = "Player 3 is gone.";
+            let told = format!("{gone} Everyone else can keep playing.");
+            assert_eq!(notice(), told);
+            // The menu shows it for as long as the game lasts.
+            rig.see(
+                Phase::Paused,
+                Pending::None,
+                Problem::None,
+                Some(room.clone()),
+            );
+            settle();
+            assert!(rig.find(gone).is_some());
+            let leaves = if hosts {
+                "Everyone else can then only play on alone."
+            } else {
+                "The others can keep playing without you."
+            };
+            assert_eq!(rig.description("End game"), leaves);
+            play(&room);
+            room.gone_ports = std::array::from_fn(|port| !room.ports[port]);
+            room.departed = Some(Departure::Left);
+            play(&room);
+            let nobody = rig.ui.global::<RoomMessages>().get_nobody_left();
+            assert_eq!(notice(), nobody);
+            assert_eq!(rig.ui.get_room().gone_players, "");
+            rig.see(Phase::Home, Pending::None, Problem::None, None);
+            rig.app.borrow_mut().notice = None;
+        }
         rig.finish();
     }
 
@@ -2085,7 +2346,7 @@ mod tests {
             play(&room);
             let view = rig.ui.get_room();
             let text = rig.ui.global::<RoomMessages>();
-            let told = text.invoke_slow(view.speed, view.slow);
+            let told = text.invoke_slow(view.speed, view.slow, false);
             assert!(told.contains("70%") && told.contains(says), "{told}");
             assert!(rig.find(&told).is_some());
         }
@@ -2095,7 +2356,10 @@ mod tests {
         assert!(rig.find(late).is_some() && rig.find(way).is_none());
         let view = rig.ui.get_room();
         let text = rig.ui.global::<RoomMessages>();
-        assert!(rig.find(&text.invoke_slow(view.speed, view.slow)).is_none());
+        assert!(
+            rig.find(&text.invoke_slow(view.speed, view.slow, false))
+                .is_none()
+        );
         room.slow = None;
         room.departed = None;
         play(&room);
@@ -2336,27 +2600,27 @@ mod tests {
             (room.here, room.there)
         };
         let seats = |rig: &Rig| {
-            let more = rig.app.borrow().rooms.more;
+            let seats = rig.app.borrow().rooms.seats;
             let RoomPlan::Host { ports, .. } =
-                host_plan(vec![Ipv4Addr::LOCALHOST.into()], more, None, None)
+                host_plan(vec![Ipv4Addr::LOCALHOST.into()], seats, None, None)
             else {
                 panic!("not a host");
             };
             ports
         };
         use RoomSeat::{Empty, Guest, Host};
-        assert_eq!(seats(&rig), [Host, Guest, Empty, Empty]);
+        assert_eq!(seats(&rig), [Host, Guest(1), Empty, Empty]);
         // Four in all: one computer makes room for the other.
         assert_eq!(press("this computer"), (2, 1));
-        assert_eq!(seats(&rig), [Host, Host, Guest, Empty]);
+        assert_eq!(seats(&rig), [Host, Host, Guest(1), Empty]);
         assert_eq!(press("the other computer"), (2, 2));
-        assert_eq!(seats(&rig), [Host, Host, Guest, Guest]);
+        assert_eq!(seats(&rig), [Host, Host, Guest(1), Guest(1)]);
         assert_eq!(press("the other computer"), (1, 3));
-        assert_eq!(seats(&rig), [Host, Guest, Guest, Guest]);
+        assert_eq!(seats(&rig), [Host, Guest(1), Guest(1), Guest(1)]);
         assert_eq!(press("the other computer"), (1, 1));
         assert_eq!(press("this computer"), (2, 1));
         assert_eq!(press("this computer"), (3, 1));
-        assert_eq!(seats(&rig), [Host, Host, Host, Guest]);
+        assert_eq!(seats(&rig), [Host, Host, Host, Guest(1)]);
         // The choice stays for the next game.
         rig.tap(Key::Escape);
         rig.press("Play with another player…");
@@ -2442,13 +2706,13 @@ mod tests {
         // Each choice says what it means for the progress so far.
         assert!(
             rig.find(
-                "The first game together starts from the beginning. The other computer gets a copy of the progress. Your own save stays as it is."
+                "The first game together starts from the beginning. Every other computer gets a copy of the progress. Your own save stays as it is."
             )
             .is_some()
         );
         rig.press("Start from · Your last game together");
         assert_eq!(start(), RoomStart::Save);
-        assert!(rig.find("The other computer gets a copy of your save. New progress replaces your last game together, not your save.").is_some());
+        assert!(rig.find("Every other computer gets a copy of your save. New progress replaces your last game together, not your save.").is_some());
         rig.press("Start from · Your save");
         assert_eq!(start(), RoomStart::Beginning);
         assert!(
@@ -2456,7 +2720,7 @@ mod tests {
                 .is_some()
         );
         // The row keeps the focus.
-        for _ in 0..3 {
+        for _ in 0..4 {
             rig.tap(Key::Tab);
         }
         for next in [RoomStart::Together, RoomStart::Save] {
@@ -2774,7 +3038,7 @@ mod tests {
             &host,
             host_plan(
                 vec![Ipv4Addr::LOCALHOST.into()],
-                [0, 0],
+                Seats::default(),
                 None,
                 Some(progress),
             ),
@@ -2955,7 +3219,7 @@ mod tests {
         rig.app.borrow_mut().rooms.view.note = SharedString::default();
         rig.app.borrow_mut().project(&rig.ui);
         settle();
-        for _ in 0..4 {
+        for _ in 0..5 {
             rig.tap(Key::Tab);
         }
         assert!(rig.description(remove).starts_with("They act for everyone"));
@@ -3103,7 +3367,15 @@ mod tests {
         let offer = |game| {
             choose(
                 &host,
-                host_plan(vec![Ipv4Addr::LOCALHOST.into(); 2], [0, 1], None, None),
+                host_plan(
+                    vec![Ipv4Addr::LOCALHOST.into(); 2],
+                    Seats {
+                        there: 1,
+                        ..Seats::default()
+                    },
+                    None,
+                    None,
+                ),
                 game,
             );
         };
@@ -3112,7 +3384,12 @@ mod tests {
 
         // Loopback is too quick to show it.
         assert!(matches!(
-            host_plan(vec![Ipv4Addr::LOCALHOST.into()], [0, 0], None, None),
+            host_plan(
+                vec![Ipv4Addr::LOCALHOST.into()],
+                Seats::default(),
+                None,
+                None
+            ),
             RoomPlan::Host {
                 fit_delay: true,
                 ..
@@ -3126,7 +3403,7 @@ mod tests {
             let desktop = &mut *host.app.borrow_mut();
             desktop.rooms.plan = Some(host_plan(
                 vec![Ipv4Addr::LOCALHOST.into()],
-                [0, 0],
+                Seats::default(),
                 None,
                 None,
             ));
