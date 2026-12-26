@@ -4696,9 +4696,9 @@ dependencies = [
 
 [[package]]
 name = "rpkg-config"
-version = "0.1.2"
+version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a2d2f3481209a6b42eec2fbb49063fb4e8d35b57023401495d4fe0f85c817f0"
+checksum = "3f68021f55790e02c96e9400cf0efb213796842e7d7ce4cc5d33c6d45fd176e0"
 
 [[package]]
 name = "rspolib"
