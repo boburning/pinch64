@@ -2884,6 +2884,12 @@ fn desktop_controls_on_the_semantic_backend() {
         assert!(problem(issue).contains("Restore previous card…"));
         assert!(problem(issue).contains("No accessory"));
     }
+    let full = problem(Problem::GameCardDriveFull);
+    assert!(full.contains("Controller Pak"));
+    assert!(full.contains("Free space on the profile drive"));
+    assert!(full.contains("open the game again"));
+    assert!(!full.contains("Restore previous card"));
+    assert!(!full.contains("No accessory"));
     for issue in [Problem::MissingSaveWithHistory, Problem::SaveSize] {
         assert!(problem(issue).contains("Import cartridge save…"));
     }
