@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -385,8 +385,9 @@ impl VulkanDevice {
 }
 
 /// Scope of an observation. IDs are local to one Player. A command changes
-/// request synchronously on acceptance. Session, timeline and field together
-/// identify a picture, including fields after restart or restore.
+/// request synchronously on acceptance. The field counts guest progress.
+/// A completed picture can follow later, with its own [field](Frame::field)
+/// in this session and timeline.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Revision {
     pub request: u64,
@@ -397,7 +398,9 @@ pub struct Revision {
 
 /// Owned, bounded handoff. A dark field or retired timeline explicitly clears
 /// the last image. No change means the adapter can retain its current image.
+#[derive(Default)]
 pub enum FrameUpdate {
+    #[default]
     Unchanged,
     Clear,
     Replace(Frame),
@@ -872,6 +875,8 @@ fn start_renderer(expansion_pak: bool) -> Result<Renderer, RdpError> {
 }
 
 pub struct Frame {
+    /// Field that produced these pixels, even if the guest has moved on.
+    pub field: u64,
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<[u8; 4]>,
@@ -883,26 +888,6 @@ impl Frame {
         session
             .take_pending_frame()
             .filter(|frame| frame.width() > 0 && frame.height() > 0)
-    }
-}
-
-impl FrameUpdate {
-    /// Wait for the GPU to finish `frame` if it is still at work.
-    fn finish(frame: Option<PendingScanout>) -> Self {
-        match frame.map(PendingScanout::finish) {
-            None => Self::Clear,
-            Some(Ok(frame)) => Self::Replace(Frame {
-                width: frame.width,
-                height: frame.height,
-                pixels: frame.rgba,
-            }),
-            Some(Err(error)) => {
-                // The worker waits for the same scanout before its next one
-                // and halts the session if the device was lost.
-                report_error!("read a picture: {error}");
-                Self::Unchanged
-            }
-        }
     }
 }
 
@@ -1096,8 +1081,7 @@ struct Output {
     run_ticks: u64,
     /// Whether a VI field has started since `run_ticks`.
     pictured: bool,
-    frame: Option<PendingScanout>,
-    frame_changed: bool,
+    pictures: readback::Pictures,
     archive_labels: Arc<[String]>,
     /// Frame advance, only meaningful while [`Phase::Playing`].
     hold: Option<Hold>,
@@ -1227,9 +1211,8 @@ impl Output {
         self.run_ticks = self.guest_ticks;
         self.pictured = false;
         self.eeprom_activity = session.machine().eeprom_activity().unwrap_or_default();
-        self.frame = None;
+        self.pictures.clear();
         self.timeline += 1;
-        self.frame_changed = true;
     }
 
     // Only inspect the live bytes at stopped boundaries. The profile can
@@ -1252,6 +1235,7 @@ impl Output {
 #[derive(Default)]
 struct Exchange {
     output: Mutex<Output>,
+    picture_submitted: Condvar,
     input: Mutex<InputSample>,
     audio: Arc<AudioBuffer>,
     cancel_open: AtomicBool,
@@ -1289,7 +1273,7 @@ impl Output {
     fn worker_failure() -> Self {
         Self {
             problem: Problem::Worker,
-            frame_changed: true,
+            pictures: readback::Pictures::cleared(),
             ..Self::default()
         }
     }
@@ -1519,6 +1503,7 @@ pub struct Player {
     requests: Option<Sender<Action>>,
     startup: Option<Sender<()>>,
     worker: Option<JoinHandle<std::io::Result<()>>>,
+    reader: Option<JoinHandle<()>>,
     sdl: Option<DesktopIo>,
     controller_pause_available: bool,
     moving_gamepad_sticks: u32,
@@ -1544,19 +1529,19 @@ pub struct Player {
 }
 
 impl Player {
-    /// Construct on the event thread. The worker uses the callback only as
-    /// a hint to pull an observation. It can safely outlive the window.
+    /// Construct on the event thread. The session and picture reader can both
+    /// call `wake` to suggest pulling an observation, even after the window closes.
     pub fn connect(
         profile: &std::path::Path,
-        wake: impl Fn() + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
     ) -> std::io::Result<(Self, crate::SettingsStatus)> {
         let mut player = Self::new(wake)?;
         let status = player.load_settings(profile);
         Ok((player, status))
     }
 
-    fn new(wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
-        Self::spawn(move |exchange, requests| run(exchange, requests, &wake, None))
+    fn new(wake: impl Fn() + Send + Sync + 'static) -> std::io::Result<Self> {
+        Self::with_reader(wake, PendingScanout::finish)
     }
 
     fn spawn(
@@ -1582,6 +1567,7 @@ impl Player {
             requests: Some(send),
             startup: None,
             worker: Some(worker),
+            reader: None,
             sdl: None,
             controller_pause_available: false,
             moving_gamepad_sticks: 0,
@@ -2561,11 +2547,11 @@ impl Player {
         self.exchange.audio.snapshot()
     }
 
-    /// Consume at most one frame, waiting here instead of on the worker if
-    /// the GPU is still finishing it. Only the event thread services SDL, on a
-    /// device tick. Worker wakeups can pull without waiting for that tick.
+    /// Consume at most one completed frame without waiting for the GPU.
+    /// Only the event thread services SDL, on a device tick. Worker wakeups
+    /// can pull without waiting for that tick.
     pub fn observe(&mut self, service_io: bool) -> Observation {
-        let (mut view, rumble_motors, frame) = {
+        let (mut view, rumble_motors) = {
             let mut output = self.exchange.observation();
             if self.worker.as_ref().is_some_and(JoinHandle::is_finished)
                 && output.problem != Problem::Worker
@@ -2636,7 +2622,6 @@ impl Player {
                 (None, None)
             };
             let (guest, work) = output.work_budget.last_window().unwrap_or_default();
-            let frame = std::mem::take(&mut output.frame_changed).then(|| output.frame.take());
             (
                 Observation {
                     revision: Revision {
@@ -2740,7 +2725,7 @@ impl Player {
                     copy_target: output.copy_target,
                     guest_ticks: output.guest_ticks,
                     picture: output.picture(),
-                    frame: FrameUpdate::Unchanged,
+                    frame: output.pictures.take(),
                     hold: output.hold.filter(|_| output.phase == Phase::Playing),
                     pak_run: output.pak_run && output.phase == Phase::Playing,
                     fast_forward: output
@@ -2751,13 +2736,8 @@ impl Player {
                     room: output.room.clone(),
                 },
                 output.rumble_motors,
-                frame,
             )
         };
-        // Wait outside the lock, so that the worker can go on.
-        if let Some(frame) = frame {
-            view.frame = FrameUpdate::finish(frame);
-        }
         let (phase, pending, presence) = (view.phase, view.pending, view.presence);
         if phase == Phase::Home
             && pending != Pending::Opening
@@ -2889,9 +2869,11 @@ impl Player {
         // must not be reported as an ordinary return to Home.
         let result = worker.join();
         self.sdl = None;
+        let readback = self.stop_reader();
         result.map_err(|_| {
             std::io::Error::other("Session worker failed. Progress may be incomplete.")
-        })?
+        })??;
+        readback
     }
 }
 
@@ -2929,6 +2911,7 @@ const KEY_ORDER: [Scancode; 18] = [
 /// The key after those, which holds the stick keys to half their tilt.
 const HALF_TILT: u32 = 1 << KEY_ORDER.len();
 
+mod readback;
 mod reserve;
 mod rewind;
 mod room;
@@ -4323,6 +4306,9 @@ impl Active {
         } else {
             None
         };
+        // The reader notifies the UI when the pixels are ready. A dark
+        // field has no readback, so the worker must notify it directly.
+        let cleared = delivered_field && frame.is_none();
         let mut output = exchange.output.lock().unwrap();
         output.guest_ticks = ticks;
         if let Some(digest) = &mut output.input_digest {
@@ -4367,8 +4353,8 @@ impl Active {
                 output.fields += 1;
                 output.pictured = true;
                 if delivered_field {
-                    output.frame = frame;
-                    output.frame_changed = true;
+                    let field = output.fields;
+                    output.pictures.submit(exchange, field, frame);
                 }
             }
             CartridgeField::NoField => {}
@@ -4392,7 +4378,7 @@ impl Active {
             // Paced health describes 1x play only.
             output.pacing_health.uncapped_requests += 1;
             drop(output);
-            if delivered_field || halted {
+            if cleared || halted {
                 wake();
             }
             // An unlimited fast-forward never waits. A limit paces each step
@@ -4417,7 +4403,7 @@ impl Active {
                 self.end_slow(&mut output);
             }
             drop(output);
-            if delivered_field || halted {
+            if cleared || halted {
                 wake();
             }
             return end + decision.delay;
@@ -4447,7 +4433,7 @@ impl Active {
             output.work_budget.observe(period, work);
         }
         drop(output);
-        if delivered_field {
+        if cleared || halted {
             wake();
         }
         end + decision.delay
@@ -7436,16 +7422,16 @@ mod tests {
     fn renderer_halt_clears_worker_pressure_without_retiring_the_frame() {
         let mut output = Output {
             phase: Phase::Paused,
-            frame: Some(
-                pinch64_host::Scanout {
-                    width: 1,
-                    height: 1,
-                    rgba: vec![[0; 4]],
-                }
-                .into(),
-            ),
             ..Output::default()
         };
+        output.pictures.publish(
+            1,
+            pinch64_host::Scanout {
+                width: 1,
+                height: 1,
+                rgba: vec![[0; 4]],
+            },
+        );
         for _ in 0..3 {
             output
                 .work_budget
@@ -7460,7 +7446,7 @@ mod tests {
         output.finish_state_action(StateResult::Recovered, false);
         assert!(output.phase == Phase::Paused);
         assert!(output.work_budget.last_window().is_none());
-        assert!(output.frame.is_some());
+        assert!(matches!(output.pictures.take(), FrameUpdate::Replace(_)));
     }
 
     #[test]
