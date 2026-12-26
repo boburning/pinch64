@@ -392,6 +392,43 @@ fn tap_key(ui: &AppWindow, key: slint::platform::Key) {
         .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
 }
 
+/// The gamepads that Home's page names, in any order of ports.
+fn home_gamepads(ui: &AppWindow) {
+    let before = ui.get_gamepads();
+    let none = "No gamepad found. Connect one and it appears here.";
+    let tilt = "Tilt a left stick to identify its gamepad.";
+    let shown = |label: &str| {
+        ElementHandle::find_by_accessible_label(ui, label)
+            .next()
+            .is_some()
+    };
+    let draw = |names: [Option<&str>; 4]| {
+        ui.set_gamepads(GamepadView {
+            connected: names.iter().any(Option::is_some),
+            devices: names
+                .map(|name| GamepadDevice {
+                    connected: name.is_some(),
+                    name: name.unwrap_or_default().into(),
+                    ..Default::default()
+                })
+                .into(),
+            ..before.clone()
+        });
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    };
+    draw([None; 4]);
+    assert!(shown(none));
+    assert!(!shown(tilt));
+    draw([Some("Pad A"), None, Some(""), None]);
+    assert!(shown("Controller 1 · Keyboard + Pad A"));
+    assert!(shown("Controller 3 · Gamepad"));
+    assert!(shown(tilt));
+    inside(ui, "Pause on disconnect · Off");
+    assert!(!shown(none));
+    assert!(!shown("Controller 2 · No gamepad"));
+    ui.set_gamepads(before);
+}
+
 fn gamepad_controls(ui: &AppWindow) {
     use slint::platform::{Key, WindowEvent};
     let tap = |key| tap_key(ui, key);
@@ -400,6 +437,7 @@ fn gamepad_controls(ui: &AppWindow) {
     assert_eq!(ui.get_gamepads().page, GamepadPage::Home);
     inside(ui, "Close");
     inside(ui, "Pause on disconnect · Off");
+    home_gamepads(ui);
     assert!(
         ElementHandle::find_by_accessible_label(ui, "Open game")
             .next()

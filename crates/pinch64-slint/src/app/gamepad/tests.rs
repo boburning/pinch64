@@ -159,6 +159,19 @@ fn home_edits_only_the_live_disconnect_preference_and_rejects_replay() {
     assert_eq!(ui.page, Page::Home);
     assert_eq!(ui.commands.row_count(), 1);
     assert!(!ui.pause_on_disconnect);
+    assert_eq!(ui.devices.row_count(), PORTS);
+    // A tilted stick shows its controller. A hotplug forgets it, because the
+    // port can have another gamepad now, and redraws the page.
+    view.moving_gamepad_sticks = 0b0010;
+    let tilted = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!((tilted.moved_count, &*tilted.moved_ports), (1, "2"));
+    view.moving_gamepad_sticks = 0;
+    view.gamepad_revision += 1;
+    let ui = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!((ui.page, ui.moved_count), (Page::Home, 0));
+    assert_ne!(ui.key, tilted.key);
+    view = player.observe(false);
+    let ui = editor.observe(&mut player, &view, true).unwrap();
     let toggle = command(&ui, Action::TogglePause, 0);
     editor.request(&mut player, &view, &profile, toggle.clone());
     view = player.observe(false);
