@@ -128,6 +128,8 @@ export struct Screen {
     buffered: bool,
     rejected-write: bool,
     no-picture: bool,
+    // The game's boot code refused its file. Set only with no-picture.
+    refused: bool,
     primary-missing: bool,
     pad-missing: bool,
     memory-conflict: bool,

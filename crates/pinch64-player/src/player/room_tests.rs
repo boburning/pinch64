@@ -2213,6 +2213,21 @@ fn a_game_that_halts_halts_for_both_and_can_be_ended() {
     end(&mut guest);
 }
 
+#[test]
+fn a_game_that_its_boot_code_refuses_says_so_to_both() {
+    let table = Table::new();
+    let game = table.folder.path().join("changed.z64");
+    std::fs::write(&game, guest::rom(guest::refusal())).unwrap();
+    let (mut host, invite) = host(&game, ONE_EACH, 1);
+    let mut guest = open(&game, RoomPlan::Join(invite));
+    for player in [&mut host, &mut guest] {
+        let view = until(player, |view| view.picture == Picture::Refused);
+        assert_eq!(view.phase, Phase::Playing);
+    }
+    end(&mut host);
+    end(&mut guest);
+}
+
 /// Each player learns why the game does not keep its speed.
 #[test]
 fn a_slow_game_says_what_slows_it_down() {

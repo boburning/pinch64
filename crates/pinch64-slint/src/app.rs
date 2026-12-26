@@ -1567,7 +1567,8 @@ impl Desktop {
             rejected_write: view.eeprom_writes_busy != 0,
             memory_conflict: view.expansion_conflict,
             missing_pak: view.missing_save_card.unwrap_or_default() as i32,
-            no_picture: view.picture == Picture::Missing,
+            no_picture: matches!(view.picture, Picture::Missing | Picture::Refused),
+            refused: view.picture == Picture::Refused,
             primary_missing: view.missing_gamepads & 1 != 0,
             pad_missing: view.missing_gamepads != 0,
             can_resume: self.can_resume(),
@@ -1898,6 +1899,17 @@ fn a_game_that_opens_says_where_it_can_go_on() {
     }
     app.borrow_mut().view.double_refused = false;
     app.borrow_mut().message = SharedString::default();
+    for (picture, missing, refused) in [
+        (Picture::Missing, true, false),
+        (Picture::Refused, true, true),
+        (Picture::Shown, false, false),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.view.picture = picture;
+        desktop.project(&ui);
+        let screen = ui.get_screen();
+        assert_eq!((screen.no_picture, screen.refused), (missing, refused));
+    }
     const OFFER: &str = "Pause to continue where you left off";
     for (before, phase, point, notice) in [
         (Phase::Home, Phase::Playing, true, OFFER),

@@ -179,12 +179,13 @@ fn a_save_warning_does_not_cover_the_missing_picture_message() {
     ui.show().unwrap();
     for (size, stacked) in [(26., false), (14., true), (28., false), (35., true)] {
         ui.set_text_size(size);
-        let render = |no_picture| {
+        let render = |no_picture, refused| {
             ui.set_screen(Screen {
                 playing: true,
                 holding: true,
                 held_blank: true,
                 no_picture,
+                refused,
                 save_blocked: true,
                 conflict: true,
                 pad_missing: stacked,
@@ -196,31 +197,43 @@ fn a_save_warning_does_not_cover_the_missing_picture_message() {
             draw(&ui);
             ui.window().take_snapshot().unwrap()
         };
-        let plain = render(false);
-        let waiting = render(true);
-        let warning = ElementHandle::find_by_accessible_label(
-            &ui,
-            "Progress changed outside Pinch64. Pause for recovery steps.",
-        )
-        .next()
-        .unwrap();
-        // Only the waiting message changed. Look for bright text above
-        // the warning background and no trace of text behind it.
-        let top = (warning.absolute_position().y - 8.).round() as usize;
-        let split = top * waiting.width() as usize;
-        let (picture, banner) = waiting.as_slice().split_at(split);
-        let (before, original) = plain.as_slice().split_at(split);
-        assert!(
-            picture
-                .iter()
-                .zip(before)
-                .any(|(a, b)| a.r.abs_diff(b.r) > 90),
-            "{size}px: waiting message is missing"
-        );
-        assert!(
-            banner == original,
-            "{size}px: waiting message behind warning"
-        );
+        let plain = render(false, false);
+        for refused in [false, true] {
+            let waiting = render(true, refused);
+            let sentence = if refused {
+                "This game can’t start. Its file may be damaged or changed. Try another copy of it."
+            } else {
+                "Waiting for a picture from the game."
+            };
+            let shown = ElementHandle::find_by_accessible_label(&ui, sentence).collect::<Vec<_>>();
+            // The refusal is final, so a screen reader hears it too.
+            let polite = Some(i_slint_backend_testing::AccessibleLiveness::Polite);
+            let spoken = shown.iter().any(|e| e.accessible_live_region() == polite);
+            assert_eq!((shown.is_empty(), spoken), (false, refused));
+            let warning = ElementHandle::find_by_accessible_label(
+                &ui,
+                "Progress changed outside Pinch64. Pause for recovery steps.",
+            )
+            .next()
+            .unwrap();
+            // Only the waiting message changed. Look for bright text above
+            // the warning background and no trace of text behind it.
+            let top = (warning.absolute_position().y - 8.).round() as usize;
+            let split = top * waiting.width() as usize;
+            let (picture, banner) = waiting.as_slice().split_at(split);
+            let (before, original) = plain.as_slice().split_at(split);
+            assert!(
+                picture
+                    .iter()
+                    .zip(before)
+                    .any(|(a, b)| a.r.abs_diff(b.r) > 90),
+                "{size}px: waiting message is missing"
+            );
+            assert!(
+                banner == original,
+                "{size}px: waiting message behind warning"
+            );
+        }
     }
     ui.hide().unwrap();
 }

@@ -18,6 +18,7 @@ use slint::winit_030::{
     },
 };
 
+use super::launch::{Pick, is_patch};
 use super::{AppWindow, Desktop, GameOpen};
 
 #[cfg(windows)]
@@ -69,14 +70,32 @@ impl Offer {
         else {
             return false;
         };
-        state.try_borrow_mut().is_ok_and(|mut app| {
+        {
+            let Ok(mut app) = state.try_borrow_mut() else {
+                return false;
+            };
             if !self.current() {
                 return false;
             }
             app.drop_offer = None;
-            app.open(&ui, path, None, GameOpen::Drop)
-        })
+            if !is_patch(&path) {
+                return app.open(&ui, path, None, GameOpen::Drop);
+            }
+            if !app.idle() {
+                return false;
+            }
+        }
+        // A patch is only half of what it takes to play.
+        Desktop::pick(&state, &ui, Pick::PatchGame(path));
+        true
     }
+}
+
+/// Drop one file as a desktop would.
+#[cfg(test)]
+pub(super) fn drop_file(state: &Rc<RefCell<Desktop>>, ui: &AppWindow, path: PathBuf) -> bool {
+    let offer = Site::new(state, ui).target.begin();
+    offer.is_some_and(|offer| offer.open(path))
 }
 
 pub(super) struct Site {

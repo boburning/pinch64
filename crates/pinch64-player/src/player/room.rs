@@ -1437,6 +1437,8 @@ impl Run {
                 } else {
                     output.pictures.clear();
                 }
+            } else {
+                output.refused = !output.pictured && machine.session.boot_refused();
             }
         }
         if field || halted {

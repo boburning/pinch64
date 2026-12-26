@@ -83,6 +83,8 @@ export global PlayerMessages {
     out property <string> unsupported-archive: @tr("Pinch64 can’t unpack this archive. Choose an ordinary ZIP or 7z file without a password, or unpack it first.");
     out property <string> archive-limit: @tr("The file exceeds the loading limits. Try the original cartridge image or a smaller archive.");
     out property <string> read-patch: @tr("Couldn’t read this patch. Check that the file is there and is a complete BPS patch.");
+    out property <string> patch-kind: @tr("Pinch64 can’t use this kind of patch. Only BPS patches work.");
+    out property <string> patch-alone: @tr("This file is a patch. Choose Open game, pick the patch, then the game it is for.");
     out property <string> other-patch: @tr("This patch is for a different game or version. Choose the game file it was made for.");
     out property <string> read-cheats: @tr("Couldn’t read cheats from this file. Choose a text file with one GameShark code on each line, or a RetroArch .cht file.");
     pure public function cheat-line(line: int) -> string { return @tr("The game can’t use line {} of this cheat file. Correct or remove that line, or choose another file.", line); }
@@ -314,6 +316,7 @@ export component AppWindow inherits Window {
     callback change-open-with();
     // Said like the answer about updates.
     private property <string> open-with-news;
+    private property <string> refused-text: @tr("This game can’t start. Its file may be damaged or changed. Try another copy of it.");
     private property <bool> open-with-fresh;
     changed open-with-text => {
         root.open-with-news = root.at-home ? root.open-with-text : "";
@@ -788,9 +791,13 @@ export component AppWindow inherits Window {
                     // at large text sizes may leave only a single line.
                     height: root.screen.full ? stage.height : max(0px, banner.y);
                     vertical-alignment: center;
-                    accessible-label: @tr("Waiting for a picture from the game.");
-                    text: !root.screen.full && self.height < 3rem
-                        ? @tr("No picture yet.") : self.accessible-label;
+                    accessible-label: root.screen.refused
+                        ? root.refused-text
+                        : @tr("Waiting for a picture from the game.");
+                    // The longer sentence takes up to five lines in the smallest window.
+                    text: root.screen.full || self.height >= (root.screen.refused ? 6.5rem : 3rem) ? self.accessible-label
+                        : root.screen.refused ? @tr("This game can’t start.")
+                        : @tr("No picture yet.");
                 }
                 banner := Rectangle {
                     visible: root.screen.playing && (root.screen.save-blocked || root.screen.no-audio
@@ -1064,7 +1071,7 @@ export component AppWindow inherits Window {
                                 }
                                 if root.screen.home && !root.busy && !root.screen.failed : Text {
                                     horizontal-alignment: Theme.reading;
-                                    text: @tr("Choose a cartridge image, ZIP or 7z file, or drop it here.");
+                                    text: @tr("Choose or drop a game, ZIP or 7z file, or a BPS patch.");
                                     color: Theme.secondary;
                                     wrap: word-wrap;
                                 }
@@ -1315,6 +1322,7 @@ export component AppWindow inherits Window {
 
     Announcement { text: root.update-news; }
     Announcement { text: root.open-with-news; }
+    Announcement { text: root.screen.playing && root.screen.refused ? root.refused-text : ""; }
 
     // A hotkey result such as "State saved" is shown over the game or on
     // the pause menu, away from focus. A new announcer speaks it, so each

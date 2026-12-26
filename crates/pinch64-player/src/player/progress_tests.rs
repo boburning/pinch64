@@ -2995,6 +2995,25 @@ fn a_stopped_game_or_an_unfinished_save_keeps_the_earlier_point() {
 }
 
 #[test]
+fn a_game_that_its_boot_code_refuses_says_so() {
+    let scratch = Scratch::new("refused");
+    let mut player = play(&scratch.0, |profile| {
+        boot(profile, "changed.z64", guest::rom(guest::refusal()))
+    });
+    let view = wait_for(&mut player, &|view| view.picture == Picture::Refused);
+    // It is not a crash, and the player can still end the game.
+    assert_eq!((view.phase, view.problem), (Phase::Playing, Problem::None));
+    // A restart tries again and ends the same way.
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &|view| view.phase == Phase::Paused);
+    assert!(player.request(Action::Restart));
+    let restarted = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert_eq!(restarted.picture, Picture::Starting);
+    assert!(player.request(Action::Resume));
+    wait_for(&mut player, &|view| view.picture == Picture::Refused);
+}
+
+#[test]
 fn a_point_that_cannot_load_is_not_offered() {
     // Closing during a save is refused, and the game stays open.
     let scratch = Scratch::new("left-off-refused");

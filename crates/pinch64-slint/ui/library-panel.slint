@@ -64,6 +64,7 @@ export component LibraryPanel inherits Rectangle {
         : root.library.status == LibraryStatus.picture-busy ? @tr("Other pictures are still being added. Try again later.")
         : !root.chosen ? root.hint
         : root.counting && root.rows.length == 0 ? @tr("No games match your search.")
+        : root.counting && root.checking ? @tr("{n} game found so far. Still checking…" | "{n} games found so far. Still checking…" % root.rows.length)
         : root.counting ? @tr("{n} game found" | "{n} games found" % root.rows.length)
         : root.checking ? (root.library.total == 0 ? @tr("Looking for games…")
             : @tr("Checking file {} of {}…", root.library.done, root.library.total))
