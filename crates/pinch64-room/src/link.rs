@@ -11,16 +11,22 @@
 //!    own 16-byte number, and the host's, and the host's player decides
 //!    ([`crate::knock`]);
 //! 2. host: if its offer fits the delay to the link, ten times nothing, each
-//!    of which the guest sends back; then a byte with the guest's ports (bit 0 is port 1), then the
-//!    contract's text;
+//!    of which the guest sends back; then a byte with the guest's number, a
+//!    byte for each port with the number of the guest who plays it, 0 for the
+//!    host or 255 for no controller, then the contract's text;
 //! 3. guest: the text of its own contract;
 //! 4. host, if it gives the guest its saves: a byte of one, then the
 //!    cartridge save and the Controller Pak, as far as the contract names
 //!    them; and the guest nothing, once its machine is ready to start with
 //!    them;
-//! 5. host: one zero byte, which opens the room.
+//! 5. host: a byte of two, which says that this guest has its place;
+//! 6. host, once every guest has one: a zero byte and one with the delay,
+//!    which opens the room. The delay is the longest that any of the guests
+//!    was offered.
 //!
-//! On a difference the host closes the connection in place of its next one.
+//! On a difference the host closes the connection in place of its next
+//! message. A guest who goes before the room opens leaves its place to the
+//! next.
 //!
 //! A guest whose link was cut opens a new connection with one stream. It sends
 //! the 32-byte [`Key`], and the host answers with an empty message, which goes
@@ -29,7 +35,6 @@
 //! [`AGAIN`]. A guest that goes on alone just as it is let in leaves.
 
 use std::cell::RefCell;
-use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
@@ -67,6 +72,9 @@ const SECOND_OPINION: Duration = Duration::from_secs(3);
 const DECISION: Duration = Duration::from_secs(120);
 /// How long after the last datagram an unanswered entry goes out again.
 const RESEND: Duration = Duration::from_millis(10);
+/// How often a host with several guests tells each how the others are while
+/// there is nothing else to say.
+const NEWS: Duration = Duration::from_millis(250);
 /// How often a host measures the way to its guest and back, how many of the
 /// longest times it leaves out, and how long it waits after each time, so
 /// that a short disturbance does not touch them all. A lost packet takes far
@@ -121,6 +129,9 @@ pub enum Answer {
     /// The host's saves, for the guest to get ready with.
     Saves(Saves),
     Refused(Error),
+    /// At a host, how many guests have their place, while others are missing.
+    /// At a guest, that it has one, and the number is 0.
+    Seated(usize),
     Open,
 }
 
@@ -132,10 +143,17 @@ enum Say {
 }
 
 struct State {
-    /// The room's record, once it is open.
+    /// The room's record, once it is open. Its peers are the players at the
+    /// other ends of `lines`.
     ledger: Option<Ledger>,
     /// The player dropped its handle.
     leaving: bool,
+    lines: Vec<Line>,
+}
+
+/// The connection to one other player.
+#[derive(Clone, Default)]
+struct Line {
     /// The player does not wait for a cut link to come back.
     alone: bool,
     /// The least one measured since the player last asked.
@@ -146,8 +164,9 @@ struct Shared {
     state: Mutex<State>,
     /// The ledger changed.
     changed: Condvar,
-    /// The player did something the thread should see.
-    wake: Notify,
+    /// For each line: the player did something the thread should see, or
+    /// something came for that line from another one.
+    wakes: Vec<Notify>,
     /// Loses datagrams instead of sending them, by their number.
     #[cfg(test)]
     loses: fn(u64) -> bool,
@@ -162,45 +181,63 @@ impl Shared {
     }
 
     /// Resolves once the player dropped its handle.
-    async fn left(&self) {
+    async fn left(&self, line: usize) {
         while !self.lock().leaving {
-            self.wake.notified().await;
+            self.wakes[line].notified().await;
         }
     }
 
-    /// Resolves once the player does not wait for the other one any more.
-    async fn given_up(&self) {
+    /// Resolves once the player does not wait for this other one any more.
+    async fn given_up(&self, line: usize) {
         let given_up = || {
             let state = self.lock();
-            state.leaving || state.alone
+            state.leaving || state.lines[line].alone
         };
         while !given_up() {
-            self.wake.notified().await;
+            self.wakes[line].notified().await;
         }
     }
 
-    fn away(&self) {
-        let mut state = self.lock();
-        state.alone = false;
-        ledger(&mut state).away = true;
+    fn wake(&self) {
+        for wake in &self.wakes {
+            wake.notify_one();
+        }
+    }
+
+    /// Tell the player and the other lines that `line` changed the record.
+    fn changed(&self, line: usize) {
         self.changed.notify_all();
+        for (at, wake) in self.wakes.iter().enumerate() {
+            if at != line {
+                wake.notify_one();
+            }
+        }
+    }
+
+    fn away(&self, line: usize) {
+        let mut state = self.lock();
+        state.lines[line].alone = false;
+        ledger(&mut state).peers[line].away = true;
+        drop(state);
+        self.changed(line);
     }
 
     /// The link is back, unless the player gave the other one up before.
     #[must_use]
-    fn back(&self) -> bool {
+    fn back(&self, line: usize) -> bool {
         let mut state = self.lock();
-        if state.leaving || state.alone {
+        if state.leaving || state.lines[line].alone {
             return false;
         }
-        ledger(&mut state).away = false;
-        self.changed.notify_all();
+        ledger(&mut state).peers[line].away = false;
+        drop(state);
+        self.changed(line);
         true
     }
 
-    fn part(&self, reason: Reason) {
-        ledger(&mut self.lock()).part(reason);
-        self.changed.notify_all();
+    fn part(&self, line: usize, reason: Reason) {
+        ledger(&mut self.lock()).part(line, reason);
+        self.changed(line);
     }
 }
 
@@ -241,7 +278,8 @@ impl Link {
         #[cfg(test)]
         let near = crate::tests::NEAR.get();
         let (sender, opened) = mpsc::channel();
-        let link = Self::spawn(move |shared, answers, _, mut decided| async move {
+        let guests = offer.guests();
+        let link = Self::spawn(guests, move |shared, answers, _, mut decided| async move {
             // Unlike a server, a client at every IPv6 address is also at
             // every IPv4 address on all systems.
             let endpoint = Endpoint::client(address)
@@ -275,14 +313,16 @@ impl Link {
                 answers: &answers,
             };
             tokio::select! {
-                () = shared.left() => {}
+                () = shared.left(0) => {}
                 welcomed = post.welcome(&endpoint, &mut decided) => {
-                    // Without one the socket failed. Ending says so.
-                    let Some((connection, _stream, offer)) = welcomed else {
+                    // Without them the socket failed. Ending says so.
+                    let Some((guests, delay)) = welcomed else {
                         return;
                     };
-                    open(&shared, &answers, offer.ledger(true));
-                    entertain(&endpoint, connection, &shared).await;
+                    // The guests read from the streams until the room is over.
+                    let (guests, _streams): (Vec<_>, Vec<_>) = guests.into_iter().unzip();
+                    open(&shared, &answers, offer.ledger(delay));
+                    entertain(&endpoint, guests, &shared).await;
                 }
             }
             farewell(&[endpoint]).await;
@@ -297,7 +337,7 @@ impl Link {
             Way::Nearby(address) => (vec![*address], None),
         };
         let nonce = tls::random().map_err(Error::Setup)?;
-        Self::spawn(move |shared, answers, mut said, _| async move {
+        Self::spawn(1, move |shared, answers, mut said, _| async move {
             let deadline = tokio::time::Instant::now() + wait;
             // Each address is tried from a socket of its own.
             let endpoints = RefCell::new(Vec::new());
@@ -357,13 +397,16 @@ impl Link {
                         .await
                         .map_err(|_| Error::TooLate)??;
                 }
-                Ok::<_, Error>((connection, stream, offer))
+                let _ = answers.send(Answer::Seated(0));
+                // For as long as the host waits for the others.
+                let delay = opened(&connection, &mut stream, &offer).await?;
+                Ok::<_, Error>((connection, stream, offer.ledger(delay)))
             };
             tokio::select! {
-                () = shared.left() => {}
+                () = shared.left(0) => {}
                 joined = joined => match joined {
-                    Ok((connection, _stream, offer)) => {
-                        open(&shared, &answers, offer.ledger(false));
+                    Ok((connection, _stream, ledger)) => {
+                        open(&shared, &answers, ledger);
                         visit(connection, &shared, &endpoints).await;
                     }
                     Err(error) => {
@@ -375,8 +418,8 @@ impl Link {
         })
     }
 
-    /// Run `task` on a thread of its own.
-    fn spawn<F, T>(task: F) -> Result<Self, Error>
+    /// Run `task` on a thread of its own, for this many other players.
+    fn spawn<F, T>(lines: usize, task: F) -> Result<Self, Error>
     where
         F: FnOnce(
                 Arc<Shared>,
@@ -392,11 +435,10 @@ impl Link {
             state: Mutex::new(State {
                 ledger: None,
                 leaving: false,
-                alone: false,
-                round_trip: None,
+                lines: vec![Line::default(); lines],
             }),
             changed: Condvar::new(),
-            wake: Notify::new(),
+            wakes: (0..lines).map(|_| Notify::new()).collect(),
             #[cfg(test)]
             loses: crate::tests::LOSES.get(),
         });
@@ -445,20 +487,27 @@ impl Link {
         let _ = self.decide.send((code, welcome));
     }
 
-    /// Do not wait for a link that is cut to come back.
+    /// Do not wait for the links that are cut to come back.
     pub fn go_on(&self) {
         let mut state = self.shared.lock();
-        state.alone = ledger(&mut state).away;
+        let State { ledger, lines, .. } = &mut *state;
+        let peers = &ledger.as_ref().expect("the room is open").peers;
+        for (line, peer) in lines.iter_mut().zip(peers) {
+            line.alone = peer.away;
+        }
         drop(state);
         self.wake();
     }
 
+    /// The longest of the links' ones.
     pub fn take_round_trip(&self) -> Option<Duration> {
-        self.shared.lock().round_trip.take()
+        let lines = &mut self.shared.lock().lines;
+        let taken = lines.iter_mut().map(|line| line.round_trip.take());
+        taken.max().flatten()
     }
 
     pub fn wake(&self) {
-        self.shared.wake.notify_one();
+        self.shared.wake();
     }
 
     /// Look at the open room's record.
@@ -638,25 +687,39 @@ struct Post<'a> {
     answers: &'a mpsc::Sender<Answer>,
 }
 
+/// A guest's place in the room.
+enum Seat {
+    Free,
+    /// The host settles the terms with somebody.
+    Taken,
+    /// With the delay that the link to this guest needs.
+    Ready(Connection, Stream, u32),
+}
+
 impl Post<'_> {
-    /// Admit guests one at a time until one agrees, or give `None` when the
-    /// endpoint no longer works.
+    /// Admit guests until every place has one, then open the room for all of
+    /// them. Give them and the delay, or `None` when the endpoint no longer
+    /// works.
     async fn welcome(
         &self,
         endpoint: &Endpoint,
         decided: &mut UnboundedReceiver<(Code, bool)>,
-    ) -> Option<(Connection, Stream, Offer)> {
+    ) -> Option<(Vec<(Connection, Stream)>, u32)> {
         // Strangers connect beside each other, so that a few who stall keep
         // nobody out.
         let mut strangers = JoinSet::new();
         // Whoever waits for this player to decide keeps no invited guest out.
         let mut waiting: Option<Knock> = None;
         let mut knocks = 0;
+        let mut seats: Vec<Seat> = (0..self.offer.guests()).map(|_| Seat::Free).collect();
+        // The places whose terms are being settled.
+        let mut settling = JoinSet::new();
         loop {
+            let free = seats.iter().position(|seat| matches!(seat, Seat::Free));
             let (connection, stream) = tokio::select! {
                 incoming = endpoint.accept() => {
                     let incoming = incoming?;
-                    if strangers.len() >= STRANGERS {
+                    if free.is_none() || strangers.len() >= STRANGERS {
                         incoming.refuse();
                         continue;
                     }
@@ -668,16 +731,14 @@ impl Post<'_> {
                     let Ok(Ok(Some((connection, mut stream, numbers)))) = greeted else {
                         continue;
                     };
-                    match (numbers, waiting.take()) {
-                        (None, None) => (connection, stream),
-                        (None, Some(knock)) => {
-                            knock.connection.close(BUSY.into(), b"");
-                            let _ = self.answers.send(Answer::Withdrawn);
-                            (connection, stream)
-                        }
-                        (Some(_), Some(knock)) => {
+                    match (numbers, &waiting) {
+                        _ if free.is_none() => {
                             connection.close(BUSY.into(), b"");
-                            waiting = Some(knock);
+                            continue;
+                        }
+                        (None, _) => (connection, stream),
+                        (Some(_), Some(_)) => {
+                            connection.close(BUSY.into(), b"");
                             continue;
                         }
                         (Some(_), None) if knocks == KNOCKS => {
@@ -726,24 +787,94 @@ impl Post<'_> {
                     let _ = self.answers.send(Answer::Withdrawn);
                     continue;
                 }
-            };
-            let settled = tokio::time::timeout(DECISION, propose(&connection, stream, self.offer));
-            let settled = tokio::select! {
-                settled = settled => settled,
-                never = turn_away(endpoint) => match never {},
-            };
-            match settled {
-                Ok(Ok((stream, offer))) => return Some((connection, stream, offer)),
-                Ok(Err(error)) => {
-                    let _ = self.answers.send(Answer::Refused(error));
+                Some(settled) = settling.join_next() => {
+                    let (seat, connection, settled): (usize, Connection, _) =
+                        settled.expect("settling the terms does not panic");
+                    seats[seat] = match settled {
+                        Ok(Ok((stream, delay))) => Seat::Ready(connection, stream, delay),
+                        Ok(Err(error)) => {
+                            let _ = self.answers.send(Answer::Refused(error));
+                            Seat::Free
+                        }
+                        Err(_) => {
+                            connection.close(TOO_LATE.into(), b"");
+                            let _ = self.answers.send(Answer::Refused(Error::TooLate));
+                            Seat::Free
+                        }
+                    };
+                    let ready = seats.iter().filter(|seat| matches!(seat, Seat::Ready(..)));
+                    match ready.count() {
+                        all if all == seats.len() => return Some(start(seats).await),
+                        0 => {}
+                        some => {
+                            let _ = self.answers.send(Answer::Seated(some));
+                        }
+                    }
+                    continue;
                 }
-                Err(_) => {
-                    connection.close(TOO_LATE.into(), b"");
-                    let _ = self.answers.send(Answer::Refused(Error::TooLate));
+                seat = vacated(&seats) => {
+                    seats[seat] = Seat::Free;
+                    let ready = seats.iter().filter(|seat| matches!(seat, Seat::Ready(..)));
+                    let _ = self.answers.send(Answer::Seated(ready.count()));
+                    continue;
                 }
+            };
+            let seat = free.expect("nobody else gets this far");
+            seats[seat] = Seat::Taken;
+            if seats.iter().all(|seat| !matches!(seat, Seat::Free))
+                && let Some(knock) = waiting.take()
+            {
+                knock.connection.close(BUSY.into(), b"");
+                let _ = self.answers.send(Answer::Withdrawn);
             }
+            let offer = self.offer.to(seat + 1);
+            settling.spawn(async move {
+                let settled = propose(&connection, stream, &offer);
+                let settled = tokio::time::timeout(DECISION, settled).await;
+                (seat, connection, settled)
+            });
         }
     }
+}
+
+/// The first place whose guest went away while it waited for the others.
+async fn vacated(seats: &[Seat]) -> usize {
+    let mut gone: Vec<_> = seats
+        .iter()
+        .enumerate()
+        .filter_map(|(at, seat)| match seat {
+            Seat::Ready(connection, ..) => Some((at, Box::pin(connection.closed()))),
+            _ => None,
+        })
+        .collect();
+    std::future::poll_fn(|context| {
+        for (at, closed) in &mut gone {
+            if closed.as_mut().poll(context).is_ready() {
+                return std::task::Poll::Ready(*at);
+            }
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+/// Open the room for the guests of all these places, with the longest delay
+/// that one of them needs.
+async fn start(seats: Vec<Seat>) -> (Vec<(Connection, Stream)>, u32) {
+    let mut guests = Vec::new();
+    let mut delay = 0;
+    for seat in seats {
+        if let Seat::Ready(connection, stream, needs) = seat {
+            guests.push((connection, stream));
+            delay = delay.max(needs);
+        }
+    }
+    let message = [0, u8::try_from(delay).expect("at most MAX_DELAY")];
+    for (_, stream) in &mut guests {
+        // A guest that takes no answer can't hold the others up.
+        let _ = tokio::time::timeout(CLOSING, write(&mut stream.0, &message)).await;
+    }
+    (guests, delay)
 }
 
 /// Let a stranger connect and show the invitation. Without one, give the
@@ -774,15 +905,6 @@ async fn greet(
         return None;
     };
     Some((connection, stream, Some((ours, theirs))))
-}
-
-/// Refuse whoever comes while the host is busy with a guest or a room.
-async fn turn_away(endpoint: &Endpoint) -> Infallible {
-    while let Some(incoming) = endpoint.accept().await {
-        incoming.refuse();
-    }
-    // The endpoint no longer works, which its connection reports itself.
-    std::future::pending().await
 }
 
 /// Whether a guest showed the secret, comparing every byte whatever differs.
@@ -825,19 +947,28 @@ async fn probe((send, receive): &mut Stream) -> Option<[Duration; PROBES]> {
     Some(round_trips)
 }
 
+/// Stands for a port without a controller.
+const NOBODY: u8 = u8::MAX;
+
+fn number(player: usize) -> u8 {
+    u8::try_from(player).expect("at most four players")
+}
+
 /// The message with a host's terms.
 pub fn proposal(offer: &Offer) -> Vec<u8> {
-    let mut message = vec![mask(offer.guest_ports())];
+    let mut message = vec![number(offer.player)];
+    message.extend(offer.players.map(|player| player.map_or(NOBODY, number)));
     message.extend(offer.contract().to_text().bytes());
     message
 }
 
-/// The host's side of the terms: send them and compare the guest's.
+/// The host's side of the terms: send them, compare the guest's and give it
+/// its place. Gives the delay that the link needs.
 async fn propose(
     connection: &Connection,
     mut stream: Stream,
     offer: &Offer,
-) -> Result<(Stream, Offer), Error> {
+) -> Result<(Stream, u32), Error> {
     let mut offer = offer.clone();
     if offer.fitting {
         let Some(round_trips) = probe(&mut stream).await else {
@@ -870,8 +1001,8 @@ async fn propose(
             return Err(Error::Gone(broken_or_gone(connection)));
         }
     }
-    write(&mut send, &[0]).await;
-    Ok(((send, receive), offer))
+    write(&mut send, &[2]).await;
+    Ok(((send, receive), offer.delay))
 }
 
 /// The host's message with its saves.
@@ -951,11 +1082,13 @@ async fn offered(
             message = read(&mut stream.1).await?;
         }
     }
-    let offer = message.split_first().and_then(|(&ports, text)| {
-        let guest_ports = std::array::from_fn(|port| ports >> port & 1 == 1);
-        Offer::new(contract(text)?, guest_ports)
+    let offer = message.split_first_chunk().and_then(|(head, text)| {
+        let &[player, ref players @ ..]: &[u8; 5] = head;
+        let players = players.map(|player| (player != NOBODY).then_some(player.into()));
+        Offer::played(contract(text)?, players)
             .ok()
-            .filter(|offer| mask(offer.guest_ports()) == ports)
+            .filter(|offer| (1..=offer.guests()).contains(&player.into()))
+            .map(|offer| offer.to(player.into()))
     });
     if offer.is_none() {
         connection.close(BROKEN.into(), b"");
@@ -973,7 +1106,7 @@ fn not_reached<T>(connection: &Connection, got: Option<T>) -> Result<T, Error> {
 }
 
 /// The guest's side of the terms: answer with its own contract, and hear
-/// that the room opens or get the saves that it will open with.
+/// that it has its place or get the saves that the room will open with.
 async fn settle(
     connection: &Connection,
     (mut send, mut receive): Stream,
@@ -988,7 +1121,7 @@ async fn settle(
         return Err(Error::Differs(differences));
     }
     match opened.as_deref() {
-        Some([0]) => Ok(((send, receive), None)),
+        Some([2]) => Ok(((send, receive), None)),
         Some(message) => {
             let saves = match message {
                 [1, saves @ ..] => taken(offer, saves),
@@ -1004,11 +1137,28 @@ async fn settle(
     }
 }
 
-/// The guest is ready with the saves. Hear that the room opens.
+/// The guest is ready with the saves. Hear that it has its place.
 async fn ready(connection: &Connection, (send, receive): &mut Stream) -> Result<(), Error> {
     write(send, &[]).await;
     match read(receive).await.as_deref() {
-        Some([0]) => Ok(()),
+        Some([2]) => Ok(()),
+        Some(_) => {
+            connection.close(BROKEN.into(), b"");
+            Err(Error::Gone(Reason::Broken))
+        }
+        None => refused(connection),
+    }
+}
+
+/// Hear that every guest has its place and the room opens, and with which
+/// delay.
+async fn opened(
+    connection: &Connection,
+    (_, receive): &mut Stream,
+    offer: &Offer,
+) -> Result<u32, Error> {
+    match read(receive).await.as_deref() {
+        Some(&[0, delay]) if (offer.delay..=MAX_DELAY).contains(&delay.into()) => Ok(delay.into()),
         Some(_) => {
             connection.close(BROKEN.into(), b"");
             Err(Error::Gone(Reason::Broken))
@@ -1065,10 +1215,6 @@ fn turned_away(error: &ConnectionError) -> bool {
         quinn::TransportErrorCode::CONNECTION_REFUSED
             | quinn::TransportErrorCode::APPLICATION_ERROR
     ))
-}
-
-fn mask(ports: [bool; 4]) -> u8 {
-    (0..4).map(|port| u8::from(ports[port]) << port).sum()
 }
 
 /// The other player's contract. Its lines can end up in a message to this
@@ -1136,88 +1282,128 @@ fn key(connection: &Connection) -> Option<Key> {
     Some(key)
 }
 
-/// The host's side of a room. A guest whose link was cut can come back until
-/// this player goes on alone or leaves.
-async fn entertain(endpoint: &Endpoint, mut connection: Connection, shared: &Shared) {
-    let Some(key) = key(&connection) else {
-        return shared.part(Reason::Broken);
-    };
+/// The host's side of a room, until every guest is gone or this player leaves.
+/// A guest whose link was cut can come back until this player goes on without
+/// it.
+async fn entertain(endpoint: &Endpoint, guests: Vec<Connection>, shared: &Arc<Shared>) {
+    let mut keys = Vec::new();
+    let mut doors = Vec::new();
+    let mut tables = JoinSet::new();
+    for (line, connection) in guests.into_iter().enumerate() {
+        let (door, returned) = unbounded_channel();
+        // Without a key nobody can show it.
+        let key = key(&connection);
+        keys.push(key);
+        doors.push(door);
+        let shared = shared.clone();
+        tables.spawn(async move {
+            if key.is_none() {
+                return shared.part(line, Reason::Broken);
+            }
+            sit(line, connection, returned, &shared).await;
+        });
+    }
+    let keys: Arc<[Option<Key>]> = keys.into();
+    let mut strangers = JoinSet::new();
     loop {
-        let gone = tokio::select! {
-            gone = play(&connection, shared) => gone,
-            never = turn_away(endpoint) => match never {},
+        // Whether this guest is waited for, or is to hear that it is not any
+        // more.
+        let expected = |line: usize| {
+            let mut state = shared.lock();
+            let peer = &ledger(&mut state).peers[line];
+            peer.away || peer.gone == Some(Reason::Lost)
         };
-        match gone {
-            None => return,
-            Some(Reason::Lost) => shared.away(),
-            Some(gone) => return shared.part(gone),
+        tokio::select! {
+            Some(incoming) = endpoint.accept() => {
+                if strangers.len() >= STRANGERS || !(0..doors.len()).any(expected) {
+                    incoming.refuse();
+                    continue;
+                }
+                let recognized = recognize(incoming, keys.clone());
+                strangers.spawn(tokio::time::timeout(ADMISSION, recognized));
+            }
+            Some(recognized) = strangers.join_next() => {
+                let Ok(Ok(Some((line, connection, stream)))) = recognized else {
+                    continue;
+                };
+                if expected(line) {
+                    let _ = doors[line].send((connection, stream));
+                } else {
+                    // Before the break was noticed here. It tries again.
+                    connection.close(BUSY.into(), b"");
+                }
+            }
+            table = tables.join_next() => match table {
+                Some(table) => table.expect("a guest's task does not panic"),
+                None => return,
+            }
         }
+    }
+}
+
+/// The host's side of the link to one guest.
+async fn sit(
+    line: usize,
+    mut connection: Connection,
+    mut returned: UnboundedReceiver<(Connection, Stream)>,
+    shared: &Shared,
+) {
+    loop {
+        match play(&connection, shared, line).await {
+            None => return,
+            Some(Reason::Lost) => {}
+            Some(gone) => return shared.part(line, gone),
+        }
+        // Those who came while an earlier one of the same guest got in.
+        while returned.try_recv().is_ok() {}
+        shared.away(line);
         let guest = tokio::select! {
-            guest = returned(endpoint, &key) => Some(guest),
-            () = shared.given_up() => None,
+            guest = returned.recv() => guest,
+            () = shared.given_up(line) => None,
         };
         if let Some((guest, mut stream)) = guest {
             // Only a guest that is back hears so.
-            if shared.back() {
+            if shared.back(line) {
                 tokio::select! {
                     () = write(&mut stream.0, &[]) => {}
                     // The guest can hold the answer up.
-                    () = shared.left() => return,
+                    () = shared.left(line) => return,
                 }
                 connection = guest;
                 continue;
             }
             guest.close(OVER.into(), b"");
         }
-        shared.part(Reason::Lost);
+        shared.part(line, Reason::Lost);
         // A guest who still waits hears that the room is over, each time it
         // comes: it may not get the first answer.
         let tell = async {
-            loop {
-                let (guest, _stream) = returned(endpoint, &key).await;
+            while let Some((guest, _stream)) = returned.recv().await {
                 guest.close(OVER.into(), b"");
             }
         };
         tokio::select! {
-            () = shared.left() => {}
-            never = tell => never,
+            () = shared.left(line) => {}
+            () = tell => {}
         }
         return;
     }
 }
 
-/// Wait at a host for the guest with this key.
-async fn returned(endpoint: &Endpoint, key: &Key) -> (Connection, Stream) {
-    let mut strangers = JoinSet::new();
-    loop {
-        tokio::select! {
-            Some(incoming) = endpoint.accept() => {
-                if strangers.len() >= STRANGERS {
-                    incoming.refuse();
-                    continue;
-                }
-                strangers.spawn(tokio::time::timeout(ADMISSION, recognize(incoming, *key)));
-            }
-            Some(recognized) = strangers.join_next() => {
-                if let Ok(Ok(Some(guest))) = recognized {
-                    return guest;
-                }
-            }
-            // The endpoint no longer works. This player can still give up.
-            else => std::future::pending().await,
-        }
-    }
-}
-
-/// Let a stranger connect and show the key.
-async fn recognize(incoming: quinn::Incoming, key: Key) -> Option<(Connection, Stream)> {
+/// Let a stranger connect and show the key of one of the guests. Gives which.
+async fn recognize(
+    incoming: quinn::Incoming,
+    keys: Arc<[Option<Key>]>,
+) -> Option<(usize, Connection, Stream)> {
     let connection = incoming.await.ok()?;
     let mut stream = connection.accept_bi().await.ok()?;
-    if !same_secret(&key, &read(&mut stream.1).await?) {
+    let shown = read(&mut stream.1).await?;
+    let known = |key: &Option<Key>| key.is_some_and(|key| same_secret(&key, &shown));
+    let Some(line) = keys.iter().position(known) else {
         connection.close(NOT_INVITED.into(), b"");
         return None;
-    }
-    Some((connection, stream))
+    };
+    Some((line, connection, stream))
 }
 
 /// The guest's side of a room. It comes back when its link was cut, until
@@ -1225,27 +1411,27 @@ async fn recognize(incoming: quinn::Incoming, key: Key) -> Option<(Connection, S
 async fn visit(mut connection: Connection, shared: &Shared, endpoints: &RefCell<Vec<Endpoint>>) {
     let host = connection.remote_address();
     let Some((pin, key)) = pin(&connection).zip(key(&connection)) else {
-        return shared.part(Reason::Broken);
+        return shared.part(0, Reason::Broken);
     };
     loop {
-        match play(&connection, shared).await {
+        match play(&connection, shared, 0).await {
             None => return,
-            Some(Reason::Lost) => shared.away(),
-            Some(gone) => return shared.part(gone),
+            Some(Reason::Lost) => shared.away(0),
+            Some(gone) => return shared.part(0, gone),
         }
         tokio::select! {
             back = go_back(host, pin, &key) => match back {
                 Ok((endpoint, again)) => {
                     connection = again;
                     *endpoints.borrow_mut() = vec![endpoint];
-                    if !shared.back() {
+                    if !shared.back(0) {
                         connection.close(LEFT.into(), b"");
-                        return shared.part(Reason::Lost);
+                        return shared.part(0, Reason::Lost);
                     }
                 }
-                Err(gone) => return shared.part(gone),
+                Err(gone) => return shared.part(0, gone),
             },
-            () = shared.given_up() => return shared.part(Reason::Lost),
+            () = shared.given_up(0) => return shared.part(0, Reason::Lost),
         }
     }
 }
@@ -1281,24 +1467,32 @@ async fn go_back(
     }
 }
 
-/// Exchange entries until the other player is gone, and give why, or until
-/// this one leaves.
-async fn play(connection: &Connection, shared: &Shared) -> Option<Reason> {
+/// Exchange entries with the player at the other end of `line` until it is
+/// gone, and give why, or until this one leaves.
+async fn play(connection: &Connection, shared: &Shared, line: usize) -> Option<Reason> {
     let mut sent = tokio::time::Instant::now();
     #[cfg(test)]
     let mut number = 0;
     loop {
-        let outstanding = shared.lock().ledger.as_ref().expect("open").outstanding();
+        let quiet = {
+            let mut state = shared.lock();
+            let ledger = ledger(&mut state);
+            match ledger.outstanding(line) {
+                true => Some(RESEND),
+                false => (ledger.peers.len() > 1).then_some(NEWS),
+            }
+        };
         let due = tokio::select! {
             datagram = connection.read_datagram() => match datagram {
                 Ok(datagram) => {
                     let received = {
                         let mut state = shared.lock();
-                        let last = state.round_trip.unwrap_or(Duration::MAX);
-                        state.round_trip = Some(last.min(connection.rtt()));
-                        ledger(&mut state).receive(&datagram, Instant::now())
+                        let round_trip = &mut state.lines[line].round_trip;
+                        let last = round_trip.unwrap_or(Duration::MAX);
+                        *round_trip = Some(last.min(connection.rtt()));
+                        ledger(&mut state).receive(line, &datagram, Instant::now())
                     };
-                    shared.changed.notify_all();
+                    shared.changed(line);
                     if let Err(why) = received {
                         connection.close(BROKEN.into(), why.as_bytes());
                         return Some(Reason::Broken);
@@ -1307,16 +1501,19 @@ async fn play(connection: &Connection, shared: &Shared) -> Option<Reason> {
                 }
                 Err(error) => return Some(reason(&error)),
             },
-            () = shared.wake.notified() => {
-                if shared.lock().leaving {
+            () = shared.wakes[line].notified() => {
+                let mut state = shared.lock();
+                if state.leaving {
                     return None;
                 }
+                ledger(&mut state).fresh(line)
+            }
+            () = tokio::time::sleep_until(sent + quiet.unwrap_or_default()), if quiet.is_some() => {
                 true
             }
-            () = tokio::time::sleep_until(sent + RESEND), if outstanding => true,
         };
         if due {
-            let datagram = ledger(&mut shared.lock()).datagram();
+            let datagram = ledger(&mut shared.lock()).datagram(line);
             sent = tokio::time::Instant::now();
             #[cfg(test)]
             {
@@ -1409,7 +1606,7 @@ mod tests {
                 let mut state = chooses.link.shared.lock();
                 cable.cut(false);
                 std::thread::sleep(RETURN + Duration::from_secs(1));
-                state.alone = true;
+                state.lines[0].alone = true;
             }
             let begun = std::time::Instant::now();
             while chooses.departed().is_none() || other.departed().is_none() {
@@ -1429,23 +1626,22 @@ mod tests {
     /// A guest that takes no answer cannot keep the host's player there.
     #[test]
     fn a_host_leaves_while_its_guest_holds_the_answer_up() {
-        let shared = Shared {
+        let shared = Arc::new(Shared {
             state: Mutex::new(State {
-                ledger: Some(crate::tests::offer().ledger(true)),
+                ledger: Some(crate::tests::offer().ledger(2)),
                 leaving: false,
-                alone: false,
-                round_trip: None,
+                lines: vec![Line::default()],
             }),
             changed: Condvar::new(),
-            wake: Notify::new(),
+            wakes: vec![Notify::new()],
             loses: |_| false,
-        };
+        });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let away = async |away| {
-            while shared.lock().ledger.as_ref().unwrap().away != away {
+            while shared.lock().ledger.as_ref().unwrap().away() != away {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         };
@@ -1474,11 +1670,11 @@ mod tests {
                 write(&mut stream.0, &shown).await;
                 away(false).await;
                 shared.lock().leaving = true;
-                shared.wake.notify_one();
+                shared.wake();
                 // Its connection stays.
                 (again, stream)
             };
-            tokio::join!(entertain(&host, theirs, &shared), plays)
+            tokio::join!(entertain(&host, vec![theirs], &shared), plays)
         };
         runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(10), bounded)

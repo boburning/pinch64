@@ -1160,9 +1160,10 @@ the point when you quit.
 
 **Continue where you left off** appears only when the point can load. An
 update that changes the emulation core, newer saves or different Paks or
-cards can prevent this. If controller 1 had no Pak at that point and has one
-now, it still appears, and the player asks you to [remove the
-Pak](#change-a-pak-during-play) first. Put the Pak back after you continue. Pinch64 keeps no new point if the game stopped by
+cards can prevent this. If the only change is a Rumble Pak or Controller Pak
+where controller 1 had none, it still appears, and the player asks you to
+[remove the Pak](#change-a-pak-during-play) first. Put the Pak back after you
+continue. Pinch64 keeps no new point if the game stopped by
 itself, ended during a save, or ended with saves that couldn't be written.
 **Undo load state** also takes a continue back.
 

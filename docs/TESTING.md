@@ -4941,6 +4941,13 @@ the same, and a host for both kinds of address takes guests over each; the
 IPv6 part needs `::1` and must run in Linux CI. They do not cover two
 computers, a real network's multicast or IPv6, a Pak, or a halt.
 
+For [rooms with more computers](MULTIPLAYER.md#rooms-with-more-computers),
+the crate runs a model of a host with one to three guests over links that
+lose, repeat and reorder datagrams, with pauses, restarts, a guest who leaves
+and a machine that differs. Everybody who stays must get the controllers of
+one merged plan for every request. Loopback tests repeat the main cases over
+real connections.
+
 The [player service's room
 tests](../crates/pinch64-player/src/player/room_tests.rs) run two whole
 players in real time over loopback, without a renderer. Both must record the
