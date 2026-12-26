@@ -534,6 +534,9 @@ pub struct Observation {
     pub save_board: Option<SaveBoard>,
     pub presence: [Presence; gamepad::PORTS],
     pub game_settings: Option<GameSettings>,
+    /// Why the game's own connections and Paks can't be used. None of them
+    /// can change then, until [`Player::repair_game_ports`].
+    pub game_settings_problem: Option<Unusable>,
     /// Available while paused with readable game settings, until a failed
     /// edit makes the next launch uncertain. A card conflict can still
     /// prevent these choices from being used together.
@@ -1085,6 +1088,7 @@ struct Output {
     auto_pak_game: AutoPakGame,
     active_presence: [Presence; gamepad::PORTS],
     game_ports: Option<GamePorts>,
+    game_ports_problem: Option<Unusable>,
     game_ports_uncertain: bool,
     pub(crate) game_display: GameDisplay,
     double_refused: bool,
@@ -1759,6 +1763,11 @@ impl Player {
     pub(crate) fn game_buttons(&self) -> (GameButtons, [u8; 32]) {
         let output = self.exchange.observation();
         (output.game_buttons, output.save_digest)
+    }
+
+    pub(crate) fn game_ports_problem(&self) -> (Option<Unusable>, [u8; 32]) {
+        let output = self.exchange.observation();
+        (output.game_ports_problem, output.save_digest)
     }
 
     pub(crate) fn can_edit_bindings(&self) -> bool {
@@ -2694,6 +2703,10 @@ impl Player {
                         Change::Speed { next, .. } => *self.exchange.speed.lock().unwrap() = next,
                         Change::Display { next, .. } => self.display = next,
                         Change::GameDisplay { next, .. } => output.game_display.own = next,
+                        Change::RepairPorts { .. } => {
+                            output.game_ports = Some(GamePorts::default());
+                            output.game_ports_problem = None;
+                        }
                         Change::RepairButtons { .. } => {
                             output.game_buttons = GameButtons {
                                 readable: true,
@@ -2801,6 +2814,7 @@ impl Player {
                     save_board: output.save_board,
                     presence,
                     game_settings: output.game_ports.map(Into::into),
+                    game_settings_problem: output.game_ports_problem,
                     next_ports,
                     next_card_conflict,
                     game_card_available: output.game_card_available,
@@ -3721,6 +3735,7 @@ fn mask_menu_buttons(held: &mut u16, reserve_buttons: bool, pad: &mut Option<Con
 struct Opened {
     active: Active,
     game_ports: Option<GamePorts>,
+    game_ports_problem: Option<Unusable>,
     game_display: GameDisplay,
     double_refused: bool,
     game_buttons: GameButtons,
@@ -3769,6 +3784,7 @@ impl Opened {
 
     fn publish(self, output: &mut Output) -> Active {
         output.game_ports = self.game_ports;
+        output.game_ports_problem = self.game_ports_problem;
         output.game_ports_uncertain = false;
         output.game_display = self.game_display;
         output.double_refused = self.double_refused;
@@ -3815,6 +3831,17 @@ impl GameDisplay {
     /// The game's own settings, or else the shared ones.
     pub(crate) fn in_use(self, shared: DisplaySettings) -> DisplaySettings {
         self.own.unwrap_or(shared)
+    }
+}
+
+/// The connections and Paks saved for a game, or why they can't be used.
+fn load_game_ports(profile: &Path, digest: [u8; 32]) -> (Option<GamePorts>, Option<Unusable>) {
+    match GamePorts::load(profile, digest) {
+        Ok(ports) => (Some(ports), None),
+        Err(error) => {
+            report_error!("read the game's connections and Paks: {error}");
+            (None, Some(GamePorts::unusable(profile, digest)))
+        }
     }
 }
 
@@ -3982,7 +4009,7 @@ impl Active {
         if hardware.eeprom_mode != request.eeprom_mode {
             return Err(Problem::BufferedEepromUnavailable);
         }
-        let game_ports = GamePorts::load(&request.profile, image.sha256()).ok();
+        let (game_ports, game_ports_problem) = load_game_ports(&request.profile, image.sha256());
         let game_display = GameDisplay::load(&request.profile, image.sha256());
         let game_buttons = GameButtons::load(&request.profile, image.sha256());
         let LaunchPorts {
@@ -4068,6 +4095,7 @@ impl Active {
                 mixer: Mixer::default(),
             },
             game_ports,
+            game_ports_problem,
             game_display,
             double_refused,
             game_buttons,

@@ -111,6 +111,7 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
                         | SetupPage::Connection
                         | SetupPage::Accessory
                         | SetupPage::Cards
+                        | SetupPage::Repair
                 )
         };
         let key = match (pending, phase, command) {

@@ -99,6 +99,10 @@ pub(crate) enum Change {
         reason: Unusable,
         digest: [u8; 32],
     },
+    RepairPorts {
+        reason: Unusable,
+        digest: [u8; 32],
+    },
 }
 
 impl SettingsWrite {
@@ -141,6 +145,9 @@ impl SettingsWrite {
             }
             Change::RepairDisplay { reason, digest } => {
                 display::Settings::set_aside_game(&self.profile, *digest, *reason)
+            }
+            Change::RepairPorts { reason, digest } => {
+                GamePorts::set_aside(&self.profile, *digest, *reason)
             }
         };
         (EditResult::from_write(result), self.change)
@@ -405,6 +412,19 @@ impl Player {
         self.can_edit_bindings()
             && repairable(game.problem).is_some_and(|reason| {
                 self.queue_settings(profile, Change::RepairDisplay { reason, digest })
+            })
+    }
+
+    /// Return the paused game to the profile's connections and Paks from its
+    /// next launch if its own can't be used, and keep their file under another
+    /// name. That file can name a numbered card, which the game then no longer
+    /// gets. On acceptance, wait for Observation::edit_result before another
+    /// edit.
+    pub fn repair_game_ports(&mut self, profile: &Path) -> bool {
+        let (problem, digest) = self.game_ports_problem();
+        self.can_edit_bindings()
+            && repairable(problem).is_some_and(|reason| {
+                self.queue_settings(profile, Change::RepairPorts { reason, digest })
             })
     }
 

@@ -8,13 +8,13 @@ mod paks;
 
 use pinch64_player::{
     EditResult, GameChoice, Observation, PORTS, PakChoice, PakPreference, Pending, Phase, Presence,
-    Problem, SaveDevice, SaveSource,
+    Problem, SaveDevice, SaveSource, Unusable,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::{
-    AppWindow, SetupAction as Action, SetupChoice as Choice, SetupPage as Page, SetupPort,
-    SetupStatus as Status, SetupView, Storage,
+    AppWindow, SetupAction as Action, SetupChoice as Choice, SetupFault, SetupPage as Page,
+    SetupPort, SetupStatus as Status, SetupView, Storage,
 };
 
 fn connection(mode: Option<Presence>) -> Choice {
@@ -126,6 +126,7 @@ fn choice(page: Page, value: Choice) -> Option<GameChoice> {
 fn outcome(result: EditResult, success: Status) -> Status {
     match result {
         EditResult::Saved => success,
+        EditResult::Failed if success == Status::Repaired => Status::NotRepaired,
         EditResult::Failed => Status::Failed,
         EditResult::Unsynced => Status::Unsynced,
         EditResult::Invalid => Status::Unavailable,
@@ -378,6 +379,11 @@ impl Editor {
             panel.game = next.phase == Phase::Paused;
             panel.blocked = next.save_blocked;
             panel.available = !panel.game || next.game_settings.is_some();
+            panel.fault = match next.game_settings_problem.filter(|_| panel.game) {
+                Some(Unusable::Damaged) => SetupFault::Damaged,
+                Some(Unusable::Newer) => SetupFault::Newer,
+                Some(Unusable::Unread) | None => SetupFault::None,
+            };
             panel.uncertain = panel.game && panel.available && next.next_ports.is_none();
             panel.pause_on_disconnect = next.pause_on_disconnect;
             panel.memory = match next.requested_expansion {
@@ -606,7 +612,16 @@ impl super::Desktop {
                 self.setup.view.status = result;
                 self.setup.view.page = Page::Overview;
             }
+            Action::ConfirmRepair if panel.page == Page::Repair => {
+                let accepted = self.player.repair_game_ports(&self.profile);
+                self.setup.view.status = self.setup.submitted(accepted, Status::Repaired);
+                self.setup.view.page = Page::Overview;
+            }
             _ if !overview => return,
+            Action::AskRepair if panel.fault != SetupFault::None => {
+                panel.page = Page::Repair;
+                panel.status = Status::Ready;
+            }
             Action::Memory if home => {
                 panel.page = Page::Memory;
                 panel.port = 0;
@@ -714,5 +729,42 @@ fn zip_retry_restores_only_the_cancelled_setup_launch() {
     ordinary.launched(Launch::CheatGame);
     ordinary.restore_launch_focus(&view, false);
     assert!(!ordinary.showing());
+    player.finish().unwrap();
+}
+
+#[test]
+fn a_repair_is_offered_for_a_known_fault_of_the_paused_game_alone() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    let (mut player, _) = pinch64_player::Player::connect(profile.path(), || {}).unwrap();
+    let mut view = player.observe(false);
+    for (phase, problem, fault) in [
+        (Phase::Paused, Unusable::Damaged, SetupFault::Damaged),
+        (Phase::Paused, Unusable::Newer, SetupFault::Newer),
+        (Phase::Paused, Unusable::Unread, SetupFault::None),
+        (Phase::Home, Unusable::Damaged, SetupFault::None),
+    ] {
+        view.phase = phase;
+        view.game_settings_problem = Some(problem);
+        let mut editor = Editor::new(true, SharedString::default(), false);
+        assert!(editor.open(&view));
+        assert!(editor.observe(&ui, &view, false));
+        assert_eq!(ui.get_setup().fault, fault);
+        assert_eq!(ui.get_setup().available, phase == Phase::Home);
+    }
+
+    // A failure says that nothing changed, not that a save failed.
+    for (result, status) in [
+        (EditResult::Saved, Status::Repaired),
+        (EditResult::Failed, Status::NotRepaired),
+        (EditResult::Unsynced, Status::Unsynced),
+    ] {
+        assert_eq!(outcome(result, Status::Repaired), status);
+    }
+    assert_eq!(
+        outcome(EditResult::Failed, Status::SavedGame),
+        Status::Failed
+    );
     player.finish().unwrap();
 }

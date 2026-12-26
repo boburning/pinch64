@@ -1178,6 +1178,19 @@ priority in this window. **Clear port overrides** discards unsaved port
 choices and restores game preferences with the profile as fallback. Memory
 and pause on disconnect stay as set.
 
+If a game's saved choices are damaged, or a newer version of Pinch64 saved
+them, they can't be changed. The game may also not start, because the choices
+could name another card than the one it would get. Then choose the Pak for that
+controller in **Game setup…** on Home and open the game. Pause it, open **Game
+setup…** and choose **Repair this game's setup…**, which asks first. The game
+then follows the profile from its next launch, and you can save choices for it
+again. If it used a card with a number other than its controller's, [insert
+that card](#change-a-pak-during-play) and save the choice, or the game won't
+find its progress there. The old file stays in the profile under a name that
+ends in `unusable`, with a number if there is an earlier one. Saves and cards
+stay as they are. A newer version doesn't look for the file there, so update
+Pinch64 instead if you want to keep the choices.
+
 Use **Open paused…** on Home in Game setup to inspect the hardware before
 the game runs. **Open buffered…** starts paused and skips the EEPROM
 programming delay for this session. Use it for homebrew that needs
