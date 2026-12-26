@@ -1926,6 +1926,97 @@ fn a_state_from_another_version_says_so_and_can_be_undone() {
     assert_eq!(digest(&active), saved);
 }
 
+/// Every file in the profile's folders for ordinary progress and for states.
+fn kept_files(profile: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut folders = ["saves", "paks", "states"]
+        .map(|name| profile.join(name))
+        .to_vec();
+    let mut files = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.push((path.clone(), fs::read(path).unwrap()));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+#[test]
+fn a_state_from_another_version_cannot_replace_newer_progress() {
+    use pinch64_host::Accessory::ControllerPak;
+    type Play = fn(&mut Active);
+    let on_cartridge: Play = |active| {
+        let save = vec![0x31; FLASH_BYTES].into_boxed_slice();
+        active.session.reset_with_save(save).unwrap();
+    };
+    let on_pak: Play = |active| {
+        let card = pinch64_host::new_controller_pak(7);
+        let card = Some(ControllerPak(card));
+        active.session.reset_with_accessory(card);
+    };
+    for (label, play, expected) in [
+        ("cartridge", on_cartridge, StateResult::ProtectProgress),
+        ("pak", on_pak, StateResult::ProtectControllerPak),
+    ] {
+        let scratch = Scratch::new(&format!("update-{label}"));
+        let profile = &scratch.0;
+        crate::progress::create_card(profile, 42).unwrap();
+        let open = || {
+            let mut fitted = Fitted::default();
+            fitted.paks[0] = PakChoice::Controller;
+            fitted.cards[0] = Some(0);
+            boot_with(profile, "count.z64", counting_game(), fitted)
+        };
+        let mut active = open();
+        let save = vec![0x30; FLASH_BYTES].into_boxed_slice();
+        active.session.reset_with_save(save).unwrap();
+        step(&mut active);
+        assert_eq!(active.capture_state(0), StateResult::Captured);
+        active.keep_end();
+        drop(active);
+        let states: Vec<_> = fs::read_dir(profile.join("states"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(states.len(), 2);
+        for state in states {
+            let other = from_another_core(&fs::read(&state).unwrap(), 20);
+            fs::write(state, other).unwrap();
+        }
+        // Without newer progress, this version takes both.
+        assert_eq!(open().load_state(0), StateResult::LoadedOtherVersion);
+        assert_eq!(open().continue_game(), StateResult::LoadedOtherVersion);
+
+        let before = kept_files(profile);
+        let mut active = open();
+        play(&mut active);
+        step(&mut active);
+        drop(active);
+        let newer = kept_files(profile);
+        assert!(newer.len() > before.len(), "{label}: an earlier copy");
+
+        let mut active = open();
+        step(&mut active);
+        let digest = active.session.machine().state_digest();
+        for _ in 0..2 {
+            assert_eq!(active.load_state(0), expected);
+            assert_eq!(active.continue_game(), expected);
+            assert_eq!(active.undo_load(), StateResult::LoadFailed);
+        }
+        assert_eq!(active.session.machine().state_digest(), digest);
+        assert!(kept_files(profile) == newer);
+        // Play goes on, and still nothing older is written.
+        step(&mut active);
+        drop(active);
+        assert!(kept_files(profile) == newer);
+    }
+}
+
 #[test]
 fn a_kept_state_that_does_not_fit_changes_nothing() {
     let scratch = Scratch::new("kept-refusal");

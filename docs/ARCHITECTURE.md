@@ -260,7 +260,9 @@ and supported handling of missing, unknown and incompatible data. Use explicit
 encodings and stable semantic identities rather than native object layout or
 incidental enum order. The one exception is build-bound pre-release machine
 snapshots (D31): they use the derived layout because a fingerprint refuses them
-in every build with another one. [Rust's layout guarantees](https://doc.rust-lang.org/reference/type-layout.html)
+in every build with another one. A core change that gives a stored value another
+meaning or valid range has to [raise the version in the snapshot's tag](DECISIONS.md#d31-delivery-boundaries),
+because no fingerprint sees it. [Rust's layout guarantees](https://doc.rust-lang.org/reference/type-layout.html)
 and [Cargo's compatibility guidance](https://doc.rust-lang.org/cargo/reference/semver.html)
 do not make an application's file or CLI contract automatic. Keep unpublished
 internal APIs easy to refactor; qualify only compatibility that is actually promised.
