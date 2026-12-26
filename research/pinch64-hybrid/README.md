@@ -129,7 +129,7 @@ reaches it: from every word of it, because a clock window can end at any. `PINCH
 as the ordinary machine does by itself.
 
 `PINCH64_HYBRID_SWITCH=auto` moves without being told when. The ordinary machine
-starts the game. Once the game draws steadily, the runtime takes over, and hands
+starts the game. Once the game draws steadily, 10 graphics tasks in 60 fields, the runtime takes over, and hands
 it back after 90 fields in which it has drawn nothing. Should it then draw again at once,
 the runtime may have been at fault, or a loading screen just ended. After
 the first few such pauses the runtime takes over again right after the second graphics

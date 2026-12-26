@@ -3,9 +3,8 @@
 //! When a game moves between the ordinary machine and the runtime by itself.
 //! Only graphics tasks decide, so the same input makes the same moves.
 
-/// Fields from power-on, or after a move back, until a steady game may move to
-/// the runtime.
-const START: u64 = 300;
+/// Fields after a move back until a steady game may move to the runtime again.
+/// The first move has no such wait.
 const AGAIN: u64 = 60;
 /// It moves once it has had this many graphics tasks in this many fields.
 const STEADY_FIELDS: usize = 60;
@@ -55,7 +54,7 @@ impl Default for Auto {
         Self {
             ordinary: true,
             moved: 0,
-            wait: START,
+            wait: 0,
             distrust: DISTRUST,
             doubts: 0,
             drew: 0,
@@ -200,7 +199,7 @@ mod tests {
 
     #[test]
     fn a_game_that_draws_moves_once() {
-        assert_eq!(moves(10_000, |field, _| field % 3 == 0), [300]);
+        assert_eq!(moves(10_000, |field, _| field % 3 == 0), [27]);
         assert_eq!(moves(10_000, |_, _| false), []);
     }
 
@@ -208,13 +207,13 @@ mod tests {
     fn a_pause_costs_little_time_on_the_runtime() {
         // Nothing from field 1,000 to 1,400, on either machine.
         let pause = |field, _| !(1000..1400).contains(&field);
-        assert_eq!(moves(10_000, pause), [300, 1089, 1401]);
+        assert_eq!(moves(10_000, pause), [9, 1089, 1401]);
         // One that ends 36 fields after the move back is still harmless.
         let pause = |field, _| !(1000..1125).contains(&field);
-        assert_eq!(moves(10_000, pause), [300, 1089, 1126]);
+        assert_eq!(moves(10_000, pause), [9, 1089, 1126]);
         // One that ends at once looks like a fault, and one is forgiven.
         let pause = |field, _| !(1000..1092).contains(&field);
-        assert_eq!(moves(10_000, pause), [300, 1089, 1093]);
+        assert_eq!(moves(10_000, pause), [9, 1089, 1093]);
     }
 
     /// Pauses of 92 fields, one from each of `starts`.
@@ -226,7 +225,7 @@ mod tests {
     fn a_game_that_seldom_draws_stays_on_the_ordinary_machine() {
         // One quick return after a long stay, and none after an empty one.
         let seldom = |field, _| if field < 1000 { true } else { field % 200 == 0 };
-        assert_eq!(moves(20_000, seldom), [300, 1090, 1400, 1490]);
+        assert_eq!(moves(20_000, seldom), [9, 1090, 1400, 1490]);
     }
 
     #[test]
@@ -244,7 +243,7 @@ mod tests {
     #[test]
     fn many_pauses_close_together_look_like_a_fault() {
         let starts = [1000, 2000, 3000, 4000];
-        let expected = [300, 1089, 1093, 2089, 2093, 3089, 3093, 4089, 4689];
+        let expected = [9, 1089, 1093, 2089, 2093, 3089, 3093, 4089, 4689];
         assert_eq!(moves(10_000, pauses(&starts)), expected);
     }
 
@@ -313,7 +312,7 @@ mod tests {
     #[test]
     fn a_game_that_stops_only_on_the_runtime_is_tried_less_and_less() {
         let stops = |_, ordinary| ordinary;
-        let waits = [300, 60, 600, 1200, 2400, 4800, 9600, 9600];
+        let waits = [9, 60, 600, 1200, 2400, 4800, 9600, 9600];
         let mut back = 0;
         let expected = waits.map(|wait| {
             let there = back + wait;
