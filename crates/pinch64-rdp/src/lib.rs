@@ -1916,6 +1916,28 @@ mod frontend_device_tests {
     }
 
     #[test]
+    fn host_access_waits_for_every_scanout_that_reads_rdram() {
+        let frontend = TestFrontend::new().unwrap();
+        // The injected failure shows that host access asks for the scanout's
+        // own fence, which draining the renderer's work doesn't cover.
+        for device in [RdpDevice::Own, frontend.device()] {
+            for skip in [false, true] {
+                let mut rdp = Rdp::on_device(RDRAM_BASE_BYTES, &device).unwrap();
+                draw_and_show(&mut rdp);
+                rdp.rdram().unwrap().finish().unwrap();
+                if skip {
+                    rdp.skip_scanout().unwrap();
+                } else {
+                    rdp.scanout_image().unwrap().unwrap();
+                }
+                // SAFETY: `raw` is live.
+                unsafe { ffi::p64_rdp_fail_pending_scanout(rdp.raw.as_ptr()) };
+                assert!(rdp.rdram().is_err(), "skip {skip}");
+            }
+        }
+    }
+
+    #[test]
     fn a_skipped_scanout_continues_like_a_shown_one() {
         let frontend = TestFrontend::new().unwrap();
         for device in [RdpDevice::Own, frontend.device()] {
