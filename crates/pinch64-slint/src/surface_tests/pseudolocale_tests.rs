@@ -375,17 +375,19 @@ fn check(ui: &AppWindow, mode: &str, width: f32, height: f32) {
                 top > 0. && top + code.size().height <= height
             })
         };
+        // Below what is visible, there is no button to find.
+        let answer = label("Let them in", "Lét· thém·· îñ·");
         let enabled = || {
-            let button = button(ui, &label("Let them in", "Lét· thém·· îñ·"));
-            button.accessible_enabled().unwrap()
+            let button = ElementHandle::find_by_accessible_label(ui, &answer).next();
+            button.map(|button| button.accessible_enabled().unwrap())
         };
         let mut seen = 0;
         for _ in 0..5 {
             draw(ui);
             seen += u32::from(in_sight());
-            assert!(!enabled() || seen > 1);
+            assert!(enabled() != Some(true) || seen > 1);
         }
-        assert!(enabled() && in_sight());
+        assert!(enabled() != Some(false) && in_sight());
         // At once if nothing else moves the page.
         assert!(!rested || seen == 5, "{seen}");
     }
