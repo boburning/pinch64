@@ -461,6 +461,9 @@ fn state_failures_and_save_conflicts_keep_their_priority_and_each_medium() {
     assert_eq!(load["session"]["temporary_state"], "RecoverRenderer");
     assert!(load["backend"].get("guest_vulkan").is_none());
     assert_eq!(load["session"]["picture_quality"]["reason"], "unavailable");
+    view.picture = Picture::Refused;
+    let refused = &capture(&view)["session"]["first_picture"];
+    assert_eq!(refused, "refused_by_boot_code");
     // Only a game drawn at more than its own resolution can be drawn at less.
     view.sustained_over_budget = true;
     for (scale, refused, reason, limit) in [

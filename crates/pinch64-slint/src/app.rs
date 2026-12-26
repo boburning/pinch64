@@ -1899,6 +1899,17 @@ fn a_game_that_opens_says_where_it_can_go_on() {
     }
     app.borrow_mut().view.double_refused = false;
     app.borrow_mut().message = SharedString::default();
+    for (picture, missing, refused) in [
+        (Picture::Missing, true, false),
+        (Picture::Refused, true, true),
+        (Picture::Shown, false, false),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.view.picture = picture;
+        desktop.project(&ui);
+        let screen = ui.get_screen();
+        assert_eq!((screen.no_picture, screen.refused), (missing, refused));
+    }
     const OFFER: &str = "Pause to continue where you left off";
     for (before, phase, point, notice) in [
         (Phase::Home, Phase::Playing, true, OFFER),

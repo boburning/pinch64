@@ -794,7 +794,8 @@ export component AppWindow inherits Window {
                     accessible-label: root.screen.refused
                         ? root.refused-text
                         : @tr("Waiting for a picture from the game.");
-                    text: root.screen.full || self.height >= 3rem ? self.accessible-label
+                    // The longer sentence takes up to five lines in the smallest window.
+                    text: root.screen.full || self.height >= (root.screen.refused ? 6.5rem : 3rem) ? self.accessible-label
                         : root.screen.refused ? @tr("This game can’t start.")
                         : @tr("No picture yet.");
                 }

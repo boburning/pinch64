@@ -200,6 +200,16 @@ fn a_save_warning_does_not_cover_the_missing_picture_message() {
         let plain = render(false, false);
         for refused in [false, true] {
             let waiting = render(true, refused);
+            let sentence = if refused {
+                "This game can’t start. Its file may be damaged or changed. Try another copy of it."
+            } else {
+                "Waiting for a picture from the game."
+            };
+            let shown = ElementHandle::find_by_accessible_label(&ui, sentence).collect::<Vec<_>>();
+            // The refusal is final, so a screen reader hears it too.
+            let polite = Some(i_slint_backend_testing::AccessibleLiveness::Polite);
+            let spoken = shown.iter().any(|e| e.accessible_live_region() == polite);
+            assert_eq!((shown.is_empty(), spoken), (false, refused));
             let warning = ElementHandle::find_by_accessible_label(
                 &ui,
                 "Progress changed outside Pinch64. Pause for recovery steps.",
