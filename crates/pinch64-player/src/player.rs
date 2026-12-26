@@ -18,7 +18,7 @@ use pinch64_host::cheats::{CheatFile, Cheats, LineError};
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::save_migration::Profile;
 use pinch64_host::{
-    ButtonLatch, CapabilityFailure, CartridgeField, CartridgeSession, DeviceProfile,
+    ButtonLatch, ButtonRepeat, CapabilityFailure, CartridgeField, CartridgeSession, DeviceProfile,
     LaunchHardware, LaunchPlan, PaceDecision, Pacer, PakNote, PakSpace, PendingScanout, RdpDevice,
     RdpError, RenderScale, Renderer, WorkBudget, pace_for, pak_directory,
 };
@@ -1349,6 +1349,8 @@ impl InputSampling {
 struct InputSample {
     sticks: StickSettings,
     latches: [ButtonLatch; gamepad::PORTS],
+    /// Buttons that press again and again while held, for each port.
+    repeats: [u16; gamepad::PORTS],
     /// Ports whose gamepad has published a live sample since input last
     /// became active. Inactive samples carry released buttons.
     live_pads: [bool; gamepad::PORTS],
@@ -1388,13 +1390,18 @@ impl InputSample {
     }
 
     fn toggles(&self) -> Toggles {
-        Toggles(self.latches.map(ButtonLatch::toggles))
+        Toggles {
+            toggles: self.latches.map(ButtonLatch::toggles),
+            repeats: self.repeats,
+        }
     }
 
-    /// Replace the toggle buttons. Every port starts with none latched.
+    /// Replace the toggle and repeat buttons. Every port starts with none
+    /// latched.
     fn set_toggles(&mut self, toggles: Toggles) {
+        self.repeats = toggles.repeats;
         self.latches = toggles
-            .0
+            .toggles
             .map(|mask| ButtonLatch::new(mask).unwrap_or_default());
     }
 
@@ -1459,6 +1466,20 @@ impl InputSample {
             )
         })
     }
+}
+
+/// The controllers of the next guest step, with repeating buttons pressed or
+/// between presses. A room doesn't use this: its players share a game, and
+/// can't see who has help.
+fn repeat_buttons(
+    state: &mut [ButtonRepeat; gamepad::PORTS],
+    repeats: [u16; gamepad::PORTS],
+    ports: Ports,
+) -> Ports {
+    std::array::from_fn(|port| {
+        let pad = ports[port]?;
+        Some(state[port].apply(repeats[port], pad))
+    })
 }
 
 /// The handle stays on the main thread. The emulated machine, renderer and
@@ -3666,6 +3687,8 @@ struct Active {
     /// The latest 1x step finished late without a rebase, so this step's
     /// PCM arrives ahead of playback.
     repaying: bool,
+    /// Where each held repeat button is in its press.
+    repeats: [ButtonRepeat; gamepad::PORTS],
     save_blocked: bool,
     conflicts: u32,
     writes: WriteStatus,
@@ -3836,6 +3859,7 @@ impl Active {
                 slow: false,
                 unpaced_deadline: false,
                 repaying: false,
+                repeats: Default::default(),
                 save_blocked: false,
                 conflicts: 0,
                 writes: WriteStatus::default(),
@@ -4232,7 +4256,11 @@ impl Active {
             self.mixer.health.low_at_step_start += u64::from(exchange.audio.low_reserve());
         }
         let (input, pickup) = exchange.input.lock().unwrap().pickup();
-        let ports = input.gameplay(self.presence);
+        let ports = repeat_buttons(
+            &mut self.repeats,
+            input.repeats,
+            input.gameplay(self.presence),
+        );
         let gameshark = exchange.gameshark.load(Ordering::Relaxed);
         self.session.set_gameshark_button(gameshark);
         self.session.apply_cheats();
@@ -5244,8 +5272,12 @@ mod tests {
 
     #[test]
     fn toggle_buttons_latch_per_port_until_gameplay_input_is_released() {
+        let toggles = |toggles| Toggles {
+            toggles,
+            ..Toggles::default()
+        };
         let mut input = InputSample::default();
-        input.set_toggles(Toggles([0x8000, 0, 0x4000, 0]));
+        input.set_toggles(toggles([0x8000, 0, 0x4000, 0]));
         let pad = |buttons| {
             Some(ControllerState {
                 buttons,
@@ -5299,7 +5331,7 @@ mod tests {
         input.set_gamepads([None, pad(0), pad(0), None], true);
         // A gamepad assigned during play with B down doesn't toggle it.
         input.set_gamepads([None, pad(0), pad(0), pad(0x4000)], true);
-        input.set_toggles(Toggles([0, 0, 0, 0x4000]));
+        input.set_toggles(toggles([0, 0, 0, 0x4000]));
         input.set_gamepads([None, pad(0), pad(0), None], true);
         input.set_gamepads([None, pad(0), pad(0), pad(0x4000)], true);
         assert_eq!(buttons(&input), [0; 4]);
@@ -5323,14 +5355,56 @@ mod tests {
         input.missing_pads = 0;
         input.set_gamepads([None, pad(0), pad(0), pad(0x4000)], true);
         assert_eq!(buttons(&input), [0; 4]);
-        input.set_toggles(Toggles([0x8000, 0, 0x4000, 0]));
+        input.set_toggles(toggles([0x8000, 0, 0x4000, 0]));
         input.set_gamepads([None, pad(0), pad(0), None], true);
         input.set_gamepads([None, pad(0), pad(0x4000), None], true);
         assert_eq!(buttons(&input), [0, 0, 0x4000, 0]);
         // Changing the setting releases them too.
-        input.set_toggles(Toggles([0x8000, 0, 0x4000, 0x0001]));
+        input.set_toggles(toggles([0x8000, 0, 0x4000, 0x0001]));
         assert_eq!(buttons(&input), [0; 4]);
-        assert_eq!(input.toggles().0, [0x8000, 0, 0x4000, 0x0001]);
+        assert_eq!(input.toggles().toggles, [0x8000, 0, 0x4000, 0x0001]);
+    }
+
+    #[test]
+    fn repeat_buttons_press_again_on_their_own_port_only() {
+        const A: u16 = 0x8000;
+        let mut input = InputSample::default();
+        input.set_toggles(Toggles {
+            toggles: [0x4000, 0, 0, 0],
+            repeats: [0, A, 0, 0],
+        });
+        let pad = Some(ControllerState {
+            buttons: A,
+            x: 0,
+            y: 0,
+        });
+        input.set_keyboard(ControllerState::default(), true);
+        input.set_gamepads([pad, pad, None, None], true);
+        let mut state = Default::default();
+        let mut step = |input: &InputSample| {
+            let ports = input.gameplay([Presence::Auto; 4]);
+            // What a room sends: the plain button.
+            let plain = ports.map(|port| port.map(|pad| pad.buttons));
+            let seen = repeat_buttons(&mut state, input.repeats, ports);
+            assert!(
+                seen[2].is_none() && seen[3].is_none(),
+                "empty ports stay so"
+            );
+            (plain, [0, 1].map(|port| seen[port].unwrap().buttons))
+        };
+        for pressed in [A, A, A, 0, 0, 0, A] {
+            let (plain, seen) = step(&input);
+            assert_eq!(seen, [A, pressed]);
+            assert_eq!(plain, [Some(A), Some(A), None, None]);
+        }
+        // The setting reaches the next step, without another press.
+        input.set_toggles(Toggles {
+            repeats: [A, 0, 0, 0],
+            ..Toggles::default()
+        });
+        for pressed in [A, A, A, 0] {
+            assert_eq!(step(&input).1, [pressed, A]);
+        }
     }
 
     fn save_card_game() -> [u8; 32] {

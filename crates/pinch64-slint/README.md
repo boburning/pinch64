@@ -444,8 +444,8 @@ Choose **Controls…** on Home or in the pause menu to check your current
 keys and shortcuts. Scroll with Up and Down. Press Escape to return. You
 can also use the first gamepad's D-pad, the bottom face button to choose
 and Back to return. It also moves through the pages for playing with another
-player, but typing takes a keyboard, and the window that chooses a file
-takes a keyboard or mouse.
+player, opens a small keyboard on a text field, and chooses files and folders
+from a list in the player.
 
 These are the defaults.
 
@@ -681,7 +681,7 @@ They start as the ones you use now, and what you change from then on stays with
 this game, on all four controllers and also when you play it with another
 player. **Every game** returns to the shared buttons and keeps the game's own
 for later. A changed or patched copy counts as another game. The stick, toggle
-buttons, Back shortcuts and keyboard keys are the same in every game. If the
+and repeat buttons, Back shortcuts and keyboard keys are the same in every game. If the
 page says it couldn't read this game's own buttons, delete the game's
 `gamepads-….bin` in the profile, which is named by its SHA-256, and open the
 game again.
@@ -693,13 +693,19 @@ its travel around the outside edge or reduce the full tilt threshold.
 Captured center and measured travel follow that gamepad until it
 disconnects, its device mapping changes or the game ends.
 
-**Toggle buttons** on a controller's controls page lists the 14 N64
-buttons. A toggle button stays pressed after one press and lets go on the
-next, so you don't have to hold it. Toggles are saved per port in
-`toggles.bin` and apply to every device on that port, including the
-keyboard on controller 1. Pausing or leaving the game picture lets go of
-every toggle, and a gamepad that disconnects lets go of its controller's
-toggles. **Hold every button again** clears the port's toggles.
+**Toggle and repeat buttons** on a controller's controls page lists the 14
+N64 buttons. Choose one to go from **Hold** to **Toggles** to **Repeats**. A
+button that toggles stays pressed after one press and lets go on the next, so
+you don't have to hold it. A button that repeats is pressed again and again
+while you hold it, so you don't have to tap it: ten times a second in a 60 Hz
+game and about eight in a 50 Hz one. A game that slows down a lot can miss
+some of those presses. While you play with another player, a button that
+repeats is an ordinary button.
+
+Both are saved per port in `toggles.bin` and apply to every device on that
+port, including the keyboard on controller 1. Pausing or leaving the game
+picture lets go of every toggle, and a gamepad that disconnects lets go of its
+controller's toggles. **Make every button ordinary again** clears both.
 
 ## Play with another player
 

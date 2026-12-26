@@ -80,7 +80,7 @@ impl StickTravel {
     }
 }
 
-/// Every controller button bit a host may latch: all reported bits except
+/// Every controller button bit a host may latch or repeat: all reported bits except
 /// the reset bit (0x0080) and the reserved bit (0x0040).
 pub const LATCHABLE_BUTTONS: u16 = 0xFF3F;
 
@@ -140,9 +140,84 @@ impl ButtonLatch {
     }
 }
 
+/// Tapping assistance for one controller port. A repeating button that is
+/// held reaches the guest as separate presses, so the player does not have
+/// to tap it. Other buttons and the stick pass through.
+///
+/// Apply it once for each guest step. Presses then follow guest time, not
+/// host time, and a recording stores their result.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ButtonRepeat {
+    /// How far each held button is into its cycle, by bit.
+    steps: [u8; 16],
+}
+
+impl ButtonRepeat {
+    /// Steps that a press lasts, and then the gap after it. A game that reads
+    /// its controllers once in up to three fields sees every press, at
+    /// 10 presses a second on a 60 Hz console.
+    const HALF_CYCLE: u8 = 3;
+
+    /// The buttons of the next guest step. A new press shows at once.
+    pub fn apply(&mut self, repeats: u16, mut state: ControllerState) -> ControllerState {
+        let held = state.buttons & repeats;
+        for (bit, step) in self.steps.iter_mut().enumerate() {
+            let mask = 1 << bit;
+            if held & mask == 0 {
+                *step = 0;
+                continue;
+            }
+            if *step >= Self::HALF_CYCLE {
+                state.buttons &= !mask;
+            }
+            *step = (*step + 1) % (2 * Self::HALF_CYCLE);
+        }
+        state
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeating_buttons_press_again_while_held() {
+        const A: u16 = 0x8000;
+        const B: u16 = 0x4000;
+        const Z: u16 = 0x2000;
+        let mut repeat = ButtonRepeat::default();
+        let mut step = |buttons| {
+            let sample = ControllerState {
+                buttons,
+                x: 40,
+                y: -3,
+            };
+            let seen = repeat.apply(A | B, sample);
+            assert_eq!((seen.x, seen.y), (40, -3));
+            seen.buttons
+        };
+        // A repeats from its first step. Z is an ordinary button.
+        let seen: Vec<u16> = (0..12).map(|_| step(A | Z)).collect();
+        assert_eq!(
+            seen,
+            [[A | Z; 3], [Z; 3], [A | Z; 3], [Z; 3]].concat(),
+            "three steps pressed, three released"
+        );
+        // Whichever step a game first reads, one read in three alternates.
+        for first in 0..3 {
+            let reads: Vec<u16> = seen[first..].iter().step_by(3).copied().collect();
+            assert!(reads.windows(2).all(|pair| pair[0] != pair[1]), "{reads:?}");
+        }
+        // Letting go ends the press, and the next one starts at once, even
+        // in the middle of a gap. Each button has its own cycle.
+        assert_eq!(step(0), 0);
+        assert_eq!((0..4).map(|_| step(A)).collect::<Vec<_>>(), [A, A, A, 0]);
+        assert_eq!(step(0), 0);
+        assert_eq!(step(A), A);
+        assert_eq!(step(A | B), A | B);
+        assert_eq!(step(A | B), A | B);
+        assert_eq!(step(A | B), B);
+    }
 
     #[test]
     fn default_curve_keeps_the_existing_dead_zone_and_range() {

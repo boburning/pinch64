@@ -285,10 +285,21 @@ reconnection is its baseline in the same way (`ButtonLatch::settle`). A
 gamepad that goes missing releases its port's toggles. Latches apply only to live host input. Recorded, scripted and
 diagnostic samples bypass them, and a recording stores the latched result. `pinch64_sdl::toggles` stores each
 port's selection in the profile's `toggles.bin`, so one port's choice never
-changes another's input. `pinch64_sdl::keyboard::Layout` adds left-hand and
+changes another's input.
+
+`pinch64_host::ButtonRepeat` is the counterpart for tapping. A selected button
+that is held reaches the guest as separate presses, three guest steps down and
+three up, starting on its first step. The session worker applies it to the
+sample of each guest step, so presses follow guest time at any speed, input
+digests and recordings hold the result, and a scripted sample bypasses it.
+`toggles.bin` stores the selection beside the toggles, and one button can't be
+both. A room sends the plain button: its players can't see who has help, so a
+repeat there would need everyone's agreement first.
+
+`pinch64_sdl::keyboard::Layout` adds left-hand and
 right-hand keyboard layouts that reach every control from one side and stay
 editable key by key. The Slint player offers both: one-handed layouts on its
-Keyboard panel and a Toggle buttons page per controller. Usability,
+Keyboard panel and a Toggle and repeat buttons page per controller. Usability,
 assistive-technology and physical-device evidence remain under #423.
 
 M4-03 remains the single progress/state owner. M4-09 distinguishes ordinary game

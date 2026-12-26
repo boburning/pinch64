@@ -3,27 +3,53 @@
 use crate::bindings::SettingsFile;
 use crate::gamepad::PORTS;
 use pinch64_host::{LATCHABLE_BUTTONS, WriteStateError};
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 
 const SETTINGS: SettingsFile = SettingsFile {
     name: "toggles.bin",
     kind: "toggle button",
-    header: *b"P64TGL\x01",
+    header: *b"P64TGL\x02",
 };
+/// This version had no repeating buttons.
+const VERSION_1: &[u8] = b"P64TGL\x01";
 
-/// The controller buttons that toggle instead of needing to be held, as a
-/// button mask for each zero-based controller port. Stored little-endian.
+/// The controller buttons that work differently from an ordinary one, as
+/// button masks for each zero-based controller port. No button is in both.
+/// Stored little-endian, every toggle mask before the first repeat mask.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Settings(pub [u16; PORTS]);
+pub struct Settings {
+    /// Buttons that toggle instead of needing to be held.
+    pub toggles: [u16; PORTS],
+    /// Buttons that press again and again while held.
+    pub repeats: [u16; PORTS],
+}
 
 impl Settings {
     pub fn load(profile: &Path) -> io::Result<Self> {
-        let mut bytes = [0; 2 * PORTS];
-        SETTINGS.load(profile, &mut bytes)?;
-        let settings = Self(std::array::from_fn(|port| {
-            u16::from_le_bytes([bytes[2 * port], bytes[2 * port + 1]])
-        }));
+        let Some(file) = SETTINGS.open(profile)? else {
+            return Ok(Self::default());
+        };
+        const TOGGLES: usize = 2 * PORTS;
+        const BOTH: usize = 2 * TOGGLES;
+        let mut bytes = Vec::new();
+        file.take((SETTINGS.header.len() + BOTH + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        let (header, payload) = bytes
+            .split_at_checked(SETTINGS.header.len())
+            .ok_or_else(|| SETTINGS.invalid())?;
+        let (toggles, repeats) = match payload.len() {
+            TOGGLES if header == VERSION_1 => (payload, &[0; TOGGLES][..]),
+            BOTH if header == SETTINGS.header => payload.split_at(TOGGLES),
+            _ => return Err(SETTINGS.invalid()),
+        };
+        let masks = |bytes: &[u8]| {
+            std::array::from_fn(|port| u16::from_le_bytes([bytes[2 * port], bytes[2 * port + 1]]))
+        };
+        let settings = Self {
+            toggles: masks(toggles),
+            repeats: masks(repeats),
+        };
         settings
             .valid()
             .then_some(settings)
@@ -36,18 +62,30 @@ impl Settings {
         if !self.valid() {
             return Err(SETTINGS.invalid().into());
         }
-        let bytes: Vec<u8> = self.0.iter().flat_map(|mask| mask.to_le_bytes()).collect();
+        let bytes: Vec<u8> = self
+            .toggles
+            .iter()
+            .chain(&self.repeats)
+            .flat_map(|mask| mask.to_le_bytes())
+            .collect();
         SETTINGS.save(profile, &bytes, || Ok(Self::load(profile)? == previous))
     }
 
-    /// Set one port's toggle buttons, if the mask holds only controller buttons.
-    pub fn with(mut self, port: usize, mask: u16) -> Option<Self> {
-        *self.0.get_mut(port)? = mask;
+    /// Set one port's toggle and repeat buttons, if the masks hold only
+    /// controller buttons and share none.
+    pub fn with(mut self, port: usize, toggles: u16, repeats: u16) -> Option<Self> {
+        *self.toggles.get_mut(port)? = toggles;
+        *self.repeats.get_mut(port)? = repeats;
         self.valid().then_some(self)
     }
 
     fn valid(self) -> bool {
-        self.0.iter().all(|mask| mask & !LATCHABLE_BUTTONS == 0)
+        self.toggles
+            .iter()
+            .zip(&self.repeats)
+            .all(|(toggles, repeats)| {
+                (toggles | repeats) & !LATCHABLE_BUTTONS == 0 && toggles & repeats == 0
+            })
     }
 }
 
@@ -62,28 +100,47 @@ mod tests {
         let TestProfile(profile) = &TestProfile::new();
         let path = profile.join("toggles.bin");
         let defaults = Settings::load(profile).unwrap();
-        assert_eq!(defaults, Settings([0; PORTS]));
+        assert_eq!(defaults, Settings::default());
         assert!(!path.exists());
 
-        let changed = defaults.with(1, 0x8020).unwrap();
-        assert_eq!(changed.0, [0, 0x8020, 0, 0]);
+        let changed = defaults.with(1, 0x8020, 0x4000).unwrap();
+        assert_eq!(changed.toggles, [0, 0x8020, 0, 0]);
+        assert_eq!(changed.repeats, [0, 0x4000, 0, 0]);
         changed.save(profile, defaults).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64TGL\x01\0\0\x20\x80\0\0\0\0".to_vec()
+            b"P64TGL\x02\0\0\x20\x80\0\0\0\0\0\0\0\x40\0\0\0\0".to_vec()
         );
         assert_eq!(Settings::load(profile).unwrap(), changed);
 
-        let stale = defaults.with(0, 0x8000).unwrap();
+        let stale = defaults.with(0, 0x8000, 0).unwrap();
         assert!(matches!(
             stale.save(profile, defaults),
             Err(WriteStateError::BeforeReplacement(error))
                 if error.kind() == io::ErrorKind::AlreadyExists
         ));
         assert_eq!(Settings::load(profile).unwrap(), changed);
-        assert_eq!(changed.with(4, 0x8000), None);
-        assert_eq!(changed.with(0, 0x0040), None);
-        assert_eq!(changed.with(0, 0x0080), None);
+        assert_eq!(changed.with(4, 0x8000, 0), None);
+        for reserved in [0x0040, 0x0080] {
+            assert_eq!(changed.with(0, reserved, 0), None);
+            assert_eq!(changed.with(0, 0, reserved), None);
+        }
+        assert_eq!(changed.with(0, 0x8000, 0xC000), None, "A can't do both");
+    }
+
+    #[test]
+    fn a_file_from_before_repeating_buttons_keeps_its_toggles() {
+        let TestProfile(profile) = &TestProfile::new();
+        let path = profile.join("toggles.bin");
+        fs::create_dir_all(profile).unwrap();
+        fs::write(&path, b"P64TGL\x01\0\0\x20\x80\0\0\0\0").unwrap();
+        let old = Settings::load(profile).unwrap();
+        assert_eq!(old, Settings::default().with(1, 0x8020, 0).unwrap());
+        old.with(0, 0, 0x8000).unwrap().save(profile, old).unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            b"P64TGL\x02\0\0\x20\x80\0\0\0\0\0\x80\0\0\0\0\0\0".to_vec()
+        );
     }
 
     #[test]
@@ -97,12 +154,19 @@ mod tests {
         let mut reserved = bytes.clone();
         reserved[7] = 0x40;
         let mut version = bytes.clone();
-        version[6] = 2;
+        version[6] = 3;
+        let mut both = bytes.clone();
+        both[8] = 0x80;
+        both[16] = 0x80;
         let mut trailing = bytes.clone();
         trailing.push(0);
         for invalid in [
             reserved,
             version,
+            both,
+            b"P64TGL\x01\0\0".to_vec(),
+            [b"P64TGL\x01", &bytes[7..]].concat(),
+            [b"P64TGL\x02", &bytes[..8]].concat(),
             trailing,
             bytes[..bytes.len() - 1].to_vec(),
         ] {

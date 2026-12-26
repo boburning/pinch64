@@ -541,10 +541,10 @@ fn a_game_can_have_its_own_buttons() {
 fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
     let profile = std::env::temp_dir().join(format!("pinch64-pad-toggle-{}", std::process::id()));
     assert!(!profile.exists());
-    // Controller 4 already toggles A and L.
+    // Controller 4 already toggles A and repeats L.
     std::fs::create_dir_all(&profile).unwrap();
-    let mut file = b"P64TGL\x01".to_vec();
-    for mask in [0u16, 0, 0, 0x8020] {
+    let mut file = b"P64TGL\x02".to_vec();
+    for mask in [0u16, 0, 0, 0x8000, 0, 0, 0, 0x0020] {
         file.extend(mask.to_le_bytes());
     }
     std::fs::write(profile.join("toggles.bin"), &file).unwrap();
@@ -566,7 +566,7 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
         command(&seats, Action::Edit, 3),
     );
     assert!(!controls.toggle_warning);
-    assert_eq!(controls.toggle_count, 2);
+    assert_eq!(controls.assisted_count, 2);
     let page = press(
         &mut editor,
         &mut player,
@@ -574,7 +574,7 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
         command(&controls, Action::OpenToggles, 3),
     );
     assert_eq!(page.page, Page::Toggles);
-    // All 14 buttons, then a way to clear the two that toggle.
+    // All 14 buttons, then a way to clear both.
     assert_eq!(
         page.commands
             .iter()
@@ -585,13 +585,10 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
             .chain([(Action::ClearToggles, 3)])
             .collect::<Vec<_>>()
     );
-    let on = page.toggled.iter().collect::<Vec<_>>();
-    assert_eq!(on.len(), 14);
-    assert_eq!(
-        (0..14).filter(|&i| on[i]).collect::<Vec<_>>(),
-        [0, 8],
-        "A and L"
-    );
+    let mut modes = [PressMode::Hold; 14];
+    modes[0] = PressMode::Toggle;
+    modes[8] = PressMode::Repeat;
+    assert_eq!(page.press_modes.iter().collect::<Vec<_>>(), modes);
     let focused = page.commands.row_data(page.focus_row as usize).unwrap();
     assert_eq!((focused.action, focused.index), (Action::Toggle, 0));
     // The live service is at Home, so the change is refused and focus
@@ -603,7 +600,7 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
         command(&page, Action::ClearToggles, 3),
     );
     assert_eq!(refused.status, Status::Unavailable);
-    assert_eq!(player.toggle_mask(3), Some(0x8020));
+    assert_eq!(presses(&player, 3), Some([0x8000, 0x0020]));
     let row = refused
         .commands
         .row_data(refused.focus_row as usize)
@@ -656,7 +653,7 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
         command(&seats, Action::Edit, 3),
     );
     assert!(controls.toggle_warning);
-    assert_eq!(controls.toggle_count, 0);
+    assert_eq!(controls.assisted_count, 0);
     editor.dirty = true;
     editor.submitted(true, Status::TogglesSaved);
     view.revision.request += 1;
@@ -673,15 +670,20 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
 }
 
 #[test]
-fn toggling_flips_one_button_and_clearing_releases_all() {
-    assert_eq!(toggled(0, Action::Toggle, 0), Some(0x8000));
-    assert_eq!(toggled(0x8020, Action::Toggle, 0), Some(0x0020));
-    assert_eq!(toggled(0x8020, Action::Toggle, 13), Some(0x8021));
-    assert_eq!(toggled(0x8020, Action::Toggle, 2), Some(0xA020));
+fn a_button_goes_from_hold_to_toggle_to_repeat_and_back() {
+    let a = |masks| next_presses(masks, Action::Toggle, 0);
+    // L stays a toggle and C-right stays a repeat all along.
+    assert_eq!(a([0x0020, 0x0001]), Some([0x8020, 0x0001]));
+    assert_eq!(a([0x8020, 0x0001]), Some([0x0020, 0x8001]));
+    assert_eq!(a([0x0020, 0x8001]), Some([0x0020, 0x0001]));
+    assert_eq!(next_presses([0, 0], Action::Toggle, 13), Some([0x0001, 0]));
     // Clearing ignores the index, which is the port.
-    assert_eq!(toggled(0x8020, Action::ClearToggles, 3), Some(0));
-    assert_eq!(toggled(0, Action::Toggle, 14), None);
-    assert_eq!(toggled(0x8020, Action::Bind, 0), None);
+    assert_eq!(
+        next_presses([0x8020, 0x0001], Action::ClearToggles, 3),
+        Some([0, 0])
+    );
+    assert_eq!(next_presses([0, 0], Action::Toggle, 14), None);
+    assert_eq!(next_presses([0x8020, 0], Action::Bind, 0), None);
 }
 
 #[test]
