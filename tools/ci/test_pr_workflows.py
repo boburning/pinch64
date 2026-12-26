@@ -102,6 +102,11 @@ jobs:
                 self.assertEqual(selected[session], 30)
                 self.assertEqual(selected[service], 30)
                 self.assertNotIn(player, selected)
+        for name in (session, service):
+            with self.subTest(name=name):
+                selected = pr.selected([name])
+                self.assertEqual(selected[name], 30)
+                self.assertNotIn(player, selected)
         self.assertNotIn(session, pr.selected(["site/style.css", "crates/pinch64-slint/ui/gamepad-panel.slint"]))
         # The library control and manifest from #1826 exercise both routes.
         mixed = pr.selected(["crates/pinch64-slint/ui/library-panel.slint", "crates/pinch64-slint/Cargo.toml"])
@@ -112,8 +117,11 @@ jobs:
         self.assertIn("Check standalone controllers, saves and recovery without Slint", pr.commands(service))
 
     def test_windows_service_runs_whenever_the_session_does(self):
-        paths = [re.findall(r'^      - "(crates/.*)"$', (pr.WORKFLOWS / f"windows-{name}.yml").read_text(), re.M)
-                 for name in ("session", "service")]
+        paths = []
+        for name in ("windows-session.yml", "windows-service.yml"):
+            listed = re.findall(r'^      - "(.*)"$', (pr.WORKFLOWS / name).read_text(), re.M)
+            listed.remove(f".github/workflows/{name}")
+            paths.append(listed)
         self.assertTrue(paths[0])
         self.assertEqual(*paths)
 
