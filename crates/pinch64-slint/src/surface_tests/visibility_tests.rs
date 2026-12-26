@@ -1874,8 +1874,16 @@ fn repeated_setting_changes_stay_on_their_row() {
                 "Smooth",
                 "Off",
                 "Stretch",
-                "Couldn’t read this game’s",
+                "Couldn’t use this game’s",
             ],
+        ),
+        (
+            (false, Lines::Off, false, 0, Size::Fit, Scope::Damaged),
+            ["Off", "Off", "Smooth", "Off", "Fit", "Repair this game’s…"],
+        ),
+        (
+            (false, Lines::Off, false, 0, Size::Fit, Scope::Newer),
+            ["Off", "Off", "Smooth", "Off", "Fit", "Repair this game’s…"],
         ),
     ];
     for ((soften_flashing, lines, sharp, crop, picture_size, picture_scope), values) in choices {
@@ -1903,6 +1911,21 @@ fn repeated_setting_changes_stay_on_their_row() {
             let row = row.unwrap_or_else(|| panic!("no {label}"));
             let usable = !label.contains("Couldn’t");
             assert_eq!(row.accessible_enabled(), Some(usable), "{label}");
+            // The row explains itself to a screen reader too.
+            let why = row.accessible_description().unwrap_or_default();
+            let expected = match picture_scope {
+                Scope::Damaged => "are damaged",
+                Scope::Newer => "A newer version",
+                Scope::Unreadable => "couldn’t open",
+                _ => "",
+            };
+            if label.starts_with("Picture settings") {
+                assert!(why.contains(expected) && why.is_empty() == expected.is_empty());
+                if !why.is_empty() {
+                    let text = ElementHandle::find_by_accessible_label(&ui, &why).next();
+                    assert!(text.is_some(), "{why}");
+                }
+            }
         }
     }
     use crate::GameResolution as Resolution;

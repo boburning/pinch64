@@ -23,6 +23,7 @@ pub mod toggles;
 pub mod volume;
 pub mod window;
 
+pub use bindings::Unusable;
 pub use portable::{PORTABLE_PROFILE, adopt, settle};
 pub use sound::{AudioPressure, HostAudio, QueuePlan, Sound};
 

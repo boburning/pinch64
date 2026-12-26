@@ -1247,6 +1247,8 @@ export component RoomPicture inherits Frame {
                 enabled: root.enabled;
                 // A game together always runs at the original one.
                 resolution: false;
+                // Its menu asks no questions.
+                repairs: false;
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 request(intent) => { root.request(intent); }

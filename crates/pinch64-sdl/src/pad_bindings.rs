@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::bindings::{SettingsFile, assign, game_name, valid_row};
+use crate::bindings::{SettingsFile, Unusable, assign, game_name, valid_row};
 use crate::gamepad::PORTS;
 use pinch64_host::WriteStateError;
 use std::io;
@@ -123,6 +123,24 @@ impl GameBindings {
         file.save(profile, &payload, || {
             Ok(Self::load(profile, digest)? == previous)
         })
+    }
+}
+
+impl GameBindings {
+    /// Why [`Self::load`] failed.
+    pub fn unusable(profile: &Path, digest: [u8; 32]) -> Unusable {
+        game_file(&game_name("gamepads", digest)).unusable(profile)
+    }
+
+    /// Return a game to the shared map if its own can't be used, for this
+    /// reason. Its file is kept under another name.
+    pub fn set_aside(
+        profile: &Path,
+        digest: [u8; 32],
+        reason: Unusable,
+    ) -> Result<(), WriteStateError> {
+        game_file(&game_name("gamepads", digest))
+            .set_aside(profile, reason, || Self::load(profile, digest).is_ok())
     }
 }
 

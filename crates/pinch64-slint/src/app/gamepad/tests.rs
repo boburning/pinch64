@@ -479,7 +479,8 @@ fn a_game_can_have_its_own_buttons() {
         command(&seats, Action::Edit, 2),
     );
     let controls = editor.observe(&mut player, &view, true).unwrap();
-    assert!(!controls.own_buttons && !controls.own_buttons_unreadable);
+    assert!(!controls.own_buttons);
+    assert_eq!(controls.buttons_problem, ButtonsProblem::None);
     // The row stands before the first button.
     let rows = controls.commands.iter().collect::<Vec<_>>();
     let scope = rows
@@ -522,17 +523,83 @@ fn a_game_can_have_its_own_buttons() {
         assert_eq!(row.action, expected);
     }
 
-    // With its file unreadable the game can't have its own.
+    // While its own can't be used, no button changes, not even for every
+    // game. The rest of the page still works.
     view.edit_result = None;
     view.own_buttons = None;
-    let without = editor.observe(&mut player, &view, true).unwrap();
-    assert!(without.own_buttons_unreadable && !without.own_buttons);
-    assert!(
-        without
-            .commands
-            .iter()
-            .all(|cmd| cmd.action != Action::ButtonScope)
+    for (problem, shown, repairs) in [
+        (Unusable::Unread, ButtonsProblem::Unreadable, false),
+        (Unusable::Newer, ButtonsProblem::Newer, true),
+        (Unusable::Damaged, ButtonsProblem::Damaged, true),
+    ] {
+        view.buttons_problem = Some(problem);
+        let without = editor.observe(&mut player, &view, true).unwrap();
+        assert_eq!(
+            (without.own_buttons, without.buttons_problem),
+            (false, shown)
+        );
+        let offered = |action| without.commands.iter().any(|cmd| cmd.action == action);
+        for gone in [Action::ButtonScope, Action::Choose, Action::AskReset] {
+            assert!(!offered(gone), "{gone:?}");
+        }
+        assert!(offered(Action::DeadZone) && offered(Action::OpenToggles));
+        assert_eq!(offered(Action::AskRepair), repairs);
+    }
+
+    // The question starts on Cancel, which returns to the row.
+    let mut press = |editor: &mut Editor, view: &Observation, action, index| {
+        let shown = editor.view.clone();
+        editor.request(&mut player, view, &profile, command(&shown, action, index));
+        editor.observe(&mut player, view, true).unwrap()
+    };
+    let asked = press(&mut editor, &view, Action::AskRepair, 2);
+    assert_eq!((asked.page, asked.focus_row), (Page::Repair, -1));
+    let back = GamepadCommand {
+        action: Action::Back,
+        index: 0,
+        key: asked.key.clone(),
+    };
+    editor.request(&mut player, &view, &profile, back);
+    let canceled = editor.observe(&mut player, &view, true).unwrap();
+    let row = canceled
+        .commands
+        .row_data(canceled.focus_row as usize)
+        .unwrap();
+    assert_eq!(
+        (canceled.page, row.action),
+        (Page::Controls, Action::AskRepair)
     );
+
+    // A failed one stays with the question. A repaired game has its row for
+    // the scope again, even if storage couldn't confirm the change.
+    for (result, status) in [
+        (EditResult::Failed, Status::NotRepaired),
+        (EditResult::Unsynced, Status::Unconfirmed),
+        (EditResult::Saved, Status::Repaired),
+    ] {
+        view.edit_result = None;
+        view.own_buttons = None;
+        view.buttons_problem = Some(Unusable::Damaged);
+        editor.view.page = Page::Repair;
+        editor.dirty = true;
+        editor.observe(&mut player, &view, true).unwrap();
+        editor.submitted(true, Status::Repaired);
+        view.revision.request += 1;
+        view.edit_result = Some(result);
+        let failed = result == EditResult::Failed;
+        if !failed {
+            view.own_buttons = Some(false);
+            view.buttons_problem = None;
+        }
+        let done = editor.observe(&mut player, &view, true).unwrap();
+        let page = if failed { Page::Repair } else { Page::Controls };
+        assert_eq!((done.page, done.status), (page, status));
+        if !failed {
+            let row = done.commands.row_data(done.focus_row as usize).unwrap();
+            assert_eq!(row.action, Action::ButtonScope);
+        }
+        assert!(done.pad_warning, "{result:?}");
+    }
     player.finish().unwrap();
     assert!(!profile.exists());
 }

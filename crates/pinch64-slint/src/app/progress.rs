@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use pinch64_player::{
     Action, CardRisk, EditResult, Observation, PORTS, PakChoice, Pending, Phase, Revision,
-    StateResult, UndoLoad,
+    StateResult, UndoLoad, Unusable,
 };
 
 use super::copies;
@@ -87,6 +87,19 @@ impl Review {
     }
 }
 
+/// The question before the game's own display settings are repaired. A room's
+/// menu asks none.
+fn repair_question(view: &Observation) -> Option<Question> {
+    if view.phase != Phase::Paused || view.room.is_some() {
+        return None;
+    }
+    match view.display_problem? {
+        Unusable::Damaged => Some(Question::PictureDamaged),
+        Unusable::Newer => Some(Question::PictureNewer),
+        Unusable::Unread => None,
+    }
+}
+
 fn available(question: Question, view: &Observation) -> bool {
     view.pending == Pending::None
         && match question {
@@ -95,6 +108,9 @@ fn available(question: Question, view: &Observation) -> bool {
             Question::CopyEnd => copies::can_end(view) && view.save_programming,
             Question::Replace => view.phase == Phase::Paused && view.has_state,
             Question::Restart => view.phase == Phase::Paused && !view.save_blocked,
+            Question::PictureDamaged | Question::PictureNewer => {
+                repair_question(view) == Some(question)
+            }
             Question::End => {
                 matches!(view.phase, Phase::Paused | Phase::Interrupted) && view.save_programming
             }
@@ -133,8 +149,12 @@ impl Progress {
             return false;
         }
         let (page, first) = match row {
-            Intent::Picture if view.own_display.is_some() => (Page::Picture, Intent::PictureScope),
-            Intent::Picture if display_readable => (Page::Picture, Intent::PictureSize),
+            Intent::Picture if view.own_display.is_some() || repair_question(view).is_some() => {
+                (Page::Picture, Intent::PictureScope)
+            }
+            Intent::Picture if display_readable && view.display_problem.is_none() => {
+                (Page::Picture, Intent::PictureSize)
+            }
             Intent::Picture => (Page::Picture, Intent::Back),
             Intent::Speed if speed_readable => (Page::Speed, Intent::FastLimit),
             Intent::Speed => (Page::Speed, Intent::Back),
@@ -220,6 +240,22 @@ impl Progress {
         self.review(question, view, None)
     }
 
+    /// Ask before the game's own display settings are repaired.
+    pub fn ask_repair(&mut self, view: &Observation) -> bool {
+        repair_question(view).is_some_and(|question| self.ask(question, view))
+    }
+
+    /// Whether the player has just confirmed that.
+    pub fn repair(&mut self, view: &Observation, key: u64, now: Instant) -> bool {
+        let confirmed = self.review.as_ref().is_some_and(|review| {
+            Some(review.question) == repair_question(view)
+                && key == self.serial
+                && review.applies(view)
+                && review.ready(now)
+        });
+        confirmed && self.back()
+    }
+
     pub fn ask_copy_end(&mut self, folder: std::path::PathBuf, view: &Observation) -> bool {
         folder.is_absolute()
             && self.page == Page::Progress
@@ -262,6 +298,7 @@ impl Progress {
                 Question::CopyEnd => Intent::CopyEnd,
                 Question::Replace => Intent::Capture,
                 Question::Restart => Intent::Restart,
+                Question::PictureDamaged | Question::PictureNewer => Intent::PictureScope,
                 Question::None => unreachable!(),
             };
         } else if self.page != Page::Menu {
@@ -295,7 +332,8 @@ impl Progress {
             Question::Replace => Action::CaptureState,
             Question::Restart => Action::Restart,
             Question::Card => Action::Resume,
-            Question::None => return None,
+            // See `Self::repair`.
+            Question::PictureDamaged | Question::PictureNewer | Question::None => return None,
         };
         self.back();
         Some(action)
@@ -665,7 +703,7 @@ mod tests {
 
     #[test]
     fn a_page_of_settings_opens_on_the_first_usable_row() {
-        use Intent::{Back, FastLimit, Picture, PictureScope, PictureSize, Speed};
+        use Intent::{Back, FastLimit, Picture, PictureScope, Speed};
         for (row, own, display, speed, page, first) in [
             (
                 Picture,
@@ -683,13 +721,16 @@ mod tests {
                 Page::Picture,
                 PictureScope,
             ),
-            (Picture, None, true, true, Page::Picture, PictureSize),
+            (Picture, None, true, true, Page::Picture, Back),
             (Picture, None, false, true, Page::Picture, Back),
             (Speed, None, false, true, Page::Speed, FastLimit),
             (Speed, Some(false), true, false, Page::Speed, Back),
         ] {
             let mut view = paused();
             view.own_display = own;
+            if own.is_none() {
+                view.display_problem = Some(Unusable::Unread);
+            }
             let mut progress = Progress::default();
             assert!(progress.open_settings(&view, display, speed, row));
             assert_eq!((progress.page, progress.focus), (page, first), "{row:?}");
@@ -1112,5 +1153,51 @@ mod tests {
         assert!(available(Question::End, &view));
         view.save_programming = false;
         assert!(!available(Question::End, &view));
+    }
+
+    #[test]
+    fn a_repair_asks_first_and_only_for_what_it_told_the_player() {
+        let mut view = paused();
+        assert_eq!(repair_question(&view), None);
+        for (problem, question) in [
+            (Unusable::Damaged, Question::PictureDamaged),
+            (Unusable::Newer, Question::PictureNewer),
+        ] {
+            view.display_problem = Some(problem);
+            let mut progress = Progress::default();
+            assert!(progress.open_settings(&view, true, true, Intent::Picture));
+            assert_eq!(progress.focus, Intent::PictureScope);
+            assert_eq!(repair_question(&view), Some(question));
+
+            let now = Instant::now();
+            let after = now + Duration::from_millis(760);
+            // Cancel changes nothing and returns to the row.
+            let mut progress = reviewing(&view, question, now);
+            progress.page = Page::Picture;
+            let key = progress.serial;
+            assert_eq!(progress.project(&view).question, question);
+            assert!(progress.back());
+            assert_eq!(
+                (progress.page, progress.focus),
+                (Page::Picture, Intent::PictureScope)
+            );
+            assert!(!progress.repair(&view, key, after));
+
+            let mut progress = reviewing(&view, question, now);
+            assert!(progress.review_action(&view, key, after).is_none());
+            assert!(!progress.repair(&view, key, now), "too soon");
+            assert!(!progress.repair(&view, key - 1, after), "an older press");
+            view.display_problem = None;
+            assert!(!progress.repair(&view, key, after));
+            view.display_problem = Some(problem);
+            assert!(progress.repair(&view, key, after));
+            assert!(!progress.repair(&view, key, after), "only once");
+            assert_eq!(progress.focus, Intent::PictureScope);
+        }
+        view.display_problem = Some(Unusable::Unread);
+        assert_eq!(repair_question(&view), None);
+        view.display_problem = Some(Unusable::Damaged);
+        view.phase = Phase::Interrupted;
+        assert_eq!(repair_question(&view), None);
     }
 }

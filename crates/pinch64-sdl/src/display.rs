@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::bindings::{SettingsFile, game_name};
+use crate::bindings::{SettingsFile, Unusable, game_name};
 use pinch64_host::WriteStateError;
 use std::{
     io::{self, Read},
@@ -196,6 +196,22 @@ impl Settings {
         game_file(&game_name("display", digest)).save(profile, &payload, || {
             Ok(Self::load_game(profile, digest)? == previous)
         })
+    }
+
+    /// Why [`Self::load_game`] failed.
+    pub fn unusable_game(profile: &Path, digest: [u8; 32]) -> Unusable {
+        game_file(&game_name("display", digest)).unusable(profile)
+    }
+
+    /// Return a game to the shared settings if its own can't be used, for
+    /// this reason. Its file is kept under another name.
+    pub fn set_aside_game(
+        profile: &Path,
+        digest: [u8; 32],
+        reason: Unusable,
+    ) -> Result<(), WriteStateError> {
+        game_file(&game_name("display", digest))
+            .set_aside(profile, reason, || Self::load_game(profile, digest).is_ok())
     }
 
     pub fn next_size(mut self) -> Self {
