@@ -375,8 +375,23 @@ folder that holds its progress: the profile, or `cheats/<SHA-256>` for a game
 with a cheat file. `<SHA-256>` is that of the image as played. Each capture is
 written on a thread of its own, the newest one of a slot last, and ending the
 session waits for it. A failed write sets `state_unkept` and blocks nothing.
-The files take no lock: with the same game in two windows, the last capture of
-a slot stays. `Player::next_state_slot` or `previous_state_slot` changes the slot during play or in a
+With the same game in two windows, the last capture of a slot stays.
+
+A capture gives the slot's file the name `…-replaced.state`, with its
+picture, unless both are the same point or the slot's is damaged. The new file
+is complete by then, so a full disk or a refused rename changes neither. An empty slot
+still offers an earlier state. Captures that come faster than they
+can be written leave out all but the last two of a slot.
+`Action::UndoSave` exchanges the two files of the current slot with renames
+alone, while a lock on the folder keeps out other windows. It refuses a
+damaged earlier state, and a slot that isn't as this window last saw it
+(`StateResult::SlotChanged`). If the process ends during either, the next open or
+use of the slot finds the file that waited as `…-replaced.state.aside` and gives it
+its name, and the pictures follow their states by digest. `Observation::undo_save` says what it would do. The
+modification times stay with the states and tell the newer one. The guest and its
+progress don't change, and loading is a separate action with all its checks.
+
+`Player::next_state_slot` or `previous_state_slot` changes the slot during play or in a
 paused game, but not while a request is pending, and a session starts at the
 slot whose file is newest. A file is read at the first load from its slot in a
 session that has not captured one there. A core built from other

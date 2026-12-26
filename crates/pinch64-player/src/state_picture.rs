@@ -7,13 +7,13 @@
 //! Nothing that a state restores depends on it.
 
 use std::fs::{self, File};
-use std::io::{self, Cursor, Read};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use image::imageops::FilterType;
 use image::{ImageFormat, ImageReader, Limits, RgbaImage};
-use pinch64_host::write_owned_state;
+use pinch64_host::{settle_owned_states, swap_owned_states, write_owned_state};
 
 use crate::states::{DIGEST, STATE_SLOTS};
 
@@ -101,6 +101,39 @@ pub(crate) fn store(
     let mut bytes = bytes.into_inner();
     bytes.extend(digest);
     write_owned_state(&path(state), &bytes).map_err(io::Error::other)
+}
+
+/// Let the pictures of a slot's two states follow them, wherever the end of
+/// a process left them.
+pub(crate) fn align(state: &Path, other: &Path) -> io::Result<()> {
+    let [picture, others] = [path(state), path(other)];
+    settle_owned_states(&picture, &others)?;
+    if !shows(&picture, other)? && !shows(&others, state)? {
+        return Ok(());
+    }
+    if fs::exists(&others)? {
+        swap_owned_states(&picture, &others, || Ok(true)).map(|_| ())
+    } else {
+        fs::rename(picture, others)
+    }
+}
+
+/// Whether this picture is of this state, by the digest at its end.
+fn shows(picture: &Path, state: &Path) -> io::Result<bool> {
+    if !picture.is_file() {
+        return Ok(false);
+    }
+    let Some(digest) = crate::states::digest(state)? else {
+        return Ok(false);
+    };
+    let mut file = File::open(picture)?;
+    if file.metadata()?.len() < DIGEST as u64 {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::End(-(DIGEST as i64)))?;
+    let mut end = [0; DIGEST];
+    file.read_exact(&mut end)?;
+    Ok(end == digest)
 }
 
 pub(crate) fn remove(state: &Path) -> io::Result<()> {

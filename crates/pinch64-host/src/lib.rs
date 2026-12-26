@@ -75,8 +75,8 @@ pub use render::{RenderError, Renderer};
 pub use storage::lock_save_target;
 pub use storage::{
     SaveHistory, SaveLock, WriteStateError, check_output_paths, create_output_stream,
-    create_owned_state, output_aliases, previous_save_name, same_path_name, write_owned_state,
-    write_state,
+    create_owned_state, output_aliases, previous_save_name, replace_owned_state, same_path_name,
+    settle_owned_states, swap_owned_states, write_owned_state, write_state,
 };
 pub use stretch::TimeStretch;
 pub use voice::voice_word_name;

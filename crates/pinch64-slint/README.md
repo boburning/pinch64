@@ -1217,7 +1217,7 @@ Shift+F3 goes back to the previous slot. A notice names the slot. Saving and loa
 couldn't be written, the row says that it lasts only until you end the game.
 
 Beside the page's title is a picture of the game as the window showed it when the
-state was saved, and **Replace state…** shows the one you'd lose. A state has
+state was saved, and **Replace state…** shows the one you'd replace. A state has
 no picture if an older version of Pinch64 saved it, or if the window showed no
 picture of the game, as right after **Restart game…**. The picture is smaller in a low window. A window less than about 600 pixels
 high, or more with large text, has no room for it, and neither does one less
@@ -1236,7 +1236,8 @@ until you're ready to replace a state.
 
 Press F2 to quick save during play or on the pause menu's first page, and F1
 to quick load, as in DuckStation. A quick save replaces the state in the
-current slot without asking, and the game keeps running. A quick load from
+current slot without asking, and the game keeps running. If you didn't mean
+to, pause and choose **Undo save state** in **Game progress…**. A quick load from
 play pauses briefly, loads and continues. With **Pause on disconnect** on, if
 gamepad 1 disconnects during that load, the game stays paused instead. "State
 saved in slot 1" or "State loaded from slot 1", with the slot used, shows over
@@ -1278,6 +1279,19 @@ takes that back. Only the last load can be undone. It uses none of the slots,
 and ends with the game or with **Restart game…**. It is refused like a load
 if you have saved in the game since.
 
+Saved a state by mistake? **Undo save state** in **Game progress…** gives the
+current slot back the state that its last save replaced, with its picture and
+the time it was saved. The game stays where it is, so choose **Load state** to
+go there. **Redo save state** then puts the newer state back. Each slot
+keeps one earlier state, also after you end the game, until you save another
+point there. Two saves by mistake in a row replace it, but saving the same
+paused point twice doesn't. Neither does saving over a damaged state. If another window changed the slot in the
+meantime, Pinch64 says so and changes nothing until you ask again. If the last
+state couldn't be written, there is nothing to undo: the earlier one is still
+in its file, and the slot has it the next time you open the game. Replacing a
+state that couldn't be written loses it. The game opens at the slot with the
+newest date, which can be another one after an undo.
+
 Save in the game too for progress you want to keep, because a state [may not
 load after an update](#states-from-another-version). A load can also be refused if it would overwrite
 newer progress, so after you save in the game, save a new state. To load a
@@ -1285,14 +1299,15 @@ state, use the same cards, Paks and Game Boy cartridges on the same
 controllers, the same console memory, and **Open buffered…** if you used it. If
 controller 1 had no Pak at that point, [remove its
 Pak](#change-a-pak-during-play), load again and then put it back. A refused
-state stays until you save another one in that slot. A game opened with a cheat file has its own states. For games with a cartridge clock,
+state stays in its slot until you save another one there. A game opened with a cheat file has its own states. For games with a cartridge clock,
 loading a state from this session rewinds the clock too, and the player tries
 to save that clock time when you end the session. After a state from an
-earlier session the clock keeps its current time.
+earlier session, or one that **Undo save state** brought back, the clock keeps its current time.
 
 States are files of about 6 to 13 MB in the profile's `states` folder, or in
 the game's folder in `cheats`, named by the SHA-256 of the game, with the slot
-number after it from slot 2 on, or `-end` for where the game ended last. A state's picture is a small `.png` of
+number after it from slot 2 on, `-replaced` for the one that a save replaced, or
+`-end` for where the game ended last. A state's picture is a small `.png` of
 up to about 200 KB with the same name. You can delete them while the game isn't open.
 Do not load one from somebody else: a changed file can crash Pinch64. If a
 state can't be written, Pinch64 says so and it lasts until you end the game.

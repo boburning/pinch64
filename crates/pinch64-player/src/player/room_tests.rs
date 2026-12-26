@@ -538,6 +538,7 @@ fn nothing_but_the_controllers_moves_a_room() {
             Action::CaptureState,
             Action::LoadState,
             Action::UndoLoad,
+            Action::UndoSave,
             Action::Continue,
             Action::Advance,
             Action::ChangePak(0, PakChoice::Rumble, 0),

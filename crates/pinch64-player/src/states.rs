@@ -4,6 +4,7 @@
 //! session: `states/<SHA-256 of the image as played>.state` is slot 1, and
 //! `states/<SHA-256>-<slot>.state` the others. `states/<SHA-256>-end.state`
 //! is where the game ended last, for the few games played last.
+//! `-replaced.state` in place of `.state` is the one that a slot had before.
 //!
 //! The file is [`TAG`], the SHA-256 of everything after it as 64 hexadecimal
 //! digits, what was [`Mounted`], the length of the cheats as a little-endian u32, the cheats
@@ -27,7 +28,8 @@ use std::{
 use pinch64_core::{EepromMode, SnapshotBuild, SnapshotError};
 use pinch64_host::{
     CartridgeSession, CartridgeSnapshot, LaunchHardware, RestoreError, cartridge_clock::WallClock,
-    cheats::Cheats, sha256_hex, write_owned_state,
+    cheats::Cheats, replace_owned_state, settle_owned_states, sha256_hex, swap_owned_states,
+    write_owned_state,
 };
 use pinch64_sdl::gamepad::PORTS;
 
@@ -200,10 +202,13 @@ pub(crate) type Saved = [Option<Arc<str>>; STATE_SLOTS];
 pub(crate) type Unkept = [AtomicU32; STATE_SLOTS];
 
 /// Writes the newest state of each slot beside play. Saving to a slot again
-/// while a write is under way replaces what waits for that slot, so states
-/// never pile up in memory. Dropping it waits for the newest ones.
+/// while a write is under way leaves out all but the last two states that wait
+/// for that slot, so states never pile up in memory. Dropping it waits for the newest ones.
 pub(crate) struct StateFiles {
     paths: [PathBuf; STATE_SLOTS],
+    /// The state that each slot's newest one replaced.
+    replaced: [PathBuf; STATE_SLOTS],
+    kept: Arc<Kept>,
     /// Where the game ended last.
     end: PathBuf,
     queue: Arc<Mutex<Queue>>,
@@ -216,6 +221,58 @@ pub(crate) struct StateFiles {
     pub(crate) newest: usize,
 }
 
+/// What [`crate::Action::UndoSave`] would do.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UndoSave {
+    #[default]
+    Nothing,
+    /// Put back the state that the slot's newest one replaced.
+    Undo,
+    /// Put back the newer state that this took out.
+    Redo,
+}
+
+/// What the files of each slot were when this window last looked.
+#[derive(Default)]
+pub(crate) struct Kept([Mutex<Files>; STATE_SLOTS]);
+
+#[derive(Default)]
+struct Files {
+    /// The [`head`] of the slot's file, which tells two states apart.
+    head: Option<Vec<u8>>,
+    undo: UndoSave,
+}
+
+impl Kept {
+    pub(crate) fn undo(&self, slot: usize) -> UndoSave {
+        self.0[slot].lock().unwrap().undo
+    }
+
+    fn look(&self, slot: usize, path: &Path, replaced: &Path) {
+        let head = head(path).unwrap_or_else(|error| {
+            report_error!("look at a save state: {error}");
+            None
+        });
+        self.set(slot, head, path, replaced);
+    }
+
+    /// After this window gave the slot a state with this head. Another one
+    /// may have saved there since, which [`StateFiles::undo_save`] must see.
+    fn set(&self, slot: usize, head: Option<Vec<u8>>, path: &Path, replaced: &Path) {
+        let undo = match (written(replaced), written(path)) {
+            (None, _) => UndoSave::Nothing,
+            (Some(before), Some(now)) if before > now => UndoSave::Redo,
+            _ => UndoSave::Undo,
+        };
+        *self.0[slot].lock().unwrap() = Files { head, undo };
+    }
+}
+
+fn written(path: &Path) -> Option<SystemTime> {
+    let file = fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
+    Some(file.modified().unwrap_or(SystemTime::UNIX_EPOCH))
+}
+
 /// Counts failed writes, so that each can be reported.
 static FAILURES: AtomicU32 = AtomicU32::new(0);
 
@@ -225,7 +282,8 @@ fn failure() -> u32 {
 
 #[derive(Default)]
 struct Queue {
-    /// At most one state for each slot.
+    /// At most two states for each slot: the newest, and the one before it,
+    /// which the slot keeps as replaced.
     next: VecDeque<(usize, Arc<State>, Option<Arc<StatePicture>>)>,
     writing: bool,
 }
@@ -233,7 +291,10 @@ struct Queue {
 impl Queue {
     /// In the order saved, so that the newest file is the last save.
     fn push(&mut self, slot: usize, state: Arc<State>, shown: Option<Arc<StatePicture>>) {
-        self.next.retain(|(waiting, ..)| *waiting != slot);
+        let mut waiting = (0..self.next.len()).filter(|&at| self.next[at].0 == slot);
+        if let (Some(oldest), Some(_)) = (waiting.next(), waiting.next()) {
+            self.next.remove(oldest);
+        }
         self.next.push_back((slot, state, shown));
     }
 }
@@ -249,21 +310,25 @@ impl StateFiles {
         let digest = session.cartridge_sha256();
         let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         let folder = progress.folder().join("states");
-        let paths = std::array::from_fn(|slot| {
-            folder.join(match slot {
-                0 => format!("{name}.state"),
-                _ => format!("{name}-{}.state", slot + 1),
-            })
+        let names: [String; STATE_SLOTS] = std::array::from_fn(|slot| match slot {
+            0 => name.clone(),
+            _ => format!("{name}-{}", slot + 1),
         });
-        let times = paths.each_ref().map(|path: &PathBuf| {
-            let file = fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
-            Some(file.modified().unwrap_or(SystemTime::UNIX_EPOCH))
-        });
+        let paths = names
+            .each_ref()
+            .map(|name| folder.join(format!("{name}.state")));
+        let replaced = names.map(|name| folder.join(format!("{name}-replaced.state")));
+        for (path, replaced) in paths.iter().zip(&replaced) {
+            settle(path, replaced);
+        }
+        let times = paths.each_ref().map(|path| written(path));
         // The first of equal times.
         let newest = (0..STATE_SLOTS).rev().max_by_key(|&slot| times[slot]);
         let pictures = Pictures::default();
+        let kept = Kept::default();
         for (slot, path) in paths.iter().enumerate() {
             pictures.read(slot, path);
+            kept.look(slot, path, &replaced[slot]);
         }
         Self {
             end: folder.join(format!("{name}{END}")),
@@ -271,6 +336,8 @@ impl StateFiles {
             newest: newest.unwrap_or(0),
             pictures: Arc::new(pictures),
             paths,
+            replaced,
+            kept: Arc::new(kept),
             queue: Arc::default(),
             writer: None,
             failed: Arc::default(),
@@ -285,15 +352,73 @@ impl StateFiles {
         self.pictures.clone()
     }
 
+    pub(crate) fn kept(&self) -> Arc<Kept> {
+        self.kept.clone()
+    }
+
+    /// When the state in this slot's file was saved.
+    pub(crate) fn saved(&self, slot: usize) -> Option<Arc<str>> {
+        written(&self.paths[slot]).map(saved_at)
+    }
+
+    /// Exchange the slot's state with the one before it. What this version
+    /// can't load moves too, but not a damaged file. A state that another
+    /// window saved there since stays until the player asks again.
+    pub(crate) fn undo_save(&mut self, slot: usize) -> StateResult {
+        self.finish();
+        let (path, replaced) = (&self.paths[slot], &self.replaced[slot]);
+        if self.failed[slot].load(Ordering::Relaxed) != 0 {
+            return StateResult::SlotFailed;
+        }
+        // Another window may have ended while it moved them.
+        settle(path, replaced);
+        let before = match progress::read_file(replaced, LIMIT) {
+            Ok(bytes) if intact(&bytes) => bytes,
+            Ok(_) => return StateResult::EarlierUnreadable,
+            Err(error) => {
+                report_error!("read save state: {error}");
+                return StateResult::EarlierUnreadable;
+            }
+        };
+        let (known, undo) = {
+            let files = self.kept.0[slot].lock().unwrap();
+            (files.head.clone(), files.undo)
+        };
+        let swapped = swap_owned_states(path, replaced, || {
+            Ok(head(path)? == known
+                && head(replaced)?.is_some_and(|head| before.starts_with(&head)))
+        });
+        if let Ok(true) = swapped {
+            align_pictures(path, replaced);
+            self.pictures.read(slot, path);
+            self.kept
+                .set(slot, Some(head_of(&before).to_vec()), path, replaced);
+        } else {
+            self.kept.look(slot, path, replaced);
+        }
+        match swapped {
+            Ok(true) if undo == UndoSave::Redo => StateResult::SaveRedone,
+            Ok(true) => StateResult::SaveUndone,
+            Ok(false) => StateResult::SlotChanged,
+            Err(error) => {
+                report_error!("undo save state: {error}");
+                StateResult::SlotFailed
+            }
+        }
+    }
+
     pub(crate) fn read(
         &self,
         slot: usize,
         session: &CartridgeSession,
         mounted: Mounted,
     ) -> Result<State, StateResult> {
+        settle(&self.paths[slot], &self.replaced[slot]);
         let state = read(&self.paths[slot], session, mounted, false)?;
         // Another window may have replaced both since the game was opened.
         self.pictures.read(slot, &self.paths[slot]);
+        self.kept
+            .look(slot, &self.paths[slot], &self.replaced[slot]);
         Ok(state)
     }
 
@@ -338,6 +463,8 @@ impl StateFiles {
         shown: Option<Arc<StatePicture>>,
     ) {
         let mut queue = self.queue.lock().unwrap();
+        // Nothing to undo until this one is written.
+        self.kept.0[slot].lock().unwrap().undo = UndoSave::Nothing;
         // The one there is of the state that this replaces.
         self.pictures.set(slot, None);
         queue.push(slot, state, shown);
@@ -347,6 +474,7 @@ impl StateFiles {
         // The last writer has nothing left to do but return.
         let (paths, shared) = (self.paths.clone(), self.queue.clone());
         let (failed, pictures) = (self.failed.clone(), self.pictures.clone());
+        let (replaced, kept) = (self.replaced.clone(), self.kept.clone());
         let started = std::thread::Builder::new()
             .name("save state".into())
             .spawn(move || {
@@ -370,10 +498,12 @@ impl StateFiles {
                         }
                     }
                     let bytes = state.encode();
-                    let written = store(&paths[slot], &bytes);
+                    let written = replace(&paths[slot], &replaced[slot], &bytes);
                     match &written {
                         Ok(()) => {
                             store_picture(&paths[slot], &bytes, picture.as_deref());
+                            let head = Some(head_of(&bytes).to_vec());
+                            kept.set(slot, head, &paths[slot], &replaced[slot]);
                         }
                         Err(error) => report_error!("write save state: {error}"),
                     }
@@ -553,9 +683,77 @@ fn store_picture(state: &Path, bytes: &[u8], picture: Option<&StatePicture>) {
     }
 }
 
-fn store(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Write a slot's state and keep the one before it.
+fn replace(path: &Path, replaced: &Path, bytes: &[u8]) -> io::Result<()> {
+    prepare(path)?;
+    // A damaged state must not cost the good one before it either.
+    let damaged = if replaced.is_file() {
+        let now = progress::read_file(path, LIMIT).ok();
+        now.filter(|now| !intact(now))
+    } else {
+        None
+    };
+    let written = replace_owned_state(path, replaced, bytes, || {
+        // Nor must saving the same point again.
+        let spare = [Some(bytes), damaged.as_deref()].map(|bytes| bytes.map(head_of));
+        Ok(head(path)?.is_some_and(|head| !spare.contains(&Some(&head))))
+    });
+    align_pictures(path, replaced);
+    written.map_err(io::Error::other)
+}
+
+/// Finish what the end of a process interrupted among a slot's files.
+fn settle(path: &Path, replaced: &Path) {
+    if let Err(error) = settle_owned_states(path, replaced) {
+        report_error!("settle a slot's states: {error}");
+    }
+    align_pictures(path, replaced);
+}
+
+fn align_pictures(path: &Path, replaced: &Path) {
+    if let Err(error) = state_picture::align(path, replaced) {
+        report_error!("move a state's picture: {error}");
+    }
+}
+
+/// The start of a state's file, up to the end of its digest. None if there
+/// is no file.
+fn head(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    // Opening a pipe or a device could wait forever.
+    match fs::metadata(path) {
+        Ok(found) if found.is_file() => {}
+        _ => return Ok(None),
+    }
+    let mut head = Vec::new();
+    fs::File::open(path)?
+        .take((TAG.len() + DIGEST) as u64)
+        .read_to_end(&mut head)?;
+    Ok(Some(head))
+}
+
+/// The same of a file with these bytes.
+fn head_of(bytes: &[u8]) -> &[u8] {
+    &bytes[..bytes.len().min(TAG.len() + DIGEST)]
+}
+
+/// Whether a state's file is whole, as far as this version can tell.
+fn intact(bytes: &[u8]) -> bool {
+    match bytes.strip_prefix(TAG) {
+        Some(rest) => rest
+            .split_first_chunk::<DIGEST>()
+            .is_some_and(|(digest, rest)| digest[..] == *sha256_hex(rest).as_bytes()),
+        None => bytes.starts_with(KIND),
+    }
+}
+
+fn prepare(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path.parent().expect("states have a folder"))?;
     #[cfg(unix)]
     progress::sync_media_directory_entry(path)?;
+    Ok(())
+}
+
+fn store(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    prepare(path)?;
     write_owned_state(path, bytes).map_err(io::Error::other)
 }

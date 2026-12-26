@@ -3232,8 +3232,16 @@ fn desktop_controls_on_the_semantic_backend() {
     inside(&ui, "Cancel");
     inside(&ui, "Replace state");
     assert!(shown(
-        "You’ll lose the state saved 2026-12-22 17:05 in slot 2. You can’t undo this."
+        "This replaces the state saved 2026-12-22 17:05 in slot 2. Undo save state can bring it back until you save there again."
     ));
+    // Nothing can bring back one that only this session has.
+    progress.unkept = true;
+    ui.set_progress(progress.clone());
+    assert!(shown(
+        "You’ll lose the state saved 2026-12-22 17:05 in slot 2, because it couldn’t be written. You can’t undo this. Choose another state slot to keep it."
+    ));
+    progress.unkept = false;
+    ui.set_progress(progress.clone());
     assert_eq!(
         button(&ui, "Replace state").accessible_enabled(),
         Some(false)
@@ -3335,9 +3343,35 @@ fn desktop_controls_on_the_semantic_backend() {
     requested.set(Intent::Quit);
     button(&ui, "Redo load state").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::UndoLoad);
-    ui.set_progress(ProgressView {
+    // The same for a save in the slot.
+    assert!(!undo("Undo save state"));
+    let mut saving = ProgressView {
         undo: false,
+        undo_save: true,
+        slot: 2,
+        status: PointStatus::SlotChanged,
         ..undoing
+    };
+    ui.set_progress(saving.clone());
+    assert!(shown(
+        "Another window changed slot 2, so nothing was undone yet. Check the slot, then choose again."
+    ));
+    assert!(!undo("Redo save state"));
+    button(&ui, "Undo save state").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::UndoSave);
+    saving.redo_save = true;
+    saving.status = PointStatus::SaveUndone;
+    ui.set_progress(saving.clone());
+    assert!(shown(
+        "Slot 2 has its earlier state again. Choose Load state to go there."
+    ));
+    requested.set(Intent::Quit);
+    button(&ui, "Redo save state").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::UndoSave);
+    ui.set_progress(ProgressView {
+        undo_save: false,
+        redo_save: false,
+        ..saving
     });
     let progress = ui.get_progress();
     ui.set_progress(ProgressView {
