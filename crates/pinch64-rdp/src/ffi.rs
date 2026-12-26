@@ -335,6 +335,7 @@ unsafe extern "C" {
     -> i32;
     pub(crate) fn p64_rdp_set_vi_register(rdp: *mut Rdp, reg: u32, value: u32) -> i32;
     pub(crate) fn p64_rdp_set_vi_gamma_dither(rdp: *mut Rdp, enabled: i32);
+    pub(crate) fn p64_rdp_prepare_pipelines(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_rotate_frame_context(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_repeat_scanout(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_scanout(

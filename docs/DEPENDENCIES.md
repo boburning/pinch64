@@ -938,6 +938,27 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   never takes this path. `a_pending_scanout_shows_its_own_field_on_a_busy_host`
   fails without the patch in the mirrored memory mode. Remove the patch when
   upstream keeps the CPU from clearing a mask that a queued copy still needs.
+- **Prepared pipelines.** The pinned renderer compiles the pipelines of its
+  first pass while that pass waits (#11). The
+  [preparation patch](../crates/pinch64-rdp/native/prepared-pipelines.patch)
+  queues those of a native 16-bit pass on the renderer's own compiler worker
+  when a host asks. It drops the ones not yet started when the renderer ends
+  or is rebuilt, and the session asks again for each new renderer. Passes at
+  2x and other framebuffer formats still compile on first use. A frontend's
+  device has no worker and prepares nothing.
+  The patch repeats the programs and specialization constants of the native
+  dispatches. A stale copy changes no picture and fails no test, but loses
+  its head start. On pin updates, compare each copy with its dispatch. Then
+  play one game at 1x in the headless runner, which prepares nothing, and in
+  the player, each with an empty driver cache and the same memory size, on a
+  device that imports RDRAM and compiles specialized rasterizers in the
+  background. Compare the hashes of their `Stalled compile (compute, …)`
+  lines (5 ms or more) up to the first picture. The slowest, the generic
+  rasterizer, should be in the headless log only, and so should depth blend
+  and tile binning if they are slow enough to be logged. The VI's own
+  `extract_vram`, on the line before the first `graphics` one, stays in both.
+  A game that draws before the worker is done also logs prepared pipelines.
+  Remove the patch when upstream can prepare these pipelines itself.
 - **Host readback invalidation.** The pinned Granite allocator ignores the
   result of `vkInvalidateMappedMemoryRanges`. The
   [checked readback patch](../crates/pinch64-rdp/native/checked-readback.patch)

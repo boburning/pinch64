@@ -1090,6 +1090,8 @@ pub struct CartridgeSession {
     pictures: bool,
     #[cfg(feature = "rdp")]
     pending_pictures: bool,
+    #[cfg(feature = "rdp")]
+    prepared_pipelines: bool,
     /// The player's active cheats, never empty.
     cheats: Option<Cheats>,
     /// Whether codes have started in this boot: whether a request boundary
@@ -1229,6 +1231,8 @@ impl CartridgeSession {
             pictures: true,
             #[cfg(feature = "rdp")]
             pending_pictures: false,
+            #[cfg(feature = "rdp")]
+            prepared_pipelines: false,
             cheats: None,
             cheats_started: false,
             gameshark_button: false,
@@ -2634,6 +2638,9 @@ impl CartridgeSession {
         self.render_scale = renderer.rdp().scale();
         self.vi_gamma_dither = renderer.rdp().vi_gamma_dither();
         renderer.set_pending_pictures(self.pending_pictures);
+        if self.prepared_pipelines {
+            renderer.prepare_pipelines();
+        }
         self.renderer = Some(renderer);
         true
     }
@@ -2643,6 +2650,9 @@ impl CartridgeSession {
     fn install_renderer(&mut self, mut renderer: Renderer) {
         renderer.set_vi_gamma_dither(self.vi_gamma_dither);
         renderer.set_pending_pictures(self.pending_pictures);
+        if self.prepared_pipelines {
+            renderer.prepare_pipelines();
+        }
         self.renderer = Some(renderer);
     }
 
@@ -2656,6 +2666,18 @@ impl CartridgeSession {
         self.pending_pictures = on;
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_pending_pictures(on);
+        }
+    }
+
+    /// Start to compile the pipelines that games usually need in the
+    /// background, on this session's renderer and every later one. For a host
+    /// that shows the game in real time, whose first picture otherwise waits
+    /// for them. The guest and the pixels are the same either way. A
+    /// frontend's device allows no worker, so there this changes nothing.
+    pub fn prepare_pipelines(&mut self) {
+        self.prepared_pipelines = true;
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.prepare_pipelines();
         }
     }
 

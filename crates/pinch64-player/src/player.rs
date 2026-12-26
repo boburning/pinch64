@@ -3925,6 +3925,7 @@ impl Active {
             }
         })?;
         session.set_pending_pictures(true);
+        session.prepare_pipelines();
         if !session.attach_renderer(renderer) {
             return Err(failure);
         }

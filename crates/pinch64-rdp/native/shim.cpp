@@ -1164,6 +1164,25 @@ extern "C" void p64_rdp_set_vi_gamma_dither(p64_rdp *rdp, int enabled)
 		rdp->vi_gamma_dither = enabled != 0;
 }
 
+extern "C" int p64_rdp_prepare_pipelines(p64_rdp *rdp)
+{
+	if (!rdp || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		rdp->processor->prepare_pipelines();
+		return P64_RDP_OK;
+	}
+	catch (const std::bad_alloc &)
+	{
+		return P64_RDP_ALLOCATION_FAILED;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
 static int rotate_without_readback(p64_rdp *rdp, bool repeat)
 {
 	if (!rdp || rdp->host_access)

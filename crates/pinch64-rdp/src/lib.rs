@@ -1150,6 +1150,16 @@ impl Rdp {
         self.vi_gamma_dither
     }
 
+    /// Start to compile the pipelines that ordinary draws need, so that the
+    /// first ones find them ready. This changes no result. Call it on a new
+    /// or rebuilt renderer, where it helps most. Upscaled
+    /// passes still compile their own. On a frontend's device, which allows no
+    /// worker, it does nothing.
+    pub fn prepare_pipelines(&mut self) -> Result<(), RdpError> {
+        // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
+        check(unsafe { ffi::p64_rdp_prepare_pipelines(self.raw.as_ptr()) })
+    }
+
     /// Rotate the native frame context after publishing work without a VI field.
     pub fn rotate_frame_context(&mut self) -> Result<(), RdpError> {
         // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
