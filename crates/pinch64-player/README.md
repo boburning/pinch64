@@ -378,7 +378,9 @@ state, as `.png` instead of `.state`. `Player::request_with` takes what the
 window shows; right after a load, a new state takes the picture of the state
 loaded. The state's digest follows the image in the file, so a picture beside
 any other state is not shown. It is read when the game opens and with its
-state. A failed picture never fails the state.
+state. A failed picture never fails the state. The point where a game ended
+last has one too, taken with `Action::Return` and removed with its state.
+`left_off_picture` reads it by the game's digest while no game is open.
 
 [Host storage](../pinch64-host/src/storage.rs) coordinates participating
 local writers. Linux locks the existing destination or uses a directory

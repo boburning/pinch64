@@ -54,6 +54,8 @@ mod shot;
 mod updates;
 mod volume;
 mod window;
+#[cfg(test)]
+pub(crate) use artwork::leave_off;
 use launch::{GameOpen, Launch};
 use progress::Progress;
 use quick::QuickRun;
@@ -209,6 +211,15 @@ fn keeps_screen_on(phase: Phase, held: bool, away: bool, loading: bool) -> bool 
         Phase::Paused => loading,
         _ => false,
     }
+}
+
+/// The game as the window shows it, to keep with a state.
+fn shown_picture(
+    picture: &Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+) -> Option<StatePicture> {
+    let picture = picture.as_ref()?;
+    let rgba = picture.as_bytes().to_vec();
+    StatePicture::new(picture.width(), picture.height(), rgba)
 }
 
 impl Desktop {
@@ -875,11 +886,8 @@ impl Desktop {
 
     /// Request an action with what the window shows.
     fn request_shown(&mut self, action: Action) -> bool {
-        let shown = self.picture.as_ref().and_then(|picture| {
-            let rgba = picture.as_bytes().to_vec();
-            StatePicture::new(picture.width(), picture.height(), rgba)
-        });
-        self.player.request_with(action, shown)
+        self.player
+            .request_with(action, shown_picture(&self.picture))
     }
 
     fn request(&mut self, ui: &AppWindow, intent: Intent) {
@@ -990,9 +998,10 @@ impl Desktop {
             Intent::Advance => self.player.request(Action::Advance),
             Intent::ReviewCard => self.progress.ask(Question::Card, &self.view),
             Intent::Resume if self.can_resume() => self.player.request(Action::Resume),
-            Intent::EndGame if stopped => self
-                .progress
-                .end(&self.view, |action| self.player.request(action)),
+            Intent::EndGame if stopped => self.progress.end(&self.view, |action| {
+                self.player
+                    .request_with(action, shown_picture(&self.picture))
+            }),
             Intent::SaveDetails if stopped && self.view.save_failures().next().is_some() => {
                 self.progress.page = progress::Page::SaveDetails;
                 true
@@ -1109,7 +1118,7 @@ impl Desktop {
                 self.project(ui);
             }
             Pending::None => {
-                self.ending = self.player.request(Action::Return {
+                self.ending = self.request_shown(Action::Return {
                     discard_programming: self.view.room.is_some() && self.gives_up(),
                 });
                 if !self.ending {

@@ -488,7 +488,10 @@ impl Library {
     fn can_add_picture(&mut self, row: usize) -> Option<[u8; 32]> {
         let id = self.game(row).and_then(digest)?;
         if self.selected.as_ref().and_then(digest) != Some(id)
-            || self.pictures.state() != PictureState::None
+            || !matches!(
+                self.pictures.state(),
+                PictureState::None | PictureState::LeftOff
+            )
         {
             return None;
         }
