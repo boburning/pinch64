@@ -2,7 +2,7 @@
 
 import { ActionList, WrappedButton } from "button.slint";
 import { Theme } from "theme.slint";
-import { CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, Screen, StateSlotText, VolumeText } from "screen.slint";
+import { CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, Screen, StateSlotText, TelevisionLines, VolumeText } from "screen.slint";
 
 component MenuButton inherits WrappedButton {
     in property <bool> preferred;
@@ -422,6 +422,15 @@ export component SessionPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.picture-scaling); }
+                }
+                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                    caption: root.screen.lines == TelevisionLines.off ? @tr("Television lines · Off")
+                        : root.screen.lines == TelevisionLines.light ? @tr("Television lines · Light")
+                        : @tr("Television lines · Strong");
+                    enabled: root.idle && root.screen.display-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.picture-lines); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     caption: @tr("Gamepads…");

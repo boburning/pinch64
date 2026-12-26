@@ -6,7 +6,7 @@ import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, Recover
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
-import { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Rewinding, Screen, StateSlotText } from "screen.slint";
+import { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Rewinding, Screen, StateSlotText, TelevisionLines } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
@@ -28,7 +28,7 @@ import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.
 export { ReportAction, ReportStep, ReportView }
 import { RoomAction, RoomBegin, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomSlow, RoomStep } from "room-panel.slint";
 export { RoomAction, RoomBegin, RoomMessages, RoomPanelView, RoomSlow, RoomStep }
-export { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Rewinding, Screen, StateSlotText, SystemColors, Theme }
+export { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Rewinding, Screen, StateSlotText, SystemColors, TelevisionLines, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
@@ -327,6 +327,9 @@ export component AppWindow inherits Window {
     in property <image> dark-wordmark: @image-url("brand/pinch64-flat-dark.svg");
     pure callback fit-mascot(image, int) -> image;
     fit-mascot(original, width) => { return original; }
+    // The gaps between this many lines in a picture this many screen pixels
+    // tall, as an image one pixel wide.
+    pure callback line-gaps(int, int, TelevisionLines) -> image;
     in property <image> mascot: @image-url("brand/mascot-384.png");
     in property <[StandardListViewItem]> members;
     in property <LibraryView> library;
@@ -690,6 +693,12 @@ export component AppWindow inherits Window {
                     source: root.game-image;
                     image-fit: fill;
                     image-rendering: root.screen.sharp ? ImageRendering.pixelated : ImageRendering.smooth;
+                    gaps := Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.line-gaps(round(self.height / 1phx), picture.source-clip-height / picture.fields, root.screen.lines);
+                        image-fit: fill;
+                    }
                 }
                 game-scope := FocusScope {
                     enabled: root.screen.playing && !root.busy && !root.room.menu;

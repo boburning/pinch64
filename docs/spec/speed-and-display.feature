@@ -141,6 +141,18 @@ Feature: Change speed, picture and capture without changing the game
         | Sharp   | kept with hard edges |
 
     @implemented
+    Scenario: Show the lines of a television
+      Given "Television lines" is "Off" by default
+      When I choose "Light" or "Strong"
+      Then the gaps between the game's lines are darker
+
+    @implemented @edge
+    Scenario: The picture is too small for television lines
+      Given "Television lines" is "Strong"
+      When a line of the game has fewer than two screen pixels
+      Then the picture has no gaps
+
+    @implemented
     Scenario: Keep picture choices for one game
       Given I set "Picture settings" to "This game"
       When I choose "Stretch"
@@ -156,7 +168,7 @@ Feature: Change speed, picture and capture without changing the game
 
     @implemented @nfr
     Scenario: Render at the console's resolution
-      When I change size, crop or scaling
+      When I change size, crop, scaling or television lines
       Then the game still renders at fixed native resolution
       And its guest-visible memory, timing and screenshots are unchanged
 

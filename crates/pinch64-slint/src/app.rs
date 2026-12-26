@@ -20,7 +20,10 @@ use slint::{
 
 use crate::input::{Context, Keys, Mods, function_code};
 use crate::startup::Startup;
-use crate::{AppWindow, Intent, PictureScope, PictureSize, Question, Rewinding, Screen, video};
+use crate::{
+    AppWindow, Intent, PictureScope, PictureSize, Question, Rewinding, Screen, TelevisionLines,
+    video,
+};
 
 mod artwork;
 mod away;
@@ -317,6 +320,7 @@ impl Desktop {
             ui.set_settings_warning(ui.global::<crate::PlayerMessages>().get_read_settings());
         }
         brand::connect(ui, launch.brand.as_deref());
+        ui.on_line_gaps(video::line_gaps);
         let weak = || (Rc::downgrade(&desktop), ui.as_weak());
         let (state, window) = weak();
         ui.on_observe(move |devices| {
@@ -941,13 +945,17 @@ impl Desktop {
                 let accepted = self.player.toggle_own_display(&self.profile);
                 self.save_row(intent, accepted)
             }
-            Intent::PictureSize | Intent::PictureCrop | Intent::PictureScaling
+            Intent::PictureSize
+            | Intent::PictureCrop
+            | Intent::PictureScaling
+            | Intent::PictureLines
                 if self.display_editable() =>
             {
                 let display = self.player.display();
                 let next = match intent {
                     Intent::PictureSize => display.next_size(),
                     Intent::PictureCrop => display.next_crop(),
+                    Intent::PictureLines => display.next_lines(),
                     _ => display.toggle_sharp(),
                 };
                 let accepted = self.player.change_display(&self.profile, next);
@@ -1208,6 +1216,7 @@ impl Desktop {
                     | Intent::PictureSize
                     | Intent::PictureCrop
                     | Intent::PictureScaling
+                    | Intent::PictureLines
             );
             match next.edit_result {
                 Some(pinch64_player::EditResult::Failed | pinch64_player::EditResult::Invalid) => {
@@ -1491,6 +1500,11 @@ impl Desktop {
             },
             crop: display.crop.into(),
             sharp: display.sharp,
+            lines: match display.lines {
+                pinch64_player::TelevisionLines::Off => TelevisionLines::Off,
+                pinch64_player::TelevisionLines::Light => TelevisionLines::Light,
+                pinch64_player::TelevisionLines::Strong => TelevisionLines::Strong,
+            },
             display_editable: self.display_editable(),
             speed: view
                 .fast_forward

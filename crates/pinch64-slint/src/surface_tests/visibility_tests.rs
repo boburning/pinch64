@@ -1781,6 +1781,7 @@ fn repeated_speed_changes_stay_on_their_row() {
         Intent::PictureSize,
         Intent::PictureCrop,
         Intent::PictureScaling,
+        Intent::PictureLines,
     ] {
         keystroke(&ui, Key::Tab);
         for _ in 0..2 {
@@ -1803,23 +1804,30 @@ fn repeated_speed_changes_stay_on_their_row() {
         }
     }
     // The last rows in view say each choice.
-    use crate::{PictureScope as Scope, PictureSize as Size};
+    use crate::{PictureScope as Scope, PictureSize as Size, TelevisionLines as Lines};
     let choices = [
         (
-            (true, 4, Size::Whole, Scope::ThisGame),
-            ["Sharp", "4%", "Whole multiple", "This game"],
+            (Lines::Strong, true, 4, Size::Whole, Scope::ThisGame),
+            ["Strong", "Sharp", "4%", "Whole multiple", "This game"],
         ),
         (
-            (false, 0, Size::Fit, Scope::EveryGame),
-            ["Smooth", "Off", "Fit", "Every game"],
+            (Lines::Off, false, 0, Size::Fit, Scope::EveryGame),
+            ["Off", "Smooth", "Off", "Fit", "Every game"],
         ),
         (
-            (false, 0, Size::Stretch, Scope::Unreadable),
-            ["Smooth", "Off", "Stretch", "Couldn’t read this game’s"],
+            (Lines::Light, false, 0, Size::Stretch, Scope::Unreadable),
+            [
+                "Light",
+                "Smooth",
+                "Off",
+                "Stretch",
+                "Couldn’t read this game’s",
+            ],
         ),
     ];
-    for ((sharp, crop, picture_size, picture_scope), values) in choices {
+    for ((lines, sharp, crop, picture_size, picture_scope), values) in choices {
         ui.set_screen(Screen {
+            lines,
             sharp,
             crop,
             picture_size,
@@ -1828,6 +1836,7 @@ fn repeated_speed_changes_stay_on_their_row() {
         });
         draw(&ui);
         let rows = [
+            "Television lines",
             "Picture scaling",
             "Crop edges",
             "Picture size",
@@ -1883,7 +1892,7 @@ fn repeated_speed_changes_stay_on_their_row() {
     draw(&ui);
     // A failed save explains itself at the top of the list, in view.
     keystroke(&ui, Key::Space);
-    assert_eq!(requests.take(), [Intent::PictureScaling]);
+    assert_eq!(requests.take(), [Intent::PictureLines]);
     ui.set_screen(Screen {
         waiting: true,
         speed_editable: false,
@@ -2103,6 +2112,60 @@ fn a_crop_leaves_out_exactly_the_edges() {
                 assert_eq!(pixels[corner], expected, "{crop}% {fields} {corner}");
             }
         }
+    }
+}
+
+#[test]
+fn television_lines_darken_the_gaps_of_the_shown_lines() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.on_line_gaps(crate::video::line_gaps);
+    ui.show().unwrap();
+    let white = slint::Rgba8Pixel::new(255, 255, 255, 255);
+    for (fields, crop, height, tall) in [
+        (1, 0, 960., 4),
+        (2, 0, 960., 4),
+        (1, 4, 880., 4),
+        (1, 0, 460., 0),
+    ] {
+        ui.window().set_size(LogicalSize::new(400., height));
+        let mut picture = slint::SharedPixelBuffer::new(640, 240 * fields);
+        picture.make_mut_slice().fill(white);
+        ui.set_game_image(slint::Image::from_rgba8(picture));
+        let column = |lines| {
+            ui.set_screen(Screen {
+                playing: true,
+                full: true,
+                picture_size: crate::PictureSize::Stretch,
+                crop,
+                lines,
+                ..Default::default()
+            });
+            draw(&ui);
+            let shown = ui.window().take_snapshot().unwrap();
+            let row = shown.width() as usize;
+            let rows = shown.as_slice().chunks(row);
+            rows.map(|row| {
+                assert!(row.iter().all(|&pixel| pixel == row[0]));
+                row[0].r
+            })
+            .collect::<Vec<_>>()
+        };
+        assert!(
+            column(crate::TelevisionLines::Off)
+                .iter()
+                .all(|&v| v == 255)
+        );
+        let strong = column(crate::TelevisionLines::Strong);
+        if tall == 0 {
+            // Too small to show gaps.
+            assert!(strong.iter().all(|&v| v == 255));
+            continue;
+        }
+        for line in strong.chunks(tall) {
+            assert_eq!(line, &strong[..tall], "{fields} {crop}%");
+        }
+        assert!(strong[0] < 140 && strong[1] > 210, "{:?}", &strong[..tall]);
     }
 }
 

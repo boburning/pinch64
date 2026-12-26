@@ -613,6 +613,11 @@ You can see the effect behind the menu.
   Columns can still differ in width, for example with 288-line PAL pictures.
   Without a usable graphics card, or with `SLINT_BACKEND=winit-software`,
   the window always draws hard edges and some lines can be a pixel taller.
+- **Television lines.** **Light** or **Strong** darkens the gaps between the
+  game's lines, as many televisions did, and the whole picture with them.
+  It is **Off** by default. The gaps are most even with Whole multiple. A
+  picture with fewer than two screen pixels for each line, such as one lower
+  than 480 pixels for a 240-line game, shows none.
 
 They are saved in the profile at once and apply to every game. To keep other
 choices for one game, set **Picture settings** to **This game** first. It starts
