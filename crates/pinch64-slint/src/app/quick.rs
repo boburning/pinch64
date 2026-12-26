@@ -248,7 +248,7 @@ impl super::Desktop {
             }
             Plan::Request(run) => (run.first_action(), run),
         };
-        if !self.player.request(action) {
+        if !self.request_shown(action) {
             if save {
                 self.tell(text.get_state_not_saved());
                 return true;
@@ -281,7 +281,7 @@ impl super::Desktop {
         match run.next(View::from(&self.view)) {
             Next::Wait => self.quick = Some(run),
             Next::Load => {
-                if self.player.request(Action::LoadState) {
+                if self.request_shown(Action::LoadState) {
                     self.quick = stage(Stage::Acting);
                 }
             }

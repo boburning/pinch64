@@ -2021,6 +2021,114 @@ fn repeated_setting_changes_stay_on_their_row() {
 }
 
 #[test]
+fn the_page_shows_the_picture_of_the_current_state() {
+    let ui = compact();
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    let page = ProgressView {
+        showing: true,
+        slot: 2,
+        slots: 5,
+        ready: true,
+        ..Default::default()
+    };
+    let picture = || {
+        let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(320, 240);
+        buffer.make_mut_bytes().fill(200);
+        slint::Image::from_rgba8(buffer)
+    };
+    let named = |label: &str| ElementHandle::find_by_accessible_label(&ui, label).next();
+    let list = || {
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll");
+        let list = list.into_iter().next().unwrap();
+        (list.absolute_position().y, list.size().height)
+    };
+    let show = |has_state, question, image| {
+        ui.set_state_picture(image);
+        ui.set_progress(ProgressView {
+            has_state,
+            question,
+            key: "1".into(),
+            ..page.clone()
+        });
+        draw(&ui);
+        draw(&ui);
+    };
+    ui.show().unwrap();
+    // The desktop's own text size and some that a person can choose.
+    for text in [0., 20., 35., 56.] {
+        ui.set_text_size(text);
+        // Too small for the picture, but not for the rest of the panel.
+        ui.window().set_size(LogicalSize::new(1060., 550.));
+        let label = "Picture of the state in slot 2";
+        let pages = [
+            (
+                false,
+                Question::None,
+                slint::Image::default(),
+                Some("Empty"),
+            ),
+            (
+                true,
+                Question::None,
+                slint::Image::default(),
+                Some("No picture"),
+            ),
+            (true, Question::None, picture(), Some(label)),
+            (true, Question::Replace, picture(), Some(label)),
+            (true, Question::Restart, picture(), None),
+        ];
+        let without = pages.clone().map(|(has_state, question, image, shown)| {
+            show(has_state, question, image);
+            assert!(shown.is_none_or(|shown| named(shown).is_none()));
+            list().1
+        });
+        // The picture is above the list and takes nothing from it.
+        for size in [(1060., 690.), (700., 620.)] {
+            ui.window().set_size(LogicalSize::new(size.0, size.1));
+            for (page, before) in pages.iter().zip(without) {
+                let (has_state, question, image, shown) = page.clone();
+                show(has_state, question, image);
+                let (top, height) = list();
+                assert!(height >= before, "{height} {before} {text}");
+                let Some(shown) = shown else {
+                    assert!(named(label).is_none());
+                    continue;
+                };
+                let shown = named(shown).unwrap_or_else(|| panic!("missing {shown}"));
+                assert!(shown.absolute_position().y + shown.size().height <= top);
+                inside(
+                    &ui,
+                    match question {
+                        Question::None => "Back to pause menu",
+                        _ => "Cancel",
+                    },
+                );
+            }
+        }
+    }
+    // A narrow window has no picture, and all of the title's line.
+    ui.set_text_size(0.);
+    for height in [400., 700.] {
+        ui.window().set_size(LogicalSize::new(420., height));
+        for (question, title) in [
+            (Question::None, "Game progress"),
+            (Question::Replace, "Replace state?"),
+        ] {
+            show(true, question, picture());
+            assert!(named("Picture of the state in slot 2").is_none());
+            let title = named(title).unwrap();
+            let bounds = (title.size().width, list().0 - title.absolute_position().y);
+            assert!(bounds.0 >= 350. && bounds.1 <= 40., "{bounds:?}");
+        }
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
 fn a_clicked_gamepad_row_keeps_keyboard_focus_after_it_changes() {
     use slint::platform::{PointerEventButton, WindowEvent};
 

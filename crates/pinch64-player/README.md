@@ -373,6 +373,13 @@ session that has not captured one there. Only a core built from the same
 sources can restore it (D31), and every check for newer progress applies as
 for a state of this session.
 
+A [picture](src/state_picture.rs) of 320 by 240 pixels is stored after its
+state, as `.png` instead of `.state`. `Player::request_with` takes what the
+window shows; right after a load, a new state takes the picture of the state
+loaded. The state's digest follows the image in the file, so a picture beside
+any other state is not shown. It is read when the game opens and with its
+state. A failed picture never fails the state.
+
 [Host storage](../pinch64-host/src/storage.rs) coordinates participating
 local writers. Linux locks the existing destination or uses a directory
 lock for creation. Windows uses `.pinch64-publish.lock` in the destination

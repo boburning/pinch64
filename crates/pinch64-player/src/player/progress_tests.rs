@@ -89,6 +89,7 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         states: Default::default(),
         undo: None,
         undo_load: UndoLoad::Nothing,
+        seen: None,
         left_off,
         rewind: Default::default(),
         state_files,
@@ -1976,7 +1977,7 @@ fn the_newest_of_several_quick_saves_is_kept() {
     active.state_files.finish();
     // Faster than they can be written, so some wait and are replaced.
     for state in states {
-        active.state_files.write(0, state);
+        active.state_files.write(0, state, None);
     }
     drop(active);
     let mut active = boot(&scratch.0, "count.z64", counting_game());
@@ -1998,7 +1999,7 @@ fn waiting_slots_are_written_in_the_order_saved() {
     fs::remove_dir_all(scratch.0.join("states")).unwrap();
     // Slots 5 and 1 wait for slot 4.
     for (slot, state) in states {
-        active.state_files.write(slot, state);
+        active.state_files.write(slot, state, None);
     }
     drop(active);
     let active = boot(&scratch.0, "count.z64", counting_game());
@@ -2059,6 +2060,170 @@ fn each_slot_keeps_its_own_state() {
     assert_eq!(fs::read(file(0)).unwrap(), written[0]);
     assert_eq!(fs::read(file(3)).unwrap(), written[2]);
     assert!(fs::read(file(1)).unwrap() != written[1]);
+}
+
+/// A picture of one color, with lines twice as wide as they are high.
+fn shown(color: [u8; 4]) -> Option<Arc<StatePicture>> {
+    StatePicture::new(640, 240, color.repeat(640 * 240)).map(Arc::new)
+}
+
+#[test]
+fn a_state_keeps_its_own_picture() {
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    let scratch = Scratch::new("state-pictures");
+    let digest = kept_digest();
+    let states = scratch.0.join("states");
+    let png = |slot: &str| states.join(format!("{digest}{slot}.png"));
+    let state = |slot: &str| states.join(format!("{digest}{slot}.state"));
+    // Slots 1 to 3 as a new session finds them.
+    let found = || {
+        let mut active = boot(&scratch.0, "count.z64", counting_game());
+        let pictures = active.state_files.pictures();
+        let colors = [0, 1, 2].map(|slot| {
+            let picture = pictures.get(slot)?;
+            assert_eq!(picture.size(), (320, 240));
+            let color = *picture.rgba().first_chunk::<4>().unwrap();
+            assert_eq!(picture.rgba(), color.repeat(320 * 240));
+            Some(color)
+        });
+        for slot in 0..3 {
+            let loaded = active.load_state(slot);
+            assert_eq!(
+                loaded == StateResult::Loaded,
+                state(["", "-2", "-3"][slot]).exists()
+            );
+        }
+        colors
+    };
+
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let pictures = active.state_files.pictures();
+    for (slot, shown) in [(0, shown(RED)), (1, shown(BLUE)), (2, None)] {
+        step(&mut active);
+        active.see(shown);
+        assert!(active.capture_state(slot) == StateResult::Captured);
+    }
+    active.state_files.finish();
+    // This session has them too.
+    assert!(pictures.get(0).is_some() && pictures.get(1).is_some());
+    assert!(pictures.get(2).is_none() && !png("-3").exists());
+    drop(active);
+    assert_eq!(found(), [Some(RED), Some(BLUE), None]);
+
+    // Another state's picture is not shown, even with its state's name.
+    let (first, second) = (fs::read(png("")).unwrap(), fs::read(png("-2")).unwrap());
+    fs::write(png(""), &second).unwrap();
+    assert_eq!(found(), [None, Some(BLUE), None]);
+    // Neither is a damaged one, a cut one, a huge one or no file at all.
+    let mut damaged = first.clone();
+    damaged[60] ^= 0xff;
+    let cut = [&first[..first.len() / 2], &first[first.len() - 64..]].concat();
+    for bytes in [damaged, cut, vec![0; 2 << 20], Vec::new()] {
+        fs::write(png(""), bytes).unwrap();
+        assert_eq!(found(), [None, Some(BLUE), None]);
+    }
+    fs::remove_file(png("")).unwrap();
+    fs::create_dir(png("")).unwrap();
+    assert_eq!(found(), [None, Some(BLUE), None]);
+
+    // A state saves although its picture can't be written.
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    step(&mut active);
+    step(&mut active);
+    let old = fs::read(state("")).unwrap();
+    active.see(shown(RED));
+    assert!(active.capture_state(0) == StateResult::Captured);
+    // One saved without a picture leaves none of the state it replaced.
+    step(&mut active);
+    assert!(active.capture_state(1) == StateResult::Captured);
+    active.state_files.finish();
+    assert_eq!(active.state_files.failed()[0].load(Ordering::Relaxed), 0);
+    drop(active);
+    assert!(fs::read(state("")).unwrap() != old && !png("-2").exists());
+    fs::remove_dir(png("")).unwrap();
+    assert_eq!(found(), [None, None, None]);
+}
+
+#[test]
+fn a_state_saved_after_a_load_has_the_picture_of_that_point() {
+    let scratch = Scratch::new("picture-after-load");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let pictures = active.state_files.pictures();
+    let saved = |active: &mut Active| {
+        assert_eq!(active.capture_state(1), StateResult::Captured);
+        active.state_files.finish();
+        let picture = pictures.get(1)?;
+        Some(*picture.rgba().first_chunk::<4>().unwrap())
+    };
+    let [red, green, blue] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+    step(&mut active);
+    active.see(shown(red));
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    active.state_files.finish();
+    step(&mut active);
+    active.see(shown(green));
+    // The window shows nothing from a load until the game runs.
+    assert_eq!(active.load_state(0), StateResult::Loaded);
+    assert_eq!(saved(&mut active), Some(red));
+    assert_eq!(active.undo_load(), StateResult::Undone);
+    assert_eq!(saved(&mut active), Some(green));
+    assert_eq!(active.undo_load(), StateResult::Loaded);
+    assert_eq!(saved(&mut active), Some(red));
+    // A game that has run on without a picture has none.
+    step(&mut active);
+    assert_eq!(saved(&mut active), None);
+    active.see(shown(blue));
+    assert_eq!(saved(&mut active), Some(blue));
+}
+
+#[test]
+fn a_waiting_state_keeps_the_picture_of_an_earlier_one_away() {
+    let scratch = Scratch::new("waiting-picture");
+    let mut active = boot(&scratch.0, "count.z64", counting_game());
+    let pictures = active.state_files.pictures();
+    step(&mut active);
+    // Large, so that the writer is busy with it when the next state comes.
+    let large = StatePicture::new(4096, 4096, vec![255; 4096 * 4096 * 4]);
+    active.see(large.map(Arc::new));
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    while active.state_files.waiting() {
+        std::thread::yield_now();
+    }
+    active.seen = None;
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    assert!(active.state_files.waiting());
+    while active.state_files.busy() {
+        assert!(pictures.get(0).is_none());
+    }
+    assert!(pictures.get(0).is_none());
+}
+
+#[test]
+fn a_state_from_another_window_brings_its_picture() {
+    let scratch = Scratch::new("picture-of-another-window");
+    let other = Scratch::new("picture-in-another-window");
+    let [red, blue] = [[255, 0, 0, 255], [0, 0, 255, 255]];
+    let save = |scratch: &Scratch, color| {
+        let mut active = boot(&scratch.0, "count.z64", counting_game());
+        step(&mut active);
+        active.see(shown(color));
+        assert_eq!(active.capture_state(0), StateResult::Captured);
+    };
+    save(&scratch, red);
+    let mut first = boot(&scratch.0, "count.z64", counting_game());
+    let color =
+        |active: &Active| active.state_files.pictures().get(0).unwrap().rgba()[..4].to_vec();
+    assert_eq!(color(&first), red);
+    // The other window has a profile of its own, for its lock on the game.
+    save(&other, blue);
+    for file in fs::read_dir(other.0.join("states")).unwrap() {
+        let file = file.unwrap();
+        let name = scratch.0.join("states").join(file.file_name());
+        fs::copy(file.path(), name).unwrap();
+    }
+    assert_eq!(first.load_state(0), StateResult::Loaded);
+    assert_eq!(color(&first), blue);
 }
 
 /// The SHA-256 that names the counting game's files.

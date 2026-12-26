@@ -13,7 +13,8 @@
 
 use std::{
     collections::VecDeque,
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -34,6 +35,7 @@ use crate::{
     PakChoice, StateResult,
     progress::{self, Progress},
     screenshot::local_time,
+    state_picture::{self, Pictures, StatePicture},
 };
 
 /// The states a game can have.
@@ -45,7 +47,7 @@ const END: &str = "-end.state";
 
 const KIND: &[u8; 6] = b"P64QST";
 const TAG: &[u8; 7] = b"P64QST\x01";
-const DIGEST: usize = 64;
+pub(crate) const DIGEST: usize = 64;
 /// More than any session's state: a full 64DD disk and every Game Boy
 /// cartridge's RAM included.
 const LIMIT: usize = 256 << 20;
@@ -168,6 +170,7 @@ pub(crate) struct StateFiles {
     queue: Arc<Mutex<Queue>>,
     writer: Option<JoinHandle<()>>,
     failed: Arc<Unkept>,
+    pictures: Arc<Pictures>,
     /// The states there were when the game was opened.
     pub(crate) found: Saved,
     /// The slot saved last, or the first one.
@@ -184,15 +187,15 @@ fn failure() -> u32 {
 #[derive(Default)]
 struct Queue {
     /// At most one state for each slot.
-    next: VecDeque<(usize, Arc<State>)>,
+    next: VecDeque<(usize, Arc<State>, Option<Arc<StatePicture>>)>,
     writing: bool,
 }
 
 impl Queue {
     /// In the order saved, so that the newest file is the last save.
-    fn push(&mut self, slot: usize, state: Arc<State>) {
-        self.next.retain(|(waiting, _)| *waiting != slot);
-        self.next.push_back((slot, state));
+    fn push(&mut self, slot: usize, state: Arc<State>, shown: Option<Arc<StatePicture>>) {
+        self.next.retain(|(waiting, ..)| *waiting != slot);
+        self.next.push_back((slot, state, shown));
     }
 }
 
@@ -219,10 +222,15 @@ impl StateFiles {
         });
         // The first of equal times.
         let newest = (0..STATE_SLOTS).rev().max_by_key(|&slot| times[slot]);
+        let pictures = Pictures::default();
+        for (slot, path) in paths.iter().enumerate() {
+            pictures.read(slot, path);
+        }
         Self {
             end: folder.join(format!("{name}{END}")),
             found: times.map(|time| time.map(saved_at)),
             newest: newest.unwrap_or(0),
+            pictures: Arc::new(pictures),
             paths,
             queue: Arc::default(),
             writer: None,
@@ -234,13 +242,20 @@ impl StateFiles {
         self.failed.clone()
     }
 
+    pub(crate) fn pictures(&self) -> Arc<Pictures> {
+        self.pictures.clone()
+    }
+
     pub(crate) fn read(
         &self,
         slot: usize,
         session: &CartridgeSession,
         mounted: Mounted,
     ) -> Result<State, StateResult> {
-        read(&self.paths[slot], session, mounted)
+        let state = read(&self.paths[slot], session, mounted)?;
+        // Another window may have replaced both since the game was opened.
+        self.pictures.read(slot, &self.paths[slot]);
+        Ok(state)
     }
 
     /// Where the game ended last and when, if this session can use it.
@@ -266,20 +281,28 @@ impl StateFiles {
         }
     }
 
-    pub(crate) fn write(&mut self, slot: usize, state: Arc<State>) {
+    /// Write this state, and beside it what the window showed.
+    pub(crate) fn write(
+        &mut self,
+        slot: usize,
+        state: Arc<State>,
+        shown: Option<Arc<StatePicture>>,
+    ) {
         let mut queue = self.queue.lock().unwrap();
-        queue.push(slot, state);
+        // The one there is of the state that this replaces.
+        self.pictures.set(slot, None);
+        queue.push(slot, state, shown);
         if queue.writing {
             return;
         }
         // The last writer has nothing left to do but return.
         let (paths, shared) = (self.paths.clone(), self.queue.clone());
-        let failed = self.failed.clone();
+        let (failed, pictures) = (self.failed.clone(), self.pictures.clone());
         let started = std::thread::Builder::new()
             .name("save state".into())
             .spawn(move || {
                 loop {
-                    let (slot, state) = {
+                    let (slot, state, shown) = {
                         let mut queue = shared.lock().unwrap();
                         let Some(next) = queue.next.pop_front() else {
                             queue.writing = false;
@@ -287,9 +310,28 @@ impl StateFiles {
                         };
                         next
                     };
-                    let written = store(&paths[slot], &state.encode());
-                    if let Err(error) = &written {
-                        report_error!("write save state: {error}");
+                    // A state that can't be written still has its picture
+                    // until the game ends.
+                    let picture = shown.map(StatePicture::small);
+                    {
+                        // Unless a newer state of this slot waits.
+                        let queue = shared.lock().unwrap();
+                        if !queue.next.iter().any(|(waiting, ..)| *waiting == slot) {
+                            pictures.set(slot, picture.clone());
+                        }
+                    }
+                    let bytes = state.encode();
+                    let written = store(&paths[slot], &bytes);
+                    match &written {
+                        Ok(()) => {
+                            let digest = bytes[TAG.len()..].first_chunk().expect("encoded");
+                            let kept =
+                                state_picture::store(&paths[slot], digest, picture.as_deref());
+                            if let Err(error) = kept {
+                                report_error!("write a state's picture: {error}");
+                            }
+                        }
+                        Err(error) => report_error!("write save state: {error}"),
                     }
                     let result = if written.is_err() { failure() } else { 0 };
                     failed[slot].store(result, Ordering::Relaxed);
@@ -306,6 +348,16 @@ impl StateFiles {
                 self.failed[slot].store(failure(), Ordering::Relaxed);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn busy(&self) -> bool {
+        self.queue.lock().unwrap().writing
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> bool {
+        !self.queue.lock().unwrap().next.is_empty()
     }
 
     /// Wait until the newest states are written, or have failed.
@@ -328,6 +380,24 @@ fn read(path: &Path, session: &CartridgeSession, mounted: Mounted) -> Result<Sta
         StateResult::Unreadable
     })?;
     State::decode(&bytes, session, mounted)
+}
+
+/// The digest that the file of a state names, without checking it. None if
+/// it is not a state that this version can read.
+pub(crate) fn digest(path: &Path) -> io::Result<Option<[u8; DIGEST]>> {
+    let mut head = [0; TAG.len() + DIGEST];
+    match fs::metadata(path) {
+        Ok(found) if found.is_file() => {}
+        _ => return Ok(None),
+    }
+    if let Err(error) = fs::File::open(path)?.read_exact(&mut head) {
+        return match error.kind() {
+            io::ErrorKind::UnexpectedEof => Ok(None),
+            _ => Err(error),
+        };
+    }
+    let digest = head.strip_prefix(TAG).and_then(<[u8]>::first_chunk);
+    Ok(digest.copied())
 }
 
 fn forget_ends(folder: &Path) -> io::Result<()> {

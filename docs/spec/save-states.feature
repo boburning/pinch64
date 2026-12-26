@@ -39,6 +39,20 @@ Feature: Save and load the exact point of a game
       When I press F3
       Then the current slot is 1
 
+    @implemented
+    Scenario: See what a slot has
+      Given I saved states in slots 1 and 2
+      When I open "Game progress…" and go through the slots
+      Then each shows a picture of the game when its state was saved
+      And the question before replacing a state shows that state's picture
+
+    @implemented @edge
+    Scenario: A state without a picture
+      Given a state's picture is missing, damaged or of another state
+      When I go to its slot in "Game progress…"
+      Then the page says "No picture"
+      And I can load the state
+
     @implemented @edge
     Scenario: Load an empty slot
       Given slot 2 is empty and current
