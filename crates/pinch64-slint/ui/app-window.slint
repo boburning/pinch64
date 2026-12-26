@@ -695,7 +695,8 @@ export component AppWindow inherits Window {
                     image-rendering: root.screen.sharp ? ImageRendering.pixelated : ImageRendering.smooth;
                     gaps := Image {
                         width: 100%;
-                        height: 100%;
+                        // Whole pixels, or stretching would blur the gaps.
+                        height: round(parent.height / 1phx) * 1phx;
                         source: root.line-gaps(round(self.height / 1phx), picture.source-clip-height / picture.fields, root.screen.lines);
                         image-fit: fill;
                         accessible-role: none;
