@@ -176,6 +176,13 @@ in the profile. It holds file paths, also of patches and cheat files, and the SH
 each game before any patch. Deleting it removes only the list, never saves
 or settings. A list written on another operating system is ignored and replaced by the next game.
 
+If the window has room beside the list, Home shows the picture of the latest
+game: your own, or **Where you left off**, as in the games folder below. Point
+at another game, or move to it with the keyboard or a gamepad, to see its
+picture. A game listed with a patch or a cheat file shows none, and neither
+does an archive with several games. Home reads the pictures again when you
+return from a game or from the games folder.
+
 When a recent game is missing, Home looks for it in your games folder by
 content, in the background. If you renamed the file or moved it within
 that folder, or keep another copy there, the recent game points to that

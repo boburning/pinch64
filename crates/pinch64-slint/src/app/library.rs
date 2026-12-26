@@ -609,6 +609,17 @@ impl Library {
         self.tell(previous, active);
     }
 
+    /// Whether the list on Home should read its picture again. An add can
+    /// end long after the panel was left.
+    pub(super) fn take_added_picture(&mut self) -> bool {
+        self.pictures.take_added()
+    }
+
+    #[cfg(test)]
+    pub(super) fn add_picture(&mut self, game: [u8; 32], source: PathBuf) {
+        self.pictures.add(game, source);
+    }
+
     fn project_picture(&self, ui: &AppWindow) {
         let image = self.pictures.image().cloned().unwrap_or_default();
         if ui.get_library_picture() != image {

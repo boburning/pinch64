@@ -11,7 +11,8 @@ use std::thread::JoinHandle;
 use pinch64_player::{AddOn, Observation, Pending, Phase, Played, Recent};
 use slint::{Model, ModelRc, VecModel};
 
-use crate::{MissingFile, RecentGame};
+use super::artwork::Pictures;
+use crate::{AppWindow, MissingFile, PictureState, RecentGame, RecentPicture};
 
 pub(super) fn file_label(game: &Path) -> String {
     game.file_name()
@@ -110,6 +111,9 @@ pub(super) struct Recents {
     /// thread. One write at a time keeps the order of sessions.
     writing: Option<JoinHandle<()>>,
     rows: Rc<VecModel<RecentGame>>,
+    pictures: Pictures,
+    /// The game whose picture Home shows, if it is not the latest.
+    looked_at: Option<Played>,
 }
 
 impl Recents {
@@ -123,6 +127,7 @@ impl Recents {
             Ok(recent) => (recent, true),
             Err(_) => (Recent::default(), false),
         };
+        let pictures = Pictures::new(profile, wake.clone());
         let mut recents = Self {
             recent,
             missing: Vec::new(),
@@ -133,6 +138,8 @@ impl Recents {
             playing: None,
             writing: None,
             rows: Rc::default(),
+            pictures,
+            looked_at: None,
         };
         recents.look();
         recents
@@ -216,6 +223,11 @@ impl Recents {
             return false;
         }
         self.recent = self.recent.moved(&moves);
+        if let Some(chosen) = &mut self.looked_at
+            && let Some((_, path)) = moves.iter().find(|(game, _)| game == chosen)
+        {
+            chosen.path.clone_from(path);
+        }
         self.missing.retain(|missing| {
             !moves
                 .iter()
@@ -392,6 +404,9 @@ impl Recents {
         // Rebuild every row, so the one that takes focus is created anew
         // even if another player added a game in the meantime.
         self.rows.set_vec(self.rows());
+        // The row that takes this place takes the focus as it is created,
+        // which Slint reports as no change.
+        self.look_at(row.min(self.games().len().saturating_sub(1)));
         true
     }
 
@@ -411,6 +426,53 @@ impl Recents {
             }
         } else {
             self.rows.set_vec(rows);
+        }
+    }
+
+    /// Show the picture of this game, until Home is left.
+    pub(super) fn look_at(&mut self, row: usize) {
+        self.looked_at = self.games().get(row).cloned();
+    }
+
+    pub(super) fn picture_changed(&mut self) {
+        self.pictures.refresh();
+    }
+
+    /// Show one game's picture beside the list. Leaving Home forgets it, so
+    /// the return reads what play or the games folder changed.
+    pub(super) fn project_picture(&mut self, ui: &AppWindow, home: bool) {
+        self.pictures.observe();
+        if !home {
+            self.looked_at = None;
+        }
+        let games = self.recent.games();
+        let row = self
+            .looked_at
+            .as_ref()
+            .and_then(|game| games.iter().position(|other| other == game))
+            .unwrap_or(0);
+        // The pictures belong to an image as it is played. That of a game
+        // with an add-on is not known here, only that of its own file.
+        let game = games
+            .get(row)
+            .filter(|game| home && game.add_on.is_none())
+            .and_then(|game| game.digest);
+        self.pictures.want(game);
+        let state = self.pictures.state();
+        if state == PictureState::Loading {
+            // The last one stays for a moment, with its own name.
+            return;
+        }
+        let shown = self
+            .pictures
+            .image()
+            .map_or_else(RecentPicture::default, |image| RecentPicture {
+                game: self.rows.row_data(row).unwrap_or_default().label,
+                picture: image.clone(),
+                left_off: state == PictureState::LeftOff,
+            });
+        if ui.get_recent_picture() != shown {
+            ui.set_recent_picture(shown);
         }
     }
 
@@ -777,7 +839,10 @@ mod tests {
         assert!(recents.wants_search() && !recents.wants_search());
         assert!(!recents.relocate(profile, |_| None));
         assert!(!recents.relocate(profile, |_| Some(&old)));
+        recents.look_at(1);
         assert!(recents.relocate(profile, find));
+        // The chosen game stays chosen.
+        assert_eq!(recents.looked_at.as_ref(), recents.games().get(1));
         assert!(!recents.relocate(profile, find));
         assert_eq!(
             rows(&recents),

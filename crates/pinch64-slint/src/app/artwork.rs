@@ -67,6 +67,8 @@ pub(super) struct Pictures {
     /// The answer for the current selection. Some(None) means we know
     /// the game has no picture. None means we haven't heard back yet.
     known: Option<Option<(Image, PictureState)>>,
+    /// Whether a picture was added since that was asked last.
+    added: bool,
 }
 
 /// What a game has to show.
@@ -101,7 +103,19 @@ impl Pictures {
             adds: Vec::new(),
             wanted: None,
             known: None,
+            added: false,
         }
+    }
+
+    /// Read the picture again, because its file changed.
+    pub(super) fn refresh(&mut self) {
+        self.load = None;
+        self.known = None;
+    }
+
+    /// True once after pictures were added.
+    pub(super) fn take_added(&mut self) -> bool {
+        std::mem::take(&mut self.added)
     }
 
     /// Show the picture of this game, once it is read.
@@ -199,7 +213,10 @@ impl Pictures {
             };
             self.adds.remove(index);
             match answer.unwrap_or(Err(ArtworkError::Source)) {
-                Ok(artwork) => self.learn(game, Some(&Found::Added(artwork))),
+                Ok(artwork) => {
+                    self.added = true;
+                    self.learn(game, Some(&Found::Added(artwork)));
+                }
                 Err(error) => failed.push((game, error)),
             }
         }
