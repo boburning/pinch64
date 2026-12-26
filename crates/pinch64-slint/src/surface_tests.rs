@@ -2359,6 +2359,41 @@ fn opening_transfers_focus_to_the_game() {
 }
 
 #[test]
+fn automatic_resume_restores_game_focus_after_window_activation() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    let playing = Screen {
+        playing: true,
+        ..Default::default()
+    };
+    ui.set_screen(playing.clone());
+    ui.show().unwrap();
+    window_activation(&ui, true);
+    ui.invoke_focus_game();
+    assert!(ui.get_game_focused());
+
+    window_activation(&ui, false);
+    assert!(!ui.get_game_focused());
+    // Away keeps the menu hidden. The window regains focus before
+    // the worker has resumed and enabled the game's controls.
+    ui.set_screen(Screen {
+        paused: true,
+        quick: true,
+        waiting: true,
+        ..Default::default()
+    });
+    window_activation(&ui, true);
+    assert!(!ui.get_game_focused());
+
+    ui.set_screen(playing);
+    ui.invoke_focus_game();
+    assert!(ui.get_game_focused());
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    assert!(ui.get_game_focused());
+    ui.hide().unwrap();
+}
+
+#[test]
 fn resuming_retires_the_preferred_pause_action() {
     use slint::platform::{Key, WindowEvent};
 
