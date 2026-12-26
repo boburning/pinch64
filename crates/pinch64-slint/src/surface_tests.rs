@@ -61,7 +61,7 @@ fn report_controls(ui: &AppWindow) {
         ui.set_report(ReportView {
             step,
             content: "{}".into(),
-            return_focus: false,
+            ..Default::default()
         });
         inside(ui, "Close report");
         inside(ui, "Save report…");
@@ -1189,7 +1189,7 @@ fn gamepad_shortcuts(ui: &AppWindow) {
     ]
     .into();
     let mut sources = (0..14).collect::<Vec<i32>>();
-    sources.extend([16, 2, 9, 8, 15, 14, 1]);
+    sources.extend([16, 2, 9, 8, 15, 14, 1, 6]);
     let controls = GamepadView {
         showing: true,
         key: key.clone(),
@@ -1217,6 +1217,11 @@ fn gamepad_shortcuts(ui: &AppWindow) {
         ..controls.clone()
     });
     button(ui, "Next state slot · Back + Left face button");
+    ui.set_gamepads(GamepadView {
+        commands: commands(GamepadAction::Choose, &[21]),
+        ..controls.clone()
+    });
+    button(ui, "Rewind · Back + D-pad left");
     let mut used = vec![-1; 17];
     used[16] = 14;
     used[15] = 18;
@@ -1244,6 +1249,47 @@ fn gamepad_shortcuts(ui: &AppWindow) {
             .next()
             .is_some()
     );
+    // A game's own buttons make the warning about the shared ones moot.
+    for own in [false, true] {
+        ui.set_gamepads(GamepadView {
+            pad_warning: true,
+            own_buttons: own,
+            own_buttons_unreadable: !own,
+            commands: commands(GamepadAction::ButtonScope, &[0]),
+            ..controls.clone()
+        });
+        let shown = |text| {
+            ElementHandle::find_by_accessible_label(ui, text)
+                .next()
+                .is_some()
+        };
+        button(
+            ui,
+            if own {
+                "Buttons · This game"
+            } else {
+                "Buttons · Every game"
+            },
+        );
+        let warning = "Using default buttons. Check gamepads.bin in the profile folder.";
+        assert_eq!(shown(warning), !own);
+        let unreadable = "Couldn’t read this game’s own buttons. Using the ones for every game. Check gamepads-….bin in the profile folder.";
+        assert_eq!(shown(unreadable), !own);
+        // A room has no controls page, so its overview says it.
+        for playing in [true, false] {
+            let room = ui.get_room();
+            ui.set_room(crate::RoomPanelView {
+                playing,
+                ..room.clone()
+            });
+            ui.set_gamepads(GamepadView {
+                page: GamepadPage::Assignments,
+                ..ui.get_gamepads()
+            });
+            assert_eq!(shown(unreadable), playing && !own);
+            ui.set_room(room);
+        }
+    }
     // An unreadable speed.bin is reported on controller 1's page.
     ui.set_gamepads(GamepadView {
         speed_warning: true,
@@ -1260,7 +1306,7 @@ fn gamepad_shortcuts(ui: &AppWindow) {
     ui.set_gamepads(GamepadView::default());
 }
 
-// Toggle buttons read as hold or toggle per N64 button, with a summary on
+// Each N64 button reads as hold, toggles or repeats, with a summary on
 // the controls page.
 fn gamepad_toggles(ui: &AppWindow) {
     // Rows scrolled out of view are not found.
@@ -1279,9 +1325,9 @@ fn gamepad_toggles(ui: &AppWindow) {
         GamepadDevice::default(),
     ]
     .into();
-    let mut toggled = vec![false; 14];
-    toggled[0] = true;
-    toggled[2] = true;
+    let mut modes = vec![PressMode::Hold; 14];
+    modes[0] = PressMode::Repeat;
+    modes[2] = PressMode::Toggle;
     let controls = GamepadView {
         showing: true,
         key: key.clone(),
@@ -1291,18 +1337,18 @@ fn gamepad_toggles(ui: &AppWindow) {
         selected: -1,
         reconnect: -1,
         devices,
-        toggled: ModelRc::new(VecModel::from(toggled)),
-        toggle_count: 2,
+        press_modes: ModelRc::new(VecModel::from(modes)),
+        assisted_count: 2,
         commands: ModelRc::new(VecModel::from(vec![command(GamepadAction::OpenToggles, 1)])),
         ..Default::default()
     };
     ui.set_gamepads(controls.clone());
-    button(ui, "Toggle buttons · 2 buttons");
+    button(ui, "Toggle and repeat buttons · 2 buttons");
     ui.set_gamepads(GamepadView {
-        toggle_count: 0,
+        assisted_count: 0,
         ..controls.clone()
     });
-    button(ui, "Toggle buttons · None");
+    button(ui, "Toggle and repeat buttons · None");
     let page = GamepadView {
         page: GamepadPage::Toggles,
         commands: ModelRc::new(VecModel::from(vec![
@@ -1315,13 +1361,13 @@ fn gamepad_toggles(ui: &AppWindow) {
         ..controls.clone()
     };
     ui.set_gamepads(page.clone());
-    button(ui, "N64 A · Toggles");
+    button(ui, "N64 A · Repeats");
     button(ui, "N64 B · Hold");
     button(ui, "N64 Z · Toggles");
-    button(ui, "Hold every button again");
+    button(ui, "Make every button ordinary again");
     for text in [
-        "A toggle button stays pressed after one press and lets go on the next, so you don’t have to hold it. This applies to controller 2. Pausing or leaving the game picture lets go of every toggle.",
-        "Toggle buttons saved.",
+        "Choose a button to change how it works. This applies to controller 2. A button that toggles stays pressed after one press and lets go on the next. A button that repeats is pressed again and again while you hold it, but not while you play with another player. Pausing or leaving the game picture lets go of every toggle.",
+        "Toggle and repeat buttons saved.",
     ] {
         assert!(
             ElementHandle::find_by_accessible_label(ui, text)
@@ -1339,7 +1385,7 @@ fn gamepad_toggles(ui: &AppWindow) {
     assert!(
         ElementHandle::find_by_accessible_label(
             ui,
-            "A toggle button stays pressed after one press and lets go on the next, so you don’t have to hold it. This applies to the keyboard and gamepad on controller 1. Pausing or leaving the game picture lets go of every toggle."
+            "Choose a button to change how it works. This applies to the keyboard and gamepad on controller 1. A button that toggles stays pressed after one press and lets go on the next. A button that repeats is pressed again and again while you hold it, but not while you play with another player. Pausing or leaving the game picture lets go of every toggle."
         )
         .next()
         .is_some()
@@ -1358,7 +1404,7 @@ fn gamepad_toggles(ui: &AppWindow) {
     assert!(
         ElementHandle::find_by_accessible_label(
             ui,
-            "Using no toggle buttons. Check toggles.bin in the profile folder."
+            "Using no toggle or repeat buttons. Check toggles.bin in the profile folder."
         )
         .next()
         .is_some()
@@ -2272,6 +2318,18 @@ fn opening_transfers_focus_to_the_game() {
                 });
                 assert!(seen.take().is_empty());
                 assert_eq!(tap(Key::Escape), [Intent::CancelOpen]);
+                // Only Back on a gamepad cancels too, not the button that
+                // may have opened the game.
+                use pinch64_player::MenuCommand::{Activate, ScrollDown, TogglePause};
+                use pinch64_player::{Pending, Phase};
+                let pad = |command| {
+                    let opening = (Phase::Home, Pending::Opening);
+                    app::menu::navigate(&ui, opening.0, opening.1, vec![command]);
+                    seen.take()
+                };
+                assert_eq!(pad(Activate), []);
+                assert_eq!(pad(ScrollDown), []);
+                assert_eq!(pad(TogglePause), [Intent::CancelOpen]);
             }
             // The game can finish opening before cancellation takes effect.
             ui.set_screen(Screen {
@@ -2614,7 +2672,7 @@ fn quick_state_keys_and_notice() {
     guide.keys = slint::ModelRc::new(slint::VecModel::from(
         std::iter::repeat_n("", 18)
             .chain([
-                "<", "Tab", "F8", "F2", "F1", "F9", "F10", "F11", "F7", "F3", "F4", "F5", "F6",
+                "<", "Tab", "F8", "F2", "F1", "F9", "F10", "F11", "F7", "F3", "F4", "F5", "F6", "`",
             ])
             .map(slint::SharedString::from)
             .collect::<Vec<_>>(),
@@ -2630,6 +2688,7 @@ fn quick_state_keys_and_notice() {
         "F11 or Alt+Enter switches fullscreen.",
         "Hold Left with the stick keys to tilt the stick only half way, for example to walk.",
         "Hold Tab to fast-forward or F8 for slow motion. Press Shift with either key to toggle it.",
+        "Hold ` to go back through the last 30 seconds. Turn on Rewind in the pause menu first. It uses up to about 400 MB of memory. It never goes back past a save the game has made.",
         "Hold F7 as the GameShark button. Only cheats made for that button use it.",
     ] {
         assert!(shown(&ui, line), "{line}");
@@ -2812,7 +2871,7 @@ fn desktop_controls_on_the_semantic_backend() {
     // and the file stays as it was.
     let toggles = profile.join("toggles.bin");
     std::fs::create_dir_all(&profile).unwrap();
-    std::fs::write(&toggles, b"P64TGL\x02").unwrap();
+    std::fs::write(&toggles, b"P64TGL\x03").unwrap();
     let ui = AppWindow::new().unwrap();
     let app = app::Desktop::connect(
         &ui,
@@ -2829,7 +2888,7 @@ fn desktop_controls_on_the_semantic_backend() {
     .unwrap();
     assert!(ui.get_settings_warning().contains("could not be read"));
     app::Desktop::finish(app).unwrap();
-    assert_eq!(std::fs::read(&toggles).unwrap(), b"P64TGL\x02");
+    assert_eq!(std::fs::read(&toggles).unwrap(), b"P64TGL\x03");
     std::fs::remove_file(&toggles).unwrap();
 
     // So does an unreadable speed file, which also can't be edited.
@@ -4381,4 +4440,130 @@ fn update_row_on_home() {
         count("0.1.0-preview.15 is out. You have 0.1.0-preview.14."),
         1
     );
+}
+
+#[test]
+fn open_with_row_on_home() {
+    i_slint_backend_testing::init_no_event_loop();
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    let home = |home| Screen {
+        home,
+        ..Default::default()
+    };
+    ui.set_screen(home(true));
+    let pressed = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = pressed.clone();
+    ui.on_change_open_with(move || count.set(count.get() + 1));
+    ui.show().unwrap();
+    settle();
+    let shown = |text: &str| ElementHandle::find_by_accessible_label(&ui, text).count();
+    let open = "Open N64 files with Pinch64";
+    let stop = "Stop opening N64 files with Pinch64";
+    // Systems without it don't show it.
+    assert_eq!(shown(open), 0);
+    let failed = "Couldn’t change which applications open N64 files. Check the folder /apps";
+    for (state, step, caption, text) in [
+        (OpenWithState::Nowhere, OpenWithStep::Idle, open, ""),
+        (
+            OpenWithState::Nowhere,
+            OpenWithStep::Working,
+            "Changing how N64 files open…",
+            "",
+        ),
+        (
+            OpenWithState::This,
+            OpenWithStep::Opens,
+            stop,
+            "Your file manager now opens N64 files (.z64, .n64 and .v64) with Pinch64.",
+        ),
+        (
+            OpenWithState::This,
+            OpenWithStep::Offered,
+            stop,
+            "Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). Another application still opens them by default.",
+        ),
+        (
+            OpenWithState::This,
+            OpenWithStep::Unchosen,
+            stop,
+            "Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). To open them with a double-click, choose Pinch64 there as the app to always use.",
+        ),
+        (
+            OpenWithState::Nowhere,
+            OpenWithStep::Removed,
+            open,
+            "Your file manager no longer lists Pinch64 for N64 files.",
+        ),
+        (
+            OpenWithState::Nowhere,
+            OpenWithStep::NoTools,
+            open,
+            "Nothing was changed, because system tools are missing. Install desktop-file-utils and GLib’s gio command, then try again.",
+        ),
+        (
+            OpenWithState::Nowhere,
+            OpenWithStep::DefaultNotKept,
+            open,
+            "Pinch64 wasn’t added, because the application that opens N64 files now wouldn’t have stayed the default.",
+        ),
+        (
+            OpenWithState::Nowhere,
+            OpenWithStep::Refused,
+            open,
+            "Your desktop doesn’t accept Pinch64 for N64 files. This can come from removing it from “Open with” before.",
+        ),
+        (
+            OpenWithState::Other,
+            OpenWithStep::Changed,
+            "Open N64 files with this Pinch64",
+            "Nothing was changed. Another Pinch64 window changed this in the meantime, so check the button and choose again if you like.",
+        ),
+        (
+            OpenWithState::Other,
+            OpenWithStep::Failed,
+            "Open N64 files with this Pinch64",
+            failed,
+        ),
+    ] {
+        ui.set_open_with(OpenWithView {
+            state,
+            step,
+            folder: "/apps".into(),
+        });
+        settle();
+        pressed.set(0);
+        let row = button(&ui, caption);
+        // A second voice beside the announcement.
+        assert_eq!(row.accessible_description().unwrap(), "");
+        row.invoke_accessible_default_action();
+        assert_eq!(pressed.get(), 1, "{caption}");
+        if !text.is_empty() {
+            // The line and its announcement.
+            assert_eq!(shown(text), 2, "{text}");
+        }
+    }
+    // Where there is no folder to look at.
+    ui.set_open_with(OpenWithView {
+        state: OpenWithState::Other,
+        step: OpenWithStep::Failed,
+        ..Default::default()
+    });
+    settle();
+    let later = "Couldn’t change which applications open N64 files. Try again later.";
+    assert_eq!(shown(later), 2);
+    ui.set_open_with(OpenWithView {
+        state: OpenWithState::Other,
+        step: OpenWithStep::Failed,
+        folder: "/apps".into(),
+    });
+    // It stays on Home after a game, but isn't said again.
+    ui.set_screen(home(false));
+    settle();
+    assert_eq!(shown(failed), 0);
+    ui.set_screen(home(true));
+    settle();
+    assert_eq!(shown(failed), 1);
 }

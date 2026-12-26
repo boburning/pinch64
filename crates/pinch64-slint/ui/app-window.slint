@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { Announcement } from "announcement.slint";
-import { ActionList, Activation, Button, WrappedButton } from "button.slint";
+import { ActionList, ActionViewport, Activation, Button, WrappedButton } from "button.slint";
 import { RecoveryFeedback, RecoveryMedia, RecoveryPanel, RecoveryStatus, RecoveryText, RecoveryView } from "recovery-panel.slint";
 export { RecoveryMedia, RecoveryStatus, RecoveryView }
 import { ArchivePicker } from "archive-picker.slint";
 import { SystemColors, Theme } from "theme.slint";
-import { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, StateSlotText } from "screen.slint";
+import { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Rewinding, Screen, StateSlotText, TelevisionLines } from "screen.slint";
 export { CardReceipt, CardStatus } from "card-receipt.slint";
 import { LibraryAction, LibraryPanel, LibraryStatus, LibraryView, PictureState } from "library-panel.slint";
 export { LibraryAction, LibraryStatus, LibraryView, PictureState }
+import { FolderAction, FolderPanel, FolderStatus, FolderView } from "folder-panel.slint";
+export { FolderAction, FolderStatus, FolderView }
 import { PakPanel } from "pak-panel.slint";
 import { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
 export { Directory, PakFeedback, PakView, SetupAction, SetupCheat, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
@@ -18,13 +20,15 @@ import { SaveDetails, SaveMessages } from "save-details.slint";
 export { SaveMessages }
 import { ControlsPanel, KeyboardAction, KeyboardPanel, KeyboardStatus, KeyboardView } from "keyboard-panel.slint";
 export { KeyboardAction, KeyboardStatus, KeyboardView }
-import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel, GamepadStatus, GamepadView } from "gamepad-panel.slint";
-export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
+import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel, GamepadStatus, GamepadView, PressMode } from "gamepad-panel.slint";
+export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView, PressMode }
+import { Typing, TypingPanel } from "typing.slint";
+export { Typing }
 import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
 export { ReportAction, ReportStep, ReportView }
 import { RoomAction, RoomBegin, RoomMenu, RoomMessages, RoomPanel, RoomPanelView, RoomSlow, RoomStep } from "room-panel.slint";
 export { RoomAction, RoomBegin, RoomMessages, RoomPanelView, RoomSlow, RoomStep }
-export { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Screen, StateSlotText, SystemColors, Theme }
+export { CardWarning, CopyResult, CopyStatus, Intent, MissingFile, PictureScope, PictureSize, PointStatus, ProgressView, Question, RecentGame, Rewinding, Screen, StateSlotText, SystemColors, TelevisionLines, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
@@ -32,6 +36,7 @@ export global PlayerMessages {
     out property <string> paused-title: @tr("Open a game paused");
     out property <string> buffered-title: @tr("Open homebrew with buffered EEPROM");
     out property <string> report-title: @tr("Save diagnostics");
+    out property <string> report-folder-title: @tr("Choose a folder for the report");
     out property <string> report-filter: @tr("JSON files");
     out property <string> game-filter: @tr("Cartridge images, ZIP and 7z files");
     out property <string> all-files: @tr("All files");
@@ -107,6 +112,9 @@ export global PlayerMessages {
     out property <string> project-title: @tr("Export saves for Project64");
     out property <string> retroarch-title: @tr("Export saves for RetroArch");
     out property <string> library-title: @tr("Choose your games folder");
+    out property <string> home-folder: @tr("Home folder");
+    out property <string> whole-computer: @tr("This computer");
+    pure public function folder-row(name: string) -> string { return @tr("{} (folder)", name); }
     out property <string> picture-title: @tr("Choose a picture for this game");
     out property <string> picture-files: @tr("PNG and JPEG pictures");
     pure public function missing-game(name: string) -> string { return @tr("{} (not found)", name); }
@@ -153,6 +161,60 @@ export struct UpdateView {
     own: string,
     // The newest release's page, if it is worth a visit.
     page: string,
+}
+
+/// A row on Home with what came of it below.
+component AnsweredRow inherits VerticalLayout {
+    in property <string> caption;
+    in property <bool> enabled;
+    in property <string> answer;
+    in property <bool> failed;
+    /// The answer has just come. The row can be the last one in sight.
+    in-out property <bool> fresh;
+    in property <ActionViewport> viewport;
+    callback reveal(length, length);
+    callback clicked();
+    row := WrappedButton {
+        viewport: root.viewport;
+        reveal(position, size) => { root.reveal(position, size); }
+        caption: root.caption;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    if root.answer != "" : Text {
+        horizontal-alignment: Theme.reading;
+        text: root.answer;
+        color: root.failed ? Theme.error : Theme.secondary;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-label: self.text;
+        // Once it has its place.
+        Timer {
+            interval: 1ms;
+            running: root.fresh;
+            triggered => {
+                root.fresh = false;
+                // Not from elsewhere on a long page. The start of the row
+                // stays where it was, also when its caption wraps anew.
+                let top = row.absolute-position.y - root.viewport.top;
+                if (top > -1px && top < root.viewport.height) {
+                    root.reveal(parent.absolute-position.y, parent.height);
+                }
+            }
+        }
+    }
+}
+
+/// Which copy of Pinch64 the file manager has for N64 files.
+export enum OpenWithState { unavailable, nowhere, this, other }
+/// How the last change went. With `offered`, another application stays the
+/// default. With `unchosen`, there is none yet.
+export enum OpenWithStep { idle, working, opens, offered, unchosen, removed, no-tools, default-not-kept, refused, changed, failed }
+export struct OpenWithView {
+    state: OpenWithState,
+    step: OpenWithStep,
+    /// Where the system keeps the entry.
+    folder: string,
 }
 
 export component AppWindow inherits Window {
@@ -215,10 +277,17 @@ export component AppWindow inherits Window {
     // focus is, but not over a game or again after it. A description of the button would
     // make Orca say it twice and is silent in NVDA when it changes.
     private property <string> update-news;
-    changed update-text => { root.update-news = root.at-home ? root.update-text : ""; }
+    private property <bool> update-fresh;
+    changed update-text => {
+        root.update-news = root.at-home ? root.update-text : "";
+        root.update-fresh = root.update-news != "";
+    }
     changed at-home => {
         root.page-unopened = false;
         root.update-news = "";
+        root.update-fresh = false;
+        root.open-with-news = "";
+        root.open-with-fresh = false;
     }
     private property <string> update-text: root.page-unopened ? @tr("Couldn’t open your browser. The page is {}", root.updates.page)
         : root.updates.step == UpdateStep.newest ? @tr("You have the newest release, {}.", root.updates.newest)
@@ -226,12 +295,41 @@ export component AppWindow inherits Window {
         : root.updates.step == UpdateStep.unpublished ? @tr("The newest release is {}. This Pinch64 isn’t one of the published builds.", root.updates.newest)
         : root.updates.step == UpdateStep.failed ? @tr("Couldn’t get an answer from GitHub. Check your internet connection, or try again later.")
         : "";
+    in property <OpenWithView> open-with;
+    callback change-open-with();
+    // Said like the answer about updates.
+    private property <string> open-with-news;
+    private property <bool> open-with-fresh;
+    changed open-with-text => {
+        root.open-with-news = root.at-home ? root.open-with-text : "";
+        root.open-with-fresh = root.open-with-news != "";
+    }
+    private property <bool> open-with-failed: root.open-with.step == OpenWithStep.no-tools
+        || root.open-with.step == OpenWithStep.default-not-kept || root.open-with.step == OpenWithStep.refused
+        || root.open-with.step == OpenWithStep.changed || root.open-with.step == OpenWithStep.failed;
+    private property <string> open-with-text: root.open-with.step == OpenWithStep.opens
+            ? @tr("Your file manager now opens N64 files (.z64, .n64 and .v64) with Pinch64.")
+        : root.open-with.step == OpenWithStep.offered
+            ? @tr("Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). Another application still opens them by default.")
+        : root.open-with.step == OpenWithStep.unchosen
+            ? @tr("Your file manager now lists Pinch64 under “Open with” for N64 files (.z64, .n64 and .v64). To open them with a double-click, choose Pinch64 there as the app to always use.")
+        : root.open-with.step == OpenWithStep.removed ? @tr("Your file manager no longer lists Pinch64 for N64 files.")
+        : root.open-with.step == OpenWithStep.no-tools ? @tr("Nothing was changed, because system tools are missing. Install desktop-file-utils and GLib’s gio command, then try again.")
+        : root.open-with.step == OpenWithStep.default-not-kept ? @tr("Pinch64 wasn’t added, because the application that opens N64 files now wouldn’t have stayed the default.")
+        : root.open-with.step == OpenWithStep.changed ? @tr("Nothing was changed. Another Pinch64 window changed this in the meantime, so check the button and choose again if you like.")
+        : root.open-with.step == OpenWithStep.refused ? @tr("Your desktop doesn’t accept Pinch64 for N64 files. This can come from removing it from “Open with” before.")
+        : root.open-with.step == OpenWithStep.failed && root.open-with.folder == "" ? @tr("Couldn’t change which applications open N64 files. Try again later.")
+        : root.open-with.step == OpenWithStep.failed ? @tr("Couldn’t change which applications open N64 files. Check the folder {}", root.open-with.folder)
+        : "";
     in property <image> game-image;
     in property <image> app-icon: @image-url("brand/pinch64-256.png");
     in property <image> light-wordmark: @image-url("brand/pinch64-flat.svg");
     in property <image> dark-wordmark: @image-url("brand/pinch64-flat-dark.svg");
     pure callback fit-mascot(image, int) -> image;
     fit-mascot(original, width) => { return original; }
+    // The gaps between this many lines in a picture this many screen pixels
+    // tall, as an image one pixel wide.
+    pure callback line-gaps(int, int, TelevisionLines) -> image;
     in property <image> mascot: @image-url("brand/mascot-384.png");
     in property <[StandardListViewItem]> members;
     in property <LibraryView> library;
@@ -240,6 +338,16 @@ export component AppWindow inherits Window {
     callback library-action(LibraryAction, int, string);
     callback library-selected(int, string);
     callback library-search(string);
+    // Choosing a file or folder without the system's window.
+    in property <FolderView> folders;
+    in property <[StandardListViewItem]> folder-rows;
+    callback folder-action(FolderAction, int, string);
+    // The key that is being pressed stands for a gamepad's button.
+    in-out property <bool> by-gamepad <=> Typing.by-gamepad;
+    out property <bool> typing: Typing.open && root.text-page && !root.screen.modal && !root.folders.showing;
+    // The page with the text field can go away while the keyboard is open.
+    private property <bool> text-page: root.library.showing || root.configuring || root.setting-room;
+    changed text-page => { if (!root.text-page) { Typing.open = false; } }
     // Newest first. Opening one is like choosing its file again.
     in property <[RecentGame]> recent-games;
     // After Forget, the row to focus, or -2 for Open game, which also takes
@@ -284,6 +392,12 @@ export component AppWindow inherits Window {
         : @tr("Frame advance: {n} field." | "Frame advance: {n} fields." % root.screen.held-fields) + " " + root.advance-steps;
     private property <string> advance-steps: @tr("{} steps, Esc pauses.", root.advance-key);
 
+    private property <string> rewind-text: root.screen.rewinding == Rewinding.off ? @tr("Rewind is off. Turn it on in the pause menu.")
+        : root.screen.rewinding == Rewinding.progress ? root.join(root.rewound-text, @tr("Can’t go back past the last save or Pak change."))
+        : root.screen.rewinding == Rewinding.failed ? root.join(root.rewound-text, @tr("Couldn’t go back further."))
+        : root.screen.rewinding == Rewinding.oldest ? root.join(root.rewound-text, @tr("This is as far back as it goes."))
+        : root.rewound-text;
+    private property <string> rewound-text: @tr("Rewind {} s.", root.screen.rewound);
     private property <string> copied-text: screen.copied-folder == "" ? ""
         : @tr("Session ended. Copied N64 saves to {}. Game Boy saves stay in the profile. Reopening the game uses profile saves.", screen.copied-folder);
     private property <string> launcher-hint: @tr("To return to your launcher, press the bottom face button on a gamepad or close this window.");
@@ -319,6 +433,18 @@ export component AppWindow inherits Window {
                 root.move-focus(event.text == Key.DownArrow);
                 return accept;
             }
+            if (root.folders.showing) {
+                if (event.text == Key.Escape && !event.repeat) {
+                    root.folder-action(FolderAction.back, 0, root.folders.key);
+                    return accept;
+                }
+                if ((event.text == Key.DownArrow || event.text == Key.UpArrow)
+                    && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
+                    root.move-focus(event.text == Key.DownArrow);
+                    return accept;
+                }
+                return reject;
+            }
             // Holding a key goes on turning the volume up or down.
             if (root.screen.modal || (event.repeat && event.text != root.hotkeys[8] && event.text != root.hotkeys[9])) {
                 return reject;
@@ -341,6 +467,12 @@ export component AppWindow inherits Window {
             if (root.library.showing) {
                 if (event.text == Key.Escape) {
                     root.library-action(LibraryAction.back, 0, root.library.key);
+                    return accept;
+                }
+                // The list takes these first.
+                if ((event.text == Key.DownArrow || event.text == Key.UpArrow)
+                    && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta) {
+                    root.move-focus(event.text == Key.DownArrow);
                     return accept;
                 }
                 return reject;
@@ -561,6 +693,14 @@ export component AppWindow inherits Window {
                     source: root.game-image;
                     image-fit: fill;
                     image-rendering: root.screen.sharp ? ImageRendering.pixelated : ImageRendering.smooth;
+                    gaps := Image {
+                        width: 100%;
+                        // Whole pixels, or stretching would blur the gaps.
+                        height: round(parent.height / 1phx) * 1phx;
+                        source: root.line-gaps(round(self.height / 1phx), picture.source-clip-height / picture.fields, root.screen.lines);
+                        image-fit: fill;
+                        accessible-role: none;
+                    }
                 }
                 game-scope := FocusScope {
                     enabled: root.screen.playing && !root.busy && !root.room.menu;
@@ -587,7 +727,7 @@ export component AppWindow inherits Window {
                         accessible-label: self.text;
                     }
                 }
-                if (root.screen.playing || root.screen.quick) && (root.screen.fast-forward || root.screen.slow-motion || root.screen.notice != "" || root.room.waiting) : Rectangle {
+                if (root.screen.playing || root.screen.quick) && (root.screen.fast-forward || root.screen.slow-motion || root.screen.rewinding != Rewinding.no || root.screen.notice != "" || root.room.waiting) : Rectangle {
                     x: 8px;
                     y: 8px;
                     width: min(fast.preferred-width + 16px, stage.width - 16px);
@@ -600,6 +740,7 @@ export component AppWindow inherits Window {
                         text: root.room.waiting ? (root.screen.notice != "" ? root.screen.notice + "\n" : "")
                                 + RoomMessages.waiting(root.room.behind)
                             : root.screen.notice != "" ? root.screen.notice
+                            : root.screen.rewinding != Rewinding.no ? root.rewind-text
                             : !root.screen.fast-forward ? @tr("Slow motion {}×", root.screen.slow-speed / 100)
                             : root.screen.speed == "" ? @tr("Fast forward")
                             : @tr("Fast forward {}×", root.screen.speed);
@@ -1012,13 +1153,32 @@ export component AppWindow inherits Window {
                                     init => { if (root.report.return-focus) { self.focus(); } }
                                     clicked => { root.report-action(ReportAction.show, ""); }
                                 }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed : WrappedButton {
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed && root.open-with.state != OpenWithState.unavailable : AnsweredRow {
+                                    spacing: parent.spacing;
+                                    viewport: home.bounds;
+                                    reveal(position, size) => { home.reveal(position, size); }
+                                    caption: root.open-with.step == OpenWithStep.working ? @tr("Changing how N64 files open…")
+                                        : root.open-with.state == OpenWithState.this ? @tr("Stop opening N64 files with Pinch64")
+                                        : root.open-with.state == OpenWithState.other ? @tr("Open N64 files with this Pinch64")
+                                        : @tr("Open N64 files with Pinch64");
+                                    enabled: !root.busy;
+                                    answer: root.open-with-text;
+                                    failed: root.open-with-failed;
+                                    fresh <=> root.open-with-fresh;
+                                    // The app ignores a press while it works.
+                                    clicked => { root.change-open-with(); }
+                                }
+                                if root.screen.home && !root.screen.waiting && !root.screen.failed : AnsweredRow {
+                                    spacing: parent.spacing;
                                     viewport: home.bounds;
                                     reveal(position, size) => { home.reveal(position, size); }
                                     caption: root.updates.step == UpdateStep.asking ? @tr("Checking for updates…")
                                         : root.updates.page != "" ? @tr("Open the page of {}…", root.updates.newest)
                                         : @tr("Check for updates");
                                     enabled: !root.busy;
+                                    answer: root.update-text;
+                                    failed: root.page-unopened || root.updates.step == UpdateStep.failed;
+                                    fresh <=> root.update-fresh;
                                     clicked => {
                                         // The app ignores a press while it asks.
                                         if (root.updates.page == "") {
@@ -1027,14 +1187,6 @@ export component AppWindow inherits Window {
                                             root.page-unopened = !root.open-page(root.updates.page);
                                         }
                                     }
-                                }
-                                if root.screen.home && !root.screen.waiting && !root.screen.failed && root.update-text != "" : Text {
-                                    horizontal-alignment: Theme.reading;
-                                    text: root.update-text;
-                                    color: root.page-unopened || root.updates.step == UpdateStep.failed ? Theme.error : Theme.secondary;
-                                    wrap: word-wrap;
-                                    accessible-role: text;
-                                    accessible-label: self.text;
                                 }
                                 if root.screen.failed : WrappedButton {
                                     viewport: home.bounds;
@@ -1054,20 +1206,43 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                if root.typing : Rectangle {
+                    background: Theme.background;
+                    TouchArea { scroll-event(event) => { return accept; } }
+                    TypingPanel {
+                        width: min(stage.width - 16px, max(560px, 32rem));
+                        height: min(stage.height - 16px, max(360px, 22rem));
+                    }
+                }
+                // Over the page that asked, which can't be used meanwhile.
+                if root.folders.showing : Rectangle {
+                    background: Theme.background;
+                    TouchArea { scroll-event(event) => { return accept; } }
+                    FolderPanel {
+                        width: min(stage.width - 32px, max(720px, 30rem));
+                        height: min(stage.height - 24px, 620px);
+                        folders: root.folders;
+                        rows: root.folder-rows;
+                        enabled: true;
+                        action(kind, row, key) => { root.folder-action(kind, row, key); }
+                    }
+                }
             }
         }
     }
 
     Announcement { text: root.update-news; }
+    Announcement { text: root.open-with-news; }
 
     // A hotkey result such as "State saved" is shown over the game or on
     // the pause menu, away from focus. A new announcer speaks it, so each
     // result alternates between two and a repeated result is spoken again.
     // The second sits one item deeper: the new announcer can reuse the old
     // one's freed component id, and only a different item index then gives
-    // it a new accessibility node instead of a silent update.
-    if root.screen.told != "" && root.screen.told-odd : Announcement { text: root.screen.told; }
+    // it a new accessibility node instead of a silent update. The old one can
+    // still be there when the text changes, and must not speak it too.
+    if root.screen.told != "" && root.screen.told-odd : Announcement { text: root.screen.told-odd ? root.screen.told : ""; }
     if root.screen.told != "" && !root.screen.told-odd : Rectangle {
-        Announcement { text: root.screen.told; }
+        Announcement { text: root.screen.told-odd ? "" : root.screen.told; }
     }
 }

@@ -62,6 +62,37 @@ in `%LOCALAPPDATA%\Pinch64` on Windows. On Linux it looks in
 `$XDG_DATA_HOME/Pinch64` or, by default, `~/.local/share/Pinch64`. If you
 already use one of those folders, a normal launch can update it.
 
+## Keep everything in one folder
+
+In portable mode Pinch64 keeps its profile beside the application, so you can
+move both together. Put the application in a folder of its own and create an
+empty file named `pinch64-portable.txt` there: beside `pinch64.exe`, beside the
+AppImage, or beside the `bin` folder of the Linux archive. If Windows hides file
+extensions, check that the name isn't `pinch64-portable.txt.txt`. Then start
+Pinch64 without `--profile`. Saves and settings go into `Pinch64-profile` in
+that folder. **Game setup…** shows which profile is in use.
+
+A profile you already have stays where it is, and portable mode starts without
+its saves. To go on with them, close Pinch64 and copy that whole profile folder
+beside the application under the name `Pinch64-profile` before the first start.
+From then on the two don't share progress.
+
+Close Pinch64 before you move the folder or copy it as a backup. Games, patches
+and cheat files inside it move along. Files outside it have to stay where they
+are. Deleting the folder deletes your saves too.
+
+Moving was tested on one computer, also to another Windows drive. Taking the
+folder to another computer, or between Windows and Linux, is untested. On
+Windows so are a full disk, playing with an ordinary profile beside the portable
+one, and a computer without developer tools.
+
+To update, save in the game first, because a save state may not load in another
+version. Then close Pinch64 and copy the whole folder as a backup. Extract the
+new version to a new folder, or put the new AppImage in one. Before you start
+it, move `Pinch64-profile`, `pinch64-portable.txt` and your games, patches and
+cheat files to the same places in it. To go back, make another backup and do the
+same with a newly extracted old version.
+
 ## Play and return
 
 Choose **Open game** on Home. On Windows and X11 (including XWayland),
@@ -112,6 +143,15 @@ If a write fails, pause and check the message. Check free space and close
 any other window using that profile. Keep both copies if the data differs.
 Forcing the player to exit can lose pending writes.
 
+**Open N64 files with Pinch64** on Home adds it to your file manager for .z64,
+.n64 and .v64 files. Another application that opens them now stays the default,
+unless you chose Pinch64 yourself. On KDE, check that. On Windows, choose Pinch64
+under **Open with** as the app to always use if you want a double-click to open
+it. Pinch64 may be further down that list. The games open with the profile you use at
+that moment. Choose the same button again to take it back, also before you delete
+Pinch64. After an upgrade or after you move Pinch64, choose it again there. Until
+then the entry looks for the old copy.
+
 To see whether a newer version is out, choose **Check for updates** on Home.
 Only then does Pinch64 ask GitHub. It can open the page of the newer release
 in your browser, and downloads or installs nothing itself.
@@ -122,10 +162,13 @@ in your browser, and downloads or installs nothing itself.
   `vcruntime140.dll` or `msvcp140.dll` is missing. Never download individual
   DLLs. Previews are unsigned. If your system blocks one, leave the
   protection in place.
-- On Linux, start the player in a terminal on the graphical desktop. If a
-  library is missing, install it from the list above. If the picker is unavailable, check the
-  session's desktop portal and its file chooser or pass a game on the
-  command line.
+- Pinch64 says why it can't start, in a window on Windows and in a desktop
+  notification on Linux. If a Linux desktop shows nothing, start the player in
+  a terminal there. It is the only place that shows a missing Fontconfig or a
+  glibc that is too old, because Pinch64 doesn't run at all then.
+- If a library is missing, install it from the list above. If the picker is
+  unavailable, check the session's desktop portal and its file chooser or pass
+  a game on the command line.
 
 For display trouble, close the player and try a software-rendered interface
 in a new terminal. The game renderer still needs Vulkan. On Linux run
@@ -138,7 +181,8 @@ $env:SLINT_BACKEND = "winit-software"
 .\pinch64.exe --profile "$HOME\Pinch64 test"
 ```
 
-Close the terminal to return to normal startup.
+In portable mode, leave out `--profile` and the path after it. Close the
+terminal to return to normal startup.
 
 If you report a problem, include the action, symptom and any visible
 error. Include the commit and target from `MANIFEST.json` for an extracted

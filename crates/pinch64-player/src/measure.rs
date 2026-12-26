@@ -9,9 +9,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use pinch64_host::script::Script;
-use pinch64_host::{CartridgeSession, PaceDecision};
+use pinch64_host::{CartridgeSession, PaceDecision, PendingScanout};
 
-use crate::Frame;
 use crate::audio::{AudioHealth, QueueHealth};
 
 pub(crate) struct Measure {
@@ -196,21 +195,25 @@ impl Measure {
     }
 
     /// A cheap sum of the picture, to tell whether it changes, and with
-    /// `PINCH64_STEP_SHOTS=DIRECTORY` one picture in every 1,800 steps.
-    pub(crate) fn picture(&mut self, frame: &Frame) {
-        if self.log.is_none() {
-            return;
+    /// `PINCH64_STEP_SHOTS=DIRECTORY` one picture in every 1,800 steps. This
+    /// waits for the GPU, which play does not, so a log that is only there to
+    /// measure speed goes without: it needs that or `PINCH64_STEP_STATE`.
+    pub(crate) fn picture(&mut self, frame: PendingScanout) -> Option<PendingScanout> {
+        if self.log.is_none() || (self.shots.is_none() && self.digests.is_none()) {
+            return Some(frame);
         }
-        self.picture_sum = frame.pixels.iter().step_by(61).fold(0, |sum: u32, pixel| {
+        let frame = frame.finish().ok()?;
+        self.picture_sum = frame.rgba.iter().step_by(61).fold(0, |sum: u32, pixel| {
             sum.rotate_left(5) ^ u32::from_le_bytes(*pixel)
         });
         if let Some(folder) = &self.shots
             && self.step.is_multiple_of(1800)
         {
             let mut bytes = format!("P6 {} {} 255\n", frame.width, frame.height).into_bytes();
-            bytes.extend(frame.pixels.iter().flat_map(|pixel| &pixel[..3]));
+            bytes.extend(frame.rgba.iter().flat_map(|pixel| &pixel[..3]));
             let _ = std::fs::write(folder.join(format!("{:06}.ppm", self.step)), bytes);
         }
+        Some(frame.into())
     }
 
     pub(crate) fn record(&mut self, step: &Step) {

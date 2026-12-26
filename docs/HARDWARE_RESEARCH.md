@@ -231,6 +231,10 @@ Content SHA-256 `e964d53ff5d4c0d20d6951e402abc4520f4a9ded3da74c9d9e49f7501356784
   consistency or ownership.
 - **Port 1, single-player save.** The [port matches the WAD stem as a prefix](https://github.com/RetroGamer02/free64doom/blob/09d331459e967bb9fe95621e2529373e7d9878e7/src/g_game.c#L1246-L1309)
   and [can delete the first matching note before writing](https://github.com/RetroGamer02/free64doom/blob/09d331459e967bb9fe95621e2529373e7d9878e7/src/g_game.c#L1516-L1598).
+  In a [rendered replacement on Linux](https://github.com/boburning/pinch64/issues/412#issuecomment-8067917938)
+  both allocation tables agreed on an empty card while the game wrote
+  the new data into free pages. The directory entry came last. An empty
+  directory alone cannot tell an idle card from a save in progress.
   [Save Game replaced a FREEDOOMX note](https://github.com/boburning/pinch64/issues/36#issuecomment-7688109611)
   but preserved FREEDOONX. The ordinary note uses game code `00 00 00 41`
   and [company code E5](https://github.com/n64brew/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/src/joybus/mempak.c#L948-L951)

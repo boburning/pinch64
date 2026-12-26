@@ -8,23 +8,24 @@ use std::path::Path;
 const SETTINGS: SettingsFile = SettingsFile {
     name: "speed.bin",
     kind: "speed",
-    header: *b"P64SPD\x08",
+    header: *b"P64SPD\x09",
 };
 /// The versions that load, each with how many speed settings, hotkeys and
 /// shortcuts it holds. Version 1 held only the limit and slow-motion speed.
 /// Version 2 added fast-forward sound and the speed keys, version 3 the
 /// hotkeys, version 4 the shortcuts, version 5 the GameShark button,
-/// version 6 the next state slot, version 7 the volume keys and version 8
-/// [`Settings::background`] at the end.
-const VERSIONS: [(u8, [usize; 4]); 8] = [
+/// version 6 the next state slot, version 7 the volume keys, version 8
+/// [`Settings::background`] at the end and version 9 the rewind controls.
+const VERSIONS: [(u8, [usize; 4]); 9] = [
     (1, [3, 0, 0, 0]),
     (2, [SPEEDS, 0, 0, 0]),
     (3, [SPEEDS, 5, 0, 0]),
     (4, [SPEEDS, 5, 5, 0]),
     (5, [SPEEDS, 6, 6, 0]),
-    (6, [SPEEDS, 7, SHORTCUTS, 0]),
-    (7, [SPEEDS, HOTKEYS, SHORTCUTS, 0]),
-    (8, [SPEEDS, HOTKEYS, SHORTCUTS, 1]),
+    (6, [SPEEDS, 7, 7, 0]),
+    (7, [SPEEDS, HOTKEYS, 7, 0]),
+    (8, [SPEEDS, HOTKEYS, 7, 1]),
+    (9, [SPEEDS, HOTKEYS, SHORTCUTS, LENGTH - BACKGROUND]),
 ];
 /// The controls added since version 4 and the version that added each, in
 /// stored order.
@@ -35,11 +36,17 @@ const ADDED_HOTKEYS: [(u8, Hotkey); 5] = [
     (7, Hotkey::Quieter),
     (7, Hotkey::Louder),
 ];
-const ADDED_SHORTCUTS: [(u8, Shortcut); 2] = [(5, Shortcut::GameShark), (6, Shortcut::NextSlot)];
+const ADDED_SHORTCUTS: [(u8, Shortcut); 3] = [
+    (5, Shortcut::GameShark),
+    (6, Shortcut::NextSlot),
+    (9, Shortcut::Rewind),
+];
 /// Bytes before the hotkeys.
 const SPEEDS: usize = 6;
 const BACKGROUND: usize = SPEEDS + HOTKEYS + SHORTCUTS;
-const LENGTH: usize = BACKGROUND + 1;
+const REWIND: usize = BACKGROUND + 1;
+const REWIND_KEY: usize = REWIND + 1;
+const LENGTH: usize = REWIND_KEY + 1;
 
 /// Keys the player's own controls can use. None of them can drive a game
 /// control, so they never collide with game keys. Escape always pauses and
@@ -62,7 +69,7 @@ pub mod key {
     pub const F12: u8 = 0xFC;
     pub const PUNCTUATION: &[u8] = b"-=[]\\;',./";
 
-    /// A key fast-forward or slow motion can use.
+    /// A key fast-forward, slow motion or rewind can use.
     pub fn supported(key: u8) -> bool {
         matches!(key, TAB | BACKQUOTE) || function(key) || PUNCTUATION.contains(&key)
     }
@@ -135,10 +142,11 @@ pub enum Shortcut {
     /// As [`Hotkey::GameShark`].
     GameShark,
     NextSlot,
+    Rewind,
 }
 
 /// Number of [`Shortcut`]s.
-pub const SHORTCUTS: usize = 7;
+pub const SHORTCUTS: usize = 8;
 
 impl Shortcut {
     pub const ALL: [Self; SHORTCUTS] = [
@@ -149,11 +157,12 @@ impl Shortcut {
         Self::Screenshot,
         Self::GameShark,
         Self::NextSlot,
+        Self::Rewind,
     ];
     /// Gamepad sources, as in [`crate::pad_bindings`]: the right and left
     /// triggers, the right and left bumpers and the top, right and left face
-    /// buttons.
-    pub const DEFAULTS: [u8; SHORTCUTS] = [16, 2, 9, 8, 15, 14, 1];
+    /// buttons, and left on the D-pad.
+    pub const DEFAULTS: [u8; SHORTCUTS] = [16, 2, 9, 8, 15, 14, 1, 6];
 
     /// Whether a gamepad source can complete a shortcut: a button or a
     /// trigger, but not a right-stick direction.
@@ -167,6 +176,7 @@ impl Shortcut {
 pub enum Control {
     FastForward,
     SlowMotion,
+    Rewind,
     Hotkey(Hotkey),
 }
 
@@ -174,7 +184,7 @@ impl Control {
     /// Whether this control can use a key.
     pub fn accepts(self, key: u8) -> bool {
         match self {
-            Self::FastForward | Self::SlowMotion => key::supported(key),
+            Self::FastForward | Self::SlowMotion | Self::Rewind => key::supported(key),
             Self::Hotkey(_) => key::function(key),
         }
     }
@@ -206,6 +216,11 @@ pub struct Settings {
     pub shortcuts: [u8; SHORTCUTS],
     /// Play on while another window has the focus, instead of pausing.
     pub background: bool,
+    /// Keep the last seconds of play in memory, so that a held control can
+    /// go back through them.
+    pub rewind: bool,
+    /// The key that goes back while held.
+    pub rewind_key: u8,
 }
 
 impl Default for Settings {
@@ -219,6 +234,8 @@ impl Default for Settings {
             hotkeys: Hotkey::DEFAULTS,
             shortcuts: Shortcut::DEFAULTS,
             background: false,
+            rewind: false,
+            rewind_key: key::BACKQUOTE,
         }
     }
 }
@@ -266,6 +283,8 @@ impl Settings {
             hotkeys: record[SPEEDS..SPEEDS + HOTKEYS].try_into().unwrap(),
             shortcuts: record[SPEEDS + HOTKEYS..BACKGROUND].try_into().unwrap(),
             background: flag(record[BACKGROUND])?,
+            rewind: flag(record[REWIND])?,
+            rewind_key: record[REWIND_KEY],
         };
         let settings = match version {
             2 => settings.release_hotkeys(),
@@ -310,6 +329,9 @@ impl Settings {
         let lacking = |added: u8| added > version;
         let mut used: Vec<u8> = Self::controls()
             .filter(|&control| {
+                if control == Control::Rewind {
+                    return !lacking(9);
+                }
                 !ADDED_HOTKEYS
                     .iter()
                     .any(|&(added, new)| lacking(added) && control == Control::Hotkey(new))
@@ -332,6 +354,13 @@ impl Settings {
                 self.hotkeys[hotkey] = key;
                 used.push(key);
             }
+        }
+        if lacking(9) {
+            self.rewind_key = [self.rewind_key, key::TAB]
+                .into_iter()
+                .chain(key::F1..=key::F12)
+                .find(|key| !used.contains(key))
+                .expect("a key is free");
         }
         for (index, &(added, shortcut)) in ADDED_SHORTCUTS.iter().enumerate() {
             if !lacking(added) {
@@ -396,11 +425,20 @@ impl Settings {
         }
     }
 
+    /// The settings with rewind switched.
+    pub fn toggle_rewind(self) -> Self {
+        Self {
+            rewind: !self.rewind,
+            ..self
+        }
+    }
+
     /// The key of a control.
     pub fn key(self, control: Control) -> u8 {
         match control {
             Control::FastForward => self.fast_key,
             Control::SlowMotion => self.slow_key,
+            Control::Rewind => self.rewind_key,
             Control::Hotkey(hotkey) => self.hotkeys[hotkey as usize],
         }
     }
@@ -409,15 +447,17 @@ impl Settings {
         match control {
             Control::FastForward => &mut self.fast_key,
             Control::SlowMotion => &mut self.slow_key,
+            Control::Rewind => &mut self.rewind_key,
             Control::Hotkey(hotkey) => &mut self.hotkeys[hotkey as usize],
         }
     }
 
-    /// Every control, speed keys first.
+    /// Every control, speed keys first and rewind last.
     pub fn controls() -> impl Iterator<Item = Control> {
         [Control::FastForward, Control::SlowMotion]
             .into_iter()
             .chain(Hotkey::ALL.map(Control::Hotkey))
+            .chain([Control::Rewind])
     }
 
     /// Assign a key to a control. Choosing another control's key swaps
@@ -460,6 +500,7 @@ impl Settings {
         Self {
             fast_key: defaults.fast_key,
             slow_key: defaults.slow_key,
+            rewind_key: defaults.rewind_key,
             hotkeys: defaults.hotkeys,
             ..self
         }
@@ -479,6 +520,8 @@ impl Settings {
         record[SPEEDS..SPEEDS + HOTKEYS].copy_from_slice(&self.hotkeys);
         record[SPEEDS + HOTKEYS..BACKGROUND].copy_from_slice(&self.shortcuts);
         record[BACKGROUND] = u8::from(self.background);
+        record[REWIND] = u8::from(self.rewind);
+        record[REWIND_KEY] = self.rewind_key;
         record
     }
 
@@ -533,7 +576,7 @@ mod tests {
         changed.save(profile, defaults).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64SPD\x08\xc8\x00\x4b\x00\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3\xf4\xf5\xf6\x10\x02\x09\x08\x0f\x0e\x01\x00"
+            b"P64SPD\x09\xc8\x00\x4b\x00\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3\xf4\xf5\xf6\x10\x02\x09\x08\x0f\x0e\x01\x06\x00\x00\x60"
                 .to_vec()
         );
         assert_eq!(Settings::load(profile).unwrap(), changed);
@@ -576,9 +619,13 @@ mod tests {
         let mut shortcuts_same = bytes.clone();
         shortcuts_same[29] = shortcuts_same[23];
         let mut version = bytes.clone();
-        version[6] = 9;
+        version[6] = 10;
         let mut background = bytes.clone();
-        background[30] = 2;
+        background[31] = 2;
+        let mut rewind = bytes.clone();
+        rewind[32] = 2;
+        let mut rewind_key = bytes.clone();
+        rewind_key[33] = key::F9;
         let mut trailing = bytes.clone();
         trailing.push(0);
         for invalid in [
@@ -589,6 +636,8 @@ mod tests {
             shared,
             same,
             background,
+            rewind,
+            rewind_key,
             hotkey_tab,
             hotkeys_same,
             stick,
@@ -625,7 +674,7 @@ mod tests {
         next.save(profile, loaded).unwrap();
         assert_eq!(
             fs::read(&path).unwrap(),
-            b"P64SPD\x08\x96\x00\x19\x01\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3\xf4\xf5\xf6\x10\x02\x09\x08\x0f\x0e\x01\x00"
+            b"P64SPD\x09\x96\x00\x19\x01\x09\xf8\xf2\xf1\xf9\xfa\xfb\xf7\xf3\xf4\xf5\xf6\x10\x02\x09\x08\x0f\x0e\x01\x06\x00\x00\x60"
                 .to_vec()
         );
         // Version 3 records load with the default gamepad shortcuts.
@@ -663,6 +712,7 @@ mod tests {
             assert_eq!([loaded.fast_key, loaded.slow_key], record[..2]);
             assert_eq!(loaded.hotkeys[..5], record[2..7]);
             assert_eq!(loaded.shortcuts[..5], record[7..]);
+            assert_eq!(loaded.rewind_key, b'`');
             assert_eq!((loaded.hotkeys[5], loaded.shortcuts[5]), (hotkey, source));
         }
         // Version 5 records lack only the next state slot, which moves the
@@ -701,7 +751,7 @@ mod tests {
             (b"\x09\xf8\xf4\xf1\xf9\xfa\xfb\xf7\xf6", [0xF2, 0xF5, 0xF3]),
             (b"\xf4\xf5\xf6\xf1\xf2\xf3\xf8\xf9\xfa", [0xF7, 0xFB, 0xFC]),
         ] {
-            let pads = &Shortcut::DEFAULTS;
+            let pads = &Shortcut::DEFAULTS[..7];
             let file = [b"P64SPD\x06\x96\x00\x19\x01", &record[..], pads].concat();
             fs::write(&path, &file).unwrap();
             let loaded = Settings::load(profile).unwrap();
@@ -719,10 +769,42 @@ mod tests {
         assert!(!loaded.background);
         let next = loaded.toggle_background();
         next.save(profile, loaded).unwrap();
-        let stored = [&b"P64SPD\x08\x96\x00\x19\x01"[..], keys, b"\x01"].concat();
+        let stored = [
+            &b"P64SPD\x09\x96\x00\x19\x01"[..],
+            keys,
+            b"\x06\x01\x00\x60",
+        ]
+        .concat();
         assert_eq!(fs::read(&path).unwrap(), stored);
         assert_eq!(Settings::load(profile).unwrap(), next);
         assert!(next.default_keys().background);
+        // Version 8 records lack only the rewind controls. They take their
+        // defaults, or a key and a source that nothing uses.
+        for (keys, pads, key, source) in [
+            (b"\x09\xf8", b"\x10\x02\x09\x08\x0f\x0e\x01", b'`', 6),
+            (b"`\xf8", b"\x10\x02\x09\x08\x0f\x0e\x06", key::TAB, 0),
+            (b"`\x09", b"\x00\x01\x02\x03\x04\x05\x06", key::F8, 7),
+        ] {
+            let hotkeys = &Hotkey::DEFAULTS;
+            let file = [
+                &b"P64SPD\x08\x96\x00\x19\x01"[..],
+                keys,
+                hotkeys,
+                pads,
+                b"\x01",
+            ];
+            fs::write(&path, file.concat()).unwrap();
+            let loaded = Settings::load(profile).unwrap();
+            assert_eq!([loaded.fast_key, loaded.slow_key], *keys);
+            assert_eq!(loaded.hotkeys, *hotkeys);
+            assert_eq!(loaded.shortcuts[..7], pads[..]);
+            assert_eq!((loaded.rewind_key, loaded.shortcuts[7]), (key, source));
+            assert!(loaded.background && !loaded.rewind);
+            let next = loaded.toggle_rewind();
+            next.save(profile, loaded).unwrap();
+            assert_eq!(Settings::load(profile).unwrap(), next);
+            assert!(next.rewind && next.default_keys().rewind);
+        }
         // One with equal keys, or as long as another version, stays invalid.
         for record in [
             &b"P64SPD\x04\x96\x00\x19\x01\x09\xf8\xf2\xf2\xf9\xfa\xfb\x10\x02\x09\x08\x0f"[..],
@@ -776,6 +858,8 @@ mod tests {
                 Settings {
                     fast_key: expected.0,
                     slow_key: expected.1,
+                    // It moves off a speed key.
+                    rewind_key: loaded.rewind_key,
                     ..kept
                 }
             );
@@ -811,6 +895,7 @@ mod tests {
         assert_eq!((swapped.fast_key, swapped.slow_key), (key::F8, key::TAB));
         let moved = defaults.bind(SlowMotion, b'`').unwrap();
         assert_eq!((moved.fast_key, moved.slow_key), (key::TAB, b'`'));
+        assert_eq!(moved.rewind_key, key::F8);
         // Hotkeys swap with each other and with a speed key on an F key.
         let save = H(Hotkey::QuickSave);
         let hotkeys = defaults.bind(save, key::F1).unwrap();
@@ -834,12 +919,13 @@ mod tests {
             assert_eq!(defaults.bind(save, *punctuation), None);
         }
         let changed = hotkeys.bind(FastForward, b'`').unwrap();
+        assert_eq!((changed.fast_key, changed.rewind_key), (b'`', key::TAB));
         // Gamepad shortcuts swap among themselves and keep off the right
         // stick. Resetting the keys leaves them alone.
         let shortcuts = defaults.bind_shortcut(Shortcut::QuickSave, 15).unwrap();
-        assert_eq!(shortcuts.shortcuts, [16, 2, 15, 8, 9, 14, 1]);
+        assert_eq!(shortcuts.shortcuts, [16, 2, 15, 8, 9, 14, 1, 6]);
         let face = shortcuts.bind_shortcut(Shortcut::FastForward, 0).unwrap();
-        assert_eq!(face.shortcuts, [0, 2, 15, 8, 9, 14, 1]);
+        assert_eq!(face.shortcuts, [0, 2, 15, 8, 9, 14, 1, 6]);
         assert_eq!(face.bind_shortcut(Shortcut::FastForward, 0), Some(face));
         for refused in [10, 11, 12, 13, 17, 0xFF] {
             assert_eq!(defaults.bind_shortcut(Shortcut::Screenshot, refused), None);

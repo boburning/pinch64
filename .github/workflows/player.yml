@@ -109,6 +109,7 @@ jobs:
       - name: Install native build and Vulkan runtime packages
         # Keep the SDL build and paraLLEl-RDP runtime packages in sync
         # with .github/actions/native-setup/action.yml.
+        # The last two serve the player's test with a real desktop's tools.
         shell: bash
         run: |
           # Use the runner's signed Ubuntu sources and their mirror list.
@@ -126,7 +127,8 @@ jobs:
             libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
             libwayland-dev wayland-protocols libdecor-0-dev \
             libdrm-dev libgbm-dev libgl-dev libegl-dev \
-            libdbus-1-dev libibus-1.0-dev libudev-dev
+            libdbus-1-dev libibus-1.0-dev libudev-dev \
+            desktop-file-utils libglib2.0-bin
           dpkg-query -W libvulkan1 mesa-vulkan-drivers
       - name: Check the Slint archive and AppImage tools
         run: |

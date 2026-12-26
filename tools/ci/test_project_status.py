@@ -70,7 +70,10 @@ class MemoryGitHub:
     def append(self, kind, label="status:review"):
         last = self.history[-1]["id"] if self.history else 0
         self.history.append(event(last + 1, kind, label, seconds=last))
+        reason = self.reason
         self.refresh()
+        if kind in ("labeled", "unlabeled"):
+            self.reason = reason  # Label edits cannot change the issue's close reason.
 
     def issue(self):
         return {"number": ISSUE, "node_id": "I_issue", "state": self.state, "state_reason": self.reason,
@@ -168,6 +171,78 @@ def apply(api, trigger=None, **kwargs):
 
 
 class TransportTests(unittest.TestCase):
+    @patch("project_status.subprocess.run")
+    def test_job_log_is_a_read_with_plain_text_and_normal_issue_credentials(self, run):
+        log = "\x1b[32mcheckout evidence\x1b[0m\n"
+        run.side_effect = [
+            subprocess.CompletedProcess([], 0, b"  --allow-escape-sequences[=true|false]\n", b""),
+            subprocess.CompletedProcess([], 0, "HTTP/2.0 200 OK\nContent-Type: text/plain\n\n" + log, ""),
+        ]
+        api = status.GitHub(issues_token="issue-token", project_token="project-token")
+        self.assertEqual(api.job_log(123), log)
+        self.assertEqual(run.call_args_list[0].args[0], ["gh", "api", "--help"])
+        self.assertTrue(all(call.kwargs["capture_output"] for call in run.call_args_list))
+        self.assertEqual(run.call_args.args[0][2], "repos/boburning/pinch64/actions/jobs/123/logs")
+        self.assertIn("--allow-escape-sequences", run.call_args.args[0])
+        self.assertEqual(run.call_args.kwargs["env"]["GH_TOKEN"], "issue-token")
+        self.assertEqual((api.reads, api.writes), (1, 0))
+        with self.assertRaises(ValueError):
+            api.job_log(True)
+        self.assertEqual(run.call_count, 2)
+
+    @patch("project_status.subprocess.run")
+    def test_older_cli_reads_job_log_without_unknown_flag(self, run):
+        run.side_effect = [
+            subprocess.CompletedProcess([], 0, b"  --include\n", b""),
+            subprocess.CompletedProcess([], 0, "HTTP/2.0 200 OK\n\ncheckout evidence\n", ""),
+        ]
+        api = status.GitHub(gh="gh-old")
+        self.assertEqual(api.job_log(123), "checkout evidence\n")
+        self.assertEqual(run.call_args_list[0].args[0], ["gh-old", "api", "--help"])
+        self.assertNotIn("--allow-escape-sequences", run.call_args.args[0])
+        self.assertEqual((api.reads, api.writes), (1, 0))
+
+    @patch("project_status.subprocess.run")
+    def test_failed_log_read_never_replays_captured_output(self, run):
+        for code in (200, 403):
+            with self.subTest(code=code):
+                run.reset_mock()
+                run.side_effect = [
+                    subprocess.CompletedProcess([], 0, b"  --allow-escape-sequences\n", b""),
+                    subprocess.CompletedProcess([], 1, f"HTTP/2.0 {code}\n\n\x1b[31mraw", "\x1b[31mraw"),
+                ]
+                api = status.GitHub()
+                with self.assertRaises(status.GitHubError) as caught:
+                    api.job_log(123)
+                self.assertEqual(caught.exception.status, code)
+                self.assertNotIn("\x1b", str(caught.exception))
+                self.assertNotIn("raw", str(caught.exception))
+                self.assertEqual((run.call_count, api.reads, api.writes), (2, 1, 0))
+
+    @patch("project_status.time.monotonic", side_effect=[114, 115])
+    @patch("project_status.subprocess.run")
+    def test_expired_deadline_after_cli_help_prevents_log_read(self, run, _clock):
+        run.return_value = subprocess.CompletedProcess([], 0, b"  --allow-escape-sequences\n", b"")
+        api = status.GitHub(deadline=115)
+        with self.assertRaisesRegex(status.GitHubError, "deadline exceeded"):
+            api.job_log(123)
+        self.assertEqual(run.call_args.kwargs["timeout"], 1)
+        self.assertEqual((run.call_count, api.reads, api.writes), (1, 0, 0))
+
+    @patch("project_status.urllib.request.urlopen")
+    def test_public_job_log_is_plain_text_or_explicitly_unavailable(self, open_url):
+        response = Mock()
+        response.read.return_value = b"checkout evidence\n"
+        response.headers = {"Content-Type": "text/plain"}
+        open_url.return_value.__enter__.return_value = response
+        api = status.GitHub(gh=None)
+        self.assertEqual(api.job_log(123), "checkout evidence\n")
+        open_url.side_effect = status.urllib.error.HTTPError("https://api.github.com", 403, "Forbidden", {}, None)
+        with self.assertRaises(status.GitHubError) as caught:
+            api.job_log(123)
+        self.assertEqual(caught.exception.status, 403)
+        self.assertEqual((api.reads, api.writes), (2, 0))
+
     @patch.dict(os.environ, {"GH_TOKEN": "normal-local-token"}, clear=True)
     @patch("project_status.subprocess.run")
     def test_credentials_json_and_counters_are_separate(self, run):
@@ -182,6 +257,7 @@ class TransportTests(unittest.TestCase):
                          {"user": {"login": "boburning"}})
         api.graphql("mutation { operation }", {})
         calls = run.call_args_list
+        self.assertTrue(all("--allow-escape-sequences" not in call.args[0] for call in calls))
         self.assertEqual(calls[0].kwargs["env"]["GH_TOKEN"], "issue-token")
         self.assertEqual(calls[1].kwargs["env"]["GH_TOKEN"], "project-token")
         self.assertEqual(json.loads(calls[1].kwargs["input"])["variables"], {"owner": "boburning"})
@@ -304,6 +380,99 @@ class ReceiptTests(unittest.TestCase):
 
 
 class StatusTests(unittest.TestCase):
+    def test_one_history_read_per_cleanup_boundary(self):
+        for closed in (False, True):
+            api = MemoryGitHub("Done" if closed else "Review")
+            if closed:
+                api.append("closed")
+            else:
+                api.append("labeled", "status:verification")
+            trigger = api.trigger("closed" if closed else "labeled", "status:verification")
+            with self.subTest(closed=closed):
+                result = apply(api, trigger)
+                self.assertEqual(result["removed_labels"], ["status:review"])
+                self.assertEqual(result["observed_status"], "Done" if closed else "Verification")
+                # Initial, pre-receipt, pre-card, pre-delete and post-delete.
+                self.assertEqual(sum(path.endswith("/events") for _, path, _ in api.calls), 5)
+                self.assertEqual((api.reads, api.writes), (17, 3) if closed else (18, 4))
+
+    def test_second_delete_and_acknowledgement_stop_on_intervening_request(self):
+        api = MemoryGitHub()
+        api.append("labeled", "status:verification")
+        api.append("closed")
+        api.after_delete = lambda current: current.append("labeled", "status:ready")
+        with self.assertRaises(status.StateChanged):
+            apply(api, api.trigger("closed"))
+        self.assertEqual(sum(method == "DELETE" for method, _, _ in api.calls), 1)
+        self.assertIn("status:ready", api.labels)
+        self.assertEqual(status.read_receipt(api, REPO, ISSUE)["state"], "pending")
+
+    def test_cleanup_cannot_acknowledge_a_disappearing_pair_of_events(self):
+        api = MemoryGitHub()
+        api.append("labeled", "status:verification")
+
+        def drop_pair(current):
+            # The first label and its removal vanish together. The live labels
+            # still agree with the truncated history and the request ID survives.
+            current.history = current.history[1:-1]
+
+        api.after_delete = drop_pair
+        with self.assertRaises(status.StateChanged):
+            apply(api, api.trigger(label="status:verification"))
+        self.assertEqual(api.labels, {"status:verification"})
+        self.assertEqual(status.read_receipt(api, REPO, ISSUE)["state"], "pending")
+
+    def test_pending_retry_retains_removals_seen_after_receipt_boundary(self):
+        api = MemoryGitHub(phase="Verification")
+        api.append("labeled", "status:verification")
+        api.append("unlabeled", "status:review")
+        api.comments = [comment(dict(receipt(2, "status:verification", "Verification"), state="pending"))]
+        api.on_project_read = lambda current: current.append("labeled", "status:review")
+        original = api.paginate
+
+        def hide_removal_and_readdition(path, **kwargs):
+            rows = original(path, **kwargs)
+            if path.endswith("/events") and len(rows) >= 4:
+                return [row for row in rows if row["id"] not in (3, 4)]
+            return rows
+
+        api.paginate = hide_removal_and_readdition
+        with self.assertRaises(status.StateChanged):
+            apply(api)
+        self.assertIn("status:review", api.labels)
+        self.assertEqual(api.writes, 0)
+
+    def test_second_removal_cannot_replace_first_removal_event(self):
+        api = MemoryGitHub(phase="Done")
+        api.append("labeled", "status:verification")
+        api.append("closed")
+
+        def replace_first_removal(current):
+            current.history[-2]["id"] = 99
+
+        api.after_delete = lambda current: setattr(current, "after_delete", replace_first_removal)
+        with self.assertRaises(status.StateChanged):
+            apply(api, api.trigger("closed"))
+        self.assertEqual(sum(method == "DELETE" for method, _, _ in api.calls), 2)
+        self.assertEqual(status.read_receipt(api, REPO, ISSUE)["state"], "pending")
+
+    def test_changed_close_reason_during_cleanup_prevents_confirmation(self):
+        api = MemoryGitHub(phase="Done")
+        api.append("closed")
+        api.after_delete = lambda current: setattr(current, "reason", "not_planned")
+        with self.assertRaises(status.StateChanged):
+            apply(api, api.trigger("closed"))
+        self.assertEqual(status.read_receipt(api, REPO, ISSUE)["state"], "pending")
+
+    def test_card_edit_during_cleanup_prevents_confirmation(self):
+        api = MemoryGitHub()
+        api.append("labeled", "status:verification")
+        api.after_delete = lambda current: setattr(current, "phase", "In progress")
+        with self.assertRaises(status.StateChanged):
+            apply(api, api.trigger(label="status:verification"))
+        self.assertEqual(api.phase, "In progress")
+        self.assertEqual(status.read_receipt(api, REPO, ISSUE)["state"], "pending")
+
     def test_new_request_applies_and_duplicate_does_not_replay_board_edit(self):
         api = MemoryGitHub()
         trigger = api.trigger()
@@ -354,6 +523,7 @@ class StatusTests(unittest.TestCase):
         result = apply(api, api.trigger("closed"))
         self.assertEqual((result["result"], api.phase), ("applied", "Done"))
         self.assertTrue(api.card)
+        self.assertEqual(api.reason, "not_planned")
         self.assertFalse(any(call[0] == "PATCH" and call[1] == status.issue_path(REPO, ISSUE) for call in api.calls))
         self.assertEqual(api.labels, set())
 

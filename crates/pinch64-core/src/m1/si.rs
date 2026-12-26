@@ -1641,8 +1641,10 @@ impl Si {
         {
             transfer.due = GuestTime::from_ticks(start.checked_add(ticks)?);
         }
-        // An out-of-range axis is unqualified. Check only requested bytes,
-        // in every polled port, and stop before this frame executes any channel.
+        // A controller counts the stick's pulses since Reset in one byte per
+        // axis, up and down, and sends the count. So it goes around at the
+        // end of the byte. This is inferred from Nintendo's patents, not
+        // measured.
         let mut replies = [[0; 4]; joybus::PORTS];
         for (port, reply) in replies.iter_mut().enumerate() {
             let (input, origin) = match port {
@@ -1654,24 +1656,12 @@ impl Si {
                 },
             };
             *reply = input.reply();
-            if let joybus::Channel::Packet(window) = &layout[port]
-                && window.len() > 2
-                && frame[window.start + 2] == 1
-            {
-                let reply_len = window.len() - 3;
-                for (sample, origin) in reply[2..]
-                    .iter_mut()
-                    .zip(origin)
-                    .take(reply_len.saturating_sub(2))
-                {
-                    let displacement = (*sample as i8).checked_sub(origin)?;
-                    *sample = displacement as u8;
-                }
+            for (count, origin) in reply[2..].iter_mut().zip(origin) {
+                *count = count.wrapping_sub(origin as u8);
             }
         }
-        // Refusals come before any device effect: the axis check above, then
-        // the cartridge channel (4), the only channel that can refuse (EEPROM
-        // or clock), which runs first.
+        // A refusal comes before any device effect: only the cartridge
+        // channel (4) can refuse (EEPROM or clock), and it runs first.
         for (channel, prepared) in layout.iter().cloned().enumerate().rev() {
             // A line reset has no packet data or receive buffer. The
             // reference models the PIF frame, leaving wire effects uncovered.

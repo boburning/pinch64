@@ -47,11 +47,11 @@ pub use audio::{OUTPUT_RATE, QueueSteering, Resampler};
 pub use cartridge::{
     Accessory, AutoPak, CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError,
     CartridgeSession, CartridgeSnapshot, ControllerPak, ExpansionPakUse, GUEST_TICKS_PER_SECOND,
-    Halt, LaunchHardware, LaunchPlan, PakStateCheck, RestoreError,
+    Halt, LaunchHardware, LaunchPlan, PakActivity, PakStateCheck, RestoreError,
 };
 #[cfg(feature = "rdp")]
 pub use draws::{DrawTarget, RdpDraws};
-pub use input::{ButtonLatch, LATCHABLE_BUTTONS, StickTravel, gameplay_input};
+pub use input::{ButtonLatch, ButtonRepeat, LATCHABLE_BUTTONS, StickTravel, gameplay_input};
 pub use pacing::{PaceDecision, Pacer, WorkBudget, pace_for};
 pub use pak_space::{PakNote, PakSpace, new_controller_pak, pak_directory};
 pub use pinch64_core::{
@@ -64,7 +64,8 @@ pub use pinch64_core::{Sc64AttachError, SdCardImage, SdCardImageError};
 #[cfg(feature = "rdp")]
 pub use pinch64_rdp::{
     CapabilityFailure, DeviceInfo as RdpDeviceInfo, DeviceProfile, FrontendContext, FrontendDevice,
-    FrontendNegotiation, QueueLock, RdpDevice, RdpError, RenderScale, RetainedImage, ScanoutImage,
+    FrontendNegotiation, PendingScanout, QueueLock, RdpDevice, RdpError, RenderScale,
+    RetainedImage, Scanout, ScanoutImage,
 };
 pub use ports::PortPresence;
 #[cfg(feature = "rdp")]

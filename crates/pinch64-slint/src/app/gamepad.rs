@@ -11,7 +11,7 @@ use slint::{ModelRc, SharedString, VecModel};
 
 use crate::{
     GamepadAction as Action, GamepadCommand, GamepadDevice, GamepadPage as Page,
-    GamepadStatus as Status, GamepadView,
+    GamepadStatus as Status, GamepadView, PressMode,
 };
 
 const ACTIONS: usize = ACTION_BUTTONS.len();
@@ -34,6 +34,7 @@ struct Observed {
     reconnect: Option<usize>,
     presence: [Presence; PORTS],
     pause: bool,
+    own_buttons: Option<bool>,
 }
 
 impl Observed {
@@ -49,6 +50,7 @@ impl Observed {
                 reconnect: view.reconnect_port,
                 presence: view.presence,
                 pause: view.pause_on_disconnect,
+                own_buttons: view.own_buttons,
             })
     }
 }
@@ -112,14 +114,37 @@ fn limits(action: Action, [dead, full]: [u8; 2]) -> Option<[u8; 2]> {
     }
 }
 
-/// A port's toggle buttons after a Toggle command for N64 button `index`
-/// or a ClearToggles command.
-fn toggled(mask: u16, action: Action, index: usize) -> Option<u16> {
+/// A port's toggle and repeat buttons after a Toggle command for N64 button
+/// `index`, which goes from hold to toggle to repeat, or a ClearToggles
+/// command.
+fn next_presses([toggles, repeats]: [u16; 2], action: Action, index: usize) -> Option<[u16; 2]> {
     match action {
-        Action::Toggle => Some(mask ^ ACTION_BUTTONS.get(index)?),
-        Action::ClearToggles => Some(0),
+        Action::Toggle => {
+            let bit = *ACTION_BUTTONS.get(index)?;
+            Some(match press_mode([toggles, repeats], bit) {
+                PressMode::Hold => [toggles | bit, repeats],
+                PressMode::Toggle => [toggles & !bit, repeats | bit],
+                PressMode::Repeat => [toggles, repeats & !bit],
+            })
+        }
+        Action::ClearToggles => Some([0, 0]),
         _ => None,
     }
+}
+
+fn press_mode([toggles, repeats]: [u16; 2], bit: u16) -> PressMode {
+    if toggles & bit != 0 {
+        PressMode::Toggle
+    } else if repeats & bit != 0 {
+        PressMode::Repeat
+    } else {
+        PressMode::Hold
+    }
+}
+
+/// The toggle and repeat buttons of `port`.
+fn presses(player: &Player, port: usize) -> Option<[u16; 2]> {
+    Some([player.toggle_mask(port)?, player.repeat_mask(port)?])
 }
 
 fn edit_status(result: EditResult, saved: Status) -> Status {
@@ -263,17 +288,25 @@ impl Editor {
                         match saved {
                             Status::RangeSaved => self.view.stick_warning = false,
                             Status::TogglesSaved => self.view.toggle_warning = false,
-                            Status::ShortcutSaved => {}
+                            Status::ShortcutSaved | Status::OwnButtons | Status::SharedButtons => {}
+                            // This says nothing about the shared buttons.
+                            _ if view.own_buttons == Some(true) => {}
                             _ => self.view.pad_warning = false,
                         }
                     }
                     // Hotplug can retire a control during the save. Stay
                     // at Assignments in that case, but still report errors.
                     let changed = self.view.page == Page::Assignments;
-                    // Stick ranges and toggles change in place.
+                    // These change in place.
                     if !changed
                         && result == EditResult::Saved
-                        && !matches!(saved, Status::RangeSaved | Status::TogglesSaved)
+                        && !matches!(
+                            saved,
+                            Status::RangeSaved
+                                | Status::TogglesSaved
+                                | Status::OwnButtons
+                                | Status::SharedButtons
+                        )
                     {
                         self.back(player);
                     }
@@ -355,6 +388,8 @@ impl Editor {
         self.serial += 1;
         ui.key = self.serial.to_string().into();
         ui.pause_on_disconnect = now.pause;
+        ui.own_buttons = now.own_buttons == Some(true);
+        ui.own_buttons_unreadable = now.phase == Phase::Paused && now.own_buttons.is_none();
         ui.reconnect = now.reconnect.map_or(-1, |i| i as i32);
         ui.selected = self.selected.map_or(-1, |i| i as i32);
         ui.port = self.port as i32;
@@ -362,10 +397,13 @@ impl Editor {
         self.choices.clear();
         let mut add = |action, index| self.choices.push((action, index));
         let port = self.port;
-        let toggles = player.toggle_mask(port).unwrap_or(0);
-        let toggled = ACTION_BUTTONS.map(|bit| toggles & bit != 0);
-        ui.toggle_count = toggled.iter().filter(|&&on| on).count() as i32;
-        ui.toggled = ModelRc::new(VecModel::from(toggled.to_vec()));
+        let masks = presses(player, port).unwrap_or_default();
+        let modes = ACTION_BUTTONS.map(|bit| press_mode(masks, bit));
+        ui.assisted_count = modes
+            .iter()
+            .filter(|&&mode| mode != PressMode::Hold)
+            .count() as i32;
+        ui.press_modes = ModelRc::new(VecModel::from(modes.to_vec()));
         match ui.page {
             Page::Home => add(Action::TogglePause, 0),
             Page::Assignments => {
@@ -425,6 +463,9 @@ impl Editor {
                         add(Action::FullTravel, port);
                         add(Action::ResetStick, port);
                     }
+                    if now.own_buttons.is_some() {
+                        add(Action::ButtonScope, port);
+                    }
                     for action in 0..sources.len() {
                         add(Action::Choose, action);
                     }
@@ -457,7 +498,7 @@ impl Editor {
                 for action in 0..ACTIONS {
                     add(Action::Toggle, action);
                 }
-                if toggles != 0 {
+                if masks != [0, 0] {
                     add(Action::ClearToggles, port);
                 }
             }
@@ -645,10 +686,11 @@ impl Editor {
                 self.focus = Some((Action::Toggle, 0));
             }
             Action::Toggle | Action::ClearToggles => {
-                let mask = player
-                    .toggle_mask(port)
-                    .and_then(|mask| toggled(mask, cmd.action, index));
-                let accepted = mask.is_some_and(|mask| player.change_toggles(profile, port, mask));
+                let next =
+                    presses(player, port).and_then(|now| next_presses(now, cmd.action, index));
+                let accepted = next.is_some_and(|[toggles, repeats]| {
+                    player.change_toggles(profile, port, toggles, repeats)
+                });
                 // Clearing removes its own row.
                 if accepted && cmd.action == Action::ClearToggles {
                     self.focus = Some((Action::Toggle, 0));
@@ -670,6 +712,14 @@ impl Editor {
                     Status::Restored
                 };
                 self.submitted(player.change_pad(profile, port, binding), saved);
+            }
+            Action::ButtonScope => {
+                let saved = if now.own_buttons == Some(true) {
+                    Status::SharedButtons
+                } else {
+                    Status::OwnButtons
+                };
+                self.submitted(player.toggle_own_buttons(profile), saved);
             }
             Action::DeadZone | Action::FullTravel | Action::ResetStick => {
                 let accepted = player

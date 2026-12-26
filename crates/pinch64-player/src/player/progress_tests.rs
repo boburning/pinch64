@@ -90,12 +90,14 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         undo: None,
         undo_load: UndoLoad::Nothing,
         left_off,
+        rewind: Default::default(),
         state_files,
         pacer: Pacer::new(60.0),
         fast: None,
         slow: false,
         unpaced_deadline: false,
         repaying: false,
+        repeats: Default::default(),
         save_blocked: false,
         conflicts: 0,
         writes: WriteStatus::default(),
@@ -659,7 +661,7 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
     let original = *player.keys();
     assert_eq!(player.toggle_mask(0), Some(0));
     assert_eq!(player.toggle_mask(4), None);
-    assert!(!player.change_toggles(&scratch.0, 1, 0x8000));
+    assert!(!player.change_toggles(&scratch.0, 1, 0x8000, 0));
     assert!(!player.choose_key_layout(&scratch.0, Layout::LeftHand));
     assert!(!toggles.exists());
 
@@ -667,24 +669,27 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
     assert!(player.choose_key_layout(&scratch.0, Layout::LeftHand));
     wake.recv_timeout(timeout).unwrap();
     // The write is reserved until the event thread takes its result.
-    assert!(!player.change_toggles(&scratch.0, 1, 0x8020));
+    assert!(!player.change_toggles(&scratch.0, 1, 0x8020, 0x4000));
     assert_eq!(*player.keys(), original);
     assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
     assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHRC");
 
     // Reserved bits and ports past 4 are refused without a write.
-    assert!(!player.change_toggles(&scratch.0, 1, 0x0040));
-    assert!(!player.change_toggles(&scratch.0, 4, 0x8000));
+    assert!(!player.change_toggles(&scratch.0, 1, 0x0040, 0));
+    assert!(!player.change_toggles(&scratch.0, 4, 0x8000, 0));
+    // So is a button that would do both.
+    assert!(!player.change_toggles(&scratch.0, 1, 0x8000, 0x8000));
     assert!(!toggles.exists());
-    assert!(player.change_toggles(&scratch.0, 1, 0x8020));
+    assert!(player.change_toggles(&scratch.0, 1, 0x8020, 0x4000));
     wake.recv_timeout(timeout).unwrap();
     assert_eq!(player.toggle_mask(1), Some(0));
     assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
     assert_eq!(
         fs::read(&toggles).unwrap(),
-        b"P64TGL\x01\0\0\x20\x80\0\0\0\0".to_vec()
+        b"P64TGL\x02\0\0\x20\x80\0\0\0\0\0\0\0\x40\0\0\0\0".to_vec()
     );
     assert_eq!(player.toggle_mask(1), Some(0x8020));
+    assert_eq!(player.repeat_mask(1), Some(0x4000));
     assert_eq!(player.observe(false).edit_result, None);
     let saved = fs::read(&toggles).unwrap();
 
@@ -692,7 +697,7 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
     // session keeps its toggles.
     let external = b"P64TGL\x01\0\0\0\x80\0\0\0\0";
     fs::write(&toggles, external).unwrap();
-    assert!(player.change_toggles(&scratch.0, 1, 0));
+    assert!(player.change_toggles(&scratch.0, 1, 0, 0));
     wake.recv_timeout(timeout).unwrap();
     assert_eq!(player.observe(false).edit_result, Some(EditResult::Failed));
     assert_eq!(player.toggle_mask(1), Some(0x8020));
@@ -708,7 +713,7 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
             output.phase = phase;
             output.pending = pending;
         }
-        assert!(!player.change_toggles(&scratch.0, 1, 0));
+        assert!(!player.change_toggles(&scratch.0, 1, 0, 0));
         assert!(!player.choose_key_layout(&scratch.0, Layout::RightHand));
         assert_eq!(fs::read(&toggles).unwrap(), saved);
         assert_eq!(player.keys(), b"ADSW1234 EZXQTGFHRC");
@@ -719,14 +724,15 @@ fn one_handed_layouts_and_toggles_save_only_while_paused() {
     assert!(status.keyboard && status.toggles);
     assert_eq!(reopened.keys(), b"ADSW1234 EZXQTGFHRC");
     assert_eq!(reopened.toggle_mask(1), Some(0x8020));
+    assert_eq!(reopened.repeat_mask(1), Some(0x4000));
     drop(reopened);
 
     // An unreadable file warns, holds every button and is left in place.
-    fs::write(&toggles, b"P64TGL\x02\0\0\0\0\0\0\0\0").unwrap();
+    fs::write(&toggles, b"P64TGL\x03\0\0\0\0\0\0\0\0").unwrap();
     let (fallback, status) = Player::connect(&scratch.0, || {}).unwrap();
     assert!(!status.toggles);
     assert_eq!(fallback.toggle_mask(1), Some(0));
-    assert_eq!(fs::read(&toggles).unwrap(), b"P64TGL\x02\0\0\0\0\0\0\0\0");
+    assert_eq!(fs::read(&toggles).unwrap(), b"P64TGL\x03\0\0\0\0\0\0\0\0");
 }
 
 #[test]
@@ -755,7 +761,7 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     assert_eq!(player.speed(), limited);
     assert_eq!(
         fs::read(&path).unwrap(),
-        b"P64SPD\x08\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\xF7\xF3\xF4\xF5\xF6\x10\x02\x09\x08\x0F\x0E\x01\x00"
+        b"P64SPD\x09\x96\x00\x32\x00\x09\xF8\xF2\xF1\xF9\xFA\xFB\xF7\xF3\xF4\xF5\xF6\x10\x02\x09\x08\x0F\x0E\x01\x06\x00\x00\x60"
             .to_vec()
     );
 
@@ -796,10 +802,10 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
     drop(reopened);
 
     // So does a current file with sound, rebound keys, hotkeys and gamepad
-    // shortcuts, and play that goes on in the background.
+    // shortcuts, play that goes on in the background and rewind.
     fs::write(
         &path,
-        b"P64SPD\x08\x00\x00\x4B\x01\xF3\x60\xF1\xF2\xF9\xFA\xFB\xF4\xF5\xF6\xF7\xF8\x0F\x02\x00\x08\x10\x01\x0E\x01",
+        b"P64SPD\x09\x00\x00\x4B\x01\xF3\x60\xF1\xF2\xF9\xFA\xFB\xF4\xF5\xF6\xF7\xF8\x0F\x02\x00\x08\x10\x01\x0E\x03\x01\x01\x09",
     )
     .unwrap();
     let (reopened, status) = Player::connect(&scratch.0, || {}).unwrap();
@@ -814,17 +820,19 @@ fn speed_settings_save_only_while_paused_and_apply_once_saved() {
             fast_key: 0xF3,
             slow_key: crate::speed::key::BACKQUOTE,
             hotkeys: [0xF1, 0xF2, 0xF9, 0xFA, 0xFB, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8],
-            shortcuts: [15, 2, 0, 8, 16, 1, 14],
+            shortcuts: [15, 2, 0, 8, 16, 1, 14, 3],
+            rewind: true,
+            rewind_key: crate::speed::key::TAB,
         }
     );
     drop(reopened);
 
     // An unreadable file warns, uses the defaults and is left in place.
-    fs::write(&path, b"P64SPD\x09\x00\x00\x32").unwrap();
+    fs::write(&path, b"P64SPD\x0A\x00\x00\x32").unwrap();
     let (fallback, status) = Player::connect(&scratch.0, || {}).unwrap();
     assert!(!status.speed);
     assert_eq!(fallback.speed(), defaults);
-    assert_eq!(fs::read(&path).unwrap(), b"P64SPD\x09\x00\x00\x32");
+    assert_eq!(fs::read(&path).unwrap(), b"P64SPD\x0A\x00\x00\x32");
 }
 
 #[test]
@@ -905,6 +913,7 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
             active: flash_guest(profile, 0xff),
             game_ports: None,
             game_display: GameDisplay::load(profile, digest),
+            game_buttons: GameButtons::load(profile, digest),
             cheats: None,
         };
         let mut output = player.exchange.output.lock().unwrap();
@@ -960,6 +969,89 @@ fn a_game_with_its_own_display_settings_leaves_the_shared_ones_alone() {
     let accepted = player.change_display(profile, own);
     settle(&mut player, accepted);
     assert_eq!(crate::DisplaySettings::load(profile).unwrap(), own);
+    assert_eq!(fs::read(&path).unwrap(), b"damaged");
+    player.finish().unwrap();
+}
+
+#[test]
+fn a_game_keeps_its_own_buttons_apart_from_the_shared_ones() {
+    let scratch = Scratch::new("game-buttons");
+    let profile = &scratch.0;
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
+    let digest = [7; 32];
+    let play = |player: &mut Player| {
+        let opened = Opened {
+            active: flash_guest(profile, 0xff),
+            game_ports: None,
+            game_display: GameDisplay::default(),
+            game_buttons: GameButtons::load(profile, digest),
+            cheats: None,
+        };
+        let mut output = player.exchange.output.lock().unwrap();
+        opened.publish(&mut output);
+        output.phase = Phase::Paused;
+        output.save_digest = digest;
+    };
+    let settle = |player: &mut Player, accepted: bool| {
+        assert!(accepted);
+        wake.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
+    };
+    // Whether the game has its own, and the sources of A on two ports.
+    let shown = |player: &mut Player| {
+        let own = player.observe(false).own_buttons;
+        (own, [0, 3].map(|port| player.pad_source(port, 0).unwrap()))
+    };
+    assert_eq!(shown(&mut player), (None, [0, 0]));
+    assert!(!player.toggle_own_buttons(profile), "no game");
+    play(&mut player);
+    let accepted = player.change_pad(profile, 0, Some((0, 14)));
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(false), [14, 0]));
+    let shared = PadBindings::load(profile).unwrap();
+
+    // The game starts from what is in use, and then changes alone.
+    let accepted = player.toggle_own_buttons(profile);
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(true), [14, 0]));
+    let accepted = player.change_pad(profile, 3, Some((0, 15)));
+    settle(&mut player, accepted);
+    let accepted = player.change_pad(profile, 0, None);
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(true), [0, 15]));
+    assert_eq!(PadBindings::load(profile).unwrap(), shared);
+
+    // The next start of the game has them, and no other game does.
+    *player.exchange.output.lock().unwrap() = Output::default();
+    assert_eq!(shown(&mut player), (None, [14, 0]));
+    assert!(GameButtons::load(profile, [8; 32]).saved.is_none());
+    play(&mut player);
+    assert_eq!(shown(&mut player), (Some(true), [0, 15]));
+
+    // They wait while the game uses the shared ones, which then change.
+    let accepted = player.toggle_own_buttons(profile);
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(false), [14, 0]));
+    let accepted = player.change_pad(profile, 0, Some((0, 16)));
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(false), [16, 0]));
+    let accepted = player.toggle_own_buttons(profile);
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (Some(true), [0, 15]));
+
+    // An unreadable file is kept, and the game uses the shared buttons.
+    let path = profile.join(format!("gamepads-{}.bin", "07".repeat(32)));
+    fs::write(&path, b"damaged").unwrap();
+    play(&mut player);
+    assert_eq!(shown(&mut player), (None, [16, 0]));
+    assert!(!player.toggle_own_buttons(profile));
+    let accepted = player.change_pad(profile, 3, Some((0, 14)));
+    settle(&mut player, accepted);
+    assert_eq!(shown(&mut player), (None, [16, 14]));
     assert_eq!(fs::read(&path).unwrap(), b"damaged");
     player.finish().unwrap();
 }
@@ -1461,6 +1553,63 @@ fn every_step_applies_the_cheats_and_a_restart_keeps_them() {
         assert_eq!(held(&active), Ok([0x63, 0, 0x12, 0x34]));
         active.restart(&exchange);
         assert_ne!(held(&active), Ok([0x63, 0, 0x12, 0x34]));
+    }
+}
+
+#[test]
+fn a_held_repeat_button_reaches_the_game_as_presses() {
+    use super::presence_tests::{REPLY, polling_rom};
+    const A: u16 = 0x8000;
+    let scratch = Scratch::new("repeats");
+    let reading = boot(&scratch.0, "reads.z64", polling_rom());
+    let deaf = flash_guest(&scratch.0, 0xff);
+    // The second game never reads a controller, so its first press stays.
+    for (mut active, presses) in [(reading, [A, A, A, 0, 0, 0, A, A, A, 0]), (deaf, [A; 10])] {
+        let reads = presses.contains(&0);
+        active.presence = [Presence::Auto; gamepad::PORTS];
+        let exchange = Exchange::default();
+        exchange.output.lock().unwrap().input_digest = Some(Default::default());
+        let pad = ControllerState {
+            buttons: A,
+            x: 0,
+            y: 0,
+        };
+        {
+            let mut input = exchange.input.lock().unwrap();
+            // Controller 1 holds the same button without the setting.
+            input.set_toggles(Toggles {
+                repeats: [0, A, 0, 0],
+                ..Toggles::default()
+            });
+            input.set_keyboard(ControllerState::default(), true);
+            input.set_gamepads([Some(pad), Some(pad), None, None], true);
+        }
+        let mut expected = pinch64_host::InputDigest::default();
+        for (step, buttons) in presses.into_iter().enumerate() {
+            active.step(&exchange, &|| {}, false);
+            expected.record(&[
+                Some(pad),
+                Some(ControllerState { buttons, ..pad }),
+                None,
+                None,
+            ]);
+            let digest = exchange.output.lock().unwrap().input_digest.clone();
+            assert_eq!(
+                digest.unwrap().finish(),
+                expected.clone().finish(),
+                "step {step}, reads {reads}"
+            );
+            if reads {
+                // Each reply follows three bytes of its seven-byte packet.
+                let machine = active.session.machine();
+                let reply = |port: u32| {
+                    let address = pinch64_core::PhysicalAddress(REPLY + 7 * port + 3);
+                    machine.observe_bytes(address, 2).unwrap().to_vec()
+                };
+                assert_eq!(reply(0), A.to_be_bytes(), "step {step}");
+                assert_eq!(reply(1), buttons.to_be_bytes(), "step {step}");
+            }
+        }
     }
 }
 
@@ -2003,6 +2152,7 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
         active: boot(&scratch.0, "count.z64", counting_game()),
         game_ports: None,
         game_display: GameDisplay::default(),
+        game_buttons: GameButtons::default(),
         cheats: None,
     };
     // A file where the folder belongs.
@@ -2035,6 +2185,7 @@ fn a_state_that_cannot_be_written_works_until_the_game_ends() {
         active: boot(&scratch.0, "count.z64", counting_game()),
         game_ports: None,
         game_display: GameDisplay::default(),
+        game_buttons: GameButtons::default(),
         cheats: None,
     };
     opened.publish(&mut player.exchange.output.lock().unwrap());
@@ -2350,6 +2501,7 @@ fn play(profile: &Path, game: fn(&Path) -> Active) -> Player {
             active: game(&profile),
             game_ports: None,
             game_display: GameDisplay::default(),
+            game_buttons: GameButtons::default(),
             cheats: None,
         };
         let active = {
@@ -2432,4 +2584,179 @@ fn a_point_that_cannot_load_is_not_offered() {
     assert!(active.continues_from().is_some());
     active.save_blocked = true;
     assert!(active.continues_from().is_none());
+}
+
+/// Play `fields` fields, with rewind on.
+fn play_on(active: &mut Active, exchange: &Exchange, fields: usize) {
+    exchange.speed.lock().unwrap().rewind = true;
+    for _ in 0..fields {
+        active.end_rewind(&mut exchange.observation());
+        active.step(exchange, &|| {}, true);
+    }
+}
+
+fn hold_rewind(active: &mut Active, exchange: &Exchange) -> Rewinding {
+    active.rewind.hurry();
+    active.step_back(exchange, &|| {});
+    exchange.observation().rewind.unwrap()
+}
+
+#[test]
+fn rewind_goes_back_through_the_last_seconds_of_the_same_play() {
+    let scratch = Scratch::new("rewind");
+    let mut active = waiting_game(&scratch.0);
+    let exchange = Exchange::default();
+    exchange.observation().phase = Phase::Playing;
+    let ticks = |active: &Active| active.session.machine().observe_cpu().time.ticks();
+    // Play as it was one field after each point, to find it again.
+    let mut played = std::collections::HashMap::new();
+    for _ in 0..34 * 60 {
+        let at_point = active.rewind.newest() == Some(ticks(&active));
+        play_on(&mut active, &exchange, 1);
+        if at_point {
+            played.insert(ticks(&active), active.session.machine().state_digest());
+        }
+    }
+    let ended = ticks(&active);
+    let second = pinch64_host::GUEST_TICKS_PER_SECOND;
+
+    let mut last = ended;
+    let mut views = Vec::new();
+    loop {
+        let view = hold_rewind(&mut active, &exchange);
+        if view.stopped.is_some() {
+            assert_eq!(view.stopped, Some(RewindStop::Oldest));
+            assert_eq!(ticks(&active), last);
+            break;
+        }
+        // One field after a point of the play before.
+        let now = ticks(&active);
+        assert_eq!(
+            played.get(&now),
+            Some(&active.session.machine().state_digest())
+        );
+        assert!(last - now <= second + second / 10, "{last} to {now}");
+        assert_eq!(exchange.observation().guest_ticks, now);
+        last = now;
+        views.push(view.seconds);
+    }
+    assert_eq!(views.len(), 30);
+    assert!(views.is_sorted());
+    assert!((28..=30).contains(views.last().unwrap()), "{views:?}");
+
+    // Play goes on from there as it did before, and can go back again.
+    play_on(&mut active, &exchange, 90);
+    assert_eq!(exchange.observation().rewind, None);
+    let view = hold_rewind(&mut active, &exchange);
+    assert_eq!(view.stopped, None);
+    assert!(ticks(&active) < last + second + second / 10);
+    // Rewind that is switched off keeps nothing.
+    exchange.speed.lock().unwrap().rewind = false;
+    active.step(&exchange, &|| {}, true);
+    let view = hold_rewind(&mut active, &exchange);
+    assert_eq!(view.stopped, Some(RewindStop::Oldest));
+}
+
+#[test]
+fn rewind_never_goes_back_past_saved_progress() {
+    let scratch = Scratch::new("rewind-progress");
+    // The guest erases a sector of its FlashRAM and then only waits, so it
+    // is done after the first point.
+    let mut code = guest::vi_ntsc(0x2000);
+    code.push(0x3c08_a801); // lui t0, FlashRAM command register
+    code.extend(guest::store(0, 0x4b00_0000)); // select sector 0
+    code.extend(guest::store(0, 0x7800_0000)); // start erase
+    code.extend([0x1000_ffff, 0]);
+    let mut bytes = guest::rom(code);
+    bytes[0x3f] = 0x50;
+    let mut active = boot(&scratch.0, "erase.z64", bytes);
+    let filled = vec![0x31; FLASH_BYTES].into_boxed_slice();
+    active.session.reset_with_save(filled).unwrap();
+    let exchange = Exchange::default();
+    exchange.observation().phase = Phase::Playing;
+    play_on(&mut active, &exchange, 1);
+    let first = active.session.save().unwrap().to_vec();
+    play_on(&mut active, &exchange, 220);
+    let save = active.session.save().unwrap().to_vec();
+    assert_ne!(first, save);
+    let mut back = 0;
+    let stopped = loop {
+        match hold_rewind(&mut active, &exchange).stopped {
+            None => back += 1,
+            Some(stopped) => break stopped,
+        }
+    };
+    assert_eq!((back, stopped), (3, RewindStop::Progress));
+    assert_eq!(active.session.save(), Some(&save[..]));
+    // It stays there while held, and later play has points of its own.
+    let before = active.session.machine().state_digest();
+    let view = hold_rewind(&mut active, &exchange);
+    assert_eq!(view.stopped, Some(RewindStop::Progress));
+    assert_eq!(active.session.machine().state_digest(), before);
+    play_on(&mut active, &exchange, 90);
+    assert_eq!(hold_rewind(&mut active, &exchange).stopped, None);
+    // A load, an undo or a restart starts over.
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    let moves: [fn(&mut Active, &Exchange); 3] = [
+        |active, _| assert_eq!(active.load_state(0), StateResult::Loaded),
+        |active, _| assert_eq!(active.undo_load(), StateResult::Undone),
+        |active, exchange| active.restart(exchange),
+    ];
+    for go in moves {
+        play_on(&mut active, &exchange, 90);
+        go(&mut active, &exchange);
+        assert_eq!(active.rewind.newest(), None);
+        play_on(&mut active, &exchange, 1);
+        assert_eq!(
+            hold_rewind(&mut active, &exchange).stopped,
+            Some(RewindStop::Oldest)
+        );
+    }
+}
+
+#[test]
+fn a_held_rewind_goes_back_until_release_or_pause() {
+    let (_scratch, mut player) = advancing_player("rewind-hold", true);
+    let ticks = pinch64_host::GUEST_TICKS_PER_SECOND;
+    // Off, it only says so, and play goes on.
+    player.set_rewind(true);
+    let off = wait_for(&mut player, &|view| view.rewind.is_some());
+    assert_eq!(off.rewind.unwrap().stopped, Some(RewindStop::Off));
+    wait_for(&mut player, &|view| view.guest_ticks > off.guest_ticks);
+    player.set_rewind(false);
+    wait_for(&mut player, &|view| view.rewind.is_none());
+
+    player.set_speed(SpeedSettings {
+        rewind: true,
+        ..SpeedSettings::default()
+    });
+    player.set_fast_forward(true);
+    let from = off.guest_ticks + 5 * ticks;
+    wait_for(&mut player, &|view| view.guest_ticks > from);
+    // It takes precedence over fast-forward.
+    player.set_rewind(true);
+    let back = wait_for(&mut player, &|view| {
+        view.rewind.is_some_and(|rewind| rewind.seconds >= 2)
+    });
+    assert_eq!(back.fast_forward, None);
+    player.set_fast_forward(false);
+    player.set_rewind(false);
+    let released = wait_for(&mut player, &|view| {
+        view.rewind.is_none() && view.pacing_health.requests > back.pacing_health.requests
+    });
+    assert_eq!(released.phase, Phase::Playing);
+    wait_for(&mut player, &|view| view.guest_ticks > released.guest_ticks);
+
+    // Frame advance and a pause end it even while the request is still on.
+    player.set_rewind(true);
+    wait_for(&mut player, &|view| view.rewind.is_some());
+    assert_eq!(advance(&mut player, 0).rewind, None);
+    assert!(player.request(Action::Pause));
+    wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert!(player.request(Action::Resume));
+    wait_for(&mut player, &|view| view.rewind.is_some());
+    assert!(player.request(Action::Pause));
+    let paused = wait_for(&mut player, &|view| view.pending == Pending::None);
+    assert_eq!((paused.phase, paused.rewind), (Phase::Paused, None));
+    player.finish().unwrap();
 }

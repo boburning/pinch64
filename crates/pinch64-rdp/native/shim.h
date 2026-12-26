@@ -304,6 +304,22 @@ int p64_rdp_pass_budget_stats(const p64_rdp *rdp, uint64_t *passes, uint64_t *ro
 // width * height RGBA8 pixels when `capacity` bytes suffice.
 int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity, unsigned *width, unsigned *height);
 
+// A submitted scanout whose pixels the GPU may still be writing.
+typedef struct p64_rdp_pending_scanout p64_rdp_pending_scanout;
+// Submits the scanout of p64_rdp_scanout and returns without waiting for it.
+// `out` is null and the size zero when VI shows nothing. The next host access,
+// scanout or frame rotation on this renderer waits for it first and fails if
+// the device was lost. The caller frees every pending scanout before it
+// destroys the renderer.
+int p64_rdp_scanout_pending(p64_rdp *rdp, p64_rdp_pending_scanout **out, unsigned *width, unsigned *height);
+// Waits for a pending scanout and copies its pixels, as p64_rdp_scanout does.
+// This and the free may run on any thread, one call at a time per scanout,
+// while another thread uses the renderer.
+int p64_rdp_read_pending_scanout(p64_rdp_pending_scanout *pending, uint8_t *out_rgba, size_t capacity);
+void p64_rdp_free_pending_scanout(p64_rdp_pending_scanout *pending);
+// Test hook. The next wait for the latest pending scanout fails.
+void p64_rdp_fail_pending_scanout(p64_rdp *rdp);
+
 // A scanout image the renderer owns, in VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
 // on the renderer's queue family. Handles are Vulkan non-dispatchable handles.
 struct p64_rdp_image
@@ -318,11 +334,13 @@ struct p64_rdp_image
 
 // Scans out with the options of p64_rdp_scanout into an image instead of host
 // memory and submits the work. `out` is zero when VI shows nothing. The image
-// replaces the previous undelivered one.
+// replaces the previous undelivered one. The VI may still read RDRAM after the
+// return; the next host access or scanout waits for it.
 int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out);
 // Records and submits the work of p64_rdp_scanout_image without waiting for it
 // or keeping an image, for a field nobody sees. The VI continuation advances as
-// a scanout's does, and any undelivered image is discarded.
+// a scanout's does, and any undelivered image is discarded. As after
+// p64_rdp_scanout_image, the VI may still read RDRAM.
 int p64_rdp_skip_scanout(p64_rdp *rdp);
 // Marks the latest scanout image as delivered and describes it. It stays valid
 // until another is delivered or the renderer is destroyed, so a frontend can

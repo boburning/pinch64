@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::bindings::SettingsFile;
+use crate::bindings::{SettingsFile, game_name};
 use pinch64_host::WriteStateError;
 use std::{
     io::{self, Read},
@@ -10,13 +10,17 @@ use std::{
 const SETTINGS: SettingsFile = SettingsFile {
     name: "display.bin",
     kind: "display",
-    header: *b"P64DSP\x02",
+    header: *b"P64DSP\x03",
 };
 /// This version had no crop.
 const VERSION_1: &[u8] = b"P64DSP\x01";
+/// This version had no television lines.
+const VERSION_2: &[u8] = b"P64DSP\x02";
 /// One game's own settings: its digest, whether it uses them, and the
 /// settings as in the current version of the shared file.
-const GAME_HEADER: [u8; 7] = *b"P64DSG\x01";
+const GAME_HEADER: [u8; 7] = *b"P64DSG\x02";
+/// This version had no television lines.
+const GAME_VERSION_1: [u8; 7] = *b"P64DSG\x01";
 
 /// The choices for [`Settings::crop`], in the order of the editor.
 const CROPS: [u8; 5] = [0, 2, 4, 6, 8];
@@ -34,6 +38,15 @@ pub enum Size {
     Stretch,
 }
 
+/// How dark the gaps between the game's lines are, as on a television.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Lines {
+    #[default]
+    Off,
+    Light,
+    Strong,
+}
+
 /// How the window draws the finished game picture. The game never sees it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Settings {
@@ -42,6 +55,7 @@ pub struct Settings {
     pub sharp: bool,
     /// How much of the picture to leave out at each edge, in percent.
     pub crop: u8,
+    pub lines: Lines,
 }
 
 impl Settings {
@@ -51,19 +65,20 @@ impl Settings {
             return Ok(Self::default());
         };
         let mut bytes = Vec::new();
-        file.take(11).read_to_end(&mut bytes)?;
+        file.take(12).read_to_end(&mut bytes)?;
         let (header, payload) = bytes
             .split_at_checked(SETTINGS.header.len())
             .ok_or_else(|| SETTINGS.invalid())?;
-        let (size, sharp, crop) = match *payload {
-            [size, sharp] if header == VERSION_1 => (size, sharp, 0),
-            [size, sharp, crop] if header == SETTINGS.header => (size, sharp, crop),
+        let choices = match *payload {
+            [size, sharp] if header == VERSION_1 => [size, sharp, 0, 0],
+            [size, sharp, crop] if header == VERSION_2 => [size, sharp, crop, 0],
+            [size, sharp, crop, lines] if header == SETTINGS.header => [size, sharp, crop, lines],
             _ => return Err(SETTINGS.invalid()),
         };
-        Self::decode([size, sharp, crop]).ok_or_else(|| SETTINGS.invalid())
+        Self::decode(choices).ok_or_else(|| SETTINGS.invalid())
     }
 
-    fn decode([size, sharp, crop]: [u8; 3]) -> Option<Self> {
+    fn decode([size, sharp, crop, lines]: [u8; 4]) -> Option<Self> {
         let size = match size {
             0 => Size::Fit,
             1 => Size::Whole,
@@ -75,16 +90,32 @@ impl Settings {
             1 => true,
             _ => return None,
         };
-        CROPS.contains(&crop).then_some(Self { size, sharp, crop })
+        let lines = match lines {
+            0 => Lines::Off,
+            1 => Lines::Light,
+            2 => Lines::Strong,
+            _ => return None,
+        };
+        CROPS.contains(&crop).then_some(Self {
+            size,
+            sharp,
+            crop,
+            lines,
+        })
     }
 
-    fn encode(self) -> [u8; 3] {
+    fn encode(self) -> [u8; 4] {
         let size = match self.size {
             Size::Fit => 0,
             Size::Whole => 1,
             Size::Stretch => 2,
         };
-        [size, u8::from(self.sharp), self.crop]
+        let lines = match self.lines {
+            Lines::Off => 0,
+            Lines::Light => 1,
+            Lines::Strong => 2,
+        };
+        [size, u8::from(self.sharp), self.crop, lines]
     }
 
     /// Replace the settings if they still match the editor's prior settings.
@@ -98,20 +129,26 @@ impl Settings {
     /// The settings of the game with this SHA-256, or None if it uses the
     /// shared ones.
     pub fn load_game(profile: &Path, digest: [u8; 32]) -> io::Result<Option<Self>> {
-        let name = game_name(digest);
+        let name = game_name("display", digest);
         let file = game_file(&name);
-        let mut payload = [0; 36];
-        if !file.load(profile, &mut payload)? {
+        let Some(open) = file.open(profile)? else {
             return Ok(None);
-        }
-        let (stored, choices) = payload.split_at(32);
-        let &[own, size, sharp, crop] = choices else {
-            unreachable!("the payload has 36 bytes");
         };
-        match (own, Self::decode([size, sharp, crop])) {
-            (0 | 1, Some(settings)) if stored == digest => Ok((own == 1).then_some(settings)),
-            _ => Err(file.invalid()),
+        let mut bytes = Vec::new();
+        open.take(45).read_to_end(&mut bytes)?;
+        // The older version is one byte shorter. Its missing choice is Off.
+        if bytes.len() == 43 && bytes.starts_with(&GAME_VERSION_1) {
+            bytes[..7].copy_from_slice(&GAME_HEADER);
+            bytes.push(0);
         }
+        let choices = bytes
+            .strip_prefix(&GAME_HEADER)
+            .and_then(|payload| payload.strip_prefix(&digest));
+        let Some(&[own @ (0 | 1), size, sharp, crop, lines]) = choices else {
+            return Err(file.invalid());
+        };
+        let settings = Self::decode([size, sharp, crop, lines]).ok_or_else(|| file.invalid())?;
+        Ok((own == 1).then_some(settings))
     }
 
     /// Give one game its own settings, or with None the shared ones again,
@@ -125,7 +162,7 @@ impl Settings {
         let mut payload = digest.to_vec();
         payload.push(u8::from(next.is_some()));
         payload.extend(next.unwrap_or_default().encode());
-        game_file(&game_name(digest)).save(profile, &payload, || {
+        game_file(&game_name("display", digest)).save(profile, &payload, || {
             Ok(Self::load_game(profile, digest)? == previous)
         })
     }
@@ -145,15 +182,19 @@ impl Settings {
         self
     }
 
+    pub fn next_lines(mut self) -> Self {
+        self.lines = match self.lines {
+            Lines::Off => Lines::Light,
+            Lines::Light => Lines::Strong,
+            Lines::Strong => Lines::Off,
+        };
+        self
+    }
+
     pub fn toggle_sharp(mut self) -> Self {
         self.sharp = !self.sharp;
         self
     }
-}
-
-fn game_name(digest: [u8; 32]) -> String {
-    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("display-{hex}.bin")
 }
 
 fn game_file(name: &str) -> SettingsFile<'_> {
@@ -176,23 +217,23 @@ mod tests {
         let path = profile.join("display.bin");
         let defaults = Settings::load(profile).unwrap();
         assert_eq!((defaults.size, defaults.sharp), (Size::Fit, false));
-        assert_eq!(defaults.crop, 0);
+        assert_eq!((defaults.crop, defaults.lines), (0, Lines::Off));
         assert!(!path.exists());
 
         let mut current = defaults;
-        for (size, byte, crop) in [
-            (Size::Whole, 1, 2),
-            (Size::Stretch, 2, 4),
-            (Size::Fit, 0, 6),
-            (Size::Whole, 1, 8),
-            (Size::Stretch, 2, 0),
+        for (size, byte, crop, lines, line_byte) in [
+            (Size::Whole, 1, 2, Lines::Light, 1),
+            (Size::Stretch, 2, 4, Lines::Strong, 2),
+            (Size::Fit, 0, 6, Lines::Off, 0),
+            (Size::Whole, 1, 8, Lines::Light, 1),
+            (Size::Stretch, 2, 0, Lines::Strong, 2),
         ] {
-            let next = current.next_size().toggle_sharp().next_crop();
-            assert_eq!((next.size, next.crop), (size, crop));
+            let next = current.next_size().toggle_sharp().next_crop().next_lines();
+            assert_eq!((next.size, next.crop, next.lines), (size, crop, lines));
             next.save(profile, current).unwrap();
             assert_eq!(Settings::load(profile).unwrap(), next);
-            let mut bytes = b"P64DSP\x02".to_vec();
-            bytes.extend([byte, u8::from(next.sharp), crop]);
+            let mut bytes = b"P64DSP\x03".to_vec();
+            bytes.extend([byte, u8::from(next.sharp), crop, line_byte]);
             assert_eq!(fs::read(&path).unwrap(), bytes);
             current = next;
         }
@@ -205,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn version_1_records_load_without_a_crop() {
+    fn older_records_load_with_the_newer_choices_off() {
         let TestProfile(profile) = &TestProfile::new();
         let path = profile.join("display.bin");
         fs::write(&path, b"P64DSP\x01\x01\x01").unwrap();
@@ -214,10 +255,31 @@ mod tests {
             size: Size::Whole,
             sharp: true,
             crop: 0,
+            lines: Lines::Off,
         };
         assert_eq!(loaded, expected);
         loaded.next_crop().save(profile, loaded).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"P64DSP\x02\x01\x01\x02");
+        assert_eq!(fs::read(&path).unwrap(), b"P64DSP\x03\x01\x01\x02\0");
+
+        fs::write(&path, b"P64DSP\x02\x01\x01\x06").unwrap();
+        let expected = Settings {
+            crop: 6,
+            ..expected
+        };
+        assert_eq!(Settings::load(profile).unwrap(), expected);
+
+        let digest = [0xaf; 32];
+        let path = profile.join(format!("display-{}.bin", "af".repeat(32)));
+        for (own, loaded) in [(1, Some(expected)), (0, None)] {
+            let mut bytes = b"P64DSG\x01".to_vec();
+            bytes.extend(digest);
+            bytes.extend([own, 1, 1, 6]);
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(Settings::load_game(profile, digest).unwrap(), loaded);
+        }
+        let next = expected.next_lines();
+        Settings::save_game(Some(next), profile, digest, None).unwrap();
+        assert_eq!(Settings::load_game(profile, digest).unwrap(), Some(next));
     }
 
     #[test]
@@ -231,11 +293,12 @@ mod tests {
             size: Size::Stretch,
             sharp: true,
             crop: 6,
+            lines: Lines::Strong,
         };
         Settings::save_game(Some(own), profile, game, None).unwrap();
-        let mut bytes = b"P64DSG\x01".to_vec();
+        let mut bytes = b"P64DSG\x02".to_vec();
         bytes.extend([0xaf; 32]);
-        bytes.extend([1, 2, 1, 6]);
+        bytes.extend([1, 2, 1, 6, 2]);
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert_eq!(Settings::load_game(profile, game).unwrap(), Some(own));
         assert_eq!(Settings::load_game(profile, other).unwrap(), None);
@@ -247,7 +310,16 @@ mod tests {
         assert_eq!(Settings::load_game(profile, game).unwrap(), None);
 
         // Another game's file, unknown values and other lengths are kept.
-        for (at, value) in [(6, 2), (7, 0), (39, 2), (40, 3), (41, 2), (42, 1)] {
+        for (at, value) in [
+            (6, 1),
+            (6, 3),
+            (7, 0),
+            (39, 2),
+            (40, 3),
+            (41, 2),
+            (42, 1),
+            (43, 3),
+        ] {
             let mut bad = bytes.clone();
             bad[at] = value;
             fs::write(&path, &bad).unwrap();
@@ -255,7 +327,7 @@ mod tests {
             assert!(Settings::save_game(None, profile, game, None).is_err());
             assert_eq!(fs::read(&path).unwrap(), bad);
         }
-        for bad in [&bytes[..42], &[&bytes[..], &[0]].concat()] {
+        for bad in [&bytes[..6], &bytes[..43], &[&bytes[..], &[0]].concat()] {
             fs::write(&path, bad).unwrap();
             assert!(Settings::load_game(profile, game).is_err());
         }
@@ -272,6 +344,9 @@ mod tests {
             b"P64DSP\x02\0\0\x0a",
             b"P64DSP\x02\0\0\0\0",
             b"P64DSP\x03\0\0\0",
+            b"P64DSP\x03\0\0\0\x03",
+            b"P64DSP\x03\0\0\0\0\0",
+            b"P64DSP\x04\0\0\0\0",
             b"P64DSP",
             b"P64DSP\x01\x03\0",
             b"P64DSP\x01\0\x02",

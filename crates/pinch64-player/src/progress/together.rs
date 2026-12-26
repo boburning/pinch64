@@ -7,7 +7,7 @@
 use super::{FileFailure, Problem, SaveFile, SavePaths, has_history, open_problem, read_file};
 use crate::player::{RoomProblem, RoomProgress, RoomStart};
 use pinch64_core::CartridgeImage;
-use pinch64_host::{AutoPak, CONTROLLER_PAK_BYTES, SaveHistory};
+use pinch64_host::{AutoPak, CONTROLLER_PAK_BYTES, PakActivity, SaveHistory};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::{fs, io};
@@ -56,7 +56,7 @@ impl Medium {
     fn waits(self) -> [u32; 2] {
         match self {
             Self::Cartridge => [30, 600],
-            Self::Pak => [300, 1200],
+            Self::Pak => [PakActivity::SETTLED_REQUESTS, 1200],
         }
     }
 }
@@ -97,8 +97,15 @@ fn usable(digest: [u8; 32], medium: Medium, capacity: usize, bytes: &[u8]) -> bo
 
 /// Whether the game can start again now with its Pak in controller 1. Not
 /// while a game known to need it writes a note there.
-pub(crate) fn can_restart(session: &pinch64_host::CartridgeSession) -> bool {
-    restartable(session.cartridge_sha256(), session.controller_pak())
+pub(crate) fn can_restart(
+    session: &pinch64_host::CartridgeSession,
+    activity: Option<&PakActivity>,
+) -> bool {
+    restartable(
+        session.cartridge_sha256(),
+        session.controller_pak(),
+        activity,
+    )
 }
 
 /// Copy what both machines agree on after the first `agreed` requests into a
@@ -125,8 +132,13 @@ pub(crate) fn copy(
     super::write_copy(parent, "Pinch64-together", &media)
 }
 
-fn restartable(digest: [u8; 32], pak: Option<&[u8; CONTROLLER_PAK_BYTES]>) -> bool {
+fn restartable(
+    digest: [u8; 32],
+    pak: Option<&[u8; CONTROLLER_PAK_BYTES]>,
+    activity: Option<&PakActivity>,
+) -> bool {
     pak.is_none_or(|pak| usable(digest, Medium::Pak, CONTROLLER_PAK_BYTES, pak))
+        && !activity.is_some_and(PakActivity::awaiting_note)
 }
 
 /// One of the files and what the room starts with from it, if anything.
@@ -382,25 +394,85 @@ mod tests {
         assert!(!has_pak(Some(512), AutoPak::OptionalRumble));
     }
 
+    // Free64Doom v0.23, from the table of recommendations.
+    const FREE64DOOM: [u8; 32] = [
+        0x0c, 0x80, 0x36, 0xb2, 0x17, 0x62, 0x28, 0xe8, 0xa9, 0xfd, 0xfc, 0xed, 0x91, 0x87, 0x99,
+        0xb0, 0x73, 0xc7, 0x55, 0xab, 0x5a, 0xa7, 0x6b, 0x93, 0xdd, 0x05, 0x62, 0x45, 0xc1, 0xc3,
+        0x6f, 0xbe,
+    ];
+
     #[test]
     fn a_half_written_pak_of_a_known_game_is_not_used() {
-        // Free64Doom v0.23, from the table of recommendations.
-        let known = [
-            0x0c, 0x80, 0x36, 0xb2, 0x17, 0x62, 0x28, 0xe8, 0xa9, 0xfd, 0xfc, 0xed, 0x91, 0x87,
-            0x99, 0xb0, 0x73, 0xc7, 0x55, 0xab, 0x5a, 0xa7, 0x6b, 0x93, 0xdd, 0x05, 0x62, 0x45,
-            0xc1, 0xc3, 0x6f, 0xbe,
-        ];
+        let known = FREE64DOOM;
         assert_eq!(AutoPak::for_cartridge(known)[0], AutoPak::ControllerSave);
         let mut card = pinch64_host::new_controller_pak(5);
         let check = |digest, card: &[u8]| usable(digest, Medium::Pak, CONTROLLER_PAK_BYTES, card);
         assert!(check(known, &card[..]) && check([0; 32], &card[..]));
         assert!(!check([0; 32], &card[1..]));
-        assert!(restartable(known, Some(&card)) && restartable(known, None));
+        assert!(restartable(known, Some(&card), None) && restartable(known, None, None));
         // Neither index table matches its checksum any more.
         card[0x10b] ^= 1;
         card[0x20b] ^= 1;
         assert!(!check(known, &card[..]) && check([0; 32], &card[..]));
-        assert!(!restartable(known, Some(&card)) && restartable([0; 32], Some(&card)));
+        assert!(!restartable(known, Some(&card), None));
+        assert!(restartable([0; 32], Some(&card), None));
+    }
+
+    #[test]
+    fn an_empty_directory_can_be_in_the_middle_of_a_save() {
+        let empty = pinch64_host::new_controller_pak(5);
+        let mut written = empty.clone();
+        // A one-page note with the measured game, company and WAD name.
+        for table in [0x100, 0x200] {
+            written[table + 11] = 1; // Page 5 ends the chain.
+            written[table + 1] -= 2; // One less free (3), one more end (1).
+        }
+        written[0x300..0x30a].copy_from_slice(b"\0\0\0AE5\0\x05\x02\x03");
+        written[0x310..0x318].copy_from_slice(&[0x1f, 0x2b, 0x1e, 0x1e, 0x1d, 0x28, 0x28, 0x26]);
+        assert!(PakActivity::start([0; 32], &empty).is_none());
+        let can = |card: &[u8; CONTROLLER_PAK_BYTES], activity: &PakActivity| {
+            restartable(FREE64DOOM, Some(card), Some(activity))
+        };
+        for start in [&empty, &written] {
+            let mut activity = PakActivity::start(FREE64DOOM, start).unwrap();
+            assert!(can(start, &activity));
+            // On the first save, or after removing an old note, the game
+            // writes the data before publishing its new directory entry.
+            let mut next = empty.clone();
+            next[0x500] = 1;
+            activity.follow(&next);
+            assert!(AutoPak::can_mount_card(FREE64DOOM, &next));
+            assert!(!can(&next, &activity));
+            for _ in 0..299 {
+                activity.follow(&next);
+            }
+            assert!(!can(&next, &activity));
+            next[0x520] = 2;
+            activity.follow(&next);
+            assert!(!can(&next, &activity));
+            next[..0x500].copy_from_slice(&written[..0x500]);
+            activity.follow(&next);
+            assert!(can(&next, &activity));
+
+            // A similar name is not the replacement. And even the right
+            // name cannot make two different allocation tables safe.
+            next[0x318] = 0x31; // FREEDOOMX
+            activity.follow(&next);
+            assert!(AutoPak::can_mount_card(FREE64DOOM, &next));
+            assert!(!can(&next, &activity));
+            next[0x318] = 0;
+            next[0x200..0x300].copy_from_slice(&empty[0x200..0x300]);
+            activity.follow(&next);
+            assert!(!can(&next, &activity));
+
+            // Deleting without a replacement eventually allows a restart.
+            activity.follow(&empty);
+            for _ in 0..300 {
+                assert!(!can(&empty, &activity));
+                activity.follow(&empty);
+            }
+            assert!(can(&empty, &activity));
+        }
     }
 
     #[test]

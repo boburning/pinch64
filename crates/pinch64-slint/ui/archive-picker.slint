@@ -118,7 +118,21 @@ component GameRows inherits ListView {
         };
         // The initial position may be temporary, or already final (Home).
         // Request a measurement after layout even if the bounds stay put.
-        init => { root.layout-revision += 1; }
+        init => {
+            root.layout-revision += 1;
+            self.late = self.selected;
+        }
+        // A row that was selected before it existed starts with its final
+        // bounds, so they never change. Ask for them once it is there.
+        property <bool> late;
+        Timer {
+            interval: 1ms;
+            running: parent.late;
+            triggered => {
+                parent.late = false;
+                root.layout-revision += 1;
+            }
+        }
         changed bounds => {
             if (self.selected) { root.measure(index, self.y, self.height); }
         }

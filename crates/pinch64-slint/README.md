@@ -54,7 +54,15 @@ folder** shows it in the file manager.
 ### Try a profile beside the application
 
 This is [optional portable mode](../../docs/IMPLEMENTATION_PLAN.md#optional-portable-mode).
-It is not qualified on the packages yet.
+On the published packages, moving a copy and adopting a profile
+([Windows](https://github.com/boburning/pinch64/issues/41#issuecomment-8041258350),
+[Linux](https://github.com/boburning/pinch64/issues/41#issuecomment-8044189796))
+and updating from Preview 14 to 15 and back
+([Windows](https://github.com/boburning/pinch64/issues/41#issuecomment-8073901049),
+[Linux](https://github.com/boburning/pinch64/issues/41#issuecomment-8071443141))
+worked. On Windows a full disk, an ordinary profile in use beside the portable
+one and a computer that never had developer tools are untested, and so is
+moving to another computer.
 
 Start the player with `--portable`, or put a file named `pinch64-portable.txt`
 beside the application to do the same at every start. What is in the file does
@@ -92,9 +100,11 @@ To update, close Pinch64 and copy the application's whole folder as a backup.
 Extract the new version to a new folder, or put the new AppImage in one, and
 start it from there once you have moved `Pinch64-profile`,
 `pinch64-portable.txt` and your own files to the same places in it. To go back,
-move them the same way. Saves and settings stay, but a save state may not load in another
-version. If the old version doesn't accept something from the new one, use the
-backup, which has the progress from before the update.
+make another backup and do the same with a newly extracted old version: an older
+one may keep fewer earlier versions of your saves. Saves and settings stay, but
+a save state may not load in another version. If the old version doesn't accept
+something from the new one, use the backup, which has the progress from before
+the update.
 
 To back up, copy the application's whole folder while Pinch64 is closed. To
 remove only the application, delete everything but `Pinch64-profile` and your
@@ -128,8 +138,8 @@ where available and uses a square focus outline.
 2. If a ZIP or 7z archive contains several games, use Up or Down to
    highlight one. Press Enter to open it or Escape to leave the list.
    An archive containing a single game opens directly.
-3. To cancel a normal launch, press Escape or choose **Cancel** on the
-   **Opening game…** screen. Check that Home returns. Play can start
+3. To cancel a normal launch, press Escape or Back on the first gamepad, or
+   choose **Cancel** on the **Opening game…** screen. Check that Home returns. Play can start
    before the screen changes, so Escape may pause the game instead.
    Choose **End game** from the pause menu to stop. This won't undo
    changes to the cartridge save or a shared Controller Pak.
@@ -178,6 +188,19 @@ and in the folders below it. It reads `.z64`, `.n64`, `.v64`, `.zip` and
 entry, whatever their byte order or archive. Highlight a game with Up or Down
 and press Enter to open it, as if you had picked its file. An archive with
 several games is one entry and asks which one to play.
+
+**Choose folder…** opens the system's folder window. When you press it with the
+first gamepad, which can't work that window, Pinch64 shows its own list
+instead, as it does for every other file or folder a gamepad asks for. It
+starts in the folder in use, or else lists your home folder and the drives that
+are connected. The bottom face button opens the highlighted folder, and **Up
+one folder** goes back. **Other places** leads to your home folder and the
+drives from anywhere. **Use this folder** chooses the folder whose name is
+shown. When you need a file, the ones you can choose come after the folders,
+and the bottom face button chooses one. Back or **Cancel** changes nothing.
+Hidden folders are left out. A link shows as a folder, even if it leads
+nowhere. The games list looks in the folders below too, but does not follow
+links to other folders.
 
 Type in **Search games** to filter the list by file and folder name. Every
 word must match, in any order and case. File endings count only with their
@@ -268,6 +291,63 @@ it whether it still counts.
 If there is no answer within about 15 seconds, Home says so. Playing never waits
 for it and needs no connection.
 
+## Open games from the file manager
+
+On Linux and Windows, choose **Open N64 files with Pinch64** on Home to add
+Pinch64 to your file manager for `.z64`, `.n64` and `.v64` files. An application
+that opens them now stays the default, and Pinch64 is under **Open with**. If
+nothing opened them before, a double-click on Linux then starts the game in
+Pinch64. Windows leaves that choice to you and asks: choose Pinch64 there as the
+app to always use. If you don’t see it, look at the rest of the list, since
+Windows may not recommend it first. ZIP and 7z files stay with your archive
+program. Pinch64 never does this by itself.
+
+The game opens with the profile that this window uses, also a portable one, so it
+finds the same saves. If you move or replace the application, do it again from its
+new place. Until then a file manager on Linux skips the old entry. Windows may
+still list it. If another copy of Pinch64 is listed, **Open N64 files with this
+Pinch64** takes its place. If you had made that copy the default in your file
+manager yourself, the new one is the default too.
+
+While Pinch64 is open, a double-click opens a second window. If the same game is
+already open and saves to its cartridge, the second window says so and doesn't
+open it.
+
+**Stop opening N64 files with Pinch64** takes it back. Do this before you delete
+the application. The change is for your account only and needs no administrator
+rights.
+
+On Linux it is one file, `io.github.boburning.pinch64.desktop`, in
+`~/.local/share/applications` and an icon in `~/.local/share/icons`. If another
+application was the default without a choice of yours, Pinch64 also has your
+desktop write that down in `~/.config/mimeapps.list`, where it stays. It uses the
+desktop's own tools `gio`, from GLib, and `update-desktop-database`, from
+`desktop-file-utils`. Without them it changes nothing and says so.
+
+If Home says that your desktop doesn’t accept Pinch64, you may have removed it
+from **Open with** before. Then `~/.config/mimeapps.list` names
+`io.github.boburning.pinch64.desktop` under `[Removed Associations]`. Delete that
+name there and press the button again.
+
+It asks GLib what opens N64 files now, like the file managers of GNOME, Xfce, MATE
+and Cinnamon. KDE decides in its own way: if several other applications open N64
+files there and you never chose one, check afterwards which one is the default.
+
+On Windows it is the key `Software\Classes\Applications\pinch64.exe` in
+`HKEY_CURRENT_USER`, by the name of the program’s file. Windows makes the same key
+if you once picked `pinch64.exe` yourself for a file. Home then offers to put this
+Pinch64 there, with the profile and all three types, and **Stop opening N64 files
+with Pinch64** removes the whole key. Take Pinch64 back before you rename
+`pinch64.exe`: under its new name it doesn’t see the old entry.
+
+If the path of `pinch64.exe` or of the profile contains a percent sign, Home has
+no such button, because Explorer would read it as something else. If you chose
+Pinch64 as the app to always use, Windows remembers that. It counts again when you
+add Pinch64 later, so choose another application first if you don’t want that.
+
+With several windows open, the first change counts. A window that still shows the
+old button changes nothing, says so and shows what is set now.
+
 ## Launch from another program
 
 A game launcher can start Pinch64 with one game and get control back when
@@ -291,10 +371,14 @@ message and exits with status 3 when you close the window or press the
 bottom face button on a gamepad, even if you play another game first. If
 the player's worker fails, Pinch64 also stays on Home with the message
 and exits with status 3 when you close the window. Status 2 means a
-wrong command line, and 1 that Pinch64 itself could not run, for example
-without a display. A launcher on Windows must wait for the process to
-exit. Without `--exit-after-game`, ending a game returns to Home as
-usual.
+wrong command line, 1 that Pinch64 itself could not run, for example
+without a display, and 101 that it broke off with an internal error, which
+a missing system library can cause. In these cases Pinch64 also says why. On
+Windows it shows a window that has to be closed first. On Linux it sends
+a desktop notification, unless it was started in a terminal, and waits
+for the desktop for up to three seconds. A launcher on Windows must wait
+for the process to exit. Without `--exit-after-game`, ending a game
+returns to Home as usual.
 
 Add `--fullscreen`, which also needs the game, to play it in fullscreen
 from the start. F11, Alt+Enter or **Exit fullscreen** in the pause menu
@@ -357,9 +441,11 @@ on a gamepad, or close the window, to return to ES-DE.
 ## Controls
 
 Choose **Controls…** on Home or in the pause menu to check your current
-keys and shortcuts. Scroll with Up and Down. Press Escape to return. In
-the pause menu you can also use the first gamepad's D-pad, the bottom
-face button to choose and Back to return.
+keys and shortcuts. Scroll with Up and Down. Press Escape to return. You
+can also use the first gamepad's D-pad, the bottom face button to choose
+and Back to return. It also moves through the pages for playing with another
+player, opens a small keyboard on a text field, and chooses files and folders
+from a list in the player.
 
 These are the defaults.
 
@@ -383,6 +469,7 @@ These are the defaults.
 | Fast forward on or off | Shift+Tab |
 | Slow motion while held | F8 |
 | Slow motion on or off | Shift+F8 |
+| Rewind while held, once turned on | \` |
 | Move between menu controls | Tab or Shift+Tab, or Down or Up on Home and in the pause menu |
 
 On the first gamepad, hold Back during play and then press the right trigger to
@@ -390,15 +477,15 @@ fast-forward, or the left trigger for slow motion. Hold Back and press the
 right bumper to quick save, the left bumper to quick load, the left face button
 (X on Xbox-style pads) for the next state slot, or the top face button (Y) for
 a screenshot. Hold Back, then hold the right face button (B) as the GameShark
-button. While paused, **Gamepads…** › **Controller 1 controls** can move these
-seven shortcuts to other buttons or triggers, but not the right stick; choosing
+button, or left on the D-pad to rewind. While paused, **Gamepads…** › **Controller 1 controls** can move these
+eight shortcuts to other buttons or triggers, but not the right stick; choosing
 one that another shortcut uses swaps them. During play Back pauses when you
 release it, unless a shortcut acted while you held it. A button or trigger you
 were already holding, such as Z, stays in the game, so you can still pause
 while holding Z. A shortcut's button or trigger stays out of the game until you
 release it. Only Shift toggles a speed; Tab or F8 with Ctrl, Alt or another
-modifier does nothing during play. The Keyboard panel can move fast-forward and
-slow motion to other keys, and quick save, quick load, the next state slot,
+modifier does nothing during play. The Keyboard panel can move fast-forward,
+slow motion and rewind to other keys, and quick save, quick load, the next state slot,
 frame advance, screenshot, fullscreen, the GameShark button and the volume keys
 to other function keys. Escape and Alt+Enter stay fixed. Choosing a key another
 control has swaps them, unless that control can't use the other key: a hotkey
@@ -437,6 +524,10 @@ desktop that offers the `org.freedesktop.ScreenSaver` service, or an X11
 session. Some small Wayland desktops have neither. Windows can still start a
 screen saver, if you use one.
 
+If the screen went dark on Home or in the pause menu, the first gamepad's
+directional pad or Back turns it back on, if the desktop supports that. In the
+pause menu Back also resumes the game. A locked screen stays locked.
+
 The mouse pointer disappears after two seconds without movement over the
 picture. Move the mouse or pause to see it again.
 
@@ -464,6 +555,19 @@ the measured speed, such as "Fast forward 3.2×". The picture updates about
 The game itself runs every field, so saves, timers and controls behave as
 in normal play, only sooner.
 
+To go back after a mistake, first set **Rewind** in the pause menu to **Last
+30 seconds**. From then on the player keeps the last 30 seconds of play in
+memory, which takes up to about 400 MB and about 10 milliseconds every second, so it is off by
+default. Hold \` to go
+back: the picture steps back a second at a time, several times a second,
+without sound, and a notice says how many seconds that is. Let go to play on
+from there. Rewind never goes back past the game's last save, or one to a
+Controller Pak or Game Boy cartridge, so no saved progress is lost; the notice
+says when that stops it. A game that saves all the time can hardly go back, and
+one with a Game Boy cartridge that has a clock can not.
+Loading a state and restarting start a new 30 seconds. Rewind wins over
+fast-forward and slow motion.
+
 Hold F8 to play in slow motion, also muted, or press Shift+F8 to turn it
 on until you press Shift+F8 again. In the pause menu, **Fast-forward
 limit** cycles through Unlimited (the default), 150%, 200%, 300%, 400% and
@@ -478,12 +582,12 @@ Pausing, frame advance or switching to another window turns both off;
 press the key again to continue. The picture left on screen when
 fast-forward ends can be a fraction of a second behind the game until the
 next field. None of these keys can be assigned to a game control. To use
-other keys, choose **Fast-forward** or **Slow motion** at the end of the
-**Keyboard** list and press Tab, `, F1 to F12, or a
-punctuation key. Shift with the new key toggles, as with Tab and F8.
+other keys, choose **Fast-forward**, **Slow motion** or **Rewind** near the end of
+the **Keyboard** list and press Tab, `, F1 to F12, or a
+punctuation key. Shift with a new speed key toggles, as with Tab and F8.
 Choosing the key of another speed control or hotkey swaps them, unless
 a hotkey would get Tab, \` or punctuation, and **Reset all keys** restores
-Tab, F8 and the hotkeys as well. A
+Tab, F8, \` and the hotkeys as well. A
 trigger that changes speed stays out of the game until you release it.
 
 More choices in the pause menu change how the window draws the picture.
@@ -509,6 +613,12 @@ You can see the effect behind the menu.
   Columns can still differ in width, for example with 288-line PAL pictures.
   Without a usable graphics card, or with `SLINT_BACKEND=winit-software`,
   the window always draws hard edges and some lines can be a pixel taller.
+- **Television lines.** **Light** or **Strong** darkens the gaps between the
+  game's lines, as many televisions did, and the whole picture with them.
+  It is **Off** by default. The gaps are most even with Whole multiple. They
+  need two and a half screen pixels for each line, such as a picture 600
+  pixels tall for a 240-line game, or exactly two. Between and below those
+  sizes the picture shows no gaps and is not darkened.
 
 They are saved in the profile at once and apply to every game. To keep other
 choices for one game, set **Picture settings** to **This game** first. It starts
@@ -537,10 +647,24 @@ read as walking instead of running. It leaves gamepads alone. If you updated
 and your keys already use that key, they stay, and **Half tilt** takes a free
 letter. The Keyboard panel shows which.
 
-Use Back on controller 1 to pause. In the pause menu, use the D-pad to
-move focus and the bottom face button to choose an action. If you scroll
-a focused button out of view, pressing Enter, Space or the bottom face
-button brings it back into view. Release and press again to use it.
+Use Back on controller 1 to pause. On Home and in the pause menu, use the D-pad
+to move focus, the bottom face button to choose an action and Back to leave a
+page. So you can start a recent game or one from your games folder without a
+keyboard. Hold a direction to keep moving. In the folder's list, up and down
+choose a game, and left and right leave the list. On pages with more to read,
+such as **Game setup…**, up and down scroll, and left and right move focus.
+When a gamepad asks for a file or folder, as with **Open game**, Pinch64 shows
+its own list instead of the system's window. If you scroll a focused button out
+of view, pressing Enter, Space or the bottom face button brings it back into
+view. Release and press again to use it.
+
+To type with a gamepad, such as in **Search games**, move to the text field and
+press the bottom face button. Pinch64 shows letters and digits. Move with the
+D-pad, press the bottom face button for each one and choose **Done**. Back or
+**Cancel** leaves the text as it was. The keyboard has no accents or capitals,
+and searches need no capitals. An invitation to a room is too long to type this
+way: paste it, or use **Find a game nearby…**. It also has no brackets, which
+an IPv6 address needs when you give it a port.
 
 On Home, **Gamepads…** lets you set **Pause on disconnect**. To identify,
 move or adjust a gamepad, open **Gamepads…** while paused. Tilt the left
@@ -551,6 +675,17 @@ If gamepad 1 disconnects, hold Back and press the bottom face button on
 the returning gamepad when prompted. You can also open **Gamepads…**
 and choose **Reconnect**.
 
+Games use the N64 buttons very differently. To give one game its own, open a
+controller's controls while it is paused and set **Buttons** to **This game**.
+They start as the ones you use now, and what you change from then on stays with
+this game, on all four controllers and also when you play it with another
+player. **Every game** returns to the shared buttons and keeps the game's own
+for later. A changed or patched copy counts as another game. The stick, toggle
+and repeat buttons, Back shortcuts and keyboard keys are the same in every game. If the
+page says it couldn't read this game's own buttons, delete the game's
+`gamepads-….bin` in the profile, which is named by its SHA-256, and open the
+game again.
+
 Button bindings, dead zone and the full tilt setting stay with the port.
 If the stick drifts, let it rest before capturing its center. Increase
 the dead zone if needed. If the stick cannot reach full tilt, measure
@@ -558,13 +693,21 @@ its travel around the outside edge or reduce the full tilt threshold.
 Captured center and measured travel follow that gamepad until it
 disconnects, its device mapping changes or the game ends.
 
-**Toggle buttons** on a controller's controls page lists the 14 N64
-buttons. A toggle button stays pressed after one press and lets go on the
-next, so you don't have to hold it. Toggles are saved per port in
-`toggles.bin` and apply to every device on that port, including the
-keyboard on controller 1. Pausing or leaving the game picture lets go of
-every toggle, and a gamepad that disconnects lets go of its controller's
-toggles. **Hold every button again** clears the port's toggles.
+**Toggle and repeat buttons** on a controller's controls page lists the 14
+N64 buttons. Choose one to go from **Hold** to **Toggles** to **Repeats**. A
+button that toggles stays pressed after one press and lets go on the next, so
+you don't have to hold it. A button that repeats is pressed again and again
+while you hold it, so you don't have to tap it: up to ten times a second in a
+60 Hz game and about eight in a 50 Hz one. The presses are slower in a game
+that checks its controllers less than once in three refreshes of the
+television. A game that checks more often than it reacts can miss them when it
+runs slowly. While playing with another player, and after that player has left,
+a button that repeats is an ordinary button.
+
+Both are saved per port in `toggles.bin` and apply to every device on that
+port, including the keyboard on controller 1. Pausing or leaving the game
+picture lets go of every toggle, and a gamepad that disconnects lets go of its
+controller's toggles. **Make every button ordinary again** clears both.
 
 ## Play with another player
 
@@ -662,8 +805,8 @@ both get a small menu. Either can resume or restart the game for everyone, or
 end it for the players on that computer. A game known to need its Controller
 Pak does not restart while it saves there, and says so. Losing the gamepad of
 controller 1 pauses it too, if it was the only gamepad on that computer and you
-kept that setting on. Save states, frame advance, fast-forward, slow motion and
-the GameShark button do not work here. Screenshots, fullscreen and the volume
+kept that setting on. Save states, frame advance, fast-forward, slow motion,
+rewind and the GameShark button do not work here. Screenshots, fullscreen and the volume
 keys do. If the connection stalls, the game waits for the other computer. If
 its players leave, you can keep playing, and their controllers rest.
 
@@ -928,6 +1071,11 @@ slot. F3 does that during play and on the pause menu's first page, and a
 notice names the slot. Saving and loading use the current slot. If a state
 couldn't be written, the row says that it lasts only until you end the game.
 
+If **Restart game…** says to let a Controller Pak save finish, choose
+**Back to pause menu** and **Resume**. Give the game time to finish saving
+before you try again. Waiting on the pause menu won't advance the save.
+Ending the game or closing the window can still interrupt it.
+
 A game opens at the slot saved last, going by the dates of the files.
 If an update leaves you unable to load that state, the slot stays selected.
 To keep the old state, choose **State slot** until you find an **Empty**
@@ -1064,7 +1212,9 @@ report to read its contents with the arrow keys.
 
 Choose **Save report…** (**Save…** when space is tight) and give the file
 a new name ending in `.json`. Pinch64 saves the bytes you reviewed. It
-refuses to replace an existing file. Review the file before sharing it.
+refuses to replace an existing file. With a gamepad you choose only the folder,
+and Pinch64 names the file `Pinch64-report.json`, or adds a number if that name
+is taken. Review the file before sharing it.
 
 Include the game revision, what you did, what you expected and what happened.
 Keep games, personal saves and local paths private. For the meanings of

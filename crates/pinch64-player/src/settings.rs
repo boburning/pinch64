@@ -59,6 +59,11 @@ pub(crate) enum Change {
         old: pad_bindings::Bindings,
         next: pad_bindings::Bindings,
     },
+    GameButtons {
+        old: Option<pad_bindings::GameBindings>,
+        next: pad_bindings::GameBindings,
+        digest: [u8; 32],
+    },
     Range {
         old: stick_settings::Settings,
         next: stick_settings::Settings,
@@ -101,6 +106,7 @@ impl SettingsWrite {
             }
             Change::Keys { old, next } => next.save(&self.profile, *old),
             Change::Buttons { old, next } => next.save(&self.profile, *old),
+            Change::GameButtons { old, next, digest } => next.save(&self.profile, *digest, *old),
             Change::Range { old, next } => next.save(&self.profile, *old),
             Change::Toggles { old, next } => next.save(&self.profile, *old),
             Change::Speed { old, next } => next.save(&self.profile, *old),
@@ -202,7 +208,44 @@ impl Player {
     }
 
     pub fn pad_source(&self, port: usize, action: usize) -> Option<u8> {
-        self.pad_bindings.0.get(port)?.get(action).copied()
+        self.buttons().0.get(port)?.get(action).copied()
+    }
+
+    /// The gamepad buttons in use: the open game's own, or else the shared
+    /// ones.
+    pub(crate) fn buttons(&self) -> pad_bindings::Bindings {
+        self.game_buttons()
+            .0
+            .saved
+            .filter(|game| game.in_use)
+            .map_or(self.pad_bindings, |game| game.map)
+    }
+
+    /// Give the paused game its own gamepad buttons, or return it to the
+    /// shared ones. Its own start from those in use, and wait while it uses
+    /// the shared ones. On acceptance, wait for Observation::edit_result
+    /// before another edit.
+    pub fn toggle_own_buttons(&mut self, profile: &Path) -> bool {
+        let next = match self.game_buttons().0.saved {
+            Some(game) => pad_bindings::GameBindings {
+                in_use: !game.in_use,
+                ..game
+            },
+            None => pad_bindings::GameBindings {
+                in_use: true,
+                map: self.pad_bindings,
+            },
+        };
+        self.change_game_buttons(profile, next)
+    }
+
+    fn change_game_buttons(&mut self, profile: &Path, next: pad_bindings::GameBindings) -> bool {
+        if !self.can_edit_bindings() {
+            return false;
+        }
+        let (game, digest) = self.game_buttons();
+        let old = game.saved;
+        game.readable && self.queue_settings(profile, Change::GameButtons { old, next, digest })
     }
 
     pub(crate) fn queue_settings(&mut self, profile: &Path, change: Change) -> bool {
@@ -212,6 +255,7 @@ impl Player {
         }))
     }
 
+    /// Change the gamepad buttons, for the open game alone if it uses its own.
     /// On acceptance, wait for Observation::edit_result before another edit.
     pub fn change_pad(
         &mut self,
@@ -222,7 +266,7 @@ impl Player {
         if !self.can_edit_bindings() {
             return false;
         }
-        let old = self.pad_bindings;
+        let old = self.buttons();
         let next = match binding {
             Some((action, source)) => old.bind(port, action, source),
             None => old.reset(port),
@@ -230,6 +274,12 @@ impl Player {
         let Some(next) = next else {
             return false;
         };
+        if let Some(game) = self.game_buttons().0.saved
+            && game.in_use
+        {
+            let next = pad_bindings::GameBindings { map: next, ..game };
+            return self.change_game_buttons(profile, next);
+        }
         self.queue_settings(profile, Change::Buttons { old, next })
     }
 
@@ -250,18 +300,31 @@ impl Player {
 
     /// The controller buttons that toggle on `port`, as a button mask.
     pub fn toggle_mask(&self, port: usize) -> Option<u16> {
-        self.toggles().0.get(port).copied()
+        self.toggles().toggles.get(port).copied()
     }
 
-    /// Save which buttons toggle on one port. When the file is replaced,
-    /// every latched button is released, on every port. On acceptance, wait
-    /// for Observation::edit_result before another edit.
-    pub fn change_toggles(&mut self, profile: &Path, port: usize, mask: u16) -> bool {
+    /// The controller buttons that press again and again while held on
+    /// `port`, as a button mask. A room treats them as ordinary buttons.
+    pub fn repeat_mask(&self, port: usize) -> Option<u16> {
+        self.toggles().repeats.get(port).copied()
+    }
+
+    /// Save which buttons toggle and which repeat on one port. No button can
+    /// do both. When the file is replaced, every latched button is released,
+    /// on every port. On acceptance, wait for Observation::edit_result before
+    /// another edit.
+    pub fn change_toggles(
+        &mut self,
+        profile: &Path,
+        port: usize,
+        toggles: u16,
+        repeats: u16,
+    ) -> bool {
         if !self.can_edit_bindings() {
             return false;
         }
         let old = self.toggles();
-        let Some(next) = old.with(port, mask) else {
+        let Some(next) = old.with(port, toggles, repeats) else {
             return false;
         };
         self.queue_settings(profile, Change::Toggles { old, next })

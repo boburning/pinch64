@@ -341,14 +341,19 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
     // The file and the report's summary of it.
     for (member, expected) in [
         ("format", serde_json::json!("pinch64-retire-record")),
-        ("version", serde_json::json!(1)),
+        ("version", serde_json::json!(2)),
         ("cartridge_sha256", serde_json::json!(sha256_hex(&image))),
         ("from_request", serde_json::json!(2)),
         ("requests", serde_json::json!(10)),
     ] {
         assert_eq!(record.json[member], expected, "{member}");
     }
-    assert_eq!(record.json.as_object().unwrap().len(), 9, "{}", record.json);
+    assert_eq!(
+        record.json.as_object().unwrap().len(),
+        10,
+        "{}",
+        record.json
+    );
     let idle_skipped = number(&record.json["idle_skipped"]);
     assert_eq!(
         report["retire_record"],
@@ -424,6 +429,33 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
     assert!(
         idle_skipped > count(IDLE_AT) + count(IDLE_AT + 1),
         "{idle_skipped}"
+    );
+    // `idle` places them: in ascending order, at addresses of the waits
+    // and the idle loop, and mostly at the idle loop's branch.
+    let idle: Vec<(u64, u64)> = record.json["idle"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| (number(&entry[0]), number(&entry[1])))
+        .collect();
+    assert!(
+        idle.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        "{idle:?}"
+    );
+    assert_eq!(idle.iter().map(|entry| entry.1).sum::<u64>(), idle_skipped);
+    for &(pc, passed) in &idle {
+        assert!(passed > 0);
+        assert!(
+            [57, 58, 59, 60, 104, 105, 106, 107, IDLE_AT, IDLE_AT + 1]
+                .iter()
+                .any(|&index| u64::from(at(index)) == pc),
+            "{pc:#x}"
+        );
+    }
+    let at_branch = idle.iter().find(|entry| entry.0 == u64::from(at(IDLE_AT)));
+    assert!(
+        at_branch.is_some_and(|entry| entry.1 * 2 > idle_skipped),
+        "{idle:?}"
     );
 
     // Every call went to F1, F2, the DMA routine or an overlay. The
@@ -555,7 +587,9 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
         };
         let inside = retired - uncovered - other - unverified - lost;
         let passes = inside * 100 >= 95 * retired;
-        let with_idle = inside * 100 >= 95 * (retired + idle_skipped);
+        // Every idle lap was passed in the boot code's waits or its idle
+        // loop, which each map holds whole.
+        let with_idle = (inside + idle_skipped) * 100 >= 95 * (retired + idle_skipped);
         let mut sizes: Vec<_> = listed.iter().map(|f| 4 * (f.3 - f.2)).collect();
         sizes.sort_unstable();
         assert_eq!(status, i32::from(!passes), "{name}: {share}");
@@ -563,7 +597,7 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
             share,
             serde_json::json!({
                 "format": "pinch64-map-share",
-                "version": 1,
+                "version": 3,
                 "verdict": if passes { "pass" } else { "fail" },
                 "threshold_percent": "95",
                 "retired": retired,
@@ -574,8 +608,8 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
                 "share_exact": fraction(inside - masked, retired),
                 "share_exact_percent": percent(inside - masked, retired),
                 "masked_changes_verdict": passes != ((inside - masked) * 100 >= retired * 95),
-                "share_with_idle": fraction(inside, retired + idle_skipped),
-                "share_with_idle_percent": percent(inside, retired + idle_skipped),
+                "share_with_idle": fraction(inside + idle_skipped, retired + idle_skipped),
+                "share_with_idle_percent": percent(inside + idle_skipped, retired + idle_skipped),
                 "idle_changes_verdict": passes != with_idle,
                 "outside": {
                     "uncovered": uncovered,
@@ -584,6 +618,8 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
                     "excluded": lost,
                 },
                 "idle_skipped": idle_skipped,
+                "idle_inside": idle_skipped,
+                "idle_placed": true,
                 "from_request": 2,
                 "requests": 10,
                 "functions": {
@@ -603,8 +639,8 @@ fn the_retire_record_counts_the_listing_and_the_reader_scores_each_map() {
         let (status, share) = map_share(&["--threshold", "100"], files).unwrap();
         assert_eq!(status, i32::from(inside != retired), "{name}: {share}");
     }
-    // The idle laps that were passed outnumber the retirements here, so
-    // the lower bound with them is below the threshold for every map.
+    // The idle laps that were passed outnumber the retirements here.
+    // Placed inside every map, they lift each share with them.
     assert!(idle_skipped > retired);
 
     // Another image than the one the run loaded is not scored.
@@ -950,4 +986,559 @@ fn the_retire_record_excludes_required_native_retirement() {
     ]);
     assert_eq!(output.status.code(), Some(2));
     assert!(!file.exists());
+}
+
+/// Run the map builder on `records` of `image`: what it printed, or
+/// `None` where there is no python3 to run it with.
+fn map_build(options: &[&str], image: &Path, records: &[&Path], out: &Path) -> Option<Value> {
+    let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/bench/map_build.py");
+    assert!(tool.is_file(), "{}", tool.display());
+    let output = Command::new("python3")
+        .args(["-I", "-B"])
+        .arg(&tool)
+        .args(options)
+        .arg("--out")
+        .arg(out)
+        .arg(image)
+        .args(records)
+        .output();
+    let output = match output {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "python3 is needed to run tools/bench/map_build.py"
+            );
+            eprintln!("SKIPPED: no python3 to run tools/bench/map_build.py with");
+            return None;
+        }
+        Err(error) => panic!("python3: {error}"),
+    };
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(errors.is_empty(), "{errors}");
+    assert_eq!(output.status.code(), Some(0));
+    Some(serde_json::from_slice(&output.stdout).unwrap())
+}
+
+/// The functions of a map that the builder wrote: section, start, size,
+/// provenance and basis, in the file's order.
+fn built_functions(map: &str) -> Vec<(usize, u32, u32, String, String)> {
+    let hex = |line: &str, key: &str| {
+        let at = line.find(key).unwrap_or_else(|| panic!("{key}: {line}")) + key.len();
+        let digits: String = line[at..]
+            .chars()
+            .take_while(char::is_ascii_hexdigit)
+            .collect();
+        u32::from_str_radix(&digits, 16).unwrap()
+    };
+    let quoted = |line: &str, key: &str| {
+        let at = line.find(key).unwrap_or_else(|| panic!("{key}: {line}")) + key.len();
+        line[at..].split('"').next().unwrap().to_owned()
+    };
+    let (mut section, mut functions) = (0, Vec::new());
+    for line in map.lines() {
+        if line == "[[section]]" {
+            section += 1;
+        } else if line.contains("provenance = ") {
+            functions.push((
+                section - 1,
+                hex(line, "vram = 0x"),
+                hex(line, "size = 0x"),
+                quoted(line, "provenance = \""),
+                quoted(line, "basis = \""),
+            ));
+        }
+    }
+    functions
+}
+
+/// The builder has only the control's record and image. Every expected
+/// function below follows from the listing in [`code`].
+#[test]
+fn the_builder_maps_the_control_from_its_record() {
+    let scratch = Scratch::new("retire-build");
+    let (file, _, record) = record_control(&scratch, "control", &[]);
+    let rom = scratch.0.join("control.z64");
+    let built = scratch.0.join("built.toml");
+    let Some(summary) = map_build(&[], &rom, &[&file], &built) else {
+        return;
+    };
+    let text = std::fs::read_to_string(&built).unwrap();
+
+    // The frame's code from where the record begins, which no call enters;
+    // the three functions that it calls; and each overlay where it ran.
+    // Sections are in the order of where they ran and then of the image.
+    // An overlay here is three or four words, too few to say what lies
+    // beside it, so nothing is swept there.
+    let observed = |section, start: u32, words: u32| {
+        (
+            section,
+            start,
+            4 * words,
+            "observed".to_owned(),
+            "call".to_owned(),
+        )
+    };
+    assert_eq!(
+        built_functions(&text),
+        [
+            (
+                0,
+                at(FRAME),
+                4 * (F1 - FRAME),
+                "inferred".to_owned(),
+                "retired".to_owned()
+            ),
+            observed(0, at(F1), F2 - F1),
+            observed(0, at(F2), DMA - F2),
+            observed(0, at(DMA), END - DMA),
+            observed(1, OVERLAY, 3),
+            observed(2, OVERLAY, 4),
+        ],
+        "{text}"
+    );
+    // The one word that the guest linked is a relocation with its target.
+    let relocs: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains("type = "))
+        .collect();
+    assert_eq!(
+        relocs,
+        [format!(
+            "    {{ type = \"R_MIPS_26\", vram = 0x{:08X}, target_vram = 0x{:08X} }},",
+            at(LINKED),
+            at(F1)
+        )]
+    );
+    assert_eq!(summary["format"], "pinch64-map-build");
+    assert_eq!(summary["image"], "cartridge");
+    assert_eq!(summary["image_sha256"], sha256_hex(&control_image()));
+    assert_eq!(summary["retired"], record.retired);
+    assert_eq!(summary["absent_from_image"]["pairs"], 0);
+    assert_eq!(
+        summary["functions"],
+        serde_json::json!({
+            "mapped": 6, "call": 5, "call_in_code": 0, "retired": 1,
+            "after_function": 0,
+            "bytes": 4 * (END - FRAME + 3 + 4),
+            "smallest_bytes": 12, "median_bytes": 16,
+        })
+    );
+    assert_eq!(summary["weak_placements"], 2);
+    assert_eq!(summary["settled"], true);
+
+    // The reader credits every retirement, four of them through the
+    // relocation, and excludes no function.
+    let files = [file.as_path(), built.as_path(), rom.as_path()];
+    let (status, share) = map_share(&[], files).unwrap();
+    assert_eq!(status, 0, "{share}");
+    assert_eq!(share["inside"], record.retired);
+    assert_eq!(share["inside_masked"], 4);
+    assert_eq!(share["functions"]["mapped"], 6);
+    assert_eq!(share["functions"]["reached"], 6);
+    assert_eq!(share["functions"]["excluded"], 0);
+    assert_eq!(summary["own_records"]["inside"], record.retired);
+    // The builder reports what rests on its own relocation, as the reader does.
+    assert_eq!(summary["own_records"]["inside_masked"], 4);
+    assert_eq!(summary["own_records"]["share_exact"], share["share_exact"]);
+
+    // A record of another cartridge is refused, and so is an existing map.
+    let other = scratch.file("green.z64", &green_image());
+    for (image, out) in [
+        (&other, scratch.0.join("other.toml")),
+        (&rom, built.clone()),
+    ] {
+        let output = Command::new("python3")
+            .args(["-I", "-B"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/bench/map_build.py"))
+            .arg("--out")
+            .arg(&out)
+            .arg(image)
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+    }
+    assert!(!scratch.0.join("other.toml").exists());
+    assert_eq!(std::fs::read_to_string(&built).unwrap(), text);
+}
+
+/// The function symbols of a big-endian ELF32 file: address to size.
+fn elf_functions(elf: &[u8]) -> std::collections::BTreeMap<u32, u32> {
+    let half = |at: usize| u32::from(u16::from_be_bytes(elf[at..at + 2].try_into().unwrap()));
+    let word = |at: usize| u32::from_be_bytes(elf[at..at + 4].try_into().unwrap());
+    assert_eq!(elf[..6], [0x7f, b'E', b'L', b'F', 1, 2]);
+    let (headers, size, count) = (
+        word(0x20) as usize,
+        half(0x2e) as usize,
+        half(0x30) as usize,
+    );
+    let mut functions = std::collections::BTreeMap::new();
+    for header in (0..count).map(|index| headers + index * size) {
+        // SHT_SYMTAB, with entries of sixteen bytes.
+        if word(header + 4) != 2 {
+            continue;
+        }
+        let (first, bytes) = (word(header + 16) as usize, word(header + 20) as usize);
+        for symbol in (first..first + bytes).step_by(16) {
+            // STT_FUNC in a section of the file.
+            if elf[symbol + 12] & 15 == 2 && half(symbol + 14) != 0 {
+                functions
+                    .entry(word(symbol + 4))
+                    .or_insert(word(symbol + 8));
+            }
+        }
+    }
+    functions
+}
+
+/// The pinned libdragon crash cartridge is compiled C, and its ELF names
+/// its C functions. The cartridge holds that code compressed, so the map
+/// is of the ELF as a derived image. The builder reads the ELF as image
+/// words and interprets none of it, so its symbol table is a key to check
+/// the starts against. Starts outside the key's range of addresses are
+/// not compared: the vectors and the assembly entry code lie there, and
+/// the ELF marks no function among them.
+#[test]
+fn the_builder_finds_the_functions_of_compiled_code() {
+    let fixture = |name: &str| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/libdragon-crash")
+            .join(name)
+    };
+    let (rom, elf) = (fixture("crash.z64"), fixture("crash.elf"));
+    let scratch = Scratch::new("retire-compiled");
+    let file = scratch.0.join("crash.retire.json");
+    let (output, report) = run_json(
+        &rom,
+        &["--fields", "12", "--retire-record", file.to_str().unwrap()],
+    );
+    assert!(output.status.success(), "{report}");
+
+    // Against the cartridge, the builder says what it cannot place.
+    let compressed = scratch.0.join("compressed.toml");
+    let Some(summary) = map_build(&[], &rom, &[&file], &compressed) else {
+        return;
+    };
+    assert_eq!(summary["image"], "cartridge");
+    assert!(
+        number(&summary["absent_from_image"]["pairs"]) > 3000,
+        "{summary}"
+    );
+    assert!(number(&summary["own_records"]["inside"]) * 2 < number(&summary["retired"]));
+
+    let built = scratch.0.join("built.toml");
+    let summary = map_build(&["--derived-image"], &elf, &[&file], &built).unwrap();
+    assert_eq!(summary["image"], "derived, unverified");
+    let key = elf_functions(&std::fs::read(&elf).unwrap());
+    let (first, last) = (
+        *key.keys().next().unwrap(),
+        *key.keys().next_back().unwrap(),
+    );
+    let text = std::fs::read_to_string(&built).unwrap();
+    let reported: Vec<_> = built_functions(&text)
+        .into_iter()
+        .filter(|function| (first..=last).contains(&function.1))
+        .collect();
+    let absent: Vec<_> = reported
+        .iter()
+        .filter(|function| !key.contains_key(&function.1))
+        .collect();
+    let found = reported.len() - absent.len();
+    // Gate A1's limit on starts that a key lacks is 5%. Recall is not
+    // gated there. Both hold here with room: at the time of writing 1 of
+    // 257 reported starts was absent, and 256 of the key's 268 were found.
+    assert!(absent.len() * 20 <= reported.len(), "{absent:?}");
+    assert!(found * 10 >= key.len() * 9, "{found} of {}", key.len());
+    // In that range no start that a retired call gave is absent from the key.
+    assert!(
+        absent.iter().all(|function| function.3 == "inferred"),
+        "{absent:?}"
+    );
+    let observed = reported.iter().filter(|f| f.3 == "observed").count();
+    assert!(observed >= 100, "{observed}");
+
+    // The record's share inside the map, on the derived image. The boot
+    // code's decompressor ran from memory that the ELF does not hold: it
+    // is about a tenth of this short run, so the threshold is 80.
+    let files = [file.as_path(), built.as_path(), elf.as_path()];
+    let (status, share) = map_share(&["--derived-image", "--threshold", "80"], files).unwrap();
+    assert_eq!(status, 0, "{share}");
+    assert_eq!(share["image"], "derived, unverified");
+    assert_eq!(share["functions"]["excluded"], 0, "{share}");
+
+    // Without the sweep every start comes from a call or from retired
+    // code. None is then absent from the key, fewer of the key's
+    // functions are found, and the record's share is the same: the
+    // sweep adds only code that did not run.
+    let bare = scratch.0.join("bare.toml");
+    let unswept = map_build(&["--derived-image", "--no-sweep"], &elf, &[&file], &bare).unwrap();
+    assert_eq!(unswept["swept"], false);
+    assert_eq!(unswept["functions"]["after_function"], 0);
+    assert_eq!(unswept["own_records"], summary["own_records"]);
+    let starts: Vec<_> = built_functions(&std::fs::read_to_string(&bare).unwrap())
+        .into_iter()
+        .map(|function| function.1)
+        .filter(|start| (first..=last).contains(start))
+        .collect();
+    // At the time of writing 185 starts, all in the key's 268.
+    assert!(starts.len() >= 150, "{}", starts.len());
+    assert!(starts.iter().all(|start| key.contains_key(start)));
+}
+
+/// Run `tools/bench/explore.py`: its exit status, output and errors, or
+/// `None` where there is no python3 to run it with.
+fn explore(arguments: &[&str]) -> Option<(i32, String, String)> {
+    let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/bench/explore.py");
+    assert!(tool.is_file(), "{}", tool.display());
+    let output = Command::new("python3")
+        .args(["-I", "-B"])
+        .arg(&tool)
+        .arg(arguments[0])
+        .args(["--binary", env!("CARGO_BIN_EXE_pinch64"), "--no-render"])
+        .args(&arguments[1..])
+        .output();
+    let output = match output {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "python3 is needed to run tools/bench/explore.py"
+            );
+            eprintln!("SKIPPED: no python3 to run tools/bench/explore.py with");
+            return None;
+        }
+        Err(error) => panic!("python3: {error}"),
+    };
+    Some((
+        output.status.code().expect("an exit status"),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    ))
+}
+
+/// The explorer on the exact machine. The control guest does all of its
+/// work by request 8 whatever the controller holds and then idles, so the
+/// start segment retires everything and no later segment adds a pair.
+/// Two runs with one seed agree to the byte. A plain run of the kept
+/// script from boot writes the same record, and reports the digest of the
+/// memory that the explorer dumped one field past its snapshot.
+#[test]
+fn the_explorer_replays_from_its_seed_and_from_boot() {
+    let scratch = Scratch::new("retire-explore");
+    let rom = scratch.file("control.z64", &control_image());
+    let rom_arg = rom.to_str().unwrap();
+    let run = |work: &Path, seed: &str| {
+        explore(&[
+            "run",
+            "--work",
+            work.to_str().unwrap(),
+            "--seed",
+            seed,
+            "--rounds",
+            "3",
+            "--fields",
+            "6",
+            "--start-fields",
+            "12",
+            "--keep",
+            "1",
+            rom_arg,
+        ])
+    };
+    let first_work = scratch.0.join("first");
+    let Some((status, first, errors)) = run(&first_work, "4") else {
+        return;
+    };
+    assert_eq!((status, errors.as_str()), (0, ""), "{first}");
+    let (status, second, _) = run(&scratch.0.join("second"), "4").unwrap();
+    assert_eq!(status, 0);
+    assert_eq!(second, first);
+    let manifest: Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(manifest["format"], "pinch64-explore");
+    assert_eq!(manifest["image_sha256"], sha256_hex(&control_image()));
+    assert_eq!(manifest["trials"], 3);
+    assert_eq!(manifest["fields_run"], 12 + 3 * 6);
+    let nodes = manifest["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 1, "{first}");
+    assert_eq!(nodes[0]["start"], 0);
+    assert_eq!(nodes[0]["end"], 11);
+    // Another seed tries other inputs. This guest reads none of them.
+    let (_, other, _) = run(&scratch.0.join("other"), "5").unwrap();
+    let other: Value = serde_json::from_str(&other).unwrap();
+    assert_eq!(other["nodes"], manifest["nodes"]);
+
+    // The kept record is the one a plain run from boot writes, and the
+    // builder maps it with every retirement inside.
+    let node = first_work.join("nodes/0000");
+    let script = node.join("input.script");
+    let kept = std::fs::read(node.join("retire.json")).unwrap();
+    assert_eq!(nodes[0]["record_sha256"], sha256_hex(&kept));
+    let again = scratch.0.join("again.retire.json");
+    let script_arg = script.to_str().unwrap();
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "12",
+            "--input",
+            script_arg,
+            "--retire-record",
+            again.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{report}");
+    assert_eq!(std::fs::read(&again).unwrap(), kept);
+    let built = scratch.0.join("built.toml");
+    let summary = map_build(&[], &rom, &[&again], &built).unwrap();
+    assert_eq!(summary["own_records"]["share"], "1/1");
+
+    // The derived image is the cartridge and guest memory after the
+    // start segment. A run from boot reports the same digest for it.
+    let derived = scratch.0.join("derived.z64");
+    let (status, layout, errors) = explore(&[
+        "image",
+        "--work",
+        first_work.to_str().unwrap(),
+        "--out",
+        derived.to_str().unwrap(),
+        rom_arg,
+    ])
+    .unwrap();
+    assert_eq!((status, errors.as_str()), (0, ""), "{layout}");
+    let layout: Value = serde_json::from_str(&layout).unwrap();
+    let parts = layout["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 1, "{layout}");
+    assert_eq!(parts[0]["node"], 0);
+    assert_eq!(parts[0]["fields"], 12);
+    assert_eq!(parts[0]["offset"], control_image().len());
+    assert_eq!(parts[0]["bytes"], 0x40_0000);
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "12",
+            "--input",
+            script_arg,
+            "--memory",
+            "0:0x400000",
+        ],
+    );
+    assert!(output.status.success(), "{report}");
+    assert_eq!(parts[0]["sha256"], report["memory"][0]["sha256"]);
+    let image = std::fs::read(&derived).unwrap();
+    assert_eq!(layout["sha256"], sha256_hex(&image));
+    assert_eq!(image[..control_image().len()], control_image()[..]);
+    // The payload ran from RDRAM, so memory holds its retired words and
+    // overlay B, the last one loaded, at the overlay's address.
+    let word = |physical: u32| {
+        let at = control_image().len() + physical as usize;
+        u32::from_be_bytes(image[at..at + 4].try_into().unwrap())
+    };
+    let code = code();
+    assert_eq!(word(at(F1) - 0x8000_0000), code[F1 as usize]);
+    assert_eq!(word(at(LINKED) - 0x8000_0000), jal(at(F1)));
+    assert_eq!(word(OVERLAY - 0x8000_0000), B[0]);
+    // Overlay A's three words are gone from memory, as is boot code that
+    // ran in RDRAM before the payload: the layout counts both.
+    assert!(number(&layout["memory_pairs_in_no_part"]) >= 3, "{layout}");
+    assert!(
+        number(&layout["memory_pairs_in_no_part"]) < number(&layout["memory_pairs"]) / 2,
+        "{layout}"
+    );
+}
+
+/// The pinned libdragon crash cartridge ends in libdragon's inspector,
+/// which reads the controller, so segments differ with their input and
+/// some that start from a snapshot are kept. Each kept segment is then
+/// played again from boot by a plain run with its whole script: the
+/// retire record and guest memory must be the explorer's, byte for byte.
+#[test]
+fn kept_segments_from_snapshots_replay_from_boot() {
+    let rom =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/libdragon-crash/crash.z64");
+    let rom_arg = rom.to_str().unwrap();
+    let scratch = Scratch::new("retire-explore-replay");
+    let work = scratch.0.join("work");
+    let Some((status, printed, errors)) = explore(&[
+        "run",
+        "--work",
+        work.to_str().unwrap(),
+        "--seed",
+        "9",
+        "--rounds",
+        "4",
+        "--fields",
+        "8",
+        "--start-fields",
+        "16",
+        "--keep",
+        "1",
+        rom_arg,
+    ]) else {
+        return;
+    };
+    assert_eq!((status, errors.as_str()), (0, ""), "{printed}");
+    let manifest: Value = serde_json::from_str(&printed).unwrap();
+    let nodes = manifest["nodes"].as_array().unwrap();
+    // A kept segment that starts from the snapshot of another kept
+    // segment that itself started from one: two snapshots deep.
+    let parent = |node: &Value| node["parent"].as_u64().map(|id| &nodes[id as usize]);
+    assert!(
+        nodes
+            .iter()
+            .any(|node| parent(node).and_then(parent).is_some()),
+        "{printed}"
+    );
+    let derived = scratch.0.join("derived.z64");
+    let (status, _, errors) = explore(&[
+        "image",
+        "--work",
+        work.to_str().unwrap(),
+        "--out",
+        derived.to_str().unwrap(),
+        "--min-gain",
+        "0",
+        rom_arg,
+    ])
+    .unwrap();
+    assert_eq!((status, errors.as_str()), (0, ""));
+    for node in nodes {
+        let id = number(&node["id"]);
+        let folder = work.join(format!("nodes/{id:04}"));
+        let script = folder.join("input.script");
+        assert_eq!(
+            node["script_sha256"],
+            sha256_hex(&std::fs::read(&script).unwrap())
+        );
+        let fields = (number(&node["end"]) + 1).to_string();
+        let from = number(&node["start"]).to_string();
+        let record = scratch.0.join(format!("boot-{id}.retire.json"));
+        let (output, report) = run_json(
+            &rom,
+            &[
+                "--fields",
+                &fields,
+                "--input",
+                script.to_str().unwrap(),
+                "--retire-from",
+                &from,
+                "--retire-record",
+                record.to_str().unwrap(),
+                "--memory",
+                "0:0x400000",
+            ],
+        );
+        assert!(output.status.success(), "node {id}: {report}");
+        let kept = std::fs::read(folder.join("retire.json")).unwrap();
+        assert_eq!(std::fs::read(&record).unwrap(), kept, "node {id}");
+        assert_eq!(node["record_sha256"], sha256_hex(&kept), "node {id}");
+        let memory = std::fs::read(folder.join("memory-400000.bin")).unwrap();
+        assert_eq!(
+            report["memory"][0]["sha256"],
+            sha256_hex(&memory),
+            "node {id}"
+        );
+    }
 }

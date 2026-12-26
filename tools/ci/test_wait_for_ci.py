@@ -2,6 +2,7 @@
 """Exercise the delivery contract without contacting GitHub or sleeping."""
 
 import io
+import json
 import subprocess
 import unittest
 from unittest.mock import MagicMock, Mock, patch
@@ -10,8 +11,8 @@ import wait_for_ci as ci
 
 
 HEAD, MERGE, TIP = "1" * 40, "2" * 40, "3" * 40
-PR = {"state": "open", "merged": False, "mergeable": True,
-      "head": {"sha": HEAD}, "base": {"ref": "main"}}
+PR = {"number": 5, "changed_files": 1, "state": "open", "merged": False, "mergeable": True,
+      "head": {"sha": HEAD}, "base": {"ref": "main", "repo": {"full_name": ci.REPO}}}
 RUN = {"id": 71, "run_attempt": 2, "path": ".github/workflows/ci.yml",
        "event": "pull_request", "head_sha": HEAD, "status": "completed",
        "conclusion": "success", "pull_requests": [dict(PR, number=5)]}
@@ -29,9 +30,25 @@ def jobs(*items):
     return {"total_count": len(items), "jobs": list(items)}
 
 
-def observe(responses, number=5, commits=(HEAD,), signals=()):
+def delivery_api(responses):
     api = ci.GitHub(None)
-    api.get = Mock(side_effect=responses)
+    reads = Mock(side_effect=responses)
+
+    def get(path, conditional=False):
+        if path == "pulls/5/files?per_page=100&page=1":
+            return [{"filename": "README.md", "status": "modified"}]
+        if "/attempts/" in path:
+            return jobs()
+        if "/jobs?filter=latest&" in path:
+            return jobs(dict(JOB, run_id=72, name="Linux x64 Slint player",
+                             steps=[dict(name="Test controls", conclusion="success")]))
+        return reads(path)
+    api.get = get
+    return api
+
+
+def observe(responses, number=5, commits=(HEAD,), signals=()):
+    api = delivery_api(responses)
     api.wakeups = lambda *_: (s for s in ("initial", *signals))
     return ci.wait(api, number, commits, 120)
 
@@ -47,6 +64,19 @@ class Clock:
 
 
 class Delivery(unittest.TestCase):
+    def setUp(self):
+        # These transport cases exercise CI in isolation. Real trigger discovery
+        # has its own cases, including multiple simultaneously selected workflows.
+        selected = patch.object(ci.pr_workflows, "selected", return_value={ci.CI: 20})
+        commands = patch.object(ci.pr_workflows, "commands", return_value={"Test controls"})
+        commands.start()
+        self.addCleanup(commands.stop)
+        selected.start()
+        self.addCleanup(selected.stop)
+        log = patch.object(ci.sys, "stderr", io.StringIO())
+        log.start()
+        self.addCleanup(log.stop)
+
     def test_ready_before_start_or_while_attaching(self):
         for before in ([], [runs(PENDING), PR]):
             result = observe([PR, *before, runs(RUN), jobs(JOB), PR], signals=["attach"])
@@ -57,7 +87,7 @@ class Delivery(unittest.TestCase):
 
     def test_other_suite_and_duplicate_wakes_do_not_decide_ci(self):
         player = dict(RUN, path=".github/workflows/player.yml", id=72)
-        result = observe([PR, runs(player), runs(player, PENDING), None, PR, runs(player, RUN), jobs(JOB), PR],
+        result = observe([PR, runs(player), runs(player, PENDING), None, runs(player, RUN), jobs(JOB), PR],
                          signals=["check", "check", "silence"])
         self.assertIn(HEAD, result)
         with self.assertRaisesRegex(RuntimeError, "failure.*runs/72"):
@@ -109,7 +139,7 @@ class Delivery(unittest.TestCase):
                      jobs(dict(JOB, head_sha=TIP))], None, [TIP])
 
     def test_stale_or_closed_pr_even_after_green_result(self):
-        for pr in (dict(PR, head={"sha": TIP}), dict(PR, base={"ref": "release"}),
+        for pr in (dict(PR, head={"sha": TIP}), dict(PR, base=dict(PR["base"], ref="release")),
                    dict(PR, state="closed"), dict(PR, merged=True, merge_commit_sha=MERGE),
                    dict(PR, mergeable=False)):
             with self.subTest(pr=pr), self.assertRaises(RuntimeError):
@@ -123,9 +153,8 @@ class Delivery(unittest.TestCase):
         self.assertIn(HEAD, result)
 
     def test_fallback_finds_a_superseded_head_when_old_run_loses_its_pr(self):
-        api = ci.GitHub(None)
-        api.get = Mock(side_effect=[PR, runs(PENDING), runs(dict(PENDING, pull_requests=[])),
-                                    dict(PR, head={"sha": TIP})])
+        api = delivery_api([PR, runs(PENDING), runs(dict(PENDING, pull_requests=[])),
+                            dict(PR, head={"sha": TIP})])
         with patch.object(ci, "time", Clock()), self.assertRaisesRegex(RuntimeError, "changed"):
             ci.wait(api, 5, [HEAD], 120)
 
@@ -143,6 +172,10 @@ class Delivery(unittest.TestCase):
             def github(path, conditional=False):
                 if path == "pulls/5":
                     return PR if not clock.now else dict(PR, mergeable=False)
+                if path.startswith("pulls/5/files?"):
+                    return [{"filename": "README.md", "status": "modified"}]
+                if "/attempts/" in path:
+                    return jobs()
                 return runs(PENDING) if not clock.now else None  # HTTP 304
 
             api.get = github
@@ -153,8 +186,7 @@ class Delivery(unittest.TestCase):
                 self.assertLessEqual(clock.now, 300)
 
     def test_interruption_and_resume_read_current_state(self):
-        api = ci.GitHub(None)
-        api.get = Mock(side_effect=[PR, runs(PENDING)])
+        api = delivery_api([PR, runs(PENDING)])
         with patch.object(ci.time, "sleep", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 ci.wait(api, 5, [HEAD], 60)
@@ -166,11 +198,13 @@ class Delivery(unittest.TestCase):
         # The ref moved before the replacement appeared in Actions. Two merges
         # share one successful push. Each needs its own containment evidence.
         ref = {"object": {"sha": TIP}}
-        evidence = [{"object": {"sha": MERGE}},
-                    runs(dict(PUSH, id=70, head_sha=MERGE, conclusion="cancelled")), ref,
-                    runs(), runs(dict(PUSH, status="queued", conclusion=None)), runs(PUSH), ref,
+        stopped = runs(dict(PUSH, id=70, head_sha=MERGE, conclusion="cancelled"))
+        evidence = [{"object": {"sha": MERGE}}, stopped, ref, runs(),
+                    runs(), runs(), stopped,
+                    runs(dict(PUSH, status="queued", conclusion=None)), runs(), None,
+                    runs(PUSH), ref,
                     {"status": "ahead", "merge_base_commit": {"sha": HEAD}},
-                    {"status": "ahead", "merge_base_commit": {"sha": MERGE}}]
+                    {"status": "ahead", "merge_base_commit": {"sha": MERGE}}, runs(), stopped]
         with patch.object(ci.sys, "stderr", io.StringIO()) as trace:
             result = observe([*evidence, jobs(dict(JOB, head_sha=TIP))], None, [HEAD, MERGE],
                              ["timer"] * 3)
@@ -180,12 +214,106 @@ class Delivery(unittest.TestCase):
         self.assertIn(f"{MERGE} cancelled", trace.getvalue())
         self.assertIn("/runs/70/attempts/2", trace.getvalue())
         self.assertIn(TIP, trace.getvalue())
-        self.assertEqual(len(trace.getvalue().splitlines()), 1)
+        self.assertEqual(trace.getvalue().count(" following "), 1)
+        self.assertIn("Pending: .github/workflows/ci.yml", trace.getvalue())
         with self.assertRaisesRegex(RuntimeError, "contains"):
             observe([ref, runs(PUSH), ref, {"status": "diverged"}], None, [MERGE, TIP])
         with self.assertRaisesRegex(RuntimeError, "contains"):
             observe([runs(dict(PUSH, head_sha=MERGE)), ref, {"status": "diverged"}],
                     None, [MERGE])
+
+    def test_group_observes_an_earlier_failure_even_when_the_tip_passes(self):
+        # Two supplied main pushes. The older one can still be active on attach.
+        older = dict(PUSH, id=70, head_sha=MERGE, status="in_progress", conclusion=None)
+        failed = dict(JOB, run_id=70, name="Tests", head_sha=MERGE, status="in_progress",
+                      conclusion=None, steps=[dict(name="Test saves", number=2, conclusion="failure")])
+        for tip in (PUSH, dict(PUSH, status="queued", conclusion=None)):
+            with self.subTest(status=tip["status"]):
+                api = ci.GitHub(None)
+                api.wakeups = lambda *_: (s for s in ["initial"])
+
+                def read(path, conditional=False):
+                    if path == "git/ref/heads/main":
+                        return {"object": {"sha": TIP}}
+                    if path.endswith("head_sha=" + MERGE):
+                        return runs(older)
+                    if path.endswith("head_sha=" + TIP):
+                        return runs(tip)
+                    if path.startswith(f"compare/{MERGE}...{TIP}"):
+                        return {"status": "ahead", "merge_base_commit": {"sha": MERGE}}
+                    if path == "actions/runs/70/attempts/2/jobs?per_page=100":
+                        return jobs(failed)
+                    if path == "actions/runs/70":
+                        return older
+                    if path == "actions/runs/71/jobs?filter=latest":
+                        return jobs(dict(JOB, head_sha=TIP))
+                    self.fail(path)
+
+                api.get = read
+                with self.assertRaisesRegex(RuntimeError, "Test saves") as result:
+                    ci.wait(api, None, [MERGE, TIP], 120)
+                self.assertIn(MERGE, str(result.exception))
+                self.assertIn("/runs/70/attempts/2", str(result.exception))
+
+    def test_group_reconciles_earlier_pushes_and_rechecks_the_tip(self):
+        ref = {"object": {"sha": TIP}}
+        proof = {"status": "ahead", "merge_base_commit": {"sha": MERGE}}
+        earlier = dict(PUSH, id=70, head_sha=MERGE)
+        active = runs(dict(earlier, status="queued", conclusion=None))
+        cancelled = runs(dict(earlier, conclusion="cancelled"))
+        tip = [runs(PUSH), ref, proof]
+        final = jobs(dict(JOB, head_sha=TIP))
+        # Earlier cancellation supplies no success. The current tip must still pass.
+        result = observe([ref, *tip, active, *tip, cancelled, final], None, [MERGE, TIP], ["timer"])
+        self.assertIn("Required passed on " + TIP, result)
+        self.assertIn(f"Covers main {MERGE} {TIP}", result)
+        with self.assertRaisesRegex(RuntimeError, "Missing"):
+            observe([ref, *tip, active, *tip, runs(), final], None, [MERGE, TIP], ["timer"])
+        with self.assertRaisesRegex(RuntimeError, "failure"):
+            observe([ref, *tip, runs(dict(earlier, conclusion="failure")), final], None, [MERGE, TIP])
+        with self.assertRaisesRegex(RuntimeError, "Unexpected main"):
+            observe([ref, *tip, runs(PUSH), final], None, [MERGE, TIP])
+
+        # No run was ever listed. Only the descendant can supply the proof.
+        result = observe([ref, *tip, runs(), final], None, [MERGE, TIP])
+        self.assertIn("Required passed on " + TIP, result)
+        # A green earlier run can be retried before the current tip passes.
+        queued = runs(dict(PUSH, status="queued", conclusion=None))
+        retry = runs(dict(earlier, run_attempt=3, conclusion="failure"))
+        with self.assertRaisesRegex(RuntimeError, MERGE + ".*failure.*attempts/3"):
+            observe([ref, queued, runs(earlier), *tip, retry, final], None, [MERGE, TIP], ["timer"])
+        for bad in (dict(earlier, id=73), dict(earlier, run_attempt=1)):
+            with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError, "stale workflow"):
+                observe([ref, queued, runs(earlier), *tip, runs(bad)], None, [MERGE, TIP], ["timer"])
+        with self.assertRaisesRegex(RuntimeError, "Timed out.*runs/70/attempts/2"):
+            observe([ref, *tip, active], None, [MERGE, TIP])
+
+    def test_group_keeps_named_identities_across_tip_switches(self):
+        old = {"object": {"sha": MERGE}}
+        new = {"object": {"sha": TIP}}
+        named = dict(PUSH, id=70, head_sha=MERGE)
+        active = runs(dict(named, status="in_progress", conclusion=None))
+        stopped = runs(dict(named, conclusion="cancelled"))
+        cover = [runs(PUSH), new, {"status": "ahead", "merge_base_commit": {"sha": HEAD}},
+                 {"status": "ahead", "merge_base_commit": {"sha": MERGE}}, runs()]
+        final = jobs(dict(JOB, head_sha=TIP))
+        with self.assertRaisesRegex(RuntimeError, "Missing"):
+            observe([old, active, runs(), runs(), new, runs(), *cover, runs(), final],
+                    None, [HEAD, MERGE], ["timer", "timer"])
+        with self.assertRaisesRegex(RuntimeError, "stale"):
+            observe([old, stopped, new, runs(), *cover, runs(dict(named, run_attempt=1)), final],
+                    None, [HEAD, MERGE], ["timer"])
+        with self.assertRaisesRegex(RuntimeError, "identity"):
+            observe([new, *cover, runs(dict(named, id=PUSH["id"])), final], None, [HEAD, MERGE])
+
+    def test_group_timeout_names_only_the_remaining_work(self):
+        ref = {"object": {"sha": TIP}}
+        tip = runs(dict(PUSH, status="queued", conclusion=None))
+        older = runs(dict(PUSH, id=70, head_sha=MERGE, status="queued", conclusion=None))
+        proof = {"status": "ahead", "merge_base_commit": {"sha": MERGE}}
+        with self.assertRaisesRegex(RuntimeError, "Timed out.*runs/70") as error:
+            observe([ref, tip, older, runs(PUSH), ref, proof, older], None, [MERGE, TIP], ["timer"])
+        self.assertNotIn("runs/71", str(error.exception))
 
     def test_success_between_samples_survives_a_new_pending_push(self):
         # On Dec 16 only 18 seconds separated CI success on #1326 from
@@ -204,6 +332,8 @@ class Delivery(unittest.TestCase):
                 return runs(covered if f"head_sha={MERGE}" in path else pending)
             if path.startswith(f"compare/{MERGE}...{TIP}"):
                 return {"status": "ahead", "merge_base_commit": {"sha": MERGE}}
+            if "/attempts/" in path:
+                return jobs()
             if "/jobs" in path:
                 return jobs(dict(JOB, head_sha=MERGE))
             self.fail(path)
@@ -256,6 +386,215 @@ class Delivery(unittest.TestCase):
         api.get.assert_called_once()
 
 
+class EarlyEvidence(unittest.TestCase):
+    def setUp(self):
+        self.api = ci.GitHub(None)
+        self.clock = Clock()
+        clock = patch.object(ci, "time", self.clock)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.stderr = io.StringIO()
+        err = patch.object(ci.sys, "stderr", self.stderr)
+        err.start()
+        self.addCleanup(err.stop)
+        self.files = [dict(filename="README.md", status="modified")]
+        # Test transport against a stable synthetic workflow set. The discovery
+        # tests separately exercise the production definitions.
+        def triggers(paths):
+            selected = {ci.CI: 20}
+            if "crates/pinch64-slint/Cargo.toml" in paths:
+                selected[".github/workflows/player.yml"] = 90
+                selected[".github/workflows/windows-player.yml"] = 90
+            return selected
+
+        for name, kwargs in (("selected", {"side_effect": triggers}),
+                             ("commands", {"return_value": {"Test controls"}})):
+            mock = patch.object(ci.pr_workflows, name, **kwargs)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def test_failed_step_wakes_owner_even_with_unchanged_workflow_and_running_job(self):
+        # Failure offsets from 51653991056 and 51658357453. Neither Required
+        # nor the whole job has to be complete, including on HTTP 304.
+        for second, name in ((35, "Check offline development hooks"),
+                             (74, "Lint the GitHub Actions workflows")):
+            self.clock.now = 0
+
+            def get(path, conditional=False):
+                if path == "pulls/5":
+                    return PR
+                if path.startswith("pulls/5/files?"):
+                    return self.files
+                if path.startswith("actions/runs?"):
+                    return None if self.clock.now else runs(PENDING)
+                if path == "actions/runs/71":
+                    return PENDING
+                self.assertEqual(path, "actions/runs/71/attempts/2/jobs?per_page=100")
+                self.assertTrue(conditional)
+                step = dict(number=13, name=name, conclusion="failure")
+                if self.clock.now < second:
+                    return None if self.clock.now else jobs()
+                return jobs(dict(JOB, name="Repository checks", status="in_progress",
+                                 conclusion=None, steps=[step]))
+
+            self.api.get = get
+            with self.assertRaisesRegex(RuntimeError, "Observed failure") as caught:
+                ci.wait(self.api, 5, [HEAD], 1800)
+            message = str(caught.exception)
+            for expected in (HEAD, "71/attempts/2", "71/job/531", "Repository checks", "step 13", name):
+                self.assertIn(expected, message)
+            self.assertNotIn("Required passed", message)
+            self.assertLessEqual(self.clock.now - second, 60)
+
+    def test_recheck_attempt_and_pr_before_attributing_failure(self):
+        failure = jobs(dict(JOB, name="Tests", conclusion="failure"))
+        for field, value in (("id", 0), ("head_sha", TIP), ("run_id", 72), ("run_attempt", 1)):
+            self.api.get = Mock(side_effect=[PR, self.files, runs(PENDING),
+                                             jobs(dict(JOB, **{field: value}))])
+            with self.assertRaisesRegex(RuntimeError, "unrelated job|Invalid or duplicate ID"):
+                ci.wait(self.api, 5, [HEAD], 1800)
+        self.api.get = Mock(side_effect=[PR, self.files, runs(PENDING), failure, PENDING,
+                                         dict(PR, head={"sha": TIP})])
+        with self.assertRaisesRegex(RuntimeError, "PR head"):
+            ci.wait(self.api, 5, [HEAD], 1800)
+        self.api.get = Mock(side_effect=[PR, self.files, runs(PENDING), failure,
+                                         dict(PENDING, run_attempt=3), runs(dict(RUN, run_attempt=3)),
+                                         jobs(dict(JOB, run_attempt=3)), PR])
+        self.assertIn("71/attempts/3", ci.wait(self.api, 5, [HEAD], 1800))
+
+    def test_completed_failure_superseded_during_inspection_invalidates_whole_snapshot(self):
+        for number, run in ((5, RUN), (None, PUSH)):
+            sha = run["head_sha"]
+            prefix = [PR, self.files] if number else []
+            case = dict(JOB, head_sha=sha)
+            replaced = dict(run, run_attempt=3)
+            self.api.get = Mock(side_effect=[
+                *prefix, runs(dict(run, conclusion="failure")),
+                jobs(dict(case, name="Tests", conclusion="failure")),
+                dict(replaced, status="in_progress", conclusion=None), runs(replaced),
+                *([] if number else [{"object": {"sha": sha}}]),
+                jobs(dict(case, run_attempt=3)), *([PR] if number else []),
+            ])
+            self.assertIn("71/attempts/3", ci.wait(self.api, number, [sha], 1800))
+
+    def test_retry_observed_during_failure_inspection_cannot_go_backwards(self):
+        ref = {"object": {"sha": TIP}}
+        cover = [runs(PUSH), ref, {"status": "ahead", "merge_base_commit": {"sha": MERGE}}]
+        earlier = dict(PUSH, id=70, head_sha=MERGE, status="in_progress", conclusion=None)
+        failed = jobs(dict(JOB, run_id=70, name="Tests", head_sha=MERGE, conclusion="failure"))
+        latest = dict(earlier, run_attempt=3, status="completed", conclusion="failure")
+        stale = dict(earlier, status="completed", conclusion="cancelled")
+        self.api.get = Mock(side_effect=[
+            ref, *cover, runs(earlier), failed, latest, *cover, runs(stale), jobs(dict(JOB, head_sha=TIP)),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "stale|attempts/3"):
+            ci.wait(self.api, None, [MERGE, TIP], 120)
+        # The same race can occur on the PR's only workflow.
+        self.api.get = Mock(side_effect=[
+            PR, self.files, runs(PENDING), jobs(dict(JOB, name="Tests", conclusion="failure")),
+            dict(PENDING, run_attempt=3), runs(RUN), jobs(JOB), PR,
+        ])
+        with self.assertRaisesRegex(RuntimeError, "stale"):
+            ci.wait(self.api, 5, [HEAD], 120)
+
+    def test_deadline_includes_pagination_and_final_reads(self):
+        # One second for each real transport call. No new reads or positive
+        # result at the deadline, even if all returned results are successful.
+        responses = [PR, self.files, runs(RUN), jobs(JOB), PR]
+        for budget in (2, 3, 5, 6):
+            self.clock.now = 0
+            self.api.gh = "gh"
+            remaining = iter(responses)
+
+            def fetch(*args, timeout):
+                self.assertEqual(timeout, budget - self.clock.now)
+                self.clock.sleep(1)
+                return subprocess.CompletedProcess(args, 0, "HTTP/2 200 OK\n\n" + json.dumps(next(remaining)))
+
+            self.api.command = fetch
+            if budget <= len(responses):
+                with self.assertRaisesRegex((TimeoutError, RuntimeError), "deadline|Timed out"):
+                    ci.wait(self.api, 5, [HEAD], budget)
+                self.assertEqual(budget, self.clock.now)
+            else:
+                self.assertIn("Required passed", ci.wait(self.api, 5, [HEAD], budget))
+
+    def test_pending_changes_only_when_the_evidence_changes(self):
+        # The same two pending workflows can arrive in either order.
+        watch = ci.Progress(self.api, 5, ())
+        player = dict(PENDING, path=".github/workflows/player.yml", id=72)
+        with patch("sys.stderr", new_callable=io.StringIO) as output:
+            watch.runs = [player, PENDING]
+            watch.pending(())
+            watch.runs.reverse()
+            watch.pending(())
+            watch.runs = [PENDING, dict(player, run_attempt=3)]
+            watch.pending(())
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len(lines), 2)
+        first, second = lines
+        self.assertIn("runs/72/attempts/2", first)
+        self.assertIn("runs/72/attempts/3", second)
+
+    def test_expected_or_observed_platform_cannot_be_absent_skipped_or_empty(self):
+        # #1826 had a failing Windows control even though Required passed.
+        player = dict(RUN, path=".github/workflows/windows-player.yml", id=72)
+        linux = dict(RUN, path=".github/workflows/player.yml", id=73)
+        files = [dict(filename="crates/pinch64-slint/Cargo.toml", status="modified")]
+        self.api.get = Mock(side_effect=[PR, files, runs(RUN, linux), runs(RUN, linux),
+                                         runs(RUN, linux), PR])
+        with self.assertRaisesRegex(RuntimeError, "Missing CI.*windows-player.yml"):
+            ci.wait(self.api, 5, [HEAD], 1800)
+        self.assertIn("windows-player.yml (not listed)", self.stderr.getvalue())
+        self.api.get = Mock(side_effect=[PR, self.files, runs(RUN, dict(player, status="queued",
+                                         conclusion=None)), runs(RUN), runs(RUN), PR])
+        with self.assertRaisesRegex(RuntimeError, "Missing CI.*windows-player.yml"):
+            ci.wait(self.api, 5, [HEAD], 1800)
+        valid = dict(JOB, run_id=72, name="Windows", steps=[dict(name="Test controls", conclusion="success")])
+        for bad in (jobs(), jobs(dict(valid, conclusion="skipped")), jobs(dict(valid, steps=[])),
+                    jobs(dict(valid, run_attempt=1)), jobs(dict(valid, status="in_progress")),
+                    jobs(dict(valid, steps=[dict(name="Set up job", conclusion="success"),
+                                            dict(name="Test controls", conclusion="skipped")])),
+                    jobs(dict(valid, steps=valid["steps"] * 2))):
+            self.api.get = Mock(side_effect=[PR, files, runs(RUN, player, linux), jobs(JOB), bad])
+            with self.assertRaises(RuntimeError):
+                ci.wait(self.api, 5, [HEAD], 1800)
+        self.api.get = Mock(side_effect=[PR, files, runs(RUN, player, linux), jobs(JOB),
+                                         jobs(valid), jobs(dict(valid, run_id=73)), PR])
+        result = ci.wait(self.api, 5, [HEAD], 1800)
+        self.assertIn("windows-player.yml passed", result)
+        self.assertIn("73/attempts/2", result)
+
+    def test_selected_windows_failure_before_ci_and_default_budget(self):
+        player = dict(PENDING, path=".github/workflows/windows-player.yml", id=72)
+        case = dict(JOB, run_id=72, name="Windows player", conclusion="failure",
+                    steps=[dict(name="Test the controls", number=6, conclusion="failure")])
+        files = [dict(filename="crates/pinch64-slint/Cargo.toml", status="modified")]
+        self.api.get = Mock(side_effect=[PR, files, runs(PENDING, player), jobs(), jobs(case), player, PR])
+        with self.assertRaisesRegex(RuntimeError, "Test the controls.*72/job/531"):
+            ci.wait(self.api, 5, [HEAD], None)
+        for budget, expected in ((None, 6000), (25, 25)):
+            self.api.get = Mock(side_effect=[PR, files, runs(RUN, player), jobs()])
+            self.api.wakeups = Mock(return_value=(s for s in ["initial"]))
+            with self.assertRaisesRegex(RuntimeError, f"after {expected}s.*windows-player.yml"):
+                ci.wait(self.api, 5, [HEAD], budget)
+            self.api.wakeups.assert_called_with(5, self.clock.now + expected)
+
+    def test_cancelled_main_does_not_turn_aggregate_failure_into_an_incident(self):
+        active = dict(PUSH, id=70, head_sha=MERGE, status="in_progress", conclusion=None)
+        aggregate = dict(JOB, run_id=70, head_sha=MERGE, conclusion="failure")
+        ref = {"object": {"sha": TIP}}
+        self.api.get = Mock(side_effect=[
+            runs(active), jobs(aggregate),
+            runs(dict(active, status="completed", conclusion="cancelled")), ref,
+            runs(PUSH), ref, {"status": "ahead", "merge_base_commit": {"sha": MERGE}},
+            jobs(dict(JOB, head_sha=TIP)),
+        ])
+        result = ci.wait(self.api, None, [MERGE], 1800)
+        self.assertIn(f"Covers main {MERGE}", result)
+        self.assertIn("cancelled", self.stderr.getvalue())
+
+
 class Transport(unittest.TestCase):
     def test_interrupted_command_identifies_the_unfinished_candidate(self):
         with patch.object(ci.sys, "argv", ["wait_for_ci.py", "--pr", "5", HEAD]), \
@@ -286,6 +625,19 @@ class Transport(unittest.TestCase):
             self.assertIn('If-None-Match: "one"', api.command.call_args.args)
             with self.assertRaisesRegex(RuntimeError, "429"):
                 api.get("actions/runs", conditional=True)
+
+    def test_workflow_and_job_etags_are_independent(self):
+        api = ci.GitHub("gh")
+        api.command = Mock(side_effect=[
+            subprocess.CompletedProcess([], 0, f'HTTP/2 200 OK\nETag: "{tag}"\n\n{{}}')
+            for tag in ("run", "job", "new-attempt", "latest", "new-job")
+        ])
+        for path in ("runs", "jobs/1", "jobs/2", "runs", "jobs/1"):
+            api.get(path, conditional=True)
+        calls = api.command.call_args_list
+        self.assertEqual(calls[2].args, (f"repos/{ci.REPO}/jobs/2",))
+        self.assertIn('If-None-Match: "run"', calls[3].args)
+        self.assertIn('If-None-Match: "job"', calls[4].args)
 
     def test_attach_gap_reconnect_and_close_only_owned_subscription(self):
         for status in [200, 201]:

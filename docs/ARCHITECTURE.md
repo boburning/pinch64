@@ -49,7 +49,7 @@ Classify a material choice as an equivalent implementation optimization, a host 
 | Startup and stalls | Reach usable output promptly through demand work and bounded useful preparation. Include cold launches, first-use and recurring stalls, and paced delivery tails in decisions; average unpaced throughput is insufficient. Whole-game preparation is never mandatory for ordinary play. |
 | Memory and caches | Use bounded disposable caches sized from host/workload evidence. Moderate extra memory can justify itself by avoiding meaningful stalls; eviction must preserve lifetime safety. Persistent compiled caches are optional, versioned and rebuildable; deleting them must preserve ordinary play and compatible snapshots. No universal memory cap is invented before baselines. |
 | Power and heat | Pace ordinary play and measure sustained behavior within the current PC scope. Warmed-up handheld qualification belongs to a later claim for that host and does not gate PC delivery. Reduce optional quality or background preparation when useful; preserve guest clocks and platform thermal protection. Do not treat a short burst as sustained capacity. |
-| Saves and restore | Data safety takes priority over speed. Capture complete modeled state and unfinished operations, test continuation, and rebuild host objects/caches. Version pre-release snapshots and clearly reject incompatible ones; perpetual pre-release snapshot compatibility is not required. Rewind/runahead remain later opt-in work after ordinary restore; runahead defaults off. |
+| Saves and restore | Data safety takes priority over speed. Capture complete modeled state and unfinished operations, test continuation, and rebuild host objects/caches. Version pre-release snapshots and clearly reject incompatible ones; perpetual pre-release snapshot compatibility is not required. The Slint player offers opt-in rewind; runahead remains later opt-in work; runahead defaults off. |
 | Later Auto quality controller | M6-27 owns the later controller under D32. Ordinary quality preferences share the guest-fidelity contract. Start new/unqualified devices conservatively using qualified native settings; raise optional quality only within measured headroom and user bounds, with slower recovery. Native fidelity takes priority over upscale. Backend capabilities, output goals, resources and user intent set eligible scales, without a universal 2×/4× ceiling. Live scaling requires state/history/lifetime and change/rollback qualification; startup-only selection is valid for that later scope. Explain an unreachable target when no safe adjustment helps. Behavior-changing enhancements need a separate decision. |
 | Acceleration and ownership | Retain Cranelift as the first native CPU backend. D21 stages ordinary-machine compilation and code lifetime ahead of its optional reuse/preparation. D29 shares useful analysis and discovery; D30 permits established translator/runtime components under a separately declared contract without a production-JIT speedup prerequisite. Extra production engines or optimization tiers need measured benefit and an adoption decision. D18 keeps paraLLEl-RSP as a comparator while arbitrary-microcode execution remains supported. Capability-specific SIMD and bounded justified unsafe/FFI are allowed. Share semantics across hosts; host implementations may differ. Asynchronous host/compiler work may proceed within ownership contracts; parallel guest CPU/RSP execution remains a later measured equivalence experiment. |
 | Complexity and diagnosis | Prefer removing redundant work, improving locality, safe batching, guarded reuse/specialization, and useful host capabilities before larger mechanisms. This is a heuristic, not a mandatory checklist. Start with clear ownership and justified copies; remove measured expensive copies safely. Use concrete modules, meaningful narrow wrappers, mature dependencies, ordinary CLI diagnostics and opt-in bounded traces. A localized complex optimization can earn its cost through evidence. |
@@ -5148,8 +5148,15 @@ bit 7 instead. See [the standard controller reply](https://n64brew.dev/wiki/Joyb
 [PIF receive timeout](https://n64brew.dev/wiki/PIF-NUS?oldid=5759#Joybus_frame_(controller_and_EEPROM_communication))
 and the SM5 [byte receive loop](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L683-L703)
 and [error handling](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L445-L460).
-A requested displacement outside the signed wire byte takes a precise
-unsupported exit before executing the frame. A nonzero origin adds `JORI`, a zero
+A displacement outside the signed wire byte goes around, so 137 below the
+origin reads as `77`. Nintendo's patents
+[US 6,264,558](https://patents.google.com/patent/US6264558B1/en) and
+[US 6,001,015](https://patents.google.com/patent/US6001015A/en) say that the
+controller sends eight bits from each of its X and Y counters, which count
+the stick's pulses up and down since Reset. They describe no limit. That it
+goes around is an inference from this, not a measurement
+([#2030](https://github.com/boburning/pinch64/issues/2030)).
+A nonzero origin adds `JORI`, a zero
 byte, and the signed X and Y bytes after the Controller Pak fields in
 the cartridge fingerprint. `Machine::set_cartridge_controller` connects,
 updates or removes a standard controller in any of the four ports at
@@ -5168,8 +5175,7 @@ gamepad's `connect` and `disconnect`. `extra_controller_pak` and
 `extra_rumble_motor` observe the slots. Each filled slot appends `JPAK`, a zero
 byte, its API index and the accessory's port-1 encoding (the insertion
 latch and 32 KiB, or the `JRMB` fields) to the fingerprint, after any
-`JCFR`, `JPRD`, `SR4B`, `SUPH`, `JPBT` and `JCHL`. The axis check covers every
-polled port before any channel runs, and a poll of any connected port sets
+`JCFR`, `JPRD`, `SR4B`, `SUPH`, `JPBT` and `JCHL`. A poll of any connected port sets
 the controller sample time. A newly connected controller starts with a
 zero origin, as port 1 does at power-on; hardware latches the stick
 position when a controller powers up. Each connected port after port 1 appends `JPRT`,
@@ -6131,6 +6137,15 @@ overwritten. It advances the VI counter, rotates the native frame context
 and returns a new owned copy of the pixels in the synchronous staging buffer.
 Frontend Vulkan images always use ordinary scanout. No reuse state enters
 the session snapshot.
+
+The standalone player instead submits the scanout and leaves the wait and
+copy to its event thread (`CartridgeSession::set_pending_pictures`). The
+session frame then stays empty and `take_pending_frame` hands the picture
+over. The scanout still reads the renderer's RDRAM after the call returns,
+so the next host access, rotation or scanout waits for its fence first. That
+wait also reports a lost device and halts the session. Image scanouts for a
+frontend and skipped ones are fenced the same way. A renderer reads back
+every picture still in use before it is rebuilt or destroyed.
 
 After drawing, the host reads potentially written spans of the bound color and
 depth images, including the corresponding hidden RDRAM. Rectangle readback

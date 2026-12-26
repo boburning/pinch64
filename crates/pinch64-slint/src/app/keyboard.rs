@@ -41,8 +41,8 @@ fn hand_row(layout: Option<KeyLayout>) -> i32 {
 }
 
 /// Rows 19 and 20 are the fast-forward and slow-motion keys, and rows 21
-/// to 30 the player hotkeys, in `SpeedSettings::controls` order.
-const PLAYER_ROWS: std::ops::Range<usize> = KEY_COUNT..KEY_COUNT + 12;
+/// to 30 the player hotkeys and row 31 the rewind key, in `SpeedSettings::controls` order.
+const PLAYER_ROWS: std::ops::Range<usize> = KEY_COUNT..KEY_COUNT + 13;
 
 fn control(row: usize) -> Option<Control> {
     SpeedSettings::controls().nth(row.checked_sub(PLAYER_ROWS.start)?)
@@ -379,7 +379,9 @@ mod tests {
             row_code(25, KeyCode::Backquote, &Key::Character("`".into())),
             None
         );
-        assert_eq!(row_code(31, KeyCode::F3, &f3), None);
+        // Rewind is held like the speeds and takes the same keys.
+        assert_eq!(row_code(31, KeyCode::Tab, &tab), Some(key::TAB));
+        assert_eq!(row_code(32, KeyCode::F3, &f3), None);
     }
 
     #[test]
@@ -402,7 +404,9 @@ mod tests {
         assert_eq!(quick.hotkeys[..3], [key::F9, key::F1, key::F2]);
         // Frame advance can't move to Tab, so fast-forward can't take F9.
         assert_eq!(speed_change(defaults, 19, key::F9), None);
-        assert_eq!(speed_change(defaults, 31, 0xF3), None);
+        let rewind = speed_change(defaults, 31, key::F12).unwrap();
+        assert_eq!((rewind.rewind_key, rewind.fast_key), (key::F12, key::TAB));
+        assert_eq!(speed_change(defaults, 32, 0xF3), None);
     }
 
     #[test]

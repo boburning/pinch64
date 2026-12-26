@@ -45,8 +45,16 @@ programming in progress on the cartridge. Ending or restarting can lose
 that unfinished write. A save state can carry pending operations.
 A load that would change protected save data, an accepted write or the
 mounted Pak configuration can be refused. Keep both the live game and
-the state available after a refusal. Restart and a successful load start
+the state available after a refusal. A successful restart or load starts
 a new execution timeline inside the open session.
+
+On its dedicated Controller Pak, [Free64Doom v0.23](../../docs/HARDWARE_RESEARCH.md#free64doom-v023)
+can leave a valid empty directory during a save. After a change without
+the expected note, Restart returns `RestartPakBusy` and stays paused.
+Resume to let the game finish. The note can be used as soon as the card
+passes the restart checks. A deletion can settle after 300 unchanged
+guest requests with that card mounted. This guard leaves numbered cards,
+storage retries, history and ending the game unchanged.
 
 `Action::CaptureState` is also accepted during play without a frame
 advance hold, for a quick save. The worker captures between steps and
@@ -132,7 +140,7 @@ and refused while another copy runs. `RoomView::copy` says how it went.
 Otherwise only `Action::Return`, `Pause`, `Resume` and `Restart` are accepted
 in play. Frame
 advance, save states, cheats and Pak changes would part the two machines
-and are refused. Fast-forward, slow motion and the GameShark button do
+and are refused. Fast-forward, slow motion, rewind and the GameShark button do
 nothing. This player's controllers, from the first on, play its ports in
 order. `Player::set_room_menu` lets the primary gamepad move through a menu
 shown over the running game.
@@ -194,10 +202,11 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `together/<digest>-pak.mpk` and `together/<digest>-cheats-pak.mpk` | The same for the Controller Pak in controller 1, which a room has if the game has no save on its cartridge or is known to need one. For the latter games, a Pak that they left half-written counts as damaged too. |
 | `setup.bin` and `ports-<digest>.bin` | Profile defaults and a game's saved port choices. |
 | `keyboard.bin`, `gamepads.bin` and `sticks.bin` | Key bindings, digital input bindings per port and stick ranges per port. |
-| `toggles.bin` | Buttons that toggle on each port. |
-| `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys, the gamepad Back shortcuts and whether a game goes on in the background. |
+| `gamepads-<digest>.bin` | The digital input bindings of one game, on every port, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
+| `toggles.bin` | Buttons that toggle, or repeat while held, on each port. |
+| `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys, the gamepad Back shortcuts, whether a game goes on in the background, and whether rewind is on and its key. |
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
-| `display.bin` | How the window draws the picture: fit, whole multiple or stretch, how much to crop at the edges, and smooth or sharp scaling. |
+| `display.bin` | How the window draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, and television lines. |
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
 | `internet.txt` | The address and port that this player last hosted with over the internet: `<address>:<port outside> <port here>`. Neither is used until the player turns it on for a game. |
 | `window.bin` | Normal desktop window size and maximized preference. |
@@ -245,11 +254,16 @@ saved accessory, and a game's port choices cannot select it.
   the key of the layout with the same stick keys, D for any other, or the
   first free letter if that one is taken. An older build can't read version 2,
   uses its defaults and leaves the file. The stick record stores four
-  dead zone and full travel byte pairs. [Center and travel
+  dead zone and full travel byte pairs. A game's own gamepad buttons use
+  `P64PAG` version 1: the 32 digest bytes, a byte that is 1 while the game
+  uses them, and the 56 source bytes of `P64PAD`. [Center and travel
   measurements](src/player/stick_center.rs) follow a connected device
   until disconnection, SDL remapping or game exit.
-- [Toggle settings](../pinch64-sdl/src/toggles.rs) use `P64TGL` version 1
-  and a little-endian 16-bit button mask for each of the four ports.
+- [Toggle settings](../pinch64-sdl/src/toggles.rs) use `P64TGL` version 2
+  and a little-endian 16-bit button mask for each of the four ports, first
+  for the buttons that toggle and then for those that repeat. No button is in
+  both. Version 1 had only the toggles and still loads. An older build can't
+  read version 2, uses no toggles and leaves the file.
 - [Window settings](../pinch64-sdl/src/window.rs) use `P64WIN` version 1,
   nonzero little-endian 16-bit client width and height in logical pixels
   and one maximized byte (0 or 1). The desktop fits the size to the
@@ -535,8 +549,7 @@ inputs and guest clocks. Only host behavior changes:
   its step starts nearest the next due time (with a limit, the first step
   at or after it), and slower hosts picture every
   field. Other fields use `CartridgeSession::set_pictures(false)`, so they
-  skip the scanout wait and readback, and the previous picture stays on
-  screen.
+  skip the readback, and the previous picture stays on screen.
 - `Observation::fast_forward` reports it while playing, with the guest time
   over host time of the latest 250 ms window.
 - Leaving it, by release, pause, frame advance, a return that leaves the
@@ -556,24 +569,25 @@ fast-forward and slow-motion keys (Tab and F8 by default), then the hotkeys in
 fullscreen, the GameShark button, the next state slot, mute, quieter and
 louder (F2, F1, F9, F10, F11, F7, F3, F4, F5 and F6 by default), then the
 first gamepad's Back shortcuts in `speed::Shortcut` order: fast-forward, slow
-motion, quick save, quick load, screenshot, the GameShark button and the next
-state slot (the right trigger, left trigger, right bumper, left bumper and the
-top, right and left face buttons by default), as `pad_bindings` sources. A
-shortcut is a button or trigger, not a right-stick direction, the seven
+motion, quick save, quick load, screenshot, the GameShark button, the next
+state slot and rewind (the right trigger, left trigger, right bumper, left bumper and the
+top, right and left face buttons and left on the D-pad by default), as `pad_bindings` sources. A
+shortcut is a button or trigger, not a right-stick direction, the eight
 differ, and `Settings::bind_shortcut` swaps them. A speed key is Tab,
 Backquote, F1 to F12 or a punctuation key, a hotkey is F1 to F12, none of them
-can be a game control, and all twelve keys differ. `Settings::bind` swaps keys
+can be a game control, and all thirteen keys differ. The rewind key takes the same keys as a speed key. `Settings::bind` swaps keys
 between controls only when the other control can use the key it receives.
 Version 1 files, without sound or keys, and version 2 and 3 files, without
 hotkeys or shortcuts, still load with the defaults they lack. So do version 4
 files, without the GameShark button, version 5 files, without the next state
-slot, version 6 files, without the volume keys, and version 7 files, without
-`background`, which lets a game go on while another window has the focus. If a
-default of those is taken, that control gets the first free function key or gamepad source
+slot, version 6 files, without the volume keys, version 7 files, without
+`background`, which lets a game go on while another window has the focus, and
+version 8 files, without rewind (off, Backquote). If a
+default of those is taken, that control gets the first key or gamepad source that is free
 instead, so no older control moves. A version 2 speed key saved as F1, F2 or
 F10, which became default hotkeys, loads as that control's default, or the
 other default if that one is taken, until the next speed save writes it. A
-version 8 file is unreadable to older builds, which then use their defaults
+version 9 file is unreadable to older builds, which then use their defaults
 and leave it in place. With a limit, each fast-forward step waits its guest
 period divided by the limit on a schedule that restarts on entry; those waits,
 like slow motion's, stay out of `requested_wait_ns` and `elapsed_wait_ns`.
@@ -589,6 +603,19 @@ picture shown. Fast-forward takes precedence while both are on.
 `worker_pacing.slow_requests` and stay out of paced health like
 fast-forward's, including their waits, which never enter
 `requested_wait_ns` or `elapsed_wait_ns`. The same exits end it.
+
+`Player::set_rewind` goes back while it is on, under the same event-thread
+rule, if `speed::Settings::rewind` is on. The worker then keeps a snapshot of
+the session once a second of guest time, the last 30 of them, in memory only.
+While rewind is held it does no timed play. Every 150 ms it restores the
+newest one behind the game, by the same rules as `Action::LoadState`, and runs
+one untimed request from there for the picture, without audio or rumble. It
+stops at the oldest one, or where the saves or Paks differ from now, and
+`Observation::rewind` says how far back it is and why it stopped. On release
+play goes on from there on a fresh schedule. Neither its waits nor its
+requests count in paced health. A load, an undo and a restart drop the
+snapshots. Taking precedence over fast-forward and slow motion, it ends with a
+pause, frame advance and the end of the game, as they do.
 
 ### Timing boundaries
 

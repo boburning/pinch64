@@ -21,7 +21,7 @@ work can proceed without closing every parent or qualifying every future host.
 | --- | --- | --- |
 | Correct output geometry and a game's active native widescreen mode | Existing M3-05, M4-04 and M4-09 presentation scope | Preserve the active display aspect and aperture within the declared scope, recover from display changes, and give intelligible guidance where the game owns its mode. |
 | Higher internal resolution and Auto quality | [M3-04 / #8](https://github.com/boburning/pinch64/issues/8), [M3-05 / #9](https://github.com/boburning/pinch64/issues/9), [M4-08 / #14](https://github.com/boburning/pinch64/issues/14) for the fixed beta setting, [M6-27 / #1520](https://github.com/boburning/pinch64/issues/1520) for Auto | Native plus qualified backend-supported scales, manual intent and effective settings; after the fixed native first beta (D32), fixed or launch-only selection is valid before live transitions qualify. |
-| Output scaling, aspect preferences, crop and stretch | [M6-20 / #420](https://github.com/boburning/pinch64/issues/420), early optional slice | Aspect-preserving fit and integer sizing, explicit crop/stretch, per-game override and reset, with tested mode/scene changes. The Slint player has fit (default), whole-multiple and stretched sizes, an even crop of 2% to 8% at every edge and smooth or sharp sampling, for every game or one ([player](../crates/pinch64-slint/README.md)). |
+| Output scaling, aspect preferences, crop and stretch | [M6-20 / #420](https://github.com/boburning/pinch64/issues/420), early optional slice | Aspect-preserving fit and integer sizing, explicit crop/stretch, per-game override and reset, with tested mode/scene changes. The Slint player has fit (default), whole-multiple and stretched sizes, an even crop of 2% to 8% at every edge, smooth or sharp sampling and television lines (off by default), for every game or one ([player](../crates/pinch64-slint/README.md)). |
 | AA, filtering, VI appearance and downsampling | M6-20 with M4-09, using applicable M3 evidence | Start [clarity comparisons](TESTING.md#image-clarity-comparisons) at 1×. Offer a proven option with measured cost and an immediate or clearly explained restart-based return. |
 | Shader/CRT presets and capture | M6-20 early optional slices | One qualified existing preset workflow and one player-facing screenshot/capture path; distinguish raw game output from the composed image. |
 | HD texture replacement | M6-20 later independent slice | One documented pack-format/revision scope with import, enable/disable, removal, bounded loading and memory, and original-texture fallback. |
@@ -31,7 +31,7 @@ work can proceed without closing every parent or qualifying every future host.
 | Fast-forward and slow motion | [M4-04 / #11](https://github.com/boburning/pinch64/issues/11) and [M4-09 / #370](https://github.com/boburning/pinch64/issues/370), later optional slices | Deliberate host speed controls with hold/toggle/reset, clear effective speed and an explicit audio policy. Their addition does not gate M4 or beta. The Slint player has fast-forward (Tab hold, Shift+Tab toggle, Back with the right trigger) with optional pitch-preserving sound (muted by default), measured speed and a pause-menu limit (unlimited by default), and muted slow motion at a chosen 25–75% speed (F8 hold, Shift+F8 toggle, Back with the left trigger), with both keys rebindable in the Keyboard panel and both pad shortcuts in the Gamepads panel ([player](../crates/pinch64-player/README.md#fast-forward-and-slow-motion)). |
 | Controller conveniences | [M4-02 / #35](https://github.com/boburning/pinch64/issues/35); deeper access in [M6-23 / #423](https://github.com/boburning/pinch64/issues/423) | Existing modern-pad/keyboard defaults, all C-buttons, stick range/deadzones, remapping, rumble, per-port ownership and reconnect; evaluate additional aiming mappings separately. |
 | Save states and resume | [M4-03 / #36](https://github.com/boburning/pinch64/issues/36), presented by M4-09 | Existing safe state/save actions and compatible continuation; optional history, thumbnails or automatic resume follow their own storage and recovery evidence. |
-| Rewind and run-ahead | [M4-07 / #37](https://github.com/boburning/pinch64/issues/37), conditional experiment | Adopt, narrow, defer or reject after actual renderer-backed restore, side-effect containment and useful recovery/latency results. |
+| Rewind and run-ahead | [M4-07 / #37](https://github.com/boburning/pinch64/issues/37), rewind adopted, run-ahead a conditional experiment | Adopt, narrow, defer or reject after actual renderer-backed restore, side-effect containment and useful recovery/latency results. |
 | Frame advance and input movies | [M6-21 / #421](https://github.com/boburning/pinch64/issues/421) | Explicit guest-boundary stepping and deterministic replay with first divergence and isolated effects. |
 | Frame interpolation, HDR and VRR-specific claims | M6-20 later independent evaluations | A bounded experiment for the actual renderer/display path; report visual, pacing, latency and resource results before adoption. |
 
@@ -285,10 +285,24 @@ reconnection is its baseline in the same way (`ButtonLatch::settle`). A
 gamepad that goes missing releases its port's toggles. Latches apply only to live host input. Recorded, scripted and
 diagnostic samples bypass them, and a recording stores the latched result. `pinch64_sdl::toggles` stores each
 port's selection in the profile's `toggles.bin`, so one port's choice never
-changes another's input. `pinch64_sdl::keyboard::Layout` adds left-hand and
+changes another's input.
+
+`pinch64_host::ButtonRepeat` is the counterpart for tapping. A selected button
+that is held reaches the guest as separate presses, at least three guest steps
+down and three up, starting on its first step. A press or gap also lasts until
+the guest has read that controller, so a guest that reads rarely gets slower
+presses and misses none. One that reads more often than it acts on what it
+read can still miss some, or at the worst rate all of them. The session worker applies it to the
+sample of each guest step, so presses follow guest time at any speed, input
+digests and recordings hold the result, and a scripted sample bypasses it.
+`toggles.bin` stores the selection beside the toggles, and one button can't be
+both. A room sends the plain button: its players can't see who has help, so a
+repeat there would need everyone's agreement first.
+
+`pinch64_sdl::keyboard::Layout` adds left-hand and
 right-hand keyboard layouts that reach every control from one side and stay
 editable key by key. The Slint player offers both: one-handed layouts on its
-Keyboard panel and a Toggle buttons page per controller. Usability,
+Keyboard panel and a Toggle and repeat buttons page per controller. Usability,
 assistive-technology and physical-device evidence remain under #423.
 
 M4-03 remains the single progress/state owner. M4-09 distinguishes ordinary game
@@ -300,8 +314,11 @@ keeps where each of the last eight games, and each game with cheats, ended, by t
 delaying progress, and the pause menu offers to continue from there.
 Optional thumbnails/history and resuming without being asked need bounded
 retention, interrupted-write/recovery and compatibility evidence; they must not
-turn an incompatible snapshot into loss of ordinary progress. Rewind/run-ahead
-stay conditional under M4-07, with confirmed save/rumble/audio effects and
+turn an incompatible snapshot into loss of ordinary progress. The Slint player
+also offers rewind, off by default: it keeps a snapshot for each of the last 30
+seconds of play in memory and goes back through them while a key is held, never
+past newer progress. Run-ahead
+stays conditional under M4-07, with confirmed save/rumble/audio effects and
 external-read constraints. Frame advance and movies remain M6-21; define the
 guest observation boundary rather than treating a UI redraw as a game frame.
 The Slint player's first frame-advance control holds timed play on F9 and

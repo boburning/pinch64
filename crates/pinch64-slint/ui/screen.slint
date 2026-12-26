@@ -2,12 +2,15 @@
 
 export enum Intent { open-game, cancel-open, pause, resume, review-card, end-game, fullscreen, retry, quit,
     progress, save-details, back, state-slot, capture, load, undo-load, restart, gamepads, keyboard, controls, setup, paks, cheats,
-    copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed, fast-audio, background,
-    picture-scope, picture-size, picture-crop, picture-scaling,
+    copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed, fast-audio, rewind, background,
+    picture-scope, picture-size, picture-crop, picture-scaling, picture-lines,
     quick-save, quick-load, continue-game, next-slot, screenshot,
     mute, quieter, louder, volume }
+// Whether play goes back while that is held, and why it goes no further.
+export enum Rewinding { no, back, off, oldest, progress, failed }
 // Which games the picture settings in the menu are for.
 export enum PictureScope { every-game, this-game, unreadable }
+export enum TelevisionLines { off, light, strong }
 // The largest 4:3 picture, the largest one that is a whole multiple of the
 // game's lines, or the full window.
 export enum PictureSize { fit, whole, stretch }
@@ -15,7 +18,7 @@ export enum Question { none, restart, replace, end, copy-end, card }
 export enum PointStatus {
     idle, capturing, loading, restarting, captured, loaded, undone, unavailable, save-pending,
     protect-progress, failed, recover, recovered, protect-pak, different-paks, restarted, restart-failed, restart-stopped,
-    captured-unkept, other-version, other-memory, unreadable,
+    captured-unkept, other-version, other-memory, unreadable, restart-pak-busy,
 }
 export enum CopyStatus {
     idle, copying, copied, exported, copy-failed, export-failed,
@@ -130,6 +133,11 @@ export struct Screen {
     slow-speed: int,
     // Whether fast-forward plays sound; muted by default.
     fast-audio: bool,
+    // Whether the last seconds of play are kept to go back through.
+    rewind: bool,
+    rewinding: Rewinding,
+    // How many seconds play went back since that is held.
+    rewound: int,
     // Whether the game goes on while another window has the focus.
     background: bool,
     // How loud this computer plays the game, in percent.
@@ -148,11 +156,13 @@ export struct Screen {
     cheats: bool,
     speed-editable: bool,
     // How the window draws the picture: its size, the percentage left out
-    // at each edge, and whether enlarging keeps hard pixel edges.
+    // at each edge, whether enlarging keeps hard pixel edges, and how dark
+    // the gaps between the lines are.
     picture-size: PictureSize,
     picture-scope: PictureScope,
     crop: int,
     sharp: bool,
+    lines: TelevisionLines,
     display-editable: bool,
     status: string,
     copied-folder: string,

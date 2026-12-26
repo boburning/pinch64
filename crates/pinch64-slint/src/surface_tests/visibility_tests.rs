@@ -520,6 +520,67 @@ fn save_warning_leaves_room_to_act_and_stays_named_while_scrolling() {
 }
 
 #[test]
+fn restart_keeps_the_resume_instruction_visible_on_a_compact_desktop() {
+    let ui = compact();
+    ui.set_text_size(16.);
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        showing: true,
+        ready: true,
+        has_state: true,
+        undo: true,
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    for (status, text) in [
+        (
+            PointStatus::RestartPakBusy,
+            "The game didn’t restart. Resume play to finish saving to the Controller Pak.",
+        ),
+        (
+            PointStatus::Restarted,
+            "Game restarted. Resume from the pause menu.",
+        ),
+    ] {
+        ui.set_progress(ProgressView {
+            question: Question::Restart,
+            ..ui.get_progress()
+        });
+        draw(&ui);
+        // The list would scroll the instruction away if Restart regained focus.
+        ui.set_progress(ProgressView {
+            question: Question::None,
+            status,
+            undo: status == PointStatus::RestartPakBusy,
+            focus: Intent::Back,
+            ..ui.get_progress()
+        });
+        draw(&ui);
+        let notice = ElementHandle::find_by_accessible_label(&ui, text)
+            .next()
+            .unwrap();
+        let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+            .next()
+            .unwrap();
+        let y = notice.absolute_position().y - list.absolute_position().y;
+        assert!(y >= -1. && y + notice.size().height <= list.size().height + 1.);
+        let back = "Back to pause menu";
+        inside(&ui, back);
+        assert_eq!(button(&ui, back).accessible_description().unwrap(), text);
+        keystroke(&ui, Key::Return);
+        assert_eq!(requests.take(), [Intent::Back]);
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
 fn a_fast_retry_stays_visible_when_the_warning_rewraps() {
     let ui = compact();
     ui.set_text_size(56.);
@@ -634,7 +695,7 @@ fn a_controller_can_read_current_bindings_and_return_to_controls() {
             .map(|c| c.to_string())
             .chain(
                 [
-                    "F4", "F12", "F2", "F1", "F9", "F6", "F7", "F10", "F3", "F5", "F8", "F11",
+                    "F4", "F12", "F2", "F1", "F9", "F6", "F7", "F10", "F3", "F5", "F8", "F11", "`",
                 ]
                 .map(String::from),
             )
@@ -698,7 +759,7 @@ fn a_controller_can_read_current_bindings_and_return_to_controls() {
     }
     assert!(seen_start && seen_end, "{hint}");
     route(vec![ScrollDown; 128]);
-    let last = ElementHandle::find_by_accessible_label(&ui, "Louder · F11")
+    let last = ElementHandle::find_by_accessible_label(&ui, "Rewind · `")
         .next()
         .unwrap();
     assert!(last.absolute_position().y > 0.);
@@ -1323,6 +1384,62 @@ fn compact_games_folder_reveals_each_action() {
 }
 
 #[test]
+fn compact_folder_choice_reveals_each_action() {
+    testing_backend();
+    for (size, files) in [
+        (22., false),
+        (35., false),
+        (56., false),
+        (22., true),
+        (56., true),
+    ] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_text_size(size);
+        ui.set_screen(Screen {
+            home: true,
+            ..Default::default()
+        });
+        ui.set_folder_rows(ModelRc::new(VecModel::from(vec![
+            StandardListViewItem::from("Alpha"),
+            StandardListViewItem::from("Beta"),
+        ])));
+        ui.set_library(crate::LibraryView {
+            showing: true,
+            ..Default::default()
+        });
+        ui.set_folders(crate::FolderView {
+            showing: true,
+            folder: "/run/media/deck/A long name/Games".into(),
+            title: "Choose the game this patch is for".into(),
+            files,
+            count: 12,
+            status: crate::FolderStatus::Ready,
+            key: "1".into(),
+            ..Default::default()
+        });
+        ui.show().unwrap();
+        draw(&ui);
+        draw(&ui);
+        keystroke(&ui, Key::DownArrow);
+        draw(&ui);
+        let row = ElementHandle::find_by_accessible_label(&ui, "2 of 2. Beta")
+            .next()
+            .unwrap();
+        assert_eq!(row.accessible_item_selected(), Some(true), "{size}");
+        for name in ["Cancel", "Other places", "Up one folder"]
+            .into_iter()
+            .chain((!files).then_some("Use this folder"))
+        {
+            keystroke(&ui, Key::Tab);
+            draw(&ui);
+            within_scroll(&ui, "FolderPanel", name);
+        }
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn new_games_do_not_scroll_the_list_away_from_the_reader() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
@@ -1593,6 +1710,41 @@ fn the_search_cursor_stays_in_view() {
 }
 
 #[test]
+fn the_picture_says_how_far_back_rewind_is() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.show().unwrap();
+    // While it is held, the picture says how far back play is.
+    use crate::Rewinding::*;
+    for (rewinding, label) in [
+        (Back, "Rewind 12 s."),
+        (Off, "Rewind is off. Turn it on in the pause menu."),
+        (Oldest, "Rewind 12 s. This is as far back as it goes."),
+        (
+            Progress,
+            "Rewind 12 s. Can’t go back past the last save or Pak change.",
+        ),
+        (Failed, "Rewind 12 s. Couldn’t go back further."),
+    ] {
+        ui.set_screen(Screen {
+            playing: true,
+            rewinding,
+            rewound: 12,
+            slow_motion: true,
+            ..Default::default()
+        });
+        draw(&ui);
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .is_some(),
+            "{label}"
+        );
+    }
+}
+
+#[test]
 fn repeated_speed_changes_stay_on_their_row() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
@@ -1623,11 +1775,13 @@ fn repeated_speed_changes_stay_on_their_row() {
         Intent::FastLimit,
         Intent::SlowSpeed,
         Intent::FastAudio,
+        Intent::Rewind,
         Intent::Background,
         Intent::PictureScope,
         Intent::PictureSize,
         Intent::PictureCrop,
         Intent::PictureScaling,
+        Intent::PictureLines,
     ] {
         keystroke(&ui, Key::Tab);
         for _ in 0..2 {
@@ -1650,23 +1804,30 @@ fn repeated_speed_changes_stay_on_their_row() {
         }
     }
     // The last rows in view say each choice.
-    use crate::{PictureScope as Scope, PictureSize as Size};
+    use crate::{PictureScope as Scope, PictureSize as Size, TelevisionLines as Lines};
     let choices = [
         (
-            (true, 4, Size::Whole, Scope::ThisGame),
-            ["Sharp", "4%", "Whole multiple", "This game"],
+            (Lines::Strong, true, 4, Size::Whole, Scope::ThisGame),
+            ["Strong", "Sharp", "4%", "Whole multiple", "This game"],
         ),
         (
-            (false, 0, Size::Fit, Scope::EveryGame),
-            ["Smooth", "Off", "Fit", "Every game"],
+            (Lines::Off, false, 0, Size::Fit, Scope::EveryGame),
+            ["Off", "Smooth", "Off", "Fit", "Every game"],
         ),
         (
-            (false, 0, Size::Stretch, Scope::Unreadable),
-            ["Smooth", "Off", "Stretch", "Couldn’t read this game’s"],
+            (Lines::Light, false, 0, Size::Stretch, Scope::Unreadable),
+            [
+                "Light",
+                "Smooth",
+                "Off",
+                "Stretch",
+                "Couldn’t read this game’s",
+            ],
         ),
     ];
-    for ((sharp, crop, picture_size, picture_scope), values) in choices {
+    for ((lines, sharp, crop, picture_size, picture_scope), values) in choices {
         ui.set_screen(Screen {
+            lines,
             sharp,
             crop,
             picture_size,
@@ -1675,6 +1836,7 @@ fn repeated_speed_changes_stay_on_their_row() {
         });
         draw(&ui);
         let rows = [
+            "Television lines",
             "Picture scaling",
             "Crop edges",
             "Picture size",
@@ -1687,6 +1849,19 @@ fn repeated_speed_changes_stay_on_their_row() {
             let usable = !label.contains("Couldn’t");
             assert_eq!(row.accessible_enabled(), Some(usable), "{label}");
         }
+    }
+    for (rewind, label) in [(false, "Rewind · Off"), (true, "Rewind · Last 30 seconds")] {
+        ui.set_screen(Screen {
+            rewind,
+            ..paused.clone()
+        });
+        draw(&ui);
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .is_some(),
+            "{label}"
+        );
     }
     for (background, label) in [
         (false, "In another window · Pause"),
@@ -1717,7 +1892,7 @@ fn repeated_speed_changes_stay_on_their_row() {
     draw(&ui);
     // A failed save explains itself at the top of the list, in view.
     keystroke(&ui, Key::Space);
-    assert_eq!(requests.take(), [Intent::PictureScaling]);
+    assert_eq!(requests.take(), [Intent::PictureLines]);
     ui.set_screen(Screen {
         waiting: true,
         speed_editable: false,
@@ -1938,4 +2113,228 @@ fn a_crop_leaves_out_exactly_the_edges() {
             }
         }
     }
+}
+
+#[test]
+fn television_lines_darken_the_gaps_of_the_shown_lines() {
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.on_line_gaps(crate::video::line_gaps);
+    ui.show().unwrap();
+    let white = slint::Rgba8Pixel::new(255, 255, 255, 255);
+    for (fields, crop, height, tall) in [
+        (1, 0, 960., 4),
+        (2, 0, 960., 4),
+        (1, 4, 880., 4),
+        (1, 0, 480., 2),
+        (1, 0, 460., 0),
+    ] {
+        ui.window().set_size(LogicalSize::new(400., height));
+        let mut picture = slint::SharedPixelBuffer::new(640, 240 * fields);
+        picture.make_mut_slice().fill(white);
+        ui.set_game_image(slint::Image::from_rgba8(picture));
+        let column = |lines| {
+            ui.set_screen(Screen {
+                playing: true,
+                full: true,
+                picture_size: crate::PictureSize::Stretch,
+                crop,
+                lines,
+                ..Default::default()
+            });
+            draw(&ui);
+            let shown = ui.window().take_snapshot().unwrap();
+            let row = shown.width() as usize;
+            let rows = shown.as_slice().chunks(row);
+            rows.map(|row| {
+                assert!(row.iter().all(|&pixel| pixel == row[0]));
+                row[0].r
+            })
+            .collect::<Vec<_>>()
+        };
+        assert!(
+            column(crate::TelevisionLines::Off)
+                .iter()
+                .all(|&v| v == 255)
+        );
+        let strong = column(crate::TelevisionLines::Strong);
+        if tall == 0 {
+            // Too small to show gaps.
+            assert!(strong.iter().all(|&v| v == 255));
+            continue;
+        }
+        for line in strong.chunks(tall) {
+            assert!(
+                line[0] < 140 && line[tall / 2] > 210,
+                "{fields} {crop}% {line:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_keyboard_on_the_screen_fits_a_small_window() {
+    testing_backend();
+    for size in [14., 28., 56.] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(LogicalSize::new(420., 400.));
+        ui.set_text_size(size);
+        ui.set_screen(Screen {
+            home: true,
+            ..Default::default()
+        });
+        ui.set_library(crate::LibraryView {
+            showing: true,
+            ..Default::default()
+        });
+        ui.show().unwrap();
+        draw(&ui);
+        ui.global::<crate::Typing>()
+            .invoke_start("Search games".into(), "mario".into());
+        draw(&ui);
+        assert!(ui.get_typing());
+        let place = |name: &str| {
+            let cap = ElementHandle::find_by_accessible_label(&ui, name)
+                .filter(|it| {
+                    it.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button)
+                })
+                // The page behind has a Done too.
+                .last()
+                .unwrap_or_else(|| panic!("{name} at {size}"));
+            let (at, extent) = (cap.absolute_position(), cap.size());
+            assert!(extent.width >= 24. && extent.height >= 24., "{name}");
+            assert!(at.x >= 0. && at.x + extent.width <= 420., "{name}");
+            assert!(at.y >= 0. && at.y + extent.height <= 400., "{name}");
+            (at, extent)
+        };
+        let (q, extent) = place("q");
+        assert!(q.x + extent.width <= place("w").0.x);
+        assert!(q.y + extent.height <= place("a").0.y);
+        for name in ["1", "0", "p", "/", "Space", "Delete", "Cancel", "Done"] {
+            place(name);
+        }
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn an_answer_below_the_last_visible_row_comes_into_sight_once() {
+    let ui = compact();
+    let home = |home| Screen {
+        home,
+        ..Default::default()
+    };
+    ui.set_screen(home(true));
+    ui.set_open_with(OpenWithView {
+        state: OpenWithState::Nowhere,
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "AppWindow::home")
+        .next()
+        .unwrap();
+    // The line, and not the announcement of the same words, which has no
+    // size. A line that is scrolled away isn't found at all.
+    let visible = |text: &str| {
+        ElementHandle::find_by_accessible_label(&ui, text).any(|line| {
+            let top = line.absolute_position().y - list.absolute_position().y;
+            line.size().height > 0.
+                && top >= -1.
+                && top + line.size().height <= list.size().height + 1.
+        })
+    };
+    let settle = || {
+        for _ in 0..3 {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+            draw(&ui);
+        }
+    };
+    let opens = "Your file manager now opens N64 files (.z64, .n64 and .v64) with Pinch64.";
+    let offline =
+        "Couldn’t get an answer from GitHub. Check your internet connection, or try again later.";
+    // From elsewhere on Home, nothing moves.
+    ui.set_updates(UpdateView {
+        step: UpdateStep::Failed,
+        ..Default::default()
+    });
+    settle();
+    assert!(!visible(offline));
+    let top = button(&ui, "Open game").absolute_position().y;
+    assert!(top >= list.absolute_position().y);
+    ui.set_updates(UpdateView::default());
+    settle();
+
+    // From the last row in sight, the answer below it comes into sight.
+    // A row that is scrolled away isn't found, so come from the end.
+    wheel(&ui, &list, false, -100_000.);
+    let row = button(&ui, "Open N64 files with Pinch64");
+    let below = list.absolute_position().y + list.size().height
+        - row.absolute_position().y
+        - row.size().height;
+    assert!(below > 20.);
+    wheel(&ui, &list, false, below);
+    ui.set_open_with(OpenWithView {
+        state: OpenWithState::This,
+        step: OpenWithStep::Opens,
+        ..Default::default()
+    });
+    settle();
+    assert!(visible(opens));
+    // Also where the longer caption takes another line, and where the
+    // answer has only one.
+    for (width, height, text) in [
+        (420., 400., 22.),
+        (640., 480., 28.),
+        (800., 600., 28.),
+        (1060., 690., 13.),
+        (1060., 690., 14.),
+        (1060., 690., 40.),
+    ] {
+        ui.set_text_size(text);
+        ui.window().set_size(LogicalSize::new(width, height));
+        ui.set_open_with(OpenWithView {
+            state: OpenWithState::Nowhere,
+            ..Default::default()
+        });
+        settle();
+        wheel(&ui, &list, false, -100_000.);
+        let row = button(&ui, "Open N64 files with Pinch64");
+        let below = list.absolute_position().y + list.size().height
+            - row.absolute_position().y
+            - row.size().height;
+        wheel(&ui, &list, false, below);
+        ui.set_open_with(OpenWithView {
+            state: OpenWithState::This,
+            step: OpenWithStep::Opens,
+            ..Default::default()
+        });
+        settle();
+        let lines: Vec<_> = ElementHandle::find_by_accessible_label(&ui, opens)
+            .map(|line| (line.absolute_position(), line.size()))
+            .collect();
+        assert!(
+            visible(opens),
+            "{width}×{height} at {text}: {lines:?} in {:?} {:?}",
+            list.absolute_position(),
+            list.size()
+        );
+    }
+    ui.set_text_size(35.);
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    settle();
+    wheel(&ui, &list, false, -100_000.);
+    ui.set_updates(UpdateView {
+        step: UpdateStep::Failed,
+        ..Default::default()
+    });
+    settle();
+    assert!(visible(offline));
+    // Back from a game, Home begins at its top.
+    ui.set_screen(home(false));
+    settle();
+    ui.set_screen(home(true));
+    settle();
+    assert!(!visible(opens) && !visible(offline));
+    ui.hide().unwrap();
 }

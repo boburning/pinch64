@@ -7,10 +7,11 @@ use super::{InputSample, Presence};
 
 use crate::guest;
 
+pub(super) const REPLY: u32 = 0x840;
 const FRAME: u32 = 0x800;
-const REPLY: u32 = 0x840;
 
-fn polling_guest() -> CartridgeSession {
+/// A game that reads all four controllers all the time, into `REPLY`.
+pub(super) fn polling_rom() -> Vec<u8> {
     let poll = guest::pif_exchange(FRAME, REPLY);
     // The first field can end between SI sampling the pads and the last
     // reply beat reaching RDRAM. Complete one exchange before enabling VI.
@@ -38,14 +39,14 @@ fn polling_guest() -> CartridgeSession {
             .copied()
             .map(u32::from_be_bytes),
     );
-    CartridgeSession::boot(guest::rom(code), None).unwrap()
+    guest::rom(code)
 }
 
 #[test]
 fn guest_distinguishes_empty_ports_from_neutral_controllers() {
     use Presence::{Connected, Empty};
 
-    let mut session = polling_guest();
+    let mut session = CartridgeSession::boot(polling_rom(), None).unwrap();
     let held = ControllerState {
         buttons: 0x8000,
         x: 127,

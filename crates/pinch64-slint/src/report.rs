@@ -223,6 +223,7 @@ fn active_session(session: &mut Value, view: &Observation) {
         StateResult::OtherMemory => "OtherMemory",
         StateResult::Unreadable => "Unreadable",
         StateResult::Restarted => "Restarted",
+        StateResult::RestartPakBusy => "RestartPakBusy",
         StateResult::RestartFailed => "RestartFailed",
     });
     session["first_picture"] = json!(match view.picture {
@@ -454,6 +455,22 @@ pub enum SaveError {
     NeedsJson,
     AlreadyExists,
     WriteError,
+}
+
+/// Save in a folder under a name that is free there, for a player who can't
+/// type one, and return that name.
+pub fn save_in(folder: &Path, preview: &str) -> Result<String, SaveError> {
+    for number in 1..1000 {
+        let name = match number {
+            1 => "Pinch64-report.json".to_owned(),
+            _ => format!("Pinch64-report-{number}.json"),
+        };
+        match save(&folder.join(&name), preview) {
+            Err(SaveError::AlreadyExists) => {}
+            result => return result.map(|()| name),
+        }
+    }
+    Err(SaveError::WriteError)
 }
 
 /// Publish exactly the previewed bytes, even if the observation has changed

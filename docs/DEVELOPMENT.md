@@ -361,17 +361,39 @@ upgrade/compatibility contracts before durable external releases.
 
 ### Task context and updates
 
+For an issue body or state alone, select the needed fields in the connector
+or use one read for a known issue. For example,
+
+```sh
+gh api repos/boburning/pinch64/issues/1988 --jq '{number,html_url,title,body,state,state_reason,updated_at}'
+```
+
+Go straight to task context for work selection, claims, handoff or acceptance.
+
 Use [project_work.py](../tools/ci/project_work.py) with the runner's existing
-GitHub CLI access for a focused issue view and bounded lifecycle operations.
-For example, `python3 -I tools/ci/project_work.py context 1986` starts with
-the owning issue. Use `--comment ID` or `--pr NUMBER` to select evidence;
-these replace the corresponding automatic pointer or PR discovery, while recent
-issue comments remain included. Run the command with `--help` for its options.
-Start with the
-selected issue, its acceptance, current claims, relevant relationships and
-linked PRs. Read the matching contract section when the work
-needs it. Expand on an incomplete read, conflict or changed scope; routine work
-does not require loading the whole roadmap or every historical comment.
+GitHub CLI access. For example, `python3 -I tools/ci/project_work.py context 1986`
+starts with the owning issue. Check acceptance, current claims, relationships
+and relevant PRs. Expand on uncertainty, conflict or changed scope. Read the
+affected contract, without routinely loading the whole roadmap or every comment.
+The parent and other related issues appear as links with title and state. Open
+the parent when its scope or acceptance matters.
+
+- If history is unavailable or contradicts live status labels or closure,
+  context keeps the issue and claims but omits the reopening ID and snapshot.
+  Check the live Project independently. Never substitute a null reopening ID,
+  infer a receipt or replay a label. Status and finish check history again
+  before acting. Agreement cannot rule out missing pairs of events.
+- Repeat `--comment ID` or `--pr NUMBER` to replace the corresponding automatic
+  discovery. Recent comments remain included. Above 20 distinct comment pointers
+  the command stops before reading history. Inspect the linked issue and select
+  the evidence you need. Check current claims and open PRs separately when
+  narrowing the selection.
+- `older_comments_before_expansion` counts comments outside the recent window.
+  `older_comments_omitted` counts those still absent after pointer reads against
+  the observed total. A zero does not prove stable history or ownership.
+- For triage, `--defer-closed-ci` keeps closed PR identities and replaces each
+  closed PR's `ci` field with `ci_deferred: true`. Open PR checks are still read.
+  Inspect deferred checks when relevant. Neither view qualifies a delivery.
 
 The helper reads or updates existing GitHub records. Its output is an observation,
 not another authority or a completion verdict. Preserve source links, observation
@@ -387,6 +409,8 @@ multiple records for the same session need inspection.
 Editing it requires `--comment-id` and `--expected-comment-sha`
 from a fresh read; `--state paused` also requires `--next-check` in UTC.
 `request-status` requests a Project move through the status-label route.
+On acknowledgement, `receipt` includes the parsed fields and `comment_id`.
+Read the original comment by ID if you need its full text.
 `finish --example` prints the temporary JSON input shape for an explicit
 disposition. Fill it with current criteria and evidence, then run
 `finish ISSUE --receipt-file PATH` to preview; `--apply` records the disposition
@@ -398,6 +422,21 @@ replace review or acceptance. `audit` reports discrepancies without changing
 issues or Project fields.
 Inspect the returned result and source links instead of independently posting
 the same checkpoint or completion record again.
+
+GitHub can remove a merged PR's Actions association after its branch is deleted.
+For that case, `finish` corroborates historical CI using the retained checkout
+job's PR merge ref and tested commit, that commit's reviewed-head parent, and
+the complete issue-events history. The merged PR must still target `main` with
+no recorded explicit or automatic base change. Relevant workflows and the exact
+`Required` attempt must have succeeded; historical `Required` must precede the
+merge. This does not change the live pre-merge gate. Retargeted PRs, expired or
+unavailable logs, unfamiliar checkout output, contradictory records and incomplete
+history remain unconfirmed and need explicit assessment through the existing
+connector route. Logs may require authenticated Actions read access even for a
+public repository. The helper checks local `gh api --help` for escape-sequence
+support and opts in only for captured job logs. It keeps the log out of terminal
+output and checks the original checkout records without stripping formatting.
+No additional credential or permanent evidence store is needed.
 
 Keep claims, checkpoints and acceptance evidence in scoped issue/PR comments.
 Reuse the matching checkpoint when appropriate and preserve links to earlier
@@ -1004,8 +1043,8 @@ Keep a stable `Required` result for every PR. Never path-filter the entire requi
 workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
 commands, inputs and check selection. It runs for PRs, `main` pushes, weekly
 advisory rechecks, and manual dispatch, as parallel jobs on standard hosted
-runners: check selection, repository checks, lint (with the libretro checks,
-to balance the jobs), tests, rendered checks and Arm64 native checks.
+runners: check selection, repository checks, lint (with the core and libretro
+checks to balance the jobs), tests, rendered checks and Arm64 native checks.
 The x86-64 native jobs run the shared [native
 setup](../.github/actions/native-setup/action.yml). The Arm64 job runs the
 core's generated CPU and RSP code comparisons, their long ignored sweeps at
@@ -1030,6 +1069,14 @@ kinds of complete tested merge diff.
   The [site tests](../tools/site/test_build.py) validate and render the live
   inventory. Mixing an inventory edit with any other change runs full CI.
 
+For PRs to `main`, the selection step checks the tested merge and both parents
+against the event, then runs the base commit's selector. If it cannot confirm those
+inputs, or for a different base, it requests all native checks. CI changes need
+independent review against the accepted base contract.
+
+Site presentation and tooling changes run full CI. Keep the
+[site checks](../tools/site/README.md#local-verification) for affected edits.
+
 On a `main` push only the Markdown case qualifies. The checked-out commit
 must match the push and have the previous tip as its only parent. The
 selector uses read-only Actions access and the [preview check](../tools/ci/preview_ci.py)
@@ -1046,17 +1093,34 @@ diff select the full path. A new build or fixture consumer of an allowlisted
 file must remove that input from the allowlist. Scheduled and manual runs
 always run in full. Independent review, release and feature gates still apply.
 
-Dedicated runs cover opt-in native CPU
-execution and Vulkan across the renderer and the host, desktop, headless, and
+The lint job also runs the opt-in native CPU and IPL3 tests, the
+interpreter-only core and headless native RSP cases. Keep those Cargo
+invocations separate and require passing tests from each target. Check
+for a passing case specific to each native feature. The network room
+stays in Tests with the other headless and player work.
+Dedicated runs cover Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. The libretro CPU check exercises native progress,
 reset and restore without a renderer. CI lints the standalone player service and
-runs `cargo test --locked -p pinch64-player --lib` independently of Slint.
+tests it without Slint. Keep `pinch64-player` in the workspace command so
+its features still reach the other crates. After the unfiltered workspace
+tests pass, CI asks Cargo for the player library test executable in both
+that graph and `cargo test --locked -p pinch64-player --lib`. When both
+selections reuse the same executable, that run covers both. A rebuild or
+different path runs the standalone suite too. The ignored full-disk room
+test always runs separately on a small tmpfs.
+
+The workspace step sets `PINCH64_PARALLEL_ROOM_TESTS=1` for four long
+loopback tests. They run one at a time in a child of the same test binary
+so another room can use SDL in the parent. The child must report exactly
+one pass for its own test. The chosen-port case excludes those children
+while releasing and rebinding its socket. For diagnosis run
+`cargo test --locked -p pinch64-player --lib player::room_tests` with the
+variable set, then unset it for the ordinary in-process path.
+
 For workspace lint and tests, `Required` checks `pinch64-slint` separately
 to avoid unifying its development features with other crates and compiling
 Cranelift again. The package currently has no default targets. Those commands
 will pick up any added later. The UI binary requires the `player` feature.
-Keep `pinch64-player` in the workspace to exercise its combined features
-as well as the separate service tests.
 The separate [Linux player workflow](../.github/workflows/player.yml)
 lints the desktop binary, tests the generated Slint controls and headless
 contrast snapshots, then boots a public guest on X11 with the software UI
@@ -1079,21 +1143,30 @@ time while keeping source locations and function names in Rust backtraces.
 Use the local default for inspecting variables in a debugger. CI optimizes the
 native SDL and paraLLEl-RDP test builds as well, with SDL's C assertions off.
 
-The optional [Windows session workflow](../.github/workflows/windows-session.yml)
-runs when a PR changes that workflow or on manual dispatch. Use
-`gh workflow run windows-session.yml --ref main` for a fresh Windows x64
-MSVC check. Verify the run's SHA, toolchain, selected tests and outcome.
-It exercises generated code in the core, headless cartridge sessions and
-offscreen SDL control with virtual pads. It also checks overlapping SDL
-saves and runs the standalone service tests without Slint. That
-covers profile conflicts, recovery of numbered and game-specific cards, and
-SDL virtual-pad stick center, disconnect pause and seat reconnect. The separate
-`cargo test --locked -p pinch64-slint --features player --bin pinch64` step
-compiles the generated UI and requires a passing semantic control test.
-That test uses fixed text metrics without rendering. A separate test uses
-Slint's headless software renderer to inspect pixels on the primary action,
-ZIP list and report preview. Rendered native CPU sessions, physical devices
-and release packaging need separate evidence.
+The [Windows session workflow](../.github/workflows/windows-session.yml)
+lists the PR paths for a native Windows x64 MSVC development check. They
+cover the launcher and Windows adapters, compact controls and selected
+save writers and recovery cases. The workflow itself also triggers the job.
+Require a successful session on each matching PR. Mixed changes still need
+every matching package workflow. For a separate diagnostic on main use
+`gh workflow run windows-session.yml --ref main`.
+
+The session tests the generated Slint UI first. The semantic control test
+uses fixed text metrics without rendering. Separate cases check compact
+controls, Windows file drops and closing a room with pending saves. The
+software renderer checks pixels on the primary action, ZIP list and report
+preview. The development executable must open and close Home on an isolated
+profile and report a misspelled shortcut in a window with exit status 2.
+This uses a development build in the checkout. The packaged player still
+needs its own profile-guided build, offline rebuild and installed checks.
+
+The same session exercises generated core code, headless cartridge replay,
+libretro writes and offscreen SDL control with virtual pads, including stick
+center, disconnect pause and seat reconnect. It checks Windows file sharing
+and overlapping writes. The standalone service tests
+without Slint cover profile conflicts and numbered card recovery.
+Verify the run's SHA, toolchain, named passes and outcome. Rendered
+native CPU sessions, physical controls and audio need separate evidence.
 
 On PRs that change `renovate.json` or `ci.yml` (or where the PR diff cannot be
 determined), the pinned Renovate validator runs with npm install scripts disabled.
@@ -1332,6 +1405,38 @@ python3 -I tools/ci/wait_for_ci.py --pr "$number" "$head"
 python3 -I tools/ci/wait_for_ci.py --main "$merge"
 ```
 
+**Evidence in one watch.** Start from a trusted checkout of the accepted
+target. For a PR, the waiter expects CI and the workflows selected by that
+checkout's [PR triggers](../.github/workflows). It reads the PR files,
+including old names, across all pages. It also waits for **every** additional
+pull-request workflow attached to this PR, head and main base. The Linux
+player, Windows player, Windows session and Windows libretro results count
+when applicable, even if `Required` has already passed. Missing, ambiguous,
+canceled or unsuccessful evidence cannot complete the watch. If a path
+filter missed a change, investigate and obtain the applicable verification.
+A separate manual run never becomes an automatic PR result.
+
+The four platform workflows each have a single job. The waiter requires that
+job and its named, unconditional commands to pass, including the Linux
+player's PR development commands. Each workflow owns verification inside
+conditional routes. A renamed step or a change in job layout needs explicit
+reconciliation against the accepted check before delivery.
+
+The [trigger reader](../tools/ci/pr_workflows.py) handles our literal positive
+paths, single-segment wildcards and final `/**`. Keep it and its tests in
+sync with trigger syntax. An unsupported filter, incomplete comparison or
+more than 3,000 PR files needs explicit inspection. GitHub can filter on
+only the first 300 files. The watch cannot make a missing workflow run.
+Check any changed workflow and its consumers independently under the
+accepted policy. The tested merge tree still determines CI's native selection.
+
+While work is running, stderr links pending attempts when the set changes.
+An observed failed step or job stops the watch **unsuccessfully**, with
+the head, attempt, job and available step details, so diagnosis can begin.
+The other jobs keep running. Reconcile the attempt and candidate before
+resuming the printed command. A fresh invocation reads live evidence again.
+Only completed, successful results can return success.
+
 The success output links the workflow attempt and its `Required` job and
 gives the job completion time. The SHA identifies the PR head or the tested
 `main` push. PR jobs check out a merge commit. For a group or a covering push,
@@ -1347,7 +1452,9 @@ pushes. Inspect Actions for a full history.
   gate. A known integration failure still blocks dependent work.
 - **Main.** The command follows the squash's automatic push, or the current
   tip for a group. A missing or canceled run can give way to a newer push.
-  A later push cannot hide a completed result on the watched commit.
+  The group watch also checks each named push for failures, waits for
+  listed runs to settle and rechecks them before success. If an earlier
+  push failed, inspect it and verify the repair or revert on its own SHA.
   Record the successful `Required` attempt and tested commit. A descendant
   needs positive ancestry evidence for each supplied merge. A canceled run
   verifies nothing. Coordinate one owner for overlapping waits when possible,
@@ -1364,14 +1471,20 @@ pushes. Inspect Actions for a full history.
 
 With authenticated `gh` or `gh.exe` on PATH the command uses the existing
 GitHub.com access. It tries [Event Streams](https://docs.github.com/en/integrations/how-tos/using-github-event-streams)
-for pending PRs where supported. It reads current state on attach, reconnect,
-notifications and prolonged silence. When unavailable, and for `main`, the tool
-makes conditional Actions reads about once a minute. It rechecks a quiet PR
-separately every five minutes even if CI is unchanged. Without the CLI, or with
-`--public`, it uses public REST reads with the shared unauthenticated rate
-limit. Allow 30 minutes for PRs and 45 minutes for `main` by default
-(`--timeout` in seconds). The latter allows for two 20-minute jobs across
-a supersession and queue time. The tool closes its listener and removes
+for pending PRs where supported. It reconciles on attach, reconnect and
+notifications. It also makes conditional reads roughly every 40 seconds,
+including on quiet streams and on `main`. Each running attempt's job list
+can change while the workflow list stays the same. It rechecks a quiet PR
+about every five minutes. Network delays, API limits and delayed publication
+can extend notification time. Prefer authenticated reads. Without the CLI,
+or with `--public`, the shared public REST allowance can run out during
+a long watch. Reconcile and resume when access is available.
+
+The default PR budget is the longest selected job timeout plus ten minutes,
+currently 30 minutes for CI alone and 100 minutes with either player
+workflow. Use `--timeout` in seconds to override it, including when a PR
+introduces a longer workflow. Main allows 45 minutes across supersession
+and queue time. The tool closes its listener and removes
 only subscriptions it created. After a hard stop, check for a surviving
 process before restarting. GitHub expires subscriptions after 24 hours.
 Avoid deleting another runner's subscription.
@@ -1710,37 +1823,82 @@ Use existing PRs, issues, review records, and CI timings when a workflow problem
 warrants revisiting the policy. Consider lead time, review latency and cost or token
 use, agent idle time, repeated work, defects caught before merge, regressions after
 merge, rework, integration failures, and accepted milestone progress where the
-records support those conclusions. Use native usage records when they are
-available and attributable to the work. Elapsed PR time includes work and waiting
-and cannot establish AI consumption. Leave unmeasured effects uncertain and add
-instrumentation only for a concrete, substantial need.
+records support those conclusions. Separate administrative work from engineering
+and time waiting for review or CI. Add instrumentation only for a concrete,
+substantial need.
 
-### Project-state pilot and expansion gates
+When comparing AI usage, use attributable native counts for similar work.
+Count each attempt, repair, delegated task and independent review once, including
+unsuccessful work. Compare total usage per independently verified outcome
+alongside coverage, unfinished work and defects. Leave totals unknown if counts
+overlap or are missing. Elapsed time and text size cannot establish token savings.
 
-Use [#1988](https://github.com/boburning/pinch64/issues/1988) for the bounded
-pilot and its evidence. Observe roughly the next twenty comparable work items;
-include local and cloud Claude and Codex where available and disclose missing
-coverage. Compare the same kinds of delivery under the previous route and the
-task helper. Collect administration time separately from CI or review waits,
-API reads and writes, returned bytes, unchanged operations, request-to-observation
-latency, overdue claims, conflicting updates, duplicate work and interrupted
-update recovery. Use attributable native token records when available; never
-convert elapsed time or text size into a claim of measured token savings.
+### Measure CI on demand
 
-Keep the pilot in ordinary work. Routine issue refinement must need no
-administrative PR or whole-roadmap read. Repeating an unchanged operation must
-not add a second claim or acceptance record. Any unsupported closure, lost
-concurrent edit or silent successful report over incomplete evidence requires
-repair or containment before wider use. Compare the observed benefit with tool
-upkeep and extra automation writes; narrow or remove machinery that adds work.
-There is no percentage-saving quota or new emulator acceptance gate.
+In a trusted clone with authenticated GitHub CLI, choose a short UTC window.
+Include the start and exclude the end. This example includes a superseded push.
+
+```sh
+git fetch --no-tags origin main
+python3 -I tools/ci/ci_metrics.py 2026-12-25T02:30:00Z 2026-12-25T02:35:00Z
+```
+
+The [report](../tools/ci/ci_metrics.py) reads merged PRs and workflow runs
+created on PRs and main pushes, with one REST job read per run. Use `--main`
+to omit PR runs. Narrow a window reaching 1,000 results per query. Compare
+similar scopes over natural traffic. The JSON gives seconds and sample sizes,
+with interpolated P90 from ten observations and P95 from twenty.
+
+- Measure latency from workflow creation (a proxy for push receipt) to
+  `Required` completion or the last active platform job. Queue time runs from
+  job creation to start. Runner time sums valid start-to-finish intervals across
+  attempts. Canceled-run time is the subset in runs currently marked canceled.
+  Neither measures billing. Inspect untimed jobs and unfinished runs.
+- Compare the first timed failed step with the last job on first attempts.
+  `first_failed_step_seconds` covers failed workflows. A run can fail lint
+  before being superseded. Its time goes in `cancelled_first_failed_step_seconds`
+  if the run ends canceled. A canceled step alone supplies no failure time.
+  The canceled series excludes CI's aggregate `Required` job, which fails
+  on cancellation alone. Use `inspect` to check the job and step. A failed
+  step does not establish the cause of cancellation.
+- The report separates successful first attempts by observed job scope and
+  Windows player step. Check `inspect` for reduced runs, failures, reruns
+  and incomplete results. A reduced run shows which jobs skipped. Verify
+  the actual selection against the tested diff before relying on that scope.
+  For integrated pushes, the report reads expected CI jobs and unconditional
+  commands from the workflow at that main revision. PRs use the trusted
+  checkout, so inspect differences across workflow changes. Job metadata
+  alone cannot prove which individual tests ran.
+- For PRs merged in the window, `lead` starts at PR creation. `observed` spans
+  successful final-head workflows seen before merge. `residual` runs from
+  their last completion to merge and can include pauses and coordination.
+  A deleted or reused branch can leave only a repository, head and branch match
+  (`linked: false`). This cannot establish review time or platform completeness.
+- `delay` ends at the first observed successful main CI completion containing
+  the squash on the live tip's first-parent chain. An unavailable or ambiguous
+  result, rerun or window boundary can leave coverage pending. Check the
+  actual source and attempt with the [waiter](#wait-for-ci) for delivery.
+  No timing report grants merge or release authority.
+
+### Project-state safeguards
+
+Use [task context and updates](#task-context-and-updates) for ordinary work.
+Link existing evidence once on the owning issue or PR. No usage report, sample
+entry or savings target is required. [Routine issue refinement](#roadmap-updates)
+needs no administrative PR or whole-roadmap read.
+
+Retries must not duplicate a claim or acceptance record. If a tool closes
+work without evidence, loses a concurrent edit or silently reports success on
+incomplete evidence, repair or contain the affected operation before wider use.
+Weigh upkeep and extra writes against the work saved. Simplify or remove
+automation that adds work.
 
 Revisit native issue-status synchronization only after current user-owned
 Project capabilities can represent the needed phases and one authority with
 safe reopening, permissions and connector access. Validate those transitions
-before retiring the label adapter; a second parallel status field is no gain.
+before retiring the label adapter. Keep a single status field.
 Consider an exclusive claim broker only if repeated collisions remain after
-scoped claims, read-back and coordinated ownership, and a small measured trial
+scoped claims, read-back and coordinated ownership, and a bounded, measured test
 proves safe acquisition, takeover and recovery at acceptable cost. Until then,
 keep advisory next checks and per-issue coordination. Neither gate authorizes a
 new database, queue, paid service or permanently running maintenance agent.

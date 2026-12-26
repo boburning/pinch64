@@ -41,7 +41,9 @@ pub use pinch64_room::{
     Asked, Code as RoomCode, Invite, MAX_DELAY, NotAnInvite, Reason as Departure,
     Search as RoomSearch, own_addresses,
 };
-pub use pinch64_sdl::display::{Settings as DisplaySettings, Size as PictureSize};
+pub use pinch64_sdl::display::{
+    Lines as TelevisionLines, Settings as DisplaySettings, Size as PictureSize,
+};
 pub use pinch64_sdl::favorites::Favorites;
 pub use pinch64_sdl::gamepad::PORTS;
 pub use pinch64_sdl::keyboard::{KEY_COUNT, Layout as KeyLayout};
@@ -56,9 +58,9 @@ pub use player::{
     Action, CardRisk, FastForward, Frame, FrameUpdate, GameCheats, GameChoice, GameSettings,
     InputSampling, MenuCommand, NativeActivity, Observation, PacingHealth, PakChoice,
     PakPreference, PakResult, Pending, Phase, Picture, Player, PortPlan, Presence, Problem,
-    Recovery, Revision, RoomCopy, RoomInternet, RoomKnock, RoomPlan, RoomProblem, RoomProgress,
-    RoomSeat, RoomStart, RoomView, Slow, SlowCause, StateResult, UndoLoad, VulkanDevice, WorkerRun,
-    cheat_file,
+    Recovery, Revision, RewindStop, Rewinding, RoomCopy, RoomInternet, RoomKnock, RoomPlan,
+    RoomProblem, RoomProgress, RoomSeat, RoomStart, RoomView, Slow, SlowCause, StateResult,
+    UndoLoad, VulkanDevice, WorkerRun, cheat_file,
 };
 pub use progress::{
     CopiedCards, ImportError, RecoveryPaths, SaveFault, SaveMedium, WriteStatus, foreign_profile,

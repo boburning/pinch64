@@ -217,10 +217,55 @@ export component RoomPanel inherits Frame {
     out property <length> content-height: rows.preferred-height;
 
     private property <string> focused-row;
-    // One button can change both numbers.
-    private property <string> seats: @tr("Players on this computer: {}. Players on the other computer: {}.", root.room.here, root.room.there);
-    private property <bool> seats-changed;
-    changed seats => { root.seats-changed = root.choosing; }
+    // One button can change both numbers. Its own caption says one of them.
+    private property <int> seats;
+    private property <string> other-seats;
+    private property <int> here: root.room.here;
+    changed here => { if (root.seats == 2) { root.other-seats = @tr("Players on this computer: {}", self.here); } }
+    private property <int> there: root.room.there;
+    changed there => { if (root.seats == 1) { root.other-seats = @tr("Players on the other computer: {}", self.there); } }
+    function change-seats(computer: int) {
+        root.seats = computer;
+        root.other-seats = "";
+    }
+    // A note is announced once the focus is where it belongs, because the
+    // focus cuts off what is said before it. NVDA and VoiceOver don't tell
+    // that a description changes, and Orca would say the note twice. So the
+    // button with the focus gets no new one, and the others have the note
+    // once it was said.
+    private property <string> note: root.room.note;
+    private property <string> told;
+    changed note => {
+        root.told = "";
+        if (root.noted-held) { root.held = ""; }
+    }
+    // A press that fails for the same reason is answered again.
+    function ask-again() { root.told = ""; }
+    private property <bool> untold: root.note != "" && root.told != root.note;
+    Timer {
+        interval: 200ms;
+        running: root.untold;
+        triggered => { root.told = root.note; }
+    }
+    // The button with the focus, and what it said when it got it.
+    private property <int> noted;
+    private property <bool> noted-held;
+    private property <string> held;
+    pure function noting(button: int, otherwise: string) -> string {
+        return root.noted == button ? root.held
+            : root.untold ? ""
+            : root.note != "" ? root.note
+            : otherwise;
+    }
+    function describe(button: int, has-focus: bool, otherwise: string) {
+        if (has-focus && root.noted != button) {
+            root.held = root.noting(button, otherwise);
+            root.noted-held = root.note != "";
+            root.noted = button;
+        } else if (!has-focus && root.noted == button) {
+            root.noted = 0;
+        }
+    }
     private property <bool> finding: root.room.step == RoomStep.finding;
     private property <bool> connecting: root.room.step == RoomStep.internet;
     private property <bool> returning: root.room.cheats-focus || root.room.internet-focus;
@@ -247,9 +292,14 @@ export component RoomPanel inherits Frame {
     private property <bool> choosing: root.room.step == RoomStep.choose;
     // The first choice gets the focus, and the heading above it still fits.
     changed choosing => {
+        root.other-seats = "";
+        // A button that goes away does not tell that it had the focus.
+        if (!self.choosing) { root.noted = 0; }
         if (self.choosing && !root.joined && !root.returning && root.room.note == "") { scroll.content-y = 0; }
     }
-    changed connecting => { if (self.connecting) { scroll.content-y = 0; } }
+    changed connecting => {
+        if (self.connecting) { scroll.content-y = 0; } else { root.noted = 0; }
+    }
     private property <bool> ready: root.room.step == RoomStep.hosting && root.room.invitation != "";
     changed ready => { if (!self.ready) { self.settled = false; } }
     private property <string> typed;
@@ -258,6 +308,7 @@ export component RoomPanel inherits Frame {
     function join() {
         if (root.enabled && root.choosing && root.typed != "") {
             root.joined = true;
+            root.ask-again();
             root.action(RoomAction.join, root.typed);
         }
     }
@@ -270,12 +321,14 @@ export component RoomPanel inherits Frame {
         }
     }
 
-    // Without taking focus from what the player is doing.
-    if root.room.note != "" : Announcement { text: root.room.note; }
-    if root.finding && root.found.length > 0 : Announcement { text: root.heading; }
-    if root.choosing && root.seats-changed : Announcement { text: root.seats; }
-    if root.ready && root.settled : Announcement { text: root.heading; }
-    if root.room.code != "" && !root.room.admitted : Announcement { text: root.compare + " " + root.room.code; }
+    // Without taking focus from what the player is doing. A text can change
+    // before its announcement goes away, and must be empty by then.
+    if root.told != "" : Announcement { text: root.told; }
+    if root.finding && root.found.length > 0 : Announcement { text: root.finding && root.found.length > 0 ? root.heading : ""; }
+    if root.other-seats != "" : Announcement { text: root.other-seats; }
+    if root.ready && root.settled : Announcement { text: root.ready && root.settled ? root.heading : ""; }
+    if root.matching : Announcement { text: root.matching ? root.compare + " " + root.room.code : ""; }
+    private property <bool> matching: root.room.code != "" && !root.room.admitted;
     private property <string> heading: root.choosing ? @tr("Play with another player")
         : root.connecting ? @tr("Host over the internet")
         : root.finding ? (root.found.length == 0 ? @tr("Looking for games on this network…")
@@ -289,7 +342,15 @@ export component RoomPanel inherits Frame {
             ? @tr("The other computer gets a copy of your save. New progress replaces your last game together, not your save.")
         : root.room.begin == RoomBegin.beginning ? @tr("New progress replaces your last game together, not your save.")
         : @tr("The first game together starts from the beginning. The other computer gets a copy of the progress. Your own save stays as it is.");
-    private property <string> compare: root.asked
+    private property <string> router: root.room.inside == "" ? @tr("The other player reaches this computer through your router. On the router, forward a UDP port to this computer.")
+        : @tr("The other player reaches this computer through your router. On the router, forward a UDP port to this computer, {}.", root.room.inside);
+    private property <string> address: @tr("Then enter the address that the router has on the internet, which its own pages show. If the port outside is another one than on this computer, add it to the address, such as 203.0.113.7:40000. With IPv6, enter this computer’s own address, and let the port through on the router.");
+    private property <string> caution: @tr("Send the invitation to the other player only, because it has this address. Players nearby then need it too. With some internet providers, forwarding a port has no effect. A VPN that connects both computers works without any of this.");
+    private property <string> look: @tr("The other player chooses Host a game… first. If their game doesn’t appear, ask them for an invitation.");
+    private property <string> nearby: @tr("On this network, the other player can choose Find a game nearby…. You then let them in.");
+    private property <string> send: @tr("Send this invitation to the other player, for example in a message. It lets one computer join this game.");
+    // The host's question can outlast the answer for a moment.
+    private property <string> compare: root.room.step == RoomStep.hosting
         ? @tr("Let them in only if the other player’s screen shows the same code:")
         : @tr("Ask the other player to let you in. Their screen must show the same code:");
 
@@ -306,26 +367,55 @@ export component RoomPanel inherits Frame {
                 font-weight: 700;
             }
             // An older note must not push the question out of sight.
-            // The page for the internet has it beside the button.
-            if root.room.note != "" && !root.asked && !root.connecting : Line {
+            // The page for the internet has it beside the button, and so does
+            // joining with an invitation.
+            if root.room.note != "" && !root.asked && !root.connecting && !(root.choosing && root.joined) : Line {
                 text: root.room.note;
                 color: Theme.error;
             }
             if root.choosing : Action {
                 viewport: scroll.bounds;
-                reveal(position, size) => { scroll.reveal(position, size); }
+                // With the heading and the note above it, if they fit.
+                reveal(position, size) => {
+                    if (self.y + size > scroll.visible-height) {
+                        scroll.reveal(position, size);
+                    } else {
+                        scroll.content-y = 0;
+                    }
+                }
                 caption: @tr("Host a game…");
-                description: root.room.note != "" ? root.room.note
-                    : @tr("Choose a game, then let the other player find it or send them an invitation.");
+                private property <string> help: @tr("Choose a game, then let the other player find it or send them an invitation.");
+                description: root.noting(1, self.help);
                 primary: true;
                 enabled: root.enabled;
-                init => { if (!root.joined && !root.returning) { self.focus(); } }
+                init => {
+                    if (!root.joined && !root.returning) { self.focus(); }
+                    root.describe(1, self.has-focus, self.help);
+                }
                 changed enabled => { if (self.enabled && !root.joined && !root.returning) { self.focus(); } }
+                // This button stays if the other page goes before it was drawn,
+                // as when a game can't be hosted. Cancel has the focus then.
+                private property <bool> back: root.choosing;
+                changed back => {
+                    if (self.back && !root.joined && !root.returning) {
+                        self.focus();
+                        self.reveal(self.absolute-position.y, self.height);
+                    }
+                    root.describe(1, self.has-focus, self.help);
+                }
+                // Slint scrolls to a new focus itself, after this did.
+                private property <string> told: root.told;
+                changed told => { if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); } }
+                changed has-focus => {
+                    if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); }
+                    root.describe(1, self.has-focus, self.help);
+                }
                 // A note above it moves it.
                 private property <length> place: self.y;
-                changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
+                changed place => { if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); } }
                 clicked => {
                     root.joined = false;
+                    root.ask-again();
                     root.action(RoomAction.host, "");
                 }
             }
@@ -337,7 +427,10 @@ export component RoomPanel inherits Frame {
                 caption: @tr("Players on this computer: {}", root.room.here);
                 description: @tr("For a game that you host. Up to four can play in all.");
                 enabled: root.enabled;
-                clicked => { root.action(RoomAction.here, ""); }
+                clicked => {
+                    root.change-seats(1);
+                    root.action(RoomAction.here, "");
+                }
             }
             if root.choosing : Action {
                 viewport: scroll.bounds;
@@ -347,7 +440,10 @@ export component RoomPanel inherits Frame {
                 caption: @tr("Players on the other computer: {}", root.room.there);
                 description: @tr("For a game that you host. Up to four can play in all.");
                 enabled: root.enabled;
-                clicked => { root.action(RoomAction.there, ""); }
+                clicked => {
+                    root.change-seats(2);
+                    root.action(RoomAction.there, "");
+                }
             }
             if root.choosing : Action {
                 viewport: scroll.bounds;
@@ -371,14 +467,23 @@ export component RoomPanel inherits Frame {
                 private property <length> place: self.y;
                 changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
                 caption: root.room.cheats == "" ? @tr("Add cheats…") : @tr("Remove cheats from {}", root.room.cheats);
-                description: root.room.note != "" ? root.room.note
-                    : root.room.cheats == "" ? @tr("For a game that you host. They then act for everyone.")
+                private property <string> help: root.room.cheats == "" ? @tr("For a game that you host. They then act for everyone.")
                     : @tr("They act for everyone in a game that you host.");
+                description: root.noting(2, self.help);
+                changed help => { if (root.noted == 2 && !root.noted-held) { root.held = self.help; } }
                 enabled: root.enabled;
-                init => { if (root.room.cheats-focus) { self.focus(); } }
+                init => {
+                    if (root.room.cheats-focus) { self.focus(); }
+                    root.describe(2, self.has-focus, self.help);
+                }
                 changed enabled => { if (self.enabled && root.room.cheats-focus) { self.focus(); } }
+                changed has-focus => {
+                    if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); }
+                    root.describe(2, self.has-focus, self.help);
+                }
                 clicked => {
                     root.joined = false;
+                    root.ask-again();
                     root.action(RoomAction.cheats, root.typed);
                 }
             }
@@ -396,16 +501,12 @@ export component RoomPanel inherits Frame {
                     root.action(RoomAction.internet, root.typed);
                 }
             }
-            if root.connecting : Line {
-                text: root.room.inside == "" ? @tr("The other player reaches this computer through your router. On the router, forward a UDP port to this computer.")
-                    : @tr("The other player reaches this computer through your router. On the router, forward a UDP port to this computer, {}.", root.room.inside);
-            }
-            if root.connecting : Line {
-                text: @tr("Then enter the address that the router has on the internet, which its own pages show. If the port outside is another one than on this computer, add it to the address, such as 203.0.113.7:40000. With IPv6, enter this computer’s own address, and let the port through on the router.");
-            }
+            if root.connecting : Line { text: root.router; }
+            if root.connecting : Line { text: root.address; }
             if root.connecting : page := VerticalLayout {
                 spacing: 10px;
                 function use() {
+                    root.ask-again();
                     if (root.enabled) { root.action(RoomAction.use-internet, outside.text + "\u{1f}" + port.text); }
                     page.show-note();
                 }
@@ -416,6 +517,7 @@ export component RoomPanel inherits Frame {
                 Caption { text: @tr("Address on the internet"); }
                 outside := SearchField {
                     label: @tr("Address on the internet");
+                    description: RoomMessages.both(root.router, root.address);
                     text: root.room.outside;
                     enabled: root.enabled;
                     init => { self.start(); }
@@ -444,9 +546,13 @@ export component RoomPanel inherits Frame {
                     // The note moves it.
                     private property <length> place: self.y;
                     changed place => { page.show-note(); }
-                    description: root.room.note;
+                    description: root.noting(4, root.caution);
                     caption: @tr("Use for the next game");
                     primary: true;
+                    changed has-focus => {
+                        if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); }
+                        root.describe(4, self.has-focus, root.caution);
+                    }
                     enabled: root.enabled;
                     clicked => { page.use(); }
                 }
@@ -459,7 +565,7 @@ export component RoomPanel inherits Frame {
                 }
             }
             if root.connecting : Line {
-                text: @tr("Send the invitation to the other player only, because it has this address. Players nearby then need it too. With some internet providers, forwarding a port has no effect. A VPN that connects both computers works without any of this.");
+                text: root.caution;
                 color: Theme.secondary;
             }
             if root.choosing : Action {
@@ -472,11 +578,12 @@ export component RoomPanel inherits Frame {
                 enabled: root.enabled;
                 clicked => {
                     root.joined = false;
+                    root.ask-again();
                     root.action(RoomAction.find, "");
                 }
             }
             if root.finding : Line {
-                text: @tr("The other player chooses Host a game… first. If their game doesn’t appear, ask them for an invitation.");
+                text: root.look;
                 color: Theme.secondary;
             }
             for address in root.finding ? root.found : [] : Action {
@@ -490,10 +597,19 @@ export component RoomPanel inherits Frame {
                     if (self.has-focus) { root.focused-row = address; }
                     else if (root.focused-row == address) { root.focused-row = ""; }
                 }
-                clicked => { root.action(RoomAction.knock, address); }
+                // The list for a gamepad takes the focus from it.
+                private property <bool> asked;
+                changed enabled => {
+                    if (self.enabled && self.asked) { self.focus(); }
+                    self.asked = self.asked && !self.enabled;
+                }
+                clicked => {
+                    self.asked = true;
+                    root.action(RoomAction.knock, address);
+                }
             }
-            if root.room.code != "" && !root.room.admitted : Line { text: root.compare; }
-            if root.room.code != "" && !root.room.admitted : Line {
+            if root.matching : Line { text: root.compare; }
+            if root.matching : Line {
                 text: root.room.code;
                 font-size: 32px;
                 font-weight: 700;
@@ -522,17 +638,44 @@ export component RoomPanel inherits Frame {
                         if (field.text != "") { join.focus(); }
                     }
                 }
+                if root.room.note != "" && root.joined : Line {
+                    text: root.room.note;
+                    color: Theme.error;
+                }
                 join := Action {
                     viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    private property <length> place: entry.y;
-                    changed place => { if (self.has-focus) { scroll.reveal(self.absolute-position.y, self.height); } }
+                    // With the note above it, if it fits.
+                    private property <length> above: self.y - paste.y;
+                    reveal(position, size) => {
+                        if (self.above + size > scroll.visible-height) {
+                            scroll.reveal(position, size);
+                        } else {
+                            scroll.reveal(position - self.above, self.above + size);
+                        }
+                    }
+                    private property <length> place: entry.y + self.y;
+                    changed place => { if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); } }
                     caption: @tr("Join a game…");
-                    description: root.room.note != "" ? root.room.note
-                        : @tr("Choose the same game, then join the other player.");
+                    private property <string> help: @tr("Choose the same game, then join the other player.");
+                    description: root.noting(3, self.help);
                     enabled: root.enabled && root.typed != "";
-                    init => { if (root.joined) { self.focus(); } }
+                    init => {
+                        if (root.joined) { self.focus(); }
+                        root.describe(3, self.has-focus, self.help);
+                    }
                     changed enabled => { if (self.enabled && root.enabled && root.joined) { self.focus(); } }
+                    // As for Host a game….
+                    private property <bool> back: root.choosing;
+                    changed back => {
+                        if (self.back && self.enabled && root.joined) { self.focus(); }
+                        root.describe(3, self.has-focus, self.help);
+                    }
+                    private property <string> told: root.told;
+                    changed told => { if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); } }
+                    changed has-focus => {
+                        if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); }
+                        root.describe(3, self.has-focus, self.help);
+                    }
                     clicked => { root.join(); }
                 }
             }
@@ -540,11 +683,9 @@ export component RoomPanel inherits Frame {
                 text: @tr("For two computers with the same game file, patch and Pinch64 download, on the same network or VPN. From elsewhere, the host needs Host over the internet…. Up to four can play, and the host sets how many on each computer. The first on each can use the keyboard, and everyone else needs a gamepad. The host’s computer keeps the progress for the next game together. Your own saves stay as they are.");
                 color: Theme.secondary;
             }
-            if root.ready && !root.asked && root.room.nearby : Line {
-                text: @tr("On this network, the other player can choose Find a game nearby…. You then let them in.");
-            }
+            if root.ready && !root.asked && root.room.nearby : Line { text: root.nearby; }
             if root.ready && !root.asked : Line {
-                text: @tr("Send this invitation to the other player, for example in a message. It lets one computer join this game.");
+                text: root.send;
                 color: Theme.secondary;
             }
             if root.ready && root.room.internet != "" : Line {
@@ -579,6 +720,9 @@ export component RoomPanel inherits Frame {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     caption: self.copied ? @tr("Invitation copied") : @tr("Copy invitation");
+                    // Once someone asked to join, what comes of it matters more.
+                    description: root.settled || root.room.code != "" ? ""
+                        : root.room.nearby ? RoomMessages.both(root.nearby, root.send) : root.send;
                     primary: !root.asked;
                     enabled: root.enabled;
                     init => { self.focus(); }
@@ -598,6 +742,10 @@ export component RoomPanel inherits Frame {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: root.choosing ? @tr("Back to Home") : root.finding || root.connecting ? @tr("Back") : @tr("Cancel");
+                // It has the focus on the pages that only wait. What a search
+                // found is announced.
+                description: root.finding ? (root.found.length == 0 ? RoomMessages.both(root.heading, root.look) : "")
+                    : root.choosing || root.connecting || root.ready ? "" : root.heading;
                 enabled: root.enabled;
                 // Not once the panel closes, when the game takes the focus.
                 private property <bool> alone: root.room.step == RoomStep.joining
@@ -660,7 +808,59 @@ export component RoomMenu inherits Frame {
         triggered => { root.settled = true; }
     }
 
-    init => { root.asking = false; }
+    // Why the game stands still, or what the question is about. As for the
+    // panel's note, it is announced after the focus, which a screen reader
+    // does not say if it looked for it when a key was pressed and found it
+    // here already.
+    private property <string> news: root.question || root.stopped ? reason.text
+        : root.reconnect == "" ? root.why : RoomMessages.both(root.why, root.reconnect);
+    private property <string> why: root.unkept ? RoomMessages.both(reason.text, RoomMessages.unkept) : reason.text;
+    private property <string> told;
+    private property <string> known;
+    // Which of the buttons that say it has the focus, and what it said when
+    // it got it: 1 Back of a question, 2 Resume, 3 End game once the game
+    // stopped. One can lose the focus after the next one got it.
+    private property <int> first;
+    private property <string> held;
+    pure function reminder(button: int) -> string {
+        return root.first == button ? root.held : root.known == root.news ? root.news : "";
+    }
+    function describe(button: int, has-focus: bool) {
+        if (has-focus && root.first != button) {
+            root.held = root.reminder(button);
+            root.first = button;
+        } else if (!has-focus && root.first == button) {
+            root.first = 0;
+        }
+    }
+    changed news => {
+        root.told = "";
+        root.held = "";
+    }
+    Timer {
+        interval: 200ms;
+        running: root.news != root.known;
+        triggered => {
+            root.known = root.news;
+            root.told = root.news;
+        }
+    }
+    if root.told != "" : Announcement { text: root.told; }
+    // The player is told by itself that the other one left.
+    private property <bool> departed: root.room.departed;
+    changed departed => { if (self.departed && !root.stopped) { root.known = root.news; } }
+    // The progress can't be written since before the menu opened. If that
+    // begins later, it is announced.
+    private property <bool> unkept;
+    private property <bool> kept: !root.room.unkept;
+    changed kept => { if (self.kept) { root.unkept = false; } }
+
+    init => {
+        root.asking = false;
+        root.unkept = root.room.unkept;
+        // Back from the gamepads, this was said before.
+        if (root.return-to-gamepads && !root.away) { root.known = root.news; }
+    }
     changed stopped => { root.asking = false; }
     changed losing => {
         root.armed = false;
@@ -731,10 +931,17 @@ export component RoomMenu inherits Frame {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("Back");
-                description: reason.text;
+                description: root.reminder(1);
                 primary: true;
                 enabled: root.enabled;
-                init => { self.focus(); }
+                init => {
+                    self.focus();
+                    root.describe(1, self.has-focus);
+                }
+                changed has-focus => {
+                    if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); }
+                    root.describe(1, self.has-focus);
+                }
                 // The question can change while this has the focus or not.
                 private property <bool> losing: root.losing;
                 changed losing => { if (self.losing) { self.focus(); } }
@@ -760,11 +967,18 @@ export component RoomMenu inherits Frame {
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: root.away && !root.room.paused ? @tr("Keep waiting") : @tr("Resume");
-                description: root.reconnect == "" ? reason.text : reason.text + " " + root.reconnect;
+                description: root.reminder(2);
+                changed has-focus => {
+                    if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); }
+                    root.describe(2, self.has-focus);
+                }
                 primary: true;
                 enabled: root.enabled;
                 // The row to return to is not there without a link.
-                init => { if (!root.return-to-gamepads || root.away) { self.focus(); } }
+                init => {
+                    if (!root.return-to-gamepads || root.away) { self.focus(); }
+                    root.describe(2, self.has-focus);
+                }
                 // Some of the other rows, one of which can have the focus,
                 // go away or come with the link. Not once the menu closes with
                 // it, when the game takes the focus, or the game stops, when
@@ -821,23 +1035,46 @@ export component RoomMenu inherits Frame {
                     if (self.has-focus) { scroll.reveal(self.absolute-position.y - 60px, self.height + 60px); }
                 }
                 caption: @tr("Copy progress…");
-                description: root.room.copied != "" ? root.room.copied
-                    : @tr("Copy the progress of this game together to a new folder, for example to go on alone with it.");
+                // How it went is announced once it is over.
+                description: @tr("Copy the progress of this game together to a new folder, for example to go on alone with it.");
                 enabled: root.enabled && (root.room.paused || root.stopped);
-                clicked => { root.action(RoomAction.copy, ""); }
+                // The list for a gamepad takes the focus from it.
+                private property <bool> asked;
+                changed enabled => {
+                    if (self.enabled && self.asked) { self.focus(); }
+                    self.asked = self.asked && !self.enabled;
+                }
+                clicked => {
+                    self.asked = true;
+                    root.action(RoomAction.copy, "");
+                }
             }
             if !root.question : Action {
                 // The control with the focus goes away.
                 private property <bool> alone: root.stopped;
-                changed alone => { if (self.alone) { self.focus(); } }
+                changed alone => {
+                    if (self.alone) {
+                        self.focus();
+                        root.describe(3, self.has-focus);
+                    }
+                }
+                changed has-focus => {
+                    if (self.has-focus) { self.reveal(self.absolute-position.y, self.height); }
+                    if (root.stopped) { root.describe(3, self.has-focus); }
+                }
                 viewport: scroll.bounds;
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("End game");
-                description: root.stopped ? reason.text
+                description: root.stopped ? root.reminder(3)
                     : root.room.departed ? ""
                     : @tr("The other player can keep playing without you.");
                 enabled: root.enabled && (!root.away || root.settled);
-                init => { if (root.stopped) { self.focus(); } }
+                init => {
+                    if (root.stopped) {
+                        self.focus();
+                        root.describe(3, self.has-focus);
+                    }
+                }
                 clicked => { root.action(RoomAction.end, ""); }
             }
         }

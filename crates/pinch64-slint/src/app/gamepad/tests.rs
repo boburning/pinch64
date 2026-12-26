@@ -363,10 +363,10 @@ fn controller_1_lists_its_back_shortcuts() {
         &view,
         command(&seats, Action::Edit, 0),
     );
-    // The seven shortcuts follow the game controls, with their sources.
-    assert_eq!(controls.sources.row_count(), 21);
+    // The eight shortcuts follow the game controls, with their sources.
+    assert_eq!(controls.sources.row_count(), 22);
     assert_eq!(
-        (14..21)
+        (14..22)
             .map(|row| controls.sources.row_data(row).unwrap())
             .collect::<Vec<_>>(),
         Shortcut::DEFAULTS.map(i32::from)
@@ -462,13 +462,89 @@ fn controller_1_lists_its_back_shortcuts() {
 }
 
 #[test]
+fn a_game_can_have_its_own_buttons() {
+    let profile = std::env::temp_dir().join(format!("pinch64-pad-own-{}", std::process::id()));
+    let (mut player, mut settings) = Player::connect(&profile, || {}).unwrap();
+    settings.pads = false;
+    let mut view = player.observe(false);
+    view.phase = Phase::Paused;
+    view.own_buttons = Some(false);
+    let mut editor = Editor::new(&settings);
+    assert!(editor.open(&view));
+    let seats = editor.observe(&mut player, &view, true).unwrap();
+    editor.request(
+        &mut player,
+        &view,
+        &profile,
+        command(&seats, Action::Edit, 2),
+    );
+    let controls = editor.observe(&mut player, &view, true).unwrap();
+    assert!(!controls.own_buttons && !controls.own_buttons_unreadable);
+    // The row stands before the first button.
+    let rows = controls.commands.iter().collect::<Vec<_>>();
+    let scope = rows
+        .iter()
+        .position(|cmd| cmd.action == Action::ButtonScope)
+        .unwrap();
+    assert_eq!(rows[scope + 1].action, Action::Choose);
+    // The live service is at Home and refuses the change.
+    let switch = command(&controls, Action::ButtonScope, 2);
+    editor.request(&mut player, &view, &profile, switch);
+    let refused = editor.observe(&mut player, &view, true).unwrap();
+    assert_eq!(refused.status, Status::Unavailable);
+
+    // A save stays on the row. It says nothing about gamepads.bin, and
+    // neither does a button of the game's own.
+    for (saved, own, page) in [
+        (Status::OwnButtons, true, Page::Controls),
+        (Status::Bound, true, Page::Controls),
+        (Status::SharedButtons, false, Page::Controls),
+    ] {
+        editor.focus = Some((Action::ButtonScope, 2));
+        if saved == Status::Bound {
+            editor.view.page = Page::Source;
+        }
+        editor.dirty = true;
+        editor.submitted(true, saved);
+        view.revision.request += 1;
+        view.own_buttons = Some(own);
+        view.edit_result = Some(EditResult::Saved);
+        let done = editor.observe(&mut player, &view, true).unwrap();
+        assert_eq!((done.page, done.status), (page, saved));
+        assert_eq!(done.own_buttons, own);
+        assert!(done.pad_warning, "{saved:?}");
+        let row = done.commands.row_data(done.focus_row as usize).unwrap();
+        let expected = if saved == Status::Bound {
+            Action::Choose
+        } else {
+            Action::ButtonScope
+        };
+        assert_eq!(row.action, expected);
+    }
+
+    // With its file unreadable the game can't have its own.
+    view.edit_result = None;
+    view.own_buttons = None;
+    let without = editor.observe(&mut player, &view, true).unwrap();
+    assert!(without.own_buttons_unreadable && !without.own_buttons);
+    assert!(
+        without
+            .commands
+            .iter()
+            .all(|cmd| cmd.action != Action::ButtonScope)
+    );
+    player.finish().unwrap();
+    assert!(!profile.exists());
+}
+
+#[test]
 fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
     let profile = std::env::temp_dir().join(format!("pinch64-pad-toggle-{}", std::process::id()));
     assert!(!profile.exists());
-    // Controller 4 already toggles A and L.
+    // Controller 4 already toggles A and repeats L.
     std::fs::create_dir_all(&profile).unwrap();
-    let mut file = b"P64TGL\x01".to_vec();
-    for mask in [0u16, 0, 0, 0x8020] {
+    let mut file = b"P64TGL\x02".to_vec();
+    for mask in [0u16, 0, 0, 0x8000, 0, 0, 0, 0x0020] {
         file.extend(mask.to_le_bytes());
     }
     std::fs::write(profile.join("toggles.bin"), &file).unwrap();
@@ -490,7 +566,7 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
         command(&seats, Action::Edit, 3),
     );
     assert!(!controls.toggle_warning);
-    assert_eq!(controls.toggle_count, 2);
+    assert_eq!(controls.assisted_count, 2);
     let page = press(
         &mut editor,
         &mut player,
@@ -498,7 +574,7 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
         command(&controls, Action::OpenToggles, 3),
     );
     assert_eq!(page.page, Page::Toggles);
-    // All 14 buttons, then a way to clear the two that toggle.
+    // All 14 buttons, then a way to clear both.
     assert_eq!(
         page.commands
             .iter()
@@ -509,13 +585,10 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
             .chain([(Action::ClearToggles, 3)])
             .collect::<Vec<_>>()
     );
-    let on = page.toggled.iter().collect::<Vec<_>>();
-    assert_eq!(on.len(), 14);
-    assert_eq!(
-        (0..14).filter(|&i| on[i]).collect::<Vec<_>>(),
-        [0, 8],
-        "A and L"
-    );
+    let mut modes = [PressMode::Hold; 14];
+    modes[0] = PressMode::Toggle;
+    modes[8] = PressMode::Repeat;
+    assert_eq!(page.press_modes.iter().collect::<Vec<_>>(), modes);
     let focused = page.commands.row_data(page.focus_row as usize).unwrap();
     assert_eq!((focused.action, focused.index), (Action::Toggle, 0));
     // The live service is at Home, so the change is refused and focus
@@ -527,7 +600,7 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
         command(&page, Action::ClearToggles, 3),
     );
     assert_eq!(refused.status, Status::Unavailable);
-    assert_eq!(player.toggle_mask(3), Some(0x8020));
+    assert_eq!(presses(&player, 3), Some([0x8000, 0x0020]));
     let row = refused
         .commands
         .row_data(refused.focus_row as usize)
@@ -580,7 +653,7 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
         command(&seats, Action::Edit, 3),
     );
     assert!(controls.toggle_warning);
-    assert_eq!(controls.toggle_count, 0);
+    assert_eq!(controls.assisted_count, 0);
     editor.dirty = true;
     editor.submitted(true, Status::TogglesSaved);
     view.revision.request += 1;
@@ -597,15 +670,20 @@ fn toggle_buttons_change_in_place_and_back_returns_to_their_row() {
 }
 
 #[test]
-fn toggling_flips_one_button_and_clearing_releases_all() {
-    assert_eq!(toggled(0, Action::Toggle, 0), Some(0x8000));
-    assert_eq!(toggled(0x8020, Action::Toggle, 0), Some(0x0020));
-    assert_eq!(toggled(0x8020, Action::Toggle, 13), Some(0x8021));
-    assert_eq!(toggled(0x8020, Action::Toggle, 2), Some(0xA020));
+fn a_button_goes_from_hold_to_toggle_to_repeat_and_back() {
+    let a = |masks| next_presses(masks, Action::Toggle, 0);
+    // L stays a toggle and C-right stays a repeat all along.
+    assert_eq!(a([0x0020, 0x0001]), Some([0x8020, 0x0001]));
+    assert_eq!(a([0x8020, 0x0001]), Some([0x0020, 0x8001]));
+    assert_eq!(a([0x0020, 0x8001]), Some([0x0020, 0x0001]));
+    assert_eq!(next_presses([0, 0], Action::Toggle, 13), Some([0x0001, 0]));
     // Clearing ignores the index, which is the port.
-    assert_eq!(toggled(0x8020, Action::ClearToggles, 3), Some(0));
-    assert_eq!(toggled(0, Action::Toggle, 14), None);
-    assert_eq!(toggled(0x8020, Action::Bind, 0), None);
+    assert_eq!(
+        next_presses([0x8020, 0x0001], Action::ClearToggles, 3),
+        Some([0, 0])
+    );
+    assert_eq!(next_presses([0, 0], Action::Toggle, 14), None);
+    assert_eq!(next_presses([0x8020, 0], Action::Bind, 0), None);
 }
 
 #[test]

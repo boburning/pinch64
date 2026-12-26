@@ -69,7 +69,7 @@ use crate::render::{RenderError, Renderer};
 #[cfg(feature = "rdp")]
 use pinch64_core::RdpStateRecord;
 #[cfg(feature = "rdp")]
-use pinch64_rdp::{Continuation, RdpDevice, Scanout, ScanoutImage};
+use pinch64_rdp::{Continuation, PendingScanout, RdpDevice, Scanout, ScanoutImage};
 
 #[cfg(all(test, feature = "rdp"))]
 mod frontend_tests;
@@ -320,6 +320,17 @@ const FREE64DOOM_V023: [u8; 32] = [
     0x73, 0xc7, 0x55, 0xab, 0x5a, 0xa7, 0x6b, 0x93, 0xdd, 0x05, 0x62, 0x45, 0xc1, 0xc3, 0x6f, 0xbe,
 ];
 
+// The WAD stem in the Controller Pak character set. Free64Doom matches
+// just this prefix before deleting a note, but writes the full metadata.
+const FREEDOOM: [u8; 8] = [0x1f, 0x2b, 0x1e, 0x1e, 0x1d, 0x28, 0x28, 0x26];
+
+fn freedoom_note(entry: &[u8; 32]) -> bool {
+    &entry[..6] == b"\0\0\0AE5"
+        && entry[0x0c] == 0
+        && entry[0x10..].starts_with(&FREEDOOM)
+        && entry[0x10 + FREEDOOM.len()] == 0
+}
+
 // Doom 64, US revision 0 (NDME), single-player game note.
 const DOOM_64_US_REV0: [u8; 32] = [
     0xd3, 0x40, 0x4a, 0x7e, 0x8c, 0xa9, 0xd2, 0x0b, 0xa0, 0x34, 0x65, 0x19, 0x32, 0xe6, 0x7a, 0xa9,
@@ -437,19 +448,10 @@ impl AutoPak {
         // Free64Doom compares only the WAD stem before deleting the first
         // match. See HARDWARE_RESEARCH.md, Free64Doom v0.23. Check every
         // potential match without assuming which notes the guest can read.
-        const FREEDOOM: [u8; 8] = [0x1f, 0x2b, 0x1e, 0x1e, 0x1d, 0x28, 0x28, 0x26];
         sha256 == FREE64DOOM_V023
             && crate::pak_space::directory_entries(card)
                 .iter()
-                .any(|entry| {
-                    let name = &entry[0x10..];
-                    let extension = entry[0x0c];
-                    // The ordinary save uses game code 00000041 and company E5.
-                    name.starts_with(&FREEDOOM)
-                        && (name[FREEDOOM.len()] != 0
-                            || extension != 0
-                            || &entry[..6] != b"\0\0\0AE5")
-                })
+                .any(|entry| entry[0x10..].starts_with(&FREEDOOM) && !freedoom_note(entry))
     }
 
     fn lookup(sha256: [u8; 32], catalog: &[([u8; 32], [Self; 4])]) -> [Self; 4] {
@@ -459,6 +461,49 @@ impl AutoPak {
             }
         }
         [Self::Empty; 4]
+    }
+}
+
+/// Activity on a Controller Pak where an unfinished save can look like
+/// an ordinary empty card. Track the same mounted card through each request.
+pub struct PakActivity {
+    previous: ControllerPak,
+    still: u32,
+}
+
+impl PakActivity {
+    /// Unchanged requests before a room treats a Pak as settled. The
+    /// restart decision must agree between peers, so keep this interval
+    /// in the sources identified by the session's host build.
+    pub const SETTLED_REQUESTS: u32 = 300;
+
+    /// Start with the actual card at admission. Only Free64Doom v0.23 has
+    /// this measured sequence (see HARDWARE_RESEARCH.md).
+    pub fn start(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> Option<Self> {
+        (sha256 == FREE64DOOM_V023).then(|| Self {
+            previous: Box::new(*card),
+            still: u32::MAX,
+        })
+    }
+
+    /// Call once after each guest request, before deciding on a restart.
+    pub fn follow(&mut self, card: &[u8; CONTROLLER_PAK_BYTES]) {
+        if *self.previous == *card {
+            self.still = self.still.saturating_add(1);
+        } else {
+            self.previous.copy_from_slice(card);
+            self.still = 0;
+        }
+    }
+
+    /// Free64Doom removes the old note, writes the new data into free
+    /// pages and adds its directory entry last. Allow an actual deletion
+    /// to settle. The caller must also check [AutoPak::can_mount_card].
+    pub fn awaiting_note(&self) -> bool {
+        self.still < Self::SETTLED_REQUESTS
+            && !crate::pak_space::directory_entries(&self.previous)
+                .iter()
+                .any(freedoom_note)
     }
 }
 
@@ -969,6 +1014,8 @@ pub struct CartridgeSession {
     /// Host policy: whether field starts produce pictures.
     #[cfg(feature = "rdp")]
     pictures: bool,
+    #[cfg(feature = "rdp")]
+    pending_pictures: bool,
     /// The player's active cheats, never empty.
     cheats: Option<Cheats>,
     /// Whether codes have started in this boot: whether a request boundary
@@ -1112,6 +1159,8 @@ impl CartridgeSession {
             flat_waits_for_rsp: false,
             #[cfg(feature = "rdp")]
             pictures: true,
+            #[cfg(feature = "rdp")]
+            pending_pictures: false,
             cheats: None,
             cheats_started: false,
             gameshark_button: false,
@@ -2565,7 +2614,7 @@ impl CartridgeSession {
     /// wait for its RDRAM effects, and each field start is scanned out. Returns
     /// `false`, dropping the renderer, if one is attached, the RDP is in use, or
     /// its RDRAM size does not match the session's Expansion Pak choice.
-    pub fn attach_renderer(&mut self, renderer: Renderer) -> bool {
+    pub fn attach_renderer(&mut self, mut renderer: Renderer) -> bool {
         if self.renderer_attached()
             || renderer.rdram_bytes() != self.renderer_rdram_bytes()
             || !self.machine.set_rdp_output(pinch64_core::RdpOutput::Host)
@@ -2575,6 +2624,7 @@ impl CartridgeSession {
         self.render_device = Some(renderer.device().clone());
         self.render_scale = renderer.rdp().scale();
         self.vi_gamma_dither = renderer.rdp().vi_gamma_dither();
+        renderer.set_pending_pictures(self.pending_pictures);
         self.renderer = Some(renderer);
         true
     }
@@ -2583,7 +2633,21 @@ impl CartridgeSession {
     /// policy the attached one had.
     fn install_renderer(&mut self, mut renderer: Renderer) {
         renderer.set_vi_gamma_dither(self.vi_gamma_dither);
+        renderer.set_pending_pictures(self.pending_pictures);
         self.renderer = Some(renderer);
+    }
+
+    /// Whether later field starts return before the GPU has finished their
+    /// picture. Off by default. [`Self::take_pending_frame`] then hands the
+    /// picture to a thread that can wait for it, [`Self::take_frame`] waits
+    /// for it, and [`Self::frame`] stays empty. The guest and the pixels are
+    /// the same either way. A frontend's device never waits, so there this
+    /// changes nothing.
+    pub fn set_pending_pictures(&mut self, on: bool) {
+        self.pending_pictures = on;
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_pending_pictures(on);
+        }
     }
 
     /// The renderer's image of the latest field start, if any.
@@ -2602,6 +2666,16 @@ impl CartridgeSession {
             renderer.take_frame()
         } else {
             self.renderer_recovery.as_mut()?.frame.take()
+        }
+    }
+
+    /// Move out the latest scanout without waiting for its pixels.
+    pub fn take_pending_frame(&mut self) -> Option<PendingScanout> {
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.take_pending_frame()
+        } else {
+            let frame = self.renderer_recovery.as_mut()?.frame.take()?;
+            Some(frame.into())
         }
     }
 }

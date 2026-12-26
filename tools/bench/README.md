@@ -1075,23 +1075,53 @@ them on December 25, 2026, as [recorded on #1891](https://github.com/boburning/p
 - **Idle.** An instruction of an idle lap that the machine passed without
   running it did not retire. It is in neither part of `share`. Which laps
   are passed is a choice of the host, so the rule can raise a share.
-  `share_with_idle` adds the record's `idle_skipped` to the total and
-  nothing to the part inside: it is a lower bound. `idle_changes_verdict`
-  is `true` when that bound and `share` fall on different sides of the
-  threshold.
-- **Call target.** A function counts for nothing when the address of a
-  recorded call target lies after its first instruction and inside its
-  range, and at least one retired instruction is credited to the function.
-  The address alone decides, whatever word retired there. A map cannot keep
-  a function by leaving out a relocation or a section. Where two overlays
-  share an address, a target inside one also excludes the other's function
-  there, so the rule can only exclude more. The function's retired
+  `share_with_idle` adds the record's `idle_skipped` to the total. A
+  version 2 record says at which address the machine stood when it
+  passed each lap, in `idle`. Those laps go to the part inside where
+  every instruction that retired stepped at that address is inside, and
+  `idle_inside` counts them. The address is one in the idle code, not
+  that of each instruction passed, so `share_with_idle` is an estimate
+  and neither bound. A poll loop can call a routine, and a lap placed
+  inside by its loop's address can then hold instructions that no
+  function covers. A loop that starts with padding is placed at its
+  first padding word, which steps only when a window is declined. If it
+  never retired stepped in the counted requests, its laps count
+  outside. A version 1 record places none, whatever it holds:
+  `idle_placed` is `false` and the share is a lower bound. `idle_changes_verdict` is `true` when
+  `share_with_idle` and `share` fall on different sides of the
+  threshold. The verdict goes by `share` alone.
+- **Call target.** A function counts for nothing when a recorded call
+  target lies after its first instruction and inside its range, the
+  instruction that retired at the target is the function's code, and at
+  least one retired instruction is credited to the function. The owner
+  accepted this reading later on December 25
+  ([#1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8070765562)).
+  Before it, the address alone decided. The instruction is the function's
+  code when the image holds its word there, or when a relocation that the
+  map states there lets the word differ. A stated relocation counts even
+  where it verifies no bit: the map says that the bytes vary. A map cannot
+  keep a function by leaving out a relocation either. The function's
+  bytes also count when they differ from the instruction only in a field
+  that some relocation type could cover on that instruction kind, stated
+  or not. A section without bytes at the target is not hit, whatever relocation
+  the map states there. Where two
+  overlays share an address, a target inside one excludes the other's
+  function only when the two hold the same code there by this test. So a
+  `lui`, an `addiu`, an `ori`, a jump, a load or a store that differs only
+  in its address field still excludes both. The function's retired
   instructions stay in the total. A linking branch to the word after its
   own delay slot is a call, so a function that uses one to read the PC is
   excluded. A call that retired before `--retire-from` is not recorded.
 
 Known limits, for the owner:
 
+- **Bytes that differ at a call's target keep the function.** A map whose
+  section holds another word at the target, outside any relocation field,
+  is not excluded by a call that went there. It loses that one word and
+  keeps the rest of the function. On a cartridge this needs a second copy of the function
+  that differs at the target, and the map's author cannot make one. A
+  derived image can be made so, and its digests have to be checked
+  against a rebuild from its recipe.
 - **A map of one-word functions passes.** No call target lies after the
   first instruction of a function that has only one. This is inherent in
   A1's share as worded. The map's worth for gate A2 is what catches it.
@@ -1107,8 +1137,13 @@ Known limits, for the owner:
   decompressed one, and marks the output `image: derived, unverified`.
   Nothing checks how the image was derived.
 
-The output is one JSON object, `pinch64-map-share` version 1. It holds
-counts only: `retired`, `inside`, `inside_masked`, and each of `share`,
+The output is one JSON object, `pinch64-map-share` version 3. Version 2
+had the same members and excluded a function by a call target's address
+alone, so its `excluded` counts and its shares are not comparable. Version 1
+had no `idle_inside` and no `idle_placed`, and its `share_with_idle` put
+every idle lap outside. It holds
+counts only: `retired`, `inside`, `inside_masked`, `idle_skipped`,
+`idle_inside`, and each of `share`,
 `share_exact` and `share_with_idle` as an exact fraction and as a
 percentage rounded down to four places. `outside` says where the rest
 went. `uncovered` had no function over the PC. `other_bytes` had a function
@@ -1129,10 +1164,12 @@ Other choices:
   over an excluded one would keep the credit that the exclusion takes away.
 - Two relocations at one address are refused.
 - Two sections with the same bytes at one address count an instruction
-  once. A call target there excludes the functions of both.
+  once. A call target there excludes the functions of both, because its
+  instruction is the code of both.
 - The image is read big-endian (z64). A byte-swapped or little-endian
   cartridge image is refused.
 - A record that counts no instruction, or has no `idle_skipped`, is refused.
+  So is a version 2 record whose `idle` does not add up to it.
 - The tool refuses a relocation type that N64Recomp does not read, a
   function that is not word aligned and a function outside its section.
 
@@ -1150,6 +1187,609 @@ two overlays over one address and links one `jal` that the image holds
 unlinked. The test derives the counts from the listing and scores eight
 maps. One has the right relocation. Others omit it, use a full-word
 relocation, or claim the wrong overlay under full-word relocations.
+
+### Build a code map from retire records
+
+`map_build.py` builds the map that `map_share.py` scores. It reads the
+cartridge image and one or more [retire records](#measure-the-share-of-a-run-inside-a-code-map)
+of it, writes a new symbol file and prints counts. It reads no
+decompilation, symbol table or key.
+
+```sh
+python3 -I tools/bench/map_build.py --out "$work/MAP.toml" IMAGE.z64 \
+  "$work/first.retire.json" "$work/second.retire.json"
+```
+
+`--no-sweep` lists no start that only the sweep below gives. Every start
+then comes from a call or from retired code. A sweep's starts are guesses
+about code that did not run: on the libdragon control 1 of 72 was absent
+from the ELF's functions, and far more are where a compiler leaves dead
+code, or where the image is a memory dump with data and stale code
+between functions. Without the sweep the same control lists 185 starts,
+none absent, finds 185 of the key's 268 functions instead of 256, and
+its record's share is the same. The share can be lower without the
+sweep: a retired word that no rule placed, and that a swept function
+happened to cover, loses the reader's credit. No word that a rule placed
+does. Code that first runs on another route is then outside the map
+unless a call in mapped code names it.
+
+It serves gate A1 of the
+[native builds proposal](../../docs/audits/2026-12-22-native-builds-proposal.md)
+and [#1890](https://github.com/boburning/pinch64/issues/1890). It works
+from retire records alone, before the bus log of that issue exists.
+
+- **Place.** A retired instruction is a pair of PC and word. The tool
+  looks for the image offset where a run of retired pairs lies. Code that
+  a game copied from the cartridge to RAM is found this way, and two
+  overlays that ran at one address become two sections. All code placed
+  at one offset is one section.
+  - A word that the image holds at most 8 times is an anchor. A run goes
+    on over gaps of up to 0x10000 bytes with nothing retired, and ends
+    after 8 retired words in a row that the image lacks.
+  - A placement needs three different anchors among at least eight words
+    that the image holds, and the image must hold nine in ten of the
+    retired words between the first and the last anchor.
+  - A shorter run needs one anchor and at least three words, with no
+    retired word beside it that the image lacks. `weak_placements` counts
+    these. A section with only such runs is not swept, takes no start
+    from a call outside its retired words, and no function in it goes
+    more than 64 bytes past them.
+  - Words before the first anchor and after the last are any section's,
+    so they are left out. A row of them next to an anchor stays, where no
+    other word ran at their addresses: a function's first words are such.
+  - Afterwards a word that ran alone at its address joins a section whose
+    placed words span it when the image holds it there. A relocated word
+    joins the section of a placed word within 0x20 bytes.
+  - A word that differs from the image only in the field of an
+    `R_MIPS_26`, `R_MIPS_HI16` or `R_MIPS_LO16` relocation, on an
+    instruction that carries that field, is placed with that relocation.
+    An `R_MIPS_LO16` also needs a `lui` of its base register among the
+    eight image words before it, so a stack offset or a constant that
+    differs is no relocation. `target_vram` is the address that the
+    retired words form: for an address half, with the nearest other half
+    on the same register within eight instructions, or else the half
+    alone, which means nothing to N64Recomp.
+- **Start.** Each start has a `basis`:
+  - `call`: a recorded call target that was placed. Provenance `observed`.
+  - `call_in_code`: the target of a `jal` or linking branch in mapped
+    code, when the code there has no reserved word. The target belongs to
+    the section whose retired words span it, or else to the caller's
+    section when it lies within 0x40000 bytes of them.
+  - `retired`: the first word of retired code that no function holds. It
+    goes when a function with another basis comes to hold it.
+  - `after_function`: found by the sweep below.
+- **Extend.** A function is the code that control flow reaches from its
+  start, up to the next start or 0x40000 bytes, as one range. `j` and a
+  branch that always goes stay inside when the target is inside. A call
+  followed by `addiu sp, sp, -N` ends the function, since such a call does
+  not return. A path ends at a reserved word that did not retire, and
+  after 64 bytes of zero words that did not retire. A word that retired
+  is code whatever its encoding.
+  - For a function that jumps through a register, three or more words in
+    a row, near the section in the image, that are addresses of
+    instructions after its start and before the next start that is no
+    sweep's are its jump table. An address whose word is
+    `addiu sp, sp, -N` or a reserved word is in no table. A start that a
+    sweep gave at or before the last such target is dropped and not
+    swept again.
+  - Retired code after such a function, before the next start, joins it.
+- **Sweep.** Unmapped code between two functions of a section is cut into
+  functions: each starts at the first word that is not zero and must reach
+  an end without a reserved word. After a failure the sweep goes on at the
+  word after the next `jr ra` and its slot. After the last function it
+  stops at the first failure, or after 64 bytes of zero words. Before the
+  first, it looks back over at most 0x40000 bytes of valid words and
+  keeps only an unbroken row of functions up to it. After the last it
+  looks at most 0x40000 bytes ahead. No sweep crosses image offset
+  0x1000, where a cartridge's program begins.
+  - A block with a jump or branch into the middle of a function of the
+    section starts no function, since a function is entered at its first
+    word. When that function is the one before the block in its gap,
+    with only zero words between them, the block joins it: a compiler
+    may put a block of a function after its return. Otherwise the block
+    is in no function. Before the first function such a block also ends
+    the row: only the functions after it stand.
+  - Some compilers leave a second `jr ra` and `nop` after a function's
+    own, which nothing reaches. Take the functions of a section that a
+    call gave, that do more than return and that end in `jr ra` and
+    `nop`. The section shows the habit when there are at least 20 of
+    them and at least 1 in 20 is followed by a `jr ra` and `nop` that
+    did not run and that no call gave as a start. From then on, a `jr ra` and `nop` right
+    after a `jr ra` and `nop` starts no function, and the one after it
+    may. When the habit shows only after a sweep, that section's swept
+    starts are dropped and it is swept again. Once seen it stays.
+
+`provenance` is `observed` for `call` and `inferred` for the rest. The
+tool marks no function `validated`: it has no check for that. Both keys
+are extra members of a function's table. N64Recomp's
+`Context::from_symbol_file` at the commit named above reads `name`,
+`vram` and `size` and ignores other members. A section's `vram` is where
+the code ran, not where a relocatable overlay was linked.
+
+The output is one JSON object, `pinch64-map-build` version 2, of counts:
+the records and their retirements, pairs `retired`, `anchored` (placed by
+the rules above) and `relocated`, sections, and functions by basis with
+their bytes and smallest and median size. `own_records` is the share of
+the same records inside the map by the reader's rules. It says how much
+of what was seen is mapped. It is no measure of another run.
+`inside_masked` is the part that retired through a relocation, which
+this tool listed itself, and `share_exact` is the share without it, as
+the reader prints them. `inside_unplaced` is the part that no rule above placed: a common
+word that the image also holds where a function of the map lies. A large
+value means the map is credited for code it does not describe. `settled`
+is `false` when the build stopped after 200 rounds of sweeping with more
+to find. `swept` is `false` with `--no-sweep`.
+
+Known limits:
+
+- **Compressed code is not mapped.** `absent_from_image` counts the
+  retired pairs, and their retirements, whose word the image holds
+  nowhere and that were not placed. When nothing can be placed the tool
+  writes no map. `--derived-image` maps an image that is not the
+  cartridge the records name, such as a decompressed one. The output then
+  says `"image": "derived, unverified"`. Nothing checks how it was derived.
+- **Relocations are only those that retired.** In a section that a loader
+  relocated, a `jal` that did not run may hold an unlinked target. The
+  tool starts a function from one only when the target lies among that
+  section's own retired words. An instruction that first runs on another
+  route has no relocation in the map, and the reader then counts it as
+  `other_bytes`.
+- **A relocation is a claim of the map.** The reader trusts it. A second
+  build of the same code that differs only in jump targets and in address
+  halves after a `lui` is placed on the first, with relocations.
+- **A call target of another overlay starts no function.** Two overlays
+  that ran at one address are two sections. A retired call into one
+  starts a function there only. The builder whose summary was version 1
+  also started one, `call_elsewhere`, in the other, for a reader that
+  excluded by address. Where the other section holds the same
+  instruction at the target, or one that differs only in a field that a
+  relocation could cover, the reader excludes its function there. The
+  builder puts no start in the middle of that function to prevent it,
+  so its retirements are lost to the share: the summary's `excluded`
+  counts them. Version 1's `own_records` excluded by address.
+- **A function that only returns, after a second return, is lost** when
+  it follows a function that has no second return in a section whose
+  compiler leaves them: the sweep then takes the function for the
+  second return and the second return for the function.
+- **A sweep cannot tell where a section's code ends** when other code
+  follows it in the image. Its functions past that end are code of the
+  image at addresses where it did not run. They are starts that no key
+  has. They take credit when the same words retire there, which common
+  words such as `nop` can: `inside_unplaced` counts that.
+- **A function with holes is one range.** A start in a hole, such as a
+  case that only a two-entry jump table names, becomes an
+  `after_function` start.
+- **Evidence of the rules.** They were tuned on the pinned libdragon
+  fixtures, whose compiler is newer than those of commercial games. The
+  rules for a second return, for a block that jumps into a function and
+  for functions that never ran came later, from the shapes of the starts
+  in maps of commercial games. No key was read for them.
+
+The public controls are in
+[`cartridge_run/retire.rs`](../../crates/pinch64-headless/tests/cartridge_run/retire.rs).
+One maps the authored overlay guest from its record and expects the
+functions that its listing gives. The other maps the pinned
+[libdragon crash](../../crates/pinch64-headless/tests/fixtures/libdragon-crash/README.md)
+cartridge with its ELF as a derived image, and checks the starts against
+the ELF's symbol table. The tool reads the ELF as image words and
+interprets none of it. In the key's range of addresses at most 5% of the
+reported starts may be absent from the key, as in gate A1, and at least
+90% of its functions must be found. Starts outside that range, at the
+vectors and the assembly entry code, are not compared.
+
+### Check a code map against a decompilation key
+
+`map_key.py` compares the function starts of a code map with a key: a list
+of the functions that a decompilation of the same game names. It reads the
+map, the image that the map's `rom` offsets refer to and the key, and
+prints counts.
+
+```sh
+python3 -I tools/bench/map_key.py MAP.toml IMAGE.z64 KEY.json
+```
+
+It serves the second half of gate A1 of the
+[native builds proposal](../../docs/audits/2026-12-22-native-builds-proposal.md):
+on a keyed game at most 5% of the reported function starts are absent
+from the key, and no library function has a wrong name. Recall and
+unknown names are reported and not gated.
+
+A key is one JSON object:
+
+```json
+{"format": "pinch64-map-key", "version": 1, "functions": [
+  {"vram": 2147487744, "words": ["27bdffe8", "afbf0014"]},
+  {"vram": 2147487744, "words": ["3c028001"], "name": "NAME", "library": true}]}
+```
+
+- `vram` is the address where the function runs: an integer, word aligned.
+- `words` holds the function's first instruction words as the key's own
+  build has them. Each is eight lowercase hexadecimal digits. There are
+  at most eight, and there may be none.
+- `name` is optional text. `library` is optional and `false` when left
+  out. Mark the functions of the system library `true`.
+- A `name` that is given is not empty, and no word lies past the last
+  address.
+- Entries ascend by `vram`, and at one `vram` by their words, compared
+  word by word as numbers. An entry whose words begin another's comes
+  first. Two entries with one `vram` and the same words are
+  refused. So are other members, in an entry or beside `functions`, and a
+  key without a function.
+
+Some games load modules at an address that they choose as they run, and
+rewrite the fields that depend on it. A key cannot give such a function
+a `vram`. Version 2 of the key lists these modules beside `functions`.
+A version 1 key is read as before.
+
+```json
+{"format": "pinch64-map-key", "version": 2, "functions": [],
+ "modules": [{"functions": [
+   {"offset": 0, "words": ["27bdffe8", "0c000000", "3c040000"],
+    "fields": ["", "R_MIPS_26", "R_MIPS_HI16"]},
+   {"offset": 64, "words": ["8c820000"], "fields": ["R_MIPS_LO16"],
+    "name": "NAME", "library": true}]}]}
+```
+
+- A version 2 key has `functions`, `modules` or both, and at least one
+  function in all. `functions` is as in version 1.
+- A module is an object with `functions` only. It has no name. The order
+  of the modules means nothing.
+- `offset` is the function's distance in bytes from the base of its
+  module: an integer, word aligned. The functions of a module ascend by
+  `offset`, and no two have one offset.
+- `words` holds one to eight words, as the module's own build has them.
+- `fields` has one entry for each word: `R_MIPS_26`, `R_MIPS_HI16` or
+  `R_MIPS_LO16` when the module's own relocation table lists that type
+  on the word, and `""` when it lists none. `R_MIPS_32` is refused: it
+  rewrites a whole word, which is data.
+- `name` and `library` are as in `functions`.
+
+These rules are interpretations of the gate. On December 25, 2026 its
+owner accepted that starts are compared by place, that every start
+counts and that the figures per kind are reported and not gated, as
+[recorded on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8066820295).
+On the same day the owner accepted the module rule below, with a repeat
+counted once, as
+[recorded on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8072375844).
+The other rules are this tool's:
+
+- **Place.** A start is compared by its place and not by its address
+  alone. A reported start at an address is present in the key when the
+  key has a function at that address and the image holds each of that
+  function's words at `rom + (address - section vram)` and after. Two
+  overlays that run at one address are two key functions with different
+  words, and two starts in two sections of the map.
+- **Relocations.** A relocation that the map lists at one of those words
+  lets the field it rewrites differ. The rule is
+  [the reader's](#measure-the-share-of-a-run-inside-a-code-map): the same
+  three types on the same instruction kinds, and no credit under
+  `R_MIPS_32`. `through_relocation` counts the starts that are present
+  only so.
+- **Address only.** A key function without words matches every start at
+  its address. `by_address_only` counts the starts that only such a
+  function matches. They are present.
+- **Every start counts.** Each function of the map is one reported start,
+  whatever it came from, and the gated share counts them all, but for
+  the repeats of the module rule. `counted` is the reported starts less
+  those repeats. It equals `reported` when the key lists no module.
+  `absent_share` is the absent starts over the counted ones, as an exact
+  fraction and as a percentage rounded down. The verdict passes when it
+  is at most `--threshold` (default 5), compared exactly.
+- **Kinds.** Where the map states a `basis` for its functions, as
+  [the builder](#build-a-code-map-from-retire-records) does, `kinds`
+  gives the same figures for each basis, `reported` and `counted`
+  included, and `unstated` for functions without one. A share is `null`
+  where no start is counted. `without_call_elsewhere` gives it without the
+  `call_elsewhere` starts. Only maps of the builder's version 1 carry
+  them: they served the reader's older rule and are in the middle of
+  functions. Both are reported and not gated. Both are `null` when no
+  function states a basis.
+- **Recall.** A key function is found when some reported start matches
+  it. One with words is not found by a start that holds other words at
+  its address. `key` gives the count and the share. It is not gated.
+- **Names.** Only key functions marked `library` that have a name are
+  compared. Each is compared with the name of every start that matches
+  it. A name of the form `func_XXXXXXXX_XXXXXXXX`, which the builder
+  writes, says nothing. The function is `wrong` when a start has another
+  name, `right` when a start has its name and none has another, `unknown`
+  when the starts have only builder names, and `not_reported` when no
+  start matches. Any `wrong` fails the verdict at every threshold.
+- **Modules.** Not accepted by the owner. A start that no entry of
+  `functions` matches is compared with the modules:
+  - The start *fits* a module function when the image holds each of the
+    function's words at the start. A word with a field may differ in the
+    bits that its relocation rewrites, by
+    [the reader's](#measure-the-share-of-a-run-inside-a-code-map) masks
+    and on the instruction kinds that carry the field. On another
+    instruction the word must be equal. The fields come from the key.
+    A relocation of the map excuses nothing here.
+  - A fit puts the base of the module at the start's address less the
+    function's `offset`.
+  - The module is *placed* at that base when the image holds every
+    function of the module at its offset from the base, read at the
+    image offset of the start's section. The map need not list the
+    other functions.
+  - A module is placed nowhere unless its functions have together at
+    least four different words that are compared whole and are not
+    zero. A word that is given again, a `nop` and padding say nothing
+    more about the place. Nor is it placed at a base below address 0, or
+    where its last word would pass the last address.
+  - The start is present when it fits a function of a module that is
+    placed so. A start that fits only where no module is placed is
+    absent, and `fit_unsupported` counts it.
+  - **One function, one count.** A module that ran at two addresses is
+    once in the image, and an honest map lists its functions at both.
+    The same function at two addresses is one function start. So a
+    start is a *repeat* when it fits a module function, where a module
+    is placed or not, and a start is already present at its image
+    offset, `rom + (address - section vram)`. A repeat is neither
+    present nor absent. It is in `reported` and not in `counted`, so it
+    changes no share, and `repeated` counts it. The address of a module
+    is free, so without this rule a map could list the bytes of one
+    placed module at many addresses and thin out its absent starts:
+    with it such sections add nothing.
+  - Of the starts at one image offset that fit a function of a module
+    placed there, the one at the lowest address is present. Two starts
+    at one offset and one address are refused, so there is one such
+    start. No start is present through a module at an offset where an
+    entry of `functions` matches a start. The order of the sections of
+    the map and of their functions changes nothing in the output. The
+    same bytes fit the same functions, so every other start at an
+    offset where one is present through a module is a repeat. At an
+    offset where an entry of `functions` matched, a start that fits no
+    module function is absent as before.
+
+  A module function is found when a start is present through it. A
+  start that an entry of `functions` matches is not compared with the
+  modules. A start at the address of an entry whose words the image does
+  not hold there is.
+
+  A module function's name is compared as the name of an entry of
+  `functions` is, and counts in `library_names`. A start that is present
+  through more than one function may have the name of any of them: its
+  name is taken for a function when it is that function's name, or when
+  it is the name of none of them. So a start that one of two equal
+  functions names right makes that one `right` and not the other
+  `wrong`. A repeat gives its name to the functions that the start
+  present at its image offset is present through, so that every start
+  at the offset is compared, as every start that matches an entry of
+  `functions` is: one of them under another name makes the function
+  `wrong`, whatever the others say. A repeat at an offset where an
+  entry of `functions` matched, and an absent start, give their names
+  to no function.
+
+The output is one JSON object, `pinch64-map-key-check` version 2:
+`verdict`, `threshold_percent`, `reported`, `counted`, `absent`,
+`absent_share`, `absent_share_percent`, `by_address_only`,
+`through_relocation`, `kinds`,
+`without_call_elsewhere`, `key`, `library_names` and `modules`. A start
+is absent when it is present neither by `functions` nor in a placed
+module. `key` counts the entries of `functions` only, and its `recall`
+is `null` when there is none. `--list N` (off by
+default) adds `lowest_absent`: the N lowest absent starts as guest
+addresses. Exit status is 0 for pass, 1 for fail and 2 for usage or an
+input that cannot be checked.
+
+`modules` is `null` when the key lists no module. Version 1 of the
+output did not have it, and nothing else changed for such a key. No
+figure in it is gated:
+
+| Member | Count |
+| --- | --- |
+| `modules` | Modules in the key |
+| `unplaceable` | Modules with fewer than four different words that are compared whole and are not zero. They are placed nowhere |
+| `placements` | Places where a module is placed and a start is present through it: a module, a base and a section's image offset |
+| `placed` | Modules with at least one such place |
+| `starts` | Starts present through a module |
+| `fit_unsupported` | Starts that fit a module function only where no module is placed. They are absent |
+| `repeated` | Starts that fit a module function at an image offset where another start is present. They are not counted |
+| `ambiguous` | Starts present through more than one function of placed modules |
+| `functions`, `found`, `recall`, `recall_percent` | Module functions in the key, those found, and their share |
+
+Known limits:
+
+- **A key is as good as the decompilation it came from.** A function
+  that the decompilation lacks is absent here though the game has it. A
+  key of another revision of the game matches by chance.
+- **The tool makes no key** and verifies none. Whoever holds a
+  decompilation writes the key from its symbols and its built image.
+- **A short map looks good.** A map that lists few starts, or large
+  functions, has few starts to be absent. The gate's wording allows
+  that. Only `recall`, which is not gated, shows it.
+- **A section without `rom` has no words.** A start there is present
+  only through a key function without words.
+- **Key words are compared past the function's end**, and past its
+  section's, in the image. Only relocations of the start's own section
+  apply to them.
+- **Few words say little.** A key function without words cannot tell
+  overlays apart, and a library function without words is compared with
+  the name of every start at its address. Short or common first words
+  match other code at the same address.
+- **A relocation is a claim of the map.** The check trusts it, as the
+  reader does.
+- **The words alone say where a module is.** Two modules with the same
+  functions cannot be told apart: each start in them is `ambiguous`, and
+  each of the two functions counts as found and takes the start's name.
+  A copy of a whole module's functions in other code is placed too. The
+  floor of four different words is this tool's choice. It keeps a module
+  of short stubs or padding from being placed at every such stub.
+- **Placements of one module may overlap.** A module whose functions
+  repeat is placed at each base where the image holds all of them, also
+  where two such bases share bytes. Each start still counts once.
+- **The lowest address decides which start is counted** at an image
+  offset, and so the basis under which the function is counted. It does
+  not decide the names: those of every start at the offset are compared.
+  That choice is this tool's.
+- **A function without words is present in every section** that the map
+  lists at its address, with any `rom`. The rule of one count for each
+  image offset covers modules only. `by_address_only` counts these
+  starts.
+- **A start in a module that the key lacks is absent**, as is a start
+  in a module whose image differs from the key's build in one function.
+- **A module is read from one section's bytes.** Its functions are read
+  at the image offset of the start's section, also past that section's
+  end. A module that the map splits over sections with different
+  offsets is not placed.
+- **A field is a claim of the key.** A field that the module's table
+  does not have lets other code fit.
+- **A module function that no start reaches is not found**, though the
+  image holds it. Only `recall` shows it.
+- **A name is compared only from the key's side.** A start that carries a
+  library function's name at a place where the key has another function
+  is not counted.
+- **Sizes are not compared.** The check is of starts.
+- Two functions of the map at one place, a section's image offset and an
+  address, are refused: one start would count twice. A `basis` that the
+  builder does not write is refused.
+- The image is read big-endian (z64). A byte-swapped or little-endian
+  cartridge image is refused. Nothing binds the image to the map or to
+  the key.
+
+Keys are private and stay out of Git, as do the map, the image and the
+output of a private game. The output holds counts and no name. Messages
+never repeat a path, a section name or a function name. `lowest_absent`
+names guest addresses. Report only authorized counts.
+
+The public control is `test_map_key.py`, on authored images with
+hand-counted expectations. One case checks a map that the builder made.
+
+### Explore a cartridge from snapshots
+
+`explore.py` makes the retire records that `map_build.py` reads, without a
+route. It serves [#1894](https://github.com/boburning/pinch64/issues/1894):
+try inputs from snapshots, keep the inputs that reach unseen code and
+repeat from there.
+
+```sh
+python3 -I tools/bench/explore.py script --out "$work/start.script" --fields 3000 \
+  2400:1:1:1000 2480:33:10:8000
+python3 -I tools/bench/explore.py run --binary target/release/pinch64 --work "$work/x" \
+  --seed 1 --rounds 60 --fields 600 --keep 50 \
+  --start-fields 3000 --start-script "$work/start.script" IMAGE.z64
+python3 -I tools/bench/map_build.py --out "$work/MAP.toml" IMAGE.z64 "$work"/x/nodes/*/retire.json
+python3 -I tools/bench/explore.py image --binary target/release/pinch64 --work "$work/x" \
+  --out "$work/DERIVED.z64" IMAGE.z64
+```
+
+- **`run`** plays a start segment of `--start-fields` fields from boot,
+  with `--start-script` as its input or with the controller at rest. Then,
+  `--rounds` times, it tries `--tries` segments of `--fields` fields. Each
+  starts at the snapshot that a kept segment left before its last field,
+  and records what retires from there. A segment is kept when its record
+  holds at least `--keep` pairs of PC and word that no kept record held.
+  `--last N` starts only from the N latest snapshots.
+- **The generator knows no game.** A segment has one of four styles,
+  drawn from the seed: `mash` (twice as likely as `walk` or `idle`) is
+  short presses of START, A, both or B with pauses; `play` (three times
+  as likely) holds a random set of buttons and one of nine stick
+  positions for 4 to 90 fields; `walk` is `play` without START, the pad
+  and L; `idle` holds nothing. A snapshot is drawn more often when it
+  found more, was tried less and came later.
+- **`script`** writes a start script for what a game's menus need: each
+  `FIRST:EVERY:COUNT:BUTTONS` is `COUNT` presses of the hexadecimal
+  `BUTTONS`, `EVERY` fields apart from field `FIRST`, held for `--hold`
+  fields (default 3). Which presses a game needs is the caller's
+  knowledge of that game and goes in the recipe, not in this tool.
+- **`image`** runs one field past each kept snapshot with
+  `--memory-out`, picks the dump that holds the most retired pairs at
+  their RDRAM addresses, then the one that adds most, until a dump adds
+  fewer than `--min-gain` pairs (default 40) or `--max-dumps` (default
+  10) are picked, and joins them to the cartridge in the order of their
+  segments, as [`derived_image.py`](#derive-an-image-from-guest-memory)
+  does. `--expansion-pak` dumps 8 MiB.
+- **Everything follows from the image, the build, the options and the
+  seed.** The work directory must be new. `run` prints its manifest and
+  writes it to `manifest.json`: the options, and for each kept segment
+  its parent, style, fields, new pairs and the SHA-256 of its whole input
+  script and of its retire record. `image` prints the layout of
+  `derived_image.py` with each part's segment and field count. A second
+  party who runs the same commands compares those digests. Python's
+  `random` module supplies the draws. Python promises the same values
+  across versions only for `random()`, not for `choice` and `choices`,
+  which this tool also uses. The manifest therefore records the Python
+  version in `python`, and a recipe states it. The pinned draws of
+  `test_explore.py` show whether another version draws the same.
+- A kept segment's files are `nodes/NNNN/input.script` (the whole input
+  from boot), `retire.json`, `state` and, after `image`,
+  `memory-400000.bin` (`memory-800000.bin` with `--expansion-pak`). A
+  record from a snapshot equals the one a run from boot writes with the
+  same script, `--fields` and `--retire-from`, and so does the memory.
+  `image` refuses a work directory whose launch options, scripts or
+  retire records are not the manifest's, and makes every dump again
+  from its snapshot, whatever an earlier call left. It cannot check a
+  snapshot: the scorer's own run from boot is the check of a dump.
+- **A change to the draws changes every recipe.** `test_explore.py` pins
+  the generator's output for three seeds. An edit that fails it needs a
+  new `version`.
+
+Limits:
+
+- **It finds what random input finds.** Code behind a puzzle, a long
+  walk or a menu that the start script does not pass stays unseen. The
+  manifest says how many pairs each segment added, which shows when a
+  run has stopped finding code.
+- **Runs are in sequence.** `--tries` adds segments to a round, not
+  processes. Run one process for each game.
+- **Shown on one kind of host.** Equal digests on a second host with
+  another renderer are not shown; a dump of a rendered run includes what
+  the renderer wrote back.
+- **The manifest names no build.** A recipe has to state the commit and
+  features of `pinch64`. Environment variables that change how `pinch64`
+  runs reach it unchanged.
+- **One failed run ends the exploration** with no manifest, and it does
+  not resume. Past 9,999 kept segments the directory names no longer sort
+  in order.
+- Retired code outside KSEG0 and KSEG1 of RDRAM is not counted by `image`.
+- Output and work files of a private game are private.
+
+The public controls are in
+[`cartridge_run/retire.rs`](../../crates/pinch64-headless/tests/cartridge_run/retire.rs).
+`the_explorer_replays_from_its_seed_and_from_boot` uses the authored
+overlay guest: two runs with one seed agree to the byte, and the derived
+image's part has the digest that `cartridge run --memory` reports from
+boot. `kept_segments_from_snapshots_replay_from_boot` uses the pinned
+libdragon crash cartridge, whose inspector reads the controller: every
+kept segment, two snapshots deep, is played again from boot by a plain
+run, and its retire record and memory are the explorer's byte for byte.
+
+### Derive an image from guest memory
+
+A code map gives each function an offset in an image. A game that holds
+its code compressed, or relocates it when it loads it, runs words that the
+cartridge image lacks. Guest memory holds them once the game has loaded
+them. `cartridge run --memory-out` writes a range of guest memory after a
+run's last request ([TESTING.md](../../docs/TESTING.md)), and
+`derived_image.py` joins such dumps to the cartridge image.
+
+```sh
+target/release/pinch64 cartridge run --render --fields 3000 --input "$work/a.script" \
+  --memory 0:0x400000 --memory-out "$work/ram-a.bin" IMAGE.z64
+python3 -I tools/bench/derived_image.py --out "$work/DERIVED.z64" IMAGE.z64 "$work/ram-a.bin"
+```
+
+The derived image is the cartridge image's bytes as given, then each dump
+in the order given, with no padding. For a dump of RDRAM from address 0,
+the word at KSEG0 address `A` is at `offset + A - 0x80000000`. Use
+`0:0x800000` with `--expansion-pak`.
+
+The output is one JSON object, `pinch64-derived-image` version 1: the
+offset, byte count and SHA-256 of the cartridge and of each part, and the
+byte count and SHA-256 of the whole. It names no path.
+
+- **The recipe is the evidence.** The same build, image, launch options,
+  input and request count give the same dump. A second party rebuilds the
+  image from those and compares the digests. This tool checks nothing:
+  [`map_share.py`](#measure-the-share-of-a-run-inside-a-code-map) still
+  marks such an image `derived, unverified`.
+- **A dump holds what was loaded at its moment.** Code that a later scene
+  loads is in another dump or in none. Several dumps of one game overlap
+  where code stays in place.
+- **Dirty data-cache lines are not in a dump**, as with `--memory`. Code
+  that a game has just stored and not yet written back is missing, and
+  an instruction-cache line may still hold words that RDRAM has lost.
+- The whole may not exceed 64 MiB, the readers' limit.
+
+A dump and a derived image of a private game are private.
 
 ### Recover capacity after instruction changes
 
