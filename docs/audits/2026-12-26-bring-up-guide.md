@@ -35,7 +35,7 @@ decides. This is the short form for one game.
 |---|---|---|
 | A1, code map | At least 95% of retired instructions inside mapped functions, on the scoring route and on the coverage script. On a keyed game, at most 5% of reported starts absent from the key and no wrong library name | Each of five games |
 | A2, native build | The scoring route passes on the base runtime against the exact machine (actions, audio, save). Every replay checkpoint matches. At least 95% of instructions ran compiled. The live run ends in the interpreted run's state | Three of five, one unkeyed |
-| A3, visible gain | A slowed span within 5% of the steady rate, or a doubled frame rate, with the scoring route still passing under the same setting | Slowdown: two games. Rate raised: one game |
+| A3, visible gain | A slowed span within 5% of the steady rate, or at least twice the frame rate with a named guest event recurring within 1% of its interval. Either way the scoring route still passes under the same setting, and no frame is generated or interpolated | Slowdown: two games. Rate raised: one game |
 | A4, cost | Median at most 12 agent session hours a game, and the fifth game cheaper than the first | The five games |
 
 A game is done when its scoring route, coverage script, steady rate, map,
@@ -65,13 +65,17 @@ cost is logged and its raw outputs are kept.
 
 ## 3. The clock
 
-- A game's cost is every hour of agent session wall time spent on it in any
-  role: routes, coverage script, scene routes, map, native trial, setting
-  and reruns after a failure.
+- A game's cost is every hour of agent session wall time spent bringing it
+  up, in any role: routes, coverage script, scene routes, map, native trial,
+  setting and reruns after a failure.
 - Each session logs start and stop by clock time whenever it starts, stops
   or switches game. Do not estimate later.
-- Shared tool work, answer keys and scoring runs are logged apart. A change
-  to this guide is shared tool work. Note which game prompted it.
+- Shared tool work is logged apart, as the gate says. A change to this guide
+  is shared tool work. Note which game prompted it.
+- Making an answer key and the scoring runs are logged apart too, per game,
+  and reported beside the gated figure. The owner agreed to this rule for the
+  second round, as
+  [clarified on #1891](https://github.com/boburning/pinch64/issues/1891#issuecomment-8094314789).
 - Also log per game: emulator wall time, process count, manual facts and
   patches, and what was slow. Total CI minutes for the round.
 - Work in the frozen order, one game at a time. Start no work on the next
@@ -193,18 +197,21 @@ actions still match. It refuses interlaced pictures.
 See [frame flips](../../tools/bench/README.md#count-frame-flips-between-actions).
 
 The steady rate is the most common count of frames per guest second in play
-on the scoring route (`mode`). Look at the histogram. If the route is mostly
-menus or standing still, or `mode` is `null`, it cannot show the rate. Then
-freeze a **steady interval**: two further marks outside the span, in a
-stretch of continuous play in the scene route's clip, with the reason.
+on the scoring route (`mode`). Look at the histogram. The gate lets a scene
+with another target rate freeze its own **steady interval**: two further
+marks outside the span, with the reason. In round one the owner also accepted
+an interval for a game whose scoring route was mostly menus and still
+screens, so that it could not show the rate, as
+[recorded on #1893](https://github.com/boburning/pinch64/issues/1893#issuecomment-8092889399).
+Put the marks in a stretch of continuous play in the scene route's clip.
 Choose it from exact-machine runs alone, and freeze it before any kit run.
 
 Find a slowed span:
 
 - Look first in play on the scoring route. A route is usually calm, and
   loads and menus do not count.
-- Then run with no input for a long attract sequence (more than 20,000
-  requests in round one). A save with scripted input is another source.
+- Then run with no input through a long attract sequence. A save with
+  scripted input is another source.
   A saved state is not: another build refuses it.
 - Floors on the exact machine: at least 3 guest seconds, at least 9 in 10
   flips to a different picture, at least 15% under the steady rate.
@@ -248,10 +255,13 @@ it.
 python3 -I tools/bench/explore.py image --binary $EXACT --work $WORK/x \
   --out $WORK/DERIVED.z64 $IMAGE
 python3 -I tools/bench/map_build.py --no-sweep --derived-image \
-  --out $WORK/MAP.toml $WORK/DERIVED.z64 $WORK/x/nodes/*/retire.json
+  --out $WORK/MAP.derived.toml $WORK/DERIVED.z64 $WORK/x/nodes/*/retire.json
 ```
 
-Add `--expansion-pak` for a game that uses it. Details:
+The builder refuses an output file that exists, so the second map has its
+own name. For a game that uses the Expansion Pak, give `--expansion-pak` to
+both `explore.py run` and `explore.py image`: the image step refuses a run
+made with other launch options. Details:
 [derived images](../../tools/bench/README.md#derive-an-image-from-guest-memory).
 
 - Use `--no-sweep`. Swept starts are guesses about code that did not run and
@@ -288,9 +298,10 @@ The [save check](../../tools/bench/README.md#check-a-save-made-in-play):
 1. Base run of the route with `--route-script-out play.script` gives
    `play.json`. Use `--no-vi-gamma-dither` on all five runs if the game
    dithers.
-2. Base runs with `--input play.script` through two actions that bracket the
-   save: `--fields` is each action's `request` plus 1. They give
-   `before.json` and `after.json`.
+2. Base runs with `--render --format json --input play.script` through two
+   actions that bracket the save: `--fields` is each action's `request` plus
+   1, and each has its own `--save-out`. They give `before.json` and
+   `after.json` and the two saves that step 3 boots.
 3. Exact cold boots of `return.route` (one mark, no wait) with each save and
    `--input-digest` give `control.json` and `reload.json`. The control is
    **meant** to exit 1 with `mark_missed`. The reload exits 0.
@@ -352,7 +363,9 @@ Skip if 4.2 froze no slowed span. Say so.
 
 Run the scene route on `$EXACT` and on `$BASE` at defaults. Then try these
 on `$BASE` in order. Each run is
-`--render --format json --vi-memory 1 --picture-stats --route scene.route`.
+`--render --format json --fields N --vi-memory 1 --picture-stats --route scene.route`,
+with `--no-vi-gamma-dither` where 4.2 needed it and the save option if the
+scene uses one.
 
 1. RSP at 1.
 2. RSP at 1 with drawing at 50.
@@ -385,7 +398,9 @@ python3 -I tools/bench/route_compare.py --earlier --align play exact.json kit.js
 - Repeat audio and save under the setting.
 - Run `native_trial.py` with the setting's options on the scene route and on
   the scoring route. It takes no setting from the environment. Check
-  `flat_contract` in its output. Run `route_frames.py` on the work
+  `flat_contract` in its output. On the scene route, put `--vi-memory 1` (and
+  `--no-vi-gamma-dither` where used) among the run options after `--`: the
+  tool adds only `--format json`, and the frame reader needs the VI probe. Run `route_frames.py` on the work
   directory's `interpreted.json` and `compiled.json`: they must agree.
 - Compare pictures of exact and kit runs at the start, middle and end of the
   span, then have an independent agent review them.
@@ -410,10 +425,13 @@ python3 -I tools/bench/map_key.py MAP.toml $IMAGE KEY.json      # keyed game onl
 
 - For a map over a derived image, give `map_share.py` `--derived-image` and
   that image. It reports `derived, unverified`: your rebuild is the check.
+  Give `map_key.py` the derived image too, in place of `$IMAGE`: it needs the
+  image the map's offsets refer to, and takes no flag for it.
 - The owner accepted the exact machine's records for A1. See
   [the owner's answers](2026-12-22-native-builds-proposal.md#owners-answers-so-far).
 - Report which coverage events the run reached.
-- Exit status: 0 pass, 1 fail, 2 unusable input, 3 unscored.
+- Exit status: 0 pass, 1 fail, 2 unusable input. `map_share.py` also has 3,
+  unscored.
 - A2 and A3 come from 4.4 and 4.5, all at one commit.
 
 Done: each gate has a verdict and a saved report.
