@@ -1184,13 +1184,14 @@ name another card than the one it would get. Then choose the Pak for that
 controller in **Game setup…** on Home and open the game. Pause it, open **Game
 setup…** and choose **Repair this game's setup…**, which asks first. The game
 then follows the profile from its next launch, and you can save choices for it
-again. If it used a numbered card, choose that card again, or the game may not
-find its progress. For the card with the same number as its controller, choose
-**Controller Pak** here. For another one, [insert that
-card](#change-a-pak-during-play) and save the choice. The old file stays in the
-profile under a name that ends in `unusable`, with a number if there is an
-earlier one. Saves and cards stay as they are. A newer version doesn't look for
-the file there, so update Pinch64 instead if you want to keep the choices.
+again. If it used a Controller Pak, choose that card again, or the game may not
+find its progress. Choose **Auto** for the game's own card, or **Controller
+Pak** for the card with the same number as its controller. For another one,
+[insert that card](#change-a-pak-during-play) and save the choice. The old file
+stays in the profile under a name that ends in `unusable`, with a number if
+there is an earlier one. Saves and cards stay as they are. A newer version
+doesn't look for the file there, so update Pinch64 instead if you want to keep
+the choices.
 
 Use **Open paused…** on Home in Game setup to inspect the hardware before
 the game runs. **Open buffered…** starts paused and skips the EEPROM

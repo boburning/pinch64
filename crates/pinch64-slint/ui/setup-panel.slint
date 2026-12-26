@@ -308,8 +308,8 @@ export component SetupPanel inherits FocusScope {
     private property <string> unavailable: root.setup.fault == SetupFault.damaged ? @tr("This game’s saved connections and Paks are damaged. Repair them to change the ones below.")
         : root.setup.fault == SetupFault.newer ? @tr("A newer version of Pinch64 saved this game’s connections and Paks. Repair them to change the ones below.")
         : @tr("Couldn’t read the settings for this game. Check the profile folder before editing.");
-    private property <string> repaired-effect: @tr("This game follows the profile, or your choices on Home while this window is open. If it used a numbered card, choose that card again: Controller Pak here if the numbers of the card and controller match, or else Paks….");
-    private property <string> repair-effect: @tr("If it used a numbered card, choose that card again or it may not find its progress. The file stays in the profile folder under another name. Saves and cards don’t change.");
+    private property <string> repaired-effect: @tr("This game follows the profile, or your choices on Home while this window is open. If it used a Controller Pak, choose that card again: Auto for the game’s own card, Controller Pak for the card with the controller’s number, or insert another one in Paks… and save the choice.");
+    private property <string> repair-effect: @tr("If it used a Controller Pak, choose that card again or it may not find its progress. The file stays in the profile folder under another name. Saves and cards don’t change.");
     private property <bool> can-start: root.setup.unnamed || root.setup.cheats-on > 0;
 
     pure function hint() -> string {

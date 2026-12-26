@@ -734,6 +734,7 @@ fn zip_retry_restores_only_the_cancelled_setup_launch() {
 }
 
 // The Windows package runner has no Vulkan device.
+#[cfg(slint_inspection)]
 #[cfg_attr(windows, ignore = "requires a Windows Vulkan device")]
 #[test]
 fn a_repair_asks_and_then_lets_the_game_have_its_own_setup_again() {
