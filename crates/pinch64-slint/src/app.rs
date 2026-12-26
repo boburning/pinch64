@@ -1368,6 +1368,7 @@ impl Desktop {
         let before = std::mem::replace(&mut self.view, next).phase;
         self.offer_continue(ui, before);
         self.warn_refused_resolution(ui, before);
+        self.warn_changed_boot_code(ui, before);
         let enter_game = self.follow_room(ui) || enter_game;
         if self.listed_open
             && (self.view.phase != Phase::Home || self.view.pending == Pending::None)
@@ -1910,6 +1911,26 @@ fn a_game_that_opens_says_where_it_can_go_on() {
         let screen = ui.get_screen();
         assert_eq!((screen.no_picture, screen.refused), (missing, refused));
     }
+    for (before, phase, changed, point, told) in [
+        (Phase::Home, Phase::Playing, true, false, true),
+        (Phase::Home, Phase::Playing, false, false, false),
+        // It has worked here before.
+        (Phase::Home, Phase::Playing, true, true, false),
+        (Phase::Paused, Phase::Playing, true, false, false),
+    ] {
+        let desktop = &mut *app.borrow_mut();
+        desktop.told.0 = SharedString::default();
+        desktop.view.phase = phase;
+        desktop.view.changed_boot_code = changed;
+        desktop.view.left_off = point.then(|| "2026-12-22 17:05".into());
+        desktop.warn_changed_boot_code(&ui, before);
+        let heard = desktop
+            .told
+            .0
+            .starts_with("This game’s start-up code was changed");
+        assert_eq!(heard, told, "{before:?} {phase:?} {changed} {point}");
+    }
+    app.borrow_mut().view.changed_boot_code = false;
     const OFFER: &str = "Pause to continue where you left off";
     for (before, phase, point, notice) in [
         (Phase::Home, Phase::Playing, true, OFFER),

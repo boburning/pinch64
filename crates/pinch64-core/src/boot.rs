@@ -433,17 +433,36 @@ impl Machine {
         accessory: Option<Accessory>,
         eeprom_mode: EepromMode,
     ) -> Result<Self, Ipl3BootError> {
-        let television_type = u64::from(!cartridge.boot_television().is_pal());
         let cic = CartridgeCic::identify(&cartridge).ok_or(Ipl3BootError::ChecksumMismatch {
             actual: cartridge.ipl2_checksum(CIC_6102_7101_SEED),
         })?;
-        let mut machine = Self::start_authenticated_ipl3(
-            cartridge,
-            cic,
-            television_type,
-            save_contents,
-            eeprom_mode,
-        )?;
+        Self::start_shared_ipl3_as(cic, cartridge, save_contents, accessory, eeprom_mode)
+    }
+
+    /// [`Self::start_shared_cartridge_ipl3`] for a host that also plays games
+    /// with changed boot code. An IPL3 that no CIC authenticates starts as if
+    /// a 6102, or a 7101 on a PAL console, had accepted it. A console would
+    /// stop there. An IPL3 that a CIC authenticates starts as it always does.
+    pub fn start_shared_cartridge_with_any_ipl3(
+        cartridge: Arc<CartridgeImage>,
+        save_contents: Option<Box<[u8]>>,
+        accessory: Option<Accessory>,
+        eeprom_mode: EepromMode,
+    ) -> Result<Self, Ipl3BootError> {
+        let cic = CartridgeCic::identify(&cartridge).unwrap_or(CartridgeCic::Nus6102);
+        Self::start_shared_ipl3_as(cic, cartridge, save_contents, accessory, eeprom_mode)
+    }
+
+    fn start_shared_ipl3_as(
+        cic: CartridgeCic,
+        cartridge: Arc<CartridgeImage>,
+        save_contents: Option<Box<[u8]>>,
+        accessory: Option<Accessory>,
+        eeprom_mode: EepromMode,
+    ) -> Result<Self, Ipl3BootError> {
+        let television_type = u64::from(!cartridge.boot_television().is_pal());
+        let mut machine =
+            Self::start_ipl3_as(cartridge, cic, television_type, save_contents, eeprom_mode)?;
         machine.insert_port_one_accessory(accessory);
         Ok(machine)
     }
@@ -525,7 +544,7 @@ impl Machine {
         if actual != CIC_6102_7101_CHECKSUM {
             return Err(Ipl3BootError::ChecksumMismatch { actual });
         }
-        Self::start_authenticated_ipl3(
+        Self::start_ipl3_as(
             Arc::new(cartridge),
             CartridgeCic::Nus6102,
             television_type,
@@ -534,8 +553,9 @@ impl Machine {
         )
     }
 
-    /// Hand off to an IPL3 that `cic` has already authenticated.
-    fn start_authenticated_ipl3(
+    /// Hand off to the cartridge's IPL3 as `cic` does once it accepts it. The
+    /// caller has authenticated it, or chose to start it without that.
+    fn start_ipl3_as(
         cartridge: Arc<CartridgeImage>,
         cic: CartridgeCic,
         television_type: u64,
@@ -4210,7 +4230,7 @@ mod tests {
         let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
         for (cic, seed, _) in PUBLISHED_CICS {
             for television in [0, 1] {
-                let machine = Machine::start_authenticated_ipl3(
+                let machine = Machine::start_ipl3_as(
                     Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap()),
                     cic,
                     television,
@@ -4304,7 +4324,7 @@ mod tests {
 
     fn x105_probe(cic: CartridgeCic, program: &[u32], challenge: [u8; 15]) -> Machine {
         let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
-        let mut machine = Machine::start_authenticated_ipl3(
+        let mut machine = Machine::start_ipl3_as(
             Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap()),
             cic,
             1,
@@ -4359,7 +4379,7 @@ mod tests {
     fn only_x105_handoffs_add_the_challenge_to_the_digest() {
         let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
         let start = |cic| {
-            Machine::start_authenticated_ipl3(
+            Machine::start_ipl3_as(
                 Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap()),
                 cic,
                 1,
@@ -4411,7 +4431,7 @@ mod tests {
         let mut program = CHALLENGE_EXCHANGE;
         program[3] = 0;
         let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
-        let mut machine = Machine::start_authenticated_ipl3(
+        let mut machine = Machine::start_ipl3_as(
             Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap()),
             CartridgeCic::Nus6105,
             1,

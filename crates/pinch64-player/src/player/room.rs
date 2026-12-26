@@ -361,8 +361,8 @@ impl Machine {
             pak: card,
         };
         let starts = named(&saves);
-        let mut session = CartridgeSession::boot_with_accessory(
-            image.bytes().to_vec(),
+        let mut session = CartridgeSession::boot_image_to_play(
+            image,
             saves.cartridge,
             hardware,
             saves.pak.map(Accessory::ControllerPak),
@@ -828,6 +828,7 @@ fn play_in(
             vulkan: VulkanDevice::attached(session),
             native_rsp: Some(session.native_rsp()),
             expansion_active: session.hardware().expansion_pak,
+            changed_boot_code: session.has_changed_boot_code(),
             // All of them stay connected in the game. Only the first can
             // play without a gamepad.
             active_presence: std::array::from_fn(|controller| {

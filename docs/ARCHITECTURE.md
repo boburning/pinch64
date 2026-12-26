@@ -1495,13 +1495,28 @@ never count as retail boot compatibility.
 |---|---|---|
 | Image | z64, v64 and n64 byte orders with the standard PI timing word, 4 KiB to 252 MiB. Identity is the SHA-256 of the normalized image. | Other first words, shorter or larger images and partial swap units are refused (`CartridgeImageError`). |
 | Boot chip | CIC 6101, 6102/7101, 6103/7103, 6105/7105 (with the PIF challenge) and 6106/7106, identified by IPL2 checksum. | 7102 is accepted on its published checksum only, with no real image tested. Live serial CIC exchanges and the boot watchdog are not modeled. 5167 (64DD conversion cartridges) and Aleck64 seeds are not supported; the iQue Player is a different console. A 64DD IPL boots a console with no cartridge (see the 64DD paragraph below), not a cartridge. |
-| Boot code | Retail IPL3s of those families, and libdragon's production and compatibility IPL3s (both signed for 6102/7101). | Other IPL3s boot only if they reproduce a supported checksum; otherwise `Ipl3BootError::ChecksumMismatch`. |
+| Boot code | Retail IPL3s of those families, and libdragon's production and compatibility IPL3s (both signed for 6102/7101). | Other IPL3s boot only if they reproduce a supported checksum; otherwise `Ipl3BootError::ChecksumMismatch`. The standalone player alone [makes an exception](#changed-boot-code). |
 | Region | NTSC, or PAL by the header destination code, as listed in the [handoff](#cartridge-ipl3-handoff). An ED header can declare region-free, which boots NTSC. | MPAL (Brazil) consoles. |
 | Memory | 4 MiB, or 8 MiB with the Expansion Pak, chosen at cold boot (`Machine::install_expansion_pak`). In the standalone player and libretro, Auto installs the Pak unless an ED header declares it unused. The core entries, `CartridgeSession::boot` and headless default to 4 MiB. | Changing memory without a cold boot. |
 | Save board, ED header | 4 and 16 Kibit EEPROM, 32 KiB SRAM, banked 96 KiB SRAM, linear 128 KiB SRAM (SummerCart64 wiring), Matsushita FlashRAM, Joybus clock (bit 0 of `0x3F`). | Exact flashcart write and commit timing. |
 | Save board, retail | EEPROM, 32 and 96 KiB SRAM and FlashRAM (Matsushita, or MX29L1100 for eight game IDs) from a table taken from ares and keyed by header game ID, and by region and revision for a few IDs; the clock for game ID `NAF`. | The table is a header inference, not identity-scoped: hacks that keep a retail ID inherit its board. FlashRAM of unknown model assumes Matsushita. Unlisted IDs get no save device. |
 | EEPROM mode | Timed by default: an accepted block programs for the [documented upper bound](#cartridge-si-eeprom-and-controller-pak) while the chip answers busy. Buffered only by explicit choice for ED-declared EEPROM. | Measured retail and flashcart commit times. |
 | Board timing | Modeled PI, SRAM and FlashRAM timing. | 32 KiB SRAM aliasing follows ares, with no board probed. ROM reads past the image end are unprobed ([#384](https://github.com/boburning/pinch64/issues/384)). FlashRAM times are approximate published figures (upper bounds for Matsushita), not measurements. Development boards (IS-Viewer 64, SummerCart64) are separate host choices. |
+
+<a id="changed-boot-code"></a>
+**Changed boot code.** Many hacks and translation patches change the IPL3,
+usually to turn off its check of the game's checksum. No CIC accepts the
+result, and a console stops. The standalone player starts it anyway, with the
+seed and handoff of a 6102 (a 7101 on a PAL console), through
+`CartridgeSession::boot_image_to_play`. This is a deliberate exception to
+console behavior, for games that a supported CIC does not accept and only for
+them. It does not show that a game works on a console, and a game made for
+another family can miss something, such as the 6105 challenge. The bytes, their
+SHA-256 and the saves keyed by it are unchanged, and the player and its report
+say that the boot code was changed. The other core entries, headless, libretro
+and the games folder scan still refuse these images. An IPL3 that a CIC accepts
+but that stops because the header checksum is wrong still stops
+([#2117](https://github.com/boburning/pinch64/issues/2117)).
 
 **Evidence.** In `crates/pinch64-core/tests/cartridge_ipl3.rs`, authored
 guests boot through normal boot on the redistributable libdragon IPL3s and

@@ -403,6 +403,19 @@ impl super::Desktop {
         }
     }
 
+    /// Say that the boot code of a game that just opened was changed, since
+    /// that can be why it goes wrong. Not once the player has a point to
+    /// continue from: the game has worked here before.
+    pub(super) fn warn_changed_boot_code(&mut self, ui: &AppWindow, before: Phase) {
+        let opened = before == Phase::Home
+            && self.view.phase == Phase::Playing
+            && self.view.room.is_none()
+            && self.view.left_off.is_none();
+        if opened && self.view.changed_boot_code {
+            self.tell_for(ui.global::<PlayerMessages>().get_changed_boot(), OFFER);
+        }
+    }
+
     /// A notice over the game during play and in a room's menu, or the
     /// pause menu's status.
     pub(super) fn tell(&mut self, text: SharedString) {

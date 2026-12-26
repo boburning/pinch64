@@ -1271,6 +1271,16 @@ fn a_modified_ipl3_is_rejected_even_when_the_cartridge_header_is_valid() {
         Err(Ipl3BootError::ChecksumMismatch { actual }) if actual == checksum
     ));
 
+    // The entry for games with changed boot code gives it the 6102's seed.
+    let any = Machine::start_shared_cartridge_with_any_ipl3(
+        std::sync::Arc::new(CartridgeImage::from_bytes(bytes.clone()).unwrap()),
+        None,
+        None,
+        EepromMode::Timed,
+    )
+    .unwrap();
+    assert_eq!(any.observe_cpu().register(22), Some(0x3f));
+
     let direct = Machine::load_cartridge_test_program(
         CartridgeImage::from_bytes(bytes).unwrap(),
         VirtualAddress(0xffff_ffff_b000_0040),

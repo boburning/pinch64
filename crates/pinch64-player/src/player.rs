@@ -521,6 +521,8 @@ pub struct Observation {
     pub requested_expansion: Option<bool>,
     pub expansion_active: bool,
     pub expansion_conflict: bool,
+    /// See [`CartridgeSession::has_changed_boot_code`].
+    pub changed_boot_code: bool,
     pub save_board: Option<SaveBoard>,
     pub presence: [Presence; gamepad::PORTS],
     pub game_settings: Option<GameSettings>,
@@ -1066,6 +1068,7 @@ struct Output {
     cheats: Option<Arc<GameCheats>>,
     expansion_active: bool,
     expansion_conflict: bool,
+    changed_boot_code: bool,
     save_board: Option<SaveBoard>,
     auto_pak_game: AutoPakGame,
     active_presence: [Presence; gamepad::PORTS],
@@ -2751,6 +2754,7 @@ impl Player {
                     requested_expansion: self.expansion,
                     expansion_active: output.expansion_active,
                     expansion_conflict: output.expansion_conflict,
+                    changed_boot_code: output.changed_boot_code,
                     save_board: output.save_board,
                     presence,
                     game_settings: output.game_ports.map(Into::into),
@@ -3686,6 +3690,7 @@ impl Opened {
         output.game_ports_uncertain = false;
         output.game_display = self.game_display;
         output.double_refused = self.double_refused;
+        output.changed_boot_code = self.active.session.has_changed_boot_code();
         output.game_buttons = self.game_buttons;
         output.cheats = self.cheats;
         output.states = self.active.state_files.found.clone();
@@ -4625,7 +4630,7 @@ impl RecoveryChoice {
         };
         // Reopen the same member, patch it again and bind confirmation to
         // the canonical game.
-        let mut image = match (content::open(&request.game, cancel), row) {
+        let mut image = match (content::open_to_play(&request.game, cancel), row) {
             (Ok(Content::Ready(image)), None) => image,
             (Ok(Content::Choose(archive)), Some(row)) => archive
                 .select(row, cancel)
@@ -4822,7 +4827,7 @@ fn run(
                 let mut member = None;
                 let prepared = match action {
                     Action::Open(request) => {
-                        match content::open(&request.game, &exchange.cancel_open) {
+                        match content::open_to_play(&request.game, &exchange.cancel_open) {
                             Ok(Content::Ready(image)) => Ok((request, image)),
                             Ok(Content::Choose(archive)) => {
                                 let mut output = exchange.output.lock().unwrap();
