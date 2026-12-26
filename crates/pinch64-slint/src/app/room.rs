@@ -3250,6 +3250,10 @@ mod tests {
     #[test]
     fn the_host_adds_cheats_from_a_file() {
         let rig = Rig::new();
+        // Every row fits, also with a note and with the fonts of Windows.
+        rig.ui
+            .window()
+            .set_size(slint::LogicalSize::new(700., 860.));
         rig.press("Play with another player…");
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("codes.cht");
