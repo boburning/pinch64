@@ -428,14 +428,17 @@ state. It does not prescribe a separate runtime's live execution layout or requi
 per-instruction state materialization. A D30 runtime must identify its own
 checkpoint state, version/identity and restoration contract before claiming that
 feature. Current machine snapshots retain their completeness and independence
-from generated artifacts; no cross-runtime or cross-build compatibility is implied.
+from generated artifacts; no cross-runtime compatibility is implied, and
+between builds only the exception below.
 
 The player accepts a state from another build with the same layout fingerprint
 and names it as such. This commits no later version to anything: a changed
 layout still ends the use of older states, and nothing is migrated. The
-fingerprint follows the types, so it can't see a stored value that changes its
-meaning or its valid range. Whoever makes such a change raises the version in
-the core snapshot's tag, which refuses every earlier state. A state can go on
+fingerprint follows the definitions behind the stored types, and the build
+fails where it can't. It doesn't see a stored value that changes its meaning or
+its valid range, or a new format of Postcard itself. Whoever makes such a
+change raises the version in the core snapshot's tag, which refuses every
+earlier state. A state can go on
 with other timing than in the build that saved it, because the machine changed.
 Rooms, movies, headless state files and libretro need the same machine on both
 sides and stay bound to the exact build.

@@ -21,13 +21,14 @@
 //! read other fields.
 //!
 //! The layout can't see what a value means. When a stored value changes its
-//! meaning or its valid range but not its type, change the version in
-//! [`TAG`], which refuses all earlier states.
+//! meaning or its valid range but not its type, or when Postcard's format or
+//! the way [`encode`] uses it changes, change the version in [`TAG`], which
+//! refuses all earlier states.
 //!
 //! The CRC-32 trailer catches truncation and accidental corruption at
 //! a cost small enough for per-frame rewind; it does not stop crafted bytes:
 //! `Snapshot::from_bytes` checks shapes against the restoring machine and
-//! otherwise trusts the payload to come from this build's encoder.
+//! otherwise trusts the payload to come from an encoder of the same layout.
 
 use crate::m1::SnapshotError;
 

@@ -4693,13 +4693,17 @@ standalone player uses, also accepts another build whose layout digest is the
 same, and reports which it was. The
 [build script](../crates/pinch64-core/build/layout.rs) computes that digest
 over the definitions that the snapshot reaches: serialized fields and variants
-in order, Serde attributes, type aliases, array lengths, adapters and
-hand-written implementations, and the enabled features. It writes them to
-`snapshot_layout.txt` in the crate's build output. It matches names without
-resolving paths, so an unrelated definition of the same name can change the
-digest, and it fails the build for a stored type whose format it can't see. A
-change to what a stored value means, or to its valid range, leaves the digest
-alone: raise the version in the tag then. Decoding requires a machine with the same image, PIF
+in order, Serde attributes, type aliases, constants behind array lengths,
+adapters with the functions they call and hand-written implementations, each
+with its file and the imports that lead there. It writes them to
+`snapshot_layout.txt` in the crate's build output. Where a name could mean
+several definitions all of them count, so an unrelated one can change the
+digest. The build fails when the snapshot reaches something the script can't
+follow, such as a macro, a `cfg`, an associated constant, another Serde
+attribute or an unknown call in an adapter; the module documentation names the
+one gap that is left. The digest can't see what a stored value means or its
+valid range, nor Postcard's own format and how the payload is framed. Raise the
+version in the tag when one of those changes. Decoding requires a machine with the same image, PIF
 ROM, mounted Game Boy ROMs, RDRAM size, EEPROM mode and the same machine parts, buffer
 sizes and save board. It refuses truncated, extended or corrupt bytes, and
 builds the snapshot before anything is restored. Values inside the parts are

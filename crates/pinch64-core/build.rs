@@ -52,7 +52,7 @@ fn main() {
         let mut parts = name.trim_end_matches(".rs").split('/');
         if !parts.any(|part| part.ends_with("tests")) {
             definitions
-                .add(&text)
+                .add(&name, &text)
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
         }
     }
@@ -65,12 +65,9 @@ fn main() {
     let layout = definitions
         .reached_from("SnapshotState")
         .unwrap_or_else(|error| panic!("snapshot layout: {error}"));
-    let mut layout_hash = Sha256::new_with_prefix(&layout);
     for feature in features {
-        for hash in [&mut hash, &mut layout_hash] {
-            hash.update((feature.len() as u64).to_le_bytes());
-            hash.update(feature.as_bytes());
-        }
+        hash.update((feature.len() as u64).to_le_bytes());
+        hash.update(feature.as_bytes());
     }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     let write = |name: &str, text: String| {
@@ -78,7 +75,10 @@ fn main() {
     };
     let digest = |hash: Sha256| <[u8; 32]>::from(hash.finalize());
     write("snapshot_schema.rs", format!("{:?}", digest(hash)));
-    write("snapshot_layout.rs", format!("{:?}", digest(layout_hash)));
+    write(
+        "snapshot_layout.rs",
+        format!("{:?}", digest(Sha256::new_with_prefix(&layout))),
+    );
     // To see what the layout covers, or why it changed.
     write("snapshot_layout.txt", layout);
 }

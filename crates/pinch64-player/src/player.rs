@@ -15,6 +15,7 @@ use crate::{
 };
 use pinch64_core::{
     CartridgeImage, ControllerState, EepromActivity, EepromMode, GuestTime, SaveBoard,
+    SnapshotBuild,
 };
 pub use pinch64_host::PortPresence as Presence;
 use pinch64_host::cheats::{CheatFile, Cheats, LineError};
@@ -3737,6 +3738,8 @@ struct Active {
     /// Where the game was before the last load, or before its undo.
     undo: Option<Left>,
     undo_load: UndoLoad,
+    /// Which version saved the state that the game went on from last.
+    went_on_from: SnapshotBuild,
     /// The picture of the game at this time. After a load the window has
     /// none until the game runs.
     seen: Option<(u64, Arc<StatePicture>)>,
@@ -3922,6 +3925,7 @@ impl Active {
                 states: Default::default(),
                 undo: None,
                 undo_load: UndoLoad::Nothing,
+                went_on_from: SnapshotBuild::This,
                 seen: None,
                 left_off,
                 rewind: Default::default(),
@@ -4058,6 +4062,7 @@ impl Active {
         self.progress.restarted();
         self.rewind.clear();
         (self.undo, self.undo_load) = (None, UndoLoad::Nothing);
+        self.went_on_from = SnapshotBuild::This;
         self.seen = None;
         #[cfg(feature = "native-cpu")]
         self.native.restart();
@@ -4079,7 +4084,7 @@ impl Active {
             mounted: Mounted::new(&self.session, &self.progress),
             cheats: self.session.cheats().cloned(),
             earlier: false,
-            build: pinch64_core::SnapshotBuild::This,
+            build: SnapshotBuild::This,
         })
     }
 
@@ -4152,7 +4157,7 @@ impl Active {
         match (self.enter(&state, picture.clone()), self.undo_load) {
             (Ok(before), UndoLoad::Redo) => {
                 self.keep_undo(before, UndoLoad::Undo);
-                StateResult::Loaded
+                state.loaded()
             }
             (Ok(before), _) => {
                 self.keep_undo(before, UndoLoad::Redo);
@@ -4256,8 +4261,13 @@ impl Active {
         if let Some(refused) = self.refusal(state) {
             return Err(refused);
         }
-        let before = self.point().map(|state| (state, self.picture_now()));
+        let before = self.point().map(|mut before| {
+            // Redoing a load says again which version saved the state.
+            before.build = self.went_on_from;
+            (before, self.picture_now())
+        });
         self.go_to(state)?;
+        self.went_on_from = state.build;
         self.rewind.clear();
         self.seen = None;
         self.see(picture);

@@ -253,7 +253,8 @@ See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-
   source with `syn`, `quote` and `proc-macro2`, in the versions that
   `serde_derive` already builds. They run only in the build script and in the
   test of its rules, and `syn` parses Rust's whole syntax with its `full`
-  feature. The snapshot trailer is a CRC-32 rather than a
+  feature. An update of them that prints code differently makes the player
+  refuse earlier states once. The snapshot trailer is a CRC-32 rather than a
   SHA-256 because it only detects damage and a state may be encoded every
   frame for rewind. `crc32fast` was already locked for ZIP loading and adds no
   crate to the core graph (`cfg-if` already comes with `sha2`); like `sha2`, it

@@ -90,6 +90,7 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         progress,
         states: Default::default(),
         undo: None,
+        went_on_from: SnapshotBuild::This,
         undo_load: UndoLoad::Nothing,
         seen: None,
         left_off,
@@ -1903,6 +1904,8 @@ fn a_state_from_another_version_says_so_and_can_be_undone() {
         assert_eq!(digest(&active), saved);
         assert_eq!(active.undo_load(), StateResult::Undone);
         assert_eq!(digest(&active), opened);
+        assert_eq!(active.undo_load(), StateResult::LoadedOtherVersion);
+        assert_eq!(active.undo_load(), StateResult::Undone);
     }
     assert!(fs::read(&file).unwrap() == other);
     // A state saved from there is this version's.
