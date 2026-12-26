@@ -591,19 +591,10 @@ fn publish_new(
                 // Keep the trailing separator. Win32 can strip spaces from
                 // a final component and resolve a different directory.
                 let directory = fs::canonicalize(parent(path).join(""))?;
-                let child = |file: &Path| -> io::Result<PathBuf> {
-                    let name = file.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-                    if !file
-                        .as_os_str()
-                        .as_encoded_bytes()
-                        .ends_with(name.as_encoded_bytes())
-                        || std::path::absolute(file)?.file_name() != Some(name)
-                    {
-                        return Err(io::ErrorKind::InvalidInput.into());
-                    }
-                    Ok(directory.join(name))
-                };
-                (child(stage)?, child(path)?)
+                (
+                    publication_child(&directory, stage)?,
+                    publication_child(&directory, path)?,
+                )
             };
             let mut staged = tempfile::TempPath::try_from_path(stage)?;
             // publish_state_file already owns cleanup on failure.
@@ -611,6 +602,23 @@ fn publish_new(
             staged.persist_noclobber(path).map_err(io::Error::from)
         }
     }
+}
+
+#[cfg(windows)]
+fn publication_child(directory: &Path, file: &Path) -> io::Result<PathBuf> {
+    let name = file.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    // A stream name like C:card.mpk would discard the directory on join.
+    // Also refuse a trailing separator or an ordinary name that Win32 trims.
+    if name.as_encoded_bytes().contains(&b':')
+        || !file
+            .as_os_str()
+            .as_encoded_bytes()
+            .ends_with(name.as_encoded_bytes())
+        || std::path::absolute(file)?.file_name() != Some(name)
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(directory.join(name))
 }
 
 fn publish_state_file(
@@ -951,6 +959,27 @@ mod tests {
         assert_eq!(fs::read(&owner).unwrap(), b"theirs");
         assert!(!owner.with_added_extension("partial").try_exists().unwrap());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn publication_requires_a_plain_windows_filename() {
+        let directory = Path::new(r"\\?\D:\saves");
+        for path in [
+            r"D:\saves\C:card.mpk",
+            r"D:\saves\slot:card.mpk",
+            r"D:\saves\card.mpk.",
+            r"D:\saves\card.mpk ",
+            r"D:\saves\card.mpk\",
+        ] {
+            assert_eq!(
+                publication_child(directory, Path::new(path))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput,
+                "{path}"
+            );
+        }
     }
 
     #[cfg(windows)]
