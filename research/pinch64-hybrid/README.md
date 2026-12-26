@@ -224,8 +224,10 @@ python3 -I research/pinch64-hybrid/tools/native_trial.py --binary target/release
   --map MAP.toml --image IMAGE --work DIR ROM -- --render --route FILE --fields N
 ```
 
-`--drawing-percent N` and `--rsp-half-ticks N` set `PINCH64_HYBRID_DRAWING` and
-`PINCH64_HYBRID_RSP` for all of its runs. It takes no setting from the
+`--drawing-percent N`, `--rsp-half-ticks N`, `--fill-instructions N`,
+`--data-fill-instructions N` and `--cpu-quarter-ticks N` set
+`PINCH64_HYBRID_DRAWING`, `_RSP`, `_FILL`, `_DATA_FILL` and `_CPU` for all of its
+runs. It has no option for the slice. It takes no setting from the
 environment, and gives no verdict if a run reports another contract.
 
 Both reports of `cartridge run` give the contract that the machine had at the

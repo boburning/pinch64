@@ -91,9 +91,10 @@ STUB = """#!{python}
 import json, os, sys, time
 from pathlib import Path
 said, mode = os.environ.get("STUB", ""), os.environ.get("PINCH64_HYBRID")
-drawing, rsp = (os.environ.get("PINCH64_HYBRID_" + name) for name in ("DRAWING", "RSP"))
+contract = [os.environ.get("PINCH64_HYBRID_" + name)
+            for name in ("DRAWING", "RSP", "FILL", "DATA_FILL", "CPU")]
 with open(sys.argv[0] + ".runs", "a") as runs:
-    print(mode, drawing, rsp, file=runs)
+    print(mode, *contract, file=runs)
 if "native-build" in sys.argv:
     Path(sys.argv[-1]).mkdir(exist_ok=True)
     print("Built")
@@ -122,8 +123,10 @@ else:
     if control and said == "no control":
         os.kill(os.getpid(), 9)
     report = dict(state_digest="b" if control and said == "other control" else "a")
-    if (drawing, rsp) != ("100", "3") and said != "old build":
-        report["flat_contract"] = dict(drawing_percent=int(drawing), rsp_half_ticks=int(rsp))
+    if contract != ["100", "3", "44", "44", "4"] and said != "old build":
+        report["flat_contract"] = dict(zip(
+            ("drawing_percent", "rsp_half_ticks", "fill_instructions",
+             "data_fill_instructions", "cpu_quarter_ticks"), map(int, contract)))
     if share and said == "one run":
         report.pop("flat_contract")
     print(json.dumps(report))
@@ -152,8 +155,9 @@ class Command(unittest.TestCase):
                  str(here / "image"), "--work", str(here / "work"), *options,
                  str(here / "image")],
                 capture_output=True, text=True, check=False,
-                env=os.environ | {"STUB": said, "PINCH64_HYBRID_DRAWING": "7",
-                                  "PINCH64_HYBRID_RSP": "9"})
+                env=os.environ | {"STUB": said} | {
+                    "PINCH64_HYBRID_" + name: "9"
+                    for name in ("DRAWING", "RSP", "FILL", "DATA_FILL", "CPU")})
             runs = here / "stub.runs"
             return done, runs.read_text().splitlines() if runs.exists() else []
 
@@ -163,28 +167,39 @@ class Command(unittest.TestCase):
         self.assertEqual(report["interpreted_over_compiled"], 1.0)
         # Not what the environment has.
         self.assertIsNone(report["flat_contract"])
-        self.assertEqual(self.runs, ["None None None", "rsp 100 3", "native 100 3",
-                                     "native 100 3", "rsp 100 3"])
+        self.assertEqual(self.runs, ["None" + 5 * " None"] + [
+            mode + " 100 3 44 44 4" for mode in ("rsp", "native", "native", "rsp")])
 
     def test_every_run_gets_the_contract(self):
-        status, report = self.run_tool("", "--drawing-percent", "50", "--rsp-half-ticks", "1")
+        status, report = self.run_tool(
+            "", "--drawing-percent", "50", "--rsp-half-ticks", "1", "--fill-instructions", "0",
+            "--data-fill-instructions", "7", "--cpu-quarter-ticks", "5")
         self.assertEqual((status, report["passed"]), (0, True))
-        self.assertEqual(report["flat_contract"], {"drawing_percent": 50, "rsp_half_ticks": 1})
+        self.assertEqual(report["flat_contract"], {
+            "drawing_percent": 50, "rsp_half_ticks": 1, "fill_instructions": 0,
+            "data_fill_instructions": 7, "cpu_quarter_ticks": 5})
         self.assertEqual(report["interpreted_over_compiled"], 1.0)
         # Building takes none. Then the two runs, the replay and the control.
-        self.assertEqual(self.runs, ["None None None", "rsp 50 1", "native 50 1",
-                                     "native 50 1", "rsp 50 1"])
+        self.assertEqual(self.runs, ["None" + 5 * " None"] + [
+            mode + " 50 1 0 7 5" for mode in ("rsp", "native", "native", "rsp")])
 
     def test_a_run_without_the_contract_gives_no_verdict(self):
-        for said in ("old build", "one run"):
-            with self.subTest(said):
-                done, _ = self.start_tool(said, "--drawing-percent", "50")
+        for said, name, usual in (
+                ("old build", "drawing-percent", 100), ("one run", "drawing-percent", 100),
+                ("old build", "rsp-half-ticks", 3), ("old build", "fill-instructions", 44),
+                ("old build", "data-fill-instructions", 44),
+                ("old build", "cpu-quarter-ticks", 4)):
+            with self.subTest(said=said, name=name):
+                done, _ = self.start_tool(said, "--" + name, "50")
                 self.assertEqual((done.returncode, done.stdout), (2, ""))
-                self.assertIn("reported drawing_percent 100, not 50", done.stderr)
+                self.assertIn(f"reported {name.replace('-', '_')} {usual}, not 50", done.stderr)
 
     def test_a_contract_out_of_range_is_refused(self):
         for option, value in (("--drawing-percent", "101"), ("--drawing-percent", "-1"),
-                              ("--rsp-half-ticks", "0")):
+                              ("--rsp-half-ticks", "0"), ("--fill-instructions", "65537"),
+                              ("--data-fill-instructions", "65537"),
+                              ("--data-fill-instructions", "-1"),
+                              ("--cpu-quarter-ticks", "3"), ("--cpu-quarter-ticks", "65537")):
             with self.subTest(option=option, value=value):
                 done, runs = self.start_tool("", f"{option}={value}")
                 self.assertEqual((done.returncode, runs), (2, []))

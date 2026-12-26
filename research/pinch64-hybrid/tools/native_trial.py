@@ -3,7 +3,7 @@
 """Try one game's compiled functions against the interpreter, for gate A2.
 
     native_trial.py --binary PINCH64 --map MAP.toml --image IMAGE --work DIR
-        [--drawing-percent N] [--rsp-half-ticks N] ROM -- RUN-OPTIONS
+        [CONTRACT-OPTIONS] ROM -- RUN-OPTIONS
 
 IMAGE is what the map's offsets refer to: the cartridge image or a derived
 one. ROM is what runs. RUN-OPTIONS go to `cartridge run`, such as
@@ -11,8 +11,14 @@ one. ROM is what runs. RUN-OPTIONS go to `cartridge run`, such as
 `functions` in it may be there from an earlier trial. PINCH64 needs the
 features `rdp,native-rsp,hybrid`.
 
-Every run gets the same timing contract. --drawing-percent (0 to 100) is
-PINCH64_HYBRID_DRAWING and --rsp-half-ticks (1 or more) PINCH64_HYBRID_RSP.
+Every run gets the same timing contract, from these options:
+
+    --drawing-percent N          0 to 100       PINCH64_HYBRID_DRAWING
+    --rsp-half-ticks N           1 or more      PINCH64_HYBRID_RSP
+    --fill-instructions N        0 to 65536     PINCH64_HYBRID_FILL
+    --data-fill-instructions N   0 to 65536     PINCH64_HYBRID_DATA_FILL
+    --cpu-quarter-ticks N        4 to 65536     PINCH64_HYBRID_CPU
+
 No setting comes from the environment. The output's `flat_contract` is what
 the runs reported: null for the runtime's own contract.
 
@@ -48,9 +54,13 @@ import time
 HERE = Path(__file__).resolve().parent
 # Gate A2's, in percent.
 THRESHOLD = 95
-# The settings a trial can have: variable and the runtime's own value.
-CONTRACT = {"drawing_percent": ("PINCH64_HYBRID_DRAWING", 100),
-            "rsp_half_ticks": ("PINCH64_HYBRID_RSP", 3)}
+# The settings a trial can have: variable, the runtime's own value, and the
+# least and the most it takes.
+CONTRACT = {"drawing_percent": ("PINCH64_HYBRID_DRAWING", 100, 0, 100),
+            "rsp_half_ticks": ("PINCH64_HYBRID_RSP", 3, 1, 2**32 - 1),
+            "fill_instructions": ("PINCH64_HYBRID_FILL", 44, 0, 1 << 16),
+            "data_fill_instructions": ("PINCH64_HYBRID_DATA_FILL", 44, 0, 1 << 16),
+            "cpu_quarter_ticks": ("PINCH64_HYBRID_CPU", 4, 4, 1 << 16)}
 
 
 class Stop(Exception):
@@ -68,7 +78,7 @@ def check_contract(report, wanted):
     """Refuse a run whose report has not the contract that was asked for. A
     report leaves out the runtime's own."""
     said = report.get("flat_contract") or {}
-    for name, (_, usual) in CONTRACT.items():
+    for name, (_, usual, _, _) in CONTRACT.items():
         if said.get(name, usual) != wanted[name]:
             raise Stop(f"a run reported {name} {said.get(name, usual)}, not {wanted[name]}")
 
@@ -139,16 +149,15 @@ def main():
     parser.add_argument("--image", required=True, type=Path)
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--keep-log", action="store_true")
-    parser.add_argument("--drawing-percent", type=int, choices=range(101), metavar="N",
-                        default=CONTRACT["drawing_percent"][1])
-    parser.add_argument("--rsp-half-ticks", type=int, metavar="N",
-                        default=CONTRACT["rsp_half_ticks"][1])
+    for name, (_, usual, _, _) in CONTRACT.items():
+        parser.add_argument("--" + name.replace("_", "-"), type=int, metavar="N", default=usual)
     parser.add_argument("rom", type=Path)
     parser.add_argument("options", nargs="*")
     arguments = parser.parse_args()
-    if arguments.rsp_half_ticks < 1:
-        parser.error("--rsp-half-ticks is at least 1")
     contract = {name: getattr(arguments, name) for name in CONTRACT}
+    for name, (_, _, least, most) in CONTRACT.items():
+        if not least <= contract[name] <= most:
+            parser.error(f"--{name.replace('_', '-')} is from {least} to {most}")
     work, binary = arguments.work, arguments.binary
     work.mkdir(parents=True, exist_ok=True)
     try:
@@ -186,7 +195,7 @@ def main():
 
         log, identity = work / "bus.log", work / "identity"
         rsp = {"PINCH64_HYBRID_COMPILER": "cranelift"}
-        rsp |= {variable: contract[name] for name, (variable, _) in CONTRACT.items()}
+        rsp |= {variable: contract[name] for name, (variable, *_) in CONTRACT.items()}
         began = time.monotonic()
         interpreted = play("interpreted", PINCH64_HYBRID="rsp", PINCH64_BUS_LOG=log,
                            PINCH64_BUS_LOG_IDENTITY=identity, **rsp)
