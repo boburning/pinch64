@@ -58,8 +58,9 @@ use launch::{GameOpen, Launch};
 use progress::Progress;
 use quick::QuickRun;
 
-/// The callback runs on the session worker or a file check. Only one wakeup may be waiting
-/// on the event loop. Rearm before the UI pulls, so a racing publish cannot
+/// The player shares a callback between its session worker and picture
+/// reader. File checks use their own. Coalesce each to one wakeup waiting
+/// on the event loop. Rearm before the UI pulls so a racing publish cannot
 /// be stranded even if the UI is stalled.
 fn wakeup(ui: slint::Weak<AppWindow>) -> impl Fn() + Send + Sync + 'static {
     let posted = Arc::new(AtomicBool::new(false));

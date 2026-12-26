@@ -4,28 +4,29 @@ use super::*;
 
 #[test]
 fn a_slow_observer_gets_only_the_latest_owned_frame_and_sees_retirement_once() {
-    let mut player = Player::new(|| {}).unwrap();
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::new(move || posted.send(()).unwrap()).unwrap();
     {
         let mut out = player.exchange.output.lock().unwrap();
         out.phase = Phase::Paused;
         for field in 1..=3 {
             out.fields = field;
-            out.frame = Some(
-                pinch64_host::Scanout {
-                    width: 1,
-                    height: 1,
-                    rgba: vec![[field as u8, 10, 20, 255]],
-                }
-                .into(),
-            );
-            out.frame_changed = true;
+            let image = pinch64_host::Scanout {
+                width: 1,
+                height: 1,
+                rgba: vec![[field as u8, 10, 20, 255]],
+            };
+            out.pictures
+                .submit(&player.exchange, field, Some(image.into()));
         }
     }
+    wake.recv_timeout(Duration::from_secs(5)).unwrap();
     let first = player.observe(false);
     let FrameUpdate::Replace(frame) = first.frame else {
         panic!("latest image missing")
     };
     assert_eq!(first.revision.field, 3);
+    assert_eq!(frame.field, 3);
     assert!(matches!(
         player.observe(false).frame,
         FrameUpdate::Unchanged
@@ -33,7 +34,7 @@ fn a_slow_observer_gets_only_the_latest_owned_frame_and_sees_retirement_once() {
     {
         let mut out = player.exchange.output.lock().unwrap();
         out.timeline += 1;
-        out.frame_changed = true;
+        out.pictures.clear();
     }
     let next = player.observe(false);
     assert_ne!(first.revision.timeline, next.revision.timeline);

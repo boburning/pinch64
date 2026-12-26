@@ -13,6 +13,7 @@ pub fn convert(frame: Frame) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
         width,
         height,
         pixels,
+        ..
     } = frame;
     let stride = (width as usize).checked_mul(4)?;
     let size = stride.checked_mul(height as usize)?;
@@ -125,6 +126,7 @@ mod tests {
     #[test]
     fn colors_and_rows_are_preserved_and_guest_alpha_does_not_mask_the_picture() {
         let frame = Frame {
+            field: 1,
             width: 2,
             height: 2,
             pixels: vec![
@@ -152,6 +154,7 @@ mod tests {
         ] {
             assert!(
                 convert(Frame {
+                    field: 1,
                     width,
                     height,
                     pixels: vec![[0; 4]; len]

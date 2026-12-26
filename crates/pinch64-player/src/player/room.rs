@@ -1253,7 +1253,8 @@ impl Run {
             }
         }
         let field = outcome == CartridgeField::Field;
-        let frame = field.then(|| Frame::take(&mut machine.session));
+        // Room scanouts are already in host memory.
+        let frame = field.then(|| machine.session.take_frame());
         let end = Instant::now();
         let pace = pace_for(ticks - before);
         if room.departed().is_none()
@@ -1315,8 +1316,12 @@ impl Run {
             if let Some(frame) = frame {
                 output.fields += 1;
                 output.pictured = true;
-                output.frame = frame;
-                output.frame_changed = true;
+                if let Some(frame) = frame.filter(|image| image.width > 0 && image.height > 0) {
+                    let field = output.fields;
+                    output.pictures.publish(field, frame);
+                } else {
+                    output.pictures.clear();
+                }
             }
         }
         if field || halted {

@@ -159,7 +159,8 @@ projects the active session onto the window. A worker owns emulation.
 Preserve SDL thread affinity. Keep physical gameplay keys separate from
 logical shortcuts and text. Enforce modal and held-input rules in Rust.
 Wait for required writes before quitting the event loop. A failed save
-can return the player to Pause. Finish the worker before exiting.
+can return the player to Pause. Finish the session worker and join the
+picture reader before exiting. Neither needs another event-loop turn.
 
 The [presenter](../crates/pinch64-slint/src/video.rs) copies the guest
 colors into an opaque RGBA image. See the
@@ -6138,10 +6139,16 @@ and returns a new owned copy of the pixels in the synchronous staging buffer.
 Frontend Vulkan images always use ordinary scanout. No reuse state enters
 the session snapshot.
 
-The standalone player instead submits the scanout and leaves the wait and
-copy to its event thread (`CartridgeSession::set_pending_pictures`). The
-session frame then stays empty and `take_pending_frame` hands the picture
-over. The scanout still reads the renderer's RDRAM after the call returns,
+In solo play the session worker submits the scanout and leaves the wait
+and copy to one [picture reader](../crates/pinch64-player/src/player/readback.rs)
+(`CartridgeSession::set_pending_pictures`). The session frame then stays empty
+and `take_pending_frame` hands the picture over. The reader waits outside the
+observation lock. It can wake the UI even after play pauses. A dark field,
+rewind to an earlier point, timeline change or session end invalidates
+unfinished delivery. The UI takes only completed pixels. Room play still
+publishes already rendered pixels from the session worker.
+
+The scanout still reads the renderer's RDRAM after the call returns,
 so the next host access, rotation or scanout waits for its fence first. That
 wait also reports a lost device and halts the session. Image scanouts for a
 frontend and skipped ones are fenced the same way. A renderer reads back
