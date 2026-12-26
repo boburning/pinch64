@@ -508,11 +508,12 @@ struct Company {
 
 impl Company {
     fn of(room: &Room) -> Self {
+        // The end comes last, so that all who left never show without it.
         Self {
-            departed: room.departed(),
             away: room.away(),
             away_ports: room.away_ports(),
             gone_ports: room.gone_ports(),
+            departed: room.departed(),
         }
     }
 
@@ -1392,11 +1393,7 @@ impl Run {
             if let Some(view) = &mut output.room {
                 view.waiting = false;
                 view.behind = false;
-                Company {
-                    departed,
-                    ..Company::of(room)
-                }
-                .show(view);
+                Company::of(room).show(view);
                 if let Some(judged) = judged {
                     view.slow = judged.slow;
                     view.round_trip = judged.round_trip.map(|it| it.as_millis() as u32);

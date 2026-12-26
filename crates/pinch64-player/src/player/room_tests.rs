@@ -1124,6 +1124,74 @@ fn the_host_keeps_the_progress_for_the_next_room() {
     until(&mut host, |view| view.pending == Pending::None);
 }
 
+/// Two guests get a copy of the host's progress, and only what all three
+/// machines ran is kept.
+#[test]
+fn the_host_keeps_the_progress_of_three_players() {
+    let table = Table::new();
+    let game = table.folder.path().join("saves.z64");
+    let rom = saving_game();
+    std::fs::write(&game, &rom).unwrap();
+    let digest = CartridgeImage::from_bytes(rom).unwrap().sha256();
+    let profile = table.folder.path().join("profile");
+    let name = digest.map(|byte| format!("{byte:02x}")).concat();
+    let file = profile.join("together").join(name).with_extension("sav");
+    let mut kept: Option<Vec<u8>> = None;
+    for _ in 0..2 {
+        let mut host = open(
+            &game,
+            RoomPlan::Host {
+                addresses: vec![Ipv4Addr::LOCALHOST.into()],
+                ports: [
+                    RoomSeat::Host,
+                    RoomSeat::Guest(1),
+                    RoomSeat::Guest(2),
+                    RoomSeat::Empty,
+                ],
+                delay: 1,
+                fit_delay: false,
+                nearby: false,
+                internet: None,
+                progress: Some(RoomProgress {
+                    profile: profile.clone(),
+                    start: RoomStart::Together,
+                }),
+            },
+        );
+        let invite = invitation(&mut host);
+        let first = open(&game, RoomPlan::Join(invite.clone()));
+        until(&mut host, |view| view.room.as_ref().unwrap().seated == 1);
+        let second = open(&game, RoomPlan::Join(invite));
+        let mut players = [host, first, second];
+        for player in &mut players {
+            let view = until(player, |view| view.phase == Phase::Playing);
+            assert_eq!(view.room.unwrap().save, kept.is_some());
+        }
+        hold(&mut players[0], A, 8);
+        hold(&mut players[1], START, 8);
+        hold(&mut players[2], A, 8);
+        assert!(players[2].request(Action::Pause));
+        for player in &mut players {
+            until(player, |view| view.phase == Phase::Paused);
+        }
+        let ran = trace(&players[0]);
+        for player in &players[1..] {
+            assert_eq!(trace(player), ran);
+        }
+        // The last request is only agreed on once nobody else is left.
+        let before = plain_save(&game, &ran[..ran.len() - 1], kept.as_deref());
+        until_kept(&file, &before);
+        end(&mut players[1]);
+        end(&mut players[2]);
+        let all = plain_save(&game, &ran, kept.as_deref());
+        assert_ne!(before, all);
+        until_kept(&file, &all);
+        end(&mut players[0]);
+        assert_eq!(std::fs::read(&file).unwrap(), all);
+        kept = Some(all);
+    }
+}
+
 /// A game without a save on its cartridge, which counts the rounds it ran on
 /// the Controller Pak in controller 1.
 fn pak_game() -> Vec<u8> {

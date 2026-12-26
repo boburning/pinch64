@@ -280,8 +280,9 @@ fn spoken(code: RoomCode) -> SharedString {
     code.into()
 }
 
-/// How this player hosts a game at these addresses. Without a `progress`, nothing of the game is kept. Whoever can come from the
-/// internet needs the invitation, so nobody is asked about then.
+/// How this player hosts a game at these addresses. Without a `progress`,
+/// nothing of the game is kept. Whoever can come from the internet needs the
+/// invitation, so nobody is asked about then.
 fn host_plan(
     addresses: Vec<IpAddr>,
     seats: Seats,
@@ -889,13 +890,7 @@ impl Desktop {
             _ => SharedString::default(),
         };
         let cut_off = room.map_or_else(SharedString::default, |room| cut_off(ui, room));
-        let elsewhere = cut_off != self.rooms.view.cut_off
-            && !cut_off.is_empty()
-            && room.is_some_and(|room| !room.away);
-        if elsewhere {
-            // It shows in place of the wait. Only say it.
-            self.told = (cut_off.clone(), !self.told.1);
-        }
+        let newly_cut = cut_off != self.rooms.view.cut_off && !cut_off.is_empty();
         self.rooms.view.cut_off = cut_off;
         self.rooms.lose &= !begins;
         self.rooms.view.players = room.map_or_else(SharedString::default, |room| players(ui, room));
@@ -956,6 +951,10 @@ impl Desktop {
         let opens = menu && !self.rooms.menu();
         if menu != self.rooms.menu() {
             self.show_room_menu(menu);
+        }
+        if newly_cut && !menu {
+            // It shows in place of the wait. Only say it.
+            self.told = (self.rooms.view.cut_off.clone(), !self.told.1);
         }
         // A game that stopped says why instead.
         let live = matches!(self.view.phase, Phase::Playing | Phase::Paused);
@@ -1405,6 +1404,121 @@ mod tests {
         opening(&room);
         let placed = "You’re in. Waiting for the other players…";
         assert_eq!(rig.announced(placed), 1);
+
+        // Whoever has no invitation can compare the code until the game
+        // starts, because a false host can let it in at once.
+        for guests in [1, 3] {
+            for seated in [0, 1] {
+                rig.ui.set_room(RoomPanelView {
+                    step: RoomStep::Joining,
+                    guests,
+                    seated,
+                    code: "123 456".into(),
+                    admitted: seated > 0,
+                    ..RoomPanelView::default()
+                });
+                settle();
+                let placed = guests > 1 && seated > 0;
+                assert!(rig.find("123 456").is_some());
+                let asks =
+                    "Ask the other player to let you in. Their screen must show the same code:";
+                assert_eq!(rig.find(asks).is_some(), !placed);
+                let warns = "If the host’s screen didn’t show this code, choose Cancel:";
+                assert_eq!(rig.find(warns).is_some(), placed);
+            }
+        }
+        rig.finish();
+    }
+
+    #[test]
+    fn the_row_that_goes_away_leaves_its_focus() {
+        let rig = Rig::new();
+        rig.press("Play with another player…");
+        let closed = || rig.ui.get_room().step == RoomStep::Closed;
+        // From Host a game… past the first two numbers.
+        for _ in 0..3 {
+            rig.tap(Key::Tab);
+        }
+        rig.tap(Key::Return);
+        assert_eq!(rig.ui.get_room().there, 2);
+        rig.press("Other computers: 1");
+        rig.tap(Key::Escape);
+        assert!(closed());
+        rig.finish();
+    }
+
+    #[test]
+    fn a_second_lost_connection_is_seen_before_anyone_is_given_up() {
+        let rig = Rig::new();
+        let mut room = RoomView {
+            ports: [true, false, false, false],
+            guests: 3,
+            hosts: true,
+            away: true,
+            waiting: true,
+            away_ports: [false, false, true, false],
+            ..RoomView::default()
+        };
+        let see = |phase, room: &RoomView| {
+            rig.see(phase, Pending::None, Problem::None, Some(room.clone()));
+            settle();
+        };
+        let armed = || {
+            rig.find("Play on without them")
+                .unwrap()
+                .accessible_enabled()
+        };
+        see(Phase::Playing, &room);
+        assert_eq!(armed(), Some(false));
+        for _ in 0..3 {
+            settle();
+        }
+        assert_eq!(armed(), Some(true));
+        rig.tap(Key::Tab);
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let log = asked.clone();
+        rig.ui
+            .on_room_action(move |action, _| log.borrow_mut().push(action));
+        rig.tap(Key::Return);
+        assert_eq!(asked.take(), [RoomAction::Alone]);
+        room.away_ports[3] = true;
+        see(Phase::Playing, &room);
+        assert_eq!(armed(), Some(false));
+        for _ in 0..3 {
+            settle();
+        }
+        assert_eq!(armed(), Some(true));
+        // The focus went back to where nothing is given up.
+        rig.tap(Key::Return);
+        assert_eq!(asked.take(), [RoomAction::Resume]);
+
+        // Once this player chose to wait, it is only told.
+        room.away_ports[3] = false;
+        see(Phase::Playing, &room);
+        rig.app.borrow_mut().show_room_menu(false);
+        see(Phase::Playing, &room);
+        assert!(!rig.ui.get_room().menu);
+        room.away_ports[3] = true;
+        see(Phase::Playing, &room);
+        assert!(!rig.ui.get_room().menu);
+        let lost = "The connection to players 3 and 4 is lost.";
+        assert_eq!(rig.announced(lost), 1);
+
+        // In a pause, the menu tells everyone else too.
+        let guest = RoomView {
+            ports: [false, true, false, false],
+            hosts: false,
+            away: false,
+            waiting: false,
+            ..room
+        };
+        see(Phase::Paused, &guest);
+        let why = format!(
+            "{lost} The game is paused. It can go on when they are back, or when the host goes on without them."
+        );
+        assert!(rig.find(&why).is_some());
+        settle();
+        assert_eq!(rig.announced(&why), 1);
         rig.finish();
     }
 

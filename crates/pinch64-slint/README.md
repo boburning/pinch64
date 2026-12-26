@@ -913,9 +913,10 @@ Everything above holds, with these differences:
   controller rests, and the player can't come back into this game.
 - When the connection to one player is lost, everybody waits and sees whose it
   is. **Connection lost** comes up for that player and for the host. Only the
-  host can choose **Play on without them** for the others.
-- When the host leaves or loses its connection, the others can only play on
-  alone, each without the rest.
+  host can choose **Play on without them** for the others. That gives up
+  everyone whose connection is lost at that moment.
+- When the host leaves, the others can only play on alone, each without the
+  rest. When only its connection is lost, they can also wait for it.
 - If one game no longer matches, it stops for everyone.
 - The host's pause menu tells how long the slowest connection takes, and
   everybody else's how long the one to the host does.

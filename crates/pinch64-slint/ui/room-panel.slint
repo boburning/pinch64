@@ -128,13 +128,13 @@ export global RoomMessages {
     out property <string> not-copied: @tr("Couldn’t copy the progress. Choose another folder with free space.");
     out property <string> no-answer: @tr("The other player’s computer didn’t answer. Check that they still wait for you, and that a firewall isn’t blocking Pinch64 there. From another network, both computers need the same VPN, or the host needs Host over the internet… with a forwarded port and the right address.");
     out property <string> closed: @tr("This invitation is no longer open. Ask the other player for a new one.");
-    out property <string> other-version: @tr("The other player has a different version of Pinch64. Install the same version on both computers.");
+    out property <string> other-version: @tr("The other player has a different version of Pinch64. Install the same version on every computer.");
     out property <string> busy: @tr("Someone else is already joining this game. Try again in a moment.");
-    out property <string> differs: @tr("The two computers don’t have the same game file, patch or Pinch64 download. Use the same on both.");
+    out property <string> differs: @tr("This computer and the host’s don’t have the same game file, patch or Pinch64 download. Use the same on every computer.");
     out property <string> gone: @tr("The other player went away before the game started. Try again.");
     out property <string> parted: @tr("The games no longer matched, so the game stopped on every computer. Host it again to go on playing together.");
-    out property <string> refused-version: @tr("Someone tried to join with a different version of Pinch64. Install the same version on both computers.");
-    out property <string> refused-differs: @tr("Someone tried to join, but with a different game file, patch or Pinch64 download. Use the same on both.");
+    out property <string> refused-version: @tr("Someone tried to join with a different version of Pinch64. Install the same version on every computer.");
+    out property <string> refused-differs: @tr("Someone tried to join, but with a different game file, patch or Pinch64 download. Use the same on every computer.");
     out property <string> refused: @tr("Someone tried to join and couldn’t. Check that they have this invitation.");
     // In the game, where the guest can still compare it.
     pure public function joined-with(code: string) -> string {
@@ -314,6 +314,8 @@ export component RoomPanel inherits Frame {
     private property <string> seen;
     // The first or second of its buttons has the focus.
     private property <int> deciding;
+    // The number that goes away with several other computers has the focus.
+    private property <bool> on-there;
     private property <string> waiting-code: root.asked ? root.room.code : "";
     // The question went away, which only a screen reader has to be told.
     private property <bool> settled;
@@ -372,7 +374,8 @@ export component RoomPanel inherits Frame {
     if root.ready && root.settled : Announcement { text: root.ready && root.settled ? root.heading : ""; }
     if root.placed : Announcement { text: root.placed ? root.heading : ""; }
     if root.matching : Announcement { text: root.matching ? root.compare + " " + root.room.code : ""; }
-    private property <bool> matching: root.room.code != "" && !root.room.admitted;
+    // A false host can let a guest in at once, so the guest's code stays.
+    private property <bool> matching: root.room.code != "" && (!root.room.admitted || root.room.step == RoomStep.joining);
     private property <string> heading: root.choosing ? @tr("Play with another player")
         : root.connecting ? @tr("Host over the internet")
         : root.finding ? (root.found.length == 0 ? @tr("Looking for games on this network…")
@@ -401,6 +404,7 @@ export component RoomPanel inherits Frame {
     // The host's question can outlast the answer for a moment.
     private property <string> compare: root.room.step == RoomStep.hosting
         ? @tr("Let them in only if the other player’s screen shows the same code:")
+        : root.placed ? @tr("If the host’s screen didn’t show this code, choose Cancel:")
         : @tr("Ask the other player to let you in. Their screen must show the same code:");
 
     scroll := ActionList {
@@ -489,6 +493,11 @@ export component RoomPanel inherits Frame {
                 caption: @tr("Other computers: {}", root.room.computers);
                 description: @tr("For a game that you host. With more than one, one player plays on each of them.");
                 enabled: root.enabled;
+                private property <bool> several: root.room.computers > 1;
+                changed several => {
+                    if (self.several && root.on-there) { self.focus(); }
+                    root.on-there = false;
+                }
                 clicked => {
                     root.change-seats(3);
                     root.action(RoomAction.computers, "");
@@ -502,6 +511,7 @@ export component RoomPanel inherits Frame {
                 caption: @tr("Players on the other computer: {}", root.room.there);
                 description: @tr("For a game that you host. Up to four can play in all.");
                 enabled: root.enabled;
+                changed has-focus => { root.on-there = self.has-focus; }
                 clicked => {
                     root.change-seats(2);
                     root.action(RoomAction.there, "");
@@ -859,15 +869,19 @@ export component RoomMenu inherits Frame {
     // Going on alone can't be undone, and its button can take the place of
     // another one that this player is about to press.
     private property <bool> away: root.room.away && !root.stopped;
-    private property <bool> settled;
-    changed away => {
-        root.settled = false;
-        if (root.away) { root.asking = false; }
+    changed away => { if (root.away) { root.asking = false; } }
+    // It gives up everyone whose connection is lost, so this player must
+    // have had time to see who that is.
+    private property <string> lost: !root.away ? "" : root.room.cut-off != "" ? root.room.cut-off : "-";
+    private property <string> seen;
+    changed lost => {
+        root.seen = "";
+        if (root.lost != "") { settling.restart(); }
     }
-    Timer {
+    settling := Timer {
         interval: 700ms;
-        running: root.away && !root.settled;
-        triggered => { root.settled = true; }
+        running: root.lost != "" && root.seen != root.lost;
+        triggered => { root.seen = root.lost; }
     }
 
     // Why the game stands still, or what the question is about. As for the
@@ -920,8 +934,9 @@ export component RoomMenu inherits Frame {
     init => {
         root.asking = false;
         root.unkept = root.room.unkept;
-        // Back from the gamepads, this was said before.
-        if (root.return-to-gamepads && !root.away) { root.known = root.news; }
+        // Back from the gamepads, this was said before, except for a
+        // connection that was lost in the meantime.
+        if (root.return-to-gamepads && !root.away && root.room.cut-off == "") { root.known = root.news; }
     }
     changed stopped => { root.asking = false; }
     changed losing => {
@@ -967,6 +982,8 @@ export component RoomMenu inherits Frame {
                     : root.away ? @tr("The game stands still while this computer tries to reach the other player again. It then goes on where it stopped.")
                     : root.room.waiting ? RoomMessages.waiting(root.room)
                     : !root.room.paused ? @tr("Pausing for everyone…")
+                    : root.room.cut-off != "" ? RoomMessages.both(root.room.cut-off,
+                        @tr("The game is paused. It can go on when they are back, or when the host goes on without them."))
                     : root.room.theirs && root.room.more ? @tr("Another player paused the game. Anyone can resume it.")
                     : root.room.theirs ? @tr("The other player paused the game. Anyone can resume it.")
                     : @tr("The game is paused for everyone. Anyone can resume it.");
@@ -1058,8 +1075,10 @@ export component RoomMenu inherits Frame {
                 // go away or come with the link. Not once the menu closes with
                 // it, when the game takes the focus, or the game stops, when
                 // this row goes away too.
-                private property <bool> away: root.away;
-                changed away => { if (root.room.menu && !root.stopped) { self.focus(); } }
+                // Nor may the focus stay on what ends the wait when someone
+                // else is lost too.
+                private property <string> lost: root.lost;
+                changed lost => { if (root.room.menu && !root.stopped) { self.focus(); } }
                 clicked => { root.action(RoomAction.resume, ""); }
             }
             if root.away && !root.question : Action {
@@ -1067,7 +1086,7 @@ export component RoomMenu inherits Frame {
                 reveal(position, size) => { scroll.reveal(position, size); }
                 caption: @tr("Play on without them");
                 description: @tr("They can’t come back into this game then.");
-                enabled: root.enabled && root.settled;
+                enabled: root.enabled && root.seen == root.lost;
                 clicked => { root.action(RoomAction.alone, ""); }
             }
             if !root.stopped && !root.question && !root.away : Action {
@@ -1145,7 +1164,7 @@ export component RoomMenu inherits Frame {
                     : root.room.more && root.room.hosts ? @tr("Everyone else can then only play on alone.")
                     : root.room.more ? @tr("The others can keep playing without you.")
                     : @tr("The other player can keep playing without you.");
-                enabled: root.enabled && (!root.away || root.settled);
+                enabled: root.enabled && (!root.away || root.seen == root.lost);
                 init => {
                     if (root.stopped) {
                         self.focus();
