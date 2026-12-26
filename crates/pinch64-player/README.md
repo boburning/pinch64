@@ -371,7 +371,7 @@ with a cheat file. `<SHA-256>` is that of the image as played. Each capture is
 written on a thread of its own, the newest one of a slot last, and ending the
 session waits for it. A failed write sets `state_unkept` and blocks nothing.
 The files take no lock: with the same game in two windows, the last capture of
-a slot stays. `Player::next_state_slot` changes the slot during play or in a
+a slot stays. `Player::next_state_slot` or `previous_state_slot` changes the slot during play or in a
 paused game, but not while a request is pending, and a session starts at the
 slot whose file is newest. A file is read at the first load from its slot in a
 session that has not captured one there. A core built from other

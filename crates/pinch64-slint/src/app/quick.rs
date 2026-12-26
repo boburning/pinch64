@@ -320,10 +320,18 @@ impl super::Desktop {
         }
     }
 
-    /// Go on to the next state slot and name it. A quick load under way
-    /// keeps its slot between its steps.
-    pub(super) fn next_slot(&mut self, ui: &AppWindow) -> bool {
-        if self.quick.is_some() || !self.player.next_state_slot() {
+    /// Go to the next state slot, or back to the one before, and name it. A
+    /// quick load under way keeps its slot between its steps.
+    pub(super) fn change_slot(&mut self, ui: &AppWindow, back: bool) -> bool {
+        if self.quick.is_some() {
+            return false;
+        }
+        let changed = if back {
+            self.player.previous_state_slot()
+        } else {
+            self.player.next_state_slot()
+        };
+        if !changed {
             return false;
         }
         // This look can bring news, such as a state that was not written,

@@ -2680,6 +2680,16 @@ fn quick_state_keys_and_notice() {
     for (key, intent, _) in volume {
         assert_eq!(tap(key), [intent]);
     }
+    // Shift goes back a slot. With the other keys it does nothing.
+    let shift = slint::SharedString::from(Key::Shift);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: shift.clone(),
+    });
+    assert_eq!(tap(Key::F3), [Intent::PreviousSlot]);
+    assert_eq!(tap(Key::F2), []);
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: shift });
+    assert_eq!(tap(Key::F3), [Intent::NextSlot]);
     for (level, muted, caption) in [
         (100, false, "Volume · 100%"),
         (0, false, "Volume · 0%"),
@@ -2724,7 +2734,7 @@ fn quick_state_keys_and_notice() {
     assert!(ui.get_showing_controls());
     assert!(shown(
         &ui,
-        "Press F2 to quick save or F1 to quick load. A quick save replaces the state in the current slot without asking. F3 changes the slot."
+        "Press F2 to quick save or F1 to quick load. A quick save replaces the state in the current slot without asking. F3 goes to the next slot, and to the previous one with Shift."
     ));
     for line in [
         "F11 or Alt+Enter switches fullscreen.",

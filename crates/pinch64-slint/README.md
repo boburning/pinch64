@@ -485,6 +485,7 @@ These are the defaults.
 | Quick save | F2 |
 | Quick load | F1 |
 | Next state slot | F3 |
+| Previous state slot | Shift+F3 |
 | Screenshot | F10 |
 | Fullscreen | F11 or Alt+Enter |
 | Frame advance | F9 |
@@ -513,7 +514,8 @@ release it. Only Shift toggles a speed; Tab or F8 with Ctrl, Alt or another
 modifier does nothing during play. The Keyboard panel can move fast-forward,
 slow motion and rewind to other keys, and quick save, quick load, the next state slot,
 frame advance, screenshot, fullscreen, the GameShark button and the volume keys
-to other function keys. Escape and Alt+Enter stay fixed. Choosing a key another
+to other function keys. Shift with the key for the next state slot always goes
+to the previous one. Escape and Alt+Enter stay fixed. Choosing a key another
 control has swaps them, unless that control can't use the other key: a hotkey
 can only be F1 to F12, because the pause menu uses Tab, \` and punctuation for
 navigation or typing. The keys named in this guide are the defaults.
@@ -1162,8 +1164,8 @@ Open **Game progress…** while paused. **Save state** keeps the exact point you
 are at, and **Load state** returns to it, also after you ended the game or
 closed Pinch64. Each game has five slots for states. **State slot** shows the
 current one and when its state was saved, and choosing it goes on to the next
-slot. F3 does that during play and on the pause menu's first page, and a
-notice names the slot. Saving and loading use the current slot. If a state
+slot. F3 does that during play and on the pause menu's first page, and
+Shift+F3 goes back to the previous slot. A notice names the slot. Saving and loading use the current slot. If a state
 couldn't be written, the row says that it lasts only until you end the game.
 
 Beside the page's title is a picture of the game as the window showed it when the

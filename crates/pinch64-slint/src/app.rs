@@ -1093,7 +1093,8 @@ impl Desktop {
             Intent::QuickSave | Intent::QuickLoad | Intent::ContinueGame => {
                 self.start_quick(ui, intent)
             }
-            Intent::NextSlot => self.next_slot(ui),
+            Intent::NextSlot => self.change_slot(ui, false),
+            Intent::PreviousSlot => self.change_slot(ui, true),
             Intent::Screenshot => self.take_screenshot(ui),
             Intent::Mute | Intent::Quieter | Intent::Louder | Intent::Volume => {
                 self.change_volume(ui, intent)

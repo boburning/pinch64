@@ -821,7 +821,11 @@ impl Desktop {
             Intent::Resume if self.view.phase == Phase::Paused => {
                 self.player.request(Action::Resume);
             }
-            Intent::QuickSave | Intent::QuickLoad | Intent::NextSlot | Intent::Advance => {
+            Intent::QuickSave
+            | Intent::QuickLoad
+            | Intent::NextSlot
+            | Intent::PreviousSlot
+            | Intent::Advance => {
                 self.tell(ui.global::<RoomMessages>().get_not_together());
             }
             _ => return Some(false),
@@ -2433,6 +2437,7 @@ mod tests {
             Intent::QuickSave,
             Intent::QuickLoad,
             Intent::NextSlot,
+            Intent::PreviousSlot,
             Intent::Advance,
         ] {
             assert_eq!(ask(intent), (Some(true), false), "{intent:?}");
