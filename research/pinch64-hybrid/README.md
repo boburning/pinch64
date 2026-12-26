@@ -137,7 +137,9 @@ after the second graphics task, if the game had drawn there for 300 fields. Shou
 the game draw again within 120 fields of the move back, the runtime may have been at
 fault, or a pause just ended. The second time, or the first if the runtime had only
 just taken over, the next try waits 600 fields, then twice as long each time up to a
-limit. 36,000 fields of drawing on the runtime take one such doubt away. `src/auto.rs` has the
+limit. Each 1,800 fields of one stay on the runtime take such a doubt away, so pauses
+further apart than that never add up, and a game that the runtime stops only after
+that long is tried again soon each time. `src/auto.rs` has the
 numbers. It does not notice a game that goes on drawing something wrong.
 Headless runs report moves on standard error.
 
