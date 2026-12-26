@@ -11,7 +11,7 @@ Feature: Find games again on Home
     @implemented
     Scenario: A started game joins the list
       Given Home is open
-      When a game shows its first picture, or opens paused to show a warning
+      When a game shows its first picture, runs for ten seconds without one or pauses sooner
       Then it is the first entry of "Recent games"
       And the list keeps at most eight games, newest first
 

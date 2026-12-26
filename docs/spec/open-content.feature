@@ -223,7 +223,7 @@ Feature: Open a game from a file or an archive
       Then its own boot code stops before the game's first instruction
       And the player says that the file may be damaged or changed
       And I can end the game and open another copy
-      And "Recent games" does not list it
+      And "Recent games" does not list it, unless it was paused before that
 
   Rule: No console firmware is needed for a cartridge
 

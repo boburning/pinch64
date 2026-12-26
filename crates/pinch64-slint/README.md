@@ -171,24 +171,25 @@ choice here takes you back to Game setup. To leave without playing, wait
 for **Paused** and choose **End game**. Pressing Escape at the pause
 menu can start play.
 
-Home lists up to eight **Recent games**, newest first. A game joins the
-list once it shows a picture, takes ten seconds without one, or opens paused
-to show a warning. A game that its own boot code refuses adds nothing. An open that fails or is cancelled adds nothing, and neither do
-the Game setup options to open paused, with buffered EEPROM or with an
-imported save. Choose a game to open it as if you had picked its file
-again. An archive with several games asks again which one to play. When two
-games share a file name, the list adds the folder name. A game whose
-file is missing, for example on an unplugged drive, stays listed as not
-found. Choose it again once the drive is back, or choose **Forget**
-beside it. Home checks the files in the background when it starts, when
-you return from a game and when a listed game fails to open or is
-cancelled, so a network drive that does not answer holds up neither Home
-nor the other games. A game counts as there until its check says
-otherwise. Opening a game from a drive that does not answer still waits
-for the system to give up, like any other open. The list is `recent.bin`
-in the profile. It holds file paths, also of patches and cheat files, and the SHA-256 of
-each game before and after any patch. Deleting it removes only the list, never saves
-or settings. A list written on another operating system is ignored and replaced by the next game.
+Home lists up to eight **Recent games**, newest first. A game joins the list
+once it shows a picture, runs for ten seconds without one, or pauses sooner,
+for example to show a warning. A game that its own boot code refused before
+that adds nothing. An open that fails or is cancelled adds nothing, and neither
+do the Game setup options to open paused, with buffered EEPROM or with an
+imported save. Choose a game to open it as if you had picked its file again. An
+archive with several games asks again which one to play. When two games share a
+file name, the list adds the folder name. A game whose file is missing, for
+example on an unplugged drive, stays listed as not found. Choose it again once
+the drive is back, or choose **Forget** beside it. Home checks the files in the
+background when it starts, when you return from a game and when a listed game
+fails to open or is cancelled, so a network drive that does not answer holds up
+neither Home nor the other games. A game counts as there until its check says
+otherwise. Opening a game from a drive that does not answer still waits for the
+system to give up, like any other open. The list is `recent.bin` in the
+profile. It holds file paths, also of patches and cheat files, and the SHA-256
+of each game before and after any patch. Deleting it removes only the list,
+never saves or settings. A list written on another operating system is ignored
+and replaced by the next game.
 
 If the window has room beside the list, Home shows the picture of the latest
 game: your own, or **Where you left off**, as in the games folder below. Point
@@ -1024,7 +1025,8 @@ D0123457 0020
 RetroArch `.cht` files work too.
 
 Choose **Open game** on Home, pick that file, then the game. Dropping the file
-on Home, or **Open with cheats…** in **Game setup…**, does the same. A launcher can pass the file instead:
+on Home, or **Open with cheats…** in **Game setup…**, does the same. A launcher
+can pass the file instead:
 
 ```sh
 pinch64 --cheats "/path/to/cheats.txt" "/path/to/game.z64"

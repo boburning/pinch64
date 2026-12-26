@@ -709,5 +709,10 @@ fn zip_retry_restores_only_the_cancelled_setup_launch() {
     ordinary.launched(Launch::Play);
     ordinary.restore_launch_focus(&view, false);
     assert!(!ordinary.showing());
+    // The list of a cheat file from Home came from there.
+    ordinary.cheats.from_home = true;
+    ordinary.launched(Launch::CheatGame);
+    ordinary.restore_launch_focus(&view, false);
+    assert!(!ordinary.showing());
     player.finish().unwrap();
 }

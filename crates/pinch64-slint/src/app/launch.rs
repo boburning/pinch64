@@ -22,7 +22,7 @@ pub(super) enum Launch {
     Play,
     Patched,
     Cheats,
-    // The game for the cheats chosen in Game setup.
+    // The game for the cheats chosen from their list.
     CheatGame,
     Paused,
     Buffered,
@@ -714,6 +714,29 @@ fn a_dropped_patch_or_cheat_file_asks_for_its_game() {
     );
     assert_eq!(ui.get_setup().page, crate::SetupPage::Closed);
     assert!(app.borrow().idle() && !ui.get_setup().return_focus);
+    // The same file from Game setup leads back there.
+    let list = pinch64_player::cheat_file(&cheats, true).unwrap();
+    {
+        let desktop = &mut *app.borrow_mut();
+        let view = &desktop.view;
+        desktop
+            .setup
+            .choose_cheats(view, cheats.clone(), &list, None);
+    }
+    ui.invoke_observe(false);
+    ui.invoke_setup_action(
+        SetupAction::Back,
+        0,
+        crate::SetupChoice::Auto,
+        ui.get_setup().key,
+    );
+    assert_eq!(ui.get_setup().page, crate::SetupPage::Overview);
+    ui.invoke_setup_action(
+        SetupAction::Back,
+        0,
+        crate::SetupChoice::Auto,
+        ui.get_setup().key,
+    );
     // A file without any code stays on Home and says why.
     std::fs::write(&cheats, "read me\n").unwrap();
     assert!(drop_file(&app, &ui, cheats));

@@ -113,7 +113,7 @@ pub(super) struct Recents {
     readable: bool,
     /// Whether a missing game is worth one look through the games folder.
     search: bool,
-    /// The game of the last accepted ordinary open, until it plays or ends,
+    /// The game of the last accepted ordinary open, until it joins the list or ends,
     /// and whether it was picked from several in an archive. Its digest comes
     /// with its session.
     starting: Option<(Played, bool)>,
@@ -295,7 +295,7 @@ impl Recents {
     }
 
     /// Any accepted open replaces the last one. Only an ordinary open
-    /// names its game, which is remembered once its session starts.
+    /// names its game, which is remembered once [`Self::observe`] sees it start.
     pub(super) fn opening(&mut self, game: Option<Played>) {
         self.starting = game.map(|game| (game, false));
         self.playing = None;
@@ -342,7 +342,7 @@ impl Recents {
             _ if self.starting.is_none() || !self.readable => answered,
             // Whether it can start shows in its first moments.
             Phase::Playing if view.picture == Picture::Starting => answered,
-            Phase::Playing if view.picture == Picture::Refused => {
+            Phase::Playing | Phase::Paused if view.picture == Picture::Refused => {
                 self.starting = None;
                 answered
             }
@@ -669,6 +669,13 @@ mod tests {
         for picture in [Picture::Starting, Picture::Refused, Picture::Refused] {
             assert!(!recents.observe(profile, &playing(picture)));
         }
+        // The first look after the refusal can find it paused already.
+        recents.opening(Some(at(&game)));
+        let paused = |picture| Observation {
+            picture,
+            ..seen(Phase::Paused, Pending::None)
+        };
+        assert!(!recents.observe(profile, &paused(Picture::Refused)));
         // Neither a pause nor a restart brings a refused game in later.
         for phase in [Phase::Paused, Phase::Playing] {
             assert!(!recents.observe(profile, &seen(phase, Pending::None)));
@@ -684,11 +691,7 @@ mod tests {
         // A pause in the first moments does not lose the game.
         recents.opening(Some(at(&game)));
         assert!(!recents.observe(profile, &playing(Picture::Starting)));
-        let paused = Observation {
-            picture: Picture::Starting,
-            ..seen(Phase::Paused, Pending::None)
-        };
-        assert!(recents.observe(profile, &paused));
+        assert!(recents.observe(profile, &paused(Picture::Starting)));
         recents.finish();
     }
 
