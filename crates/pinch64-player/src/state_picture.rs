@@ -90,12 +90,8 @@ pub(crate) fn store(
     digest: &[u8; DIGEST],
     picture: Option<&StatePicture>,
 ) -> io::Result<()> {
-    let path = path(state);
     let Some(picture) = picture else {
-        return match fs::remove_file(path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        };
+        return remove(state);
     };
     let mut bytes = Cursor::new(Vec::new());
     image::DynamicImage::from(picture.0.clone())
@@ -104,11 +100,18 @@ pub(crate) fn store(
         .map_err(io::Error::other)?;
     let mut bytes = bytes.into_inner();
     bytes.extend(digest);
-    write_owned_state(&path, &bytes).map_err(io::Error::other)
+    write_owned_state(&path(state), &bytes).map_err(io::Error::other)
+}
+
+pub(crate) fn remove(state: &Path) -> io::Result<()> {
+    match fs::remove_file(path(state)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// None without a picture, or if it is not of this state.
-fn load(state: &Path) -> io::Result<Option<StatePicture>> {
+pub(crate) fn load(state: &Path) -> io::Result<Option<StatePicture>> {
     let path = path(state);
     // Opening a pipe or a device could wait forever.
     match fs::metadata(&path) {

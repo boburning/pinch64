@@ -769,7 +769,7 @@ export component AppWindow inherits Window {
                     height: root.screen.full ? stage.height : max(0px, banner.y);
                     vertical-alignment: center;
                     accessible-label: @tr("Waiting for a picture from the game.");
-                    text: !root.screen.full && self.height < 3 * root.text-size
+                    text: !root.screen.full && self.height < 3rem
                         ? @tr("No picture yet.") : self.accessible-label;
                 }
                 banner := Rectangle {

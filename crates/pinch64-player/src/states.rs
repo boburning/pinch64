@@ -263,16 +263,23 @@ impl StateFiles {
         &self,
         session: &CartridgeSession,
         mounted: Mounted,
-    ) -> Option<(Arc<str>, State)> {
+    ) -> Option<(Arc<str>, State, Option<Arc<StatePicture>>)> {
         let time = fs::metadata(&self.end).ok()?.modified().ok()?;
         let state = read(&self.end, session, mounted).ok()?;
-        Some((saved_at(time), state))
+        let picture = end_picture(&self.end).map(Arc::new);
+        Some((saved_at(time), state, picture))
     }
 
     /// Replace where the game ended last, and forget the games that ended
     /// longest ago.
-    pub(crate) fn keep_left_off(&self, state: &State) {
-        let kept = store(&self.end, &state.encode()).and_then(|()| {
+    pub(crate) fn keep_left_off(&self, state: &State, picture: Option<Arc<StatePicture>>) {
+        let bytes = state.encode();
+        let kept = store(&self.end, &bytes).and_then(|()| {
+            store_picture(
+                &self.end,
+                &bytes,
+                picture.map(StatePicture::small).as_deref(),
+            );
             let folder = self.end.parent().expect("states have a folder");
             forget_ends(folder)
         });
@@ -324,12 +331,7 @@ impl StateFiles {
                     let written = store(&paths[slot], &bytes);
                     match &written {
                         Ok(()) => {
-                            let digest = bytes[TAG.len()..].first_chunk().expect("encoded");
-                            let kept =
-                                state_picture::store(&paths[slot], digest, picture.as_deref());
-                            if let Err(error) = kept {
-                                report_error!("write a state's picture: {error}");
-                            }
+                            store_picture(&paths[slot], &bytes, picture.as_deref());
                         }
                         Err(error) => report_error!("write save state: {error}"),
                     }
@@ -410,9 +412,33 @@ fn forget_ends(folder: &Path) -> io::Result<()> {
     }
     ends.sort_unstable_by(|a, b| b.cmp(a));
     for (_, path) in ends.iter().skip(ENDS) {
+        // A picture left alone would never be found again.
+        state_picture::remove(path)?;
         fs::remove_file(path)?;
     }
     Ok(())
+}
+
+/// The game as it was where it ended last, if that is known. The digest is
+/// that of its image. Games opened with a cheat file are not looked for.
+pub fn left_off_picture(profile: &Path, game: &[u8; 32]) -> Option<StatePicture> {
+    let name: String = game.iter().map(|byte| format!("{byte:02x}")).collect();
+    end_picture(&profile.join("states").join(format!("{name}{END}")))
+}
+
+fn end_picture(end: &Path) -> Option<StatePicture> {
+    state_picture::load(end).unwrap_or_else(|error| {
+        report_error!("read a state's picture: {error}");
+        None
+    })
+}
+
+/// Keep the picture beside the state that these bytes were written for.
+fn store_picture(state: &Path, bytes: &[u8], picture: Option<&StatePicture>) {
+    let digest = bytes[TAG.len()..].first_chunk().expect("encoded");
+    if let Err(error) = state_picture::store(state, digest, picture) {
+        report_error!("write a state's picture: {error}");
+    }
 }
 
 fn store(path: &Path, bytes: &[u8]) -> io::Result<()> {

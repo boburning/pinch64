@@ -2548,6 +2548,50 @@ fn a_game_goes_on_from_where_it_ended() {
 }
 
 #[test]
+fn a_game_keeps_a_picture_of_where_it_ended() {
+    let [red, green] = [[255, 0, 0, 255], [0, 255, 0, 255]];
+    let scratch = Scratch::new("left-off-picture");
+    let color = |picture: Option<StatePicture>| {
+        let picture = picture?;
+        assert_eq!(picture.size(), (320, 240));
+        Some(*picture.rgba().first_chunk::<4>().unwrap())
+    };
+    let mut active = waiting_game(&scratch.0);
+    let game = active.session.cartridge_sha256();
+    let kept = || color(crate::left_off_picture(&scratch.0, &game));
+    assert_eq!(kept(), None);
+    step(&mut active);
+    active.see(shown(red));
+    assert!(active.prepare_return(false));
+    active.keep_end();
+    assert_eq!(kept(), Some(red));
+    drop(active);
+
+    // The next game has it, for a state saved there before it runs on.
+    let mut active = waiting_game(&scratch.0);
+    step(&mut active);
+    active.see(shown(green));
+    assert_eq!(active.continue_game(), StateResult::Loaded);
+    assert_eq!(active.capture_state(0), StateResult::Captured);
+    active.state_files.finish();
+    let slot = active.state_files.pictures().get(0).unwrap();
+    assert_eq!(slot.rgba().first_chunk(), Some(&red));
+    assert_eq!(active.undo_load(), StateResult::Undone);
+    active.keep_end();
+    assert_eq!(kept(), Some(green));
+
+    // Not one of another point, and none if the window showed nothing.
+    let name: String = game.iter().map(|byte| format!("{byte:02x}")).collect();
+    let file = scratch.0.join(format!("states/{name}-end.state"));
+    assert!(file.with_extension("png").is_file());
+    let state = fs::read(&file).unwrap();
+    step(&mut active);
+    active.keep_end();
+    assert_eq!(kept(), None);
+    assert!(fs::read(&file).unwrap() != state && !file.with_extension("png").exists());
+}
+
+#[test]
 fn a_game_with_newer_progress_starts_over() {
     let scratch = Scratch::new("left-off-progress");
     let mut active = waiting_game(&scratch.0);
@@ -2590,6 +2634,7 @@ fn only_the_games_that_ended_last_keep_a_point() {
     };
     for age in 1..=9 {
         old(&format!("{age}-end.state"), age);
+        old(&format!("{age}-end.png"), age);
         // Slots last until the player deletes them.
         old(&format!("{age}.state"), 100 + age);
     }
@@ -2597,6 +2642,7 @@ fn only_the_games_that_ended_last_keep_a_point() {
     let left = |name: String| states.join(name).exists();
     for age in 1..=9 {
         assert_eq!(left(format!("{age}-end.state")), age <= 7, "{age}");
+        assert_eq!(left(format!("{age}-end.png")), age <= 7, "{age}");
         assert!(left(format!("{age}.state")));
     }
     assert!(
@@ -2614,6 +2660,7 @@ fn only_the_games_that_ended_last_keep_a_point() {
 fn the_pause_menu_offers_where_the_game_ended() {
     let scratch = Scratch::new("left-off-menu");
     let mut first = waiting_game(&scratch.0);
+    let game = first.session.cartridge_sha256();
     play_a_minute(&mut first);
     first.keep_left_off();
     drop(first);
@@ -2634,14 +2681,18 @@ fn the_pause_menu_offers_where_the_game_ended() {
     );
     assert!(view.guest_ticks > paused.guest_ticks);
     assert!(!player.request(Action::Continue));
-    // Ending keeps the new point before Home shows.
+    // Ending keeps the new point and its picture before Home shows.
     let file = kept_state(&scratch.0);
     fs::remove_file(&file).unwrap();
-    assert!(player.request(Action::Return {
-        discard_programming: false
-    }));
+    let red = [255, 0, 0, 255];
+    let end = Action::Return {
+        discard_programming: false,
+    };
+    assert!(player.request_with(end, StatePicture::new(1, 1, red.to_vec())));
     wait_for(&mut player, &|view| view.phase == Phase::Home);
     assert!(file.exists());
+    let picture = crate::left_off_picture(&scratch.0, &game).unwrap();
+    assert_eq!(picture.rgba().first_chunk(), Some(&red));
     player.finish().unwrap();
 
     // So does a player that stops with the game open.

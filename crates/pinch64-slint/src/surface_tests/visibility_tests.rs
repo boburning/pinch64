@@ -2122,7 +2122,8 @@ fn the_page_shows_the_picture_of_the_current_state() {
             assert!(named("Picture of the state in slot 2").is_none());
             let title = named(title).unwrap();
             let bounds = (title.size().width, list().0 - title.absolute_position().y);
-            assert!(bounds.0 >= 350. && bounds.1 <= 40., "{bounds:?}");
+            // One line and its gap: 40 with Linux's fonts, 42 with Windows's.
+            assert!(bounds.0 >= 350. && bounds.1 < 60., "{bounds:?}");
         }
     }
     ui.hide().unwrap();
