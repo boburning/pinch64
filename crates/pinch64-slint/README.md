@@ -555,10 +555,13 @@ the measured speed, such as "Fast forward 3.2×". The picture updates about
 The game itself runs every field, so saves, timers and controls behave as
 in normal play, only sooner.
 
-To go back after a mistake, first set **Rewind** in the pause menu to **Last
-30 seconds**. From then on the player keeps the last 30 seconds of play in
-memory, which takes up to about 400 MB and about 10 milliseconds every second, so it is off by
-default. Hold \` to go
+**Speed and rewind…** in the pause menu holds the choices for the controls
+below. **Back to pause menu**, Escape or the gamepad's Back leaves the page.
+
+To go back after a mistake, first set **Rewind** there to **Last 30
+seconds**. From then on the player keeps the last 30 seconds of play in
+memory, which takes up to about 400 MB and about 10 milliseconds every
+second, so it is off by default. Hold \` to go
 back: the picture steps back a second at a time, several times a second,
 without sound, and a notice says how many seconds that is. Let go to play on
 from there. Rewind never goes back past the game's last save, or one to a
@@ -569,9 +572,9 @@ Loading a state and restarting start a new 30 seconds. Rewind wins over
 fast-forward and slow motion.
 
 Hold F8 to play in slow motion, also muted, or press Shift+F8 to turn it
-on until you press Shift+F8 again. In the pause menu, **Fast-forward
-limit** cycles through Unlimited (the default), 150%, 200%, 300%, 400% and
-500%, and **Slow-motion speed** through 25%, 50% (the default) and 75%.
+on until you press Shift+F8 again. Under **Speed and rewind…**,
+**Fast-forward limit** cycles through Unlimited (the default), 150%, 200%,
+300%, 400% and 500%, and **Slow-motion speed** through 25%, 50% (the default) and 75%.
 **Fast-forward sound** turns on sound during fast-forward. It is shortened
 to the game's speed at its usual pitch, up to about five times normal
 speed; faster than that it plays in short pieces. Each choice is saved in the
@@ -590,7 +593,8 @@ a hotkey would get Tab, \` or punctuation, and **Reset all keys** restores
 Tab, F8, \` and the hotkeys as well. A
 trigger that changes speed stays out of the game until you release it.
 
-More choices in the pause menu change how the window draws the picture.
+**Picture…** in the pause menu holds the choices for how the window draws the
+picture. Leave the page in the same way.
 You can see the effect behind the menu.
 
 - **Picture size.** **Fit** (the default) is the largest 4:3 picture that
@@ -619,6 +623,15 @@ You can see the effect behind the menu.
   need two and a half screen pixels for each line, such as a picture 600
   pixels tall for a 240-line game, or exactly two. Between and below those
   sizes the picture shows no gaps and is not darkened.
+- **Soften flashing.** **On** dims the picture while a large part of it
+  flashes about three times a second or faster. The picture brightens again
+  within about two seconds after that, or later if large, slower blinking
+  follows at once. Flashes to and from strong red also lose some color. It is
+  **Off** by default. It looks at each picture as it comes, so the first
+  flashes are shown. It doesn't cover smaller flashes, stripes and patterns,
+  or parts that swap brightness, such as alternating lights. Fast cuts can dim
+  the picture too. This follows the limits of a web guideline, but it is not
+  medical protection: if flashing can harm you, don't rely on it.
 
 They are saved in the profile at once and apply to every game. To keep other
 choices for one game, set **Picture settings** to **This game** first. It starts

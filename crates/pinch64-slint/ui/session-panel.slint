@@ -2,7 +2,7 @@
 
 import { ActionList, WrappedButton } from "button.slint";
 import { Theme } from "theme.slint";
-import { CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, Screen, StateSlotText, TelevisionLines, VolumeText } from "screen.slint";
+import { CopyStatus, Intent, PictureScope, PictureSize, PointStatus, ProgressView, Question, Screen, SettingsPage, StateSlotText, TelevisionLines, VolumeText } from "screen.slint";
 
 component MenuButton inherits WrappedButton {
     in property <bool> preferred;
@@ -43,7 +43,11 @@ export component SessionPanel inherits FocusScope {
     // its preferred button from taking focus back from the game.
     private property <bool> idle: (screen.paused || screen.interrupted) && !screen.waiting && !screen.modal;
     private property <bool> asking: progress.question != Question.none;
-    private property <bool> alert: !root.asking && !root.progress.showing && root.screen.save-alert;
+    // The first page, without a question or another page over it.
+    private property <bool> menu: !root.asking && !root.progress.showing && root.progress.settings == SettingsPage.none;
+    private property <bool> picture-page: !root.asking && root.progress.settings == SettingsPage.picture;
+    private property <bool> speed-page: !root.asking && root.progress.settings == SettingsPage.speed;
+    private property <bool> alert: root.menu && root.screen.save-alert;
     private property <string> session-title: root.screen.interrupted ? @tr("Game stopped") : @tr("Paused");
     private property <bool> paused: screen.paused && root.idle;
     private property <bool> can-load: (root.paused && progress.has-state) || (screen.can-retry && root.idle);
@@ -134,6 +138,8 @@ export component SessionPanel inherits FocusScope {
                 : root.progress.question == Question.replace ? @tr("Replace state?")
                 : root.progress.question == Question.restart ? @tr("Restart game?")
                 : root.progress.showing ? @tr("Game progress")
+                : root.picture-page ? @tr("Picture")
+                : root.speed-page ? @tr("Speed and rewind")
                 : root.alert && root.screen.save-blocked ? @tr("{} · Check saves", root.session-title)
                 : root.alert ? @tr("{} · Check clock", root.session-title)
                 : root.session-title;
@@ -181,7 +187,7 @@ export component SessionPanel inherits FocusScope {
                     text: root.screen.status;
                     color: Theme.error;
                 }
-                if !root.asking && !root.progress.showing && root.card-alert : Explanation {
+                if root.menu && root.card-alert : Explanation {
                     text: root.card-notice;
                     color: Theme.error;
                 }
@@ -191,15 +197,15 @@ export component SessionPanel inherits FocusScope {
                         : @tr("The game stopped while saving. Ending now will lose the unfinished write. Previously completed saves will be kept.");
                     color: Theme.error;
                 }
-                if !root.asking && !root.progress.showing && root.hardware-hint != "" : Explanation {
+                if root.menu && root.hardware-hint != "" : Explanation {
                     text: root.hardware-hint;
                     color: Theme.error;
                 }
-                if !root.asking && !root.progress.showing && root.screen.pad-missing : Explanation {
+                if root.menu && root.screen.pad-missing : Explanation {
                     text: root.screen.paused ? @tr("{} You can also open Gamepads.", root.reconnect-hint)
                         : root.reconnect-hint;
                 }
-                if !root.asking && !root.progress.showing && root.screen.no-audio : Explanation {
+                if root.menu && root.screen.no-audio : Explanation {
                     text: @tr("Audio unavailable");
                 }
                 // Back returns to the top after Restart. Keep other results
@@ -215,7 +221,7 @@ export component SessionPanel inherits FocusScope {
                     text: root.point;
                     color: Theme.text;
                 }
-                if !root.asking && !root.progress.showing && root.save-hint != "" : Explanation {
+                if root.menu && root.save-hint != "" : Explanation {
                     text: root.save-hint;
                     color: root.screen.rejected-write ? Theme.error : Theme.text;
                 }
@@ -230,7 +236,9 @@ export component SessionPanel inherits FocusScope {
                     // A wrapped warning can already be taller than the list
                     // when it receives initial focus. Slint only scrolls
                     // focused rows that fit.
+                    // The first line is as for Resume below.
                     init => {
+                        if (self.preferred) { scroll.content-y = 0px; }
                         if (self.has-focus && self.height > scroll.visible-height) {
                             scroll.reveal-row(self.y, self.height);
                         }
@@ -245,24 +253,27 @@ export component SessionPanel inherits FocusScope {
                     }
                     clicked => { root.request(Intent.save-details); }
                 }
-                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                if root.menu && root.screen.paused : MenuButton {
                     caption: root.card-alert ? @tr("Review card warning…") : @tr("Resume");
                     description: root.card-alert ? root.card-notice : root.save-hint;
                     enabled: root.idle && (root.card-alert || root.screen.can-resume);
                     preferred: !root.returning && root.progress.focus == Intent.resume;
+                    // A failed save can come from a page that was scrolled.
+                    // Keep its reason above this row in view.
+                    init => { if (self.preferred) { scroll.content-y = 0px; } }
                     primary: true;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(root.card-alert ? Intent.review-card : Intent.resume); }
                 }
-                if !root.asking && !root.progress.showing && root.screen.paused && root.progress.left-off != "" : MenuButton {
+                if root.menu && root.screen.paused && root.progress.left-off != "" : MenuButton {
                     caption: @tr("Continue where you left off · {}", root.progress.left-off);
                     enabled: root.idle && root.screen.can-resume;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.continue-game); }
                 }
-                if !root.asking && !root.progress.showing && root.screen.can-retry : MenuButton {
+                if root.menu && root.screen.can-retry : MenuButton {
                     caption: @tr("Retry");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.retry;
@@ -270,7 +281,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.retry); }
                 }
-                if !root.asking && !root.progress.showing : MenuButton {
+                if root.menu : MenuButton {
                     caption: root.screen.full ? @tr("Exit fullscreen") : @tr("Fullscreen");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.fullscreen;
@@ -278,7 +289,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.fullscreen); }
                 }
-                if !root.asking && !root.progress.showing : MenuButton {
+                if root.menu : MenuButton {
                     caption: root.progress.programming ? @tr("End session…")
                         : root.screen.save-blocked ? @tr("Retry save and end") : @tr("End game");
                     enabled: root.idle;
@@ -295,7 +306,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.end-game); }
                 }
-                if !root.asking && !root.progress.showing : MenuButton {
+                if root.menu : MenuButton {
                     caption: @tr("Game progress…");
                     enabled: root.idle;
                     preferred: !root.returning && root.progress.focus == Intent.progress;
@@ -303,7 +314,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.progress); }
                 }
-                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                if root.menu && root.screen.paused : MenuButton {
                     caption: @tr("Game setup…");
                     enabled: root.idle;
                     preferred: root.return-to-setup;
@@ -311,7 +322,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.setup); }
                 }
-                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                if root.menu && root.screen.paused : MenuButton {
                     caption: @tr("Paks…");
                     enabled: root.idle;
                     preferred: root.return-to-paks;
@@ -319,7 +330,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.paks); }
                 }
-                if !root.asking && !root.progress.showing && root.screen.paused && root.screen.cheats : MenuButton {
+                if root.menu && root.screen.paused && root.screen.cheats : MenuButton {
                     caption: @tr("Cheats…");
                     enabled: root.idle;
                     // The list starts on a cheat, past its own explanation.
@@ -329,7 +340,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.cheats); }
                 }
-                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                if root.menu && root.screen.paused : MenuButton {
                     caption: @tr("Controls…");
                     enabled: root.idle;
                     preferred: root.return-to-controls;
@@ -337,7 +348,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.controls); }
                 }
-                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                if root.menu && root.screen.paused : MenuButton {
                     caption: @tr("Keyboard…");
                     enabled: root.idle;
                     preferred: root.return-to-keyboard;
@@ -345,45 +356,30 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.keyboard); }
                 }
-                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                if root.menu && root.screen.paused : MenuButton {
                     caption: VolumeText.row(root.screen.volume, root.screen.muted);
                     enabled: root.idle;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.volume); }
                 }
-                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
-                    caption: root.screen.fast-limit == 0 ? @tr("Fast-forward limit · Unlimited")
-                        : @tr("Fast-forward limit · {}%", root.screen.fast-limit);
-                    enabled: root.idle && root.screen.speed-editable;
+                if root.menu && root.screen.paused : MenuButton {
+                    caption: @tr("Picture…");
+                    enabled: root.idle;
+                    preferred: !root.returning && root.progress.focus == Intent.picture;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.fast-limit); }
+                    clicked => { root.request(Intent.picture); }
                 }
-                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
-                    caption: @tr("Slow-motion speed · {}%", root.screen.slow-speed);
-                    enabled: root.idle && root.screen.speed-editable;
+                if root.menu && root.screen.paused : MenuButton {
+                    caption: @tr("Speed and rewind…");
+                    enabled: root.idle;
+                    preferred: !root.returning && root.progress.focus == Intent.speed;
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.slow-speed); }
+                    clicked => { root.request(Intent.speed); }
                 }
-                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
-                    caption: root.screen.fast-audio ? @tr("Fast-forward sound · On")
-                        : @tr("Fast-forward sound · Muted");
-                    enabled: root.idle && root.screen.speed-editable;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.fast-audio); }
-                }
-                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
-                    caption: root.screen.rewind ? @tr("Rewind · Last 30 seconds")
-                        : @tr("Rewind · Off");
-                    enabled: root.idle && root.screen.speed-editable;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.rewind); }
-                }
-                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                if root.menu && root.screen.paused : MenuButton {
                     caption: root.screen.background ? @tr("In another window · Keep playing")
                         : @tr("In another window · Pause");
                     enabled: root.idle && root.screen.speed-editable;
@@ -391,48 +387,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.background); }
                 }
-                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
-                    caption: root.screen.picture-scope == PictureScope.this-game ? @tr("Picture settings · This game")
-                        : root.screen.picture-scope == PictureScope.every-game ? @tr("Picture settings · Every game")
-                        : @tr("Picture settings · Couldn’t read this game’s");
-                    enabled: root.idle && root.screen.picture-scope != PictureScope.unreadable;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.picture-scope); }
-                }
-                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
-                    caption: root.screen.picture-size == PictureSize.fit ? @tr("Picture size · Fit")
-                        : root.screen.picture-size == PictureSize.whole ? @tr("Picture size · Whole multiple")
-                        : @tr("Picture size · Stretch");
-                    enabled: root.idle && root.screen.display-editable;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.picture-size); }
-                }
-                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
-                    caption: root.screen.crop == 0 ? @tr("Crop edges · Off") : @tr("Crop edges · {}%", root.screen.crop);
-                    enabled: root.idle && root.screen.display-editable;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.picture-crop); }
-                }
-                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
-                    caption: root.screen.sharp ? @tr("Picture scaling · Sharp") : @tr("Picture scaling · Smooth");
-                    enabled: root.idle && root.screen.display-editable;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.picture-scaling); }
-                }
-                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
-                    caption: root.screen.lines == TelevisionLines.off ? @tr("Television lines · Off")
-                        : root.screen.lines == TelevisionLines.light ? @tr("Television lines · Light")
-                        : @tr("Television lines · Strong");
-                    enabled: root.idle && root.screen.display-editable;
-                    viewport: scroll.bounds;
-                    reveal(position, size) => { scroll.reveal(position, size); }
-                    clicked => { root.request(Intent.picture-lines); }
-                }
-                if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
+                if root.menu && root.screen.paused : MenuButton {
                     caption: @tr("Gamepads…");
                     enabled: root.idle;
                     preferred: root.return-to-gamepads;
@@ -440,7 +395,7 @@ export component SessionPanel inherits FocusScope {
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.request(Intent.gamepads); }
                 }
-                if !root.asking && !root.progress.showing : MenuButton {
+                if root.menu : MenuButton {
                     caption: @tr("Diagnostics…");
                     enabled: root.idle;
                     preferred: root.return-to-report;
@@ -455,6 +410,89 @@ export component SessionPanel inherits FocusScope {
                     viewport: scroll.bounds;
                     reveal(position, size) => { scroll.reveal(position, size); }
                     clicked => { root.diagnostics(); }
+                }
+                if root.picture-page : MenuButton {
+                    caption: root.screen.picture-scope == PictureScope.this-game ? @tr("Picture settings · This game")
+                        : root.screen.picture-scope == PictureScope.every-game ? @tr("Picture settings · Every game")
+                        : @tr("Picture settings · Couldn’t read this game’s");
+                    enabled: root.idle && root.screen.picture-scope != PictureScope.unreadable;
+                    preferred: root.progress.focus == Intent.picture-scope;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.picture-scope); }
+                }
+                if root.picture-page : MenuButton {
+                    caption: root.screen.picture-size == PictureSize.fit ? @tr("Picture size · Fit")
+                        : root.screen.picture-size == PictureSize.whole ? @tr("Picture size · Whole multiple")
+                        : @tr("Picture size · Stretch");
+                    enabled: root.idle && root.screen.display-editable;
+                    preferred: root.progress.focus == Intent.picture-size;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.picture-size); }
+                }
+                if root.picture-page : MenuButton {
+                    caption: root.screen.crop == 0 ? @tr("Crop edges · Off") : @tr("Crop edges · {}%", root.screen.crop);
+                    enabled: root.idle && root.screen.display-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.picture-crop); }
+                }
+                if root.picture-page : MenuButton {
+                    caption: root.screen.sharp ? @tr("Picture scaling · Sharp") : @tr("Picture scaling · Smooth");
+                    enabled: root.idle && root.screen.display-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.picture-scaling); }
+                }
+                if root.picture-page : MenuButton {
+                    caption: root.screen.lines == TelevisionLines.off ? @tr("Television lines · Off")
+                        : root.screen.lines == TelevisionLines.light ? @tr("Television lines · Light")
+                        : @tr("Television lines · Strong");
+                    enabled: root.idle && root.screen.display-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.picture-lines); }
+                }
+                if root.picture-page : MenuButton {
+                    caption: root.screen.soften-flashing ? @tr("Soften flashing · On")
+                        : @tr("Soften flashing · Off");
+                    enabled: root.idle && root.screen.display-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.picture-flashing); }
+                }
+                if root.speed-page : MenuButton {
+                    caption: root.screen.fast-limit == 0 ? @tr("Fast-forward limit · Unlimited")
+                        : @tr("Fast-forward limit · {}%", root.screen.fast-limit);
+                    enabled: root.idle && root.screen.speed-editable;
+                    preferred: root.progress.focus == Intent.fast-limit;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.fast-limit); }
+                }
+                if root.speed-page : MenuButton {
+                    caption: @tr("Slow-motion speed · {}%", root.screen.slow-speed);
+                    enabled: root.idle && root.screen.speed-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.slow-speed); }
+                }
+                if root.speed-page : MenuButton {
+                    caption: root.screen.fast-audio ? @tr("Fast-forward sound · On")
+                        : @tr("Fast-forward sound · Muted");
+                    enabled: root.idle && root.screen.speed-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.fast-audio); }
+                }
+                if root.speed-page : MenuButton {
+                    caption: root.screen.rewind ? @tr("Rewind · Last 30 seconds")
+                        : @tr("Rewind · Off");
+                    enabled: root.idle && root.screen.speed-editable;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.rewind); }
                 }
                 if !root.asking && root.progress.showing : MenuButton {
                     caption: StateSlotText.label(root.progress.slot, root.progress.slots, root.progress.saved, root.progress.unkept);
@@ -530,7 +568,7 @@ export component SessionPanel inherits FocusScope {
         }
         // Initial focus must not scroll a warning out of view. Back remains
         // reachable even if an interruption disables the entire list.
-        if !root.asking && root.progress.showing : HorizontalLayout {
+        if !root.asking && !root.menu : HorizontalLayout {
             alignment: Theme.rtl ? LayoutAlignment.start : LayoutAlignment.end;
             MenuButton {
                 width: 320px;
@@ -538,7 +576,7 @@ export component SessionPanel inherits FocusScope {
                 enabled: root.idle;
                 preferred: root.progress.focus == Intent.back;
                 init => { if (self.preferred) { scroll.content-y = 0px; } }
-                description: root.feedback != "" ? root.feedback : root.point;
+                description: !root.progress.showing ? "" : root.feedback != "" ? root.feedback : root.point;
                 clicked => { root.request(Intent.back); }
             }
         }

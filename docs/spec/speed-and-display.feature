@@ -26,7 +26,7 @@ Feature: Change speed, picture and capture without changing the game
 
     @implemented
     Scenario Outline: Choose the speeds
-      When I step through "<setting>" in the pause menu
+      When I step through "<setting>" under "Speed and rewind…" in the pause menu
       Then it offers <choices>
       And the default is <default>
       And the choice is saved at once for every game
@@ -153,6 +153,20 @@ Feature: Change speed, picture and capture without changing the game
       Then the picture has no gaps and is not darker
 
     @implemented
+    Scenario: Soften fast flashing
+      Given "Soften flashing" is "Off" by default
+      And I set it to "On"
+      When a large part of the picture flashes about three times a second or faster
+      Then the picture is dimmed until the flashing ends
+      And it brightens again within about two seconds after that, unless slower blinking follows at once
+
+    @implemented @edge
+    Scenario: Take back softer flashing while the picture is dimmed
+      Given "Soften flashing" is "On" and the paused picture is dimmed
+      When I set it to "Off"
+      Then the picture has its own brightness again
+
+    @implemented
     Scenario: Keep picture choices for one game
       Given I set "Picture settings" to "This game"
       When I choose "Stretch"
@@ -162,15 +176,41 @@ Feature: Change speed, picture and capture without changing the game
     @implemented @edge
     Scenario: This game's picture settings can't be read
       Given the "display-….bin" file of this game is damaged
-      When I open the pause menu
+      When I open "Picture…" in the pause menu
       Then "Picture settings" says that it couldn't read this game's settings
       And the rows below it change every game
 
     @implemented @nfr
     Scenario: Render at the console's resolution
-      When I change size, crop, scaling or television lines
+      When I change size, crop, scaling, television lines or softer flashing
       Then the game still renders at fixed native resolution
       And its guest-visible memory, timing and screenshots are unchanged
+
+  Rule: These choices have their own pages in the pause menu
+
+    @implemented
+    Scenario Outline: Open and leave a page of choices
+      Given the game is paused
+      When I choose "<page>"
+      Then the first choice I can change on that page has the focus
+      And Escape or the gamepad's Back returns to "<page>" in the pause menu
+
+      Examples:
+        | page              |
+        | Picture…          |
+        | Speed and rewind… |
+
+    @implemented @edge
+    Scenario: A choice can't be saved
+      Given I opened a page of choices
+      When the player can't save a change
+      Then the pause menu shows the reason at its top
+
+    @implemented @edge
+    Scenario: The game stops while a page is open
+      Given I opened a page of choices
+      When the game stops with an error
+      Then its first page shows why
 
   Rule: Screenshots keep the game picture
 

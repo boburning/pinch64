@@ -2,8 +2,8 @@
 
 export enum Intent { open-game, cancel-open, pause, resume, review-card, end-game, fullscreen, retry, quit,
     progress, save-details, back, state-slot, capture, load, undo-load, restart, gamepads, keyboard, controls, setup, paks, cheats,
-    copy, copy-end, mupen, project, retroarch, advance, fast-limit, slow-speed, fast-audio, rewind, background,
-    picture-scope, picture-size, picture-crop, picture-scaling, picture-lines,
+    copy, copy-end, mupen, project, retroarch, advance, picture, speed, fast-limit, slow-speed, fast-audio, rewind, background,
+    picture-scope, picture-size, picture-crop, picture-scaling, picture-lines, picture-flashing,
     quick-save, quick-load, continue-game, next-slot, screenshot,
     mute, quieter, louder, volume }
 // Whether play goes back while that is held, and why it goes no further.
@@ -49,10 +49,14 @@ export global StateSlotText {
             : @tr("State slot {} of {} · Saved {}", slot, slots, saved);
     }
 }
+// Settings that have their own page in the pause menu.
+export enum SettingsPage { none, picture, speed }
+
 export struct ProgressView {
     warning: CardWarning,
     details: string,
     showing: bool,
+    settings: SettingsPage,
     focus: Intent,
     // The current state slot, from 1, of how many, and when its state was saved.
     slot: int,
@@ -156,13 +160,14 @@ export struct Screen {
     cheats: bool,
     speed-editable: bool,
     // How the window draws the picture: its size, the percentage left out
-    // at each edge, whether enlarging keeps hard pixel edges, and how dark
-    // the gaps between the lines are.
+    // at each edge, whether enlarging keeps hard pixel edges, how dark the
+    // gaps between the lines are, and whether it dims while it flashes fast.
     picture-size: PictureSize,
     picture-scope: PictureScope,
     crop: int,
     sharp: bool,
     lines: TelevisionLines,
+    soften-flashing: bool,
     display-editable: bool,
     status: string,
     copied-folder: string,
