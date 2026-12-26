@@ -19,12 +19,24 @@
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Divider {
-    pending_high: Option<u16>,
-    output_high: u16,
+pub struct Divider {
+    pub(crate) pending_high: Option<u16>,
+    pub(crate) output_high: u16,
 }
 
 impl Divider {
+    /// The high half waiting for a double-precision word, and the high half
+    /// of the last result.
+    #[cfg(feature = "flat-runtime")]
+    pub fn halves(&self) -> (Option<u16>, u16) {
+        (self.pending_high, self.output_high)
+    }
+
+    #[cfg(feature = "flat-runtime")]
+    pub fn set_halves(&mut self, pending_high: Option<u16>, output_high: u16) {
+        (self.pending_high, self.output_high) = (pending_high, output_high);
+    }
+
     pub(crate) fn execute(&mut self, function: u32, operand: u16) -> u16 {
         match function {
             0x32 | 0x36 => {
@@ -81,7 +93,7 @@ fn reciprocal(input: i32, square_root: bool) -> u32 {
     if input < 0 { !result } else { result }
 }
 
-const RECIPROCAL: [u16; 512] = {
+pub const RECIPROCAL: [u16; 512] = {
     let mut table = [0u16; 512];
     table[0] = u16::MAX;
     let mut index = 1;
@@ -93,7 +105,7 @@ const RECIPROCAL: [u16; 512] = {
     table
 };
 
-const RECIPROCAL_SQUARE_ROOT: [u16; 512] = {
+pub const RECIPROCAL_SQUARE_ROOT: [u16; 512] = {
     let mut table = [0u16; 512];
     let mut index = 0;
     while index < table.len() {

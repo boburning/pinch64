@@ -21,6 +21,8 @@ mod local_vector_runs;
 pub(crate) use blocks::Blocks;
 #[cfg(feature = "native-rsp")]
 pub use blocks::{RspBlockStats, RspCompilationStats, RspIssueStats, RspPrepared};
+#[cfg(all(feature = "native-rsp", feature = "flat-runtime"))]
+pub use blocks::{RspProgram, word_operations as rsp_word_operations};
 
 /// Without `native-rsp`, local windows always interpret.
 #[cfg(not(feature = "native-rsp"))]
@@ -85,7 +87,7 @@ pub(crate) trait DpcPort {
 }
 
 /// A local issue prefix checks the live opcode before using this port.
-struct NoLocalDpc;
+pub(crate) struct NoLocalDpc;
 
 /// MFC0 of DPC_CURRENT with only the destination unspecified.
 fn current_read(word: u32) -> bool {
@@ -150,6 +152,21 @@ impl CurrentPoll {
         });
         loaded && registers[self.r] == registers[self.s]
     }
+}
+
+/// Whole laps of `lap` half ticks that fit in `room` half ticks and whose
+/// reads return what the read at half tick `read_at` did. The read `k` laps
+/// later runs at half tick `read_at + k * lap`, in tick half of that.
+#[cfg(feature = "flat-runtime")]
+fn flat_steady_laps(view: &crate::dp::CurrentView, read_at: u64, lap: u64, room: u64) -> u64 {
+    if !view.known() {
+        return 0;
+    }
+    let last = view
+        .steady_through(read_at / 2)
+        .saturating_mul(2)
+        .saturating_add(1);
+    (last.saturating_sub(read_at) / lap).min(room / lap)
 }
 
 #[cfg(test)]
@@ -388,7 +405,22 @@ impl Rsp {
     fn write_status(&mut self, commands: u32) {
         // Only bits 24:0 drive commands. RSPQ packs a command tag above them.
         match commands & 3 {
-            1 => self.halted = false,
+            1 => {
+                // OSTask's type and flags start its DMEM copy. A flag marks
+                // a task that continues after it yielded.
+                #[cfg(feature = "flat-runtime")]
+                if self.halted && self.memory.read_dmem::<1>(0xfc7)[0] & 1 == 0 {
+                    let tasks = match u32::from_be_bytes(self.memory.read_dmem(0xfc0)) {
+                        1 => Some(&crate::flat::GRAPHICS_TASKS),
+                        2 => Some(&crate::flat::AUDIO_TASKS),
+                        _ => None,
+                    };
+                    if let Some(tasks) = tasks {
+                        tasks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                self.halted = false;
+            }
             2 => {
                 self.halted = true;
                 self.pipeline.halt();
@@ -534,6 +566,207 @@ impl Rsp {
         {
             observer.sp_write(offset, dram);
         }
+    }
+
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn finish_dma(
+        &mut self,
+        dram: &mut [u8],
+        hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
+        layout: crate::ri::RdramMap,
+    ) {
+        self.dma.finish(&mut self.memory, dram, hidden, layout);
+    }
+
+    /// The running RSP for an external engine, or `None` in single-step.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn flat_view(&mut self, left: u64) -> Option<crate::flat::FlatRsp<'_>> {
+        if self.single_step {
+            return None;
+        }
+        let imem = self.memory.imem_generation().value();
+        let cop0 = std::array::from_fn(|index| {
+            self.read_reg(PhysicalAddress(Self::SP_REGISTER_BASE + 4 * index as u32))
+                .expect("an SP register without side effects")
+        });
+        let vector = self.vector.flat_view();
+        Some(crate::flat::FlatRsp {
+            registers: &mut self.registers,
+            vectors: vector.0,
+            accumulator: vector.1,
+            vco: vector.2,
+            vcc: vector.3,
+            vce: vector.4,
+            divider: vector.5,
+            memory: self.memory.flat_banks(),
+            imem,
+            pc: self.pc,
+            resume: self.resume_pc,
+            taken: self.taken_slot,
+            cop0,
+            left,
+        })
+    }
+
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn set_flat_position(&mut self, pc: u16, resume: Option<u16>, taken: bool) {
+        self.pc = pc;
+        self.resume_pc = resume;
+        self.taken_slot = taken;
+    }
+
+    /// Forget what issued last, which an external engine does not record.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn empty_pipeline(&mut self) {
+        self.pipeline = Pipeline::default();
+    }
+
+    /// Whether the word at the PC is a COP0 move to or from the DPC.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn next_moves_dpc(&self) -> bool {
+        let word = self.memory.instruction(self.pc);
+        word >> 26 == 0x10 && word >> 11 & 0x18 == 8
+    }
+
+    /// The DPC_CURRENT read at the PC, as its address and word.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn flat_current_read(&self) -> Option<(u16, u32)> {
+        let word = self.memory.instruction(self.pc);
+        current_read(word).then_some((self.pc, word))
+    }
+
+    /// The half ticks to pass after the DPC_CURRENT `read` ran at half tick
+    /// `read_at` with words costing `cost`: the whole idle laps that end by
+    /// `target` and whose reads return the same value. `view` gives what
+    /// DPC_CURRENT reports and is asked only when the lap is idle. Also
+    /// returns the laps.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn flat_poll_pass<'a>(
+        &mut self,
+        read: (u16, u32),
+        read_at: u64,
+        target: u64,
+        cost: u64,
+        view: impl FnOnce() -> &'a crate::dp::CurrentView,
+    ) -> (u64, u64) {
+        let Some(words) = self.flat_idle_lap(read) else {
+            return (0, 0);
+        };
+        let lap = words * cost;
+        let room = target.saturating_sub(read_at + cost);
+        let laps = flat_steady_laps(view(), read_at, lap, room);
+        (laps * lap, laps)
+    }
+
+    /// More words than any wait seen takes, and few enough to try often.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) const LONGEST_IDLE_LAP: u64 = 16;
+
+    /// The words in one lap after the DPC_CURRENT `read` that has just run,
+    /// when the words after it lead back to the read and leave everything
+    /// as it is now once the read returns the same value again. They may
+    /// change the register that the read sets, which the read sets again.
+    ///
+    /// This runs the words ahead with the ordinary step and then puts the
+    /// registers and the position back. It runs only words that can set
+    /// nothing but a scalar register or the position, so memory, vectors
+    /// and devices need no putting back, and the words see the same memory
+    /// on every lap. The words may be any such words: nothing about their
+    /// order or meaning is assumed.
+    #[cfg(feature = "flat-runtime")]
+    fn flat_idle_lap(&mut self, (pc, word): (u16, u32)) -> Option<u64> {
+        // The read is no branch, so no slot is pending after it.
+        let pending = self.taken_slot || self.resume_pc.is_some();
+        let follows = self.pc == (pc + 4) & Self::PC_MASK;
+        if self.halted || self.single_step || pending || !follows {
+            return None;
+        }
+        let (registers, position) = (self.registers, self.pc);
+        let read_register = ((word >> 16) & 31) as usize;
+        let mut words = 1;
+        let lap = loop {
+            if self.pc == pc && self.resume_pc.is_none() {
+                // The read sets its own register again.
+                let same = (0..32).all(|index| {
+                    index == read_register || self.registers[index] == registers[index]
+                });
+                break same.then_some(words);
+            }
+            let next = self.memory.instruction(self.pc);
+            if words == Self::LONGEST_IDLE_LAP
+                || !Self::sets_only_scalars(next)
+                || self.step(next, &mut NoLocalDpc).is_err()
+            {
+                break None;
+            }
+            words += 1;
+        };
+        self.registers = registers;
+        self.pc = position;
+        self.resume_pc = None;
+        self.taken_slot = false;
+        lap
+    }
+
+    /// Whether `word`, if [`Self::step`] runs it, can change only scalar
+    /// registers and the position: arithmetic, loads, jumps and branches.
+    /// BREAK, stores and every coprocessor word are not such words. The
+    /// step may still refuse one of these, which sets nothing else either.
+    #[cfg(feature = "flat-runtime")]
+    fn sets_only_scalars(word: u32) -> bool {
+        match word >> 26 {
+            // The shifts, JR, JALR and ADD to SLTU.
+            0 => matches!(word & 63, 0 | 2..=4 | 6..=9 | 0x20..=0x27 | 0x2a | 0x2b),
+            1..=0x0f | 0x20 | 0x21 | 0x23..=0x25 | 0x27 => true,
+            _ => false,
+        }
+    }
+
+    /// Run words that each take `cost` half ticks from `time` until the RSP
+    /// halts or fewer than `cost` remain before `target`, as
+    /// [`crate::Machine`] does under the flat contract when every word takes
+    /// this step. A read sees
+    /// `view` at its tick. With `pass`, steady poll laps pass as they do
+    /// there, but from the first one on. Returns the time reached and the laps
+    /// passed.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn flat_run_polling(
+        &mut self,
+        view: &crate::dp::CurrentView,
+        mut time: u64,
+        target: u64,
+        cost: u64,
+        pass: bool,
+    ) -> (u64, u64) {
+        let mut passed = 0;
+        while !self.halted && target.saturating_sub(time) >= cost {
+            let read = self.flat_current_read();
+            let tick = time / 2;
+            self.flat_step(&mut CurrentDpc { view, tick })
+                .expect("a word that this step runs");
+            let read_at = time;
+            time += cost;
+            if pass && let Some(read) = read {
+                let (span, laps) = self.flat_poll_pass(read, read_at, target, cost, || view);
+                time += span;
+                passed += laps;
+            }
+        }
+        (time, passed)
+    }
+
+    /// Run the word at the PC with no pipeline model. An error leaves it to
+    /// be tried again.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn flat_step(&mut self, dpc: &mut dyn DpcPort) -> Result<(), ExecutionExit> {
+        let word = self.memory.instruction(self.pc);
+        let result = self.step(word, dpc);
+        self.pipeline = Pipeline::default();
+        result
+            .map(|_| ())
+            .map_err(|UnsupportedInstruction { pc, word }| {
+                ExecutionExit::RspUnsupportedInstruction { pc, word }
+            })
     }
 
     /// Advance DMA over ticks already covered by a whole busy poll.

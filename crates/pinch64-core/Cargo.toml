@@ -9,6 +9,8 @@ publish.workspace = true
 native-cpu = ["dep:pinch64-native"]
 native-rsp = ["dep:pinch64-native"]
 rdp-output-window = []
+# Research only: the hook for a coarser CPU runtime. No product enables it.
+flat-runtime = []
 
 [build-dependencies]
 proc-macro2 = "1.0.107"

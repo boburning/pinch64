@@ -175,6 +175,14 @@ impl Options {
                 .ok_or_else(|| io::Error::other("Cannot locate local data. Specify --profile."))?
                 .join("Pinch64"),
         };
+        // A test player never opens the profile of the real one.
+        #[cfg(all(feature = "measure", not(test)))]
+        if dirs::data_local_dir().is_some_and(|real| {
+            let same = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+            same(&profile).starts_with(same(&real.join("Pinch64")))
+        }) {
+            return Err(io::Error::other("This test player needs its own --profile"));
+        }
         Ok(Startup {
             profile,
             portable,

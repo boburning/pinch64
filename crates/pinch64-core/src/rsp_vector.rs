@@ -496,6 +496,29 @@ impl VectorUnit {
         }
     }
 
+    /// Registers, accumulator, VCO, VCC, VCE and divider.
+    #[cfg(feature = "flat-runtime")]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn flat_view(
+        &mut self,
+    ) -> (
+        &mut [Lanes; 32],
+        &mut [Lanes; 3],
+        &mut u16,
+        &mut u16,
+        &mut u8,
+        &mut Divider,
+    ) {
+        (
+            &mut self.registers,
+            &mut self.accumulator,
+            &mut self.vco,
+            &mut self.vcc,
+            &mut self.vce,
+            &mut self.divider,
+        )
+    }
+
     /// The function's own code for vector compute words: `execute`
     /// without the decode of the function field.
     #[cfg(feature = "native-rsp")]

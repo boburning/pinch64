@@ -40,6 +40,8 @@ libc = { version = "0.2", default-features = false }
 rustix = { version = "1.1.6", features = ["fs"] }
 
 [features]
+# Research only, see pinch64-core.
+flat-runtime = ["pinch64-core/flat-runtime"]
 archive-content = ["dep:zip", "dep:flate2", "dep:lzma-rust2"]
 native-cpu = ["pinch64-core/native-cpu"]
 native-rsp = ["pinch64-core/native-rsp"]

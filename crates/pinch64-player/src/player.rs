@@ -3778,6 +3778,8 @@ struct Active {
     conflicts: u32,
     writes: WriteStatus,
     mixer: Mixer,
+    #[cfg(feature = "measure")]
+    measure: crate::measure::Measure,
 }
 
 /// What a step does with its guest audio.
@@ -3928,6 +3930,16 @@ impl Active {
         if !session.attach_renderer(renderer) {
             return Err(failure);
         }
+        #[cfg(feature = "hybrid")]
+        if let Some(requested) = pinch64_hybrid::Options::from_environment() {
+            session.set_flat_engine(
+                || {
+                    let options = pinch64_hybrid::Options::from_environment().expect("still set");
+                    Box::new(pinch64_hybrid::Hybrid::new(options))
+                },
+                requested.contract,
+            );
+        }
         let double_refused = double && session.render_scale() != Some(RenderScale::Double);
         let state_files = StateFiles::new(&progress, &session);
         let left_off = state_files.left_off(&session, Mounted::new(&session, &progress));
@@ -3956,6 +3968,8 @@ impl Active {
                 conflicts: 0,
                 writes: WriteStatus::default(),
                 mixer: Mixer::default(),
+                #[cfg(feature = "measure")]
+                measure: crate::measure::Measure::from_environment(),
             },
             game_ports,
             game_display,
@@ -4076,6 +4090,8 @@ impl Active {
     fn restart(&mut self, exchange: &Exchange) {
         self.session.reset();
         self.progress.restarted();
+        #[cfg(feature = "measure")]
+        self.measure.go_back(None);
         self.rewind.clear();
         (self.undo, self.undo_load) = (None, UndoLoad::Nothing);
         self.went_on_from = SnapshotBuild::This;
@@ -4100,6 +4116,8 @@ impl Active {
             mounted: Mounted::new(&self.session, &self.progress),
             cheats: self.session.cheats().cloned(),
             earlier: false,
+            #[cfg(feature = "measure")]
+            measure: Some(self.measure.point()),
             build: SnapshotBuild::This,
         })
     }
@@ -4296,6 +4314,8 @@ impl Active {
             snapshot: state,
             cheats,
             earlier,
+            #[cfg(feature = "measure")]
+            measure,
             ..
         } = state;
         // A state goes back into a session with the cheats it was saved
@@ -4313,6 +4333,8 @@ impl Active {
                 }
                 #[cfg(feature = "native-cpu")]
                 self.native.restart();
+                #[cfg(feature = "measure")]
+                self.measure.go_back(measure.as_ref());
                 Ok(())
             }
             Err(error) => {
@@ -4386,9 +4408,13 @@ impl Active {
         let ports = self
             .repeats
             .apply(input.repeats, reads, input.gameplay(self.presence));
+        #[cfg(feature = "measure")]
+        let ports = self.measure.ports().unwrap_or(ports);
         let gameshark = exchange.gameshark.load(Ordering::Relaxed);
         self.session.set_gameshark_button(gameshark);
         self.session.apply_cheats();
+        #[cfg(feature = "measure")]
+        self.measure.choose_machine(&mut self.session);
         #[cfg(feature = "native-cpu")]
         let outcome = self
             .session
@@ -4428,6 +4454,10 @@ impl Active {
         } else {
             None
         };
+        #[cfg(feature = "measure")]
+        let frame = frame.and_then(|frame| self.measure.picture(frame));
+        #[cfg(feature = "measure")]
+        let mut replaced = false;
         // The reader notifies the UI when the pixels are ready. A dark
         // field has no readback, so the worker must notify it directly.
         let cleared = delivered_field && frame.is_none();
@@ -4476,6 +4506,10 @@ impl Active {
                 output.pictured = true;
                 if delivered_field {
                     let field = output.fields;
+                    #[cfg(feature = "measure")]
+                    {
+                        replaced = output.pictures.waiting();
+                    }
                     output.pictures.submit(exchange, field, frame);
                 }
             }
@@ -4558,6 +4592,22 @@ impl Active {
         if cleared || halted {
             wake();
         }
+        #[cfg(feature = "measure")]
+        let sound = self.measure.sound(&batches);
+        #[cfg(feature = "measure")]
+        self.measure.record(&crate::measure::Step {
+            start,
+            end,
+            ticks: elapsed,
+            decision,
+            picture: delivered_field,
+            replaced,
+            audio: self.mixer.health,
+            queue: exchange.audio.snapshot(),
+            engine: crate::measure::Engine::of(&mut self.session),
+            sound,
+            state: self.measure.state(&self.session),
+        });
         end + decision.delay
     }
 }

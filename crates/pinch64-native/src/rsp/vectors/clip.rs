@@ -5,10 +5,10 @@
 
 use std::mem::offset_of;
 
-use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Value, condcodes::IntCC, types};
+use cranelift_codegen::ir::{InstBuilder, Value, condcodes::IntCC};
 use cranelift_frontend::FunctionBuilder;
 
-use super::{Frame, Vectors, bank, lane_mask, load_flags, zero_lanes};
+use super::{Frame, Vectors, bank, zero_lanes};
 
 impl Vectors {
     pub(super) fn clip_signed(
@@ -66,17 +66,13 @@ impl Vectors {
     ) -> Value {
         let (vcc, [old_low, old_high]) = self.vcc.unwrap_or_else(|| {
             let address = bank(b, frame, offset_of!(Frame<()>, vcc));
-            let value = load_flags(b, address);
-            let high = b.ins().ushr_imm_u(value, 8);
-            (address, [lane_mask(b, value), lane_mask(b, high)])
+            (address, self.load_masks(b, address))
         });
         let zero = zero_lanes(b);
         let [opposite, keep] = self.take_vco(b, frame).unwrap_or([zero; 2]);
         let (vce, extension) = self.vce.unwrap_or_else(|| {
             let address = bank(b, frame, offset_of!(Frame<()>, vce));
-            let byte = b.ins().load(types::I8, MemFlagsData::trusted(), address, 0);
-            let flags = b.ins().uextend(types::I16, byte);
-            (address, lane_mask(b, flags))
+            (address, self.load_extension(b, address))
         });
 
         // With extension, accept unsigned sums up to and including 65536.

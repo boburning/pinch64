@@ -98,6 +98,8 @@ pub(crate) struct State {
     pub cheats: Option<Cheats>,
     /// Whether it was read from the profile, so real time has passed since.
     pub earlier: bool,
+    #[cfg(feature = "measure")]
+    pub measure: Option<crate::measure::Point>,
     /// Whether this version's core or another's saved it.
     pub build: SnapshotBuild,
 }
@@ -185,6 +187,8 @@ impl State {
             mounted: saved,
             cheats,
             earlier: true,
+            #[cfg(feature = "measure")]
+            measure: None,
             build,
         })
     }

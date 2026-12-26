@@ -1055,6 +1055,9 @@ fn insert_fresh_disk(machine: &mut Machine, disk: Option<DiskImage>) {
     }
 }
 
+#[cfg(feature = "flat-runtime")]
+type MakeFlatEngine = fn() -> Box<dyn pinch64_core::flat::FlatEngine>;
+
 /// One booted cartridge, with or without a 64DD, or 64DD with no cartridge,
 /// and its instance-owned machine.
 pub struct CartridgeSession {
@@ -1085,6 +1088,12 @@ pub struct CartridgeSession {
     retired_renderer: Option<Renderer>,
     /// Host policy: whether local RSP windows run compiled blocks.
     native_rsp: bool,
+    #[cfg(feature = "flat-runtime")]
+    flat_engine: Option<(MakeFlatEngine, pinch64_core::flat::Contract)>,
+    #[cfg(feature = "flat-runtime")]
+    flat_request: u64,
+    #[cfg(feature = "flat-runtime")]
+    flat_waits_for_rsp: bool,
     /// Host policy: whether field starts produce pictures.
     #[cfg(feature = "rdp")]
     pictures: bool,
@@ -1225,6 +1234,12 @@ impl CartridgeSession {
             #[cfg(feature = "rdp")]
             retired_renderer: None,
             native_rsp: native_rsp_default(),
+            #[cfg(feature = "flat-runtime")]
+            flat_engine: None,
+            #[cfg(feature = "flat-runtime")]
+            flat_request: u64::MAX,
+            #[cfg(feature = "flat-runtime")]
+            flat_waits_for_rsp: false,
             #[cfg(feature = "rdp")]
             pictures: true,
             #[cfg(feature = "rdp")]
@@ -1233,6 +1248,49 @@ impl CartridgeSession {
             cheats_started: false,
             gameshark_button: false,
         }
+    }
+
+    /// Research only: run the guest CPU on engines this makes, one for each
+    /// machine the session starts or restores.
+    #[cfg(feature = "flat-runtime")]
+    pub fn set_flat_engine(
+        &mut self,
+        engine: MakeFlatEngine,
+        contract: pinch64_core::flat::Contract,
+    ) {
+        self.flat_engine = Some((engine, contract));
+    }
+
+    /// Research only: have the ordinary machine wait for each RSP block it
+    /// compiles, as it does without a flat engine.
+    #[cfg(feature = "flat-runtime")]
+    pub fn set_flat_waits_for_rsp(&mut self, waits: bool) {
+        self.flat_waits_for_rsp = waits;
+    }
+
+    /// Research only: ask the machine for at most this many instructions at
+    /// once. The guest must not notice.
+    #[cfg(feature = "flat-runtime")]
+    pub fn set_flat_request(&mut self, instructions: u64) {
+        self.flat_request = instructions;
+    }
+
+    /// Research only: see `Machine::hold_flat`. A machine that the session
+    /// starts later is not held.
+    #[cfg(feature = "flat-runtime")]
+    pub fn hold_flat(&mut self, held: bool) {
+        self.machine.hold_flat(held);
+    }
+
+    #[cfg(feature = "flat-runtime")]
+    pub fn flat_stats(&mut self) -> Option<pinch64_core::flat::FlatStats> {
+        self.machine.flat_engine().map(|(_, stats)| stats)
+    }
+
+    /// Research only: the engine that runs the guest now, for its counters.
+    #[cfg(feature = "flat-runtime")]
+    pub fn flat_engine(&mut self) -> Option<&mut dyn pinch64_core::flat::FlatEngine> {
+        self.machine.flat_engine().map(|(engine, _)| engine)
     }
 
     /// Whether local RSP windows run compiled blocks. Guest behavior is the
@@ -1844,9 +1902,23 @@ impl CartridgeSession {
         self.machine.set_rdp_deferral(defer);
         #[cfg(feature = "native-rsp")]
         self.machine.set_native_rsp(self.native_rsp);
+        #[cfg(feature = "flat-runtime")]
+        if let Some((engine, contract)) = self.flat_engine
+            && !self.machine.has_flat_engine()
+        {
+            // Also after a reset, which starts a new machine.
+            self.machine.set_flat_engine(engine(), contract);
+            #[cfg(feature = "native-rsp")]
+            if !self.flat_waits_for_rsp {
+                // Without the thread, blocks compile on demand.
+                let _ = self.machine.compile_rsp_in_background();
+            }
+        }
         loop {
-            let report = run(&mut self.machine, remaining - carried)
-                .expect("the cartridge profile has a VI");
+            let budget = remaining - carried;
+            #[cfg(feature = "flat-runtime")]
+            let budget = budget.min(self.flat_request);
+            let report = run(&mut self.machine, budget).expect("the cartridge profile has a VI");
             let retired = report.retired + std::mem::take(&mut carried);
             remaining = remaining.saturating_sub(retired);
             if retired > 0 {
@@ -1903,6 +1975,8 @@ impl CartridgeSession {
                         stalled_at = None;
                     }
                 }
+                #[cfg(feature = "flat-runtime")]
+                ExecutionExit::BudgetExhausted if remaining > 0 && budget == self.flat_request => {}
                 ExecutionExit::BudgetExhausted => {
                     #[cfg(feature = "rdp")]
                     match self.publish_deferred() {

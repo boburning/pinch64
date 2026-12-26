@@ -368,6 +368,30 @@ impl Ai {
         Some(start_tick.saturating_add(ticks))
     }
 
+    /// The tick at which the current buffer ends, if that is the next edge
+    /// besides samples that a slice of guest time could reach. A slice is
+    /// shorter than eight samples at every rate that games use.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn buffer_end(&mut self) -> Option<u64> {
+        let dma = self.transfer.as_ref()?;
+        let left = (dma.end - dma.next_address) / 4;
+        if !self.enabled && left != 0 {
+            return None;
+        }
+        let next = self.next_due()?;
+        if left <= 1 {
+            return Some(next);
+        }
+        let clocks = u128::from(self.dac_rate + 1) * (left as u128 - 1);
+        let clock_hz = self
+            .cartridge
+            .as_ref()
+            .map_or(NTSC_VIDEO_HZ as u32, |fifo| fifo.clock_hz);
+        // The last deadline rounds on its own, so allow for one tick less.
+        let ticks = cpu_ticks_at(clocks, u128::from(clock_hz));
+        Some(next.saturating_add(u64::try_from(ticks).unwrap_or(u64::MAX) - 1))
+    }
+
     /// Ticks from the transfer's start to its next sampling deadline.
     fn next_sample_ticks(&mut self) -> u128 {
         let dma = self.transfer.as_ref().expect("an AI transfer");

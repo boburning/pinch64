@@ -137,6 +137,8 @@ struct SnapshotState<Ram> {
     dirty_refill: u8,
     index_writeback: u8,
     sp_status_write: u8,
+    #[cfg(feature = "flat-runtime")]
+    flat_mode: crate::reference::flat::FlatMode,
 }
 
 impl<Ram: crate::snapshot::bytes::Bytes> SnapshotState<Ram> {
@@ -237,6 +239,15 @@ impl SnapshotState<Box<[u8]>> {
     /// `machine`, which the rest of the core assumes of restored state. The
     /// caches, created at their first use, may differ.
     fn shaped_like(&self, machine: &Machine) -> bool {
+        // Within a slice, devices can be behind the CPU.
+        #[cfg(feature = "flat-runtime")]
+        let in_step = !self.flat_mode.engaged();
+        #[cfg(not(feature = "flat-runtime"))]
+        let in_step = true;
+        #[cfg(feature = "flat-runtime")]
+        if !self.flat_mode.valid() {
+            return false;
+        }
         if !crate::cpu_stall::StoreBuffer::valid(self.store_buffer, self.cpu_stall)
             || !crate::cpu_stall::DirtyRefill::valid(self.dirty_refill, self.cpu_stall)
             || !crate::cpu_stall::IndexWriteback::valid(self.index_writeback, self.cpu_stall)
@@ -245,14 +256,15 @@ impl SnapshotState<Box<[u8]>> {
                 self.cpu.time.ticks(),
                 self.cpu_stall.is_some() && self.rsp.is_some(),
             )
-            || self
-                .dp
-                .as_ref()
-                .is_some_and(|dp| !dp.valid_completion(self.cpu.time.ticks()))
-            || self
-                .vi
-                .as_ref()
-                .is_some_and(|vi| !vi.valid_reads(self.cpu.time.ticks(), self.cpu_stall.is_some()))
+            || in_step
+                && self
+                    .dp
+                    .as_ref()
+                    .is_some_and(|dp| !dp.valid_completion(self.cpu.time.ticks()))
+            || in_step
+                && self.vi.as_ref().is_some_and(|vi| {
+                    !vi.valid_reads(self.cpu.time.ticks(), self.cpu_stall.is_some())
+                })
         {
             return false;
         }
@@ -983,6 +995,14 @@ impl Machine {
         self.capture_state::<&[u8]>().encode()
     }
 
+    /// When the guest can next observe the DPC.
+    fn dpc_time(&self) -> crate::GuestTime {
+        #[cfg(feature = "flat-runtime")]
+        return self.flat_mode.dpc_time(self.cpu.time);
+        #[cfg(not(feature = "flat-runtime"))]
+        self.cpu.time
+    }
+
     fn capture_state<'a, Ram: From<&'a [u8]>>(&'a self) -> SnapshotState<Ram> {
         SnapshotState {
             cpu: self.cpu,
@@ -1006,7 +1026,7 @@ impl Machine {
             cartridge_ai: self.cartridge_ai.clone(),
             vi: self.vi.clone(),
             mi: self.mi,
-            dp: self.dp.as_ref().map(|dp| dp.snapshot(self.cpu.time)),
+            dp: self.dp.as_ref().map(|dp| dp.snapshot(self.dpc_time())),
             hidden_rdram: self
                 .hidden_rdram
                 .as_ref()
@@ -1017,6 +1037,8 @@ impl Machine {
             dirty_refill: self.dirty_refill.remaining(self.cpu.time.ticks()),
             index_writeback: self.index_writeback.remaining(self.cpu.time.ticks()),
             sp_status_write: self.sp_status_write.remaining(self.cpu.time.ticks()),
+            #[cfg(feature = "flat-runtime")]
+            flat_mode: self.flat_mode.clone(),
         }
     }
 
@@ -1024,6 +1046,8 @@ impl Machine {
         self.restore_except_rdram(snapshot);
         self.ram.clone_from(&snapshot.state.ram);
         self.replace_hidden_rdram(snapshot.state.hidden_rdram.clone());
+        #[cfg(feature = "flat-runtime")]
+        self.flat_restored(snapshot.state.flat_mode.clone());
     }
 
     /// Restore a one-use checkpoint, taking over both RDRAM buffers.
@@ -1031,6 +1055,8 @@ impl Machine {
         self.restore_except_rdram(&snapshot);
         self.ram = snapshot.state.ram;
         self.replace_hidden_rdram(snapshot.state.hidden_rdram);
+        #[cfg(feature = "flat-runtime")]
+        self.flat_restored(snapshot.state.flat_mode.clone());
     }
 
     fn replace_hidden_rdram(&mut self, bytes: Option<Box<[u8]>>) {
@@ -1173,6 +1199,8 @@ impl Machine {
             crate::icache::InstructionCache::hash_state(self.icache.as_deref(), &mut hash);
             crate::dcache::DataCache::hash_state(self.dcache.as_deref(), &mut hash);
         }
+        #[cfg(feature = "flat-runtime")]
+        self.flat_mode.hash_state(self.cpu.time, &mut hash);
         if let Some(cartridge) = &self.cartridge {
             hash.update(cartridge.sha256());
         }
@@ -1192,7 +1220,7 @@ impl Machine {
             ri.hash_state(&mut hash);
         }
         if let Some(dp) = &self.dp {
-            dp.hash_state(&mut hash, self.cpu.time);
+            dp.hash_state(&mut hash, self.dpc_time());
         }
         if let Some(hidden) = &self.hidden_rdram {
             hash.update(b"HRDR\0");

@@ -47,6 +47,12 @@ impl Pictures {
         }
     }
 
+    /// Whether a picture that nobody has read yet is about to be replaced.
+    #[cfg(feature = "measure")]
+    pub(super) fn waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(super) fn submit(
         &mut self,
         exchange: &Exchange,

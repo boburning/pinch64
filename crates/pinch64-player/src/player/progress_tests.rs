@@ -106,6 +106,8 @@ fn boot_with(profile: &Path, name: &str, bytes: Vec<u8>, fitted: Fitted) -> Acti
         conflicts: 0,
         writes: WriteStatus::default(),
         mixer: Mixer::default(),
+        #[cfg(feature = "measure")]
+        measure: crate::measure::Measure::from_environment(),
     }
 }
 

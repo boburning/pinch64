@@ -2085,3 +2085,6 @@ fn a_prepared_branch_block_takes_its_targets_from_where_it_runs() {
         assert_eq!(after.registers[1..6], [1, r2, 1, 0, r5], "r2 {r2}");
     }
 }
+
+#[cfg(feature = "flat-runtime")]
+mod background;

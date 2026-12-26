@@ -22,6 +22,9 @@ player = [
     "dep:rustls", "dep:ureq",
 ]
 native-cpu = ["player", "pinch64-player/native-cpu"]
+# Research only: a test player that must be given its own --profile.
+measure = ["player", "pinch64-player/measure"]
+hybrid = ["measure", "pinch64-player/hybrid"]
 
 [dependencies]
 clap = { workspace = true, optional = true }

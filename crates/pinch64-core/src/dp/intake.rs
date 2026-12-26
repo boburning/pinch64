@@ -154,6 +154,22 @@ impl CurrentView {
         self.known
     }
 
+    /// A known view of `shown` before intakes of `(tick, first,
+    /// doublewords)` in order.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn of(shown: u32, intakes: &[(u64, u32, u32)]) -> Self {
+        let intakes = intakes.iter().map(|&(tick, first, doublewords)| Intake {
+            tick,
+            first,
+            doublewords,
+        });
+        Self {
+            known: true,
+            shown,
+            intakes: intakes.collect(),
+        }
+    }
+
     /// CURRENT at tick `now`. Only for a known view.
     pub(crate) fn read(&self, now: u64) -> u32 {
         debug_assert!(self.known);

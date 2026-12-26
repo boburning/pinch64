@@ -1098,6 +1098,13 @@ impl Dpc {
             std::mem::take(&mut self.partial).into_boxed_slice()
         };
         self.state.record(&command);
+        #[cfg(feature = "flat-runtime")]
+        crate::flat::RDP_WORDS
+            .fetch_add(command.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(feature = "flat-runtime")]
+        if opcode == SYNC_FULL {
+            crate::flat::FULL_SYNCS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         if opcode == SYNC_FULL {
             self.pipe_open = false;
         }
@@ -1105,6 +1112,14 @@ impl Dpc {
             && self.captured_doublewords + doublewords <= CAPTURE_DOUBLEWORDS
         {
             self.captured_doublewords += doublewords;
+            #[cfg(feature = "flat-runtime")]
+            let command = if matches!(opcode, 0x24 | 0x25)
+                && crate::flat::HIDE_RECTANGLES.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                Box::new([0x2700_0000, 0]) // SYNC_PIPE
+            } else {
+                command
+            };
             self.capture.commands.push(command);
         } else {
             self.capture.incomplete = true;
@@ -1148,6 +1163,16 @@ impl Dpc {
     /// pending, as [`Self::publish_before`] does, without changing anything.
     pub(crate) fn output_blocks(&self, range: &std::ops::Range<usize>, access: Access) -> bool {
         self.stage == OutputStage::Deferred && self.footprint.blocks(range, access)
+    }
+
+    /// Word `word` of the page bitmaps that deferred output guards.
+    #[cfg(feature = "flat-runtime")]
+    pub(crate) fn guarded_page_words(&self, word: usize) -> (u64, u64) {
+        if self.stage == OutputStage::Deferred {
+            self.footprint.guarded_page_words(word)
+        } else {
+            (0, 0)
+        }
     }
 
     /// Make deferred output pending, before an access whose RDRAM effect is
@@ -1204,6 +1229,12 @@ impl Dpc {
 
     fn take_capture(&mut self) -> RdpCapture {
         self.captured_doublewords = 0;
+        #[cfg(feature = "flat-runtime")]
+        if let Some(reshape) = crate::flat::RESHAPE.get() {
+            let mut capture = std::mem::take(&mut self.capture);
+            reshape(&mut capture);
+            return capture;
+        }
         std::mem::take(&mut self.capture)
     }
 
@@ -1337,6 +1368,11 @@ impl crate::Machine {
     /// continuation. CPU submissions first publish before paying their tick tail.
     #[cfg(feature = "rdp-output-window")]
     pub fn can_extend_pending_draw(&self) -> bool {
+        // The window clocks the RSP by itself, which a flat slice would repeat.
+        #[cfg(feature = "flat-runtime")]
+        if self.flat_engaged() {
+            return false;
+        }
         // Store tracking, code capture and the retire record observe only
         // the run loop's steps.
         if self
@@ -1534,6 +1570,10 @@ impl crate::Machine {
             })
             .collect::<Result<Vec<_>, _>>()?;
         for (write, range) in writes.iter().zip(ranges) {
+            #[cfg(feature = "flat-runtime")]
+            if let Some(hidden) = self.hidden_rdram.as_mut() {
+                hidden.record_other(range.clone());
+            }
             self.ram[range].copy_from_slice(write.bytes);
         }
         if !hidden.is_empty() {
@@ -1573,6 +1613,15 @@ impl crate::Machine {
 
     /// The RSP and the DPC it reaches through COP0 $c8–$c15, if the profile has an RSP.
     pub(crate) fn rsp_with_dpc(&mut self) -> Option<(&mut crate::rsp::Rsp, DpcBus<'_>)> {
+        self.rsp_with_dpc_at(self.cpu.time)
+    }
+
+    /// As [`Self::rsp_with_dpc`] for an RSP whose own time differs from the
+    /// CPU's.
+    pub(crate) fn rsp_with_dpc_at(
+        &mut self,
+        time: GuestTime,
+    ) -> Option<(&mut crate::rsp::Rsp, DpcBus<'_>)> {
         let rsp = self.rsp.as_mut()?;
         Some((
             rsp,
@@ -1581,7 +1630,7 @@ impl crate::Machine {
                 device_deadlines: &mut self.device_deadlines,
                 ram: &self.ram,
                 ri: self.ri.as_ref(),
-                time: self.cpu.time,
+                time,
                 source: Source {
                     submitter: Submitter::Rsp,
                     scanout: self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line),
