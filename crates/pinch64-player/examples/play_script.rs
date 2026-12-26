@@ -18,7 +18,7 @@ use std::{
 
 use pinch64_player::{
     Action, CardInstall, Observation, PakChoice, PakPreference, Pending, Phase, Player, Presence,
-    Problem, StateResult, UndoLoad,
+    Problem, SpeedSettings, StateResult, UndoLoad,
 };
 
 /// Wait until the player rests, and until `ready` allows it.
@@ -66,6 +66,15 @@ fn main() {
     let mut path = |name| PathBuf::from(arguments.next().expect(name));
     let (game, profile, schedule) = (path("GAME"), path("PROFILE"), path("SCHEDULE"));
     let schedule = std::fs::read_to_string(schedule).expect("a readable schedule");
+    if schedule.contains("rewind") {
+        let speed = SpeedSettings::default();
+        let rewind = SpeedSettings {
+            rewind: true,
+            ..speed
+        };
+        std::fs::create_dir_all(&profile).expect("a profile");
+        rewind.save(&profile, speed).expect("the rewind setting");
+    }
     let (mut player, _) = Player::connect(&profile, || ()).expect("a player");
     player.set_pause_on_disconnect(false);
     player.set_expansion_pak(Some(false));
@@ -102,6 +111,21 @@ fn main() {
             "quicksave" => {
                 let seen = act(&mut player, Action::CaptureState);
                 assert_eq!(seen.state_result, StateResult::Captured);
+            }
+            // Go back three seconds, then play on.
+            "rewind" => {
+                player.set_rewind(true);
+                loop {
+                    let back = player.observe(true).rewind.unwrap_or_default();
+                    assert_eq!(back.stopped, None);
+                    if back.seconds >= 3 {
+                        println!("rewind from {due}");
+                        break;
+                    }
+                    sleep(Duration::from_millis(1));
+                }
+                player.set_rewind(false);
+                settle(&mut player, |seen| seen.rewind.is_none());
             }
             "fast" | "normal" => player.set_fast_forward(what == "fast"),
             "end" => {

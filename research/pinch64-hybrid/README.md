@@ -142,7 +142,7 @@ Headless runs report moves on standard error.
 The test player (`cargo build --release -p pinch64-slint --features hybrid`,
 which must be given its own `--profile`) takes the same setting. A state saved in
 the session brings back where the game was running and what the rule had seen, so
-the same moves follow after a load, an undo or a pause. After a restart, or a
+the same moves follow after a load, an undo, a rewind or a pause. After a restart, or a
 state read from a file, the ordinary machine starts again. Two-player rooms never
 use the runtime. `PINCH64_STEP_LOG=FILE` has one line for each step, with the
 machine that was to run it, the sound, and every `PINCH64_STEP_STATE` steps the
