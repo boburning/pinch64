@@ -792,6 +792,96 @@ fn a_controller_can_read_current_bindings_and_return_to_controls() {
 }
 
 #[test]
+fn the_controls_guide_opens_on_the_game_keys() {
+    // The player's own bindings, not the defaults.
+    const KEYS: [(&str, &str); 19] = [
+        ("Stick left", "1"),
+        ("Stick right", "2"),
+        ("Stick down", "3"),
+        ("Stick up", "4"),
+        ("D-pad up", "5"),
+        ("D-pad down", "6"),
+        ("D-pad left", "7"),
+        ("D-pad right", "8"),
+        ("A", "Q"),
+        ("B", "W"),
+        ("L", "E"),
+        ("R", "R"),
+        ("Z", "T"),
+        ("C up", "Y"),
+        ("C down", "U"),
+        ("C left", "I"),
+        ("C right", "O"),
+        ("Start", "P"),
+        ("Half tilt", "9"),
+    ];
+    testing_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(1060., 690.));
+    ui.set_screen(Screen {
+        home: true,
+        ..Default::default()
+    });
+    ui.set_keyboard(KeyboardView {
+        showing: true,
+        controls: true,
+        readable: true,
+        key: "1".into(),
+        keys: ModelRc::new(VecModel::from(
+            KEYS.iter()
+                .map(|&(_, key)| key)
+                .chain([
+                    "Tab", "F8", "F2", "F1", "F9", "F10", "F11", "F7", "F3", "F4", "F5", "F6", "`",
+                ])
+                .map(slint::SharedString::from)
+                .collect::<Vec<_>>(),
+        )),
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    let row = |name: &str, key: &str| {
+        ElementHandle::find_by_accessible_label(&ui, &format!("{name} · {key}"))
+            .next()
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    let list = || {
+        ElementHandle::find_by_element_id(&ui, "ControlsPanel::scroll")
+            .next()
+            .unwrap()
+    };
+    // Every key is whole on the page before any scrolling.
+    for rtl in [false, true] {
+        ui.global::<Theme>().set_rtl(rtl);
+        draw(&ui);
+        for (name, key) in KEYS {
+            let (line, list) = (row(name, key), list());
+            let top = line.absolute_position().y;
+            assert!(top >= list.absolute_position().y, "{name}");
+            assert!(
+                top + line.size().height <= list.absolute_position().y + list.size().height,
+                "{name}"
+            );
+        }
+        let (a, b) = (
+            row("A", "Q").absolute_position(),
+            row("B", "W").absolute_position(),
+        );
+        assert_eq!(a.y, b.y);
+        assert_eq!(b.x < a.x, rtl);
+    }
+    // Large text in a narrow window gives each key the whole width.
+    ui.window().set_size(LogicalSize::new(420., 900.));
+    ui.set_text_size(35.);
+    draw(&ui);
+    let (a, b) = (row("A", "Q"), row("B", "W"));
+    assert_eq!(a.absolute_position().x, b.absolute_position().x);
+    assert!(a.absolute_position().y + a.size().height <= b.absolute_position().y);
+    assert!(a.size().width > list().size().width / 2.);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn the_embedded_mascot_can_be_filtered_at_display_size() {
     testing_backend();
     let ui = AppWindow::new().unwrap();
