@@ -998,8 +998,9 @@ fn a_gamepad_opens_a_file_from_home_and_from_game_setup() {
     // Home starts on Open game. Back leaves the list, on the same button.
     for _ in 0..2 {
         press(MenuCommand::Activate);
-        assert_eq!(files(), ["more (folder)", "bad.z64", "Fix.BPS"]);
-        assert!(shows(&ui, "2 files to choose"));
+        let all = ["more (folder)", "bad.z64", "Fix.BPS", "notes.txt"];
+        assert_eq!(files(), all);
+        assert!(shows(&ui, "3 files to choose"));
         press(MenuCommand::TogglePause);
         assert!(!ui.get_folders().showing && !ui.get_screen().modal);
     }

@@ -247,6 +247,7 @@ impl Editor {
     pub fn launched(&mut self, launch: super::Launch) {
         self.launch_focus = match launch {
             super::Launch::Patched => Some(Action::OpenPatched),
+            super::Launch::CheatGame if self.cheats.from_home => None,
             super::Launch::Cheats | super::Launch::CheatGame => Some(Action::OpenCheats),
             super::Launch::Paused => Some(Action::OpenPaused),
             super::Launch::Buffered => Some(Action::OpenBuffered),
@@ -538,6 +539,11 @@ impl super::Desktop {
         match action {
             // To the room panel, which is still open behind it.
             Action::Back if panel.room => self.setup.close(),
+            Action::Back
+                if panel.page == Page::Cheats && !panel.live && self.setup.cheats.from_home =>
+            {
+                self.setup.close();
+            }
             Action::Back if overview || panel.live && panel.page == Page::Cheats => {
                 if panel.live {
                     // Which row of the pause menu to return to.
@@ -701,6 +707,11 @@ fn zip_retry_restores_only_the_cancelled_setup_launch() {
     }
     let mut ordinary = Editor::new(settings.hardware, SharedString::default(), false);
     ordinary.launched(Launch::Play);
+    ordinary.restore_launch_focus(&view, false);
+    assert!(!ordinary.showing());
+    // The list of a cheat file from Home came from there.
+    ordinary.cheats.from_home = true;
+    ordinary.launched(Launch::CheatGame);
     ordinary.restore_launch_focus(&view, false);
     assert!(!ordinary.showing());
     player.finish().unwrap();
