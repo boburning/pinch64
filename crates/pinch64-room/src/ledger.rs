@@ -601,6 +601,16 @@ impl Ledger {
         if end.max(begun) > self.needed() + WINDOW {
             return Err("entries further ahead than a room can run");
         }
+        // Whoever submits an entry had taken the request before it, so it held
+        // this player's entry `delay` before that one. This also bounds what a
+        // host tells the others, and what it keeps for this peer.
+        if end > acknowledged + self.delay + 1 {
+            return Err("entries that were taken without this player's");
+        }
+        // A guest knows of the others only what this host told it.
+        if relays && begun > end.max(self.begun()) {
+            return Err("news of an entry that nobody took");
+        }
         let stood = self.paused().is_some();
         let peer = &mut self.peers[from];
         peer.begun = peer.begun.max(begun);
@@ -649,6 +659,8 @@ impl Ledger {
     pub fn part(&mut self, peer: usize, reason: Reason) {
         let gone = &mut self.peers[peer];
         gone.away = false;
+        // Nobody is left to say that they are back.
+        gone.others_away = [false; 4];
         gone.gone.get_or_insert(reason);
         gone.unacked.clear();
         gone.ack_owed = false;
@@ -664,6 +676,10 @@ mod tests {
     const ALL: [bool; 4] = [true; 4];
     const SECOND_AND_FOURTH: [bool; 4] = [false, true, false, true];
     const FIRST_AND_THIRD: [bool; 4] = [true, false, true, false];
+
+    /// The controllers of a request, whether a pause or a restart follows it,
+    /// and from where on two machines are known to differ.
+    type Seen = ([Option<ControllerState>; 4], bool, bool, Option<u32>);
 
     /// A state that names its player, port and entry.
     fn pads(player: u16, entry: u32) -> Pads {
@@ -1193,6 +1209,69 @@ mod tests {
             .collect()
     }
 
+    /// One guest is behind, and another lies about how far it or anybody is.
+    /// The host does not pass on what the honest one would refuse.
+    #[test]
+    fn a_guest_that_lies_does_not_part_another() {
+        for (delay, lies_with_entries) in [0, 2, MAX_DELAY]
+            .into_iter()
+            .flat_map(|delay| [(delay, false), (delay, true)])
+        {
+            let mut players = star(2, delay);
+            let mut round = |behind: bool| {
+                for (me, player) in players.iter_mut().enumerate() {
+                    if me == 2 && behind {
+                        continue;
+                    }
+                    if player.submitted == player.taken {
+                        player.submit(pads(me as u16, player.submitted), player.submitted);
+                    }
+                }
+                for guest in 1..3 {
+                    let to_host = players[guest].datagram(0);
+                    players[0]
+                        .receive(guest - 1, &to_host, Instant::now())
+                        .unwrap();
+                }
+                for guest in 1..3 {
+                    let from_host = players[0].datagram(guest - 1);
+                    players[guest]
+                        .receive(0, &from_host, Instant::now())
+                        .unwrap();
+                }
+                for player in &mut players {
+                    if player.submitted > player.taken {
+                        player.take();
+                    }
+                }
+            };
+            for _ in 0..40 {
+                round(false);
+            }
+            for _ in 0..40 {
+                round(true);
+            }
+            let held = players[1].held(0);
+            let end = players[0].needed() + WINDOW;
+            let first = players[0].held(0);
+            let mut accepted = 0;
+            for to in (first..=end).rev() {
+                let mut lie = players[1].datagram(0);
+                lie.truncate(HEADER);
+                lie[..4].copy_from_slice(&held.to_le_bytes());
+                lie[4..8].copy_from_slice(&first.to_le_bytes());
+                if lies_with_entries {
+                    lie.resize(HEADER + (to - first) as usize * (HEAD + PAD), 0);
+                }
+                lie[12..16].copy_from_slice(&to.to_le_bytes());
+                accepted += u32::from(players[0].receive(0, &lie, Instant::now()).is_ok());
+                let news = players[0].datagram(1);
+                players[2].receive(0, &news, Instant::now()).unwrap();
+            }
+            assert!(accepted > 0, "the bound itself is allowed, delay {delay}");
+        }
+    }
+
     /// Players run ahead as far as they can, over links that lose, repeat and
     /// reorder. One guest can leave on the way. Whoever stays runs the same
     /// controllers, pauses and restarts, and hears of the first difference
@@ -1210,8 +1289,10 @@ mod tests {
             // From this request on one machine did something else.
             let odd = (seed % 4 == 3).then(|| (seed as usize % (guests + 1), 90));
             let mut gone = false;
+            // How many requests the host had taken when that guest left.
+            let mut left_at = 0;
             // What each player saw of each request.
-            let mut seen: Vec<Vec<_>> = vec![Vec::new(); guests + 1];
+            let mut seen: Vec<Vec<Seen>> = vec![Vec::new(); guests + 1];
             // Datagrams on the way, from and to whom.
             let mut way: Vec<(usize, usize, Vec<u8>)> = Vec::new();
             let mut step = seed << 40 | (guests as u64) << 38 | u64::from(delay) << 32;
@@ -1261,6 +1342,10 @@ mod tests {
                         }
                         for peer in 0..players[me].peers.len() {
                             let to = if me == 0 { peer + 1 } else { 0 };
+                            // As the link does.
+                            if !players[me].fresh(peer) && !players[me].outstanding(peer) {
+                                continue;
+                            }
                             let datagram = players[me].datagram(peer);
                             if !(choice >> 24 >> peer).is_multiple_of(3) {
                                 way.push((me, to, datagram));
@@ -1289,6 +1374,7 @@ mod tests {
                     && players[leaver].taken > 60
                 {
                     gone = true;
+                    left_at = players[0].taken;
                     players[0].part(leaver - 1, Reason::Left);
                 }
             }
@@ -1297,7 +1383,43 @@ mod tests {
                     assert_eq!(ours, host, "player {me}, request {request}: {what}");
                 }
             }
-            // Nobody rests while everybody is there, and only the leaver after.
+            // Nobody rests while everybody is there. After that the leaver
+            // does, from one request on.
+            let rests_from = leaver.map(|leaver| {
+                let own = |(request, seen): (u32, &Seen)| {
+                    let entry = request.checked_sub(delay)?;
+                    (seen.0[leaver] != Some(pads(leaver as u16, entry)[leaver])).then_some(request)
+                };
+                let from = (0u32..).zip(&seen[0]).find_map(own).expect("it left");
+                assert!(from >= left_at, "{what}");
+                from
+            });
+            let there = |player: usize, request: u32| {
+                Some(player) != leaver || rests_from.is_none_or(|from| request < from)
+            };
+            // An entry asks for a pause or restart, unless one came since it
+            // was taken.
+            let plan = |every: u64| {
+                let mut last = None;
+                (0..seen[0].len() as u32).map(move |request| {
+                    let entry = request.checked_sub(delay);
+                    let comes = entry.is_some_and(|entry| {
+                        last.is_none_or(|last| entry > last)
+                            && (0..=guests).any(|player| {
+                                let asks = mix(u64::from(entry) << 8 | player as u64);
+                                there(player, request) && asks.is_multiple_of(every)
+                            })
+                    });
+                    if comes {
+                        last = Some(request);
+                    }
+                    comes
+                })
+            };
+            let pauses = seen[0].iter().map(|seen| seen.1);
+            assert!(pauses.eq(plan(31)), "{what}");
+            let restarts = seen[0].iter().map(|seen| seen.2);
+            assert!(restarts.eq(plan(43)), "{what}");
             for (request, (ports, ..)) in (0u32..).zip(&seen[0]) {
                 for (port, state) in ports.iter().enumerate() {
                     let given = request
@@ -1305,9 +1427,7 @@ mod tests {
                         .map(|entry| pads(port as u16, entry)[port]);
                     let rests = Some(ControllerState::default());
                     let is = (port <= guests).then(|| given.or(rests).unwrap());
-                    if Some(port) == leaver && *state == rests {
-                        continue;
-                    }
+                    let is = if there(port, request) { is } else { rests };
                     assert_eq!(*state, is, "port {port}, request {request}: {what}");
                 }
             }

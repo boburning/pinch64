@@ -66,9 +66,8 @@ const STRANGERS: usize = 8;
 const HEAD_START: Duration = Duration::from_millis(250);
 const SECOND_OPINION: Duration = Duration::from_secs(3);
 /// How long a guest may take to compare the offer, answer and get ready, a
-/// host that
-/// began to measure to send it, and the host's player to let one in who
-/// knocked.
+/// host that began to measure to send it, and the host's player to let one in
+/// who knocked.
 const DECISION: Duration = Duration::from_secs(120);
 /// How long after the last datagram an unanswered entry goes out again.
 const RESEND: Duration = Duration::from_millis(10);
@@ -696,6 +695,13 @@ enum Seat {
     Ready(Connection, Stream, u32),
 }
 
+impl Seat {
+    /// It has a guest who is still connected.
+    fn here(&self) -> bool {
+        matches!(self, Self::Ready(connection, ..) if connection.close_reason().is_none())
+    }
+}
+
 impl Post<'_> {
     /// Admit guests until every place has one, then open the room for all of
     /// them. Give them and the delay, or `None` when the endpoint no longer
@@ -804,7 +810,12 @@ impl Post<'_> {
                     };
                     let ready = seats.iter().filter(|seat| matches!(seat, Seat::Ready(..)));
                     match ready.count() {
-                        all if all == seats.len() => return Some(start(seats).await),
+                        // One that went just now leaves its place below.
+                        all if all == seats.len() => {
+                            if seats.iter().all(Seat::here) {
+                                return Some(start(seats).await);
+                            }
+                        }
                         0 => {}
                         some => {
                             let _ = self.answers.send(Answer::Seated(some));

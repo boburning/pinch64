@@ -845,7 +845,8 @@ desktop player still offers one guest. What
 [two-player rooms](#two-player-rooms) say holds here too, but for this:
 
 - **Places.** The host's terms name each guest's ports. Guests take the places in the
-  order in which they come, by the one invitation or by knocking. Each settles
+  order in which they come, by the one invitation or by knocking. Whoever
+  has the invitation can take each of them. Each settles
   the terms by itself and beside the others. The room opens for all at once when every
   place is taken. A guest who goes before that leaves its place to the next.
 - **Play.** The host puts everybody else's controllers for a request into one
@@ -866,6 +867,9 @@ desktop player still offers one guest. What
 - **A cut link.** Everybody waits until the guest is back or the host goes on
   without it. The host tells the other guests whose link it is, again every
   quarter second. They can only leave.
+- **A guest who breaks the protocol.** The host refuses whatever the others
+  would, before it passes it on, so only that guest is out. One whose link lives
+  but who stands still holds everybody up until it goes or the host leaves.
 - **A host who leaves.** The room is over. Each guest can play on alone.
 - **Load and reserve.** The host tells each guest the highest load and the
   least reserve of all the others. The player with the least reserve falls
