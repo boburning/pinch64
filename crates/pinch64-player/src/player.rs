@@ -169,6 +169,9 @@ pub enum StateResult {
     OtherMemory,
     /// The kept state's file can't be read, or is damaged.
     Unreadable,
+    /// The game or the player stopped soon after it last went on from there
+    /// by itself. [`Action::Continue`] tries again.
+    WentWrong,
     /// The file has another game than the one to go on in.
     OtherGame,
     /// The slot has the state again that its newest one replaced.
@@ -792,6 +795,10 @@ enum Start {
     /// paused at its beginning, with the reason in
     /// [`Observation::state_result`].
     LeftOff([u8; 32]),
+    /// Paused where the game ended last, as above, or playing from its
+    /// beginning if it never ended. That waits for the window if there is one
+    /// to wait for.
+    Resume(Option<Receiver<()>>),
 }
 
 pub struct OpenGame {
@@ -1577,6 +1584,7 @@ pub struct Player {
     pub(crate) pad_bindings: PadBindings,
     pub(crate) display: DisplaySettings,
     pub(crate) volume: Volume,
+    pub(crate) launch_settings: pinch64_sdl::launch::Settings,
     pub(crate) key_bindings: pinch64_sdl::keyboard::Bindings,
     session: u64,
     request: u64,
@@ -1643,6 +1651,7 @@ impl Player {
             pad_bindings: PadBindings::default(),
             display: DisplaySettings::default(),
             volume: Volume::default(),
+            launch_settings: Default::default(),
             key_bindings: Default::default(),
             session: 0,
             request: 0,
@@ -1857,6 +1866,30 @@ impl Player {
     ) -> bool {
         let start = Start::LeftOff(played);
         self.launch(game, add_on, profile, None, start, false)
+    }
+
+    /// Open a game where it ended last, as [`Self::open_left_off`] does with
+    /// whatever game the file has now, or play it from its beginning if there
+    /// is no such point. With `startup`, that waits for the window, as in
+    /// [`Self::open_during_startup`].
+    ///
+    /// If the game or this process stopped soon after it last went on this
+    /// way, it stays paused at its beginning with
+    /// [`StateResult::WentWrong`], so it can't fail the same way each time.
+    pub fn open_resuming(
+        &mut self,
+        game: PathBuf,
+        add_on: Option<AddOn>,
+        profile: PathBuf,
+        startup: bool,
+    ) -> bool {
+        let (ready, wait) = startup.then(mpsc::channel).unzip();
+        let start = Start::Resume(wait);
+        let accepted = self.launch(game, add_on, profile, None, start, false);
+        if accepted {
+            self.startup = ready;
+        }
+        accepted
     }
 
     /// Prepare a positional launch while the desktop is still coming up.
@@ -2739,6 +2772,7 @@ impl Player {
                             self.exchange.input.lock().unwrap().set_toggles(next)
                         }
                         Change::Speed { next, .. } => *self.exchange.speed.lock().unwrap() = next,
+                        Change::Launch { next, .. } => self.launch_settings = next,
                         Change::Display { next, .. } => self.display = next,
                         Change::GameDisplay { next, .. } => output.game_display.own = next,
                         Change::RepairPorts { .. } => {
@@ -3781,7 +3815,11 @@ struct Opened {
     cheats: Option<Arc<GameCheats>>,
 }
 
-/// What came of [`Start::LeftOff`].
+/// How long a game has to go on for, in its own time, before going on from
+/// where it ended counts as done.
+const SETTLED_TICKS: u64 = 10 * pinch64_host::GUEST_TICKS_PER_SECOND;
+
+/// What came of [`Start::LeftOff`] or [`Start::Resume`].
 struct WentOn {
     result: StateResult,
     halted: bool,
@@ -3803,10 +3841,12 @@ impl WentOn {
 impl Opened {
     /// Go on from where the game ended last, if it starts there.
     fn go_on(&mut self, start: &Start) -> Option<WentOn> {
-        let Start::LeftOff(played) = start else {
-            return None;
-        };
         let active = &mut self.active;
+        let played = match start {
+            Start::LeftOff(played) => Some(*played),
+            Start::Resume(_) if active.state_files.ended() => None,
+            _ => return None,
+        };
         let new = Output {
             save_digest: active.session.cartridge_sha256(),
             cards: active.progress.cards(),
@@ -3814,7 +3854,10 @@ impl Opened {
         };
         let card_risk = new.card_at_risk(&active.session, None);
         Some(WentOn {
-            result: active.go_on(*played),
+            result: match played {
+                Some(played) => active.go_on(played),
+                None => active.resume(),
+            },
             halted: active.session.halted().is_some(),
             undo_load: active.undo_load,
             card_risk,
@@ -3935,6 +3978,8 @@ struct Active {
     seen: Option<(u64, Arc<StatePicture>)>,
     /// Where this game ended last, and when, until it goes on from there.
     left_off: Option<LeftOff>,
+    /// The game's time by which going on from where it ended has worked.
+    settles_at: Option<u64>,
     rewind: rewind::Rewind,
     state_files: StateFiles,
     pacer: Pacer,
@@ -4121,6 +4166,7 @@ impl Active {
                 went_on_from: SnapshotBuild::This,
                 seen: None,
                 left_off,
+                settles_at: None,
                 rewind: Default::default(),
                 state_files,
                 pacer: Pacer::new(60.0),
@@ -4399,6 +4445,27 @@ impl Active {
         self.continue_game()
     }
 
+    /// Go on from where this game ended last without being asked, unless that
+    /// went wrong the last time.
+    fn resume(&mut self) -> StateResult {
+        if !self.state_files.try_end() {
+            return StateResult::WentWrong;
+        }
+        let result = self.go_on(self.session.cartridge_sha256());
+        if !result.moved() {
+            self.state_files.end_works();
+        }
+        result
+    }
+
+    /// See whether going on from where the game ended last has worked.
+    fn settle(&mut self, ticks: u64) {
+        if self.settles_at.is_some_and(|at| ticks >= at) {
+            self.settles_at = None;
+            self.state_files.end_works();
+        }
+    }
+
     fn continue_game(&mut self) -> StateResult {
         if self.save_blocked {
             return StateResult::SavePending;
@@ -4409,6 +4476,8 @@ impl Active {
         match self.enter(&state, picture.clone()) {
             Ok(before) => {
                 self.keep_undo(before, UndoLoad::Undo);
+                let now = self.session.machine().observe_cpu().time.ticks();
+                self.settles_at = Some(now + SETTLED_TICKS);
                 state.loaded()
             }
             Err(refused) => {
@@ -4421,6 +4490,10 @@ impl Active {
     /// Keep where the game ends, once its progress is written.
     fn keep_left_off(&self) {
         let time = self.session.machine().observe_cpu().time;
+        // The player could end it, so it didn't go wrong.
+        if self.settles_at.is_some() && self.session.halted().is_none() {
+            self.state_files.end_works();
+        }
         // A game opened for a moment has nothing to come back to.
         if time.ticks() >= 60 * pinch64_host::GUEST_TICKS_PER_SECOND {
             self.keep_end();
@@ -4624,6 +4697,7 @@ impl Active {
         #[cfg(not(feature = "native-cpu"))]
         let outcome = self.session.run_field_with_ports(ports);
         let ticks = self.session.machine().observe_cpu().time.ticks();
+        self.settle(ticks);
         self.progress.follow_game_card(&self.session);
         self.sync_save();
         let batches = self.session.take_audio();
@@ -5170,7 +5244,8 @@ fn run(
                     Ok((opened, _, start)) => opened.go_on(start),
                     Err(_) => None,
                 };
-                if let Ok((_, _, Start::AwaitWindow(ready))) = &result {
+                if let Ok((_, _, Start::AwaitWindow(ready) | Start::Resume(Some(ready)))) = &result
+                {
                     // Preparation overlaps the first paint. Wait without the
                     // output lock so the UI can still observe and cancel
                     // Opening. A minimized window might never redraw. Bound

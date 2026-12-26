@@ -241,6 +241,7 @@ fn not_continued(text: &PlayerMessages, result: StateResult) -> SharedString {
         StateResult::OtherVersion => text.get_left_off_version(),
         StateResult::OtherMemory => text.get_left_off_memory(),
         StateResult::OtherGame => text.get_left_off_other_game(),
+        StateResult::WentWrong => text.get_left_off_went_wrong(),
         _ => text.get_left_off_unusable(),
     }
 }
@@ -359,7 +360,8 @@ impl super::Desktop {
             return;
         }
         self.going_on = false;
-        if self.view.phase == Phase::Home {
+        // It never ended, so it plays from its beginning.
+        if matches!(self.view.phase, Phase::Home | Phase::Playing) {
             return;
         }
         // The worker did the first step while it opened the game.
@@ -445,10 +447,9 @@ impl super::Desktop {
     /// memory card that a paused game could damage comes first.
     fn may_warn_of_opened(&self, before: Phase) -> bool {
         before == Phase::Home
-            && !self.going_on
             && match self.view.phase {
                 Phase::Playing => true,
-                Phase::Paused => self.view.card_risk == CardRisk::None,
+                Phase::Paused => !self.going_on && self.view.card_risk == CardRisk::None,
                 _ => false,
             }
     }
@@ -665,6 +666,7 @@ mod tests {
                 (StateResult::OtherMemory, "console memory"),
                 (StateResult::OtherGame, "another game"),
                 (StateResult::Unreadable, "couldn’t be used"),
+                (StateResult::WentWrong, "stopped soon after"),
             ] {
                 desktop.message = SharedString::default();
                 desktop.going_on = true;
@@ -678,6 +680,13 @@ mod tests {
                 assert_eq!(desktop.progress.page, progress::Page::Menu);
                 assert!(desktop.quick.is_none());
             }
+            // A game that never ended plays from its beginning.
+            desktop.going_on = true;
+            desktop.view.phase = Phase::Playing;
+            desktop.follow_going_on();
+            assert!(!desktop.going_on && desktop.quick.is_none());
+            desktop.view.phase = Phase::Paused;
+
             // Graphics that stopped need the page that recovers them.
             desktop.going_on = true;
             desktop.view.state_result = StateResult::RecoverRenderer;

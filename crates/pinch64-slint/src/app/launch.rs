@@ -110,6 +110,8 @@ pub(super) enum GameOpen {
     Listed,
     /// Continue on a recent game, with the digest it was played with.
     LeftOff([u8; 32]),
+    /// Start over on a recent game.
+    Beginning,
     Picker(Launch),
 }
 
@@ -117,7 +119,7 @@ impl GameOpen {
     fn plan(self, awaiting_window: bool) -> (Launch, bool) {
         match self {
             Self::CommandLine => (Launch::Play, awaiting_window),
-            Self::Drop | Self::Listed | Self::LeftOff(_) => (Launch::Play, false),
+            Self::Drop | Self::Listed | Self::LeftOff(_) | Self::Beginning => (Launch::Play, false),
             Self::Picker(mode) => (mode, false),
         }
     }
@@ -434,7 +436,10 @@ impl Desktop {
             patched: None,
             add_on,
         };
-        if !matches!(source, GameOpen::Listed | GameOpen::LeftOff(_)) {
+        if !matches!(
+            source,
+            GameOpen::Listed | GameOpen::LeftOff(_) | GameOpen::Beginning
+        ) {
             game = game.settled(&self.profile);
         }
         if matches!(source, GameOpen::CommandLine) {
@@ -470,8 +475,16 @@ impl Desktop {
             GameOpen::LeftOff(played) => Some(played),
             _ => None,
         };
+        let beginning = matches!(source, GameOpen::Beginning);
         let (launch, wait) = source.plan(self.awaiting_window);
-        let accepted = if wait {
+        let resumes = played.is_none()
+            && !beginning
+            && launch.ordinary()
+            && self.player.launch_settings().resume;
+        let accepted = if resumes {
+            self.player
+                .open_resuming(path, add_on, self.profile.clone(), wait)
+        } else if wait {
             self.player
                 .open_during_startup(path, add_on, self.profile.clone())
         } else if let Some(played) = played {
@@ -491,7 +504,7 @@ impl Desktop {
             // Only an ordinary start is a game to come back to.
             self.recents.opening(launch.ordinary().then_some(game));
             self.recovery = None;
-            self.going_on = played.is_some();
+            self.going_on = resumes || played.is_some();
             self.setup.launched(launch);
             ui.set_game_name(name);
             self.ensure_timer(ui);

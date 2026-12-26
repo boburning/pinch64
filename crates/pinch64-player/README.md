@@ -232,6 +232,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `gamepads-<digest>.bin` | The digital input bindings of one game, on every port, and whether it uses them instead of the shared ones. `repair_own_buttons` returns the game to the shared ones if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
 | `toggles.bin` | Buttons that toggle, or repeat while held, on each port. |
 | `speed.bin` | Fast-forward limit, slow-motion speed, fast-forward sound, the two speed keys, the player hotkeys, the gamepad Back shortcuts, whether a game goes on in the background, and whether rewind is on and its key. |
+| `launch.bin` | Whether a game that opens goes on from where it ended last. |
 | `volume.bin` | How loud the sound is, in percent. A mute isn't kept. |
 | `display.bin` | How the player draws the picture: fit, whole multiple or stretch, how much to crop at the edges, smooth or sharp scaling, television lines, whether fast flashing is softened, and whether games are drawn at double resolution. |
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. `repair_own_display` returns the game to the shared ones if the file is damaged or from a newer version, and keeps it as `.unusable`, or `.unusable-2` and so on beside an earlier one. |
@@ -418,6 +419,16 @@ Paks. A state with a Game Boy cartridge or a buffered EEPROM is never offered.
 digest with the one offered, and restores the point before the first request
 runs. The session starts paused either way. `state_result` says `Loaded`, or why
 the game is at its beginning instead, and then nothing in the profile changed.
+
+`Player::open_resuming` does this for a game whose digest isn't known yet, for a
+player who turned on `LaunchSettings::resume` (`launch.bin`). Without a file for
+the point it plays from its beginning. Before it restores the point, it creates
+an empty file with the same name that ends in `-end.trying`. That goes away once
+the game went on for ten seconds of its own time, ended without having stopped,
+or has a new point. If it is there the next time, the session starts paused at
+its beginning with `StateResult::WentWrong`, so a game that brings the player
+down does so only once. `Action::Continue` tries again and clears it the same
+way.
 
 [Host storage](../pinch64-host/src/storage.rs) coordinates participating
 local writers. Linux locks the existing destination or uses a directory

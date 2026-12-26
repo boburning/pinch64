@@ -1294,6 +1294,23 @@ Pak back after you continue. Pinch64 keeps no new point if the game stopped by
 itself, ended during a save, or ended with saves that couldn't be written.
 **Undo load state** also takes a continue back.
 
+To have every game do this when it opens, set **When a game opens** in the pause
+menu to **Continue where you left off**. It is **Start from the beginning** by
+default. The choice is saved in the profile and applies to games opened from
+Home, the games folder, a file chooser, a dropped file or the command line, also
+with a patch or cheats. **Open paused…**, **Open buffered…** and games with
+another player always start as before.
+
+- A game that has no such point plays from its beginning.
+- If the point can't be used, such as when your save is newer, the game waits at
+  its beginning and the pause menu says why. **Resume** plays from your save.
+- On Home, the button beside a recent game then says **Start over**, which plays
+  it from its beginning with your save. **Restart game…** in **Game progress…**
+  does the same for an open game.
+- If the game or Pinch64 stops within ten seconds of emulated time after it went
+  on this way, the game waits at its beginning the next time. Choose **Resume**
+  to play from your save, or **Continue where you left off** to try again.
+
 Loaded a state by mistake? **Undo load state** in **Game progress…** returns
 to where you were just before the last load, and **Redo load state** then
 takes that back. Only the last load can be undone. It uses none of the slots,
