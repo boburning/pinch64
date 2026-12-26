@@ -510,7 +510,7 @@ fn meet(
             let door = if nearby { Door::Nearby } else { Door::Invited };
             let saves = machine.saves();
             let progress = progressed(&saves);
-            let mut host = Offer::new(contract, guest)
+            let mut host = Offer::new(contract, &[guest])
                 .and_then(|offer| offer.with_saves(saves))
                 .map(|offer| if fit_delay { offer.fitting() } else { offer })
                 .and_then(|offer| {
@@ -583,6 +583,11 @@ fn meet(
                         view.knock = None;
                         show(&view);
                     }
+                    // The room is for one guest, who went away again.
+                    Arrival::Seated(_) => {
+                        view.knock = None;
+                        show(&view);
+                    }
                     Arrival::Refused(error) => {
                         report_error!("room: {error}");
                         view.knock = None;
@@ -620,7 +625,7 @@ fn meet(
                 .map_err(|error| problem(&error))?
                 .ok_or(Problem::None)?;
             let offer = guest.offer();
-            view.ports = offer.guest_ports();
+            view.ports = offer.ports();
             view.delay = offer.delay();
             machine.take_cheats(&offer.contract().cheats());
             view.cheats = machine.session.cheats().is_some();
@@ -639,7 +644,7 @@ fn meet(
                 ready
             };
             let room = guest
-                .accept_unless(&contract, insert, stopped)
+                .accept_unless(&contract, insert, || {}, stopped)
                 .map_err(|error| problem(&error))?;
             match inserted {
                 Some(result) => result?,
@@ -1443,7 +1448,7 @@ mod tests {
         let image = CartridgeImage::from_bytes(crate::guest::rom(code)).unwrap();
         let mut machine = Machine::boot((image, None), None, None, false).unwrap();
         let contract = machine.contract([true, true, false, false], 0);
-        let offer = Offer::new(contract.clone(), [false, true, false, false]).unwrap();
+        let offer = Offer::new(contract.clone(), &[[false, true, false, false]]).unwrap();
         let here = [Ipv4Addr::LOCALHOST.into()];
         let mut host = Host::open(&here, 0, offer, Door::Invited).unwrap();
         let invite = host.invite();

@@ -834,8 +834,50 @@ Adopted for this slice: Quinn 0.11 on rustls with the `aws-lc-rs` provider,
 the [maintained default](DEPENDENCIES.md#cargo-graph). Run on Linux x86-64
 only. Two real machines over IPv4 and IPv6 stay open, as does building the
 provider for Android. Also left for later slices: changing the delay during a
-game, more than two computers, joining a running game after the guest's
-program ended, a host whose address changed, and progress for a guest to keep.
+game, joining a running game after the guest's program ended, a host whose
+address changed, and progress for a guest to keep.
+
+### Rooms with more computers
+
+`pinch64-room` can also open a room for two or three guests, so that up to four
+computers play. The room is [host-routed](#host-routed-and-direct-rooms). The
+desktop player still offers one guest. What
+[two-player rooms](#two-player-rooms) say holds here too, but for this:
+
+- **Places.** The host's terms name each guest's ports. Guests take the places in the
+  order in which they come, by the one invitation or by knocking. Whoever
+  has the invitation can take several of them. The guests settle the terms
+  side by side, and the room opens for all at once when every place is taken. A guest who goes before that leaves its place to the next.
+- **Play.** The host puts everybody else's controllers for a request into one
+  entry for each guest, once it has them all, and sends that. To a guest, the
+  host is one player with all the other ports. Pauses, restarts and checks are
+  part of the entry, so everybody meets them at the same request. A machine
+  that differs from the host's stops the game for all.
+- **Going on from a pause.** The first further entry of any player resumes
+  everybody. The host can't pass it on while others stand still, because theirs
+  are missing. So every datagram also says how far the first player got.
+- **Delay.** The room has the longest delay that one of its links needs. An entry
+  that goes from one guest to another is never later than one round trip
+  of the first's link, because the guest that gets it begins as much later as
+  the host's message takes to it.
+- **A guest who leaves.** From the first entry that the host doesn't have of it,
+  its controllers rest in everybody's game. The host alone decides that
+  request, so the others need no agreement.
+- **A cut link.** Everybody waits until the guest is back or the host goes on
+  without it. The host tells the other guests whose link it is, again every
+  quarter second. They can only leave.
+- **A guest who breaks the protocol.** The host refuses whatever the others
+  would, before it passes it on, so only that guest is out. One whose link lives
+  but who stands still holds everybody up until it goes or the host leaves.
+- **A host who leaves.** The room is over. Each guest can play on alone.
+- **Load and reserve.** The host tells each guest the highest load and the
+  least reserve of all the others. The player with the least reserve falls
+  back until it has as much as the next.
+
+Tests over loopback cover rooms of two, three and four with lost datagrams, a
+cut link, departures, pauses, restarts and a machine that differs. A model
+without sockets covers links that lose, repeat and reorder. Nothing here was
+tried between physical computers, or for its speed.
 
 ### Observed envelope
 
