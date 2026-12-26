@@ -2188,6 +2188,102 @@ fn cancel_returns_to_the_replace_row_in_view() {
     ui.hide().unwrap();
 }
 
+/// The result of an action stands above the rows and moves them. Its row
+/// stays in view, and so does the result, wherever the picture fits.
+#[test]
+fn a_result_keeps_its_row_in_view() {
+    let ui = compact();
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    let page = ProgressView {
+        showing: true,
+        slot: 2,
+        slots: 5,
+        ready: true,
+        has_state: true,
+        saved: "2026-12-26 07:00".into(),
+        copies: true,
+        undo: true,
+        ..Default::default()
+    };
+    let results = [
+        (Intent::Capture, 2, PointStatus::Captured, "State saved."),
+        (
+            Intent::Load,
+            3,
+            PointStatus::Loaded,
+            "State loaded. Resume from the pause menu.",
+        ),
+        (
+            Intent::Load,
+            3,
+            PointStatus::OtherVersion,
+            "Another version of Pinch64 saved this state, so it can’t load here. Your current game was kept.",
+        ),
+        (
+            Intent::UndoLoad,
+            4,
+            PointStatus::Undone,
+            "Load undone. Resume from the pause menu.",
+        ),
+    ];
+    for (width, text, heights) in [(960., 14., 500..=640), (700., 20., 520..=660)] {
+        ui.set_text_size(text);
+        for height in heights.step_by(20) {
+            ui.window().set_size(LogicalSize::new(width, height as f32));
+            for (focus, tabs, status, message) in results {
+                ui.set_progress(ProgressView::default());
+                draw(&ui);
+                ui.set_progress(page.clone());
+                draw(&ui);
+                (0..tabs).for_each(|_| keystroke(&ui, Key::Tab));
+                keystroke(&ui, Key::Space);
+                assert_eq!(requests.take(), [focus], "{width}x{height}");
+                // The worker takes the request, and then has its result.
+                let mut screen = ui.get_screen();
+                screen.waiting = true;
+                ui.set_screen(screen.clone());
+                ui.set_progress(ProgressView {
+                    focus,
+                    copies: false,
+                    ..page.clone()
+                });
+                draw(&ui);
+                screen.waiting = false;
+                ui.set_screen(screen);
+                ui.set_progress(ProgressView {
+                    focus,
+                    status,
+                    ..page.clone()
+                });
+                draw(&ui);
+                draw(&ui);
+                let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+                    .next()
+                    .unwrap();
+                let shown = ElementHandle::find_by_accessible_label(&ui, message)
+                    .next()
+                    .unwrap_or_else(|| panic!("no {message} at {width}x{height}"));
+                assert!(
+                    shown.absolute_position().y >= list.absolute_position().y - 1.,
+                    "{message} at {width}x{height}"
+                );
+                // One press acts, without scrolling first.
+                keystroke(&ui, Key::Space);
+                assert_eq!(requests.take(), [focus], "{width}x{height}");
+            }
+        }
+    }
+    ui.hide().unwrap();
+}
+
 #[test]
 fn a_clicked_gamepad_row_keeps_keyboard_focus_after_it_changes() {
     use slint::platform::{PointerEventButton, WindowEvent};

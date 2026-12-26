@@ -2183,12 +2183,16 @@ fn a_waiting_state_keeps_the_picture_of_an_earlier_one_away() {
     let mut active = boot(&scratch.0, "count.z64", counting_game());
     let pictures = active.state_files.pictures();
     step(&mut active);
-    active.see(shown([255, 0, 0, 255]));
+    // Large, so that the writer is busy with it when the next state comes.
+    let large = StatePicture::new(4096, 4096, vec![255; 4096 * 4096 * 4]);
+    active.see(large.map(Arc::new));
     assert_eq!(active.capture_state(0), StateResult::Captured);
-    std::thread::sleep(Duration::from_millis(5));
-    step(&mut active);
+    while active.state_files.waiting() {
+        std::thread::yield_now();
+    }
+    active.seen = None;
     assert_eq!(active.capture_state(0), StateResult::Captured);
-    // Whether the first was being written or not, this state has none.
+    assert!(active.state_files.waiting());
     while active.state_files.busy() {
         assert!(pictures.get(0).is_none());
     }

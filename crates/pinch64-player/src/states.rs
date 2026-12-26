@@ -355,6 +355,11 @@ impl StateFiles {
         self.queue.lock().unwrap().writing
     }
 
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> bool {
+        !self.queue.lock().unwrap().next.is_empty()
+    }
+
     /// Wait until the newest states are written, or have failed.
     pub(crate) fn finish(&mut self) {
         if let Some(writer) = self.writer.take() {
