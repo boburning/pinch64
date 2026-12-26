@@ -6143,7 +6143,8 @@ copy to its event thread (`CartridgeSession::set_pending_pictures`). The
 session frame then stays empty and `take_pending_frame` hands the picture
 over. The scanout still reads the renderer's RDRAM after the call returns,
 so the next host access, rotation or scanout waits for its fence first. That
-wait also reports a lost device and halts the session. A renderer reads back
+wait also reports a lost device and halts the session. Image scanouts for a
+frontend and skipped ones are fenced the same way. A renderer reads back
 every picture still in use before it is rebuilt or destroyed.
 
 After drawing, the host reads potentially written spans of the bound color and

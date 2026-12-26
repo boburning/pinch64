@@ -334,11 +334,13 @@ struct p64_rdp_image
 
 // Scans out with the options of p64_rdp_scanout into an image instead of host
 // memory and submits the work. `out` is zero when VI shows nothing. The image
-// replaces the previous undelivered one.
+// replaces the previous undelivered one. The VI may still read RDRAM after the
+// return; the next host access or scanout waits for it.
 int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out);
 // Records and submits the work of p64_rdp_scanout_image without waiting for it
 // or keeping an image, for a field nobody sees. The VI continuation advances as
-// a scanout's does, and any undelivered image is discarded.
+// a scanout's does, and any undelivered image is discarded. As after
+// p64_rdp_scanout_image, the VI may still read RDRAM.
 int p64_rdp_skip_scanout(p64_rdp *rdp);
 // Marks the latest scanout image as delivered and describes it. It stays valid
 // until another is delivered or the renderer is destroyed, so a frontend can
