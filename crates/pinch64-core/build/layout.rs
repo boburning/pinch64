@@ -486,7 +486,9 @@ impl Names {
             match parameter {
                 syn::GenericParam::Type(ty) => {
                     self.own.insert(ty.ident.to_string());
+                    let stored = std::mem::replace(&mut self.stored, true);
                     ty.default.iter().for_each(|(_, ty)| self.visit_type(ty));
+                    self.stored = stored;
                 }
                 syn::GenericParam::Const(value) => {
                     self.own.insert(value.ident.to_string());

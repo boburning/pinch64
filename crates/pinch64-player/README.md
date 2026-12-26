@@ -231,7 +231,7 @@ handling](src/settings.rs) and [save ownership](src/progress.rs).
 | `display-<digest>.bin` | The same choices for one game, and whether it uses them instead of the shared ones. Deleting it returns the game to the shared ones. |
 | `internet.txt` | The address and port that this player last hosted with over the internet: `<address>:<port outside> <port here>`. Neither is used until the player turns it on for a game. |
 | `window.bin` | Normal desktop window size and maximized preference. |
-| `recent.bin` | Paths, patch and cheat file paths, the names of the chosen cheats and SHA-256 before any patch of up to eight games that recently started, newest first (Slint Home). Deleting it also forgets which cheats were on, so `--cheats` starts from the file's own state; it holds no progress. |
+| `recent.bin` | Paths, patch and cheat file paths, the names of the chosen cheats and SHA-256 before and after any patch of up to eight games that recently started, newest first (Slint Home). Deleting it also forgets which cheats were on, so `--cheats` starts from the file's own state; it holds no progress. |
 | `library-folder.bin` | The games folder (Slint Home). |
 | `favorites.bin` | Favorite games (Slint Home), as SHA-256 digests of their normalized images. |
 | `artwork/` | One picture for each game that a person gave one (Slint Home): `<SHA-256>.cover.png`, a small copy named by the digest of the normalized image. Deleting it removes the pictures only. |
@@ -386,7 +386,8 @@ loaded. The state's digest follows the image in the file, so a picture beside
 any other state is not shown. It is read when the game opens and with its
 state. A failed picture never fails the state. The point where a game ended
 last has one too, taken with `Action::Return` and removed with its state.
-`left_off_picture` reads it by the game's digest while no game is open.
+`left_off_picture` reads it while no game is open, by the digest of the game
+after any patch, and from the game's cheats folder if it was played with cheats.
 
 [Host storage](../pinch64-host/src/storage.rs) coordinates participating
 local writers. Linux locks the existing destination or uses a directory

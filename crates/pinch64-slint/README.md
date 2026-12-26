@@ -188,7 +188,7 @@ at another game, or move to it with the keyboard or a gamepad, to see its
 picture. With a cheat file, that is where you left off with cheats. With a
 patch, it is only where you left off in the patched game. An older entry with a
 patch shows that after you play it again. An archive with several games shows
-none. Home reads the pictures again when you
+none, unless you play it with a patch. Home reads the pictures again when you
 return from a game or from the games folder.
 
 When a recent game is missing, Home looks for it in your games folder by

@@ -696,8 +696,8 @@ mod tests {
         let game = |path: &str, digest| Played {
             path: path.into(),
             digest: Some([digest; 32]),
-            patched: None,
-            add_on: None,
+            patched: Some([!digest; 32]),
+            add_on: Some(AddOn::Patch("/p".into())),
         };
         for game in [game("/a", 1), game("/b", 2), game("/c", 3)] {
             Recent::add(profile, &game).unwrap();
@@ -718,6 +718,9 @@ mod tests {
         let moves = [(game("/f", 1), "/d".into()), (game("/d", 3), "/g".into())];
         let traded = Recent::relocate(profile, &moves).unwrap();
         assert_eq!(traded.games(), [game("/d", 1), game("/g", 3)]);
+        // The place of the higher entry, and the game that moved there.
+        let onto = Recent::relocate(profile, &[(game("/g", 3), "/d".into())]).unwrap();
+        assert_eq!(onto.games(), [game("/d", 3)]);
     }
 
     #[cfg(unix)]
@@ -791,6 +794,31 @@ mod tests {
             b"P64RCT\x07\x00\x02\x02\x00/a\x00\x02\x02\x00/x\x01\x02\0\0\0\x05\0\0\0Lives\x02\0\0\0\xc3\xa9\x02\x00/a\x00\x02\x02\x00/y\x01\0\0\0\0"
         );
         assert_eq!(Recent::load(profile).unwrap().games(), [chosen, other]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_list_from_before_digests_of_patched_games_is_read() {
+        let TestProfile(profile) = &TestProfile::new();
+        let list = b"P64RCT\x06\x00\x03\x02\x00/a\x00\x01\x02\x00/p\x02\x00/a\x00\x02\x02\x00/c\x00\x02\x00/a\x00\x03\x02\x00/c\x01\0\0\0\0\x02\x00/p";
+        fs::write(profile.join("recent.bin"), list).unwrap();
+        let game = |add_on| Played {
+            add_on: Some(add_on),
+            ..at(Path::new("/a"))
+        };
+        let cheats = |on, patch| AddOn::Cheats {
+            file: "/c".into(),
+            on,
+            patch,
+        };
+        assert_eq!(
+            Recent::load(profile).unwrap().games(),
+            [
+                game(AddOn::Patch("/p".into())),
+                game(cheats(None, None)),
+                game(cheats(Some(vec![]), Some("/p".into()))),
+            ]
+        );
     }
 
     #[cfg(unix)]

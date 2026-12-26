@@ -309,6 +309,7 @@ fn what_cannot_be_followed_is_an_error() {
         ),
         ("adapters::bytes", "Plain", "`Plain`"),
         ("Option<Kind>", "Option<Ram::Kind>", "`Ram::Kind`"),
+        ("Root<Ram>", "Root<Ram, Other = Ram::Kind>", "`Ram::Kind`"),
         // Calls in an adapter
         (
             "swap(value)",

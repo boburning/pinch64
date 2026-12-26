@@ -942,6 +942,22 @@ mod tests {
             (None, Some(PATCHED))
         );
         assert_eq!(look(plain), ID.into());
+        let cheating = Played {
+            add_on: Some(AddOn::Cheats {
+                file: file("lives.txt"),
+                on: None,
+                patch: Some(file("v2/fix.bps")),
+            }),
+            ..patched.clone()
+        };
+        assert_eq!(
+            look(&cheating),
+            Look {
+                own: None,
+                played: Some(PATCHED),
+                cheats: true
+            }
+        );
         let shown = |recents: &Recents| {
             rows(recents);
             let games = recents.model();
